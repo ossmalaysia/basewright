@@ -99,7 +99,12 @@ An open record shows **This record has new information** when a newer version or
 
 ## Installed app
 
-`/manifest.webmanifest` and `/sw.js` (see `crates/keelson-core/src/pwa.rs` and `ui/sw.js`) make the screen installable. The service worker keeps only the page and its icons; it never answers for `/api/`, `/mcp`, `/oauth/`, documents or files. Without a connection the page says so (`#off`) instead of showing anything kept. Sign-in has its own layer (`#si`), so a session that ends mid-edit asks for the password over the open form instead of replacing it.
+`/manifest.webmanifest` and `/sw.js` (see `crates/keelson-core/src/pwa.rs` and `ui/sw.js`) make the screen installable. The service worker caches the page and its icons. Requests to `/api/`, `/mcp`, `/oauth/`, documents and files go straight to the server. Without a connection the page says so (`#off`) instead of showing anything kept. Sign-in has its own layer (`#si`), so a session that ends mid-edit asks for the password over the open form instead of replacing it.
+
+The latest push replaces one still waiting for an offline device. The device
+checks the unread list on push and remembers which items it has announced.
+More than three pending items share a pop-up that opens Notifications. Open
+pop-ups close or shrink as items are read.
 
 ## Changing it
 
@@ -120,6 +125,7 @@ cargo test -p keelson ui_ -j 4
 cargo test -p keelson remote_ -j 4
 node --test ui/case-text.test.cjs   # the Tests page's own text reader and writer
 node --test ui/live.test.cjs        # live feed and refresh scheduling
+node --test ui/sw-push.test.cjs     # push pop-ups and unread checks
 node -e "const s=require('fs').readFileSync('ui/index.html','utf8');new Function([...s.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).join('\n'));console.log('ok')"
 ```
 
@@ -239,12 +245,13 @@ ETags and use `public, max-age=86400`. `/sw.js` always uses `no-store`.
 Matching `If-None-Match` validators (including lists and weak tags) return an
 empty 304 with the same security and cache headers.
 
-The service worker caches only the app shell. Root navigations return its
-cached page immediately and revalidate in the background. Changed HTML updates
-the shell cache and shows “A new version is available — Reload”; reloading
+The service worker returns the cached page for root navigations and revalidates
+it in the background. Changed HTML updates the shell cache and shows
+“A new version is available — Reload”; reloading
 still checks for unsaved edits. Cache names include the engine version and page
-hash; activation removes obsolete shell caches. Other navigations, API, MCP,
-OAuth, documents and files are never served by the worker.
+hash; activation removes obsolete shell caches. The device's push announcement
+history is kept in a separate cache. Other navigations, API, MCP, OAuth,
+documents and files are never served by the worker.
 
 `GET /api/v1/meta` uses `Cache-Control: private, no-cache` and
 `Vary: Cookie, Authorization`. Its ETag hashes the serialized response and the

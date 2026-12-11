@@ -18,10 +18,10 @@
 //!   request, in the automation queue, and is not repeated if the run stops
 //!   later. Each person it names gets a row in their notification list
 //!   (`GET /api/v1/notifications`) and, on every device where they enabled
-//!   notifications, a push.
+//!   notifications, a push while the item is unread and on the list.
 //! - Never about a record they cannot read: a person who may not read the
 //!   record, or one of the fields the title, body, link or the automation's
-//!   `if` read, is left out. The push carries only the title, body and link.
+//!   `if` read, is left out. The push carries only the id, title, body and link.
 //! - Web Push (RFC 8030, 8291, 8292): the server's VAPID key pair is made on
 //!   the first start of the native program and kept in the database; only
 //!   the public key is ever given out (`GET /api/v1/push/key`). The host
@@ -29,7 +29,9 @@
 //!   retrying after 1 minute, 10 minutes and an hour; a subscription the push
 //!   service says is gone (404, 410) is deleted. Subscriptions are only to
 //!   the browsers' push services (`PUSH_HOSTS`), so the server never posts to
-//!   an address someone typed in.
+//!   an address someone typed in. All pushes share one topic, so a newer
+//!   push replaces one still waiting for the device. The service worker
+//!   checks the unread list and groups pop-ups when more than three are pending.
 //! - The Cloudflare Worker keeps the notification list but sends no pushes
 //!   (it has no key: `GET /api/v1/push/key` gives `null`).
 use crate::auth::Actor;
@@ -736,13 +738,14 @@ pub struct Due {
 /// take it again (its sender stopped part way).
 pub const CLAIM_MS: u64 = 5 * 60_000;
 
-/// Takes push `d` for this sender; `false` when another runner has it. Only
-/// a push that was still queued (or whose claim ran out) is taken, by one
-/// compare-and-set, so two runners on one database never both send it.
+/// Takes a due push only while its notification is still unread and on the
+/// list. One compare-and-set prevents two runners from claiming it at once.
 pub fn claim(db: &Connection, d: &Due) -> bool {
     let now = crate::unix_millis();
     db.execute(
-        "UPDATE _push_outbox SET status = 'sending', due_at = ?2, updated_at = ?3 WHERE id = ?1 AND (status = 'queued' OR (status = 'sending' AND due_at <= ?4))",
+        "UPDATE _push_outbox SET status = 'sending', due_at = ?2, updated_at = ?3
+         WHERE id = ?1 AND status IN ('queued', 'sending') AND due_at <= ?4
+           AND EXISTS (SELECT 1 FROM _notifications n WHERE n.id = _push_outbox.notification_id AND n.read_at IS NULL AND n.archived_at IS NULL)",
         params![d.id, (now + CLAIM_MS) as i64, crate::now(), now as i64],
     )
     .map(|n| n == 1)
@@ -751,9 +754,18 @@ pub fn claim(db: &Connection, d: &Due) -> bool {
 
 /// The pushes due now (queued, or claimed by a sender that stopped), at most `max`.
 pub fn due(db: &Connection, max: usize) -> Vec<Due> {
-    let sql = "SELECT o.id, s.endpoint, s.p256dh, s.auth, n.id, n.title, n.body, n.url, o.attempts FROM _push_outbox o JOIN _push_subscriptions s ON s.id = o.subscription_id JOIN _notifications n ON n.id = o.notification_id WHERE o.status IN ('queued', 'sending') AND o.due_at <= ?1 ORDER BY o.due_at LIMIT ?2";
+    let now = crate::unix_millis() as i64;
+    // Leave another sender's live claim alone.
+    let _ = db.execute(
+        "UPDATE _push_outbox SET status = 'dropped', updated_at = ?1
+         WHERE (status = 'queued' OR (status = 'sending' AND due_at <= ?2))
+           AND (subscription_id NOT IN (SELECT id FROM _push_subscriptions)
+             OR NOT EXISTS (SELECT 1 FROM _notifications n WHERE n.id = _push_outbox.notification_id AND n.read_at IS NULL AND n.archived_at IS NULL))",
+        params![crate::now(), now],
+    );
+    let sql = "SELECT o.id, s.endpoint, s.p256dh, s.auth, n.id, n.title, n.body, n.url, o.attempts FROM _push_outbox o JOIN _push_subscriptions s ON s.id = o.subscription_id JOIN _notifications n ON n.id = o.notification_id WHERE o.status IN ('queued', 'sending') AND o.due_at <= ?1 AND n.read_at IS NULL AND n.archived_at IS NULL ORDER BY o.due_at LIMIT ?2";
     let Ok(mut st) = db.prepare(sql) else { return vec![] };
-    let rows = st.query_map(params![crate::unix_millis() as i64, max as i64], |r| {
+    let rows = st.query_map(params![now, max as i64], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
@@ -769,8 +781,6 @@ pub fn due(db: &Connection, max: usize) -> Vec<Due> {
             out.push(Due { id, endpoint, p256dh, auth, payload: payload.to_string().into_bytes(), attempts });
         }
     }
-    // a push whose subscription went away has nothing to go to
-    let _ = db.execute("UPDATE _push_outbox SET status = 'dropped', updated_at = ?1 WHERE status IN ('queued', 'sending') AND subscription_id NOT IN (SELECT id FROM _push_subscriptions)", params![crate::now()]);
     out
 }
 

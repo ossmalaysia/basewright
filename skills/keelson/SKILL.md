@@ -1730,14 +1730,18 @@ tool:
   notifications on, as a push. It is never sent about a record they cannot
   read. Hidden values used by the title, body, link, automation or step
   `if`, `when.changed`, a date trigger or a schedule's `where` also stop the
-  notification, including inside a peer or direct linked `for_each`. The push carries only title, body and
-  link. It is a step of the run (off the request, in the queue, not
+  notification, including inside a peer or direct linked `for_each`. The push
+  carries only the id, title, body and link. It is a step of the run (off the request, in the queue, not
   repeated). Pushes are sent by the native program's automation runner, a
   slice of at most about 5 seconds per pass, each claimed first so two
   servers on one database never both send it; they are retried after 1
   minute, 10 minutes and an hour, and a device the push service reports
-  gone (404/410) is forgotten, as are a removed person's devices. The
-  built-in screen turns the device off when the person signs out.
+  gone (404/410) is forgotten, as are a removed person's devices. The runner
+  drops queued pushes for read or cleared items. The latest push replaces
+  one still waiting for an offline device. The device checks the unread list,
+  closes pop-ups for items read elsewhere and groups more than three pending
+  items into one pop-up. The built-in screen turns off push for the device
+  when the person signs out.
   API keys see an empty inbox and `unread: 0` on `GET /api/v1/live`. The mark
   and clear routes return 403 `people_only` for API keys. AI-app OAuth tokens
   act as the person who authorized them.

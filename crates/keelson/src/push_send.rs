@@ -165,7 +165,9 @@ fn send_one(transport: &dyn Transport, d: &Due, key: &[u8], public: &str, sub: &
         Ok(a) => a,
         Err(e) => return Outcome::Failed(e),
     };
-    let headers = [("Authorization", auth), ("Content-Encoding", "aes128gcm".to_string()), ("Content-Type", "application/octet-stream".to_string()), ("TTL", "86400".to_string()), ("Urgency", "normal".to_string())];
+    // Keep one push waiting for up to a day so an offline device can catch up.
+    // All pushes share a topic. The service worker fetches the whole unread list.
+    let headers = [("Authorization", auth), ("Content-Encoding", "aes128gcm".to_string()), ("Content-Type", "application/octet-stream".to_string()), ("TTL", "86400".to_string()), ("Topic", "keelson-notice".to_string()), ("Urgency", "normal".to_string())];
     match transport.post(&d.endpoint, &headers, &body) {
         Ok((status, text)) => push::outcome_of(status, &text),
         Err(e) => Outcome::Retry(e),

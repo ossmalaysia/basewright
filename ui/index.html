@@ -2918,7 +2918,7 @@ async function gallery(){side.replaceChildren(head('Keelson'),foot());if(!can('o
 async function start(){try{const sr=await fetch(A+'/auth/state',{redirect:'manual'});if(sr.type==='opaqueredirect'&&gateSignIn())return;const st=await sr.json();if(st.dev){}else if(!st.claimed)await setupAdmin(st.setup_code_required);else if(!st.signed_in)await signIn();me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner();if(meta.setup)return gallery();summaryViews=[];calendarViews=[];calZones.clear();try{const views=(await api('GET','/views')).items||[];summaryViews=views.filter(v=>!v.layout);calendarViews=views.filter(v=>v.layout==='calendar')}catch(e){}if(can('build'))try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){}await startLive();if(!liveSignedOut)poll();if(meta.app&&meta.app.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>el.content=meta.app.theme_color);const n=Object.keys(meta.entities);
  if(!n.length){cur=null;nav();main.replaceChildren($('h2',0,'Empty workspace'),$('p',{className:'mut'},'No entities yet. Open Contract to add them yourself, or connect an AI client (see Connect) and ask it to propose your app. Changes go live when you approve them.'));return}
  if(!liveSignedOut)route();seedInbox();inboxRefresh.wake()}catch(e){if(!navigator.onLine||e instanceof TypeError||/offline/.test(e.message)){ui.appBanner('off',offlineBanner);const b=$('button',{className:'p'},'Try again');b.onclick=()=>location.reload();main.replaceChildren($('h2',0,'You\u2019re offline'),$('p',{className:'mut'},'This app shows only what the server sends; nothing is kept on this device. Connect, then try again.'),b);return}main.textContent='Failed to load: '+e.message}}
-// Installable: the service worker keeps only the page, so the installed app opens and can say it is offline.
+// Installable: the service worker keeps the shell, so the app opens and can say it is offline.
 // Notifications (GET /notifications): a count on the bell and the menu, the list on its own page,
 // and Web Push on this device when the person turns it on (only on their click).
 let unread=0;
@@ -3187,8 +3187,10 @@ async function checkServiceWorker(build){
  lastWorkerCheck=Date.now();
  try{const r=await navigator.serviceWorker?.getRegistration();await r?.update()}catch(e){}
 }
+async function syncNotices(){try{(await navigator.serviceWorker?.getRegistration())?.active?.postMessage({type:'notices'})}catch(e){}}
 function liveAnswer(w,prev){
  if(unread!==w.unread){unread=w.unread;paintCount()}
+ if(!prev||prev.unread!==w.unread)syncNotices();
  const newBuild=w.build&&BUILD&&!BUILD.startsWith('__')&&w.build!==BUILD;
  if(newBuild)checkServiceWorker(w.build);
  if((newBuild||(me.contract_version!=null&&w.contract_version!==me.contract_version))&&!document.getElementById('update-bar'))ui.appBanner('update-bar',updateBanner());
@@ -3206,6 +3208,7 @@ async function startLive(){
 }
 function liveVisibility(){
  if(document.hidden){live?.pause();clearTimeout(dayTimer);return}
+ syncNotices();
  checkServiceWorker();
  if(liveVisible()){
   live.resume();seedInbox();screen?.work.wake();inboxRefresh.wake();liveDay();
@@ -3279,13 +3282,13 @@ async function notificationsPage(){
  const depth={unread:0,read:0};let snapshot,working=0;
  const blocked=()=>working||liveInteraction();
  const header=()=>{const actions=[];
-  if(st.unread)actions.push(ui.button({label:'Mark all read',onClick:async()=>{await api('POST','/notifications/read-all');show('Notifications')}}));
-  if(st.read)actions.push(ui.button({label:'Clear read',onClick:async()=>{await api('POST','/notifications/clear-read');ui.toast('Read notifications cleared.');show('Notifications')}}));
+  if(st.unread)actions.push(ui.button({label:'Mark all read',onClick:async()=>{await api('POST','/notifications/read-all');syncNotices();show('Notifications')}}));
+  if(st.read)actions.push(ui.button({label:'Clear read',onClick:async()=>{await api('POST','/notifications/clear-read');syncNotices();ui.toast('Read notifications cleared.');show('Notifications')}}));
   head.replaceChildren(ui.pageHeader({title:'Notifications',actions}))};
  const empty=()=>none.replaceChildren(...(list.children.length?[]:[st.unread||st.read?ui.empty({icon:'check',title:'You’re all caught up.',text:st.read&&!st.done?'Earlier ones are under Show earlier.':''}):ui.empty({title:'Nothing yet.',text:'The app’s automations tell you here when something needs you.'})]));
  // mark read or clear every member of a group; the answer carries the counts
  const act=async(ids,how)=>{er.clear();let r=null;working++;try{for(const id of ids)r=await api('POST','/notifications/'+encodeURIComponent(id)+'/'+how)}catch(e){er.set(e.message)}finally{working--}
-  if(r){unread=st.unread=r.unread;st.read=r.read;paintCount();header();snapshot=null;page.work.request()}return r};
+  if(r){unread=st.unread=r.unread;st.read=r.read;paintCount();syncNotices();header();snapshot=null;page.work.request()}return r};
  const row=(n,phase)=>{const ids=n.ids||[n.id],it=ui.el('div','notice-item'),a=ui.el('a','',[],{href:n.url&&n.url.startsWith('#')?n.url:'#'});
   it.dataset.focusItem=JSON.stringify([...ids].sort());
   a.append(ui.el('strong','',n.title));if(n.count>1)a.append(ui.chip({label:n.count+' times'}));
