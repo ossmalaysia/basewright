@@ -8,6 +8,7 @@ pub mod assets;
 pub mod auth;
 pub mod automations;
 pub mod cases;
+pub mod calendars;
 pub mod barcode;
 pub mod blocks;
 pub mod changes;
@@ -265,6 +266,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(uploadlink::DDL);
     ddl.push_str(connectors::DDL);
     ddl.push_str(connectors::sending::DDL);
+    if db.transactional() && !db.is_postgres() { ddl.push_str(calendars::DDL); }
     ddl.push_str(numbering::DDL);
     ddl.push_str(assets::DDL);
     ddl.push_str(documents::DDL);
@@ -2120,6 +2122,10 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         // answered by http.rs, only for an admin's UI session on this machine (remote_access.rs).
         ("GET", ["remote-access"]) => Ok((200, remote_access::status(actor, false).map_err(|(c, code, m)| (c, code, m, None))?)),
         (_, ["remote-access", ..]) => Err((403, "local_only", remote_access::LOCAL_ONLY.to_string(), None)),
+        (method, ["calendars", rest @ ..]) => {
+            let query = full.split_once('?').map(|(_, query)| query).unwrap_or("");
+            Ok((200, calendars::service::route(app, actor, method, rest, query, body)?))
+        }
         // ---- connectors: the native host's settings, status and sync (connectors/service.rs)
         ("GET", ["connectors", ent, "sends"]) => Ok((200, connectors::sending::list(app, actor, ent, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
         ("GET", ["connectors"]) => Ok((200, connectors::service::status(actor, app).map_err(|(c, code, m)| (c, code, m, None))?)),
@@ -2366,6 +2372,10 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         ("GET", ["documents", rest @ ..]) => Ok((200, documents::route(app, actor, rest, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
         ("GET", ["meta"]) => {
             let mut m = access::contract_for(&app.contract, actor);
+            if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
+                entities.values().any(|e| e.get("calendar_push").is_some())) {
+                m["has_calendar_push"] = json!(true);
+            }
             // templates and layouts stay out of /meta: a screen needs a document's name and title, not how it is drawn
             for (name, e) in m.get_mut("entities").and_then(|e| e.as_object_mut()).into_iter().flatten() {
                 if connectors::sending::connector_of(&app.contract["entities"][name]).is_some() {

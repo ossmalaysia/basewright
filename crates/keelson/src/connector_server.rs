@@ -118,6 +118,8 @@ struct Inner {
     settings_lock: Mutex<()>,
     send_checks: Mutex<HashMap<String, u64>>,
     jobs: jobs::Jobs,
+    calendar_jobs: jobs::Jobs,
+    calendars: Arc<crate::calendar_server::CalendarHost>,
 }
 
 /// A sign-in (device code) of one entity.
@@ -179,16 +181,22 @@ impl Manager {
     /// With a puller of the caller's (tests shorten its waits); it must read
     /// the same data folder.
     pub fn with_puller(contract: &str, db: &str, mail: MailPuller) -> Manager {
-        Self::with_delivery(contract, db, mail, connectors::sending::Delivery::default())
+        Self::with_delivery(contract, db, mail, connectors::sending::Delivery::default(), false)
     }
 
+    #[cfg(test)]
     pub fn for_server(contract: &str, db: &str, delivery: connectors::sending::Delivery) -> Manager {
-        let data = remote_access::Paths::for_server(contract, db).dir;
-        Self::with_delivery(contract, db, MailPuller::from_dir(data), delivery)
+        Self::for_server_mode(contract, db, delivery, false)
     }
 
-    fn with_delivery(contract: &str, db: &str, mail: MailPuller, delivery: connectors::sending::Delivery) -> Manager {
+    pub fn for_server_mode(contract: &str, db: &str, delivery: connectors::sending::Delivery, dev: bool) -> Manager {
         let data = remote_access::Paths::for_server(contract, db).dir;
+        Self::with_delivery(contract, db, MailPuller::from_dir(data), delivery, dev)
+    }
+
+    fn with_delivery(contract: &str, db: &str, mail: MailPuller, delivery: connectors::sending::Delivery, dev: bool) -> Manager {
+        let data = remote_access::Paths::for_server(contract, db).dir;
+        let calendars = Arc::new(crate::calendar_server::CalendarHost::new(&data, delivery.production && !dev));
         Manager(Arc::new(Inner {
             dir: data.join("connectors"),
             mail,
@@ -200,7 +208,19 @@ impl Manager {
             settings_lock: Mutex::default(),
             send_checks: Mutex::default(),
             jobs: jobs::Jobs::default(),
+            calendar_jobs: jobs::Jobs::default(),
+            calendars,
         }))
+    }
+
+    pub(crate) fn calendars(&self) -> Arc<crate::calendar_server::CalendarHost> {
+        self.0.calendars.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_calendar_host(mut self, host: Arc<crate::calendar_server::CalendarHost>) -> Self {
+        Arc::get_mut(&mut self.0).unwrap().calendars = host;
+        self
     }
 
     fn data_dir(&self) -> &Path {

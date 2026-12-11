@@ -287,6 +287,7 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
     }));
     // connectors: settings, status and sync of the entities an outside source fills (native server only)
     let ent_param = json!([{"name": "entity", "in": "path", "required": true, "schema": {"type": "string"}, "description": "An entity with a `source` or `send` connector"}]);
+    calendar_paths(&mut paths, &err);
     let job_time = json!({"type": ["integer", "null"], "description": "Unix milliseconds"});
     let job_date = json!({"type": ["string", "null"], "format": "date-time"});
     let jobs = json!({"type": "object", "properties": {
@@ -402,4 +403,49 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
         "paths": paths,
         "components": {"schemas": schemas, "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}},
     })
+}
+
+fn calendar_paths(paths: &mut Map<String, Value>, error: &Value) {
+    let string = json!({"type":"string"});
+    let object = json!({"type":"object"});
+    let items = json!({"type":"object","properties":{"items":{"type":"array","items":object}}});
+    let status = json!({"type":"object","properties":{
+        "available":{"type":"boolean"},"production":{"type":"boolean"},
+        "accounts":{"type":"array","items":object},"calendars":{"type":"array","items":object},
+        "unset":{"type":"array","items":string}
+    }});
+    let param = |name, location, schema| json!({"name":name,"in":location,"required":location=="path","schema":schema});
+    let path_id = |name| vec![param(name, "path", string.clone())];
+    let request = |properties, required: &[&str]| json!({"type":"object","properties":properties,"required":required});
+    let mut add = |path: &str, method: &str, id, description, params: Vec<Value>, body: Option<Value>, response| {
+        let mut op = json!({"operationId":id,"tags":["calendars"],"description":description,
+            "parameters":params,"responses":{"200":ok_json(response),"400":error,"403":error,"404":error,"409":error}});
+        if let Some(schema) = body {
+            op["requestBody"] = json!({"required":schema["required"].as_array().is_some_and(|a| !a.is_empty()),
+                "content":{"application/json":{"schema":schema}}});
+        }
+        let path = paths.entry(format!("/api/v1/calendars{path}")).or_insert_with(|| json!({}));
+        path[method] = op;
+    };
+    let confirm = request(json!({"confirm":{"type":"boolean"}}), &[]);
+    add("", "get", "calendarStatus", "Build scope. Named calendars, account states, counts and unset names. When unavailable, available is false.", vec![], None, status);
+    add("/accounts", "post", "calendarAddAccount", "Owner on the Keelson screen. Start signing in to a new calendar account.", vec![],
+        Some(request(json!({"provider":string}), &[])), object.clone());
+    add("/accounts/{id}/connect", "post", "calendarConnect", "Owner on the Keelson screen. Start signing in again as the same account.", path_id("id"), None, object.clone());
+    add("/accounts/{id}/connect", "get", "calendarConnectState", "Owner on the Keelson screen. Read the sign-in state.", path_id("id"), None, object.clone());
+    add("/accounts/{id}/choices", "get", "calendarChoices", "Owner scope. List calendars this account owns and can edit.", path_id("id"), None, items.clone());
+    add("/accounts/{id}", "delete", "calendarRemoveAccount", "Owner on the Keelson screen. Remove an account. Confirm to keep its upcoming events.", path_id("id"), Some(confirm.clone()), object.clone());
+    add("/{name}", "put", "calendarSet", "Owner scope. Set up, repoint or switch off a named calendar. Enabling requires production, the Keelson screen and the account and calendar_id from the preview.", path_id("name"),
+        Some(request(json!({"account":string,"calendar_id":string,"enabled":{"type":"boolean"}}), &[])), object.clone());
+    add("/{name}", "delete", "calendarRemove", "Owner scope. Remove a name. Confirm to keep upcoming events.", path_id("name"), Some(confirm), object.clone());
+    add("/{name}/preview", "get", "calendarPreview", "Admin with build scope. Preview the destination, action, event values and who would be emailed.", path_id("name"), None,
+        json!({"type":"object","properties":{"account":string,"calendar_id":string,"items":{"type":"array","items":object}}}));
+    add("/{name}/send", "post", "calendarSend", "Owner on the Keelson screen in production. Create a single event with the values and destination from its preview, even while switched off.", path_id("name"),
+        Some(request(json!({"entity":string,"record":string,"account":string,"calendar_id":string,"expected_event":object}),
+            &["entity","record","account","calendar_id","expected_event"])), object.clone());
+    add("/events", "get", "calendarEvents", "Admin with build scope. List tracked events. Pass the returned event ID when resolving one.",
+        vec![param("calendar","query",string.clone()), param("state","query",string.clone()),
+            param("limit","query",json!({"type":"integer","default":50,"maximum":500})), param("offset","query",json!({"type":"integer","minimum":0}))], None, items);
+    add("/events/{id}/resolve", "post", "calendarResolve", "Admin on the Keelson screen. Keep, approve an event change with extra guests, or recreate a deleted event.",
+        path_id("id"), Some(request(json!({"action":{"enum":["keep","approve","recreate"]}}), &["action"])), object);
 }

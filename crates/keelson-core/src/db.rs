@@ -303,6 +303,10 @@ impl Db {
         Ok(Stmt { db: self, sql: sql.to_string() })
     }
 
+    pub(crate) fn in_transaction(&self) -> bool {
+        self.in_tx.get()
+    }
+
     /// Can this database undo a failed transaction? (Not on the Cloudflare Worker.)
     pub fn transactional(&self) -> bool {
         self.backend.transactional()

@@ -1,5 +1,5 @@
 //! Send through Graph and find the tagged copy in Sent Items.
-use super::{mail, mailbox_for_id, mailboxes_of, read_body, Auth, GErr, Kind, MailPuller, Settings};
+use super::{mail, mailbox_for_id, mailboxes_of, read_body, retry_after_seconds, Auth, GErr, Kind, MailPuller, Settings};
 use keelson_core::assets::base64;
 use keelson_core::connectors::sending::{Attachment, Lookup, Message, Reply, SendOutcome, Sender, TAG_HEADER};
 use keelson_core::{is_email, path_encode};
@@ -219,7 +219,7 @@ fn send_failure(status: u16, response: ureq::Response, mailbox: &str, secrets: &
         // 504 is a gateway timeout: Microsoft may already have taken the mail, so it is not retried
         // blindly; it falls to the 5xx arm below and is looked up in Sent Items first.
         429 | 503 => {
-            let retry_after = response.header("Retry-After").and_then(|s| s.trim().parse().ok()).map(Duration::from_secs);
+            let retry_after = retry_after_seconds(&response);
             let (error, code) = if status == 429 {
                 ("Microsoft 365 is limiting how fast email can be sent", 429)
             } else {

@@ -3197,6 +3197,54 @@ portal it is `OutgoingMail`), draft through it; never send mail any other way.
 5. To follow up, read the record: its status, `sent_at`, and the error if it
    failed. Do not resubmit a failed or unknown send yourself; tell the person.
 
+## Push records to a calendar
+
+Use `calendar_push` once on a locally managed entity. Give it `calendar`
+(a lower-case name, up to 40 letters, digits or underscores, starting
+with a letter), a `where` expression and an `event` map. The event needs a
+`title` expression and either `date` or `start`. Give both `start_time`
+and `end_time` with `date` for a timed event in `app.timezone`. A date
+alone is all-day. With a datetime `start`, a missing datetime `end` gives
+30 minutes. Optional expressions are `location`, `show_as` (`free`,
+`tentative` or `busy`, default `busy`) and `attendee` (one address or
+null). The expressions can read computed fields and follow links. For
+an optional text field, use `if(starts == '', '09:00', starts)` to supply
+a default because empty text binds as an empty string. A stored bool
+named by `keep_by_hand` lets a person take over an event permanently.
+
+1. Ask the AI agent to call `calendar_status` and check the contract's
+   destination name. If the contract needs a change, ask the AI agent
+   to validate and propose it through the contract change flow.
+2. On the Keelson screen, an owner opens **Settings > Calendars** and
+   selects **Add a Microsoft account** or **Sign in again**. Use **Choose
+   a calendar** and **Save calendar** to set up the destination. With owner scope, the AI agent can
+   call `calendar_choices` and use `calendar_set` to point the contract
+   name at the selected account and calendar ID. Leave the name off
+   during setup. A signed-in AI client's OAuth grant is capped at build
+   scope. Use the owner screen for setup if the AI agent has that grant.
+3. Use **Preview** or ask the AI agent to call `calendar_preview` with
+   admin access and build scope or higher. Review the values and who would
+   get an email. In production, an owner can select **Send this one** on a
+   new event, then use **Switch on** when ready. If the destination changes,
+   open **Preview** again to review it before confirming.
+4. For a stalled or unexpected event, ask the AI agent for
+   `calendar_status` and `calendar_events`. Fix an unset name, a paused
+   name, a sign-in or invalid record values as indicated. For extra
+   guests or a deleted event, review **Needs a decision** on the screen
+   and choose **Keep by hand**, **Approve the change**, or **Create it
+   again** as available. Review the refreshed details if the record or
+   guest list changed.
+
+Moving a name switches it off and leaves existing events on their original
+calendar. The AI agent can switch names off or remove them with owner
+scope. Show the person the count of upcoming events before confirming
+removal. The confirmed operation leaves those events for people to manage.
+Only one production server may push to a calendar. Before restoring a database
+backup, switch calendars off. Use **Preview** after the restore to check events
+and kept records before switching on. A backup can predate later events and
+Keep decisions. Set `KEELSON_CALENDAR_CLIENT_ID` to give calendars a Microsoft
+app registration separate from mail.
+
 ## Not possible yet (say so rather than work around silently)
 
 - Saving several records in one step on the Cloudflare Worker (it works on

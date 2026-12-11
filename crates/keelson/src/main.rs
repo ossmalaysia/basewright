@@ -144,6 +144,8 @@ mod filestore;
 mod help;
 mod connector_cli;
 mod connector_m365;
+mod connector_m365_calendar;
+mod calendar_server;
 mod connector_server;
 #[cfg(test)]
 mod connector_server_tests;
@@ -269,7 +271,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         }
     };
     // Read and send with the same token store as Settings → Connectors.
-    let connector_mgr = Box::leak(Box::new(connector_server::Manager::for_server(contract_path, db_path, delivery)));
+    let connector_mgr = Box::leak(Box::new(connector_server::Manager::for_server_mode(contract_path, db_path, delivery, dev)));
     keelson_core::connectors::register_puller(connector_mgr.mail());
     keelson_core::connectors::sending::register_sender(connector_mgr.mail());
     let server = match tiny_http::Server::http_with_handoff((host, port), keelson_core::live::STREAM_PATH) {
@@ -309,6 +311,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     backup_mgr.start();
     // connectors: settings, status, sync now, and the sync loop (connector_server.rs)
     core.connectors = Some(std::sync::Arc::new(connector_mgr.clone()));
+    core.calendars = Some(connector_mgr.calendars());
     connector_mgr.start();
     if host == "0.0.0.0" {
         println!("keelson: other devices on this network can connect at http://<this computer's IP>:{}", port);
@@ -392,6 +395,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             worker.remote_access = Some(mgr.clone());
             worker.gate = gate.clone();
             worker.backups = Some(backup_mgr);
+            worker.calendars = Some(connector_mgr.calendars());
             worker.connectors = Some(std::sync::Arc::new(connector_mgr));
             while let Ok(req) = server.recv() {
                 // a tunnel turned on in Settings names the client in its headers from now on
@@ -621,9 +625,18 @@ fn spawn_change_updater(contract_path: &str, db_path: &str, lock: std::sync::Arc
 fn needs_write_queue(request: &keelson_core::http::Request) -> bool {
     if matches!(request.method.as_str(), "GET" | "HEAD") || request.path.starts_with("/api/v1/remote-access/")
         || request.path.starts_with("/api/v1/backups/") { return false; }
-    // A native backup uses its own run lock and database connections.
+    // Calendar writes are serialized by the calendar settings claim. The
+    // provider calls run between short SQLite writes on this worker's connection.
+    let mut path = request.path.trim_matches('/').split('/').map(keelson_core::path_decode);
+    if path.next().as_deref() == Some("api") && path.next().as_deref() == Some("v1")
+        && path.next().as_deref() == Some("calendars") {
+        return false;
+    }
+    // Native backups and calendar tools manage their own write serialization.
     !(request.method == "POST" && request.path == "/mcp" && serde_json::from_slice::<serde_json::Value>(&request.body)
-        .is_ok_and(|msg| msg.is_object() && msg["method"] == "tools/call" && msg["params"]["name"] == "backup_now"))
+        .is_ok_and(|msg| msg["method"] == "tools/call" && matches!(msg["params"]["name"].as_str(),
+            Some("backup_now" | "calendar_status" | "calendar_events" | "calendar_preview"
+                | "calendar_choices" | "calendar_set" | "calendar_remove"))))
 }
 
 /// Answer one HTTP request with the core, refusing bodies over the upload cap.
@@ -728,7 +741,9 @@ fn mcp_stdio(contract_path: &str, db_path: &str, scope: Scope) -> i32 {
     let max_upload_mb: f64 = std::env::var("KEELSON_MAX_UPLOAD_MB").ok().and_then(|v| v.trim().parse().ok()).filter(|n: &f64| *n > 0.0).unwrap_or(10.0);
     keelson_core::files::set_upload_max((max_upload_mb * 1024.0 * 1024.0) as u64);
     keelson_core::backups::set_host(Some(backup_server::Manager::new(contract_path, db_path)));
-    keelson_core::connectors::service::set_host(Some(std::sync::Arc::new(connector_server::Manager::new(contract_path, db_path))));
+    let connectors = connector_server::Manager::new(contract_path, db_path);
+    keelson_core::calendars::service::set_host(Some(connectors.calendars()));
+    keelson_core::connectors::service::set_host(Some(std::sync::Arc::new(connectors)));
     // remote access: the status only, from the files the server keeps
     keelson_core::remote_access::set_host(Some(std::sync::Arc::new(remote_access::FromFiles(remote_access::Paths::for_server(contract_path, db_path)))));
     // runs left due from before (retries, or a server that was stopped)

@@ -475,6 +475,64 @@ The build scope can read the paginated send log through
 `GET /api/v1/connectors/{Entity}/sends` or MCP `connector_sends`. The log holds attempt
 metadata and errors. The record keeps the latest applied result.
 
+#### 4.7.2 Calendar push
+
+An entity can declare one `calendar_push`. The app record is the source of
+the event. The contract names a destination, and an owner assigns that name
+to a calendar of a signed-in account.
+
+```yaml
+TrainingSession:
+  calendar_push:
+    calendar: training
+    where: "status == 'ACTIVE' && booking.status in ['HELD', 'CONFIRMED']"
+    keep_by_hand: kept_by_hand
+    event:
+      title: "booking.title"
+      date: "day"
+      start_time: "if(starts == '', '09:00', starts)"
+      end_time: "if(ends == '', '17:00', ends)"
+      location: "booking.venue"
+      show_as: "if(booking.status == 'CONFIRMED', 'busy', 'tentative')"
+      attendee: "if(booking.status == 'CONFIRMED', trainer.email, null)"
+```
+
+- The calendar name matches `^[a-z][a-z0-9_]{0,39}$`. The contract can
+  use a name before an owner sets it up. An entity with `source:` cannot
+  declare `calendar_push`.
+- `where` and every value under `event` are expressions. They use the
+  record, its computed fields and links with the same functions and link
+  limit as computed fields. `where` accepts true, false or null. True
+  makes the record eligible. False or null makes it ineligible. Unknown
+  keys and invalid expressions are refused when validating the contract.
+- `title` is required. Give `date` with both `start_time` and
+  `end_time` as `HH:MM` in the fixed offset configured in
+  `app.timezone`. A date alone gives an all-day event. Alternatively,
+  give a datetime `start` and an optional datetime `end`. Without
+  `end` the duration is 30 minutes. The end must be after the start.
+- `show_as` accepts `free`, `tentative` and `busy`, defaulting to
+  `busy`. `location` is optional text. `attendee` is optional and
+  accepts one email address or null. The account's own address is dropped.
+- `keep_by_hand` optionally names a stored bool field. True leaves the
+  event to the person managing it, or skips an eligible record that has
+  no event. Clearing the field leaves a kept event under manual control.
+- Invalid values put the affected record in `error` with a message.
+  The rest of the worker continues.
+
+The native SQLite server compares records on its background tick. A
+destination starts off and needs a signed-in account and production mode.
+Switching off stops further provider calls for that name. The worker limits
+provider calls per tick and resumes where it left off. It rechecks the live
+contract, record and calendar settings after a provider read, and checks
+event end times just before dispatch. It adopts exact tag matches, stops managing past events,
+and removes upcoming ones when their eligibility lapses or the record is
+deleted. Removing the section leaves its events in place. An existing event
+keeps its original account and calendar. Test sends only create and require
+the event and destination from Preview. Switching on also requires the
+previewed destination. Extra guests or a manual deletion
+can require an admin decision. See the operator guide for permissions,
+preview, recovery and the REST and MCP surfaces. [Calendar push](calendars.md)
+
 ### 4.8 Decision tables
 
 Stored as GoRules JDM JSON in `decisions/`. Referenced by name from expressions: `decide('discount_approval', {discount: input.discount, tier: company.tier})`.

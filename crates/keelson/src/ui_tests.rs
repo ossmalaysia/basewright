@@ -872,8 +872,10 @@ fn ui_connectors_page_follows_the_backups_pattern() {
     // sign-in leads: Connect, the code shown large with a copy button and Microsoft's address, updating by itself
     let signin = page.find("Sign in with Microsoft").unwrap();
     assert!(signin < page.find("Advanced: connect with an app registration").unwrap(), "sign-in comes first; the app registration is under Advanced");
-    assert!(page.contains("label:'Sign in with Microsoft',kind:'primary'") && page.contains("'signin-code',r.user_code") && page.contains("navigator.clipboard.writeText(r.user_code)"));
-    assert!(page.contains("ui.link({href:r.verification_uri") && page.contains("This page updates by itself"));
+    assert!(page.contains("label:'Sign in with Microsoft',kind:'primary'") && page.contains("microsoftDeviceCode(r,"));
+    let device_code = UI.split_once("function microsoftDeviceCode(").unwrap().1.split_once("async function connectorsPage()").unwrap().0;
+    assert!(device_code.contains("'signin-code',r.user_code") && device_code.contains("navigator.clipboard.writeText(r.user_code)"));
+    assert!(device_code.contains("ui.link({href:r.verification_uri") && device_code.contains("This page updates by itself"));
     assert!(page.contains("'Connected as '") && page.contains("label:'Disconnect'") && page.contains("kindLabel"));
     assert!(page.contains("An administrator must sign in once") && page.contains("signIn(true,adminBtn)"), "a group: the administrator sign-in, offered");
     assert!(page.contains("Shared mailboxes cannot be listed by Microsoft; type the address."));
@@ -1070,6 +1072,38 @@ fn ui_calendar_views_have_their_own_route_and_use_the_view_endpoint() {
     assert_eq!(page.matches("api(").count(), 1);
     let test = include_str!("../../../ui/calendar.test.cjs");
     assert!(test.contains("// calendar-helpers:start") && test.contains("vm.runInContext"));
+}
+
+#[test]
+fn ui_calendars_settings_wires_navigation_permissions_and_shared_components() {
+    for link in [
+        "Calendars:()=>calendarsPage()",
+        "if(canSeeCalendars())item('Calendars',b)",
+        "canSeeCalendars()?['Calendars']:[]",
+        "if(canSeeCalendars())main.append(ui.card({title:'Calendars',body:ui.link({href:'#/Calendars'",
+    ] {
+        assert!(UI.contains(link), "Calendars link is missing: {link}");
+    }
+    let page = UI.split_once("// calendars-settings-helpers:start").unwrap().1
+        .split_once("async function settingsPage()").unwrap().0;
+    for component in ["card", "field", "button", "banner", "table", "chip", "dialog", "toast", "pager"] {
+        assert!(page.contains(&format!("ui.{component}(")), "Calendars is missing {component}");
+    }
+    assert_eq!(page.matches("cardsOnPhone:true").count(), page.matches("ui.table(").count());
+    for control in ["if(admin&&status.available)", "const canSet=owner&&s.available", "const canSend=row=>ctx.owner&&ctx.status.production",
+        "microsoftDeviceCode(r,", "cal.calendar_name", "expected_event:row.event", "await ctx.refresh('The event or its guests changed"] {
+        assert!(page.contains(control), "Calendars is missing {control}");
+    }
+    assert!(!page.contains("innerHTML") && !page.contains("style."));
+}
+
+#[test]
+fn ui_calendar_docs_cover_restore_single_writer_and_separate_registration() {
+    let guide = include_str!("../../../docs/calendars.md");
+    assert!(guide.contains("Before restoring a database backup, switch calendars off"));
+    assert!(guide.contains("records you chose to keep"));
+    assert!(guide.contains("Only one production server may push to a given calendar"));
+    assert!(guide.contains("`KEELSON_CALENDAR_CLIENT_ID` on the server to use a registration separate\nfrom mail"));
 }
 
 #[test]
