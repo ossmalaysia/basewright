@@ -54,6 +54,8 @@ use auth::{Actor, Scope};
 pub use db::Db as Connection;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 pub type ApiErr = (u16, &'static str, String, Option<String>);
 
@@ -1017,10 +1019,30 @@ pub fn work_out(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&s
 /// children (or a `where` on them) never reads a child's stale stored total.
 const ROLLUP_DEPTH: usize = 8;
 
+/// All selected rollups over a child group share the same worked records.
+fn rollup_child_inputs<'a>(computed: &'a Map<String, Value>, only: Option<&BTreeSet<String>>, child: &str, via: &str, cdef: &Value) -> (BTreeSet<String>, Vec<&'a str>) {
+    let mut seeds = BTreeSet::new();
+    let mut filters = Vec::new();
+    for (name, def) in computed {
+        if only.is_some_and(|s| !s.contains(name)) || stored_rollups::is_stored(def) { continue; }
+        let Some(r) = def.get("rollup") else { continue };
+        if r["entity"].as_str() != Some(child) || r["via"].as_str() != Some(via) { continue; }
+        seeds.extend([r["field"].as_str(), r["by"].as_str()].into_iter().flatten().map(String::from));
+        if let Some(src) = r["where"].as_str() {
+            filters.push(src);
+            if let Ok(ast) = keelson_expr::parse(src) {
+                seeds.extend(keelson_expr::paths(&ast).into_iter().filter_map(|p| p.into_iter().next()));
+            }
+        }
+    }
+    (listing::computed_closure(cdef, &seeds).0, filters)
+}
+
 #[allow(clippy::too_many_arguments)]
-fn rollups_at(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&str>, rec: &mut Value, depth: usize, link_depth: usize, only: Option<&std::collections::BTreeSet<String>>) {
+fn rollups_at(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&str>, rec: &mut Value, depth: usize, link_depth: usize, only: Option<&BTreeSet<String>>) {
     let contract = loader.contract;
     let Some(computed) = edef.get("computed").and_then(|c| c.as_object()) else { return };
+    let mut groups = HashMap::new();
     for (name, cdef) in computed {
         if only.is_some_and(|s| !s.contains(name)) { continue; }
         let Some(r) = cdef.get("rollup") else { continue };
@@ -1036,36 +1058,36 @@ fn rollups_at(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&str
         let via = r.get("via").and_then(|e| e.as_str()).unwrap_or("");
         let op = r.get("op").and_then(|e| e.as_str()).unwrap_or("count");
         let field = r.get("field").and_then(|e| e.as_str()).unwrap_or("");
-        let cdef_child = contract.get("entities").and_then(|e| e.get(child)).cloned().unwrap_or(Value::Null);
         let mut values: Vec<f64> = vec![];
         let mut count = 0usize;
         // `latest` / `earliest`: the child with the greatest / least `by` so far (its `by`, id and `field`)
         let by = r.get("by").and_then(|e| e.as_str()).unwrap_or("");
         let mut pick: Option<(Value, String, Value)> = None;
-        if let (Some(id), false) = (id, cdef_child.is_null()) {
-            let child_computed = keelson_engine::Computed::compile(&cdef_child);
+        if let (Some(id), Some(cdef_child)) = (id, contract["entities"].get(child).filter(|d| !d.is_null())) {
+            let (child_only, filters, child_computed, filter_key) = groups.entry((child, via)).or_insert_with(|| {
+                let (child_only, filters) = rollup_child_inputs(computed, only, child, via, cdef_child);
+                let child_computed = keelson_engine::Computed::compile_only(cdef_child, &child_only);
+                let filter_key: Rc<[String]> = filters.iter().map(|f| (*f).into()).collect();
+                (Rc::new(child_only), filters, child_computed, filter_key)
+            });
             // `where` picks the children that count, e.g. only approved leave
-            let filter_src = r.get("where").and_then(|w| w.as_str());
-            let filter = filter_src.map(keelson_expr::parse);
-            // All rollups over this child group share one worked child, including
-            // the union of lookup paths used by their independent filters.
-            let filters: Vec<&str> = computed.iter().filter(|(n, d)| only.is_none_or(|s| s.contains(*n)) && d.pointer("/rollup/entity").and_then(Value::as_str) == Some(child) && d.pointer("/rollup/via").and_then(Value::as_str) == Some(via)).filter_map(|(_, d)| d.pointer("/rollup/where").and_then(Value::as_str)).collect();
+            let filter = r["where"].as_str().map(keelson_expr::parse);
             for (cid, mut c) in loader.children(child, via, id) {
-                let key = (child.to_string(), cid.clone(), depth, link_depth, filters.join("\n"));
+                let key = (child.to_string(), cid.clone(), depth, link_depth, Rc::clone(filter_key), Rc::clone(child_only));
                 let cached = loader.worked.borrow().get(&key).cloned();
                 if let Some(worked) = cached { c = worked; } else {
                     if depth < ROLLUP_DEPTH {
-                        rollups_at(loader, child, &cdef_child, Some(&cid), &mut c, depth + 1, link_depth, None);
+                        rollups_at(loader, child, cdef_child, Some(&cid), &mut c, depth + 1, link_depth, Some(child_only));
                     }
                     if link_depth < lookups::MAX_DEPTH {
-                        loader.attach_for_all(child, &cdef_child, &mut c, link_depth, &filters);
+                        loader.attach_only(child, cdef_child, &mut c, link_depth, Some(child_only), filters);
                     }
-                    child_computed.apply(&cdef_child, &mut c);
+                    child_computed.apply(cdef_child, &mut c);
                     loader.worked.borrow_mut().insert(key, c.clone());
                 }
                 let counts = match &filter {
                     None => true,
-                    Some(Ok(e)) => keelson_expr::eval(e, &keelson_engine::bindings(&cdef_child, &c)) == Ok(Value::Bool(true)),
+                    Some(Ok(e)) => keelson_expr::eval(e, &keelson_engine::bindings(cdef_child, &c)) == Ok(Value::Bool(true)),
                     Some(Err(_)) => false,
                 };
                 if !counts {
