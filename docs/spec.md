@@ -237,6 +237,7 @@ Field flags: `required`, `unique`, `immutable`, `searchable`, `indexed`, `pii`, 
 
 | Field option | Applies to | Effect |
 |---|---|---|
+| `unique: true` | Stored fields and computed fields with `index: true` | Refuses a write with `not_unique` if another record has the same nonempty value. |
 | `fill_from: wording.message` | Writable stored `text` | Fills empty text at creation using `message` on the record linked by `wording`. |
 | `fill_from: { from: wording.message, when: "use_wording == true" }` | Writable stored `text` | Fills only when the expression is true. An object with just `from` has the same effect as the short form. |
 
@@ -302,6 +303,7 @@ computed:
 - `store: virtual` (default) evaluates on read. `store: stored` materialises a column, maintained by the kernel on write, backfilled on change. Stored computed fields MUST NOT depend on `now`.
 - Filtering/sorting on a virtual computed field is allowed only if its expression is in the SQL-translatable subset (§5.4); otherwise the compiler requires `store: stored`.
 - Implemented so far: every computed value is kept in the record's data when it is written; `index: true` on a computed field (`type: text` or `email`, an `expr` reading only the record's own stored fields, no `today()`/`now()`, no link, no rollup) makes that kept value an indexed, always-current column, so automations can `find` by it (§4.11). Records written before such a field existed, or before its expression changed, are worked out again when the contract loads (once per expression, remembered in `_stored_computed`; versions and audit untouched). Example: `email_domain: { type: text, expr: "domain(email)", index: true }`.
+- A computed field's `unique` option takes `true` or `false`. Use `unique: true` with `index: true` to compare the freshly computed value against other records on each write. Null and empty strings are skipped. The `422 not_unique` message omits the computed value. Adding the rule refreshes kept values when the contract loads. Records already in the database are not checked for duplicates when the rule is added.
 
 #### 4.5.1 Rollups
 

@@ -309,6 +309,9 @@ pub fn run_inputs(db: &Connection, contract: &Value, store: Option<&dyn FileStor
                 let v = if *multiple { Value::Array(metas) } else { metas.into_iter().next().unwrap_or(Value::Null) };
                 data.insert(field.clone(), v);
             }
+            // Imports bypass rules. Keep fresh keys on every row before the
+            // final checks query the index, including rows changed by a merge.
+            crate::refresh_unique_computed(&contract["entities"][&it.ent], &mut data);
             let body = Value::Object(data.clone()).to_string();
             if let (true, Some((version, _))) = (it.merge, &existing) {
                 db.execute(&format!("UPDATE \"{}\" SET data = ?1, version = ?2, updated_at = ?3 WHERE id = ?4", it.ent), params![body, version + 1, it.updated, it.id]).map_err(sql)?;
@@ -352,7 +355,7 @@ pub fn run_inputs(db: &Connection, contract: &Value, store: Option<&dyn FileStor
             return Err(Abort::Errors(errors));
         }
         // with every record in: no unique value (a number above all) twice
-        for (it, data) in items.iter().zip(&finals) {
+        for (it, data) in items.iter().zip(&mut finals) {
             let edef = &contract["entities"][&it.ent];
             if let Err(e) = check_unique(db, &it.ent, edef, data, Some(&it.id)) {
                 errors.push(format!("{}: {} `{}`: {}", it.at, it.ent, it.id, e.2));
