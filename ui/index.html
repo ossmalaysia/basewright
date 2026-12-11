@@ -405,7 +405,7 @@ const TEMPLATE_IMAGES=['accounting','crm','wms'];
 const NEG=/^(decline|reject|withdraw|cancel|delete|discard|void|abandon|lose|lost|remove|expire|fail|refuse|deny)/i;
 let uiId=0;
 const overlays=[],inertBefore=new Map();
-function syncOverlays(){const layers=['dialog','nested','palette','signin'];overlays.sort((a,b)=>layers.indexOf(a.layer)-layers.indexOf(b.layer));const top=overlays.at(-1);for(const el of document.body.children){if(!inertBefore.has(el))inertBefore.set(el,el.inert);el.inert=top?el!==top.el:inertBefore.get(el)}if(!top)inertBefore.clear()}
+function syncOverlays(){const layers=['dialog','nested','palette','signin'];overlays.sort((a,b)=>layers.indexOf(a.layer)-layers.indexOf(b.layer));const top=overlays.at(-1);if(top)screenTiming.cancel();for(const el of document.body.children){if(!inertBefore.has(el))inertBefore.set(el,el.inert);el.inert=top?el!==top.el:inertBefore.get(el)}if(!top)inertBefore.clear()}
 document.addEventListener('keydown',e=>{const d=overlays.at(-1);if(!d)return;if(e.key==='Escape'){if(e.target.closest('.menu:not([hidden])')||e.target.closest('.ref-picker')?.querySelector('[aria-expanded=true]'))return;e.preventDefault();e.stopImmediatePropagation();d.dismiss()}else if(e.key==='Tab'){const fields=[...d.pane.querySelectorAll('button,input,select,textarea,a[href],[tabindex]')].filter(n=>!n.disabled&&n.tabIndex>=0&&n.getClientRects().length),i=fields.indexOf(document.activeElement);if(!fields.length){e.preventDefault();d.pane.focus()}else if(e.shiftKey?i<=0:i<0||i===fields.length-1){e.preventDefault();fields[e.shiftKey?fields.length-1:0].focus()}}},true);
 const ui={
  el(tag,cls,children=[],attrs={}){const e=$(tag,{className:cls});e.dataset.ui='';for(const[k,v]of Object.entries(attrs))if(v!=null)e.setAttribute(k,String(v));for(const c of [children].flat())if(c!=null)e.append(c.el||c);return e},
@@ -540,15 +540,84 @@ const closeMenu=()=>{if(document.body.classList.contains('open')){document.body.
 const tw=t=>{const w=$('div',{className:'table-wrap'});w.append(t);return w};
 const mq=matchMedia('(max-width:768px)'),isPhone=()=>mq.matches;
 const A='/api/v1';let meta,cur,rows=[],sort=null,filt='',refs={},refMore={},labs={},me={scope:'use'};
+// screen-split:start
+function splitScreenTime(start,end,calls){
+ const spans=calls.filter(c=>c.start>=start&&c.end<=end&&c.end>c.start).sort((a,b)=>a.start-b.start);
+ let waiting=0,lengths=0,serverTime=0,covered=start;
+ for(const call of spans){
+  const length=call.end-call.start;
+  const app=/(?:^|,)\s*app\s*;\s*dur\s*=\s*(\d+(?:\.\d+)?)(?=\s*(?:[;,]|$))/i.exec(call.timing)?.[1];
+  lengths+=length;
+  serverTime+=Math.min(length,Number(app)||0);
+  waiting+=Math.max(0,call.end-Math.max(covered,call.start));
+  covered=Math.max(covered,call.end);
+ }
+ const total=end-start;
+ waiting=Math.min(total,waiting);
+ const server=lengths?waiting*(serverTime/lengths):0;
+ return {total,network:waiting-server,server,drawing:total-waiting};
+}
+// screen-split:end
+
+const screenTiming=(()=>{
+ const startedHidden=document.hidden||performance.getEntriesByType('visibility-state').some(entry=>entry.name==='hidden');
+ let first=true,opening=startedHidden?null:{at:0,calls:[]},last='',skipped=null,signedIn=false;
+ let batch=[],timer;
+ function send(){
+  clearTimeout(timer);
+  const screens=batch;batch=[];
+  if(!signedIn||!screens.length)return;
+  void fetch(A+'/performance/screens',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({screens}),keepalive:true,redirect:'manual'}).catch(()=>{});
+ }
+ function cancel(){opening=null}
+ function pageLeaves(){cancel();send()}
+ addEventListener('pagehide',pageLeaves);
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)pageLeaves()});
+ return {
+  cancel,
+  session(value){signedIn=value;if(!value){cancel();batch=[];clearTimeout(timer)}},
+  skip(hash){skipped=hash},
+  open(screen,name,id,at,hash){
+   const key=JSON.stringify([screen,name,id]),wasFirst=first,initial=opening,skip=skipped===hash;
+   first=false;cancel();skipped=null;
+   const same=key===last;last=screen?key:'';
+   if(!screen||same||skip||!signedIn||document.hidden||overlays.length)return;
+   if(wasFirst&&!initial)return;
+   opening=wasFirst?initial:{at,calls:[]};
+   Object.assign(opening,{screen,name});
+   return opening;
+  },
+  drawn(token,success){
+   if(!token||token!==opening)return;
+   if(!success){cancel();return}
+   requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    if(token!==opening||document.hidden||location.hash!==lastHash)return;
+    cancel();
+    if(!signedIn)return;
+    batch.push({screen:token.screen,name:token.name,...splitScreenTime(token.at,performance.now(),token.calls)});
+    clearTimeout(timer);
+    if(batch.length===20)send();else timer=setTimeout(send,10000);
+   }));
+  },
+  start(url){
+   try{if(opening&&!/^\/live(?:[/?]|$)/.test(url))return {opening,start:performance.now()}}catch(e){}
+  },
+  end(call,response){
+   try{if(call&&call.opening===opening)opening.calls.push({start:call.start,end:performance.now(),
+    timing:response?.headers.get('Server-Timing')||''})}catch(e){}
+  }
+ };
+})();
 const can=s=>({use:1,build:2,owner:3}[me.scope]||0)>=({use:1,build:2,owner:3}[s]);
 const ROLE={use:'Staff',build:'Builder',owner:'Admin'};
 async function post(u,b){const r=await fetch(A+u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});let j=null;try{j=await r.json()}catch(e){}
  if(!r.ok)throw new Error((j&&j.error&&j.error.message)||r.statusText);return j}
 function field(fm,label,props){const i=ui.input(props);fm.append(ui.field({label,control:i,required:props.required}).el);return i}
-function signIn(msg){return new Promise(res=>{const fm=$('form');if(msg)fm.append(ui.el('p','field-hint',msg));
+function signIn(msg){screenTiming.session(false);return new Promise(res=>{const fm=$('form');if(msg)fm.append(ui.el('p','field-hint',msg));
  const u=field(fm,'User name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password',{type:'password',autocomplete:'current-password',required:true});
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Sign in',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
- fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();try{const w=await post('/auth/login',{name:u.value.trim(),password:p.value});dialog.close();locked=false;res(w&&w.name)}catch(x){ui.formError(er).set(x.message)}})};
+ fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();try{const w=await post('/auth/login',{name:u.value.trim(),password:p.value});screenTiming.session(true);dialog.close();locked=false;res(w&&w.name)}catch(x){ui.formError(er).set(x.message)}})};
  locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove();const dialog=ui.dialog({id:'si',title:'Sign in to Keelson',body:ui.card({body:[...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=2',alt:''}),meta?.app?.name||'Keelson']))})}
 function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hidden;side.hidden=true;const fm=$('form');
  const u=field(fm,'Your user name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password (at least 10 characters)',{type:'password',autocomplete:'new-password',required:true,minLength:10}),
@@ -556,7 +625,7 @@ function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hid
  const c=needCode?field(fm,'Setup code (shown in the Keelson server console)',{type:'text',autocomplete:'off',required:true,placeholder:'XXXX-XXXX'}):null;
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Create admin account',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
  fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();if(p.value!==p2.value){ui.formError(er).set('The two passwords do not match.');return}
-  try{await post('/auth/setup',{name:u.value.trim(),password:p.value,setup_code:c?c.value:undefined});dialog.close();side.hidden=sideHidden;res()}catch(x){ui.formError(er).set(x.message)}})};
+  try{await post('/auth/setup',{name:u.value.trim(),password:p.value,setup_code:c?c.value:undefined});screenTiming.session(true);dialog.close();side.hidden=sideHidden;res()}catch(x){ui.formError(er).set(x.message)}})};
  main.replaceChildren();a.remove();const dialog=ui.dialog({id:'si',title:'Welcome to Keelson',body:ui.card({body:[ui.el('p','field-hint','This server has no accounts yet. The first account is the admin: it can add people, approve changes to the app and manage access.'),...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=2',alt:''}),'Keelson']))})}
 let locked=false,signing=null;
 // No connection: say so, rather than show what may be out of date (nothing is kept offline).
@@ -567,18 +636,18 @@ addEventListener('online',()=>ui.appBanner('off',null));addEventListener('offlin
 // A sign-in gate in front of the site (Cloudflare Access, a company proxy) answers the API with a
 // redirect to its own sign-in page, which a request cannot show. The page then loads itself again
 // past the service worker (`?signin=`, see sw.js) so the gate's page shows; once a minute at most.
-function gateSignIn(){const last=Number(sessionStorage.getItem('keelson.gate')||0);if(Date.now()-last<60000)return false;sessionStorage.setItem('keelson.gate',String(Date.now()));location.replace('/?signin='+Date.now()+location.hash);return true}
-if(/[?&]signin=/.test(location.search))history.replaceState(null,'','/'+location.hash);
+function gateSignIn(){screenTiming.session(false);const last=Number(sessionStorage.getItem('keelson.gate')||0);if(Date.now()-last<60000)return false;sessionStorage.setItem('keelson.gate',String(Date.now()));location.replace('/?signin='+Date.now()+location.hash);return true}
+if(/[?&]signin=/.test(location.search)){screenTiming.cancel();history.replaceState(null,'','/'+location.hash)}
 // Back from a provider's sign-in page (Settings > Backups): keep the one-time code for that page, out of the address bar.
 let connectReturn=location.pathname==='/connect/callback'?Object.fromEntries(new URLSearchParams(location.search)):null;
-if(connectReturn)history.replaceState(null,'','/#/Backups');
-async function api(m,u,b){let r;try{r=await fetch(A+u,{method:m,headers:b?{'Content-Type':'application/json'}:{},body:b?JSON.stringify(b):undefined,redirect:'manual'})}
- catch(x){ui.appBanner('off',offlineBanner);throw new Error('You’re offline: this was not '+(m==='GET'?'loaded':'saved')+'. Try again when the connection is back.')}ui.appBanner('off',null);
- if(r.type==='opaqueredirect'){if(gateSignIn())return new Promise(()=>{});throw new Error('The sign-in page in front of this site did not open. Reload the page to sign in again.')}
- if(r.status===401){if(!signing){live?.stop();signing=signIn('Your session has ended. Sign in again to continue.').finally(()=>{signing=null})}const who=await signing;
+if(connectReturn){screenTiming.cancel();history.replaceState(null,'','/#/Backups')}
+async function api(m,u,b){const timing=screenTiming.start(u);let r;try{r=await fetch(A+u,{method:m,headers:b?{'Content-Type':'application/json'}:{},body:b?JSON.stringify(b):undefined,redirect:'manual'})}
+ catch(x){screenTiming.end(timing);ui.appBanner('off',offlineBanner);throw new Error('You’re offline: this was not '+(m==='GET'?'loaded':'saved')+'. Try again when the connection is back.')}ui.appBanner('off',null);
+ if(r.type==='opaqueredirect'){screenTiming.end(timing,r);if(gateSignIn())return new Promise(()=>{});throw new Error('The sign-in page in front of this site did not open. Reload the page to sign in again.')}
+ if(r.status===401){screenTiming.end(timing,r);if(!signing){live?.stop();signing=signIn('Your session has ended. Sign in again to continue.').finally(()=>{signing=null})}const who=await signing;
   // someone else signed in here: start again as them, rather than show what the last person had open
   if(me&&me.actor&&who&&who!==me.actor){location.reload();return new Promise(()=>{})}liveSignedOut=false;ui.appBanner('live-signin',null);liveVisibility();syncOpenAppBanner();return api(m,u,b)}
- let j=null;try{j=await r.json()}catch(e){}
+ let j=null;try{j=await r.json()}catch(e){}screenTiming.end(timing,r);
  if(!r.ok){const e=new Error((j&&j.error&&j.error.message)||r.statusText);e.err=j&&j.error;e.status=r.status;throw e}return j}
 const main=document.getElementById('main'),side=document.getElementById('side'),ttl=document.getElementById('ttl');
 for(const[id,icon,label]of[['burger','menu','Menu'],['find','search','Search'],['bell','bell','Notifications']]){const b=ui.iconButton({icon,label});b.id=id;if(id==='burger'){b.setAttribute('aria-controls','side');b.setAttribute('aria-expanded','false');ttl.before(b)}else ttl.parentNode.append(b);if(id==='bell')b.append(ui.counter(0))}
@@ -621,7 +690,7 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
  walk(tree,side);
  grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Tests','Automations','Assets','Connect','Audit'].includes(cur));
  grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(can('owner')||(can('build')&&connectorEntities().length))item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(can('owner'))item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
-  item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;stopLive();
+  item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;screenTiming.session(false);stopLive();
    // this device stops getting this person's notifications: the next person here must not see them
    try{const r='serviceWorker' in navigator&&await navigator.serviceWorker.getRegistration(),s=r&&r.pushManager&&await r.pushManager.getSubscription();if(s){await api('DELETE','/push/subscriptions',{endpoint:s.endpoint});await s.unsubscribe()}}catch(e){}
    try{await post('/auth/logout',{})}catch(e){}location.hash='';location.reload()})},null,cur==='Settings'||cur==='Remote'||cur==='Backups'||cur==='Connectors'||cur==='Calendars'||cur==='Performance');
@@ -667,40 +736,51 @@ async function load(more,quiet=false){
 function listHash(){const q=new URLSearchParams();if(filt.trim())q.set('q',filt.trim());if(sort)q.set('sort',(sort.d<0?'-':'')+sort.c);if(off)q.set('offset',off);if(lim)q.set('limit',lim);for(const[k,v]of Object.entries(filters))q.set(k,v);const s=q.toString();return'#/'+cur+(s?'?'+s:'')}
 let listState={};
 function keepHash(){const h=listHash();listState[cur]=h;if(location.hash!==h){history.replaceState(null,'',h);lastHash=h}}
-function go(h){closeMenu();if(location.hash===h)route();else location.hash=h}
+function go(h,waited=false){closeMenu();if(waited)screenTiming.skip(h);if(location.hash===h)route();else location.hash=h}
 let lastHash='',dirty=false;
 // a form with changes not saved asks before anything else opens
 let leaving=null;
 async function leaveOk(edited=false){if(!dirty&&!edited)return true;if(!leaving)leaving=ui.confirm({title:'Leave without saving?',confirmLabel:'Leave',tone:'danger'}).finally(()=>{leaving=null});return leaving}
-addEventListener('hashchange',async()=>{if(!meta)return;const target=location.hash;if(dirty){history.replaceState(null,'',lastHash);if(leaving)return;if(!await leaveOk())return;dirty=false;location.hash=target;return}route()});
-async function route(){if(!meta)return;lastHash=location.hash;liveScreen();for(const id of ['ov','cal-day-sheet','calendars-choice','calendars-preview'])overlays.find(d=>d.el.id===id)?.close();const m=/^#\/([^/?]+)(?:\/([^?]+))?(?:\?(.*))?$/.exec(location.hash)||[];const n=m[1]&&decodeURIComponent(m[1]),id=m[2]&&decodeURIComponent(m[2]),q=new URLSearchParams(m[3]||'');
- if(n==='_gallery'&&ls.get('keelson.dev')==='1'){componentGallery();return}
- if(!n){const f=firstEntity();if(f)history.replaceState(null,'','#/'+f);return f?route():null}
- if(n==='Calendar'&&id){const view=calendarViews.find(v=>v.name===id);if(view){await calendarPage(view,q);return}}
- if(PAGES[n]||n==='Audit'){await show(n);return}
- if(!meta.entities[n]){cur=null;nav();main.replaceChildren($('h2',0,'Not found'),$('p',{className:'mut'},'There is nothing called “'+n+'” here, or you may not see it.'));return}
- if(id)return openRecord(n,id==='new'?null:id);
- await show(n,q)}
+addEventListener('hashchange',async()=>{if(!meta)return;const target=location.hash;if(dirty){screenTiming.cancel();history.replaceState(null,'',lastHash);if(leaving)return;if(!await leaveOk())return;dirty=false;screenTiming.skip(target);location.hash=target;return}route()});
+async function route(continueOpening=false){
+ if(!meta)return;
+ const at=performance.now(),hash=location.hash;
+ lastHash=hash;liveScreen();for(const id of ['ov','cal-day-sheet','calendars-choice','calendars-preview'])overlays.find(d=>d.el.id===id)?.close();
+ const m=/^#\/([^/?]+)(?:\/([^?]+))?(?:\?(.*))?$/.exec(location.hash)||[];
+ let n=m[1]&&decodeURIComponent(m[1]);const id=m[2]&&decodeURIComponent(m[2]),q=new URLSearchParams(m[3]||'');
+ if(!n){n=firstEntity();if(n){history.replaceState(null,'','#/'+n);lastHash=location.hash}}
+ if(n==='_gallery'&&ls.get('keelson.dev')==='1'){screenTiming.open();componentGallery();return}
+ const view=n==='Calendar'&&id&&calendarViews.find(v=>v.name===id);
+ const page=Object.hasOwn(PAGES,n)||n==='Audit';
+ const kind=view?'calendar':page?'page':Object.hasOwn(meta.entities,n)?(id==='new'?'new':id?'record':'list'):null;
+ const opening=continueOpening?null:screenTiming.open(kind,view?view.name:n,page?null:id,at,hash);
+ if(!kind){if(n){cur=null;nav();main.replaceChildren($('h2',0,'Not found'),$('p',{className:'mut'},'There is nothing called “'+n+'” here, or you may not see it.'))}return}
+ let success=false;
+ try{
+  const shown=await (view?calendarPage(view,q):page?show(n):id?openRecord(n,id==='new'?null:id):show(n,q));
+  success=shown!==false;return shown;
+ }finally{screenTiming.drawn(opening,success)}
+}
 function firstEntity(){const f=x=>{for(const i of x){if(i.entity)return i.entity;const r=i.items&&f(i.items);if(r)return r}};return meta.menu?f(meta.menu):(menuEntities()[0]||[])[0]||Object.keys(meta.entities)[0]}
 async function show(n,q){q=q||new URLSearchParams();cur=n;filt=q.get('q')||'';off=isPhone()?0:Number(q.get('offset'))||0;lim=Math.min(1000,Math.max(0,Math.floor(Number(q.get('limit')))||0));const s=q.get('sort');sort=s?{c:s.replace(/^-/,''),d:s.startsWith('-')?-1:1}:null;
  const p=liveScreen(PAGES[n]||n==='Audit'?[]:[n],3000,!PAGES[n]);
  filters={};for(const[k,v]of q)if(!['q','sort','offset','limit'].includes(k))filters[k]=v;
  nav();ttl.textContent=n==='Remote'?'Remote access':PAGES[n]||n==='Audit'?n:etitle(n);document.title=ttl.textContent+' \u00b7 '+((meta.app&&(meta.app.title||meta.app.name))||'Keelson');main.replaceChildren($('p',{className:'mut'},'Loading…'));
- if(PAGES[n]){try{await PAGES[n]()}catch(e){if(p.active())main.replaceChildren($('p',{className:'er'},e.message))}return}
+ if(PAGES[n]){try{return await PAGES[n]()}catch(e){if(p.active())main.replaceChildren($('p',{className:'er'},e.message));return false}}
  main.replaceChildren(ui.skeleton({kind:isPhone()&&n!=='Audit'?'cards':'rows'}));
- try{if(await load()===undefined)return}catch(e){if(!p.active())return;const errors=$('div');main.replaceChildren(errors);ui.formError(errors).set(e.message);return}
+ try{if(await load()===undefined)return false}catch(e){if(!p.active())return false;const errors=$('div');main.replaceChildren(errors);ui.formError(errors).set(e.message);return false}
  // the person moved on (e.g. to Settings) while the list loaded: draw nothing for the old list.
  // The Audit log is a list but not an entity, so it must not be stopped here (it stayed on the skeleton for good)
- if(!p.active()||(n!=='Audit'&&!meta.entities[n]))return;
- render()}
+ if(!p.active()||(n!=='Audit'&&!meta.entities[n]))return false;
+ return render()}
 // One record on its own page (its address is #/Entity/<id>); `null`: a new one.
 function recordPath(n,id){return '/records/'+n+'/'+encodeURIComponent(id)}
 async function openRecord(n,id,keep=false){const p=liveScreen([n],3000,true);if(cur!==n){cur=n;sort=null;filt='';off=0;lim=0;filters={}}if(!keep){nav();ttl.textContent=etitle(n);main.replaceChildren($('p',{className:'mut'},'Loading…'))}
  // an address like #/Entity/new for an entity nobody may add to (one a connector fills): say so, rather than show a form that cannot be saved
- if(!id&&meta.entities[n].can&&!meta.entities[n].can.create){main.replaceChildren(crumbs(n),ui.banner({tone:'info',text:'New '+etitle(n).toLowerCase()+' records cannot be added by hand here.'}));return}
- let rec=null,labels;if(id)try{rec=await api('GET',recordPath(n,id)+'?labels=1');if(!p.active())return;labels=rec._labels;for(const[e,m]of Object.entries(labels||{}))labs[e]=Object.assign(labs[e]||{},m);delete rec._labels}
-  catch(e){if(p.active())main.replaceChildren(crumbs(n),e.status===403||e.status===404?ui.el('p','field-hint',recordUnavailable,{role:'status'}):$('p',{className:'er'},e.message));return}
- if(p.active())await form(rec,n,null,null,{keep,labels})}
+ if(!id&&meta.entities[n].can&&!meta.entities[n].can.create){main.replaceChildren(crumbs(n),ui.banner({tone:'info',text:'New '+etitle(n).toLowerCase()+' records cannot be added by hand here.'}));return false}
+ let rec=null,labels;if(id)try{rec=await api('GET',recordPath(n,id)+'?labels=1');if(!p.active())return false;labels=rec._labels;for(const[e,m]of Object.entries(labels||{}))labs[e]=Object.assign(labs[e]||{},m);delete rec._labels}
+  catch(e){if(p.active())main.replaceChildren(crumbs(n),e.status===403||e.status===404?ui.el('p','field-hint',recordUnavailable,{role:'status'}):$('p',{className:'er'},e.message));return false}
+ return p.active()?form(rec,n,null,null,{keep,labels}):false}
 function crumbs(n,last){const d=$('nav',{className:'crumbs'});d.setAttribute('aria-label','Breadcrumb');const a=$('a',{href:listState[n]||'#/'+n},etitle(n));d.append(a);if(last)d.append(ui.icon('chevron-right','sm'),$('span',0,last));return d}
 function menuEntities(){return Object.keys(meta.entities).map((n,i)=>[n,meta.entities[n].menu||{show:true},i]).filter(x=>x[1].show!==false).sort((a,b)=>(a[1].order==null?1e9:a[1].order)-(b[1].order==null?1e9:b[1].order)||a[2]-b[2])}
 function etitle(n){const e=meta.entities[n];return e&&e.title||n}
@@ -803,7 +883,7 @@ async function render(){const aud=cur==='Audit',e=meta.entities[cur],phone=isPho
  const fi=ui.input({type:'search',placeholder:'Search '+(aud?'the log':etitle(cur).toLowerCase())+'…',value:filt});
  fi.oninput=()=>{filt=fi.value;listSequence.invalidate();clearTimeout(ftimer);ftimer=setTimeout(()=>{off=0;re()},parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-debounce')))};
  const choices=aud?[]:await filterChoices(),controls=[],n=Object.keys(filters).length;
- if(!p.active()||hash!==location.hash)return;
+ if(!p.active()||hash!==location.hash)return false;
  if(phone&&!aud){const fbt=ui.button({label:'Filter',icon:'filter',onClick:()=>filterSheet(choices)});fbt.classList.add('fbtn');fbt.append(ui.counter(n,{tone:'accent'}));fbt.setAttribute('aria-label','Filter'+(n?', '+n+' active':''));controls.push(fbt)}
  else if(!phone){for(const[k,opts,loadOpts]of choices){const sl=ui.select({options:opts,value:filters[k]||'',blank:true,blankLabel:'All'});lazyOptions(sl.control,loadOpts);
   sl.control.onchange=()=>{if(sl.control.value)filters[k]=sl.control.value;else delete filters[k];off=0;relist()};controls.push(ui.field({label:ftitle(cur,k),control:sl}).el)}if(n)controls.push(ui.chip({label:n+(n===1?' filter':' filters'),tone:'accent'}))}
@@ -899,10 +979,10 @@ async function changesPage(){
    host.replaceChildren(...(nodes.length?nodes:[ui.el('p','field-hint','No change requests yet. Ask the AI agent to propose one, or use the Contract page.')]));
    if(j.total>LIM)host.append(ui.pager({offset:st.off,count:j.items.length,total:j.total,pageSize:LIM,onPrev:()=>load(Math.max(0,st.off-LIM),true),onNext:()=>load(j.next_offset,true)}));
    if(turn){host.focus({preventScroll:true});host.scrollIntoView({block:'start'})}
-  }catch(e){if(my===seq&&active()&&!quiet){if(!turn)host.replaceChildren();ui.formError(er).set(e.message)}}
+  }catch(e){if(my===seq&&active()&&!quiet){if(!turn)host.replaceChildren();ui.formError(er).set(e.message)}return false}
   finally{if(my===seq&&active()&&[...shown.values()].some(c=>c.updating))timer=setTimeout(()=>{if(active())void load(st.off,false,true)},5000)}
  }
- await load();
+ return load();
 }
 // The contract for reading: parts that fold, colours for names and values, line numbers and a search.
 // It follows the YAML's own layout (top-level names, then the names under them); nothing is parsed or changed.
@@ -1044,11 +1124,11 @@ async function calendarPage(v,q){
   const {as_of,...shown}=data,next=[shown,today];if(liveEqual(snapshot,next))return;
   snapshot=next;body.replaceChildren(...calendarBody(v,data,{at,show,phone,today,from,to,period}));
  };
- try{const data=await api('GET','/views/'+encodeURIComponent(v.name)+'?'+p);if(!active())return;
+ try{const data=await api('GET','/views/'+encodeURIComponent(v.name)+'?'+p);if(!active())return false;
   if(data.timezone){zone=data.timezone;calZones.set(v.name,zone)}today=calToday(zone,Date.now());
-  if(!calValid(anchor)&&at!==today){at=today;sync();if(calRange(at,show,phone).from!==from)return route()}
+  if(!calValid(anchor)&&at!==today){at=today;sync();if(calRange(at,show,phone).from!==from)return route(true)}
   sync();paint(data);
- }catch(e){if(active()){sync();body.replaceChildren(ui.banner({tone:'danger',text:e.message}))}}
+ }catch(e){if(active()){sync();body.replaceChildren(ui.banner({tone:'danger',text:e.message}))}return false}
  livePageReady(livePage,async()=>{
   const data=await quietGet(url);if(!active()||!liveVisible()||liveInteraction())return false;
   keepView(body,()=>paint(data));
@@ -1204,13 +1284,14 @@ async function summariesPage(){
     const url=endpoint(v,params(v)),data=quiet?await quietGet(url):await api('GET',url);
     if(!active()||(quiet&&(!liveVisible()||liveInteraction())))return false;
     if(quiet)keepView(content,()=>paint(data));else paint(data);
-   }catch(e){if(quiet)return false;if(active())content.replaceChildren(say(e))}
+   }catch(e){if(!quiet&&active())content.replaceChildren(say(e));return false}
   };
  });
- await Promise.all(loads.map(load=>load(false)));
+ const opened=await Promise.all(loads.map(load=>load(false)));
  livePageReady(livePage,async()=>{
   const results=await Promise.all(loads.map(load=>load(true)));return results.every(ok=>ok!==false);
  },liveInteraction);
+ return opened.every(ok=>ok!==false);
 }
 
 async function backupsPage(){
@@ -1276,7 +1357,7 @@ async function backupsPage(){
 async function performancePage(){
  const page=ui.el('div','performance-page'),body=ui.el('div','');
  main.replaceChildren(page);
- if(!can('owner')){page.append(ui.pageHeader({title:'Performance'}),ui.banner({tone:'info',text:'Only admins can see server timings.'}));return}
+ if(!can('owner')){page.append(ui.pageHeader({title:'Performance'}),ui.banner({tone:'info',text:'Only admins can see performance timings.'}));return false}
  const windows=[['1h','Last hour'],['24h','Last 24 hours'],['7d','Last 7 days']],hours={'1h':1,'24h':24,'7d':168};
  page.append(ui.pageHeader({title:'Performance',actions:[ui.segmented({label:'Time window',options:windows,value:'24h',onChange:load})]}),body);
  const duration=n=>n>0&&n<1?'<1 ms':n<1000?Math.min(999,Math.round(n))+' ms':(n/1000).toFixed(1)+' s';
@@ -1304,42 +1385,60 @@ async function performancePage(){
   const shape=parts.join('/'),operation=method+' '+shape;
   return calendarTitles[calendarTools[operation]||operation]||titles[shape]||titles[resource]||[verbs[method],...parts.filter(p=>p&&p!==':id').map(p=>words(p).toLowerCase())].join(' ');
  }
- function details(row){
-  const times=[['Waiting for the write queue',row.wait],['Database',row.database],['Other server work',row.server_work]],total=times.reduce((sum,[,n])=>sum+n,0);
+ function screenName(row){
+  if(row.screen==='calendar')return calendarViews.find(v=>v.name===row.name)?.label||words(row.name);
+  if(row.screen==='page')return ({Audit:'Audit log',Remote:'Remote access',Connect:'Connect an AI client'})[row.name]||row.name;
+  const title=etitle(row.name);
+  return row.screen==='new'?'New '+title:title+', '+row.screen;
+ }
+ function details(row,title,times,average,extra){
+  const total=times.reduce((sum,[,n])=>sum+n,0);
   const bars=times.map(([part,n])=>{
    const bar=ui.el('span','table-bar',[],{'aria-hidden':true});
    bar.style.setProperty('--share',(total?n/total*100:0)+'%');
    return ui.el('p','',[part+' · '+duration(n),bar]);
   });
-  const queries=row.queries.toLocaleString(undefined,{maximumFractionDigits:1});
-  ui.dialog({title:name(row.label),body:[
+  ui.dialog({title,body:[
    ui.el('p','field-hint','Usually '+duration(row.p50)+' · slow 5% '+duration(row.p95)+' · max '+duration(row.max)),
-   ui.el('p','field-hint','Average time per call'),...bars,
-   ui.el('p','field-hint',queries+(row.queries===1?' database query':' database queries')+' per call on average. '+row.errors.toLocaleString()+(row.errors===1?' server error.':' server errors.'))]});
+   ui.el('p','field-hint',average),...bars,extra]});
  }
+ function callDetails(row){
+  const queries=row.queries.toLocaleString(undefined,{maximumFractionDigits:1});
+  details(row,name(row.label),[['Waiting for the write queue',row.wait],['Database',row.database],['Other server work',row.server_work]],'Average time per call',
+   ui.el('p','field-hint',queries+(row.queries===1?' database query':' database queries')+' per call on average. '+row.errors.toLocaleString()+(row.errors===1?' server error.':' server errors.')));
+ }
+ const screenDetails=row=>details(row,screenName(row),[['Network',row.network],['Server',row.server],['Drawing',row.drawing]],'Average time per opening');
  const causes={machine_busy:'The machine was busy with other work.',threads_busy:'Every request thread was in use.',database:'Most of the time went to the database.',server_work:'Most of the time went to other work in the server.'};
  const clock=at=>new Date(at).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
  const callCount=n=>n.toLocaleString()+(n===1?' call':' calls');
+ const openCount=n=>n.toLocaleString()+(n===1?' time':' times');
+ function rankedCard({title,rows,what,count,emptyText,rowName,countText,noun,openDetails}){
+  const columns=[{key:'label',title:what},{key:'count',title:count,num:true},{key:'p50',title:'Usual',num:true},{key:'p95',title:'Slow 5%',num:true},{key:'max',title:'Max',num:true}];
+  const list=ui.el('div',''),empty=ui.el('p','field-hint',emptyText),limit=20;
+  const phoneRow=r=>ui.el('li','',ui.listItem({title:rowName(r),onClick:()=>openDetails(r),
+   subtitle:countText(r.count)+' · usually '+duration(r.p50)+' · slow 5% '+duration(r.p95)}));
+  const paint=shown=>list.replaceChildren(isPhone()?(shown.length?ui.el('ul','list card-flush sum-list',shown.map(phoneRow)):empty):ui.table({columns,rows:shown,empty,cell:(r,c)=>{
+   if(c.key==='label')return ui.link({href:location.hash,label:rowName(r),quiet:true,onClick:e=>{e.preventDefault();openDetails(r)}});
+   return c.key==='count'?r.count.toLocaleString():duration(r[c.key]);
+  }}).el);
+  paint(rows.slice(0,limit));
+  const more=rows.length>limit?ui.button({label:'Show all '+rows.length.toLocaleString()+' '+noun,onClick:()=>{
+   paint(rows);more.remove();list.querySelectorAll('a,button')[limit]?.focus();
+  }}):null;
+  return ui.card({title,body:[list,more]});
+ }
  let seq=0;
  async function load(window){
   const current=++seq,active=()=>cur==='Performance'&&page.isConnected&&current===seq;
   body.replaceChildren(ui.skeleton({kind:'rows'}));
   let s;
-  try{s=await api('GET','/performance?window='+window)}catch(e){if(active()){body.replaceChildren();ui.formError(body).set(e.message)}return}
-  if(!active())return;
+  try{s=await api('GET','/performance?window='+window)}catch(e){if(active()){body.replaceChildren();ui.formError(body).set(e.message)}return false}
+  if(!active())return false;
   if(!s.available){body.replaceChildren(ui.banner({tone:'info',text:'Server timings are unavailable here.'}));return}
-  const columns=[{key:'label',title:'What'},{key:'count',title:'Count',num:true},{key:'p50',title:'Usual',num:true},{key:'p95',title:'Slow 5%',num:true},{key:'max',title:'Max',num:true}];
-  const calls=ui.el('div',''),empty=ui.el('p','field-hint','No calls in this period yet.'),limit=20;
-  const phoneRow=r=>ui.el('li','',ui.listItem({title:name(r.label),onClick:()=>details(r),
-   subtitle:callCount(r.count)+' · usually '+duration(r.p50)+' · slow 5% '+duration(r.p95)}));
-  const paintCalls=rows=>calls.replaceChildren(isPhone()?(rows.length?ui.el('ul','list card-flush sum-list',rows.map(phoneRow)):empty):ui.table({columns,rows,empty,cell:(r,c)=>{
-   if(c.key==='label')return ui.link({href:location.hash,label:name(r.label),quiet:true,onClick:e=>{e.preventDefault();details(r)}});
-   return c.key==='count'?r.count.toLocaleString():duration(r[c.key]);
-  }}).el);
-  paintCalls(s.calls.slice(0,limit));
-  const more=s.calls.length>limit?ui.button({label:'Show all '+callCount(s.calls.length),onClick:()=>{
-   paintCalls(s.calls);more.remove();calls.querySelectorAll('a,button')[limit]?.focus();
-  }}):null;
+  const screens=rankedCard({title:'Slowest screens',rows:s.screens||[],what:'Screen',count:'Opened',
+   emptyText:'No screens opened in this period yet.',rowName:screenName,countText:openCount,noun:'screens',openDetails:screenDetails});
+  const calls=rankedCard({title:'Slowest calls',rows:s.calls,what:'What',count:'Count',
+   emptyText:'No calls in this period yet.',rowName:r=>name(r.label),countText:callCount,noun:'calls',openDetails:callDetails});
   const moments=s.moments.map(m=>{
    const from=day(m.from),to=day(m.to);
    const time=from+', '+clock(m.from)+(m.from===m.to?'':' to '+(from===to?'':to+', ')+clock(m.to));
@@ -1349,9 +1448,9 @@ async function performancePage(){
     ui.el('p','field-hint',why.join(' ')),ui.el('p','field-hint','Affected: '+m.labels.map(name).join('; ')+'.')]);
   });
   const since=Date.parse(s.since)>Date.now()-hours[window]*3600000?ui.el('p','field-hint performance-since','Measuring since '+when(s.since)+'.'):null;
-  body.replaceChildren(...[since,ui.card({title:'Slowest calls',body:[calls,more]}),ui.card({title:'Slow moments',body:moments.length?ui.el('ul','',moments):ui.el('p','field-hint','No calls took a second or longer in this period.')})].filter(Boolean));
+  body.replaceChildren(...[since,screens,calls,ui.card({title:'Slow moments',body:moments.length?ui.el('ul','',moments):ui.el('p','field-hint','No calls took a second or longer in this period.')})].filter(Boolean));
  }
- await load('24h');
+ return load('24h');
 }
 
 // Build > Tests keeps a case as text (YAML) that people may write by hand. The few shapes a case uses are
@@ -1785,7 +1884,7 @@ async function connectorsPage(){
  const page=ui.el('div','');page.append(ui.pageHeader({title:'Connectors'}));main.replaceChildren(page);
  const active=()=>cur==='Connectors'&&page.isConnected;
  const say=s=>s?(/^\S*@/.test(s)?s:s.charAt(0).toUpperCase()+s.slice(1))+(/[.!?]$/.test(s)?'':'.'):s;
- const s=await api('GET','/connectors');if(!active())return;
+ const s=await api('GET','/connectors');if(!active())return false;
  if(s.jobs){jobsCardView=backgroundJobsCard(s.jobs,s.available);page.append(jobsCardView.card);paintJobs(s.jobs);
   if(location.hash===backgroundJobsUrl)jobsCardView.card.scrollIntoView({block:'start'});}
  if(!s.available)page.append(ui.banner({tone:'info',text:s.note||'Connectors need the Keelson server and cannot run here.'}));
@@ -2067,7 +2166,7 @@ async function removeCalendarSetting(path,label,active){
 async function calendarsPage(){
  const page=ui.el('div','',ui.pageHeader({title:'Calendars'}));
  main.replaceChildren(page);
- if(!canSeeCalendars()){page.append(calendarLine('Your access does not include calendar settings.'));return}
+ if(!canSeeCalendars()){page.append(calendarLine('Your access does not include calendar settings.'));return false}
  const active=()=>cur==='Calendars'&&page.isConnected;
  const owner=can('owner'),admin=owner||!!me.sees_all_data,zone=meta.app?.timezone;
  const note=ui.el('div',''),decisions=ui.el('div',''),aliases=ui.el('div','');
@@ -2091,7 +2190,8 @@ async function calendarsPage(){
  }
  accounts.card.hidden=true;
  if(events)events.card.hidden=true;
- try{await refresh()}catch(e){if(active())loadError.set(calendarError(e,'Reload Calendars to try again.'))}
+ try{await refresh()}catch(e){if(active())loadError.set(calendarError(e,'Reload Calendars to try again.'));return false}
+ if(!active())return false;
 }
 function calendarAccountsCard(ctx){
  const {owner,active}=ctx,table=ui.el('div',''),flow=ui.el('div',''),errors=ui.el('div',''),error=ui.formError(errors);
@@ -3263,7 +3363,7 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
    // started from another record (`create_from`): the record and its line are saved in one batch, all or nothing
    else{const r=opts.start?(await api('POST','/batch',{operations:opts.start.batch.operations.map((o,i)=>i?o:Object.assign({},o,{body:b}))})).results[0].body:await api('POST','/records/'+ent,b);dirty=false;
     // a new record opens on its own page (with its lines, if it has some); a new line goes back to its header
-    if(modal)done();else{history.replaceState(null,'','#/'+ent+'/'+encodeURIComponent(r.id));lastHash=location.hash;await openRecord(ent,r.id);ui.toast('Created')}}}
+    if(modal)done();else{history.replaceState(null,'','#/'+ent+'/'+encodeURIComponent(r.id));await route();ui.toast('Created')}}}
   catch(er){fail(er)}})};
  // a move: the lifecycle field to where it leads, with the fields it asks for (its `inputs`) and any edits
  async function move(t){formError.clear();const ins=(t.inputs||[]).filter(k=>fields[k]);let extra={},msg='',prev={};
@@ -3274,7 +3374,7 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
    const b=held?{}:await collect();if(!b)return;delete b[lc.field];Object.assign(b,extra,{[lc.field]:t.to});if(rec.version!=null)b.version=rec.version;
    try{await save('PATCH',recordPath(ent,rec.id),b);dirty=false;if(modal)done();else{await openRecord(ent,rec.id);ui.toast((t.title||t.name)+': done')}return}
    catch(er){if(!ins.length){fail(er);return}msg=er.err||er.message}}}
- if(!page.active()||page[slot+'Form']!==run)return;
+ if(!page.active()||page[slot+'Form']!==run)return false;
  page[slot+'Loading']=false;
  if(!modal)page.queuedEmail=!!queuedEmail;
  fm.addEventListener('input',()=>{dirty=true});fm.addEventListener('change',()=>{dirty=true});
@@ -3418,7 +3518,7 @@ async function gallery(){side.replaceChildren(head('Keelson'),foot());if(!can('o
   if(!x.empty){const d=$('div');for(const n of x.entities)d.append(ui.chip({label:n}));body.append(d)}
   c.onclick=()=>ui.busy(c,async()=>{er.replaceChildren();try{await api('POST','/workspace',{template:x.id});await start()}catch(e){ui.formError(er).set(e.message)}});g.append(c)}
  main.replaceChildren(ui.pageHeader({title:'Start a workspace'}),ui.el('p','field-hint','Choose a template, or start from an empty workspace.'),g,er)}
-async function start(){try{const sr=await fetch(A+'/auth/state',{redirect:'manual'});if(sr.type==='opaqueredirect'&&gateSignIn())return;const st=await sr.json();if(st.dev){}else if(!st.claimed)await setupAdmin(st.setup_code_required);else if(!st.signed_in)await signIn();me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner();if(meta.setup)return gallery();summaryViews=[];calendarViews=[];calZones.clear();try{const views=(await api('GET','/views')).items||[];summaryViews=views.filter(v=>!v.layout);calendarViews=views.filter(v=>v.layout==='calendar')}catch(e){}if(can('build'))try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){}await startLive();if(!liveSignedOut)poll();if(meta.app&&meta.app.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>el.content=meta.app.theme_color);const n=Object.keys(meta.entities);
+async function start(){try{const sr=await fetch(A+'/auth/state',{redirect:'manual'});if(sr.type==='opaqueredirect'&&gateSignIn())return;const st=await sr.json();screenTiming.session(st.signed_in===true);if(st.dev){}else if(!st.claimed)await setupAdmin(st.setup_code_required);else if(!st.signed_in)await signIn();me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner();if(meta.setup)return gallery();summaryViews=[];calendarViews=[];calZones.clear();try{const views=(await api('GET','/views')).items||[];summaryViews=views.filter(v=>!v.layout);calendarViews=views.filter(v=>v.layout==='calendar')}catch(e){}if(can('build'))try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){}await startLive();if(!liveSignedOut)poll();if(meta.app&&meta.app.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>el.content=meta.app.theme_color);const n=Object.keys(meta.entities);
  if(!n.length){cur=null;nav();main.replaceChildren($('h2',0,'Empty workspace'),$('p',{className:'mut'},'No entities yet. Open Contract to add them yourself, or connect an AI client (see Connect) and ask it to propose your app. Changes go live when you approve them.'));return}
  if(!liveSignedOut)route();seedInbox();inboxRefresh.wake()}catch(e){if(!navigator.onLine||e instanceof TypeError||/offline/.test(e.message)){ui.appBanner('off',offlineBanner);const b=$('button',{className:'p'},'Try again');b.onclick=()=>location.reload();main.replaceChildren($('h2',0,'You\u2019re offline'),$('p',{className:'mut'},'This app shows only what the server sends; nothing is kept on this device. Connect, then try again.'),b);return}main.textContent='Failed to load: '+e.message}}
 // Installable: the service worker keeps the shell, so the app opens and can say it is offline.
@@ -3430,7 +3530,7 @@ function poll(){if(!meta||meta.setup||document.hidden||locked||liveSignedOut)ret
 setInterval(poll,60000);document.addEventListener('visibilitychange',poll);
 document.getElementById('bell').onclick=()=>go('#/Notifications');document.getElementById('find').onclick=()=>palette();
 // a link inside the app: '#/Entity/id' opens that record
-async function openUrl(u){const m=/^\/?(#\/.*)$/.exec(u||'');if(await leaveOk()){dirty=false;go(m?m[1]:'#/Notifications')}}
+async function openUrl(u){const m=/^\/?(#\/.*)$/.exec(u||''),waited=dirty;if(await leaveOk()){dirty=false;go(m?m[1]:'#/Notifications',waited)}}
 // The contract this screen draws from, read again (after this person applies or rolls back a change).
 async function reloadMeta(){meta=await api('GET','/meta');try{me=await api('GET','/whoami')}catch(e){}}
 // A newer screen or contract is live. Refresh drops the kept copy of the page first: the service worker
@@ -3622,7 +3722,7 @@ let live,liveSignedOut=false,screen,dayTimer,lastInput=Date.now(),localDay=new D
 function liveVisible(){return live&&!document.hidden&&!locked&&!liveSignedOut}
 function stopLive(){live?.signOut();live=null;clearTimeout(dayTimer);inboxRefresh.clear();screen?.work.clear()}
 function showLiveSignIn(){
- if(liveSignedOut)return;liveSignedOut=true;
+ if(liveSignedOut)return;liveSignedOut=true;screenTiming.session(false);
  if(locked)return;
  ui.appBanner('live-signin',{text:'Sign in again to receive updates.',action:ui.button({label:'Sign in',onClick:async()=>{if(await leaveOk()){dirty=false;location.assign('/?signin='+Date.now()+location.hash)}}})});
 }
@@ -3803,12 +3903,12 @@ async function notificationsPage(){
  const pager=()=>{more.replaceChildren();if(!st.done)more.append(ui.button({label:st.phase==='unread'?'Show more':'Show earlier',kind:'ghost',onClick:load}));empty()};
  let shown=[];
  const load=async()=>{if(working)return;working++;let j;
-  try{j=await api('GET',query(st.phase,st.off))}catch(e){er.set(e.message);return}finally{working--}if(!active())return;
+  try{j=await api('GET',query(st.phase,st.off))}catch(e){er.set(e.message);return false}finally{working--}if(!active())return false;
   depth[st.phase]+=NOTICE_PAGE;shown.push(...j.items.map(n=>[n,st.phase]));
   unread=st.unread=j.unread;st.read=j.read;paintCount();header();for(const n of j.items)list.append(row(n,st.phase));
   if(j.more)st.off+=j.items.length;else if(st.phase==='unread'&&j.read){st.phase='read';st.off=0}else st.done=true;
   snapshot=[st.unread,st.read,st.phase,st.off,st.done,shown.slice()];pager()};
- header();main.replaceChildren(head,errors,ui.card({flush:true,body:[list,none,more]}));await load();
+ header();main.replaceChildren(head,errors,ui.card({flush:true,body:[list,none,more]}));if(await load()===false)return false;
  livePageReady(page,async()=>{
   const entries=[];let counts,phase='unread',off=0,done=false;
   for(const kind of ['unread','read']){
@@ -3839,7 +3939,7 @@ async function filesPage(){
  const page=ui.el('div',''),er=ui.el('div',''),host=ui.el('div','');page.append(ui.pageHeader({title:'Files'}),er);main.replaceChildren(page);
  const active=()=>cur==='Files'&&page.isConnected,st={q:'',type:'',kind:'',sort:'-at',off:0},LIM=50;
  const query=()=>{const p=new URLSearchParams({sort:st.sort,limit:String(LIM),offset:String(st.off)});for(const k of ['q','type','kind'])if(st[k])p.set(k,st[k]);return'/files?'+p};
- let first;try{first=await api('GET',query())}catch(e){if(active())ui.formError(er).set(e.message);return}if(!active())return;
+ let first;try{first=await api('GET',query())}catch(e){if(active())ui.formError(er).set(e.message);return false}if(!active())return false;
  const search=ui.input({type:'search',placeholder:'Search by name, record or document type'});
  // the same three choices inline on a wide screen, or in a sheet from a Filter button on a phone (as record lists do)
  const pick=(label,options,k,blankLabel)=>{const s=ui.select({options,value:st[k],blank:!!blankLabel,blankLabel});s.control.onchange=()=>{st[k]=s.control.value;st.off=0;paintCount();load()};return ui.field({label,control:s}).el};
@@ -3919,7 +4019,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
  dialog.result.then(()=>{seq++;clearTimeout(tm)});
  function draw(){ul.replaceChildren();items.forEach((x,i)=>{const li=$('li',{id:'pr'+i});li.setAttribute('role','option');li.setAttribute('aria-selected',String(i===sel));li.append($('span',0,x.t),$('small',0,x.k));li.onmousedown=e=>{e.preventDefault();sel=i;pickIt()};ul.append(li)});
   inp.setAttribute('aria-activedescendant',items.length?'pr'+sel:'');const c=ul.children[sel];if(c)c.scrollIntoView({block:'nearest'})}
- async function pickIt(){const x=items[sel];if(!x)return;close();if(await leaveOk()){dirty=false;go(x.h)}}
+ async function pickIt(){const x=items[sel];if(!x)return;const waited=dirty;close();if(await leaveOk()){dirty=false;go(x.h,waited)}}
  const menu=[];const walk=(a,p)=>{for(const x of a){if(x.entity)menu.push({t:x.title,k:p||'List',h:'#/'+x.entity});else walk(x.items||[],(p?p+' / ':'')+x.title)}};walk(meta.menu||menuEntities().map(([n])=>({entity:n,title:etitle(n)})),'');
  for(const p of(inbox.can?['Approvals']:[]).concat(['Notifications','Files','Settings','Assets','Connect'],can('owner')?['Remote','Performance']:[]).concat(can('build')?['Changes','Contract','Backups'].concat(can('owner')||connectorEntities().length?['Connectors']:[]):[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
  for(const v of calendarViews)menu.push({t:v.label||v.name,k:'Calendar',h:calHref(v)});

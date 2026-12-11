@@ -1938,7 +1938,8 @@ navigations in the background, and offers Reload when new HTML is available.
 | `GET /api/v1/automations`, `GET /api/v1/automations/runs?status=` | automations and their runs (see Automations) |
 | `GET /api/v1/live?since=<cursor>` | check for changed entity types the caller may read, the caller's unread notifications, the contract version and build. Keep the returned cursor and reload on `reset: true`. Use scope. |
 | `GET /api/v1/live/stream` | native Server-Sent Events with the same payload and the cursor as event ID. Resume with `Last-Event-ID` or `since`. Fall back to the JSON check on 429 or on hosts that return 501. |
-| `GET /api/v1/performance?window=24h` | owner scope. Server timings, slow calls and observed causes. Windows `1h`, `24h` (default) and `7d`. HTTP MCP: `performance_status`. |
+| `GET /api/v1/performance?window=24h` | owner scope. Screen and server timings, slow calls and observed causes. Windows `1h`, `24h` (default) and `7d`. HTTP MCP: `performance_status`. |
+| `POST /api/v1/performance/screens` | Report up to 20 screen openings per batch. Same-origin browser session at any scope. API keys and OAuth credentials receive 403. |
 
 Record ids may hold any character an old system used (`cat_adobe:MYR`,
 `a/b`, `100%`, accented letters): always percent-encode the id as a path
@@ -3043,6 +3044,11 @@ Open **Account → Performance** as an owner, or have the AI agent call
 slowdown, `24h` for the last day, or `7d` to look for a pattern. Check
 `since` to see how much history exists. If `available` is false, check the
 native server that answers the app's requests.
+
+Start with `screens` and find the slow opening. Compare its average `network`,
+`server` and `drawing` times. If most of the time is network, check the
+connection or tunnel. If most is server time, look at `calls` and `moments`.
+If most is drawing, check how much the screen shows on opening.
 
 Find the time in `moments`. Compare its labels with `calls` (usual time
 `p50`, slow-tail time `p95`, maximum and count) and `slow_calls` (individual

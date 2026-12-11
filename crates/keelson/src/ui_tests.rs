@@ -214,7 +214,7 @@ fn ui_primitives_use_tokens_and_no_inline_styles() {
 
 #[test]
 fn ui_component_gallery_is_opt_in() {
-    assert!(UI.contains("if(n==='_gallery'&&ls.get('keelson.dev')==='1'){componentGallery();return}"));
+    assert!(UI.contains("if(n==='_gallery'&&ls.get('keelson.dev')==='1'){screenTiming.open();componentGallery();return}"));
     let pages = UI.split_once("const PAGES=").unwrap().1.split_once(';').unwrap().0;
     assert!(!pages.contains("_gallery"));
     let gallery = UI.split_once("function componentGallery(){").unwrap().1
@@ -255,7 +255,7 @@ fn ui_no_native_dialogs() {
 
 #[test]
 fn ui_overlay_navigation_and_layers() {
-    assert!(UI.contains("history.replaceState(null,'',lastHash);if(leaving)return;if(!await leaveOk())return;dirty=false;location.hash=target"));
+    assert!(UI.contains("screenTiming.cancel();history.replaceState(null,'',lastHash);if(leaving)return;if(!await leaveOk())return;dirty=false;screenTiming.skip(target);location.hash=target"));
     assert!(UI.contains("aria-modal"));
     assert!(UI.contains("el.inert=top?el!==top.el"));
     assert!(UI.contains("e.key==='Tab'"));
@@ -509,6 +509,24 @@ fn ui_offers_a_refresh_when_a_newer_screen_or_contract_is_live() {
     // the menu's foot names the contract version; applying or rolling back a change reads it again
     assert!(UI.contains("side.append(foot(me.version,me.contract_version))"));
     assert!(!UI.contains("meta=await api('GET','/meta');show("), "after a change, me is read again too");
+}
+
+#[test]
+fn ui_performance_leads_with_screen_openings_and_shares_the_ranked_list() {
+    let page = UI.split_once("async function performancePage()").unwrap().1.split_once("// Build > Tests").unwrap().0;
+    assert!(page.contains("body.replaceChildren(...[since,screens,calls,"));
+    assert_eq!(page.matches("=rankedCard({").count(), 2);
+    for part in ["title:'Slowest screens'", "what:'Screen',count:'Opened'", "No screens opened in this period yet.",
+        "limit=20", "ui.listItem({", "ui.table({", " · usually ", " · slow 5% ",
+        "['Network',row.network]", "['Server',row.server]", "['Drawing',row.drawing]"] {
+        assert!(page.contains(part), "missing performance UI: {part}");
+    }
+    let collection = UI.split_once("const screenTiming=").unwrap().1.split_once("const can=").unwrap().0;
+    for part in ["requestAnimationFrame(()=>requestAnimationFrame(", "fetch(A+'/performance/screens'", "keepalive:true",
+        "setTimeout(send,10000)", "'pagehide'", "'visibilitychange'", "Server-Timing"] {
+        assert!(collection.contains(part), "missing screen collection: {part}");
+    }
+    assert!(!collection.contains("api("));
 }
 
 #[test]
@@ -931,7 +949,7 @@ fn ui_audit_log_list_is_drawn_after_it_loads() {
     // the Audit log is a list that is not an entity, so that check must let it through
     // (it once stayed on the loading skeleton for good)
     let show = UI.split_once("async function show(n,q)").unwrap().1.split_once("// One record on its own page").unwrap().0;
-    assert!(show.contains("if(!p.active()||(n!=='Audit'&&!meta.entities[n]))return;\n render()}"));
+    assert!(show.contains("if(!p.active()||(n!=='Audit'&&!meta.entities[n]))return false;\n return render()}"));
     assert!(!show.contains("if(cur!==n||!meta.entities[n])return;"), "Audit is never stopped by the entity check");
 }
 
@@ -1051,10 +1069,11 @@ fn ui_honours_a_connector_entitys_marks() {
 fn ui_calendar_views_have_their_own_route_and_use_the_view_endpoint() {
     assert!(UI.contains("summaryViews=views.filter(v=>!v.layout)"));
     assert!(UI.contains("calendarViews=views.filter(v=>v.layout==='calendar')"));
-    let route = UI.split_once("async function route(){").unwrap().1.split_once("function firstEntity()").unwrap().0;
-    let calendar = route.find("if(n==='Calendar'&&id){const view=calendarViews.find(v=>v.name===id);if(view){await calendarPage(view,q);return}}").unwrap();
-    assert!(calendar < route.find("if(!meta.entities[n])").unwrap());
-    assert!(route.contains("if(id)return openRecord(n,id==='new'?null:id)"));
+    let route = UI.split_once("async function route(").unwrap().1.split_once("function firstEntity()").unwrap().0;
+    let calendar = route.find("n==='Calendar'&&id&&calendarViews.find(v=>v.name===id)").unwrap();
+    assert!(calendar < route.find("Object.hasOwn(meta.entities,n)").unwrap());
+    assert!(route.contains("view?calendarPage(view,q)"));
+    assert!(route.contains("id?openRecord(n,id==='new'?null:id)"));
     let nav = UI.split_once("function nav(){").unwrap().1.split_once("// Lists come one page").unwrap().0;
     assert!(nav.contains("current:v===currentCal") && nav.contains("holds(x.items)"));
     assert!(nav.contains("if(!holds(tree,v.on))calItem(v,side)"));

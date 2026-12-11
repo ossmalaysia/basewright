@@ -135,7 +135,7 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
     if scope >= Scope::Owner {
         t.push(tool("connector_restart_jobs", "Ask the background worker to run a tick now, starting a replacement if the old thread has exited. If a tick is still running, the request waits for it to finish. Check connector_status to see progress.", json!({}), &[], false, false));
         t.push(tool("backup_now", "Run an encrypted backup using saved settings.", json!({}), &[], false, false));
-        t.push(tool("performance_status", "Read server timings, the slowest calls and the observed causes of slow moments. Owner scope.",
+        t.push(tool("performance_status", "Read the slowest screens and server calls and the observed causes of slow moments. Owner scope.",
             json!({"window": {"type": "string", "enum": ["1h", "24h", "7d"], "default": "24h"}}), &[], true, false));
         t.push(tool("list_people", "List the accounts that can sign in (admin only, read only): each has name (the sign-in name a `user` field holds), role (its access: use, build or owner), created_at and roles (the app roles from the contract, which decide what records and fields the person can see and change). Roles are changed by an admin in Settings > People, not here and not on a record.", json!({}), &[], true, false));
         t.push(tool("connector_settings", "Update settings for a connector entity. Set send_from to the list of addresses it may send from.",

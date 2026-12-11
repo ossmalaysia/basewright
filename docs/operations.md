@@ -69,13 +69,15 @@ MCP, key rotation, the file format and recovery instructions.
 Open **Account → Performance** or read `GET /api/v1/performance?window=24h`.
 The AI agent can call `performance_status` over HTTP MCP with the same optional
 `window` (`1h`, `24h`, or `7d`, default `24h`). Each surface requires owner
-scope. The server sets the timing fields. Callers only choose the range to
-read. The response contains no record contents, record IDs, search terms,
-query strings or SQL.
+scope. Callers choose the range to read. The response contains no person
+names, record contents, record IDs, search terms, query strings or SQL.
 
 - `available` is false on hosts without a timing store. `since` is the UTC
   time when measurement began. `cores` and `threads` describe the server's
   capacity.
+- `screens` lists up to 100 screens by descending p95. Each row has `screen`,
+  `name`, `count`, approximate `p50` and `p95`, and `max`. The `network`,
+  `server` and `drawing` fields are averages in milliseconds.
 - `calls` lists up to 100 calls by descending p95. Each row has a safe
   `label`, `kind`, optional `entity`, `background` flag, `count`, HTTP 5xx
   `errors`, approximate `p50` and `p95`, and `max`. `wait`, `database`,
@@ -104,6 +106,34 @@ the server drops measurements so it can keep answering requests.
 `performance.json` is saved atomically every five minutes and on orderly
 stop, beside the SQLite database or beside the contract for PostgreSQL. A
 missing or damaged file starts a new history.
+
+The screen sends openings to `POST /api/v1/performance/screens` as an object
+with a `screens` array. Each entry has `screen`, `name`, `total`, `network`,
+`server` and `drawing`. Any signed-in person can send it with a same-origin
+browser session. API keys and OAuth credentials receive 403, including those
+used by the AI agent over MCP. Requests without sign-in receive 401. The body
+may contain up to 20 entries and be at most 16 KB. Times must be finite and
+non-negative and are clamped to 60,000 ms. `list`, `record` and `new` use a
+contract entity name, `calendar` uses a contract calendar view name, and
+`page` uses a built-in page name. Unknown names are silently dropped with
+the same 204 response as accepted entries.
+
+Screen timings use their own slots and the same retention and percentiles as
+calls. Each slot keeps up to 400 screen labels. The store keeps aggregate
+counts and times, with no person names, record IDs or URLs. Reporting opens
+no records, writes nothing to the database, skips the write queue, and stays
+out of `calls`. A host without a store accepts valid reports and discards them.
+
+Native API answers carry `Server-Timing: app;dur=<milliseconds>` with one
+decimal, including the time spent waiting for the write queue. The live stream
+and 401 answers omit the header. For a screen, total starts at navigation (at
+page load for the first screen) and ends two animation frames after the page
+function completes. Waiting is the union of the API call spans contained in
+that opening, with live checks excluded. The server share is the sum of the
+reported server durations, each capped at its call's length, divided by the
+sum of all those call lengths. Multiply waiting by that share for server time.
+The rest of waiting is network time, and total minus waiting is drawing time.
+A call with no timing header contributes its length and zero server time.
 
 ## Connectors
 

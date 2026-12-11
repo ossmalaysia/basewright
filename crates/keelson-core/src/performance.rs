@@ -1,6 +1,55 @@
 use crate::{auth::{Actor, Scope}, ApiErr};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{cell::RefCell, sync::Arc};
+
+pub const SCREENS_PATH: &str = "/api/v1/performance/screens";
+pub const SCREEN_BODY_LIMIT: usize = 16 * 1024;
+pub const SCREEN_BATCH_LIMIT: usize = 20;
+const PAGES: &[&str] = &[
+    "Summaries", "Changes", "Contract", "Tests", "Automations", "Assets", "Connect", "Settings",
+    "Backups", "Performance", "Connectors", "Calendars", "Remote", "Notifications", "Approvals", "Files", "Audit",
+];
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Screen { List, Record, New, Calendar, Page }
+
+impl Screen {
+    pub fn as_str(self) -> &'static str {
+        match self { Self::List => "list", Self::Record => "record", Self::New => "new", Self::Calendar => "calendar", Self::Page => "page" }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "list" => Self::List, "record" => Self::Record, "new" => Self::New, "calendar" => Self::Calendar,
+            "page" => Self::Page, _ => return None,
+        })
+    }
+
+    fn knows(self, name: &str, contract: &Value) -> bool {
+        match self {
+            Self::List | Self::Record | Self::New => contract["entities"].get(name).is_some(),
+            Self::Calendar => contract["views"].get(name).is_some_and(|view| view["layout"] == "calendar"),
+            Self::Page => PAGES.contains(&name),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenTiming {
+    pub screen: Screen,
+    pub name: String,
+    pub total: f64,
+    pub network: f64,
+    pub server: f64,
+    pub drawing: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenBatch { screens: Vec<ScreenTiming> }
 
 #[derive(Clone, Copy)]
 pub enum Window { Hour, Day, Week }
@@ -13,6 +62,7 @@ impl Window {
 
 pub trait Host: Send + Sync {
     fn status(&self, window: Window) -> Value;
+    fn record_screens(&self, _screens: Vec<ScreenTiming>) {}
 }
 
 thread_local! {
@@ -20,6 +70,35 @@ thread_local! {
 }
 
 pub fn set_host(host: Option<Arc<dyn Host>>) { HOST.with(|h| *h.borrow_mut() = host); }
+
+pub(crate) fn record_screens(body: &[u8], contract: &Value) -> Result<(), ApiErr> {
+    if body.len() > SCREEN_BODY_LIMIT {
+        return Err((413, "too_large", "the request is larger than 16 KB".into(), None));
+    }
+    let wrong_shape = || (400, "bad_request", "expected a screens array of screen names and times".into(), Some("screens".into()));
+    let value: Value = serde_json::from_slice(body).map_err(|_| wrong_shape())?;
+    let entries = value.get("screens").and_then(Value::as_array).ok_or_else(wrong_shape)?;
+    if entries.len() > SCREEN_BATCH_LIMIT {
+        return Err((400, "bad_request", "send at most 20 screen timings".into(), Some("screens".into())));
+    }
+    if !entries.iter().all(|entry| entry.get("screen").is_some_and(Value::is_string)) {
+        return Err(wrong_shape());
+    }
+    let mut batch: ScreenBatch = serde_json::from_value(value).map_err(|_| wrong_shape())?;
+    for entry in &mut batch.screens {
+        for time in [&mut entry.total, &mut entry.network, &mut entry.server, &mut entry.drawing] {
+            if !time.is_finite() || *time < 0.0 {
+                return Err((400, "bad_request", "screen times must be finite and non-negative".into(), Some("screens".into())));
+            }
+            *time = (*time).min(60_000.0);
+        }
+    }
+    batch.screens.retain(|entry| entry.screen.knows(&entry.name, contract));
+    HOST.with(|h| {
+        if let Some(host) = h.borrow().as_ref() { host.record_screens(batch.screens); }
+    });
+    Ok(())
+}
 
 pub fn status(actor: &Actor, window: Option<&Value>) -> Result<Value, ApiErr> {
     crate::need(actor, Scope::Owner)?;
@@ -101,7 +180,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
         _ => return Some(Label::other()),
     };
     let (shape, kind, ent) = match (method, p) {
-        (_, ["performance"] | ["live", "stream"]) => return None,
+        (_, ["performance"] | ["performance", "screens"] | ["live", "stream"]) => return None,
         ("GET", ["live"]) => {
             let mut label = Label::new(format!("{method} /api/v1/live"), "rest", None);
             label.background = true;
@@ -168,6 +247,18 @@ mod tests {
     use super::*;
 
     fn contract() -> Value { json!({"entities": {"Widget": {}}, "views": {"ByYear": {}}}) }
+
+    #[test]
+    fn screen_page_allowlist_matches_the_ui() {
+        let ui = include_str!("../../../ui/index.html");
+        let pages = ui.split_once("const PAGES={").unwrap().1.split_once("};").unwrap().0;
+        let mut expected: Vec<_> = pages.split(',').map(|page| page.split_once(':').unwrap().0.trim()).collect();
+        expected.push("Audit");
+        expected.sort_unstable();
+        let mut actual = PAGES.to_vec();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn labels_only_keep_route_words_and_contract_names() {

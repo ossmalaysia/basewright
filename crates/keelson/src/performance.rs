@@ -1,4 +1,4 @@
-use keelson_core::{iso, performance::{self, Host, Label, Window}, unix_millis};
+use keelson_core::{iso, performance::{self, Host, Label, Screen, ScreenTiming, Window}, unix_millis};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ const LABELS: usize = 400;
 const SLOW_CALLS: usize = 500;
 const SLOW_US: u64 = 1_000_000;
 const PENDING: usize = 4096;
+const PENDING_SCREEN_BATCHES: usize = PENDING / performance::SCREEN_BATCH_LIMIT;
 const BUCKETS: usize = 120;
 
 pub fn path(contract: &str, db: &str) -> PathBuf {
@@ -88,12 +89,16 @@ impl Default for Totals {
 
 impl Totals {
     fn add(&mut self, sample: &Sample) {
-        self.count = self.count.saturating_add(1);
         self.errors = self.errors.saturating_add(u64::from((500..600).contains(&sample.status)));
         self.queries = self.queries.saturating_add(sample.queries);
-        let hits = &mut self.histogram[bucket(sample.times.total)];
+        self.add_times(sample.times.values());
+    }
+
+    fn add_times(&mut self, times: [u64; 5]) {
+        self.count = self.count.saturating_add(1);
+        let hits = &mut self.histogram[bucket(times[0])];
         *hits = hits.saturating_add(1);
-        for (i, us) in sample.times.values().into_iter().enumerate() {
+        for (i, us) in times.into_iter().enumerate() {
             self.sum[i] = self.sum[i].saturating_add(us);
             self.max[i] = self.max[i].max(us);
         }
@@ -128,15 +133,62 @@ impl Totals {
             "wait": average(wait), "database": average(database), "server_work": average(total.saturating_sub(wait).saturating_sub(database)),
             "core": average(core), "held": average(held), "queries": self.queries as f64 / self.count as f64})
     }
+
+    fn screen_answer(&self, (screen, name): &ScreenLabel, p95: u64) -> Value {
+        let average = |us| ms(us) / self.count as f64;
+        let [_, network, server, drawing, _] = self.sum;
+        json!({"screen": screen.as_str(), "name": name, "count": self.count,
+            "p50": ms(self.percentile(50)), "p95": ms(p95), "max": ms(self.max[0]),
+            "network": average(network), "server": average(server), "drawing": average(drawing)})
+    }
 }
 
-type Labels = HashMap<Label, Totals>;
-type Slots = BTreeMap<u64, Arc<Labels>>;
+type ScreenLabel = (Screen, String);
+type Labels<K = Label> = HashMap<K, Totals>;
+type Slots<K = Label> = BTreeMap<u64, Arc<Labels<K>>>;
 
 fn bounded_label(labels: &Labels, label: Label) -> Label {
     // Leave room for overflow and for the background refresh even in a busy slot.
     let room = labels.len() < LABELS - 2 || (labels.len() == LABELS - 2 && labels.keys().any(|l| l.background));
     if room || label.background || labels.contains_key(&label) { label } else { Label::other() }
+}
+
+fn bounded_screen(labels: &Labels<ScreenLabel>, label: ScreenLabel) -> Option<ScreenLabel> {
+    (labels.len() < LABELS || labels.contains_key(&label)).then_some(label)
+}
+
+fn expire_slots<K: Clone + Ord + std::hash::Hash>(recent: &mut Slots<K>, hours: &mut Slots<K>, now: u64,
+    bound: impl Fn(&Labels<K>, K) -> Option<K>) {
+    let week_ago = now.saturating_sub(WEEK);
+    let fine_cutoff = slot(now.saturating_sub(25 * HOUR), SLOT);
+    while let Some((&at, _)) = recent.first_key_value().filter(|(at, _)| **at < fine_cutoff) {
+        let Some(old) = recent.remove(&at) else { break };
+        if at.saturating_add(SLOT) <= week_ago { continue; }
+        let labels = Arc::make_mut(hours.entry(slot(at, HOUR)).or_default());
+        let mut old: Vec<_> = old.iter().collect();
+        old.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        for (label, totals) in old {
+            if let Some(label) = bound(labels, label.clone()) {
+                labels.entry(label).or_default().merge(totals);
+            }
+        }
+    }
+    hours.retain(|&at, _| at.saturating_add(HOUR) > week_ago);
+}
+
+fn ranked<K: Clone + Ord + std::hash::Hash>(recent: &Slots<K>, hours: &Slots<K>, from: u64, now: u64, window: Window,
+    include: impl Fn(&K) -> bool, answer: impl Fn(&Totals, &K, u64) -> Value) -> Vec<Value> {
+    let mut totals: Labels<K> = HashMap::new();
+    let recent = recent.range(slot(from, SLOT)..=slot(now, SLOT));
+    let hours = hours.range(slot(from, HOUR)..=slot(now, HOUR));
+    for (_, labels) in recent.chain(hours.filter(|_| matches!(window, Window::Week))) {
+        for (label, count) in labels.iter().filter(|(label, _)| include(label)) {
+            totals.entry(label.clone()).or_default().merge(count);
+        }
+    }
+    let mut ranked: Vec<_> = totals.iter().map(|(label, total)| (total.percentile(95), label, total)).collect();
+    ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    ranked.into_iter().take(100).map(|(p95, label, total)| answer(total, label, p95)).collect()
 }
 
 #[derive(Clone, Default)]
@@ -149,13 +201,16 @@ struct History {
     threads: usize,
     recent: Slots,
     hours: Slots,
+    recent_screens: Slots<ScreenLabel>,
+    screen_hours: Slots<ScreenLabel>,
     activity: BTreeMap<u64, Activity>,
     slow: VecDeque<Call>,
 }
 
 impl History {
     fn new(since: u64, cores: usize, threads: usize) -> Self {
-        Self { since, cores, threads, recent: BTreeMap::new(), hours: BTreeMap::new(), activity: BTreeMap::new(), slow: VecDeque::new() }
+        Self { since, cores, threads, recent: BTreeMap::new(), hours: BTreeMap::new(),
+            recent_screens: BTreeMap::new(), screen_hours: BTreeMap::new(), activity: BTreeMap::new(), slow: VecDeque::new() }
     }
 
     fn activity(&mut self, at: u64, peak: usize, load: Option<f64>) {
@@ -185,39 +240,25 @@ impl History {
         let week_ago = now.saturating_sub(WEEK);
         self.activity.retain(|&at, _| at.saturating_add(SLOT) > week_ago);
         self.slow.retain(|call| call.at >= week_ago);
-        let fine_cutoff = slot(now.saturating_sub(25 * HOUR), SLOT);
-        while let Some((&at, _)) = self.recent.first_key_value().filter(|(at, _)| **at < fine_cutoff) {
-            let Some(old) = self.recent.remove(&at) else { break };
-            if at.saturating_add(SLOT) <= week_ago { continue; }
-            let labels = Arc::make_mut(self.hours.entry(slot(at, HOUR)).or_default());
-            let mut old: Vec<_> = old.iter().collect();
-            old.sort_unstable_by_key(|(label, _)| *label);
-            for (label, totals) in old {
-                let label = bounded_label(labels, label.clone());
-                labels.entry(label).or_default().merge(totals);
-            }
-        }
-        self.hours.retain(|&at, _| at.saturating_add(HOUR) > week_ago);
+        expire_slots(&mut self.recent, &mut self.hours, now, |labels, label| Some(bounded_label(labels, label)));
+        expire_slots(&mut self.recent_screens, &mut self.screen_hours, now, bounded_screen);
+    }
+
+    fn record_screen(&mut self, at: u64, timing: ScreenTiming) {
+        let labels = Arc::make_mut(self.recent_screens.entry(slot(at, SLOT)).or_default());
+        let Some(label) = bounded_screen(labels, (timing.screen, timing.name)) else { return; };
+        let times = [timing.total, timing.network, timing.server, timing.drawing, 0.0].map(|ms| (ms * 1000.0).round() as u64);
+        labels.entry(label).or_default().add_times(times);
     }
 
     fn answer(&self, now: u64, window: Window) -> Value {
         let span = match window { Window::Hour => HOUR, Window::Day => 24 * HOUR, Window::Week => WEEK };
         let from = now.saturating_sub(span);
-        let mut totals: Labels = HashMap::new();
-        let recent = self.recent.range(slot(from, SLOT)..=slot(now, SLOT));
-        let hours = self.hours.range(slot(from, HOUR)..=slot(now, HOUR));
-        for (_, labels) in recent.chain(hours.filter(|_| matches!(window, Window::Week))) {
-            for (label, count) in labels.iter() {
-                totals.entry(label.clone()).or_default().merge(count);
-            }
-        }
-        let mut ranked: Vec<_> = totals.iter().filter(|(label, _)| !label.background)
-            .map(|(label, total)| (total.percentile(95), label, total)).collect();
-        ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-        let calls: Vec<_> = ranked.into_iter().take(100).map(|(p95, label, total)| total.answer(label, p95)).collect();
+        let calls = ranked(&self.recent, &self.hours, from, now, window, |label| !label.background, Totals::answer);
+        let screens = ranked(&self.recent_screens, &self.screen_hours, from, now, window, |_| true, Totals::screen_answer);
         let slow: Vec<_> = self.slow.iter().rev().filter(|c| (from..=now).contains(&c.at)).collect();
         json!({"available": true, "window": window.as_str(), "since": iso(self.since), "cores": self.cores, "threads": self.threads,
-            "calls": calls, "slow_calls": slow.iter().take(100).map(|call| call.answer()).collect::<Vec<_>>(), "moments": self.moments(&slow)})
+            "screens": screens, "calls": calls, "slow_calls": slow.iter().take(100).map(|call| call.answer()).collect::<Vec<_>>(), "moments": self.moments(&slow)})
     }
 
     fn moments(&self, slow: &[&Call]) -> Vec<Value> {
@@ -274,17 +315,17 @@ fn numbers<const N: usize>(value: &Value) -> Option<[u64; N]> {
     Some(out)
 }
 
-fn save_slots(slots: &Slots) -> Value {
+fn save_slots<K>(slots: &Slots<K>, label_value: impl Fn(&K) -> Value) -> Value {
     Value::Array(slots.iter().map(|(at, labels)| {
         let labels: Vec<_> = labels.iter().map(|(label, t)| {
             let histogram: Vec<_> = t.histogram.iter().enumerate().filter(|(_, n)| **n != 0).collect();
-            json!([save_label(label), t.count, t.errors, t.queries, t.sum, t.max, histogram])
+            json!([label_value(label), t.count, t.errors, t.queries, t.sum, t.max, histogram])
         }).collect();
         json!([at, labels])
     }).collect())
 }
 
-fn read_slots(value: &Value, width: u64) -> Option<Slots> {
+fn read_slots<K: Eq + std::hash::Hash>(value: &Value, width: u64, read_key: impl Fn(&Value) -> Option<K>) -> Option<Slots<K>> {
     value.as_array()?.iter().map(|entry| {
         let at = entry[0].as_u64()?;
         let rows = entry[1].as_array()?;
@@ -298,10 +339,16 @@ fn read_slots(value: &Value, width: u64) -> Option<Slots> {
             let totals = Totals { count: row[1].as_u64()?, errors: row[2].as_u64()?, queries: row[3].as_u64()?,
                 sum: numbers(&row[4])?, max: numbers(&row[5])?, histogram };
             if totals.count == 0 || totals.errors > totals.count { return None; }
-            Some((read_label(&row[0])?, totals))
-        }).collect::<Option<Labels>>()?;
+            Some((read_key(&row[0])?, totals))
+        }).collect::<Option<Labels<K>>>()?;
         Some((at, Arc::new(labels)))
     }).collect()
+}
+
+fn save_screen((screen, name): &ScreenLabel) -> Value { json!([screen.as_str(), name]) }
+
+fn read_screen(value: &Value) -> Option<ScreenLabel> {
+    Some((Screen::parse(value[0].as_str()?)?, value[1].as_str()?.into()))
 }
 
 impl History {
@@ -312,7 +359,8 @@ impl History {
         }).collect();
         let activity: Vec<_> = self.activity.iter().map(|(at, a)| json!([at, a.peak, a.load, a.threads_busy, a.machine_busy])).collect();
         let file = json!({"version": 1, "since": self.since, "cores": self.cores, "threads": self.threads,
-            "recent": save_slots(&self.recent), "hours": save_slots(&self.hours), "slow": slow, "activity": activity});
+            "recent": save_slots(&self.recent, save_label), "hours": save_slots(&self.hours, save_label), "slow": slow, "activity": activity,
+            "screens": {"recent": save_slots(&self.recent_screens, save_screen), "hours": save_slots(&self.screen_hours, save_screen)}});
         crate::remote_access::write_private(path, &file.to_string())
     }
 
@@ -335,8 +383,12 @@ impl History {
         let cores = usize::try_from(value["cores"].as_u64()?).ok()?;
         let threads = usize::try_from(value["threads"].as_u64()?).ok()?;
         if cores == 0 || threads == 0 { return None; }
-        Some(Self { since: value["since"].as_u64()?, cores, threads, recent: read_slots(&value["recent"], SLOT)?,
-            hours: read_slots(&value["hours"], HOUR)?, activity, slow: slow.into() })
+        let (recent_screens, screen_hours) = match value.get("screens") {
+            Some(screens) => (read_slots(&screens["recent"], SLOT, read_screen)?, read_slots(&screens["hours"], HOUR, read_screen)?),
+            None => (Slots::new(), Slots::new()),
+        };
+        Some(Self { since: value["since"].as_u64()?, cores, threads, recent: read_slots(&value["recent"], SLOT, read_label)?,
+            hours: read_slots(&value["hours"], HOUR, read_label)?, recent_screens, screen_hours, activity, slow: slow.into() })
     }
 
     fn load(path: &Path) -> Result<Self, &'static str> {
@@ -350,13 +402,15 @@ impl History {
 }
 
 struct Pending { at: u64, started: u64, started_active: usize, sample: Sample, active: usize, load: Option<f64> }
+type PendingScreens = (u64, Vec<ScreenTiming>);
 
-struct State { history: History, pending: mpsc::Receiver<Pending> }
+struct State { history: History, pending: mpsc::Receiver<Pending>, screens: mpsc::Receiver<PendingScreens> }
 
 pub struct Store {
     path: PathBuf,
     state: Mutex<State>,
     pending: mpsc::SyncSender<Pending>,
+    screens: mpsc::SyncSender<PendingScreens>,
     active: AtomicUsize,
     load: AtomicU64,
     save_lock: Mutex<()>,
@@ -394,7 +448,8 @@ impl Store {
         history.threads = threads;
         history.expire(now());
         let (pending, rx) = mpsc::sync_channel(PENDING);
-        Self { path, state: Mutex::new(State { history, pending: rx }), pending, active: 0.into(),
+        let (screens, screen_rx) = mpsc::sync_channel(PENDING_SCREEN_BATCHES);
+        Self { path, state: Mutex::new(State { history, pending: rx, screens: screen_rx }), pending, screens, active: 0.into(),
             load: f64::NAN.to_bits().into(), save_lock: Default::default(), now }
     }
 
@@ -444,10 +499,13 @@ impl Store {
 
     fn update<T>(&self, f: impl FnOnce(&mut History) -> T) -> Option<T> {
         let mut state = self.state.lock().ok()?;
-        let State { history, pending } = &mut *state;
+        let State { history, pending, screens } = &mut *state;
         for p in pending.try_iter().take(PENDING) {
             history.activity(p.started, p.started_active, None);
             history.record(p.at, p.sample, p.active, p.load);
+        }
+        for (at, batch) in screens.try_iter().take(PENDING_SCREEN_BATCHES) {
+            for timing in batch { history.record_screen(at, timing); }
         }
         history.expire((self.now)());
         Some(f(history))
@@ -464,6 +522,10 @@ impl Store {
 impl Host for Store {
     fn status(&self, window: Window) -> Value {
         self.update(|history| history.clone()).map_or_else(performance::unavailable, |history| history.answer((self.now)(), window))
+    }
+
+    fn record_screens(&self, screens: Vec<ScreenTiming>) {
+        let _ = self.screens.try_send(((self.now)(), screens));
     }
 }
 
@@ -609,6 +671,28 @@ mod tests {
     }
 
     #[test]
+    fn screen_slots_fold_expire_and_keep_the_slowest_labels_first() {
+        let mut history = History::new(NOW - WEEK, 2, 4);
+        let old = slot(NOW - 26 * HOUR, HOUR);
+        for i in 0..=LABELS {
+            history.record_screen(old, ScreenTiming { screen: Screen::List, name: format!("Widget{i}"),
+                total: i as f64, network: i as f64, server: 0.0, drawing: 0.0 });
+        }
+        assert_eq!(history.recent_screens[&old].len(), LABELS);
+        let before = history.answer(NOW, Window::Week);
+        assert_eq!(before["screens"].as_array().unwrap().len(), 100);
+        assert_eq!(before["screens"][0]["max"], (LABELS - 1) as f64);
+        assert_eq!(before["calls"], json!([]));
+        assert_eq!(before["moments"], json!([]));
+        history.expire(NOW);
+        assert!(history.recent_screens.is_empty());
+        assert_eq!(history.answer(NOW, Window::Week), before);
+        assert_eq!(history.answer(NOW, Window::Day)["screens"], json!([]));
+        history.expire(old + WEEK + HOUR);
+        assert!(history.screen_hours.is_empty());
+    }
+
+    #[test]
     fn moments_group_neighbouring_slots_and_use_observations() {
         let mut history = History::new(NOW - HOUR, 4, 3);
         let mut blocked = sample(list(), 2 * SLOW_US);
@@ -651,7 +735,22 @@ mod tests {
     }
 
     fn fixture(store: &Arc<Store>) -> Server {
-        let yaml = "app: {name: example}\nentities:\n  Widget:\n    fields:\n      name: {type: text}\n";
+        let yaml = r#"
+app: {name: example}
+entities:
+  Widget:
+    fields:
+      name: {type: text}
+      starts_on: {type: date}
+views:
+  schedule:
+    on: Widget
+    layout: calendar
+    calendar: {date: starts_on, label: [name]}
+  totals:
+    on: Widget
+    measures: {count: "count()"}
+"#;
         let (db, contract) = crate::test_support::open(yaml);
         auth::ensure(&db).unwrap();
         let app = keelson_core::App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
@@ -668,6 +767,196 @@ mod tests {
         crate::answer_in_core(req, server, queue, store, &crate::Runner::Inline, |_| unreachable!())
     }
     fn body(out: &Response) -> Value { serde_json::from_slice(&out.body).unwrap() }
+
+    fn screen_entry(screen: &str, name: &str) -> Value {
+        json!({"screen":screen, "name":name, "total":600.0, "network":210.0, "server":310.0, "drawing":80.0})
+    }
+
+    fn session(server: &Server, name: &str) -> String {
+        use keelson_core::users;
+        users::ensure(&server.app.db).unwrap();
+        users::create(&server.app.db, name, "test-password", Scope::Use).unwrap();
+        format!("{}={}", users::COOKIE, users::start_session(&server.app.db, name).unwrap())
+    }
+
+    fn screen_request(cookie: &str, data: Value) -> Request {
+        let mut req = request("POST", performance::SCREENS_PATH, data, "");
+        req.headers = vec![("Cookie".into(), cookie.into())];
+        req
+    }
+
+    #[test]
+    fn screen_reports_require_a_browser_session() {
+        use sha2::{Digest, Sha256};
+        let dir = Dir::new("performance-screen-auth");
+        let store = Arc::new(Store::new(dir.0.join("performance.json"), 2, 4, now));
+        let mut server = fixture(&store);
+        let cookie = session(&server, "private-test-person");
+        let report = json!({"screens":[screen_entry("list", "Widget")]});
+        let mut req = screen_request(&cookie, report.clone());
+        req.headers.clear();
+        assert_eq!(run(&mut server, &req, &store, None).status, 401);
+        server.dev = true;
+        req.headers.push(("Host".into(), "localhost".into()));
+        assert_eq!(run(&mut server, &req, &store, None).status, 401);
+        server.dev = false;
+        for scope in [Scope::Use, Scope::Build, Scope::Owner] {
+            let key = auth::create(&server.app.db, scope.as_str(), scope, &[]).unwrap();
+            let req = request("POST", performance::SCREENS_PATH, report.clone(), &key);
+            assert_eq!(run(&mut server, &req, &store, None).status, 403, "{scope:?}");
+        }
+        keelson_core::oauth::ensure(&server.app.db).unwrap();
+        let token = "kat_performance_test";
+        let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+        server.app.db.execute("INSERT INTO _oauth_tokens (hash, kind, actor, scope, expires) VALUES (?1, 'access', 'private-test-person', 'use', 9999999999)",
+            keelson_core::params![hash]).unwrap();
+        assert!(keelson_core::oauth::lookup(&server.app.db, token).is_some());
+        let mut oauth = request("POST", performance::SCREENS_PATH, report.clone(), token);
+        assert_eq!(run(&mut server, &oauth, &store, None).status, 403);
+        oauth.headers.push(("Cookie".into(), cookie.clone()));
+        assert_eq!(run(&mut server, &oauth, &store, None).status, 403);
+        for (name, value) in [("Origin", "https://other.example"), ("Sec-Fetch-Site", "cross-site")] {
+            let mut req = screen_request(&cookie, report.clone());
+            req.headers.push((name.into(), value.into()));
+            let out = run(&mut server, &req, &store, None);
+            assert_eq!(out.status, 403);
+            assert_eq!(body(&out)["error"]["code"], "cross_site");
+        }
+        assert_eq!(store.status(Window::Day)["screens"], json!([]));
+        let queue = WriteQueue::default();
+        let req = screen_request(&cookie, report);
+        assert!(!crate::needs_write_queue(&req, None));
+        let changes = |server: &Server| server.app.db.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0)).unwrap();
+        let before = changes(&server);
+        let out = run(&mut server, &req, &store, Some(&queue));
+        assert_eq!(out.status, 204);
+        assert!(out.body.is_empty());
+        assert_eq!(changes(&server), before);
+        let mut read = request("GET", "/api/v1/performance", Value::Null, "");
+        read.headers = req.headers.clone();
+        assert_eq!(run(&mut server, &read, &store, None).status, 403);
+        server.performance = None;
+        let out = server.handle(&req);
+        assert_eq!(out.status, 204);
+        assert_eq!(store.status(Window::Day)["screens"][0]["count"], 1);
+    }
+
+    #[test]
+    fn screen_reports_reject_bad_batches_before_recording_any_entries() {
+        let dir = Dir::new("performance-screen-input");
+        let store = Arc::new(Store::new(dir.0.join("performance.json"), 2, 4, now));
+        let mut server = fixture(&store);
+        let cookie = session(&server, "viewer");
+        let valid = screen_entry("list", "Widget");
+        let mut negative = valid.clone();
+        negative["network"] = json!(-1);
+        let mut wrong_kind = valid.clone();
+        wrong_kind["screen"] = json!({"list":null});
+        for bad in [json!({"screens": vec![valid.clone(); 21]}), json!([[valid.clone()]]), json!({"screens": {}}),
+            json!({"screens": [["list", "Widget", 4, 1, 2, 1]]}), json!({"screens": [wrong_kind]}),
+            json!({"screens": [valid.clone(), negative]}), json!({"screens": [screen_entry("wrong", "Widget")]}),
+            json!({"screens": [{"screen":"list", "name":"Widget", "total":"slow"}]}),
+            json!({"screens": [valid.clone()], "person":"extra"})] {
+            let out = run(&mut server, &screen_request(&cookie, bad), &store, None);
+            assert_eq!(out.status, 400);
+            assert_eq!(body(&out)["error"]["code"], "bad_request");
+        }
+        let mut req = screen_request(&cookie, Value::Null);
+        for number in ["1e309", "NaN", "Infinity"] {
+            req.body = format!(r#"{{"screens":[{{"screen":"list","name":"Widget","total":{number},"network":0,"server":0,"drawing":0}}]}}"#).into_bytes();
+            assert_eq!(run(&mut server, &req, &store, None).status, 400);
+        }
+        req.body = serde_json::to_vec(&json!({"screens":[valid]})).unwrap();
+        req.body.resize(performance::SCREEN_BODY_LIMIT + 1, b' ');
+        let out = run(&mut server, &req, &store, None);
+        assert_eq!(out.status, 413);
+        assert_eq!(body(&out)["error"]["code"], "too_large");
+        // A bounded transport read may end in the middle of a UTF-8 character.
+        *req.body.last_mut().unwrap() = 0xc3;
+        assert_eq!(run(&mut server, &req, &store, None).status, 413);
+        let status = store.status(Window::Day);
+        assert_eq!(status["screens"], json!([]));
+        assert_eq!(status["calls"], json!([]));
+    }
+
+    #[test]
+    fn screen_reports_keep_only_known_names_and_clamped_aggregates() {
+        let dir = Dir::new("performance-screen-history");
+        let file = dir.0.join("performance.json");
+        let store = Arc::new(Store::new(file.clone(), 2, 4, now));
+        let mut server = fixture(&store);
+        let person = "private-timing-person";
+        let cookie = session(&server, person);
+        let unknown = ["private-entity", "private-view", "private-page", "totals"];
+        let req = |screens| screen_request(&cookie, json!({"screens":screens}));
+        let mut clamped = screen_entry("list", "Widget");
+        for field in ["total", "network", "server", "drawing"] { clamped[field] = json!(100_000); }
+        let known = run(&mut server, &req(vec![clamped, screen_entry("record", "Widget"), screen_entry("new", "Widget"),
+            screen_entry("calendar", "schedule"), screen_entry("page", "Audit")]), &store, None);
+        let dropped = run(&mut server, &req(vec![screen_entry("list", unknown[0]), screen_entry("calendar", unknown[1]),
+            screen_entry("page", unknown[2]), screen_entry("calendar", unknown[3])]), &store, None);
+        assert_eq!((known.status, &known.body), (dropped.status, &dropped.body));
+        assert_eq!(known.status, 204);
+        assert!(known.body.is_empty());
+        let key = auth::create(&server.app.db, "owner", Scope::Owner, &[]).unwrap();
+        let answer = body(&run(&mut server, &request("GET", "/api/v1/performance", Value::Null, &key), &store, None));
+        assert_eq!(answer["calls"], json!([]));
+        assert_eq!(answer["screens"].as_array().unwrap().len(), 5);
+        assert_eq!(answer["screens"][0], json!({"screen":"list", "name":"Widget", "count":1, "p50":60_000.0,
+            "p95":60_000.0, "max":60_000.0, "network":60_000.0, "server":60_000.0, "drawing":60_000.0}));
+        let mcp = body(&run(&mut server, &request("POST", "/mcp", json!({"id":1,"method":"tools/call",
+            "params":{"name":"performance_status"}}), &key), &store, None));
+        let result: Value = serde_json::from_str(mcp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["screens"], answer["screens"]);
+        store.save();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        let loaded = Store::new(file, 2, 4, now);
+        assert_eq!(loaded.status(Window::Day), answer);
+        for forbidden in unknown.into_iter().chain([person]) {
+            assert!(!saved.contains(forbidden), "file kept {forbidden}");
+            assert!(!answer.to_string().contains(forbidden), "answer exposed {forbidden}");
+        }
+    }
+
+    #[test]
+    fn step_one_performance_file_keeps_its_call_history() {
+        let dir = Dir::new("performance-step-one");
+        let file = dir.0.join("performance.json");
+        let call_us = 250_000;
+        let old = json!({"version":1, "since":NOW-SLOT, "cores":2, "threads":4, "activity":[], "slow":[], "hours":[],
+            "recent":[[NOW, [[ ["GET /api/v1/records/Widget", "list", "Widget", false], 1, 0, 0,
+                [call_us,0,call_us,0,0], [call_us,0,call_us,0,0], [[bucket(call_us),1]] ]]] ]});
+        std::fs::write(&file, old.to_string()).unwrap();
+        let store = Store::new(file, 2, 4, now);
+        let status = store.status(Window::Day);
+        assert_eq!(status["since"], iso(NOW-SLOT));
+        assert_eq!(status["calls"][0]["label"], list().name);
+        assert_eq!(status["calls"][0]["count"], 1);
+        assert_eq!(status["calls"][0]["max"], 250.0);
+        assert_eq!(status["screens"], json!([]));
+    }
+
+    #[test]
+    fn server_timing_covers_api_responses_except_unauthorized_and_streams() {
+        let dir = Dir::new("performance-header");
+        let store = Arc::new(Store::new(dir.0.join("performance.json"), 2, 4, now));
+        let mut server = fixture(&store);
+        let key = auth::create(&server.app.db, "reader", Scope::Use, &[]).unwrap();
+        for (path, credential, status, present) in [("/api/v1/whoami", key.as_str(), 200, true),
+            ("/api/v1/whoami", "invalid", 401, false), ("/assets/icon.png", "", 200, false),
+            (keelson_core::live::STREAM_PATH, key.as_str(), 200, false)] {
+            let method = if path == keelson_core::live::STREAM_PATH { "HEAD" } else { "GET" };
+            let out = run(&mut server, &request(method, path, Value::Null, credential), &store, None);
+            assert_eq!(out.status, status, "{path}");
+            let header = out.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("Server-Timing"));
+            assert_eq!(header.is_some(), present, "{path}");
+            if let Some((_, value)) = header {
+                let ms = value.strip_prefix("app;dur=").unwrap();
+                let (whole, fraction) = ms.split_once('.').unwrap();
+                assert!(whole.parse::<u64>().is_ok() && fraction.len() == 1 && fraction.parse::<u8>().is_ok(), "{value}");
+            }
+        }
+    }
 
     #[test]
     fn rest_and_mcp_are_owner_only() {
@@ -752,14 +1041,18 @@ mod tests {
                 let key = auth::create(&server.app.db, "owner", Scope::Owner, &[]).unwrap();
                 let req = request("POST", "/api/v1/records/Widget", json!({"name":"sample"}), &key);
                 let out = run(&mut server, &req, &store, Some(&queue));
-                finished.send(out.status).unwrap();
+                let timing: f64 = out.headers.iter().find(|(name, _)| name == "Server-Timing").unwrap().1
+                    .strip_prefix("app;dur=").unwrap().parse().unwrap();
+                finished.send((out.status, timing)).unwrap();
             });
             let deadline = Instant::now() + Duration::from_secs(5);
             while queue.waiting.load(Relaxed) == 0 && Instant::now() < deadline { std::thread::yield_now(); }
             assert_eq!(queue.waiting.load(Relaxed), 1);
             assert_eq!(reply.recv_timeout(Duration::from_millis(1050)), Err(mpsc::RecvTimeoutError::Timeout));
             drop(held);
-            assert_eq!(reply.recv_timeout(Duration::from_secs(5)).unwrap(), 201);
+            let (status, timing) = reply.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(status, 201);
+            assert!(timing >= 1000.0, "Server-Timing omitted queue wait: {timing}");
         });
         let answer = store.status(Window::Hour);
         assert!(answer["calls"][0]["wait"].as_f64().unwrap() >= 1000.0);

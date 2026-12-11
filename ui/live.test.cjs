@@ -316,6 +316,7 @@ test('session sign-in clears and suppresses the live sign-in banner until update
       matchMedia:()=>({matches:false}),sessionStorage:{getItem:()=>null},
       fetch:async()=>++requests===1?{status:401}:{ok:true,json:async()=>'saved'},
       post:async()=>({name:'Alex'}),live:{stop(){stops++}},liveVisibility(){resumes++},
+      screenTiming:{start(){},end(){},session(){}},
       ui:{el:node,input:node,field:()=>({el:node()}),toolbar:node,button:node,card:node,busy:(button,fn)=>fn(),
         appBanner(id,opts){if(opts)banners.add(id);else banners.delete(id)},
         dialog(opts){dialog=opts;return {close(){dialog=null},pane:{querySelector:node}}},

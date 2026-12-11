@@ -635,7 +635,8 @@ fn parse_mcp(request: &keelson_core::http::Request) -> Option<Value> {
 
 fn needs_write_queue(request: &keelson_core::http::Request, message: Option<&Value>) -> bool {
     if matches!(request.method.as_str(), "GET" | "HEAD") || request.path.starts_with("/api/v1/remote-access/")
-        || request.path.starts_with("/api/v1/backups/") { return false; }
+        || request.path.starts_with("/api/v1/backups/")
+        || (request.method == "POST" && request.path == keelson_core::performance::SCREENS_PATH) { return false; }
     // Calendar writes are serialized by the calendar settings claim. The
     // provider calls run between short SQLite writes on this worker's connection.
     let mut path = request.path.trim_matches('/').split('/').map(keelson_core::path_decode);
@@ -648,6 +649,11 @@ fn needs_write_queue(request: &keelson_core::http::Request, message: Option<&Val
     !matches!(message.and_then(keelson_core::performance::mcp_tool),
         Some("backup_now" | "performance_status" | "calendar_status" | "calendar_events" | "calendar_preview"
             | "calendar_choices" | "calendar_set" | "calendar_remove"))
+}
+
+fn server_timing(path: &str, status: u16, micros: u64) -> Option<String> {
+    (status != 401 && path.starts_with("/api/v1/") && path != keelson_core::live::STREAM_PATH)
+        .then(|| format!("app;dur={:.1}", micros as f64 / 1000.0))
 }
 
 fn answer_in_core(request: &keelson_core::http::Request, core: &mut keelson_core::http::Server,
@@ -669,7 +675,7 @@ fn answer_in_core(request: &keelson_core::http::Request, core: &mut keelson_core
     let db_time = core.app.db.time();
     let queries = core.app.db.reads().queries;
     let core_start = std::time::Instant::now();
-    let response = if request.path == keelson_core::live::STREAM_PATH {
+    let mut response = if request.path == keelson_core::live::STREAM_PATH {
         core.handle_with_live(request, &mut accept)
     } else if let Some(message) = &message {
         core.handle_with_mcp(request, message)
@@ -692,6 +698,9 @@ fn answer_in_core(request: &keelson_core::http::Request, core: &mut keelson_core
         }
     }
     let total = micros(start.elapsed());
+    if let Some(value) = server_timing(&request.path, response.status, total) {
+        response.headers.push(("Server-Timing".into(), value));
+    }
     if response.status != 401 {
         let label = queued_label.filter(|l| l.kind != "other")
             .or_else(|| label(&request.method, &request.path, message.as_ref(), &core.app.contract));
@@ -714,7 +723,15 @@ fn answer(mut req: tiny_http::Request, core: &mut keelson_core::http::Server, ma
     let mut body = Vec::new();
     // a font asset may be larger than the cap (`assets::body_limit`)
     let limit = keelson_core::assets::body_limit(&core.app.contract, req.method().as_str(), &path, max_upload);
-    let too_big = req.body_length().map(|n| n as u64 > limit).unwrap_or(false) || {
+    let screen_report = req.method().as_str() == "POST" && path == keelson_core::performance::SCREENS_PATH;
+    let too_big = if screen_report {
+        // Read only enough for the core to reject the size after authentication.
+        let limit = keelson_core::performance::SCREEN_BODY_LIMIT as u64;
+        let _ = std::io::Read::read_to_end(&mut std::io::Read::take(req.as_reader(), limit + 1), &mut body);
+        false
+    } else if req.body_length().is_some_and(|n| n as u64 > limit) {
+        true
+    } else {
         let _ = std::io::Read::read_to_end(&mut std::io::Read::take(req.as_reader(), limit + 1), &mut body);
         body.len() as u64 > limit
     };
@@ -730,8 +747,12 @@ fn answer(mut req: tiny_http::Request, core: &mut keelson_core::http::Server, ma
                 resp = resp.with_header(h);
             }
         }
+        let total = performance::micros(start.elapsed());
+        if let Some(value) = server_timing(&path, 413, total) {
+            resp = resp.with_header(tiny_http::Header::from_bytes(&b"Server-Timing"[..], value.as_bytes()).unwrap());
+        }
         if let Some(label) = keelson_core::performance::label(req.method().as_str(), &path, None, &core.app.contract) {
-            let times = performance::Times { total: performance::micros(start.elapsed()), ..Default::default() };
+            let times = performance::Times { total, ..Default::default() };
             answering.record(performance::Sample { label, status: 413, times, queries: 0, holder: None });
         }
         let _ = req.respond(resp);
