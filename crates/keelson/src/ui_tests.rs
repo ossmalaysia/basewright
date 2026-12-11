@@ -18,7 +18,8 @@ fn ui_markdown_fields_render_safely_and_keep_the_source_editable() {
         assert!(markdown.contains(required), "Markdown is missing {required}");
     }
     for wiring in ["td.textContent=mdText(mdParse(s))", "format==='markdown'?mdText(mdParse(s))",
-        "return markdownInput(f,String(val))", "return markdownView(s,f.title||f.label||k)",
+        "return markdownInput(f,String(val))", "readVal(ent,k,f,v,true,inLabel)",
+        "if(f.format==='markdown'&&s)return live?mdRender(mdParse(s)):markdownView(s,f.title||f.label||k)",
         "d.format==='markdown'||", ".field-grid>.field:has(.md-editor){grid-column:1/-1",
         "i.closest('.md-editor')?.querySelector('[data-value=\"edit\"]').click()"] {
         assert!(UI.contains(wiring), "Markdown is missing {wiring}");
@@ -338,9 +339,14 @@ fn ui_record_preserves_read_layout_and_contract_sections() {
     for helper in ["pageHeader", "banner", "field", "actionBar", "formError", "busy"] {
         assert!(record.contains(&format!("ui.{helper}(")), "missing record helper: {helper}");
     }
-    assert!(record.contains("NEG.test(t.title||t.name||'')?'danger-secondary'"));
-    assert!(record.contains("fm.append(g,acts,xb)"));
+    assert!(record.contains("const negative=t=>[t.name,t.title,t.to].some(v=>NEG.test(v||''))"));
+    assert!(record.contains("const danger=negative(t)") && record.contains("kind:danger?'danger-secondary'"));
+    assert!(record.contains("if(modal)fm.append(g,acts)"));
     assert!(record.contains("actions:[acts],form:fm"));
+    assert!(record.contains("const liveFields=live?recordFields("));
+    assert!(record.contains("fm.append(g,xb,liveFields.el)"));
+    assert!(record.contains("ui.headerActions({primary:primaryButton,secondary:[...moveButtons,...tools],overflow:destructive})"));
+    assert!(record.contains("ui.saveBar({save:sv,") && record.contains("fm.append(bar.el)"));
 }
 
 #[test]
@@ -354,7 +360,13 @@ fn ui_record_inputs_and_lines_use_components() {
         assert!(fields.contains(rule), "missing long-text rule: {rule}");
     }
     assert!(UI.contains("readValue(f,picker||i,rec)"), "save the chosen ID, not the search label");
-    assert!(UI.contains("ks.files.filter(x=>x instanceof File)"), "upload dropped files too");
+    let collect = UI.split_once("// what the form sends: the fields that can be changed").unwrap().1
+        .split_once("const fail=er=>").unwrap().0;
+    for wiring in ["const uploaded=new WeakMap()", "async function collect()", "live?liveFields.changedValues()",
+        "if(x instanceof File)", "if(!uploaded.has(x))uploaded.set(x,(await upload(x)).id)",
+        "files.push(uploaded.get(x))", "b[k]=f.multiple?files:files[0]??null"] {
+        assert!(collect.contains(wiring), "missing dropped file upload wiring: {wiring}");
+    }
     assert!(UI.contains("copy.type='button'"), "phone Save must not also submit its clone");
     assert!(UI.contains(".action-bar-more>.btn,.action-bar-more>.menu-wrap{flex:1 1 0;min-width:0}"));
     let lines = UI.split_once("async function linesBox(").unwrap().1
@@ -396,9 +408,11 @@ fn ui_template_preview_uses_its_record_form_and_pdf_components() {
     }
     let form = UI.split_once("async function form(").unwrap().1
         .split_once("function askInputs(").unwrap().0;
-    assert!(form.contains("rec&&!modal&&sources.size?templatePreview("));
-    assert!(form.contains("if(preview)fm.append(preview.card)"));
-    assert!(form.contains("else main.replaceChildren(fm);\n  email?.load();preview?.load();ttl.textContent"));
+    assert!(form.contains("live=!!rec&&!modal"));
+    assert!(form.contains("live&&sources.size?templatePreview(ent,rec):null"));
+    assert!(form.contains("body=liveFields?.main||fm"));
+    assert!(form.contains("if(preview)body.append(preview.card)"));
+    assert!(form.contains("preview?.load()"));
     assert!(form.contains("source?templateSource(v,label.id)"));
     assert!(UI.contains("!x.draft_current&&x.preview_available!==false"));
     assert!(UI.contains("input.wrap='off'"));
@@ -936,7 +950,7 @@ fn ui_background_jobs_banner_card_and_record_notice_use_their_scoped_status() {
     let record = UI.split_once("function queuedEmailNotice").unwrap().1.split_once("// The fields a move asks for").unwrap().0;
     for part in ["Waiting · sending stalled", "r.$sending?.stalled_since", "r.$sending.queued_at", "tone:'warning'",
         "can('owner')?['Tell an admin or see '", "if(E.sends&&chip",
-        "if(stageChanged&&!editing&&!dirty&&!overlays.length)", "await openRecord(ent,rec.id,true)"] {
+        "if(stageChanged&&!editing&&!dirty&&!liveFields?.editing()&&!overlays.length){\n    fm.inert=true;try{await openRecord(ent,rec.id,true)}"] {
         assert!(record.contains(part), "missing {part}");
     }
     assert!(UI.contains("if(screen?.queuedEmail)screen.work.request()"));

@@ -3,9 +3,9 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const {section, recordSource, recordDom} = require('./record-test-support.cjs');
 const html = fs.readFileSync(`${__dirname}/index.html`, 'utf8');
 const source = html.split('// live-helpers:start\n')[1].split('\n// live-helpers:end')[0];
-const section=(start,end)=>html.slice(html.indexOf(start),html.indexOf(end,html.indexOf(start)));
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function harness(globals={}){
@@ -88,29 +88,27 @@ function transport(h){
 const delta=(cursor,props={})=>({cursor,reset:false,types:[],unread:0,contract_version:1,build:'screen',...props});
 
 function appHarness(record={id:'mail-1',stage:'SENDING',version:1}){
+  const {$,main,document}=recordDom();
   const banners=new Map(),overlays=[],reads=[],reopens=[];
   let workerUpdates=0,heldRead;
-  const node=()=>({children:[],isConnected:true,append(){},after(){},replaceWith(){},replaceChildren(){},
-    addEventListener(){},contains:()=>false,querySelector:()=>node(),querySelectorAll:()=>[]});
-  const main={...node(),scrollLeft:0,scrollTop:0,replaceChildren(child){
-    if(this.child)this.child.isConnected=false;
-    this.child=child;this.scrollTop=0;
-  }};
-  const document={hidden:false,getElementById:id=>banners.get(id)?.el,addEventListener(){}};
+  record={subject:'Status update',...record};
+  Object.assign(main,{scrollLeft:0,scrollTop:0});
+  const replaceChildren=main.replaceChildren.bind(main);
+  main.replaceChildren=(...nodes)=>{replaceChildren(...nodes);main.scrollTop=0};
+  Object.assign(document,{hidden:false,getElementById:id=>banners.get(id)?.el,addEventListener(){}});
   const paintBanner=(id,opts)=>{
     if(!opts)banners.delete(id);
     else banners.set(id,{...opts,el:{querySelector:()=>({textContent:opts.text}),closest:()=>null}});
   };
   const h=harness({
-    document,main,overlays,window:{scrollX:0,scrollY:0},location:{hash:'#/Mail/mail-1'},
+    document,main,overlays,window:{scrollX:0,scrollY:0,getSelection:()=>''},location:{hash:'#/Mail/mail-1'},
     navigator:{serviceWorker:{async getRegistration(){return {async update(){workerUpdates++}}}}},
-    meta:{entities:{Mail:{sends:true,send:{on:'approve'},fields:{},
+    meta:{entities:{Mail:{sends:true,send:{on:'approve'},fields:{subject:{type:'text',title:'Subject'}},
       lifecycle:{field:'stage',transitions:[{name:'approve',to:'SENDING'}]}}}},
     me:{contract_version:1},BUILD:'screen',cur:'Mail',lastHash:'#/Mail/mail-1',
-    $:node,ttl:{},labs:{},listState:{},etitle:n=>n,humanEnum:s=>s,can:()=>false,jobTime:t=>t,
-    ui:{el:node,chip:node,pageHeader:node,formError:node,button:opts=>opts,empty:node,banner:node,
-      actionBar:node,toneFor:()=>'',appBanner:paintBanner},
-    emailCard:()=>({card:node(),load(){}}),relatedCards:()=>null,listSequence:{invalidate(){}},
+    $,ttl:{},labs:{},listState:{},etitle:n=>n,ftitle:(_,k)=>k,fmt:(_,v)=>String(v),can:()=>false,jobTime:t=>t,
+    ICONS:{},NEG:/^delete/i,isPhone:()=>false,paintBanner,
+    emailCard:()=>({card:$('section'),load(){}}),templateSources:()=>new Set(),relatedCards:()=>null,listSequence:{invalidate(){}},
     async api(){return {...record}},
     async quietGet(url){reads.push(url);await heldRead;return {...record}},
     trackReopen:(...args)=>reopens.push(args),
@@ -118,11 +116,13 @@ function appHarness(record={id:'mail-1',stage:'SENDING',version:1}){
     inboxRefresh:{request(){},wake(){}},
   });
   h.run([
-    'let screen, ftimer, dayTimer, unread=0, locked=false, liveSignedOut=false, dirty=false;',
+    'let screen, ftimer, dayTimer, unread=0, locked=false, liveSignedOut=false, dirty=false, uiId=0;',
     'const live={pause(){},resume(){}}; const liveVisible=()=>!document.hidden;',
     'function setInterval(fn,ms){const tick=()=>{fn();setTimeout(tick,ms)};setTimeout(tick,ms)}',
     section('function recordPath(', 'function crumbs('),
-    section('function queuedEmailNotice(', '// The fields a move asks for'),
+    section('function queuedEmailNotice(', 'function sameFormValue('),
+    recordSource,
+    'ui.appBanner=paintBanner;',
     section('function poll(){', "document.getElementById('bell').onclick"),
     section('function liveScreen(', 'function liveInteraction('),
     section('function keepView(', 'function liveDay('),
@@ -289,7 +289,7 @@ test('a matching live hint refreshes a sending record within a second of the las
 
 test('editing, dirty forms, open dialogs and other record changes still offer Load latest',async()=>{
   for(const [setup,initial,stage] of [
-    ["form({id:'mail-1',stage:'SENDING',version:1},'Mail',null,null,{edit:true})",'SENDING','SENT'],
+    ['editing','SENDING','SENT'],
     ['dirty=true','SENDING','SENT'],
     ['overlays.push({})','SENDING','SENT'],
     ['screen.line={active:()=>true,blocked:()=>false,read:()=>{}}','SENDING','SENT'],
@@ -297,11 +297,20 @@ test('editing, dirty forms, open dialogs and other record changes still offer Lo
     ['','DRAFT','SENDING'],
   ]){
     const h=appHarness({id:'mail-1',stage:initial,version:1});
-    await h.open();await h.run(setup);
+    await h.open();
+    let editor;
+    if(setup==='editing'){
+      h.main.querySelector('.property-edit').click();
+      editor=h.main.querySelector('#f_subject');
+      assert.ok(editor?.closest('.inline-editor'));
+      assert.equal(h.document.activeElement,editor);
+      assert.equal(h.run('dirty'),false);
+    }else await h.run(setup);
     h.setRecord({stage,version:2});
     h.hint(['Mail']);await flush();
     assert.deepEqual(h.reopens,[],setup||initial);
-    assert.equal(h.banners.get('record-update')?.action?.label,'Load latest',setup||initial);
+    assert.equal(h.banners.get('record-update')?.action?.textContent,'Load latest',setup||initial);
+    if(editor)assert.equal(h.main.querySelector('#f_subject'),editor);
   }
 });
 

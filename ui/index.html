@@ -52,7 +52,7 @@
  /* component sizes (section 3 names these; never write the number) */
  --size-card-image:84px;--size-dot:6px;--size-check:18px;--size-counter:18px;--size-chip-h:22px;--size-avatar-sm:20px;--size-avatar-md:28px;--size-rail-tile:28px;
  --size-toggle-w:36px;--size-toggle-h:20px;--size-spinner:16px;--size-handle-w:36px;--size-handle-h:4px;--size-list-item:60px;
- --share:0%;--swipe-x:0px;--email-height:var(--space-8);--pdf-w:auto;--pdf-h:auto;--related-height:0px;--bar-w:3px;--bar-w-lg:4px;--banner-stack-h:0px}
+ --share:0%;--swipe-x:0px;--email-height:var(--space-8);--pdf-w:auto;--pdf-h:auto;--related-height:0px;--bar-w:3px;--bar-w-lg:4px;--banner-stack-h:0px;--inline-editor-h:auto}
 :root[data-theme=dark]{color-scheme:dark;
  --color-bg:#0f1217;--color-surface:#171b21;--color-surface-sunken:#1e232b;--color-surface-raised:#20262f;
  --color-overlay:rgba(0,0,0,.6);--color-hover:#232a34;--color-selected:var(--blue-900d);--color-paper:#ffffff;
@@ -237,6 +237,53 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .field-grid+.template-preview{margin-top:var(--space-4)}
 .edit-section{grid-column:1/-1;margin:0}
 .edit-section:not([open])>summary{margin-bottom:0}
+/* Live properties, field cards and save bar. */
+.record-layout{display:grid;grid-template-areas:'details' 'main';grid-template-columns:minmax(0,1fr);gap:var(--space-4);align-items:start}
+.record-main{grid-area:main;min-width:0}.record-details{grid-area:details;min-width:0}.record-details>.card{margin:0}
+@media (min-width:1024px){
+ #main:has(.record-layout){container-type:size}
+ .record-layout{grid-template-areas:'main details';grid-template-columns:minmax(0,1fr) calc(var(--measure-picker) + var(--space-5))}
+ .record-details{position:sticky;top:0}
+ .record-details>.card{max-height:100cqh;overflow-y:auto}
+}
+.property-list{margin:0}.property-group+.property-group{margin-top:var(--space-3)}.property-heading{margin:0 0 var(--space-1);color:var(--color-text-muted);font-size:var(--text-sm);font-weight:var(--weight-semibold)}
+summary.property-heading{cursor:pointer}.property-row{position:relative;display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:var(--space-2);align-items:center;min-height:var(--control-h-md);padding:var(--space-1) var(--space-2);padding-inline-end:calc(var(--control-h-md) + var(--space-1));border-bottom:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm)}
+.property-label{font-size:var(--text-sm);color:var(--color-text-muted);overflow-wrap:anywhere}.property-value{margin:0;min-width:0;text-align:right;overflow-wrap:anywhere}.property-value .chip{max-width:100%;height:auto;min-height:var(--size-chip-h);white-space:normal}
+.property-value .property-compact{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
+.property-row.is-editable{cursor:pointer}.btn.property-edit{position:absolute;inset-inline-end:0;top:50%;transform:translateY(-50%);opacity:0;color:var(--color-text-muted)}
+.property-row .property-edit:active:not(:disabled){transform:translateY(-50%)}.property-row:has(.property-edit:focus-visible){background:var(--color-hover)}.btn.property-edit:focus-visible{opacity:1}
+@media (hover:hover){.property-row.is-editable:hover{background:var(--color-hover)}.property-row:hover .property-edit{opacity:1}}
+.property-row.is-editing .property-value{text-align:start}.property-empty,.property-adds{color:var(--color-text-muted)}
+.property-row.is-editing:has(.file-control){grid-template-columns:minmax(0,1fr)}
+.property-changed{display:inline-block;width:var(--size-dot);height:var(--size-dot);margin-inline-start:var(--space-1);vertical-align:middle;border-radius:var(--radius-full);background:var(--color-accent)}
+.property-adds{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-3)}.property-add.btn[data-ui]{border:var(--border-w) dashed var(--color-border-input);border-radius:var(--radius-full);color:var(--color-text-muted);white-space:normal;height:auto}
+.record-text .card-body{white-space:pre-wrap;overflow-wrap:anywhere}.record-text .html-view,.record-text .html-editor,.record-text .inline-editor{white-space:normal}
+.record-text .html-view>.html-source{max-height:none;overflow:visible}.record-text .template-source{white-space:pre-wrap;overflow-wrap:anywhere}.record-text pre.template-source{margin:0}
+.record-text-edit.btn[data-ui]{font-size:var(--text-sm);color:var(--color-link);text-decoration:underline;padding-inline:var(--space-2)}
+.inline-editor .input.textarea{height:var(--inline-editor-h,auto);max-width:none;resize:none;overflow:hidden}.inline-clear{position:relative}
+.scan-input>.inline-clear{flex:1;min-width:0}
+.inline-clear>.btn,.ref-picker-inline>.ref-clear{position:absolute;inset-inline-end:var(--border-w);inset-block-start:var(--border-w)}
+.inline-clear>.btn.btn-icon,.ref-picker-inline>.ref-clear.btn-icon{height:calc(var(--control-h-md) - 2 * var(--border-w));min-height:0}
+.inline-clear>.input,.inline-clear .select,.ref-picker-inline:has(.ref-clear) :is(.input,.select){padding-inline-end:calc(var(--control-h-md) + var(--space-2))}
+.inline-clear .select-wrap>.icon,.ref-picker-inline:has(.ref-clear) .select-wrap>.icon{inset-inline-end:var(--control-h-md)}
+.inline-clear .select,.ref-picker-inline:has(.ref-clear) .select{padding-inline-end:calc(var(--control-h-md) + var(--icon-md) + var(--space-1))}
+.ref-picker-inline:has(.ref-browse)>.ref-clear{inset-inline-end:calc(var(--control-h-md) + var(--space-2) + var(--border-w))}
+.record-header .page-header-title{flex:0 1 auto;margin:0}.header-actions{margin-inline-start:auto;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.header-actions .menu{top:100%;bottom:auto}.header-menu-phone,.menu-item.header-item-phone{display:none}
+.save-bar{position:fixed;inset-inline-start:50%;transform:translateX(-50%);bottom:calc(max(var(--banner-stack-h), env(safe-area-inset-bottom)) + var(--space-3));z-index:var(--z-sticky);display:flex;align-items:center;gap:var(--space-2);width:max-content;max-width:calc(100% - 2 * var(--space-3));padding:var(--space-2) var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);box-shadow:var(--shadow-2);background:var(--color-surface-raised)}
+.save-bar-summary{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.save-bar-actions{display:flex;gap:var(--space-2);margin-inline-start:auto}
+.page:has(.save-bar:not([hidden])){padding-bottom:calc(var(--tap) + var(--space-7) + env(safe-area-inset-bottom))}
+@media (max-width:768px){
+ .btn.header-action-secondary{display:none}.header-menu-phone{display:inline-block}.menu-item.header-item-phone{display:flex}
+ .property-row,summary.property-heading{min-height:var(--tap)}summary.property-heading{align-content:center}
+ .property-row{padding-inline-end:var(--tap)}.btn.property-edit{opacity:1}
+ .inline-clear>.btn.btn-icon,.ref-picker-inline>.ref-clear.btn-icon{height:var(--tap);min-height:var(--tap);inset-block-start:0}
+ .inline-clear>.input,.ref-picker-inline:has(.ref-clear)>.input{padding-inline-end:var(--tap)}
+ .inline-clear .select,.ref-picker-inline:has(.ref-clear) .select{padding-inline-end:calc(var(--tap) + var(--icon-md) + var(--space-1))}
+ .inline-clear .select-wrap>.icon,.ref-picker-inline:has(.ref-clear) .select-wrap>.icon{inset-inline-end:var(--tap)}.ref-picker-inline:has(.ref-browse)>.ref-clear{inset-inline-end:calc(var(--tap) + var(--space-2) + var(--border-w))}
+ .save-bar{inset-inline:var(--space-3);transform:none;width:auto}
+ .save-bar-summary{white-space:normal;overflow-wrap:anywhere}
+}
 .template-preview .card-body{min-width:0;overflow-wrap:anywhere}
 .template-preview .card-body>div:empty,.template-preview-actions>[aria-live]:empty{display:none}
 .template-preview .form-row,.template-preview .toolbar,.template-preview .field-label,.template-preview .field-stack>ul{margin:0}
@@ -399,6 +446,7 @@ const ICONS={
  bell:'M5 16V9a7 7 0 0 1 14 0v7l2 2v1H3v-1zm4 4h6a3 3 0 0 1-6 0z',close:'M5 4l7 7 7-7 1 1-7 7 7 7-1 1-7-7-7 7-1-1 7-7-7-7z',
  'chevron-down':'M5 8l7 7 7-7 1 2-8 8-8-8z','chevron-right':'M8 4l8 8-8 8-2-2 6-6-6-6z','chevron-left':'M16 4l-8 8 8 8 2-2-6-6 6-6z',
  more:'M4 10a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm8 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm8 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4z',filter:'M3 4h18v2l-7 7v7l-4-2v-5L3 6z',plus:'M11 3h2v8h8v2h-8v8h-2v-8H3v-2h8z',check:'M3 12l2-2 5 5L20 5l2 2-12 12z',
+ pencil:'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0L15.13 5.12l3.75 3.75z',
  alert:'M12 2L1 22h22zm-1 6h2v7h-2zm0 9h2v2h-2z',info:'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1 4h2v2h-2zm0 4h2v8h-2z',lock:'M6 10V7a6 6 0 0 1 12 0v3h2v12H4V10zm2 0h8V7a4 4 0 0 0-8 0z',external:'M14 2h8v8h-2V6l-9 9-2-2 9-9h-4zM2 6h8v2H4v12h12v-6h2v8H2z',
  'sort-asc':'M12 3l6 6h-5v12h-2V9H6z','sort-desc':'M11 3h2v12h5l-6 6-6-6h5z',collapse:'M2 3h2v18H2zm14 1 2 2-6 6 6 6-2 2-8-8z',expand:'M2 3h2v18H2zm8 1 8 8-8 8-2-2 6-6-6-6z',file:'M4 2h10l6 6v14H4zm10 2v6h4V9zM7 13v2h10v-2zm0 4v2h10v-2z',user:'M12 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM3 22v-3a9 6 0 0 1 18 0v3z','arrow-right':'M13 3l9 9-9 9-2-2 6-6H2v-2h15l-6-6z'
 };
@@ -424,10 +472,69 @@ const ui={
  select({id,options=[],value='',blank=false,blankLabel='',disabled=false}={}){const s=ui.el('select','input select',[],{id});for(const[v,label]of [...(blank?[['',blankLabel]]:[]),...options])s.append(new Option(label,v));s.value=value;s.disabled=disabled;const w=ui.el('span','select-wrap',[s,ui.icon('chevron-down')]);w.control=s;return w},
  checkbox({id,label,checked=false,disabled=false}){const i=ui.el('input','check',[],{id,type:'checkbox'});i.checked=checked;i.disabled=disabled;const w=ui.el('label','check-label',[i,label]);w.control=i;return w},
  toggle({id,label,checked=false,disabled=false,onChange}){const b=ui.el('button','toggle',[],{id,type:'button',role:'switch','aria-label':label,'aria-checked':checked});b.disabled=disabled;const w=ui.el('label','toggle-label',[b,label]);b.onclick=()=>{checked=!checked;b.setAttribute('aria-checked',String(checked));onChange?.(checked)};w.control=b;return w},
- fileInput({id,multiple=false,accept='',maxMb,files=[],onChange}={}){const input=ui.el('input','file-input',[],{id,type:'file',accept}),list=ui.el('div','file-list');input.multiple=multiple;const hint=[accept,maxMb?'up to '+maxMb+' MB':''].filter(Boolean).join(', '),drop=ui.el('label','file-drop',[input,'Choose a file or drop it here',ui.el('span','field-hint',hint)]),el=ui.el('div','file-control',[drop,list]);let current=[...files];const paint=()=>{list.replaceChildren();for(const f of current){const name=f.name||f.label||'File',link=f.url?ui.link({href:f.url,label:name,onClick:e=>openFile(e,f.url,f)}):name;if(f.url)link.download=name;list.append(ui.el('div','file-row',[ui.icon('file'),link,ui.el('span','field-hint',f.size!=null?f.size+' bytes':''),ui.button({label:'Remove',kind:'danger-secondary',size:'sm',onClick:()=>{current=current.filter(x=>x!==f);paint();onChange?.(current)}})]))}};const change=fs=>{current=multiple?[...current.filter(f=>!(f instanceof File)),...fs]:[...fs].slice(0,1);input.value='';paint();onChange?.(current)};input.onchange=()=>{if(input.files.length)change(input.files)};input.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();input.click()}};drop.ondragover=e=>{e.preventDefault();drop.classList.add('is-active')};drop.ondragleave=()=>drop.classList.remove('is-active');drop.ondrop=e=>{e.preventDefault();drop.classList.remove('is-active');if(e.dataTransfer.files.length)change(e.dataTransfer.files)};paint();return{el,input,list}},
+ fileInput({id,multiple=false,accept='',maxMb,files=[],onChange,focusOnRemove=false}={}){const input=ui.el('input','file-input',[],{id,type:'file',accept}),list=ui.el('div','file-list');input.multiple=multiple;const hint=[accept,maxMb?'up to '+maxMb+' MB':''].filter(Boolean).join(', '),drop=ui.el('label','file-drop',[input,'Choose a file or drop it here',ui.el('span','field-hint',hint)]),el=ui.el('div','file-control',[drop,list]);let current=[...files];const paint=()=>{list.replaceChildren();for(const f of current){const name=f.name||f.label||'File',link=f.url?ui.link({href:f.url,label:name,onClick:e=>openFile(e,f.url,f)}):name;if(f.url)link.download=name;list.append(ui.el('div','file-row',[ui.icon('file'),link,ui.el('span','field-hint',f.size!=null?f.size+' bytes':''),ui.button({label:'Remove',kind:'danger-secondary',size:'sm',onClick:()=>{current=current.filter(x=>x!==f);if(focusOnRemove)input.focus();paint();onChange?.(current)}})]))}};const change=fs=>{current=multiple?[...current.filter(f=>!(f instanceof File)),...fs]:[...fs].slice(0,1);input.value='';paint();onChange?.(current)};input.onchange=()=>{if(input.files.length)change(input.files)};input.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();input.click()}};drop.ondragover=e=>{e.preventDefault();drop.classList.add('is-active')};drop.ondragleave=()=>drop.classList.remove('is-active');drop.ondrop=e=>{e.preventDefault();drop.classList.remove('is-active');if(e.dataTransfer.files.length)change(e.dataTransfer.files)};paint();return{el,input,list}},
  field({id='ui-field-'+(++uiId),label,required=false,hint,control,hideLabel=false}){const node=control.el||control,c=control.control||control.input||node,labelEl=ui.el('label',hideLabel?'field-label is-sr':'field-label',label,{for:id}),error=ui.el('p','field-error',[],{id:id+'-err',role:'alert',hidden:''}),el=ui.el('div','field',[labelEl,node]);c.id=id;if(required){labelEl.append(ui.el('span','field-req',' *',{'aria-hidden':true}));c.required=true;c.setAttribute('aria-required','true')}const described=[];if(hint){el.append(ui.el('p','field-hint',hint,{id:id+'-hint'}));described.push(id+'-hint')}described.push(id+'-err');el.append(error);c.setAttribute('aria-describedby',described.join(' '));return{el,get control(){return control.control||control.input||c},setError(msg){const c=this.control;error.replaceChildren();error.hidden=!msg;el.classList.toggle('is-invalid',!!msg);c.setAttribute('aria-invalid',String(!!msg));if(msg)error.append(ui.icon('alert','sm'),' '+msg)}}},
  formError(container){const e=ui.banner({tone:'danger',text:''});e.hidden=true;container.append(e);return{set(msg){e.querySelector('.banner-text').textContent=msg;e.hidden=false;e.scrollIntoView({block:'nearest'})},clear(){e.hidden=true}}},
  card({title,actions=[],body=[],flush=false,full=false,footer}={}){const c=ui.el('section','card'+(flush?' card-flush':'')+(full?' card-full':''));if(title||actions.length)c.append(ui.el('div','card-header',[ui.el('h3','card-title',title||''),...actions]));c.append(ui.el('div','card-body',body));if(footer)c.append(ui.el('div','card-footer',footer));return c},
+ propertyLabel({label,required,changed}){return[label,required?ui.el('span','field-req',' *',{'aria-hidden':true}):null,changed?ui.el('span','property-changed',[],{role:'img','aria-label':'Unsaved change'}):null]},
+ propertyRow({label,value,required,changed,editing,onEdit}){
+  const button=onEdit?ui.iconButton({icon:'pencil',label:'Edit '+label,onClick:onEdit}):null;
+  button?.classList.add('property-edit');
+  const el=ui.el('div','property-row'+(editing?' is-editing':button?' is-editable':''),[
+   ui.el('dt','property-label',ui.propertyLabel({label,required,changed})),ui.el('dd','property-value',[value,button])]);
+  if(button)el.onclick=e=>{if(!e.target.closest('a,button')&&!window.getSelection()?.toString())button.click()};
+  return{el,button};
+ },
+ propertyCard({label,value,required,changed,onEdit}){
+  const button=onEdit?ui.button({label:'Edit',kind:'ghost',size:'sm',onClick:onEdit}):null;
+  if(button){button.classList.add('record-text-edit');button.setAttribute('aria-label','Edit '+label)}
+  const el=ui.card({title:ui.propertyLabel({label,required,changed}),actions:button?[button]:[],body:value,full:true});
+  el.classList.add('record-text');return{el,button};
+ },
+ addProperty({label,onClick}){const b=ui.button({label:'+ '+label,size:'sm',kind:'ghost',onClick});b.classList.add('property-add');return b},
+ inlineEditor({field,clear=true,label,onKeep,onCancel,onChange}){
+  const el=ui.el('div','inline-editor',field.el,{tabindex:-1}),input=field.control;
+  if(clear){
+   const control=input.parentElement.classList.contains('select-wrap')?input.parentElement:input;
+   const wrap=ui.el('div','inline-clear'),button=ui.iconButton({icon:'close',label:'Clear '+label,onClick:()=>{
+    input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();
+   }});
+   if(input.tagName==='SELECT'&&![...input.options].some(o=>o.value==='')){
+    const value=input.value,option=new Option('','');option.hidden=true;input.prepend(option);input.value=value;
+   }
+   control.replaceWith(wrap);wrap.append(control,button);
+  }
+  let resize;
+  if(input.tagName==='TEXTAREA'){
+   const grow=()=>{if(!input.getClientRects().length)return;input.style.setProperty('--inline-editor-h','auto');
+    input.style.setProperty('--inline-editor-h',(input.scrollHeight+input.offsetHeight-input.clientHeight)+'px');
+   };
+   input.addEventListener('input',grow);
+   // Only observe the width: the textarea's own height changes when it grows.
+   let width;
+   resize=new ResizeObserver(entries=>{const next=entries[0].contentRect.width;if(width!==next){width=next;grow()}});
+   resize.observe(input);
+   el.addEventListener('focusin',grow);
+  }
+  el.addEventListener('input',onChange);el.addEventListener('change',onChange);
+  el.addEventListener('focusout',e=>{if(!el.contains(e.relatedTarget))onKeep(false)});
+  el.addEventListener('keydown',e=>{
+   if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();onCancel()}
+  },true);
+  el.addEventListener('keydown',e=>{
+   if(e.key!=='Enter'||e.isComposing||e.defaultPrevented||e.target!==field.control||e.target.type==='file'||(e.target.tagName==='TEXTAREA'&&!e.ctrlKey&&!e.metaKey))return;
+   e.preventDefault();onKeep(true);
+  });
+  return{el,dispose:()=>resize?.disconnect()};
+ },
+ saveBar({save,onDiscard,always=false}){
+  const summary=ui.el('span','save-bar-summary',[],{role:'status'}),discard=ui.button({label:'Discard',kind:'ghost',onClick:onDiscard});
+  const el=ui.el('div','save-bar',[summary,ui.el('div','save-bar-actions',[discard,save])],{role:'region','aria-label':'Save changes'});
+  const update=names=>{const n=names.length;el.hidden=!always&&!n;summary.hidden=!n;
+   const message=n?n+' unsaved '+(n===1?'change':'changes')+' · '+names.join(', '):'';
+   if(summary.textContent!==message)summary.textContent=summary.title=message;
+  };update([]);return{el,update};
+ },
  banner({tone='info',title,text='',action,icon,id,onClose}={}){return ui.el('div','banner banner-'+tone,[ui.icon(icon||(tone==='danger'||tone==='warning'?'alert':'info')),ui.el('div','banner-content',[title?ui.el('div','banner-title',title):null,ui.el('p','banner-text',text)]),onClose?ui.el('div','banner-actions',[action,ui.iconButton({icon:'close',label:'Dismiss banner',onClick:onClose})]):action],{id,role:tone==='danger'?'alert':'status'})},
  dialog({title,body=[],actions=[],size='md',dismissible=true,layer='dialog',id,preview=false,beforeClose,initialFocus,form}={}){
   const headingId='ui-dialog-'+(++uiId),heading=ui.el('h3','dialog-title',title,{id:headingId}),pane=form||ui.el('div','');pane.className='dialog dialog-'+size;pane.dataset.ui='';pane.setAttribute('role','dialog');pane.setAttribute('aria-modal','true');pane.setAttribute('aria-labelledby',headingId);pane.tabIndex=-1;
@@ -450,9 +557,16 @@ const ui={
  listItem({title,subtitle,meta,amount,chip,href,onClick}){const e=ui.el(href?'a':'button','list-item',[ui.el('span','list-item-main',[ui.el('span','list-item-title',title,{title}),ui.el('span','list-item-sub',subtitle||''),meta?ui.el('span','list-item-meta',meta):null]),ui.el('span','list-item-side',[ui.el('span','list-item-amount',amount||''),chip?ui.chip(chip):null])],href?{href}:{type:'button'});if(onClick)e.onclick=onClick;return e},
  table({columns,rows=[],cell=(r,c)=>String(r[c.key]??''),onRowHref,sort,onSort,empty,cardsOnPhone=false,tall=false}){const table=ui.el('table','table'+(onRowHref?' table-clickable':'')+(cardsOnPhone?' cards':'')),head=ui.el('thead','table-head'),tr=ui.el('tr','table-row'),body=ui.el('tbody','table-body'),el=ui.el('div','table-wrap card-flush'+(tall?' tall':''),table);for(const c of columns){const th=ui.el('th',c.num?'num':'',[],{scope:'col'});if(c.sortable){th.setAttribute('aria-sort',sort?.c===c.key?(sort.d<0?'descending':'ascending'):'none');const b=ui.el('button','th-sort',[c.title,sort?.c===c.key?ui.icon(sort.d<0?'sort-desc':'sort-asc','sm'):null],{type:'button'});b.onclick=()=>onSort?.(c.key);th.append(b)}else th.append(c.title);tr.append(th)}head.append(tr);table.append(head,body);const setRows=rs=>{body.replaceChildren();if(!rs.length){const td=ui.el('td','table-empty',empty||ui.empty({title:'No records yet'}));td.colSpan=columns.length;body.append(ui.el('tr','table-row',td));return}for(const r of rs){const row=ui.el('tr','table-row');columns.forEach((c,i)=>{const content=cell(r,c),td=content?.tagName==='TD'?content:ui.el('td','',content);td.dataset.l=c.title;if(c.num)td.classList.add('num');if(onRowHref)for(const a of td.querySelectorAll('a'))a.tabIndex=-1;if(i===0&&onRowHref){const link=ui.link({href:onRowHref(r),label:'',quiet:true});row.dataset.focusItem=link.getAttribute('href');if(td.querySelector('a')){link.append(ui.icon('arrow-right'));link.setAttribute('aria-label',td.textContent||String(r.id));td.prepend(link)}else{link.append(...td.childNodes);if(!link.textContent)link.textContent=String(r.id);td.append(link)}}if(!td.title)td.title=td.textContent;row.append(td)});if(onRowHref)row.onclick=e=>{if(!e.target.closest('a,button,input,select'))row.querySelector('a').click()};body.append(row)}};setRows(rows);return{el,setRows}},
  pageHeader({crumbs=[],title,chip,actions=[]}){return ui.el('header','page-header',[crumbs.length?ui.el('nav','breadcrumbs',crumbs.flatMap((c,i)=>[i?ui.icon('chevron-right','sm'):null,c.href?ui.link(c):ui.el('span','breadcrumbs-current',c.label,{'aria-current':'page'})]),{'aria-label':'Breadcrumb'}):null,ui.el('div','page-header-row',[ui.el('h2','page-header-title',title),chip?ui.chip(chip):null,...actions])])},
+ headerActions({primary,secondary=[],overflow=[]}){
+  for(const b of secondary)b.classList.add('header-action-secondary');
+  const items=[...secondary,...overflow].map((b,i)=>({label:b.textContent,phone:i<secondary.length,danger:b.classList.contains('btn-danger-secondary'),onClick:()=>b.click()}));
+  const menu=items.length?ui.menu({trigger:ui.iconButton({label:'More actions',icon:'more'}),items}):null;
+  if(!overflow.length)menu?.classList.add('header-menu-phone');
+  return ui.el('div','header-actions',[primary,...secondary,menu]);
+ },
  toolbar({search,filters=[],actions=[]}={}){return ui.el('div','toolbar',[search,...filters,ui.el('div','toolbar-actions',actions)])},
  actionBar({moves=[],tools=[],destructive=[],close,closeOnPhone=true}={}){const all=[...moves,...tools,...destructive,closeOnPhone?close:null].filter(Boolean),first=all[0],trigger=ui.button({label:'More',icon:'more'}),menu=ui.menu({trigger,items:all.slice(1).map(b=>({label:b.textContent,danger:b.classList.contains('btn-danger-secondary'),onClick:()=>b.click()}))}),mobile=ui.el('div','action-bar-more');if(first){const copy=first.cloneNode(true);copy.type='button';copy.onclick=()=>first.click();new MutationObserver(()=>{copy.disabled=first.disabled;copy.className=first.className;copy.setAttribute('aria-busy',first.getAttribute('aria-busy')||'false')}).observe(first,{attributes:true});mobile.append(copy)}if(all.length>1)mobile.append(menu);return ui.el('div','action-bar',[ui.el('div','action-bar-group',moves),ui.el('div','action-bar-group',tools),ui.el('div','action-bar-group',[...destructive,close]),mobile])},
- menu({trigger,items}){const list=ui.el('div','menu',[],{role:'menu',hidden:''}),wrap=ui.el('div','menu-wrap',[trigger,list]);trigger.setAttribute('aria-haspopup','menu');trigger.setAttribute('aria-expanded','false');const close=()=>{list.hidden=true;trigger.setAttribute('aria-expanded','false')};for(const item of items){const b=ui.el('button','menu-item'+(item.danger?' menu-item-danger':''),[item.icon?ui.icon(item.icon):null,item.label],{type:'button',role:'menuitem',tabindex:-1});b.disabled=!!item.disabled;b.onclick=()=>{close();trigger.focus();item.onClick?.()};list.append(b)}const buttons=()=>[...list.children].filter(b=>!b.disabled);const open=()=>{list.hidden=false;trigger.setAttribute('aria-expanded','true');buttons()[0]?.focus()};trigger.onclick=()=>list.hidden?open():close();trigger.onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();open()}};wrap.onfocusout=e=>{if(!wrap.contains(e.relatedTarget))close()};list.onkeydown=e=>{const bs=buttons(),i=bs.indexOf(document.activeElement);if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();trigger.focus()}else if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();bs[e.key==='Home'?0:e.key==='End'?bs.length-1:(i+(e.key==='ArrowDown'?1:bs.length-1))%bs.length]?.focus()}};return wrap},
+ menu({trigger,items}){const list=ui.el('div','menu',[],{role:'menu',hidden:''}),wrap=ui.el('div','menu-wrap',[trigger,list]);trigger.setAttribute('aria-haspopup','menu');trigger.setAttribute('aria-expanded','false');const close=()=>{list.hidden=true;trigger.setAttribute('aria-expanded','false')};for(const item of items){const b=ui.el('button','menu-item'+(item.danger?' menu-item-danger':'')+(item.phone?' header-item-phone':''),[item.icon?ui.icon(item.icon):null,item.label],{type:'button',role:'menuitem',tabindex:-1});b.disabled=!!item.disabled;b.onclick=()=>{close();trigger.focus();item.onClick?.()};list.append(b)}const buttons=()=>[...list.children].filter(b=>!b.disabled&&(!b.classList.contains('header-item-phone')||isPhone()));const open=()=>{list.hidden=false;trigger.setAttribute('aria-expanded','true');buttons()[0]?.focus()};trigger.onclick=()=>list.hidden?open():close();trigger.onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();open()}};wrap.onfocusout=e=>{if(!wrap.contains(e.relatedTarget))close()};list.onkeydown=e=>{const bs=buttons(),i=bs.indexOf(document.activeElement);if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();trigger.focus()}else if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();bs[e.key==='Home'?0:e.key==='End'?bs.length-1:(i+(e.key==='ArrowDown'?1:bs.length-1))%bs.length]?.focus()}};return wrap},
  navItem({label,href,icon,current=false,count,onClick}){const words=label.split(/[\s_-]+/),initials=(words.length>1?words[0][0]+words[1][0]:label.slice(0,2)).toUpperCase(),tile=ui.el('span','nav-tile',icon?ui.icon(icon):initials,{title:label,'aria-label':label});if(icon)tile.classList.add('nav-tile-icon');if(count!==undefined)tile.append(ui.counter(count));const e=ui.el('a','nav-item',[tile,ui.el('span','nav-item-label',label)],{href,title:label,'aria-label':label,'aria-current':current?'page':null});if(onClick)e.onclick=onClick;return e},
  navGroup({key,label,open=true,children=[],onChange}){const id='ui-nav-'+(++uiId),items=ui.el('div','nav-group-items',children,{id}),b=ui.el('button','nav-group-label',[],{type:'button','aria-controls':id}),e=ui.el('div','nav-group',[b,items]);e.dataset.key=key||'';const paint=()=>{b.replaceChildren(ui.icon(open?'chevron-down':'chevron-right','sm'),label);b.setAttribute('aria-expanded',String(open));items.hidden=!open};b.onclick=()=>{open=!open;paint();onChange?.(open)};paint();return e},
  segmented({label,options,value,onChange}){const e=ui.el('div','segmented',[],{role:'radiogroup','aria-label':label});const select=v=>{value=v;for(const b of e.children){const yes=b.dataset.value===v;b.setAttribute('aria-checked',String(yes));b.tabIndex=yes?0:-1}};for(const[v,l]of options){const b=ui.button({label:l,size:'sm',kind:'ghost',onClick:()=>{select(v);onChange?.(v)}});b.dataset.value=v;b.setAttribute('role','radio');e.append(b)}select(value);e.onkeydown=ev=>{if(!['ArrowRight','ArrowLeft','ArrowUp','ArrowDown','Home','End'].includes(ev.key))return;ev.preventDefault();const bs=[...e.children],i=bs.indexOf(document.activeElement),b=bs[ev.key==='Home'?0:ev.key==='End'?bs.length-1:(i+(['ArrowRight','ArrowDown'].includes(ev.key)?1:bs.length-1))%bs.length];b.click();b.focus()};return e},
@@ -465,8 +579,8 @@ const ui={
 };
 // primitives:end
 // Optional records/searchRecords let the developer gallery exercise local data.
-ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=false,disabled=false,onChange,records,searchRecords,filter=false,browseAll=false,placeholder=filter?'All':''}){
- const el=ui.el('div','ref-picker'),input=ui.input({id,disabled,placeholder:placeholder||undefined}),list=ui.el('ul','ref-list',[],{id:id+'-list',role:'listbox',hidden:''});let selected=value,choices=[],active=-1,seq=0,timer,clearButton,openButton;
+ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=false,disabled=false,onChange,records,searchRecords,filter=false,browseAll=false,inline=false,placeholder=filter?'All':''}){
+ const el=ui.el('div','ref-picker'+(inline?' ref-picker-inline':'')),input=ui.input({id,disabled,placeholder:placeholder||undefined}),list=ui.el('ul','ref-list',[],{id:id+'-list',role:'listbox',hidden:''});let selected=value,choices=[],active=-1,seq=0,timer,clearButton,openButton;
  const label=v=>records?.find(r=>r.id===v)?.label||(labs[entity]||{})[v]||v;
  const notify=v=>{selected=v;if(filter&&clearButton)clearButton.hidden=!v;if(openButton){openButton.disabled=disabled||!v;openButton.setAttribute('aria-label','Open '+label(v));openButton.title='Open '+label(v)}onChange?.(v)};
  const close=()=>{seq++;clearTimeout(timer);list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant')};
@@ -474,7 +588,7 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
  const paint=()=>{list.replaceChildren();choices.forEach(([v,l],i)=>{const li=ui.el('li','ref-option',l,{id:id+'-option-'+i,role:'option','aria-selected':i===active});li.onmousedown=e=>e.preventDefault();li.onclick=()=>choose(i);list.append(li)});if(!choices.length)list.append(ui.el('li','field-hint','No '+entity+' matches “'+input.value+'”'));if(active>=0)input.setAttribute('aria-activedescendant',id+'-option-'+active);else input.removeAttribute('aria-activedescendant')};
  const search=async(q=input.value)=>{const request=++seq;list.hidden=false;input.setAttribute('aria-expanded','true');list.setAttribute('aria-busy','true');choices=[];active=-1;input.removeAttribute('aria-activedescendant');list.replaceChildren(ui.skeleton({lines:3}));try{let data;if(searchRecords)data=await searchRecords(q);else{const r=await api('GET','/records/'+encodeURIComponent(entity)+'?q='+encodeURIComponent(q)+'&limit=50&labels=1&fields=id');for(const[e,m]of Object.entries(r._labels||{}))labs[e]=Object.assign(labs[e]||{},m);data=r.items||[]}if(request!==seq)return;choices=data.map(r=>[r.id,r.label||label(r.id)]);active=-1;paint()}catch(e){if(request===seq)list.replaceChildren(ui.el('li','field-error',e.message))}finally{if(request===seq)list.removeAttribute('aria-busy')}};
  const browse=()=>search(browseAll?'':input.value);
- const setupCombobox=()=>{input.value=label(selected);for(const[k,v]of Object.entries({role:'combobox','aria-expanded':'false','aria-controls':id+'-list','aria-autocomplete':'list'}))input.setAttribute(k,v);input.oninput=()=>{clearTimeout(timer);seq++;timer=setTimeout(search,parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-debounce')))};input.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();input.value=label(selected)}else if(e.key==='Tab'){close();input.value=label(selected)}else if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active)}else if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();if(list.hidden){browse();return}if(!choices.length)return;active=(active+(e.key==='ArrowDown'?1:choices.length-1)+choices.length)%choices.length;paint()}};const b=ui.iconButton({icon:'chevron-down',label:'Choose '+entity,onClick:browse});b.disabled=disabled;el.prepend(input,b,list);el.control=input};
+ const setupCombobox=()=>{input.value=label(selected);for(const[k,v]of Object.entries({role:'combobox','aria-expanded':'false','aria-controls':id+'-list','aria-autocomplete':'list'}))input.setAttribute(k,v);input.oninput=()=>{clearTimeout(timer);seq++;timer=setTimeout(search,parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-debounce')))};input.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();input.value=label(selected)}else if(e.key==='Tab'){close();input.value=label(selected)}else if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active)}else if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();if(list.hidden){browse();return}if(!choices.length)return;active=(active+(e.key==='ArrowDown'?1:choices.length-1)+choices.length)%choices.length;paint()}};const b=ui.iconButton({icon:'chevron-down',label:'Choose '+entity,onClick:browse});b.disabled=disabled;b.classList.add('ref-browse');el.prepend(input,b,list);el.control=input};
  if(searchRecords||refMore[entity])setupCombobox();else{
   const options=(records||refs[entity]||[]).map(r=>[r.id,label(r.id)]);
   if(value&&!options.some(o=>o[0]===value))options.unshift([value,label(value)]);
@@ -484,7 +598,9 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
    const load=async()=>{try{await refList(entity);
     if(refMore[entity]){
      for(const k of ['id','aria-describedby','aria-required','aria-invalid']){const v=select.control.getAttribute(k);if(v!==null)input.setAttribute(k,v)}
-     input.required=select.control.required;select.remove();setupCombobox();input.focus();
+     input.required=select.control.required;const focused=document.activeElement===select.control;
+     if(inline){setupCombobox();if(focused)input.focus();select.remove()}
+     else{select.remove();setupCombobox();input.focus()}
     }else{
      const opts=refs[entity].map(r=>new Option(label(r.id),r.id));
      if(filter&&selected&&!opts.some(o=>o.value===selected))opts.unshift(new Option(label(selected),selected));
@@ -494,8 +610,8 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
    select.control.addEventListener('focus',load,{once:true});
   }
  }
- if(!required){clearButton=ui.iconButton({icon:'close',label:'Clear '+entity,onClick:()=>{notify('');el.control.value='';close()}});clearButton.disabled=disabled;clearButton.hidden=filter&&!value;el.append(clearButton)}
- if(!filter){openButton=ui.iconButton({icon:'arrow-right',label:'Open '+label(value),onClick:()=>{if(selected)go('#/'+encodeURIComponent(entity)+'/'+encodeURIComponent(selected))}});openButton.disabled=disabled||!value;el.append(openButton)}
+ if(!required||inline){clearButton=ui.iconButton({icon:'close',label:'Clear '+entity,onClick:()=>{notify('');el.control.value='';close();if(inline)el.control.focus()}});clearButton.classList.add('ref-clear');clearButton.disabled=disabled;clearButton.hidden=filter&&!value;el.append(clearButton)}
+ if(!filter&&!inline){openButton=ui.iconButton({icon:'arrow-right',label:'Open '+label(value),onClick:()=>{if(selected)go('#/'+encodeURIComponent(entity)+'/'+encodeURIComponent(selected))}});openButton.disabled=disabled||!value;el.append(openButton)}
  el.onfocusout=e=>{if(!el.contains(e.relatedTarget))close()};return{el,get control(){return el.control},get value(){return selected}}
 };
 // The developer route is deliberately absent from PAGES, menu and palette.
@@ -815,7 +931,10 @@ function money(v){return (Object.is(v,-0)?0:v).toLocaleString(undefined,{minimum
 function fmt(c,v,ent){ent=ent||cur;if(v==null)return'';if(typeof v==='boolean')return v?'Yes':'No';if(c==='at'||c==='created_at'||c==='updated_at')return ago(v);
  if(ent!=='Audit'&&c!=='id'){const f=fdef(ent,c);if(f&&f.type==='datetime')return when(v);if(f&&f.type==='date')return day(v);
   if(f&&f.type==='money'&&typeof v==='number')return money(v)
-  if(f&&f.type==='number'&&typeof v==='number')return v.toLocaleString(undefined,{maximumFractionDigits:4})
+  if(f&&f.type==='number'&&typeof v==='number'){
+   const year=/_year$/i.test(c)||/\byear\b/i.test(f.title||f.label||'');
+   return v.toLocaleString(undefined,{maximumFractionDigits:4,useGrouping:year?false:undefined})
+  }
   if(f&&f.type==='ref')return lab(f.entity,v)
   if(f&&f.type==='file')return[].concat(v).map(x=>x.name).join(', ')}
  return typeof v==='object'?JSON.stringify(v):String(v)}
@@ -2735,7 +2854,7 @@ function templateSource(value,labelledBy){
  return input;
 }
 function preferredTemplateDocument(rows){return rows.find(row=>row.in_use)||rows.find(row=>row.valid)||rows[0]}
-function templatePreview(ent,rec,sources){
+function templatePreview(ent,rec){
  const enc=encodeURIComponent,filter=new URLSearchParams({entity:ent,template:rec.id});
  const card=ui.card({title:'Preview',full:true}),body=card.querySelector('.card-body');card.classList.add('template-preview');
  const controls=ui.el('div','form-row'),recordField=ui.el('div','field'),usage=ui.el('div','',[],{'aria-live':'polite'});
@@ -2748,10 +2867,10 @@ function templatePreview(ent,rec,sources){
  compare.hidden=true;compare.setAttribute('aria-pressed','false');
  controls.addEventListener('input',e=>e.stopPropagation());controls.addEventListener('change',e=>e.stopPropagation());
  controls.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('input[role=combobox]'))e.preventDefault()});
- for(const [input] of sources)input?.addEventListener('input',()=>{
-  saved.hidden=!sources.some(([i,v])=>i&&!i.readOnly&&i.value!==String(v??'').replace(/\r\n?/g,'\n'));
+ const setDirty=changed=>{
+  saved.hidden=!changed;
   saved.textContent=saved.hidden?'':'Preview shows the saved text. Save your changes to update it.';
- });
+ };
  const toolbar=ui.toolbar({filters:[usage],actions:[compare,refresh]});toolbar.classList.add('template-preview-actions');
  body.classList.add('field-stack');body.append(controls,toolbar,feedback,saved,output);
  function draw(){
@@ -2818,7 +2937,7 @@ function templatePreview(ent,rec,sources){
    controls.append(recordField);await choose(first);
   }catch(e){if(token===request&&card.isConnected)feedback.replaceChildren(ui.banner({tone:'danger',text:e.message}))}
  }
- return {card,load};
+ return {card,load,setDirty};
 }
 // Build → Assets: the named images documents use. Anyone may look; only an admin uploads or restores.
 async function assetsPage(){const j=await api('GET','/assets');const er=$('div'),bar=ui.pageHeader({title:'Assets'});
@@ -2852,25 +2971,25 @@ function stageValues(f,k,v,rec,lc){const vs=f.values||[];
 function pick(blank,opts,value){const i=$('select');if(blank){i.append($('option',{value:''},''))}
  for(const[val,txt]of opts){i.append($('option',{value:val},txt))}
  i.value=value;return i}
-function fileInput(k,f,v,fl){
- const original=v==null?[]:[v].flat(),files=original.map(x=>({...x,url:A+'/files/'+x.id}));fl[k]={files,changed:false};
- const control=ui.fileInput({multiple:!!f.multiple,accept:(f.accept||[]).map(a=>a.includes('/')?a:/^(image|audio|video|text)$/.test(a)?a+'/*':'.'+a.replace(/^\./,'')).join(','),maxMb:f.max_mb,files,onChange:files=>{fl[k]={files,changed:true};control.input.dispatchEvent(new Event('input',{bubbles:true}))}});
+function fileInput(k,f,v,fl,inline){
+ const original=v==null?[]:[v].flat(),files=original.map(x=>x instanceof File?x:{...x,url:A+'/files/'+x.id});fl[k]={files,changed:false};
+ const control=ui.fileInput({multiple:!!f.multiple,accept:(f.accept||[]).map(a=>a.includes('/')?a:/^(image|audio|video|text)$/.test(a)?a+'/*':'.'+a.replace(/^\./,'')).join(','),maxMb:f.max_mb,files,focusOnRemove:inline,onChange:files=>{fl[k]={files,changed:true};control.input.dispatchEvent(new Event('input',{bubbles:true}))}});
  return{i:control.input,control}}
-function fieldInput(k,f,v,rec,lc,fl){const val=v==null?'':v,wrap=control=>({i:control.control||control,control});
+function fieldInput(k,f,v,rec,lc,fl,{inline=false,long=false,inLabel=false}={}){const val=v==null?'':v,wrap=control=>({i:control.control||control,control});
  switch(f.type){
-  case'enum':return wrap(ui.select({blank:!f.required||!f.default,options:stageValues(f,k,v,rec,lc).map(o=>[o,o]),value:val}));
-  case'ref':{const control=ui.refPicker({entity:f.entity,value:val,required:!!f.required,onChange:()=>control.control.dispatchEvent(new Event('input',{bubbles:true}))});return{i:control.control,control,picker:control}};
+  case'enum':return wrap(ui.select({blank:!f.required||!f.default,options:stageValues(f,k,v,rec,lc).map(o=>[o,humanEnum(o)]),value:val}));
+  case'ref':{const control=ui.refPicker({entity:f.entity,value:val,required:!!f.required,inline,onChange:()=>control.control.dispatchEvent(new Event('input',{bubbles:true}))});return{i:control.control,control,picker:control}};
   case'user':{const chosen=v==null||(!rec&&v==='current_user')?(f.default==='current_user'&&!rec?me.actor:''):v;const options=people?people.map(n=>[n,n]):[];if(chosen&&!options.some(o=>o[0]===chosen))options.unshift([chosen,chosen]);const control=ui.select({blank:true,options,value:chosen});lazyOptions(control.control,async()=>{await peopleList();return people.map(n=>[n,n])});return wrap(control)};
-  case'bool':return wrap(ui.checkbox({label:f.title||f.label||k,checked:!!v}));
-  case'file':return fileInput(k,f,v,fl);
+  case'bool':return wrap(ui.checkbox({label:inline?'':f.title||f.label||k,checked:!!v}));
+  case'file':return fileInput(k,f,v,fl,inline);
   // `default: today` / `now` on a new record: the current date or time, which the person may change
   case'date':return wrap(ui.input({type:'date',value:!rec&&v==='today'?calToday(meta.app?.timezone,Date.now()):v||''}));
   case'datetime':{const t=!rec&&v==='now'?new Date().toISOString():v;return wrap(ui.input({type:'datetime-local',step:t&&new Date(t).getSeconds()?1:60,value:localDT(t)}))}
   case'number':case'money':{const i=ui.input({type:'number',step:'any',inputMode:'decimal',value:val});i.classList.add('num');if(f.type==='money')i.onblur=()=>{if(i.value!==''&&Number.isFinite(Number(i.value)))i.value=Number(i.value).toFixed(2)};return wrap(i)};
   default:if(f.format==='html')return htmlInput(f,String(val));
    if(f.format==='markdown')return markdownInput(f,String(val));
-   if(f.type==='text'&&(f.max>200||/(note|notes|description|details?|comment|remarks?|address|reason|message|body|summary|instructions?|terms)$/i.test(k)||/(note|notes|description|details?|comment|remarks?|address|reason|message|body|summary|instructions?|terms)$/i.test(f.title||'')||String(val).includes('\n')||String(val).length>80))return wrap(ui.textarea({value:val}));
-   if(f.type==='text'&&f.input==='barcode')return scanInput(val);
+   if(f.type==='text'&&(inline?inLabel||long&&!f.input:f.max>200||/(note|notes|description|details?|comment|remarks?|address|reason|message|body|summary|instructions?|terms)$/i.test(k)||/(note|notes|description|details?|comment|remarks?|address|reason|message|body|summary|instructions?|terms)$/i.test(f.title||'')||String(val).includes('\n')||String(val).length>80))return wrap(ui.textarea({value:val}));
+   if(f.type==='text'&&f.input==='barcode')return scanInput(val,inline);
    return wrap(ui.input({type:{email:'email',phone:'tel',url:'url'}[f.type]||'text',value:val,placeholder:{email:'name@example.com',phone:'+60 12-345 6789',url:'https://'}[f.type]||''}))}}
 // What the form sends for one field: undefined leaves it out of a new record.
 function readValue(f,i,rec){if(f.type==='bool'){return i.checked}if(i.value===''){return rec?null:undefined}
@@ -2890,20 +3009,21 @@ function userVal(s,v){const u=ui.user(s,{size:'sm'});if(!v||!can('owner')||!Obje
   hint.replaceChildren(a?(roles.length?'Roles: '+roles.join(', '):'No roles'):'No such account',' · ',ui.link({href:'#/Settings',label:'Change in People'}))});
  return d}
 // One value in a record's read view: a choice, a link to another record, a file, a web address ...
-function readVal(ent,k,f,v){const s=fmt(k,v,ent);
- if(f.type==='file'){const d=$('span');[].concat(v).forEach((x,n)=>{if(n)d.append(', ');const a=ui.link({href:A+'/files/'+x.id,label:x.name});a.download=x.name;a.onclick=e=>openFile(e,a.href,x);d.append(a)});return d}
- if(f.type==='enum')return $('span',0,humanEnum(s));
+function readVal(ent,k,f,v,live=false,inLabel=false){const s=fmt(k,v,ent);
+ if(f.type==='file'){const d=$('span');[].concat(v).forEach((x,n)=>{if(n)d.append(', ');if(x instanceof File){d.append(x.name);return}
+  const a=ui.link({href:A+'/files/'+x.id,label:x.name});a.download=x.name;a.onclick=e=>openFile(e,a.href,x);d.append(a)});return d}
+ if(f.type==='enum')return live?ui.chip({label:humanEnum(s),tone:ui.toneFor(ent,k,v)}):$('span',0,humanEnum(s));
+ if(inLabel&&(f.type==='text'||f.type==='user'))return $('span',0,s);
  if(f.type==='user')return userVal(s,v);
  if(f.type==='ref'&&meta.entities[f.entity])return ui.link({href:'#/'+f.entity+'/'+encodeURIComponent(v),label:s});
  if(f.format==='html'&&s)return htmlView(s,f.title||f.label||k);
- if(f.format==='markdown'&&s)return markdownView(s,f.title||f.label||k);
+ if(f.format==='markdown'&&s)return live?mdRender(mdParse(s)):markdownView(s,f.title||f.label||k);
  const href={url:/^https?:\/\//.test(s)?s:'',email:'mailto:'+s,phone:'tel:'+s.replace(/[^+\d]/g,'')}[f.type];
  if(href&&s){return ui.link({href,label:s,external:f.type==='url'})}
  const sp=$('span',0,s);if(/date/.test(f.type)&&v)sp.title=new Date(v).toLocaleString();return sp}
 // `ent`: the entity (the open list's by default); `fixed`: values the form keeps (a line's link to its header);
 // `back`: what to open after a save or delete (the header, for one of its lines)
-// An existing record opens as a read view (label and value rows) with an Edit button; `opts.edit` opens
-// the form, `opts.ro` (a header's line when its header is locked) the read view over the page.
+// Saved records open on the live page, including old `opts.edit` links. `opts.ro` shows a locked line in its dialog.
 // A `format: html` value: rendered first, with a button that swaps to the markup as written
 function htmlView(html,title){
  const frame=emailFrame(html,title),source=ui.el('pre','html-source',html,{hidden:''});
@@ -3269,13 +3389,106 @@ function queuedEmailNotice(header,record,normalChip){
  paint(record);
  return {note,paint};
 }
+function sameFormValue(f,a,b){
+ if(f.type!=='file')return Object.is(a,b);
+ const list=v=>v==null?[]:[v].flat(),x=list(a),y=list(b);
+ return x.length===y.length&&x.every((file,i)=>file===y[i]||file.id!=null&&file.id===y[i].id);
+}
+function recordFields(ent,rec,{fixed,keys,computed,sections,sources,labelKeys,editable,onChange,canOpen}){
+ const E=meta.entities[ent],fields=new Map(),drafts=new Map(),fl={};
+ const adds=ui.el('div','property-adds',[],{hidden:''}),empty=ui.el('p','field-hint','No details to show.');
+ const groups=ui.el('div',''),longFields=ui.el('div',''),main=ui.el('div','record-main',longFields);
+ const details=ui.el('aside','record-details',ui.card({title:'Details',body:[groups,adds,empty],full:true}));
+ const el=ui.el('div','record-layout',[details,main]);
+ let active;
+ const sectioned=new Set(sections.flatMap(s=>s.fields)),unsectioned=ks=>ks.filter(k=>!sectioned.has(k));
+ const shown=new Set([...keys,...computed]);
+ function group(ks,title,folded){
+  const list=ui.el('dl','property-list'),group=ui.el(folded?'details':'div','property-group',[
+   title?ui.el(folded?'summary':'h4','property-heading',title):null,list],{hidden:''});
+  for(const k of ks){
+   const f=E.fields[k]||E.computed[k],original=k in fixed?fixed[k]:rec[k],source=sources.has(k);
+   fields.set(k,{f,original,source,inLabel:labelKeys.has(k),group,list,order:fields.size,label:ftitle(ent,k),editable:keys.includes(k)&&!computed.includes(k)&&editable(k,f)});
+  }
+  groups.append(group);
+ }
+ group(unsectioned(keys));
+ group(unsectioned(computed),'Worked out');
+ for(const s of sections)group(s.fields.filter(k=>shown.has(k)),s.title,s.folded);
+ const value=k=>drafts.has(k)?drafts.get(k):fields.get(k).original;
+ const isLong=(item,v)=>!item.inLabel&&(item.source||['html','markdown'].includes(item.f.format)||
+  item.f.type==='text'&&(item.f.multiline||item.f.max>200)||typeof v==='string'&&(v.length>60||v.includes('\n')));
+ function place(host,node,k){
+  node.dataset.field=k;
+  const next=[...host.children].find(child=>fields.get(child.dataset.field).order>fields.get(k).order);
+  host.insertBefore(node,next||null);
+ }
+ function paint(k,editor){
+  const item=fields.get(k),{f,label,group,list,source,inLabel}=item,v=value(k),filled=hasFormValue(v),changed=drafts.has(k);
+  const long=isLong(item,v),required=!!f.required,onEdit=item.editable&&!editor?()=>{if(canOpen())open(k)}:null;
+  item.node?.remove();item.node=item.button=null;
+  if(editor||required||filled||changed){
+   const display=editor||(filled?(source&&!inLabel?ui.el('pre','template-source',v):readVal(ent,k,f,v,true,inLabel)):ui.el('span','property-empty','—',{'aria-label':'Empty'}));
+   if(inLabel&&filled&&!editor){display.classList.add('property-compact');display.title=display.textContent}
+   const property=(long?ui.propertyCard:ui.propertyRow)({label,value:display,required,changed,editing:!!editor,onEdit});
+   item.node=property.el;item.button=property.button;
+   place(long?longFields:list,item.node,k);
+  }else if(onEdit){
+   item.node=item.button=ui.addProperty({label,onClick:onEdit});place(adds,item.node,k);
+  }
+  group.hidden=!list.children.length;adds.hidden=!adds.children.length;
+  empty.hidden=!adds.hidden||[...groups.children].some(g=>!g.hidden);
+  if(editor&&!long&&group.tagName==='DETAILS')group.open=true;
+ }
+ function changedValues(){
+  const pending=new Map(drafts);
+  if(active){
+   const {k,read}=active,item=fields.get(k),next=read();
+   if(sameFormValue(item.f,item.saved,next))pending.delete(k);
+   else pending.set(k,next);
+  }
+  return pending;
+ }
+ function close(keep,focus=false){
+  if(!active)return;
+  const {k,editor}=active;
+  const next=keep?changedValues():drafts;active=null;
+  if(next!==drafts){if(next.has(k))drafts.set(k,next.get(k));else drafts.delete(k)}
+  delete fl[k];editor.dispose();paint(k);onChange();
+  if(focus)fields.get(k).button?.focus();
+ }
+ function open(k,error){
+  const item=fields.get(k);if(!item?.editable)return false;
+  if(active?.k===k&&!error)return true;
+  close(true);
+  const {f,label,source,inLabel}=item,v=value(k),long=isLong(item,v);
+  const {i,control,picker}=source?{i:templateSource(v)}:fieldInput(k,f,v,rec,E.lifecycle,fl,{inline:true,long,inLabel});
+  const hint=i.tagName==='TEXTAREA'?'Enter for a new line, Ctrl+Enter or Cmd+Enter to keep, Esc to revert.':undefined;
+  const field=ui.field({id:'f_'+k,label,required:!!f.required,control:control||i,hideLabel:true,hint});
+  const read=()=>f.type==='file'?fl[k].files:readValue(f,picker||field.control,rec);
+  if(!drafts.has(k))item.saved=read();
+  const editor=ui.inlineEditor({field,label,clear:!['ref','bool','file'].includes(f.type),onChange,
+   onKeep:focus=>{if(active?.k===k&&(focus||overlays.at(-1)?.layer!=='scan'))close(true,focus)},
+   onCancel:()=>close(false,true)});
+  active={k,read,editor};paint(k,editor.el);if(error)field.setError(error);
+  field.control.focus();return true;
+ }
+ function discard(){
+  const first=active?.k??drafts.keys().next().value;
+  close(false);const ks=[...drafts.keys()];drafts.clear();
+  for(const k of ks)paint(k);
+  fields.get(first)?.button?.focus();onChange();
+ }
+ for(const k of fields.keys())paint(k);
+ return{el,main,open,discard,changedValues,keep:()=>close(true),editing:()=>!!active};
+}
 async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=opts||{};const E=meta.entities[ent],fields=E.fields,lc=E.lifecycle,cando=E.can||{create:true,update:true,delete:true};
  // a record opens on its own page; a header's line (`back`) opens over its header
- const modal=!!back,view=!!rec&&(modal?!!opts.ro:!opts.edit);dirty=false;
+ const modal=!!back,live=!!rec&&!modal,view=!!rec&&modal&&!!opts.ro;dirty=false;
  const page=opts.start?liveScreen():screen,slot=modal?'line':'record',run=(page[slot+'Form']||0)+1,probes=[];
  page[slot+'Form']=run;page[slot+'Loading']=true;
- let monitor,moveDialog,queuedEmail,writing=false;
- const save=async(m,path,b)=>{writing=true;try{return await api(m,path,b)}finally{writing=false}};
+ let monitor,moveDialog,queuedEmail,header,bar,preview,writing=false;
+ const write=async work=>{if(writing)return;writing=true;try{await work()}finally{writing=false}};
  const sources=templateSources(ent);
  const done=()=>{dirty=false;if(modal){overlays.find(d=>d.el.id==='ov')?.close();back()}else if(opts.start)openRecord(opts.start.from.entity,opts.start.from.id);else go(listState[ent]||'#/'+ent)};
  const filled=new Set(((lc&&lc.transitions)||[]).flatMap(t=>Object.keys(t.set||{})));
@@ -3286,10 +3499,11 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
  const label=rec&&labs[ent]?.[rec.id],name=rec?(E.sends&&(!label||label===rec.id)?'Email':label||String(rec.id)):'New '+etitle(ent).toLowerCase();
  const fm=$('form',{className:modal?((E.parts||[]).length?'wide':''):'page'}),inp={},errs={},fl={},wrap={};fm.noValidate=true;
  const canEdit=!!rec&&cando.update&&!fin&&!held;
+ const lockedField=(k,f)=>k in fixed||f.computed||f.readonly||f.read_only||f.numbering||filled.has(k)||rec&&!canEdit||lc?.field===k;
  if(modal)fm.append($('h3',0,(view?'':rec?'Edit ':'New ')+etitle(ent)));
  else{
   const chip=rec&&lc&&st!=null?{label:humanEnum(String(st)),tone:ui.toneFor(ent,lc.field,st),dot:true}:null;
-  const header=ui.pageHeader({crumbs:[{label:etitle(ent),href:listState[ent]||'#/'+ent},{label:rec?name:'New'}],title:name,chip,actions:view&&canEdit?[ui.button({label:'Edit',onClick:()=>{dirty=false;form(rec,ent,fixed,back,{edit:true})}})]:[]});
+  header=ui.pageHeader({crumbs:[{label:etitle(ent),href:listState[ent]||'#/'+ent},{label:rec?name:'New'}],title:name,chip});
   fm.append(header);
   const queuedStage=lc?.transitions?.find(t=>t.name===E.send?.on)?.to;
   if(E.sends&&chip&&(rec.$sending||st===queuedStage)){
@@ -3299,21 +3513,19 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
  // started from another record: say from which, and what saving adds with it
  if(opts.start)fm.append(ui.banner({tone:'info',title:opts.start.title+' from '+opts.start.label,text:'Filled in from it; change anything before saving.'+(opts.start.line?' Saving also adds the '+etitle(opts.start.line.entity).toLowerCase()+' that links it to '+opts.start.label+'.':'')}));
  const email=rec&&E.sends&&!modal?emailCard(ent,rec.id):null;
- if(email)fm.append(email.card);
  // `form` in the contract: the fields shown, in that order; a move's `inputs` are asked for when the move is made
  const fv=E.form,mvin=new Set(((lc&&lc.transitions)||[]).flatMap(t=>t.inputs||[])),onlyIn=k=>fv&&!fv.includes(k)&&mvin.has(k),shown=k=>!fv||fv.includes(k)||mvin.has(k)||k in fixed;
  const order=(o,isc)=>{const ks=Object.keys(o).filter(k=>isc?(!fv||fv.includes(k)):shown(k));return fv?ks.sort((a,b)=>(fv.indexOf(a)<0?1e9:fv.indexOf(a))-(fv.indexOf(b)<0?1e9:fv.indexOf(b))):ks};
  const sections=E.sections||[],sectioned=new Set(sections.flatMap(s=>s.fields)),editKeys=order(fields,false),editOrder=sections.length?[...editKeys.filter(k=>!sectioned.has(k)),...sections.flatMap(s=>s.fields.filter(k=>editKeys.includes(k)))]:editKeys;
  const initialValue=k=>k in fixed?fixed[k]:rec?rec[k]:opts.start&&opts.start.values[k]!=null?opts.start.values[k]:lc&&k===lc.field?lc.initial:fields[k]?.default;
  const sectionGrids=new Map(),fillHints=[];
- const setFieldError=(k,message)=>{const section=wrap[k].closest('.edit-section');if(message&&section)section.open=true;errs[k].setError(message)};
  const g=$('div'),formError=ui.formError(g);
  // the stage: where the record is, and a button for each move this person may make
  if(rec&&lc&&(fin||held)&&!modal)fm.append(ui.banner({tone:fin?ui.toneFor(ent,lc.field,st):'warning',icon:'lock',text:fin?'This '+etitle(ent).toLowerCase()+' is '+humanEnum(String(st)).toLowerCase()+' and can no longer be changed.':'This '+etitle(ent).toLowerCase()+' is '+humanEnum(String(st)).toLowerCase()+(moves.length?': only these moves can be made.':' and cannot be changed by you.')}));
- const grid=ui.el('div','field-grid');if(!view)fm.append(grid);
- if(!view)for(const k of editOrder){const f=fields[k],id='f_'+k,v=initialValue(k);
+ const grid=ui.el('div','field-grid');if(!live&&!view)fm.append(grid);
+ if(!live&&!view)for(const k of editOrder){const f=fields[k],id='f_'+k,v=initialValue(k);
   const source=sources.has(k),input=source?{i:templateSource(v)}:k in fixed&&f.type==='ref'?{i:ui.input({value:lab(f.entity,v)})}:fieldInput(k,f,v,rec,lc,fl),i=input.i;
-  if(k in fixed||f.computed||f.readonly||f.read_only||f.numbering||filled.has(k)||(rec&&!cando.update)||fin||held||(lc&&k===lc.field))i.disabled=true;
+  if(lockedField(k,f))i.disabled=true;
   if(source&&i.disabled){i.readOnly=true;i.disabled=false}
   const from=typeof f.fill_from==='string'?f.fill_from:f.fill_from?.from;
   const conditional=f.fill_from?.when!=null,ref=!rec&&!i.disabled&&from?.split('.')[0];
@@ -3343,9 +3555,11 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   wrap[ref]?.addEventListener('input',update);update();
  }
  // the read view: filled values, grouped by section, with other worked-out values after
- const comp=E.computed||{};
- if(view){const lblk=new Set(((E.label||'').match(/\{(\w+)/g)||[]).map(x=>x.slice(1))),rows=ks=>{const rv=ui.el('dl','read-list');
-   for(const k of ks){const d=fields[k]||comp[k],v=rec[k],source=sources.has(k);if(!d||k in fixed||(!source&&(lblk.has(k)||(lc&&k===lc.field&&fields[k])||v==null||v===''||(Array.isArray(v)&&!v.length))))continue;
+ const comp=E.computed||{},labelSpec=(E.label||'').trim(),labelKeys=new Set();
+ for(const [,key] of labelSpec.matchAll(/\{\{|\{\s*(\w+)[^}]*\}/g))if(key)labelKeys.add(key);
+ if(Object.hasOwn(fields,labelSpec))labelKeys.add(labelSpec);
+ if(view){const rows=ks=>{const rv=ui.el('dl','read-list');
+   for(const k of ks){const d=fields[k]||comp[k],v=rec[k],source=sources.has(k);if(!d||k in fixed||(!source&&(labelKeys.has(k)||(lc&&k===lc.field&&fields[k])||v==null||v===''||(Array.isArray(v)&&!v.length))))continue;
     const full=source||d.type==='file'||d.format==='html'||d.format==='markdown'||typeof v==='string'&&(v.includes('\n')||v.length>60),r=ui.el('div','read-item'+(full?' read-item-full':''));
     const label=ui.el('dt','read-label',d.title||d.label||k,{id:'read_'+k}),value=ui.el('dd','read-value');
     value.append(source?templateSource(v,label.id):readVal(ent,k,d,v));r.append(label,value);rv.append(r)}return rv},
@@ -3353,61 +3567,132 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   let count=rf.children.length+rc2.children.length;if(rf.children.length)fm.append(rf);if(rc2.children.length)fm.append(ui.el('h4','read-heading','Worked out'),rc2);
   for(const section of sections){const rs=rows(section.fields.filter(k=>keys.includes(k)||computed.includes(k)));if(!rs.children.length)continue;count+=rs.children.length;const d=$('details',{className:'read-section',open:!section.folded});d.append($('summary',0,section.title),rs);fm.append(d)}
   if(!count)fm.append(ui.empty({title:'Nothing filled in yet.'}));if(modal&&count>6)fm.classList.add('wide')}
- const preview=rec&&!modal&&sources.size?templatePreview(ent,rec,Array.from(sources,k=>[inp[k]?.[0],rec[k]])):null;
- if(preview)fm.append(preview.card);
- const moveButtons=[],tools=[],destructive=[];
- const sv=ui.button({label:rec?'Save':'Create',kind:'primary',type:'submit'}),ca=ui.button({label:modal?'Back':view?'Close':'Discard changes',kind:view?'ghost':'secondary'});
- ca.onclick=async()=>{if(!await leaveOk())return;if(rec&&!view&&!modal){dirty=false;openRecord(ent,rec.id)}else done()};
- const xb=$('div'),delOK=!!rec&&cando.delete&&!fin&&!held,delFn=async()=>{if(!await ui.confirm({title:'Delete '+name+'?',message:'This cannot be undone.',confirmLabel:'Delete',tone:'danger'}))return;
-  try{await save('DELETE',recordPath(ent,rec.id));done()}catch(e){formError.set(e.message)}};
- if(rec&&(view||modal)&&moves.length){const primary=moves.find(t=>!NEG.test(t.title||t.name||''));
-  for(const t of[primary,...moves.filter(x=>x!==primary)].filter(Boolean)){const b=ui.button({label:t.title||t.name||'Move',kind:NEG.test(t.title||t.name||'')?'danger-secondary':t===primary&&view?'primary':'secondary',title:(t.title||t.name||'')+' → '+t.to});b.onclick=()=>ui.busy(b,()=>move(t));moveButtons.push(b)}}
- if(!view&&(rec?canEdit:cando.create))moveButtons.unshift(sv);
+ const enabled=k=>{const [original,,picker]=inp[k],i=picker?.control||original;return !i.disabled&&!wrap[k].hidden&&!(sources.has(k)&&i.readOnly)};
+ const controlValue=k=>{const [i,f,picker]=inp[k];return f.type==='file'?fl[k].files:readValue(f,picker||i,rec)};
+ const initial=new Map(!rec&&!modal?Object.keys(inp).filter(enabled).map(k=>[k,controlValue(k)]):[]);
+ const liveFields=live?recordFields(ent,rec,{fixed,keys:editKeys.filter(k=>!onlyIn(k)),computed:order(comp,true),sections,sources,labelKeys,editable:(k,f)=>!lockedField(k,f),onChange:refreshChanges,canOpen:()=>!writing}):null;
+ function refreshChanges(){
+  const ks=live?[...liveFields.changedValues().keys()]:[...initial.keys()].filter(k=>!sameFormValue(fields[k],initial.get(k),controlValue(k)));
+  dirty=!!ks.length;bar.update(ks.map(k=>ftitle(ent,k)));
+  preview?.setDirty(ks.some(k=>sources.has(k)));
+ }
+ const setFieldError=(k,message)=>{
+  if(live)return !!message&&liveFields.open(k,message);
+  if(!errs[k]||wrap[k].hidden)return false;
+  const section=wrap[k].closest('.edit-section');if(message&&section)section.open=true;errs[k].setError(message);return true;
+ };
+ const moveButtons=[],tools=[],destructive=[],xb=$('div');
+ const sv=ui.button({label:rec?'Save':'Create',kind:'primary',type:'submit'}),canSave=rec?canEdit:cando.create;
+ const delOK=!!rec&&cando.delete&&!fin&&!held,delFn=async()=>{
+  if(!await ui.confirm({title:'Delete '+name+'?',message:'This cannot be undone.',confirmLabel:'Delete',tone:'danger'}))return;
+  await write(async()=>{try{await api('DELETE',recordPath(ent,rec.id));done()}catch(e){formError.set(e.message)}});
+ };
+ const negative=t=>[t.name,t.title,t.to].some(v=>NEG.test(v||''));
+ const primary=moves.find(t=>!negative(t));let primaryButton,acts;
+ for(const t of [primary,...moves.filter(x=>x!==primary)].filter(Boolean)){
+  const danger=negative(t),b=ui.button({label:t.title||t.name||'Move',kind:danger?'danger-secondary':t===primary&&(live||view)?'primary':'secondary',title:(t.title||t.name||'')+' → '+t.to});
+  b.onclick=()=>ui.busy(b,()=>move(t));
+  if(live&&danger)destructive.push(b);else if(live&&t===primary)primaryButton=b;else moveButtons.push(b);
+ }
+ if(live&&Object.keys(E.documents||{}).length){const b=ui.button({label:'Documents'});b.onclick=()=>ui.busy(b,()=>documents(rec,xb,ent));tools.push(b)}
+ if(live){const b=ui.button({label:'Explain',title:'How each worked-out value and rule came out'});b.onclick=()=>ui.busy(b,()=>explain(rec,xb,ent));tools.push(b)}
  // buttons that start another record from this one (`create_from`), when they apply to it now
- if(view&&!modal&&rec&&E.create_from){const got=await api('GET','/records/'+ent+'/'+encodeURIComponent(rec.id)+'/create_from').catch(()=>null);
-  for(const s of got?.buttons||[]){const b=ui.button({label:s.title,kind:'secondary'});b.onclick=async()=>{if(!await leaveOk())return;dirty=false;form(null,s.entity,null,null,{start:Object.assign({},s,{label:name})})};const neg=moveButtons.findIndex(x=>x.classList.contains('btn-danger-secondary'));moveButtons.splice(neg<0?moveButtons.length:neg,0,b)}}
- if(view&&!modal&&rec&&Object.keys(E.documents||{}).length){const b=ui.button({label:'Documents'});b.onclick=()=>ui.busy(b,()=>documents(rec,xb,ent));tools.push(b)}
- if(view&&!modal&&rec){const b=ui.button({label:'Explain',title:'How each worked-out value and rule came out'});b.onclick=()=>ui.busy(b,()=>explain(rec,xb,ent));tools.push(b)}
- if(view&&!modal&&rec&&E.merge&&(!E.can||E.can.merge)){const b=ui.button({label:'Merge a duplicate',kind:'danger-secondary'});b.onclick=()=>mergeInto(rec,ent,name);destructive.push(b)}
- if(delOK&&!(modal&&view)){const b=ui.button({label:'Delete',kind:'danger-secondary'});b.onclick=()=>ui.busy(b,delFn);destructive.push(b)}
- const acts=ui.actionBar({moves:moveButtons,tools,destructive,close:ca,closeOnPhone:!(view&&!modal)});fm.append(g,acts,xb);
- // the records that link here (`related` sections), below its fields and lines, on its own page only
- const related=view&&!modal&&rec?relatedCards(ent,rec,probes):null;if(related)fm.insertBefore(related.el,acts);
- // its lines (entities whose `part_of` link points here, from /meta `parts`), edited from this form
- if(rec)for(const pt of E.parts||[])if(meta.entities[pt.entity])fm.insertBefore(await linesBox(ent,rec,pt,fin||held,probes),g);
- // an email is read, then decided: its moves (Approve and send, Send back) sit right under it, above the parts it is made of
- if(email&&view)email.card.after(g,acts);
+ if(live&&E.create_from){const got=await api('GET',recordPath(ent,rec.id)+'/create_from').catch(()=>null);
+  for(const s of got?.buttons||[])tools.push(ui.button({label:s.title,onClick:async()=>{
+   if(writing||!await leaveOk())return;dirty=false;form(null,s.entity,null,null,{start:{...s,label:name}});
+  }}));
+ }
+ if(live&&E.merge&&(!E.can||E.can.merge))destructive.push(ui.button({label:'Merge a duplicate',kind:'danger-secondary',onClick:async()=>{
+  if(writing||!await leaveOk())return;
+  await mergeInto(rec,ent,name);
+ }}));
+ if(delOK&&!view){const b=ui.button({label:'Delete',kind:'danger-secondary'});b.onclick=()=>ui.busy(b,delFn);destructive.push(b)}
+ if(live){
+  header.classList.add('record-header');
+  header.querySelector('.page-header-row').append(ui.headerActions({primary:primaryButton,secondary:[...moveButtons,...tools],overflow:destructive}));
+  fm.append(g,xb,liveFields.el);
+ }else if(modal){
+  if(!view&&canSave)moveButtons.unshift(sv);
+  const backButton=ui.button({label:'Back',kind:view?'ghost':'secondary',onClick:async()=>{if(await leaveOk())done()}});
+  acts=ui.actionBar({moves:moveButtons,destructive,close:backButton});
+ }else fm.append(g);
+ if(!modal&&canSave){
+  bar=ui.saveBar({save:sv,always:!rec,onDiscard:()=>{
+   if(writing)return;
+   formError.clear();
+   if(live)liveFields.discard();
+   else form(null,ent,fixed,null,{...opts,keep:true});
+  }});
+  fm.append(bar.el);
+ }
+ // Put email first on sending records. Parts, related records and the document preview follow the fields.
+ const related=live?relatedCards(ent,rec,probes):null,body=liveFields?.main||fm;
+ if(email)body.prepend(email.card);
+ if(rec)for(const pt of E.parts||[])if(meta.entities[pt.entity])body.append(await linesBox(ent,rec,pt,fin||held,probes));
+ if(related)body.append(related.el);
+ preview=live&&sources.size?templatePreview(ent,rec):null;
+ if(preview)body.append(preview.card);
+ if(modal)fm.append(g,acts);
  // what the form sends: the fields that can be changed (undefined: leave out of a new record)
- async function collect(){const b=Object.assign({},fixed);let ok=true;
-  for(const[k,[original,f,picker]]of Object.entries(inp)){const i=picker?.control||original;if(i.disabled||wrap[k].hidden||(sources.has(k)&&i.readOnly))continue;setFieldError(k,null);
-   if(f.type==='file'){const ks=fl[k];if(!ks.changed)continue;const fs=ks.files.filter(x=>x instanceof File),kept=ks.files.filter(x=>!(x instanceof File)).map(x=>{const {url,...file}=x;return file}),ids=[];
-    for(const x of fs)try{ids.push((await upload(x)).id)}catch(er){setFieldError(k,er.message);ok=false}
-    b[k]=f.multiple?[...kept,...ids]:ids.length?ids[0]:(kept[0]||null);continue}
-   const v=readValue(f,picker||i,rec);if(v!==undefined)b[k]=v}
-  return ok?b:null}
- const fail=er=>{const x=er.err;if(x&&x.field&&errs[x.field]&&!wrap[x.field].hidden){const i=inp[x.field][2]?.control||inp[x.field][0];
-  setFieldError(x.field,x.message);if(i.hidden)i.closest('.md-editor')?.querySelector('[data-value="edit"]').click();i.focus()
- }else{formError.set(er.message)}};
- fm.onsubmit=async e=>{e.preventDefault();formError.clear();await ui.busy(sv,async()=>{const b=await collect();if(!b)return;
-  try{if(rec){if(rec.version!=null)b.version=rec.version;await save('PATCH',recordPath(ent,rec.id),b);dirty=false;if(modal)done();else{await openRecord(ent,rec.id);ui.toast('Saved')}}
+ const uploaded=new WeakMap();
+ async function collect(){
+  liveFields?.keep();
+  const b={...fixed};let ok=true;
+  const values=live?liveFields.changedValues():new Map(Object.keys(inp).filter(enabled).flatMap(k=>{
+   setFieldError(k,null);
+   return fields[k].type==='file'&&!fl[k].changed?[]:[[k,controlValue(k)]];
+  }));
+  for(const[k,v]of values){
+   const f=fields[k];
+   if(f.type!=='file'){if(v!==undefined)b[k]=v;continue}
+   const files=[];
+   for(const x of v)try{
+    if(x instanceof File){
+     if(!uploaded.has(x))uploaded.set(x,(await upload(x)).id);
+     files.push(uploaded.get(x));
+    }else{const {url,...file}=x;files.push(file)}
+   }catch(er){setFieldError(k,er.message);ok=false}
+   if(live&&!ok)return null;
+   b[k]=f.multiple?files:files[0]??null;
+  }
+  return ok?b:null;
+ }
+ const fail=er=>{const x=er.err;if(x?.field&&setFieldError(x.field,x.message||er.message)){
+  if(!live){const i=inp[x.field][2]?.control||inp[x.field][0];
+   if(i.hidden)i.closest('.md-editor')?.querySelector('[data-value="edit"]').click();i.focus()}
+ }else formError.set(er.message)};
+ fm.onsubmit=async e=>{e.preventDefault();if(!canSave||view||writing||live&&!liveFields.changedValues().size)return;
+  formError.clear();await ui.busy(sv,()=>write(async()=>{const b=await collect();if(!b)return;
+  try{if(rec){if(rec.version!=null)b.version=rec.version;await api('PATCH',recordPath(ent,rec.id),b);dirty=false;if(modal)done();else{await openRecord(ent,rec.id,true);ui.toast('Saved')}}
    // started from another record (`create_from`): the record and its line are saved in one batch, all or nothing
    else{const r=opts.start?(await api('POST','/batch',{operations:opts.start.batch.operations.map((o,i)=>i?o:Object.assign({},o,{body:b}))})).results[0].body:await api('POST','/records/'+ent,b);dirty=false;
     // a new record opens on its own page (with its lines, if it has some); a new line goes back to its header
     if(modal)done();else{history.replaceState(null,'','#/'+ent+'/'+encodeURIComponent(r.id));await route();ui.toast('Created')}}}
-  catch(er){fail(er)}})};
+  catch(er){fail(er)}}))};
  // a move: the lifecycle field to where it leads, with the fields it asks for (its `inputs`) and any edits
- async function move(t){formError.clear();const ins=(t.inputs||[]).filter(k=>fields[k]);let extra={},msg='',prev={};
+ async function move(t){if(writing)return;formError.clear();const ins=(t.inputs||[]).filter(k=>fields[k]);let extra={},msg='',prev={};
   const watchMove=d=>{moveDialog=d;if(document.getElementById('record-update'))page.work.request();d.result.then(()=>{if(moveDialog===d)moveDialog=null;page.work.request()})};
-  if(!ins.length&&!await ui.confirm({title:t.title||t.name,message:'Move '+name+' to '+t.to+'?',confirmLabel:t.title||t.name,tone:NEG.test(t.name||t.title)?'danger':'primary',onOpen:watchMove}))return;
+  if(!ins.length&&!await ui.confirm({title:t.title||t.name,message:'Move '+name+' to '+t.to+'?',confirmLabel:t.title||t.name,tone:negative(t)?'danger':'primary',onOpen:watchMove}))return;
   // a move that asks for fields: the server's answer (a guard's message) is shown in the same dialog
   for(;;){if(ins.length){extra=await askInputs(ent,t,ins,msg,prev,rec,{onOpen:watchMove});if(!extra)return;prev=extra}
-   const b=held?{}:await collect();if(!b)return;delete b[lc.field];Object.assign(b,extra,{[lc.field]:t.to});if(rec.version!=null)b.version=rec.version;
-   try{await save('PATCH',recordPath(ent,rec.id),b);dirty=false;if(modal)done();else{await openRecord(ent,rec.id);ui.toast((t.title||t.name)+': done')}return}
-   catch(er){if(!ins.length){fail(er);return}msg=er.err||er.message}}}
+   let retry=false;
+   await write(async()=>{
+    const b=held?{}:await collect();if(!b)return;delete b[lc.field];Object.assign(b,extra,{[lc.field]:t.to});if(rec.version!=null)b.version=rec.version;
+    try{await api('PATCH',recordPath(ent,rec.id),b);dirty=false;if(modal)done();else{await openRecord(ent,rec.id,true);ui.toast((t.title||t.name)+': done')}}
+    catch(er){
+     if(!ins.length||er.err?.field&&!ins.includes(er.err.field)&&live){fail(er);return}
+     msg=er.err||er.message;retry=true;
+    }
+   });
+   if(!retry)return;
+  }
+ }
  if(!page.active()||page[slot+'Form']!==run)return false;
  page[slot+'Loading']=false;
  if(!modal)page.queuedEmail=!!queuedEmail;
- fm.addEventListener('input',()=>{dirty=true});fm.addEventListener('change',()=>{dirty=true});
+ if(!live){const onChange=modal?()=>{dirty=true}:bar?refreshChanges:()=>{};
+  fm.addEventListener('input',onChange);fm.addEventListener('change',onChange);
+ }
  if(modal){const heading=fm.querySelector('h3'),title=heading.textContent;heading.remove();const size=fm.classList.contains('wide')?'lg':'md';acts.remove();
   monitor=ui.dialog({id:'ov',title,body:[...fm.children],actions:[acts],form:fm,size,beforeClose:async()=>{if(!await leaveOk())return false;dirty=false;return true}});
   monitor.result.then(()=>{if(page.active())page.work.request()});
@@ -3424,13 +3709,13 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   active,blocked:()=>writing,
   async read(line){
    await relatedLoad;if(!active()||writing)return false;
-   const dialog=moveDialog,editing=!view||!!dialog||!!line,check=()=>active()&&recordWatch(page)===(line||page[slot])&&liveVisible()&&!writing&&dialog===moveDialog;
+   const dialog=moveDialog,editing=modal&&!view||!!liveFields?.editing()||dirty||!!dialog||!!line,check=()=>active()&&recordWatch(page)===(line||page[slot])&&liveVisible()&&!writing&&dialog===moveDialog;
    const url=recordPath(ent,rec.id);let current,unavailable=false;
    const query=editing?'?fields=version'+(queuedEmail?','+encodeURIComponent(lc.field):''):'?labels=1';
    try{current=await quietGet(url+query)}catch(e){if(e.status!==404&&e.status!==403)throw e;unavailable=true}
    if(!check())return false;
    const stageChanged=queuedEmail&&!unavailable&&Object.hasOwn(current,lc.field)&&current[lc.field]!==st;
-   if(stageChanged&&!editing&&!dirty&&!overlays.length){
+   if(stageChanged&&!editing&&!dirty&&!liveFields?.editing()&&!overlays.length){
     fm.inert=true;try{await openRecord(ent,rec.id,true)}finally{fm.inert=false}return;
    }
    if(queuedEmail&&!unavailable)queuedEmail.paint(current);
@@ -3496,10 +3781,10 @@ function showFillHint(field,id,chosen,canOmitRequired){
 // A text field filled in by a scanner (`input: barcode`): a hardware scanner types into it; where the browser
 // reads barcodes (BarcodeDetector), a button scans with the camera. Either way the next empty field is focused.
 const canCameraScan=()=>'BarcodeDetector' in window&&!!navigator.mediaDevices?.getUserMedia;
-function scanInput(val){const i=ui.input({type:'text',value:val,autocomplete:'off'});i.setAttribute('autocapitalize','off');i.spellcheck=false;i.dataset.scan='';
+function scanInput(val,inline=false){const i=ui.input({type:'text',value:val,autocomplete:'off'});i.setAttribute('autocapitalize','off');i.spellcheck=false;i.dataset.scan='';
  if(!canCameraScan())return{i,control:i};
- const row=ui.el('div','scan-input',[i,ui.iconButton({icon:'scan',label:'Scan with the camera',kind:'secondary',onClick:()=>cameraScan(i)})]);return{i,control:{el:row,control:i}}}
-async function cameraScan(i){const v=$('video',{className:'scan-video',muted:true});v.setAttribute('playsinline','');
+ const row=ui.el('div','scan-input',[i,ui.iconButton({icon:'scan',label:'Scan with the camera',kind:'secondary',onClick:()=>cameraScan(i,inline)})]);return{i,control:{el:row,control:i}}}
+async function cameraScan(i,inline=false){const v=$('video',{className:'scan-video',muted:true});v.setAttribute('playsinline','');
  const er=$('div'),error=ui.formError(er);let stream=null,live=true;
  const d=ui.dialog({title:'Scan a code',body:[ui.el('div','scan-body',[v,ui.el('p','field-hint','Point the camera at the barcode or QR code.'),er])],actions:[ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)})],layer:'scan'});
  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});v.srcObject=stream;await v.play();const det=new BarcodeDetector();
@@ -3509,7 +3794,7 @@ async function cameraScan(i){const v=$('video',{className:'scan-video',muted:tru
  const code=await d.result;live=false;stream?.getTracks().forEach(t=>t.stop());
  if(code==null){i.focus();return}
  i.value=code;i.dispatchEvent(new Event('input',{bubbles:true}));
- if(!nextField(i))i.form?.requestSubmit()}
+ if(inline)i.focus();else if(!nextField(i))i.form?.requestSubmit()}
 // Moves to the next empty field of the form after `from`; false when there is none (the form is ready to send).
 function nextField(from){const fm=from.closest('form');if(!fm)return false;const all=[...fm.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=file]):not([disabled]),select:not([disabled]),textarea:not([disabled])')].filter(e=>e.offsetParent!==null||e===from);
  const next=all.slice(all.indexOf(from)+1).find(e=>e.value==='');if(next){next.focus();return true}return false}
