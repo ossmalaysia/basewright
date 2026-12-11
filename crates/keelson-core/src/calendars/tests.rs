@@ -1092,6 +1092,71 @@ fn sending_from_preview_refuses_a_changed_event_or_an_event_already_on_the_calen
 }
 
 #[test]
+fn portal_training_bookings_push_only_active_training_days() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../app/contract.yaml");
+    let yaml = match fs::read_to_string(path) {
+        Ok(yaml) => yaml,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => panic!("Read {path}: {e}"),
+    };
+    let mut f = Fixture::with_contract(true, crate::changes::parse_and_check(&yaml).unwrap());
+    f.configure(true);
+    f.put("Customer", "customer", json!({"name":"Example Works","customer_code":"EXW"}));
+    f.put("Quotation", "quote", json!({"customer":"customer","status":"ISSUED"}));
+    f.put("Trainer", "trainer", json!({"name":"Example Trainer","email":OLD}));
+    f.put("TrainingSession", "leave", json!({"trainer":"trainer","kind":"LEAVE","status":"ACTIVE","day":"2027-01-09","morning":"BOOKED"}));
+    let admin = Actor { name: "admin".into(), roles: vec!["admin".into()], ..actor(Scope::Owner, Via::Screen, false) };
+    for (id, day) in [("complete", "2027-01-10"), ("cancel", "2027-01-11"), ("release", "2027-01-12")] {
+        f.put("TrainingBooking", id, json!({"title":TITLE,"customer":"customer","quotation":"quote","status":"HELD","mode":"VIRTUAL"}));
+        f.put("TrainingSession", id, json!({"booking":id,"trainer":"trainer","kind":"TRAINING","status":"ACTIVE","day":day,"morning":"BOOKED"}));
+        f.tick();
+        f.calls(&["find","create"]);
+        let event = storage::live(&f.app.db, "TrainingSession", id, NAME).unwrap().unwrap().last_sent.unwrap();
+        assert_eq!(event.title, format!("[Hold] {TITLE}"));
+        assert_eq!(event.show_as, ShowAs::Tentative);
+        assert_eq!(event.attendee, None);
+        assert_eq!(event.location.as_deref(), Some("Online"));
+        assert_eq!(event.end - event.start, 4 * 60 * MIN);
+        let path = format!("/api/v1/records/TrainingBooking/{id}");
+        crate::route(&mut f.app, &admin, "PATCH", &path, r#"{"status":"CONFIRMED"}"#).unwrap();
+        f.tick();
+        f.calls(&["get","update"]);
+        let row = storage::live(&f.app.db, "TrainingSession", id, NAME).unwrap().unwrap();
+        let event = row.last_sent.unwrap();
+        assert_eq!(event.title, TITLE);
+        assert_eq!(event.show_as, ShowAs::Busy);
+        assert_eq!(event.attendee.as_deref(), Some(OLD));
+        let remote = f.fake().state.lock().unwrap();
+        let key = (ACCOUNT.into(), "original".into(), row.provider_id.clone().unwrap());
+        assert_eq!(remote.events[&key].1.guests, [Guest::new(OLD)]);
+        drop(remote);
+        match id {
+            "complete" => {
+                crate::route(&mut f.app, &admin, "PATCH", &path, r#"{"status":"COMPLETED"}"#).unwrap();
+                f.tick();
+                f.calls(&[]);
+                assert_eq!(storage::live(&f.app.db, "TrainingSession", id, NAME).unwrap().unwrap().provider_id, row.provider_id);
+            }
+            "cancel" => {
+                crate::route(&mut f.app, &admin, "PATCH", &path, r#"{"status":"CANCELLED","cancel_reason":"Customer cancelled"}"#).unwrap();
+                f.tick();
+                f.calls(&["get","delete"]);
+                assert!(storage::live(&f.app.db, "TrainingSession", id, NAME).unwrap().is_none());
+            }
+            "release" => {
+                let session = format!("/api/v1/records/TrainingSession/{id}");
+                crate::route(&mut f.app, &admin, "PATCH", &session, r#"{"status":"RELEASED"}"#).unwrap();
+                f.tick();
+                f.calls(&["get","delete"]);
+                assert!(storage::live(&f.app.db, "TrainingSession", id, NAME).unwrap().is_none());
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert!(storage::live(&f.app.db, "TrainingSession", "leave", NAME).unwrap().is_none());
+}
+
+#[test]
 fn remove_requires_confirmation_and_sign_in_cannot_switch_users() {
     let mut f = Fixture::new(true);
     f.configure(true);
