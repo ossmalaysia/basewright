@@ -1018,25 +1018,39 @@ fn ui_automations_page_lists_rules_and_failed_runs() {
     assert!(UI.contains("item('Tests',b);if(hasAutos)item('Automations',b)"));
     assert!(UI.contains("hasAutos=((await api('GET','/automations')).items||[]).length>0"));
     let page = UI.split_once("// Build > Automations: which rules have failed").unwrap().1.split_once("// Settings > Connectors:").unwrap().0;
-    for card in ["ui.card({title:'Rules'})", "ui.card({title:'Failed runs'})"] {
-        assert!(page.contains(card), "missing card: {card}");
-    }
+    assert!(page.contains("ui.card({title:'Rules'})") && page.contains("ui.card({title:'Failed runs'})"));
+    assert!(page.contains("page.append(failedCard,rulesCard)"));
     // only the existing REST calls
     for call in ["api('GET','/automations')", "api('GET','/automations/runs?status=failed&limit=100')", "'/automations/runs/'+encodeURIComponent(r.id)+'/retry'", "'/automations/'+encodeURIComponent(r.name)+'/paused',{paused:!r.paused}"] {
         assert!(page.contains(call), "missing REST call: {call}");
     }
-    // both tables turn into cards on a phone
-    assert_eq!(page.matches("cardsOnPhone:true").count(), 2);
-    // the hint, the empty state, the counts and the row actions
-    for words in ["When a rule fails, owners are notified. You can also ask your AI client to check failed rules and propose a fix.", "No rule has failed.", "title:'Done'", "title:'Skipped'", "title:'Failed'", "label:'Try the rule'", "label:'Run again'", "label:r.paused?'Resume':'Pause'", "tone:'danger'"] {
+    assert_eq!(page.matches("ui.el('ul','list test-list'").count(), 2);
+    assert!(!page.contains("ui.table("));
+    // failed runs are readable without opening a row and are shown in API order
+    assert!(page.contains("ui.el('p','field-hint','No rule has failed.')") && page.contains("runs.slice(0,failedShown).map(failedRow)"));
+    assert!(page.contains("r.attempts>1") && page.contains("when(r.updated_at||r.created_at)"));
+    assert!(page.contains("'Showing the newest '+runs.length+' of '+total+'.'") && page.contains("Only an admin can run a rule again or try it on a record."));
+    assert!(page.contains("ui.menu(") && page.contains("label:'More'") && page.contains("label:'Try the rule'"));
+    assert!(page.contains("label:'Run again'") && page.contains("setAttribute('aria-label','Run again on '+recordLabel)"));
+    // rules are folded by default, with an independent search, filter and page size
+    assert!(page.contains("$('details',{className:'test-row'})") && page.contains("d.open=opened.has(r.name)"));
+    assert!(page.contains("d.append(head,ui.el('div','test-row-body'") && page.contains("ui.el('summary','list-item'"));
+    assert!(page.contains("ui.toolbar(") && page.contains("type:'search'") && page.contains("label:'Search rules'"));
+    assert!(page.contains("options:[['all','All'],['failed','Failed'],['paused','Paused']]") && page.contains("[title,trigger,r.name].some("));
+    assert!(page.contains("r.runs?.failed>0?0:r.paused?1:2") && page.contains("rank(a)-rank(b)"));
+    assert!(page.contains("PAGE=10") && page.contains("ui.loadMore({shown:rulesShown") && page.contains("ui.loadMore({shown:failedShown"));
+    assert!(page.contains("querySelectorAll('.test-row>summary')[n]") && page.contains("querySelectorAll('.list-item-title')[n]"));
+    for words in ["ui.el('p','field-hint','When a rule fails, owners are notified. You can also ask your AI client to check failed rules and propose a fix.')", "' with failures, '", "' done, '", "' skipped, '", "' failed'", "' waiting'", "label:'Paused',tone:'warning'", "label:n.failed+' failed',tone:'danger'", "label:r.paused?'Resume':'Pause'"] {
         assert!(page.contains(words), "missing words: {words}");
     }
     // pausing asks first; running again refreshes both cards; errors stay inside the card
     assert!(page.contains("if(!r.paused&&!await ui.confirm(") && page.contains("confirmLabel:'Pause'"));
     assert!(page.contains("await refresh()") && page.contains("rulesEr.append(say(e))") && page.contains("failedEr.append(say(e))"));
-    // Pause, Resume and Run again are the owner's
-    assert!(page.contains("const owner=can('owner')") && page.contains("...(owner?[{key:'act',title:'Actions'}]:[])"));
+    // both rows keep their actions behind the owner check
+    assert!(page.contains("const owner=can('owner')") && page.matches("if(owner){").count() == 2);
     // plain words: a rule by its title, a record by its label, backticks stripped, no internal names as labels
+    assert!(page.contains("r.title&&r.title!==r.name?r.title:r.name.replace(/_/g,' ')") && page.contains("const title=ruleTitle(r)"));
+    assert!(page.contains("title:'Pause “'+title+'”?'"));
     assert!(page.contains("titleOf(r.automation)") && page.contains("lab(r.entity,r.record_id)") && page.contains("replace(/\\x60/g,'')") && page.contains("'Step '+(r.step+1)"));
     for internal in ["title:'automation'", "title:'Trigger'", "title:'Entity'", "title:'Status'", "title:'record_id'"] {
         assert!(!page.contains(internal), "an internal name as a label: {internal}");

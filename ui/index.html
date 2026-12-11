@@ -150,6 +150,8 @@
 .list{overflow:hidden;list-style:none;margin:0 0 var(--space-4);padding:0;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);box-shadow:var(--shadow-1)}.list-item[data-ui]{display:flex;align-items:center;gap:var(--space-3);width:100%;min-height:var(--size-list-item);padding:var(--space-2) var(--space-3);border:0;border-bottom:var(--border-w) solid var(--color-border);border-radius:0;background:var(--color-surface);color:var(--color-text);text-align:left;text-decoration:none}.list-item-main{flex:1;min-width:0}.list-item-title,.list-item-sub,.list-item-meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.list-item-meta{font-size:var(--text-xs);color:var(--color-text-muted);font-variant-numeric:tabular-nums;margin-top:var(--space-1)}.list-item-title{font-size:var(--text-lg);font-weight:var(--weight-semibold)}.list-item-sub{font-size:var(--text-sm);color:var(--color-text-muted)}.list-item-side{display:flex;flex-direction:column;align-items:flex-end;gap:var(--space-1);max-width:48%}.list-item-amount{font-weight:var(--weight-semibold);font-variant-numeric:tabular-nums}.list-item:active{background:var(--color-hover)}
 /* Summaries: the period's dates side by side; on a phone one compact row per group under a heading per currency with its totals. */
 .test-list{overflow:visible}.test-list>li:first-child .list-item{border-radius:var(--radius-md) var(--radius-md) 0 0}.test-row>summary{list-style:none;cursor:pointer}.test-row>summary::-webkit-details-marker{display:none}.test-row[open]>summary{background:var(--color-hover)}.test-row[open] :is(.list-item-title,.list-item-sub){white-space:normal}.test-row-body{display:grid;gap:var(--space-2);padding:var(--space-3);border-bottom:var(--border-w) solid var(--color-border)}.test-row-body>.form-row,.test-row-body>p{margin:0}.test-row-body .menu-wrap{margin-left:auto}
+[data-failed-run].list-item{align-items:flex-start}[data-failed-run] :is(.list-item-title,.list-item-sub,.list-item-meta){white-space:normal;overflow-wrap:anywhere}[data-failed-run] .list-item-side{flex-flow:row wrap;justify-content:flex-end}
+@media (max-width:768px){[data-failed-run].list-item{flex-wrap:wrap}[data-failed-run] .list-item-side{flex-basis:100%;max-width:none;justify-content:flex-start}}
 @media (max-width:768px){.toolbar.test-tools>.field:first-child{flex:1 1 100%}}
 .sum-period{display:grid;grid-template-columns:repeat(2,max-content) auto;justify-content:start;gap:var(--space-3);align-items:end;margin:var(--space-3) 0 var(--space-2)}.sum-head{display:flex;justify-content:space-between;align-items:baseline;gap:var(--space-3);margin:var(--space-3) 0 var(--space-2);font-size:var(--text-sm)}.sum-head b{font-weight:var(--weight-semibold)}.sum-head span{color:var(--color-text-muted);text-align:right;font-variant-numeric:tabular-nums}.sum-list .list-item-title{font-size:var(--text-md)}
 @media (max-width:768px){.sum-period{grid-template-columns:1fr 1fr auto;justify-content:stretch}}
@@ -1745,50 +1747,78 @@ function triggerWords(a){const e=entityName(a.entity),fw=(en,f)=>{const n=fieldN
  if(t.startsWith('on '))return'On a '+e+'’s '+fw(a.entity,t.slice(3));
  return e+': '+t}
 async function automationsPage(){
- const owner=can('owner'),page=ui.el('div','');
+ const owner=can('owner'),page=ui.el('div',''),PAGE=10;
  page.append(ui.pageHeader({title:'Automations'}));main.replaceChildren(page);
  const active=()=>cur==='Automations'&&page.isConnected;
  const rulesCard=ui.card({title:'Rules'}),failedCard=ui.card({title:'Failed runs'}),rulesBody=rulesCard.querySelector('.card-body'),failedBody=failedCard.querySelector('.card-body'),rulesEr=ui.el('div',''),failedEr=ui.el('div','');
- let rules=[],runs=[],total=0;
- const titleOf=name=>(rules.find(r=>r.name===name)||{}).title||name;
+ const count=ui.el('p','field-label'),rulesHost=ui.el('div',''),failedHost=ui.el('div',''),opened=new Set();
+ let rules=[],runs=[],total=0,filter='all',rulesShown=PAGE,failedShown=PAGE,refreshSeq=0;
+ const ruleTitle=r=>r.title&&r.title!==r.name?r.title:r.name.replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
+ const titleOf=name=>ruleTitle(rules.find(r=>r.name===name)||{name});
+ const search=ui.input({type:'search',placeholder:'Search rules'});
+ const seg=ui.segmented({label:'Show rules',options:[['all','All'],['failed','Failed'],['paused','Paused']],value:filter,onChange:v=>{filter=v;rulesShown=PAGE;paintRules()}});
+ const tools=ui.toolbar({search:ui.field({label:'Search rules',control:search,hideLabel:true}).el,filters:[seg]});tools.classList.add('test-tools');
+ search.oninput=()=>{rulesShown=PAGE;paintRules()};
  const say=e=>ui.banner({tone:'danger',text:e.message});
  // a record is named by its label; the runs list gives only ids, so the labels are read once per record (at most 30)
- const labels=async()=>{const seen=new Set(),todo=[];for(const r of runs){const k=r.entity+'/'+r.record_id;if(!seen.has(k)&&meta.entities[r.entity]&&!(labs[r.entity]||{})[r.record_id]&&todo.length<30){seen.add(k);todo.push(r)}}
+ const labels=async items=>{const seen=new Set(),todo=[];for(const r of items){const k=r.entity+'/'+r.record_id;if(!seen.has(k)&&meta.entities[r.entity]&&!(labs[r.entity]||{})[r.record_id]&&todo.length<30){seen.add(k);todo.push(r)}}
   await Promise.all(todo.map(r=>loadRecordLabels(r.entity,r.record_id).catch(()=>{})))};
  const toggle=(r,b)=>ui.busy(b,async()=>{rulesEr.replaceChildren();
-  if(!r.paused&&!await ui.confirm({title:'Pause “'+r.title+'”?',message:'It stops running until you resume it. Runs that are already waiting stay waiting.',confirmLabel:'Pause',tone:'primary'}))return;
-  try{await api('PUT','/automations/'+encodeURIComponent(r.name)+'/paused',{paused:!r.paused});ui.toast(r.paused?'“'+r.title+'” is running again.':'“'+r.title+'” is paused.');await refresh()}
+  const title=ruleTitle(r);
+  if(!r.paused&&!await ui.confirm({title:'Pause “'+title+'”?',message:'It stops running until you resume it. Runs that are already waiting stay waiting.',confirmLabel:'Pause',tone:'primary'}))return;
+  if(!active())return;
+  try{await api('PUT','/automations/'+encodeURIComponent(r.name)+'/paused',{paused:!r.paused});if(!active())return;
+   ui.toast(r.paused?'“'+title+'” is running again.':'“'+title+'” is paused.');await refresh()}
   catch(e){if(active())rulesEr.append(say(e))}});
  const again=(r,b)=>ui.busy(b,async()=>{failedEr.replaceChildren();
-  try{await api('POST','/automations/runs/'+encodeURIComponent(r.id)+'/retry',{});ui.toast('“'+titleOf(r.automation)+'” will run again on that record.');await refresh()}
+  try{await api('POST','/automations/runs/'+encodeURIComponent(r.id)+'/retry',{});if(!active())return;
+   ui.toast('“'+titleOf(r.automation)+'” will run again on that record.');await refresh()}
   catch(e){if(active())failedEr.append(say(e))}});
  const tryIt=r=>{triedPreset={rule:r.automation,id:r.record_id};go('#/Tests')};
- const hint=()=>ui.banner({tone:'info',text:'When a rule fails, owners are notified. You can also ask your AI client to check failed rules and propose a fix.'});
+ const ruleRow=({r,title,trigger})=>{
+  const d=$('details',{className:'test-row'}),n=r.runs||{},chip=n.failed>0?ui.chip({label:n.failed+' failed',tone:'danger'}):r.paused?ui.chip({label:'Paused',tone:'warning'}):null;
+  d.open=opened.has(r.name);d.ontoggle=()=>{if(d.isConnected)d.open?opened.add(r.name):opened.delete(r.name)};
+  const head=ui.el('summary','list-item',[ui.el('span','list-item-main',[ui.el('span','list-item-title',title),ui.el('span','list-item-sub',trigger)]),chip?ui.el('span','list-item-side',chip):null]);
+  const kids=[ui.el('p','field-hint',(n.done||0)+' done, '+(n.skipped||0)+' skipped, '+(n.failed||0)+' failed'+(n.queued>0?', '+n.queued+' waiting':'')+'.')];
+  if(owner){const b=ui.button({label:r.paused?'Resume':'Pause',size:'sm'});b.onclick=()=>toggle(r,b);kids.push(ui.el('div','form-row',b))}
+  d.append(head,ui.el('div','test-row-body',kids));return ui.el('li','',d)};
+ const rank=r=>r.runs?.failed>0?0:r.paused?1:2;
  const paintRules=()=>{
-  if(!rules.length){rulesBody.replaceChildren(hint(),rulesEr,ui.empty({title:'This app has no rules yet.',text:'Rules are written in the contract (Build > Contract).'}));return}
-  const columns=[{key:'title',title:'Rule'},{key:'fires',title:'Runs when'},{key:'done',title:'Done',num:true},{key:'skipped',title:'Skipped',num:true},{key:'failed',title:'Failed',num:true},...(owner?[{key:'act',title:'Actions'}]:[])];
-  const cell=(r,c)=>{const n=k=>(r.runs||{})[k]||0;
-   if(c.key==='title')return ui.el('div','',[ui.el('p','field-hint',r.title),r.paused?ui.chip({label:'Paused',tone:'warning'}):null]);
-   if(c.key==='fires')return ui.el('p','field-hint',triggerWords(r));
-   if(c.key==='failed')return n('failed')?ui.chip({label:String(n('failed')),tone:'danger'}):'0';
-   if(c.key==='act'){const b=ui.button({label:r.paused?'Resume':'Pause',kind:'secondary',size:'sm'});b.onclick=()=>toggle(r,b);return b}
-   return String(n(c.key))};
-  rulesBody.replaceChildren(hint(),rulesEr,ui.table({columns,rows:rules,cell,cardsOnPhone:true}).el)};
+  count.textContent=rules.length+(rules.length===1?' rule, ':' rules, ')+rules.filter(r=>r.runs?.failed>0).length+' with failures, '+rules.filter(r=>r.paused).length+' paused.';
+  const q=search.value.trim().toLowerCase();
+  const list=rules.filter(r=>filter==='all'||(filter==='failed'?r.runs?.failed>0:r.paused))
+   .sort((a,b)=>rank(a)-rank(b)).map(r=>({r,title:ruleTitle(r),trigger:triggerWords(r)}))
+   .filter(({r,title,trigger})=>!q||[title,trigger,r.name].some(s=>s.toLowerCase().includes(q)));
+  if(!list.length){rulesHost.replaceChildren(ui.el('p','field-hint',rules.length?'No rules match.':'This app has no rules yet. Rules are written in the contract (Build > Contract).'));return}
+  rulesHost.replaceChildren(ui.el('ul','list test-list',list.slice(0,rulesShown).map(ruleRow)));
+  if(list.length>rulesShown)rulesHost.append(ui.loadMore({shown:rulesShown,total:list.length,onMore:()=>{
+   const n=rulesShown;rulesShown+=PAGE;paintRules();return rulesHost.querySelectorAll('.test-row>summary')[n]}}))};
+ const failedRow=r=>{
+  const l=lab(r.entity,r.record_id),recordLabel=l!==r.record_id?l:'a '+entityName(r.entity)+' record';
+  const record=meta.entities[r.entity]?ui.link({href:'#/'+encodeURIComponent(r.entity)+'/'+encodeURIComponent(r.record_id),label:recordLabel}):ui.el('span','',recordLabel,{tabindex:-1});
+  record.classList.add('list-item-title');
+  const facts=[when(r.updated_at||r.created_at),'Step '+(r.step+1)];if(r.attempts>1)facts.push(r.attempts+' attempts');
+  const error=r.error?String(r.error).replace(/\x60/g,''):'No message was recorded.';
+  const content=ui.el('div','list-item-main',[record,ui.el('span','list-item-sub',titleOf(r.automation)),ui.el('span','list-item-meta',facts.join(' · ')),ui.el('span','list-item-sub',error)]);
+  let actions=null;
+  if(owner){const a=ui.button({label:'Run again',size:'sm'}),more=ui.button({label:'More',size:'sm',kind:'ghost'});
+   a.setAttribute('aria-label','Run again on '+recordLabel);a.onclick=()=>again(r,a);
+   actions=ui.el('div','list-item-side',[a,ui.menu({trigger:more,items:[{label:'Try the rule',onClick:()=>tryIt(r)}]})])}
+  return ui.el('li','',ui.el('div','list-item',[content,actions],{'data-failed-run':''}))};
  const paintFailed=()=>{
-  if(!runs.length){failedBody.replaceChildren(failedEr,ui.empty({title:'No rule has failed.',text:'If one does, it appears here with the step that stopped and why, and owners are told.'}));return}
-  const columns=[{key:'rule',title:'Rule'},{key:'record',title:'Record'},{key:'step',title:'Step'},{key:'error',title:'What went wrong'},{key:'when',title:'When'},{key:'attempts',title:'Attempts',num:true},...(owner?[{key:'act',title:'Actions'}]:[])];
-  const cell=(r,c)=>{
-   if(c.key==='rule')return ui.el('p','field-hint',titleOf(r.automation));
-   if(c.key==='record'){const l=lab(r.entity,r.record_id),w=l!==r.record_id?l:'a '+entityName(r.entity)+' record';return meta.entities[r.entity]?ui.link({href:'#/'+encodeURIComponent(r.entity)+'/'+encodeURIComponent(r.record_id),label:w}):w}
-   if(c.key==='step')return'Step '+(r.step+1);
-   if(c.key==='error')return ui.el('p','field-hint',r.error?String(r.error).replace(/\x60/g,''):'No message was recorded.');
-   if(c.key==='when')return when(r.updated_at||r.created_at);
-   if(c.key==='attempts')return String(r.attempts);
-   const t=ui.button({label:'Try the rule',size:'sm'}),a=ui.button({label:'Run again',kind:'secondary',size:'sm'});t.onclick=()=>tryIt(r);a.onclick=()=>again(r,a);return ui.el('div','form-row',[t,a])};
-  failedBody.replaceChildren(failedEr,ui.table({columns,rows:runs,cell,cardsOnPhone:true}).el,...(total>runs.length?[ui.el('p','field-hint','Showing the newest '+runs.length+' of '+total+'.')]:[]),...(owner?[]:[ui.el('p','field-hint','Only an admin can run a rule again or try it on a record.')]))};
- const refresh=async()=>{const[a,f]=await Promise.all([api('GET','/automations'),api('GET','/automations/runs?status=failed&limit=100')]);if(!active())return;
-  rules=a.items||[];runs=f.items||[];total=f.total!=null?f.total:runs.length;hasAutos=rules.length>0;await labels();if(!active())return;paintRules();paintFailed()};
- await refresh();if(!active())return;page.append(rulesCard,failedCard)}
+  if(!runs.length){failedHost.replaceChildren(ui.el('p','field-hint','No rule has failed.'));return}
+  failedHost.replaceChildren(ui.el('ul','list test-list',runs.slice(0,failedShown).map(failedRow)));
+  if(runs.length>failedShown)failedHost.append(ui.loadMore({shown:failedShown,total:runs.length,onMore:()=>{
+   const n=failedShown;failedShown+=PAGE;paintFailed();return failedHost.querySelectorAll('.list-item-title')[n]}}));
+  if(total>runs.length)failedHost.append(ui.el('p','field-hint','Showing the newest '+runs.length+' of '+total+'.'));
+  if(!owner)failedHost.append(ui.el('p','field-hint','Only an admin can run a rule again or try it on a record.'))};
+ const refresh=async()=>{const seq=++refreshSeq,[a,f]=await Promise.all([api('GET','/automations'),api('GET','/automations/runs?status=failed&limit=100')]);
+  if(!active()||seq!==refreshSeq)return;
+  const items=f.items||[];await labels(items);if(!active()||seq!==refreshSeq)return;
+  rules=a.items||[];runs=items;total=f.total!=null?f.total:runs.length;hasAutos=rules.length>0;paintRules();paintFailed()};
+ rulesBody.append(ui.el('p','field-hint','When a rule fails, owners are notified. You can also ask your AI client to check failed rules and propose a fix.'),count,tools,rulesEr,rulesHost);
+ failedBody.append(failedEr,failedHost);
+ await refresh();if(!active())return;page.append(failedCard,rulesCard)}
 // Settings > Connectors: one section per entity that reads or sends through a connector.
 // Everyone with build scope sees the status; only an owner changes the connection or starts a sync.
 const connectorEntities=()=>Object.keys(meta.entities).filter(n=>meta.entities[n].source||meta.entities[n].sends);
