@@ -44,6 +44,7 @@ pub mod related;
 pub mod create_from;
 pub mod remote_access;
 pub mod backups;
+pub mod performance;
 pub mod search;
 pub mod stored_rollups;
 pub mod uploadlink;
@@ -2141,6 +2142,12 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         }
         ("POST", ["connectors", ent, action @ ("check" | "sync" | "reread")]) => Ok((200, connectors::service::call(actor, &app.contract, action, Some(ent), &Value::Object(parse_body(if body.trim().is_empty() { "{}" } else { body })?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("GET", ["backups"]) => Ok((200, backups::call(actor, "status", &Value::Null).map_err(|(c, code, m)| (c, code, m, None))?)),
+        ("GET", ["performance"]) => {
+            let window = full.split_once('?').into_iter().flat_map(|(_, q)| q.split('&'))
+                .map(|p| p.split_once('=').unwrap_or((p, ""))).find(|(k, _)| pct(k) == "window")
+                .map(|(_, v)| Value::String(pct(v)));
+            Ok((200, performance::status(actor, window.as_ref())?))
+        }
         ("PUT", ["backups", "settings"]) => Ok((200, backups::call(actor, "settings", &Value::Object(parse_body(body)?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("POST", ["backups", action @ ("run" | "check")]) => Ok((200, backups::call(actor, action, &Value::Object(parse_body(body)?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("POST", ["backups", "r2", action @ ("verify" | "buckets" | "create-bucket")]) => Ok((200, backups::call(actor, action, &Value::Object(parse_body(body)?)).map_err(|(c, code, m)| (c, code, m, None))?)),

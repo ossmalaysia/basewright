@@ -1938,6 +1938,7 @@ navigations in the background, and offers Reload when new HTML is available.
 | `GET /api/v1/automations`, `GET /api/v1/automations/runs?status=` | automations and their runs (see Automations) |
 | `GET /api/v1/live?since=<cursor>` | check for changed entity types the caller may read, the caller's unread notifications, the contract version and build. Keep the returned cursor and reload on `reset: true`. Use scope. |
 | `GET /api/v1/live/stream` | native Server-Sent Events with the same payload and the cursor as event ID. Resume with `Last-Event-ID` or `since`. Fall back to the JSON check on 429 or on hosts that return 501. |
+| `GET /api/v1/performance?window=24h` | owner scope. Server timings, slow calls and observed causes. Windows `1h`, `24h` (default) and `7d`. HTTP MCP: `performance_status`. |
 
 Record ids may hold any character an old system used (`cat_adobe:MYR`,
 `a/b`, `100%`, accented letters): always percent-encode the id as a path
@@ -3034,6 +3035,29 @@ the worker remains stalled after resolving the reported problem, have the
 operator restart the `keelson serve` process. Queued emails go out automatically
 when sending resumes. Admins receive one notification when a stall starts and
 one when it clears.
+
+### The app feels slow
+
+Open **Account → Performance** as an owner, or have the AI agent call
+`performance_status` over HTTP MCP with owner scope. Use `1h` for a recent
+slowdown, `24h` for the last day, or `7d` to look for a pattern. Check
+`since` to see how much history exists. If `available` is false, check the
+native server that answers the app's requests.
+
+Find the time in `moments`. Compare its labels with `calls` (usual time
+`p50`, slow-tail time `p95`, maximum and count) and `slow_calls` (individual
+times). Check the observed causes before changing anything.
+
+- `machine_busy` means load reached the number of cores. Check which
+  processes were using the machine around that time.
+- `waiting` means a call spent at least half its time behind the write
+  queue. Check the named holder for slow writes or background jobs.
+- `threads_busy` means every request thread was answering. Check which calls
+  overlapped and how long they took before changing the thread count.
+- `database` means at least half a call was in the database. Check its query
+  count, then inspect the queries and indexes on a test copy.
+- `server_work` means those observations did not explain a slow call. Try
+  the same action on a test copy and inspect the work that route performs.
 
 ## Sending email
 

@@ -269,6 +269,30 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
             "responses": {"200": {"description": "Live events and heartbeat comments", "content": {"text/event-stream": {"schema": {"type": "string"}}}},
                 "400": err.clone(), "401": err.clone(), "429": err.clone(), "501": err.clone()}}
     }));
+    let duration = json!({"type":"number", "description":"Milliseconds"});
+    let text_or_null = json!({"type":["string","null"]});
+    let time = json!({"type":"string", "format":"date-time"});
+    paths.insert("/api/v1/performance".into(), json!({"get": {
+        "operationId":"performanceStatus", "description":"Owner scope. Read native server timings, without record data, IDs or search terms. Returns only available=false on a host without timings.",
+        "parameters":[{"name":"window", "in":"query", "schema":{"type":"string", "enum":["1h","24h","7d"], "default":"24h"}}],
+        "responses":{"200":ok_json(json!({"type":"object", "required":["available"], "properties":{
+            "available":{"type":"boolean"}, "window":{"type":"string"}, "since":time,
+            "cores":{"type":"integer"}, "threads":{"type":"integer"},
+            "calls":{"type":"array", "maxItems":100, "items":{"type":"object", "properties":{
+                "label":{"type":"string"}, "kind":{"type":"string"}, "entity":text_or_null, "background":{"type":"boolean"},
+                "count":{"type":"integer"}, "errors":{"type":"integer", "description":"Number of HTTP 5xx responses"},
+                "p50":duration, "p95":duration, "max":duration, "wait":duration, "database":duration, "server_work":duration,
+                "core":duration, "held":duration, "queries":{"type":"number", "description":"Mean successful read queries per call"}}}},
+            "slow_calls":{"type":"array", "maxItems":100, "items":{"type":"object", "properties":{
+                "at":time, "label":{"type":"string"}, "status":{"type":"integer"}, "total":duration, "wait":duration,
+                "database":duration, "core":duration, "held":duration, "queries":{"type":"integer"}, "holder":text_or_null,
+                "load":{"type":["number","null"], "description":"Most recent one-minute load average"}}}},
+            "moments":{"type":"array", "maxItems":20, "items":{"type":"object", "properties":{
+                "from":time, "to":time, "count":{"type":"integer"}, "labels":{"type":"array", "items":{"type":"string"}},
+                "causes":{"type":"array", "items":{"type":"object", "properties":{
+                    "kind":{"type":"string", "enum":["machine_busy","waiting","threads_busy","database","server_work"]}, "holder":text_or_null}}}}}}
+        }})), "400":err.clone(), "401":err.clone(), "403":err.clone()}
+    }}));
     paths.insert("/api/v1/notifications".into(), json!({
         "get": {"operationId": "listNotifications", "tags": ["notifications"], "description": "The caller's own notifications (from automations' notify actions), newest first, with the unread count, the count of read ones still listed and whether more follow. API keys receive an empty inbox. Cleared ones and read ones older than 30 days are left out (kept, not deleted). group=1 folds repeats of the same rule about the same record into one item with count and ids; limit and offset then count groups.",
             "parameters": [{"name": "unread", "in": "query", "required": false, "schema": {"type": "string", "enum": ["1"]}}, {"name": "read", "in": "query", "required": false, "schema": {"type": "string", "enum": ["1"]}}, {"name": "group", "in": "query", "required": false, "schema": {"type": "string", "enum": ["1"]}}, {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer"}}, {"name": "offset", "in": "query", "required": false, "schema": {"type": "integer"}}],

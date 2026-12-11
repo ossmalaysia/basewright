@@ -140,6 +140,7 @@ mod backup_provider_tests;
 #[cfg(test)]
 mod backup_tests;
 mod push_send;
+mod performance;
 mod filestore;
 mod help;
 mod connector_cli;
@@ -301,7 +302,10 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     // all of them at their next request. Dev mode keeps one thread: it reloads
     // the contract file between requests.
     let workers = if dev { 1 } else { worker_count() };
+    let timings = performance::Store::start(performance::path(contract_path, db_path), workers);
+    tunnel::install_signals();
     let mut core = keelson_core::http::Server::new(app, public_url, dev, postgres || workers > 1);
+    core.performance = Some(timings.clone());
     core.trust_proxy = remote.trust_proxy;
     // remote access: the saved settings (or --tunnel / KEELSON_TUNNEL), one manager for every thread
     let remote_mgr = remote_access::Manager::new(remote_access::Paths::for_server(contract_path, db_path), port, dev, host, remote, std::sync::Arc::new(remote_access::Ureq));
@@ -358,7 +362,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     // (such as `unique`, a count followed by the insert) from being overtaken
     // by another thread of this server.
     // The automation runner writes too, so outside dev mode there is always a queue.
-    let write_lock: Option<std::sync::Arc<std::sync::Mutex<()>>> = if dev { None } else { Some(Default::default()) };
+    let write_lock: Option<std::sync::Arc<performance::WriteQueue>> = if dev { None } else { Some(Default::default()) };
     // Automations: dev mode runs queued work right after the request, so its
     // effects are there when the answer arrives; otherwise a runner thread
     // works every 30 seconds and whenever a request queued something.
@@ -371,6 +375,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         let (server, contract_path, db_path, public_url, write_lock, runner) = (server.clone(), contract_path.to_string(), db_path.to_string(), public_url.to_string(), write_lock.clone(), runner.clone());
         let change_kick = change_kick.clone();
         let streams = streams.clone();
+        let timings = timings.clone();
         // one setup code and one brute-force brake for the whole server
         let (setup_code, setup_code_file, throttle, mgr, gate) = (core.setup_code.clone(), core.setup_code_file.clone(), core.app.throttle.clone(), remote_mgr.clone(), core.gate.clone());
         // threads open their connections one at a time (PostgreSQL can trip
@@ -396,11 +401,12 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             worker.gate = gate.clone();
             worker.backups = Some(backup_mgr);
             worker.calendars = Some(connector_mgr.calendars());
+            worker.performance = Some(timings.clone());
             worker.connectors = Some(std::sync::Arc::new(connector_mgr));
             while let Ok(req) = server.recv() {
                 // a tunnel turned on in Settings names the client in its headers from now on
                 worker.trust_proxy = mgr.trust_proxy();
-                if answer(req, &mut worker, max_upload, max_upload_mb, write_lock.as_deref(), &runner, &streams) {
+                if answer(req, &mut worker, max_upload, max_upload_mb, write_lock.as_deref(), &runner, &streams, &timings) {
                     if let Some(tx) = &change_kick { let _ = tx.try_send(()); }
                 }
             }
@@ -459,7 +465,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             }
         }
         core.trust_proxy = remote_mgr.trust_proxy();
-        if answer(req, &mut core, max_upload, max_upload_mb, write_lock.as_deref(), &runner, &streams) || reloaded {
+        if answer(req, &mut core, max_upload, max_upload_mb, write_lock.as_deref(), &runner, &streams, &timings) || reloaded {
             if let Some(tx) = &change_kick {
                 let _ = tx.try_send(());
             } else {
@@ -494,9 +500,9 @@ enum Runner {
 const RUN_SLICE: (usize, u64) = (100, 200);
 
 /// Runs what is due, a slice at a time, until nothing is (or a bound is hit).
-fn run_automations(core: &mut keelson_core::http::Server, lock: Option<&std::sync::Mutex<()>>) {
+fn run_automations(core: &mut keelson_core::http::Server, lock: Option<&performance::WriteQueue>) {
     for _ in 0..50 {
-        let _writing = lock.map(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let _writing = lock.map(|l| l.lock("Automation runner"));
         let slice = core.run_automations(RUN_SLICE.0, RUN_SLICE.1);
         if !slice.more {
             break;
@@ -510,12 +516,12 @@ fn run_automations(core: &mut keelson_core::http::Server, lock: Option<&std::syn
 
 /// The automation runner: its own connection, woken every 30 seconds and by
 /// every request that queued a run, holding the same write lock as requests.
-fn spawn_automation_runner(contract_path: &str, db_path: &str, lock: std::sync::Arc<std::sync::Mutex<()>>) -> std::sync::mpsc::Sender<()> {
+fn spawn_automation_runner(contract_path: &str, db_path: &str, lock: std::sync::Arc<performance::WriteQueue>) -> std::sync::mpsc::Sender<()> {
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let (contract_path, db_path) = (contract_path.to_string(), db_path.to_string());
     std::thread::spawn(move || {
         let opened = {
-            let _writing = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _writing = lock.lock("Automation runner");
             open_app(&contract_path, &db_path)
         };
         let app = match opened {
@@ -551,7 +557,7 @@ impl ChangeUpdates {
 
 fn run_change_updater(
     db: &Connection,
-    lock: Option<&std::sync::Mutex<()>>,
+    lock: Option<&performance::WriteQueue>,
     state: &mut ChangeUpdates,
     prepare: impl Fn(&Connection, &str, i64) -> Result<Option<changes::Prepared>, keelson_core::ApiErr>,
 ) {
@@ -573,7 +579,7 @@ fn run_change_updater(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare(db, id, live)));
         match result {
             Ok(Ok(Some(prepared))) => {
-                let _writing = lock.map(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+                let _writing = lock.map(|l| l.lock("Change updater"));
                 if let Err(e) = changes::commit_rebase(db, prepared) {
                     eprintln!("keelson: change updater could not save {id} for v{live}: {}", e.2);
                     state.errors.insert(key);
@@ -592,13 +598,13 @@ fn run_change_updater(
     }
 }
 
-fn spawn_change_updater(contract_path: &str, db_path: &str, lock: std::sync::Arc<std::sync::Mutex<()>>) -> std::sync::mpsc::SyncSender<()> {
+fn spawn_change_updater(contract_path: &str, db_path: &str, lock: std::sync::Arc<performance::WriteQueue>) -> std::sync::mpsc::SyncSender<()> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let (opened_tx, opened_rx) = std::sync::mpsc::channel();
     let (contract_path, db_path) = (contract_path.to_string(), db_path.to_string());
     let started = std::thread::Builder::new().name("change updater".into()).spawn(move || {
         let opened = {
-            let _writing = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _writing = lock.lock("Change updater");
             open_app(&contract_path, &db_path)
         };
         let _ = opened_tx.send(());
@@ -622,7 +628,12 @@ fn spawn_change_updater(contract_path: &str, db_path: &str, lock: std::sync::Arc
     tx
 }
 
-fn needs_write_queue(request: &keelson_core::http::Request) -> bool {
+fn parse_mcp(request: &keelson_core::http::Request) -> Option<Value> {
+    (request.method == "POST" && request.path == "/mcp")
+        .then(|| serde_json::from_slice(&request.body).unwrap_or(Value::Null))
+}
+
+fn needs_write_queue(request: &keelson_core::http::Request, message: Option<&Value>) -> bool {
     if matches!(request.method.as_str(), "GET" | "HEAD") || request.path.starts_with("/api/v1/remote-access/")
         || request.path.starts_with("/api/v1/backups/") { return false; }
     // Calendar writes are serialized by the calendar settings claim. The
@@ -633,15 +644,69 @@ fn needs_write_queue(request: &keelson_core::http::Request) -> bool {
         return false;
     }
     // Native backups and calendar tools manage their own write serialization.
-    !(request.method == "POST" && request.path == "/mcp" && serde_json::from_slice::<serde_json::Value>(&request.body)
-        .is_ok_and(|msg| msg["method"] == "tools/call" && matches!(msg["params"]["name"].as_str(),
-            Some("backup_now" | "calendar_status" | "calendar_events" | "calendar_preview"
-                | "calendar_choices" | "calendar_set" | "calendar_remove"))))
+    // Performance status only reads the store.
+    !matches!(message.and_then(keelson_core::performance::mcp_tool),
+        Some("backup_now" | "performance_status" | "calendar_status" | "calendar_events" | "calendar_preview"
+            | "calendar_choices" | "calendar_set" | "calendar_remove"))
+}
+
+fn answer_in_core(request: &keelson_core::http::Request, core: &mut keelson_core::http::Server,
+    queue: Option<&performance::WriteQueue>, timings: &performance::Store, runner: &Runner,
+    mut accept: impl FnMut(keelson_core::live::Subscription) -> Result<(), keelson_core::ApiErr>,
+) -> keelson_core::http::Response {
+    use keelson_core::performance::label;
+    use performance::micros;
+    let start = std::time::Instant::now();
+    let answering = timings.enter();
+    let parse_start = std::time::Instant::now();
+    let message = parse_mcp(request);
+    let parse_time = parse_start.elapsed();
+    let mut queued_label = None;
+    let mut writing = queue.filter(|_| needs_write_queue(request, message.as_ref())).map(|queue| {
+        queued_label = label(&request.method, &request.path, message.as_ref(), &core.app.contract);
+        queue.lock(queued_label.as_ref().map_or("other", |l| &l.name))
+    });
+    let db_time = core.app.db.time();
+    let queries = core.app.db.reads().queries;
+    let core_start = std::time::Instant::now();
+    let response = if request.path == keelson_core::live::STREAM_PATH {
+        core.handle_with_live(request, &mut accept)
+    } else if let Some(message) = &message {
+        core.handle_with_mcp(request, message)
+    } else {
+        core.handle(request)
+    };
+    let mut core_time = core_start.elapsed() + parse_time;
+    let (wait, held, holder) = writing.as_mut().map_or((0, 0, None), |guard| {
+        (micros(guard.wait), micros(guard.held()), guard.holder.take())
+    });
+    drop(writing);
+    if keelson_core::automations::take_queued() {
+        match runner {
+            Runner::Inline => {
+                let start = std::time::Instant::now();
+                run_automations(core, None);
+                core_time += start.elapsed();
+            }
+            Runner::Kick(tx) => { let _ = tx.send(()); }
+        }
+    }
+    let total = micros(start.elapsed());
+    if response.status != 401 {
+        let label = queued_label.filter(|l| l.kind != "other")
+            .or_else(|| label(&request.method, &request.path, message.as_ref(), &core.app.contract));
+        if let Some(label) = label {
+            let times = performance::Times { total, wait, held, core: micros(core_time), database: micros(core.app.db.time().saturating_sub(db_time)) };
+            let queries = core.app.db.reads().queries.saturating_sub(queries);
+            answering.record(performance::Sample { label, status: response.status, times, queries, holder });
+        }
+    }
+    response
 }
 
 /// Answer one HTTP request with the core, refusing bodies over the upload cap.
 /// With `write_lock`, a request that may write holds it while the core runs.
-fn answer(mut req: tiny_http::Request, core: &mut keelson_core::http::Server, max_upload: u64, max_upload_mb: f64, write_lock: Option<&std::sync::Mutex<()>>, runner: &Runner, streams: &std::sync::Arc<live_stream::Streams>) -> bool {
+fn answer(mut req: tiny_http::Request, core: &mut keelson_core::http::Server, max_upload: u64, max_upload_mb: f64, write_lock: Option<&performance::WriteQueue>, runner: &Runner, streams: &std::sync::Arc<live_stream::Streams>, timings: &performance::Store) -> bool {
     // the same cap for an upload that arrives inside an MCP call (upload_file)
     keelson_core::files::set_upload_max(max_upload);
     let url = req.url().to_string();
@@ -654,6 +719,8 @@ fn answer(mut req: tiny_http::Request, core: &mut keelson_core::http::Server, ma
         body.len() as u64 > limit
     };
     if too_big {
+        let start = std::time::Instant::now();
+        let answering = timings.enter();
         let msg = keelson_core::assets::too_large_message(limit, max_upload, max_upload_mb);
         let mut resp = tiny_http::Response::from_data(json!({"error": {"code": "too_large", "message": msg, "field": null}}).to_string().into_bytes())
             .with_status_code(413)
@@ -662,6 +729,10 @@ fn answer(mut req: tiny_http::Request, core: &mut keelson_core::http::Server, ma
             if let Ok(h) = tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()) {
                 resp = resp.with_header(h);
             }
+        }
+        if let Some(label) = keelson_core::performance::label(req.method().as_str(), &path, None, &core.app.contract) {
+            let times = performance::Times { total: performance::micros(start.elapsed()), ..Default::default() };
+            answering.record(performance::Sample { label, status: 413, times, queries: 0, holder: None });
         }
         let _ = req.respond(resp);
         return false;
@@ -676,28 +747,14 @@ fn answer(mut req: tiny_http::Request, core: &mut keelson_core::http::Server, ma
         peer_loopback: req.remote_addr().map(|a| a.ip().is_loopback()).unwrap_or(false),
         peer_ip: req.remote_addr().map(|a| a.ip().to_canonical().to_string()),
     };
-    let _writing = write_lock.filter(|_| needs_write_queue(&request)).map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
     let mut stream = None;
-    let out = if request.path == keelson_core::live::STREAM_PATH {
-        core.handle_with_live(&request, &mut |subscription| {
-            stream = Some(streams.admit(subscription, req.take_handoff_socket())?);
-            Ok(())
-        })
-    } else {
-        core.handle(&request)
-    };
-    drop(_writing);
+    let out = answer_in_core(&request, core, write_lock, timings, runner, |subscription| {
+        stream = Some(streams.admit(subscription, req.take_handoff_socket())?);
+        Ok(())
+    });
     let update_changes = (200..300).contains(&out.status) && request.method == "POST"
         && (matches!(request.path.as_str(), "/api/v1/changes" | "/mcp")
             || request.path.starts_with("/api/v1/changes/") || request.path.starts_with("/api/v1/versions/"));
-    if keelson_core::automations::take_queued() {
-        match runner {
-            Runner::Inline => run_automations(core, None),
-            Runner::Kick(tx) => {
-                let _ = tx.send(());
-            }
-        }
-    }
     if let Some(pending) = stream {
         pending.start(req, out);
         return update_changes;

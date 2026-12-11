@@ -1137,7 +1137,8 @@ fn calendar_slow_rest_send_and_mcp_preview_leave_the_native_write_queue_free() {
         };
         let http = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let base = format!("http://{}", http.server_addr());
-        let write_lock = Mutex::new(());
+        let write_lock = crate::performance::WriteQueue::default();
+        let timings = crate::performance::Store::new(f.dir.0.join("performance.json"), 1, 2, keelson_core::unix_millis);
         let database = f.dir.0.join("keelson.db");
         let contract = f.dir.0.join("contract.yaml");
         let streams =
@@ -1146,7 +1147,7 @@ fn calendar_slow_rest_send_and_mcp_preview_leave_the_native_write_queue_free() {
         thread::scope(|scope| {
             for _ in 0..2 {
                 let (http, streams, host) = (http.clone(), streams.clone(), f.manager.calendars());
-                let (database, contract, write_lock) = (&database, &contract, &write_lock);
+                let (database, contract, write_lock, timings) = (&database, &contract, &write_lock, &timings);
                 let (opened, ready) = mpsc::channel();
                 scope.spawn(move || {
                     keelson_core::set_time(Some(START as u64 + 1000));
@@ -1165,6 +1166,7 @@ fn calendar_slow_rest_send_and_mcp_preview_leave_the_native_write_queue_free() {
                         Some(write_lock),
                         &crate::Runner::Kick(kick),
                         &streams,
+                        timings,
                     );
                 });
                 ready.recv_timeout(Duration::from_secs(6)).unwrap();

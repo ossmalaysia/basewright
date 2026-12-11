@@ -275,6 +275,9 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .changes-page>.field-hint,.changes-page>div>.banner{margin-bottom:var(--space-4)}
 .changes-page .card-body>.read-section:not([open]),.changes-page .card-body>.read-section:not([open])>summary{margin-bottom:var(--space-0)}
 .changes-page>div>.pager{max-width:var(--measure-text)}
+/* Performance page */
+.performance-since{margin-bottom:var(--space-4)}
+@media (max-width:768px){.performance-page .page-header-row{flex-direction:column;align-items:flex-start}}
 /* Files page phone rows: unlayered, because they reshape ui.link (a 44 px inline-flex box) into one ellipsised line */
 .fn>.fo[data-ui]{display:block;min-height:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;font-weight:600;font-size:var(--text-lg)}
 .fk>.link[data-ui]{position:relative;z-index:1;display:block;line-height:var(--tap);margin-block:calc(var(--space-2)*-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
@@ -584,7 +587,7 @@ document.getElementById('burger').onclick=()=>{const open=document.body.classLis
 {const top=document.getElementById('top');let seen=null;const io=new IntersectionObserver(es=>{for(const e of es)top.classList.toggle('big',e.isIntersecting)});
  new MutationObserver(()=>{const h=main.querySelector('h2');if(h===seen)return;if(seen)io.unobserve(seen);seen=h;top.classList.remove('big');if(h)io.observe(h)}).observe(main,{childList:true,subtree:true})}document.getElementById('bk').onclick=closeMenu;
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});matchMedia('(min-width:769px)').addEventListener('change',e=>{if(e.matches)closeMenu()});
-const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:()=>settingsPage(),Backups:()=>backupsPage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Files:()=>filesPage()};
+const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:()=>settingsPage(),Backups:()=>backupsPage(),Performance:()=>performancePage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Files:()=>filesPage()};
 function head(t){const h=$('h1'),b=ui.iconButton({icon:'collapse',label:'Collapse menu'});b.classList.add('nav-collapse','cbtn');
  const lab=()=>{const rail=root.classList.contains('rail'),label=rail?'Expand menu':'Collapse menu';b.title=label;b.setAttribute('aria-label',label);b.replaceChildren(ui.icon(rail?'expand':'collapse'))};lab();
  b.onclick=()=>{const r=root.classList.toggle('rail');ls.set('keelson.menu',r?'rail':'full');lab()};
@@ -598,7 +601,7 @@ function foot(v,cv){let c=ls.get('keelson.theme');if(c!=='light'&&c!=='dark')c='
 function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});person.title='Signed in';if((me.roles||[]).length)person.append($('small',0,me.roles.join(', ')));
  side.replaceChildren(head((meta.app&&(meta.app.title||meta.app.name))||'Keelson'),person);
  // Every item remains a link to its address, including in the rail.
- const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Settings:'user',Backups:'file',Connectors:'external',Calendars:'calendar',Remote:'external',Changes:'arrow-right',Contract:'file',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
+ const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Remote:'external',Changes:'arrow-right',Contract:'file',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
  const item=(n,p,fn,t)=>{t=t||n;const a=ui.navItem({label:t,href:fn?'#':'#/'+n,icon:icons[n],current:n===cur&&!fn,count:['Approvals','Notifications'].includes(n)?0:undefined,onClick:e=>{closeMenu();if(fn){e.preventDefault();fn()}}});p.append(a);return a};
  // Keep fold memory and the phone's current-page group expansion.
  const grp=(k,label,fill,p,has)=>{const fk=(isPhone()?'p:':'')+k,shut=has?0:fk in fold?fold[fk]:isPhone()?1:0,g=ui.navGroup({key:k,label,open:!shut,onChange:open=>{fold[fk]=open?0:1;ls.set('keelson.fold',JSON.stringify(fold))}});
@@ -617,11 +620,11 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
    else if(x.items&&x.items.length)grp('m:'+(x.path||[x.group]).join('/'),x.title||x.group,b=>walk(x.items,b),p,holds(x.items))}};
  walk(tree,side);
  grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Tests','Automations','Assets','Connect','Audit'].includes(cur));
- grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner')||(can('build')&&connectorEntities().length))item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(can('owner'))item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
+ grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(can('owner')||(can('build')&&connectorEntities().length))item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(can('owner'))item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
   item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;stopLive();
    // this device stops getting this person's notifications: the next person here must not see them
    try{const r='serviceWorker' in navigator&&await navigator.serviceWorker.getRegistration(),s=r&&r.pushManager&&await r.pushManager.getSubscription();if(s){await api('DELETE','/push/subscriptions',{endpoint:s.endpoint});await s.unsubscribe()}}catch(e){}
-   try{await post('/auth/logout',{})}catch(e){}location.hash='';location.reload()})},null,cur==='Settings'||cur==='Remote'||cur==='Backups'||cur==='Connectors'||cur==='Calendars');
+   try{await post('/auth/logout',{})}catch(e){}location.hash='';location.reload()})},null,cur==='Settings'||cur==='Remote'||cur==='Backups'||cur==='Connectors'||cur==='Calendars'||cur==='Performance');
  side.append(foot(me.version,me.contract_version))}
 // Lists come one page at a time; search and sort run on the server, so they cover every record.
 // Filters are the list endpoint's own `?field=value` (exact match); `filters` holds the ones picked.
@@ -1268,6 +1271,87 @@ async function backupsPage(){
  }
  const archives=box('Backups at the provider');archives.append(ui.table({columns:[{key:'name',title:'Backup'},{key:'created_at',title:'Date'},{key:'size',title:'Size'}],rows:s.backups||[],cell:(r,c)=>c.key==='size'?bytes(r.size||0):c.key==='created_at'?when(r.created_at):String(r[c.key]),empty:ui.el('p','field-hint','No backups yet.'),cardsOnPhone:true}).el);
  const history=box('Recent runs');history.append(ui.table({columns:[{key:'created_at',title:'Attempt'},{key:'error',title:'Result'}],rows:st.runs||[],cell:(r,c)=>c.key==='error'?(r.error||'Succeeded'):when(r.created_at),empty:ui.el('p','field-hint','No runs yet.'),cardsOnPhone:true}).el);
+}
+
+async function performancePage(){
+ const page=ui.el('div','performance-page'),body=ui.el('div','');
+ main.replaceChildren(page);
+ if(!can('owner')){page.append(ui.pageHeader({title:'Performance'}),ui.banner({tone:'info',text:'Only admins can see server timings.'}));return}
+ const windows=[['1h','Last hour'],['24h','Last 24 hours'],['7d','Last 7 days']],hours={'1h':1,'24h':24,'7d':168};
+ page.append(ui.pageHeader({title:'Performance',actions:[ui.segmented({label:'Time window',options:windows,value:'24h',onChange:load})]}),body);
+ const duration=n=>n>0&&n<1?'<1 ms':n<1000?Math.min(999,Math.round(n))+' ms':(n/1000).toFixed(1)+' s';
+ const words=s=>{const t=s.replace(/[_-]/g,' ');return t.charAt(0).toUpperCase()+t.slice(1)};
+ const verbs={GET:'Read',HEAD:'Check',POST:'Run',PUT:'Save',PATCH:'Update',DELETE:'Delete'};
+ const titles={search:'Search records',meta:'App description',live:'Background refresh',other:'Other requests',whoami:'Who is signed in','auth/state':'Sign-in state'};
+ const calendarTitles={calendar_status:'Calendar status',calendar_events:'Calendar events',calendar_preview:'Preview calendar changes',
+  calendar_choices:'List available calendars',calendar_set:'Save calendar settings',calendar_remove:'Remove calendar',
+  'POST calendars/accounts':'Add calendar account','GET calendars/accounts/:id/connect':'Calendar sign-in status',
+  'POST calendars/accounts/:id/connect':'Reconnect calendar account','DELETE calendars/accounts/:id':'Remove calendar account',
+  'POST calendars/:id/send':'Send calendar event','POST calendars/events/:id/resolve':'Resolve calendar event'};
+ const calendarTools={'GET calendars':'calendar_status','GET calendars/events':'calendar_events','GET calendars/:id/preview':'calendar_preview',
+  'GET calendars/accounts/:id/choices':'calendar_choices','PUT calendars/:id':'calendar_set','DELETE calendars/:id':'calendar_remove'};
+ function name(label){
+  const [method,route,entity]=label.split(' ');
+  if(method==='MCP')return 'MCP · '+(calendarTitles[route]||words(route))+(entity?' · '+etitle(entity):'');
+  if(method==='other')return titles.other;
+  if(!verbs[method])return label;
+  const parts=route.replace(/^\/api\/v1\//,'').split('/'),[resource,id]=parts;
+  if(resource==='records'){
+   const action=parts[3]?words(parts[3]).toLowerCase():parts.length===2&&method==='GET'?'list':method==='POST'?'create':verbs[method].toLowerCase();
+   return etitle(id)+', '+action;
+  }
+  if(resource==='views'&&id)return [...summaryViews,...calendarViews].find(v=>v.name===id)?.label||words(id);
+  const shape=parts.join('/'),operation=method+' '+shape;
+  return calendarTitles[calendarTools[operation]||operation]||titles[shape]||titles[resource]||[verbs[method],...parts.filter(p=>p&&p!==':id').map(p=>words(p).toLowerCase())].join(' ');
+ }
+ function details(row){
+  const times=[['Waiting for the write queue',row.wait],['Database',row.database],['Other server work',row.server_work]],total=times.reduce((sum,[,n])=>sum+n,0);
+  const bars=times.map(([part,n])=>{
+   const bar=ui.el('span','table-bar',[],{'aria-hidden':true});
+   bar.style.setProperty('--share',(total?n/total*100:0)+'%');
+   return ui.el('p','',[part+' · '+duration(n),bar]);
+  });
+  const queries=row.queries.toLocaleString(undefined,{maximumFractionDigits:1});
+  ui.dialog({title:name(row.label),body:[
+   ui.el('p','field-hint','Usually '+duration(row.p50)+' · slow 5% '+duration(row.p95)+' · max '+duration(row.max)),
+   ui.el('p','field-hint','Average time per call'),...bars,
+   ui.el('p','field-hint',queries+(row.queries===1?' database query':' database queries')+' per call on average. '+row.errors.toLocaleString()+(row.errors===1?' server error.':' server errors.'))]});
+ }
+ const causes={machine_busy:'The machine was busy with other work.',threads_busy:'Every request thread was in use.',database:'Most of the time went to the database.',server_work:'Most of the time went to other work in the server.'};
+ const clock=at=>new Date(at).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+ const callCount=n=>n.toLocaleString()+(n===1?' call':' calls');
+ let seq=0;
+ async function load(window){
+  const current=++seq,active=()=>cur==='Performance'&&page.isConnected&&current===seq;
+  body.replaceChildren(ui.skeleton({kind:'rows'}));
+  let s;
+  try{s=await api('GET','/performance?window='+window)}catch(e){if(active()){body.replaceChildren();ui.formError(body).set(e.message)}return}
+  if(!active())return;
+  if(!s.available){body.replaceChildren(ui.banner({tone:'info',text:'Server timings are unavailable here.'}));return}
+  const columns=[{key:'label',title:'What'},{key:'count',title:'Count',num:true},{key:'p50',title:'Usual',num:true},{key:'p95',title:'Slow 5%',num:true},{key:'max',title:'Max',num:true}];
+  const calls=ui.el('div',''),empty=ui.el('p','field-hint','No calls in this period yet.'),limit=20;
+  const phoneRow=r=>ui.el('li','',ui.listItem({title:name(r.label),onClick:()=>details(r),
+   subtitle:callCount(r.count)+' · usually '+duration(r.p50)+' · slow 5% '+duration(r.p95)}));
+  const paintCalls=rows=>calls.replaceChildren(isPhone()?(rows.length?ui.el('ul','list card-flush sum-list',rows.map(phoneRow)):empty):ui.table({columns,rows,empty,cell:(r,c)=>{
+   if(c.key==='label')return ui.link({href:location.hash,label:name(r.label),quiet:true,onClick:e=>{e.preventDefault();details(r)}});
+   return c.key==='count'?r.count.toLocaleString():duration(r[c.key]);
+  }}).el);
+  paintCalls(s.calls.slice(0,limit));
+  const more=s.calls.length>limit?ui.button({label:'Show all '+callCount(s.calls.length),onClick:()=>{
+   paintCalls(s.calls);more.remove();calls.querySelectorAll('a,button')[limit]?.focus();
+  }}):null;
+  const moments=s.moments.map(m=>{
+   const from=day(m.from),to=day(m.to);
+   const time=from+', '+clock(m.from)+(m.from===m.to?'':' to '+(from===to?'':to+', ')+clock(m.to));
+   const holders=[...new Set(m.causes.filter(c=>c.kind==='waiting'&&c.holder).map(c=>name(c.holder)))];
+   const why=Array.from(new Set(m.causes.map(c=>c.kind)),kind=>kind==='waiting'?'Calls waited in the write queue'+(holders.length?' behind '+new Intl.ListFormat('en').format(holders):'')+'.':causes[kind]);
+   return ui.el('li','',[ui.el('p','',[ui.el('strong','',time),' · '+m.count.toLocaleString()+(m.count===1?' slow call':' slow calls')]),
+    ui.el('p','field-hint',why.join(' ')),ui.el('p','field-hint','Affected: '+m.labels.map(name).join('; ')+'.')]);
+  });
+  const since=Date.parse(s.since)>Date.now()-hours[window]*3600000?ui.el('p','field-hint performance-since','Measuring since '+when(s.since)+'.'):null;
+  body.replaceChildren(...[since,ui.card({title:'Slowest calls',body:[calls,more]}),ui.card({title:'Slow moments',body:moments.length?ui.el('ul','',moments):ui.el('p','field-hint','No calls took a second or longer in this period.')})].filter(Boolean));
+ }
+ await load('24h');
 }
 
 // Build > Tests keeps a case as text (YAML) that people may write by hand. The few shapes a case uses are
@@ -3837,7 +3921,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
   inp.setAttribute('aria-activedescendant',items.length?'pr'+sel:'');const c=ul.children[sel];if(c)c.scrollIntoView({block:'nearest'})}
  async function pickIt(){const x=items[sel];if(!x)return;close();if(await leaveOk()){dirty=false;go(x.h)}}
  const menu=[];const walk=(a,p)=>{for(const x of a){if(x.entity)menu.push({t:x.title,k:p||'List',h:'#/'+x.entity});else walk(x.items||[],(p?p+' / ':'')+x.title)}};walk(meta.menu||menuEntities().map(([n])=>({entity:n,title:etitle(n)})),'');
- for(const p of(inbox.can?['Approvals']:[]).concat(['Notifications','Files','Settings','Assets','Connect'],can('owner')?['Remote']:[]).concat(can('build')?['Changes','Contract','Backups'].concat(can('owner')||connectorEntities().length?['Connectors']:[]):[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
+ for(const p of(inbox.can?['Approvals']:[]).concat(['Notifications','Files','Settings','Assets','Connect'],can('owner')?['Remote','Performance']:[]).concat(can('build')?['Changes','Contract','Backups'].concat(can('owner')||connectorEntities().length?['Connectors']:[]):[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
  for(const v of calendarViews)menu.push({t:v.label||v.name,k:'Calendar',h:calHref(v)});
  async function find(){const q=inp.value.trim().toLowerCase(),my=++seq;items=menu.filter(m=>!q||m.t.toLowerCase().includes(q)).slice(0,q?8:12);sel=0;draw();
   if(q.length<2)return;clearTimeout(tm);tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;

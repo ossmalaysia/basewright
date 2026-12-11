@@ -197,6 +197,8 @@ pub struct Db {
     backend: Box<dyn Backend>,
     in_tx: std::cell::Cell<bool>,
     reads: std::cell::Cell<Reads>,
+    #[cfg(not(target_arch = "wasm32"))]
+    time: std::cell::Cell<std::time::Duration>,
 }
 
 /// How much has been read through a `Db` since it was opened: the queries
@@ -221,7 +223,9 @@ impl Stmt<'_> {
 
 impl Db {
     pub fn new(backend: Box<dyn Backend>) -> Db {
-        Db { backend, in_tx: std::cell::Cell::new(false), reads: std::cell::Cell::new(Reads::default()) }
+        Db { backend, in_tx: std::cell::Cell::new(false), reads: std::cell::Cell::new(Reads::default()),
+            #[cfg(not(target_arch = "wasm32"))]
+            time: Default::default() }
     }
 
     /// What has been read so far (see `Reads`).
@@ -229,8 +233,20 @@ impl Db {
         self.reads.get()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn time(&self) -> std::time::Duration { self.time.get() }
+
+    fn timed<T>(&self, f: impl FnOnce(&dyn Backend) -> T) -> T {
+        #[cfg(not(target_arch = "wasm32"))]
+        let start = std::time::Instant::now();
+        let result = f(self.backend.as_ref());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.time.set(self.time.get().saturating_add(start.elapsed()));
+        result
+    }
+
     fn query(&self, sql: &str, params: &[Param]) -> Result<Vec<Row>, DbErr> {
-        let rows = self.backend.query(sql, params)?;
+        let rows = self.timed(|db| db.query(sql, params))?;
         let r = self.reads.get();
         self.reads.set(Reads { queries: r.queries + 1, rows: r.rows + rows.len() as u64 });
         Ok(rows)
@@ -285,11 +301,11 @@ impl Db {
     }
 
     pub fn execute<P: Into<Params>>(&self, sql: &str, params: P) -> Result<usize, DbErr> {
-        self.backend.execute(sql, &params.into().0)
+        self.timed(|db| db.execute(sql, &params.into().0))
     }
 
     pub fn execute_batch(&self, sql: &str) -> Result<(), DbErr> {
-        self.backend.execute_batch(sql)
+        self.timed(|db| db.execute_batch(sql))
     }
 
     pub fn query_row<P: Into<Params>, T, F: FnOnce(&Row) -> Result<T, DbErr>>(&self, sql: &str, params: P, f: F) -> Result<T, DbErr> {
@@ -326,17 +342,17 @@ impl Db {
         if self.in_tx.get() {
             return Ok(f());
         }
-        self.backend.begin_read()?;
+        self.timed(|db| db.begin_read())?;
         self.in_tx.set(true);
         let r = f();
         self.in_tx.set(false);
         if r.is_ok() {
-            if let Err(e) = self.backend.commit() {
-                let _ = self.backend.rollback();
+            if let Err(e) = self.timed(|db| db.commit()) {
+                let _ = self.timed(|db| db.rollback());
                 return Err(e);
             }
         } else {
-            let _ = self.backend.rollback();
+            let _ = self.timed(|db| db.rollback());
         }
         Ok(r)
     }
@@ -345,17 +361,17 @@ impl Db {
         if self.in_tx.get() {
             return Ok(f());
         }
-        self.backend.begin()?;
+        self.timed(|db| db.begin())?;
         self.in_tx.set(true);
         let r = f();
         self.in_tx.set(false);
         if r.is_ok() {
-            if let Err(e) = self.backend.commit() {
-                let _ = self.backend.rollback();
+            if let Err(e) = self.timed(|db| db.commit()) {
+                let _ = self.timed(|db| db.rollback());
                 return Err(e);
             }
         } else {
-            let _ = self.backend.rollback();
+            let _ = self.timed(|db| db.rollback());
         }
         Ok(r)
     }

@@ -215,6 +215,7 @@ pub struct Server {
     pub backups: Option<std::sync::Arc<dyn crate::backups::Host>>,
     /// Calendar push settings, sign-in and provider calls on the native host.
     pub calendars: Option<std::sync::Arc<dyn crate::calendars::service::Host>>,
+    pub performance: Option<std::sync::Arc<dyn crate::performance::Host>>,
     /// Connector settings, status and sync, kept and run by the native host.
     pub connectors: Option<std::sync::Arc<dyn crate::connectors::service::Host>>,
     /// Remote access (a tunnel run beside the server), when the host has it.
@@ -231,7 +232,7 @@ type AcceptStream<'a> = &'a mut dyn FnMut(live::Subscription) -> Result<(), ApiE
 impl Server {
     pub fn new(app: App, public_url: &str, dev: bool, follow_database: bool) -> Server {
         let loaded_version = changes::current_version(&app.db);
-        Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, connectors: None, loaded_version, live_contract: Default::default() }
+        Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, loaded_version, live_contract: Default::default() }
     }
 
     /// The server's public base URL: explicit --public-url, else what the proxy/tunnel reports.
@@ -245,23 +246,29 @@ impl Server {
     }
 
     pub fn handle(&mut self, req: &Request) -> Response {
-        self.handle_request(req, None)
+        self.handle_request(req, None, None)
+    }
+
+    /// A native host has already parsed this MCP message for the write queue.
+    pub fn handle_with_mcp(&mut self, req: &Request, message: &Value) -> Response {
+        self.handle_request(req, None, Some(message))
     }
 
     /// A native host can accept the authenticated stream and supply the transport.
     pub fn handle_with_live(&mut self, req: &Request, accept: AcceptStream<'_>) -> Response {
-        self.handle_request(req, Some(accept))
+        self.handle_request(req, Some(accept), None)
     }
 
-    fn handle_request(&mut self, req: &Request, accept: Option<AcceptStream<'_>>) -> Response {
+    fn handle_request(&mut self, req: &Request, accept: Option<AcceptStream<'_>>, message: Option<&Value>) -> Response {
         let (ip, reliable) = client_ip(req, self.trust_proxy);
         crate::set_client_ip(ip, reliable);
         crate::remote_access::set_host(self.remote_access.clone());
         crate::remote_access::set_gate(Some(self.gate.clone()));
         crate::backups::set_host(self.backups.clone());
+        crate::performance::set_host(self.performance.clone());
         crate::connectors::service::set_host(self.connectors.clone());
         crate::calendars::service::set_host(self.calendars.clone());
-        let mut out = self.answer(req, accept);
+        let mut out = self.answer(req, accept, message);
         let meta = req.path == "/api/v1/meta";
         if req.path.starts_with("/api/v1/") {
             // Also covers errors and early authentication responses.
@@ -291,6 +298,7 @@ impl Server {
         crate::remote_access::set_host(None);
         crate::remote_access::set_gate(None);
         crate::backups::set_host(None);
+        crate::performance::set_host(None);
         crate::connectors::service::set_host(None);
         crate::calendars::service::set_host(None);
         add_security_headers(&mut out.headers, self.base_url(req).starts_with("https://"));
@@ -321,7 +329,7 @@ impl Server {
         crate::automations::run_due(&self.app, max_runs, budget_ms)
     }
 
-    fn answer(&mut self, req: &Request, accept: Option<AcceptStream<'_>>) -> Response {
+    fn answer(&mut self, req: &Request, accept: Option<AcceptStream<'_>>, message: Option<&Value>) -> Response {
         crate::set_clock(&self.app.contract);
         let bearer = req.header("Authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).map(|s| s.trim().to_string()));
         let host_hdr = req.header("Host").unwrap_or_default();
@@ -544,8 +552,13 @@ impl Server {
                         headers.push(("Allow".into(), "POST".into()));
                         (405, "application/json", err_json("method_not_allowed", "this MCP endpoint is stateless: POST JSON-RPC messages only").into_bytes())
                     } else {
-                        match serde_json::from_str::<Value>(text) {
-                            Ok(msg) if msg.is_object() => match mcp::handle(&mut self.app, &actor, &msg) {
+                        let parsed;
+                        let message = match message {
+                            Some(message) => Some(message),
+                            None => { parsed = serde_json::from_str::<Value>(text).ok(); parsed.as_ref() }
+                        };
+                        match message {
+                            Some(msg) if msg.is_object() => match mcp::handle(&mut self.app, &actor, msg) {
                                 Some(resp) => json_out(200, resp),
                                 None => (202, "application/json", Vec::new()),
                             },

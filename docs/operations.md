@@ -9,6 +9,7 @@ One folder holds everything for a workspace:
 | `contract.yaml` | The live contract |
 | `keelson.db` (+ `-wal`, `-shm`) | All records, accounts, keys, audit log, contract versions |
 | `keelson-setup-code.txt` | Present only until the admin account exists |
+| `performance.json` | Private recent server timings |
 
 ## Run as a service
 
@@ -62,6 +63,47 @@ copy. `keelson backup --to settings` runs the saved encrypted backup settings.
 Restore with `keelson restore <file> --key <recovery key> --out <new folder>`.
 Never restore over the running app. See [Backups](backups.md) for setup, REST,
 MCP, key rotation, the file format and recovery instructions.
+
+## Performance
+
+Open **Account → Performance** or read `GET /api/v1/performance?window=24h`.
+The AI agent can call `performance_status` over HTTP MCP with the same optional
+`window` (`1h`, `24h`, or `7d`, default `24h`). Each surface requires owner
+scope. The server sets the timing fields. Callers only choose the range to
+read. The response contains no record contents, record IDs, search terms,
+query strings or SQL.
+
+- `available` is false on hosts without a timing store. `since` is the UTC
+  time when measurement began. `cores` and `threads` describe the server's
+  capacity.
+- `calls` lists up to 100 calls by descending p95. Each row has a safe
+  `label`, `kind`, optional `entity`, `background` flag, `count`, HTTP 5xx
+  `errors`, approximate `p50` and `p95`, and `max`. `wait`, `database`,
+  `server_work`, `core` and `held` are averages in milliseconds. Server work
+  is total time minus queue wait and database time. Core time includes
+  database time. Held time is the time the call held the write queue.
+  `queries` is the average number of successful read queries per call.
+- `slow_calls` lists the newest 100 calls that took at least a second. Each
+  has `at`, `label`, HTTP `status`, times in milliseconds (`total`, `wait`,
+  `core`, `database`, `held`), `queries`, the queue `holder` if observed, and
+  the latest sampled one-minute `load`. Load is null where unavailable.
+- `moments` lists up to 20 runs of neighbouring five-minute slots with slow
+  calls. Each has the first and last call times (`from`, `to`), `count`,
+  `labels` and `causes`. A cause is a `kind` with an optional `holder`.
+  `machine_busy` means the slot's load reached the core count. `threads_busy`
+  means all request threads were answering. `waiting` and `database` mean a
+  call spent at least half its time there. `server_work` means a call had none
+  of those observations.
+
+The server groups recent calls in five-minute slots and folds slots older
+than 25 hours into hourly totals. It keeps up to seven days and the latest
+500 slow calls. Live refreshes stay out of the ranked calls. Body reads and
+response sending are outside the timings. If the collection buffer fills,
+the server drops measurements so it can keep answering requests.
+
+`performance.json` is saved atomically every five minutes and on orderly
+stop, beside the SQLite database or beside the contract for PostgreSQL. A
+missing or damaged file starts a new history.
 
 ## Connectors
 
