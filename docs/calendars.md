@@ -34,6 +34,10 @@ Calendar providers may send email on creation, change and cancellation.
 Microsoft 365 sends it when an event has attendees. Test with a record
 whose invitee is expecting the message.
 
+Microsoft 365 writes timed events in the app's local time when `app.timezone`
+maps to a Windows time zone without daylight saving. Reads, all-day writes,
+and writes for unmapped offsets use UTC.
+
 ### Microsoft 365 sign-in
 
 Sign in with a work or school account that owns an editable Outlook

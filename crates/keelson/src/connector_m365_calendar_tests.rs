@@ -249,7 +249,7 @@ fn calendar_graph_writes_exact_payloads_and_keeps_attendee_details() {
     let event = event();
     let tag = "Booking/id/training";
     let Outcome::Done(created) =
-        provider.create(to, tag, "transaction-id", &event, "Calendar tests")
+        provider.create(to, tag, "transaction-id", &event, "Calendar tests", 480)
     else {
         panic!("Could not create");
     };
@@ -268,7 +268,7 @@ fn calendar_graph_writes_exact_payloads_and_keeps_attendee_details() {
     update.location = None;
     update.show_as = ShowAs::Free;
     assert_eq!(
-        provider.update(to, EVENT_ID, remote.revision.as_deref(), &update, &remote.guests),
+        provider.update(to, EVENT_ID, remote.revision.as_deref(), &update, &remote.guests, 480),
         Outcome::Done(())
     );
     assert_eq!(provider.delete(to, EVENT_ID, remote.revision.as_deref()), Outcome::Done(()));
@@ -318,9 +318,38 @@ fn calendar_graph_writes_exact_payloads_and_keeps_attendee_details() {
     );
 }
 
+#[test]
+fn calendar_writes_timed_events_in_mapped_zones_and_falls_back_to_utc() {
+    let event = Event {
+        start: START + 3_600_000,
+        end: START + 17 * 3_600_000,
+        all_day: false,
+        ..event()
+    };
+    let singapore = managed(&event, &[], 480);
+    assert_eq!(
+        singapore["start"],
+        json!({"dateTime":"2027-01-01T09:00:00.000","timeZone":"Singapore Standard Time"})
+    );
+    assert_eq!(
+        singapore["end"],
+        json!({"dateTime":"2027-01-02T01:00:00.000","timeZone":"Singapore Standard Time"})
+    );
+
+    let unmapped = managed(&event, &[], 345);
+    assert_eq!(
+        unmapped["start"],
+        json!({"dateTime":"2027-01-01T01:00:00.000","timeZone":"UTC"})
+    );
+    assert_eq!(
+        unmapped["end"],
+        json!({"dateTime":"2027-01-01T17:00:00.000","timeZone":"UTC"})
+    );
+}
+
 fn tagged_event(property_id: &str, tag: &str) -> Value {
     json!({"id":"first","subject":"Training","isAllDay":true,
-        "start":write_time(START),"end":write_time(START + 86_400_000),"attendees":[],
+        "start":write_time(START, 0),"end":write_time(START + 86_400_000, 0),"attendees":[],
         "singleValueExtendedProperties":[{"id":property_id,"value":tag}]})
 }
 

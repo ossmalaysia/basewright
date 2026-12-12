@@ -395,10 +395,11 @@ impl Provider for MicrosoftCalendar {
         transaction_id: &str,
         event: &Event,
         app_title: &str,
+        offset_min: i32,
     ) -> Outcome<RemoteEvent> {
         outcome((|| {
             let guests: Vec<_> = event.attendee.iter().map(Guest::new).collect();
-            let mut body = managed(event, &guests);
+            let mut body = managed(event, &guests, offset_min);
             body["transactionId"] = json!(transaction_id);
             body["singleValueExtendedProperties"] = json!([{"id":PROPERTY_ID,"value":tag}]);
             body["body"] = json!({"contentType":"text","content":format!("Managed in {app_title}. Change it there, not here.")});
@@ -421,12 +422,11 @@ impl Provider for MicrosoftCalendar {
         revision: Option<&str>,
         event: &Event,
         guests: &[Guest],
+        offset_min: i32,
     ) -> Outcome<()> {
         let url = format!("{}/{}", self.events_url(to), path_encode(id));
-        outcome(
-            self.graph(to, "PATCH", &url, Some(managed(event, guests)), revision)
-                .map(|_| ()),
-        )
+        let body = managed(event, guests, offset_min);
+        outcome(self.graph(to, "PATCH", &url, Some(body), revision).map(|_| ()))
     }
 
     fn delete(&self, to: Destination<'_>, id: &str, revision: Option<&str>) -> Outcome<()> {
@@ -565,15 +565,28 @@ fn remote_event(value: &Value) -> Result<RemoteEvent> {
     })
 }
 
-fn write_time(millis: i64) -> Value {
+fn write_time(millis: i64, offset_min: i32) -> Value {
+    // These Windows zones keep the same offset year-round.
+    let zone = match offset_min {
+        330 => Some("India Standard Time"),
+        420 => Some("SE Asia Standard Time"),
+        480 => Some("Singapore Standard Time"),
+        540 => Some("Tokyo Standard Time"),
+        _ => None,
+    };
+    let (millis, zone) = zone.map_or((millis, "UTC"), |zone| {
+        (millis + i64::from(offset_min) * 60_000, zone)
+    });
     let (year, month, day) = civil_from_days(millis.div_euclid(86_400_000));
     let seconds = millis.div_euclid(1000).rem_euclid(86_400);
     let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     let ms = millis.rem_euclid(1000);
-    json!({"dateTime":format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}"),"timeZone":"UTC"})
+    json!({"dateTime":format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}"),"timeZone":zone})
 }
 
-fn managed(event: &Event, guests: &[Guest]) -> Value {
+fn managed(event: &Event, guests: &[Guest], offset_min: i32) -> Value {
+    // The core uses UTC midnights for all-day dates, and Graph requires midnight wall times.
+    let offset_min = if event.all_day { 0 } else { offset_min };
     let show_as = match event.show_as {
         ShowAs::Free => "free",
         ShowAs::Tentative => "tentative",
@@ -592,7 +605,7 @@ fn managed(event: &Event, guests: &[Guest]) -> Value {
             json!({"emailAddress":email,"type":guest.kind.as_deref().unwrap_or("required")})
         })
         .collect();
-    json!({"subject":event.title,"start":write_time(event.start),"end":write_time(event.end),
+    json!({"subject":event.title,"start":write_time(event.start, offset_min),"end":write_time(event.end, offset_min),
         "isAllDay":event.all_day,"location":{"displayName":event.location.as_deref().unwrap_or_default()},
         "showAs":show_as,"attendees":attendees})
 }

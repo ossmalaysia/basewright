@@ -213,7 +213,7 @@ impl Provider for Fake {
     fn get(&self, to: Destination<'_>, id: &str) -> Outcome<RemoteEvent> {
         self.perform("get", to, id, |s| s.events.get(&remote_key(to, id)).map(|(_, e)| Outcome::Done(e.clone())).unwrap_or(Outcome::Gone))
     }
-    fn create(&self, to: Destination<'_>, tag: &str, transaction_id: &str, event: &Event, title: &str) -> Outcome<RemoteEvent> {
+    fn create(&self, to: Destination<'_>, tag: &str, transaction_id: &str, event: &Event, title: &str, _offset_min: i32) -> Outcome<RemoteEvent> {
         assert_eq!(title, self.app_title);
         self.perform("create", to, transaction_id, |s| {
             let remote = RemoteEvent { id: format!("event-{transaction_id}"), revision: None, event: event.clone(), guests: event.attendee.iter().map(Guest::new).collect() };
@@ -221,7 +221,7 @@ impl Provider for Fake {
             Outcome::Done(remote)
         })
     }
-    fn update(&self, to: Destination<'_>, id: &str, revision: Option<&str>, event: &Event, guests: &[Guest]) -> Outcome<()> {
+    fn update(&self, to: Destination<'_>, id: &str, revision: Option<&str>, event: &Event, guests: &[Guest], _offset_min: i32) -> Outcome<()> {
         self.perform("update", to, id, |s| {
             let Some((_, old)) = s.events.get_mut(&remote_key(to, id)) else { return Outcome::Gone };
             if revision.is_some() && revision != old.revision.as_deref() { return Fault::Failure { wait: None, retry: true }.answer(); }
