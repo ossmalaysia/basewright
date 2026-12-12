@@ -49,10 +49,11 @@
  --size-table-offset:200px;--size-table-min:120px;--size-markdown-editor:24rem;
  --measure-form:440px;--measure-text:860px;--measure-page:1100px;--measure-dialog-wide:960px;--measure-palette:640px;
  --measure-confirm:400px;--measure-menu:180px;--measure-panel:400px;--measure-toast:480px;--measure-picker:320px;--measure-cell:280px;--measure-field:260px;--measure-read:200px;--measure-search:280px;
+ --measure-record-details:760px;--measure-property-label:140px;
  /* component sizes (section 3 names these; never write the number) */
  --size-card-image:84px;--size-dot:6px;--size-check:18px;--size-counter:18px;--size-chip-h:22px;--size-avatar-sm:20px;--size-avatar-md:28px;--size-rail-tile:28px;
  --size-toggle-w:36px;--size-toggle-h:20px;--size-spinner:16px;--size-handle-w:36px;--size-handle-h:4px;--size-list-item:60px;
- --share:0%;--swipe-x:0px;--email-height:var(--space-8);--pdf-w:auto;--pdf-h:auto;--related-height:0px;--bar-w:3px;--bar-w-lg:4px;--banner-stack-h:0px;--inline-editor-h:auto}
+ --share:0%;--swipe-x:0px;--email-height:var(--space-8);--pdf-w:auto;--pdf-h:auto;--related-height:0px;--bar-w:3px;--bar-w-lg:4px;--banner-stack-h:0px;--inline-editor-h:auto;--record-viewport-top:0px;--record-viewport-height:100dvh}
 :root[data-theme=dark]{color-scheme:dark;
  --color-bg:#0f1217;--color-surface:#171b21;--color-surface-sunken:#1e232b;--color-surface-raised:#20262f;
  --color-overlay:rgba(0,0,0,.6);--color-hover:#232a34;--color-selected:var(--blue-900d);--color-paper:#ffffff;
@@ -240,16 +241,26 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 /* Live properties, field cards and save bar. */
 .record-layout{display:grid;grid-template-areas:'details' 'main';grid-template-columns:minmax(0,1fr);gap:var(--space-4);align-items:start}
 .record-main{grid-area:main;min-width:0}.record-details{grid-area:details;min-width:0}.record-details>.card{margin:0}
+@media (min-width:769px){
+ .record-layout-details-only{display:block;max-width:var(--measure-record-details)}
+ .record-layout-details-only>.record-main{display:none}
+}
 @media (min-width:1024px){
- #main:has(.record-layout){container-type:size}
- .record-layout{grid-template-areas:'main details';grid-template-columns:minmax(0,1fr) calc(var(--measure-picker) + var(--space-5))}
- .record-details{position:sticky;top:0}
- .record-details>.card{max-height:100cqh;overflow-y:auto}
+ #main:has(.record-layout:not(.record-layout-details-only)){container-type:size}
+ .record-layout:not(.record-layout-details-only){grid-template-areas:'main details';grid-template-columns:minmax(0,1fr) calc(var(--measure-picker) + var(--space-5))}
+ .record-layout:not(.record-layout-details-only)>.record-details{position:sticky;top:0}
+ .record-layout:not(.record-layout-details-only)>.record-details>.card{max-height:100cqh;overflow-y:auto}
+}
+@media (min-width:1100px){
+ .record-layout-details-only{max-width:var(--measure-page)}
+ .record-layout-details-only .property-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--space-4)}
+ .record-layout-details-only .property-list>:is(summary,.property-heading){grid-column:1/-1}
 }
 .property-list{margin:0}.property-group+.property-group{margin-top:var(--space-3)}.property-heading{margin:0 0 var(--space-1);color:var(--color-text-muted);font-size:var(--text-sm);font-weight:var(--weight-semibold)}
-summary.property-heading{cursor:pointer}.property-row{position:relative;display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:var(--space-2);align-items:center;min-height:var(--control-h-md);padding:var(--space-1) var(--space-2);padding-inline-end:calc(var(--control-h-md) + var(--space-1));border-bottom:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm)}
-.property-label{font-size:var(--text-sm);color:var(--color-text-muted);overflow-wrap:anywhere}.property-value{margin:0;min-width:0;text-align:right;overflow-wrap:anywhere}.property-value .chip{max-width:100%;height:auto;min-height:var(--size-chip-h);white-space:normal}
+summary.property-heading{cursor:pointer}.property-row{position:relative;display:grid;grid-template-columns:var(--measure-property-label) minmax(0,1fr);gap:var(--space-2);align-items:center;min-height:var(--control-h-md);padding:var(--space-1) var(--space-2);padding-inline-end:calc(var(--control-h-md) + var(--space-1));border-bottom:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm)}
+.property-label{font-size:var(--text-sm);color:var(--color-text-muted);overflow-wrap:anywhere}.property-value{margin:0;min-width:0;text-align:left;overflow-wrap:anywhere}.property-value .chip{max-width:100%;height:auto;min-height:var(--size-chip-h);white-space:normal}
 .property-value .property-compact{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
+@media (min-width:769px){.property-value a.property-compact{display:inline;overflow:visible;white-space:normal}}
 .property-row.is-editable{cursor:pointer}.btn.property-edit{position:absolute;inset-inline-end:0;top:50%;transform:translateY(-50%);opacity:0;color:var(--color-text-muted)}
 .property-row .property-edit:active:not(:disabled){transform:translateY(-50%)}.property-row:has(.property-edit:focus-visible){background:var(--color-hover)}.btn.property-edit:focus-visible{opacity:1}
 @media (hover:hover){.property-row.is-editable:hover{background:var(--color-hover)}.property-row:hover .property-edit{opacity:1}}
@@ -257,6 +268,7 @@ summary.property-heading{cursor:pointer}.property-row{position:relative;display:
 .property-row.is-editing:has(.file-control){grid-template-columns:minmax(0,1fr)}
 .property-changed{display:inline-block;width:var(--size-dot);height:var(--size-dot);margin-inline-start:var(--space-1);vertical-align:middle;border-radius:var(--radius-full);background:var(--color-accent)}
 .property-adds{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-3)}.property-add.btn[data-ui]{border:var(--border-w) dashed var(--color-border-input);border-radius:var(--radius-full);color:var(--color-text-muted);white-space:normal;height:auto}
+.record-add-field.btn[data-ui]{display:none}
 .record-text .card-body{white-space:pre-wrap;overflow-wrap:anywhere}.record-text .html-view,.record-text .html-editor,.record-text .inline-editor{white-space:normal}
 .record-text .html-view>.html-source{max-height:none;overflow:visible}.record-text .template-source{white-space:pre-wrap;overflow-wrap:anywhere}.record-text pre.template-source{margin:0}
 .record-text-edit.btn[data-ui]{font-size:var(--text-sm);color:var(--color-link);text-decoration:underline;padding-inline:var(--space-2)}
@@ -276,7 +288,18 @@ summary.property-heading{cursor:pointer}.property-row{position:relative;display:
 @media (max-width:768px){
  .btn.header-action-secondary{display:none}.header-menu-phone{display:inline-block}.menu-item.header-item-phone{display:flex}
  .property-row,summary.property-heading{min-height:var(--tap)}summary.property-heading{align-content:center}
- .property-row{padding-inline-end:var(--tap)}.btn.property-edit{opacity:1}
+ .property-row{grid-template-columns:minmax(0,1fr);row-gap:0;align-content:center;padding-inline-end:var(--space-2)}
+ .property-row.is-editable{padding-inline-end:var(--tap)}
+ .property-label{font-size:var(--text-xs)}.property-value{text-align:left;overflow-wrap:anywhere}
+ .property-value .property-compact{display:inline;overflow:visible;white-space:normal}
+ .btn.property-edit{opacity:1}
+ .property-adds{display:none}.record-add-field.btn[data-ui]{display:inline-flex;margin-top:var(--space-3)}
+ .record-sheet-backdrop{top:var(--record-viewport-top);height:var(--record-viewport-height);bottom:auto}
+ .record-sheet-backdrop>.sheet{max-height:85%}
+ .record-field-sheet .input[data-ui]{font-size:var(--text-lg)}
+ .record-field-sheet .inline-editor .input.textarea{min-height:calc(var(--record-viewport-height) * .42);max-height:calc(var(--record-viewport-height) * .65);overflow:auto}
+ .record-field-sheet .ref-picker{flex-wrap:wrap}.record-field-sheet .ref-list{position:static;flex:0 0 100%;max-height:none}
+ .record-add-options{margin:0}.record-add-options .list-item-title{white-space:normal;overflow-wrap:anywhere}
  .inline-clear>.btn.btn-icon,.ref-picker-inline>.ref-clear.btn-icon{height:var(--tap);min-height:var(--tap);inset-block-start:0}
  .inline-clear>.input,.ref-picker-inline:has(.ref-clear)>.input{padding-inline-end:var(--tap)}
  .inline-clear .select,.ref-picker-inline:has(.ref-clear) .select{padding-inline-end:calc(var(--tap) + var(--icon-md) + var(--space-1))}
@@ -492,7 +515,7 @@ const ui={
   el.classList.add('record-text');return{el,button};
  },
  addProperty({label,onClick}){const b=ui.button({label:'+ '+label,size:'sm',kind:'ghost',onClick});b.classList.add('property-add');return b},
- inlineEditor({field,clear=true,label,onKeep,onCancel,onChange}){
+ inlineEditor({field,clear=true,label,onKeep,onCancel,onChange,inSheet=false}){
   const el=ui.el('div','inline-editor',field.el,{tabindex:-1}),input=field.control;
   if(clear){
    const control=input.parentElement.classList.contains('select-wrap')?input.parentElement:input;
@@ -516,13 +539,16 @@ const ui={
    resize.observe(input);
    el.addEventListener('focusin',grow);
   }
-  el.addEventListener('input',onChange);el.addEventListener('change',onChange);
-  el.addEventListener('focusout',e=>{if(!el.contains(e.relatedTarget))onKeep(false)});
-  el.addEventListener('keydown',e=>{
-   if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();onCancel()}
-  },true);
+  if(!inSheet){
+   el.addEventListener('input',onChange);el.addEventListener('change',onChange);
+   el.addEventListener('focusout',e=>{if(!el.contains(e.relatedTarget))onKeep(false)});
+   el.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();onCancel()}
+   },true);
+  }
   el.addEventListener('keydown',e=>{
    if(e.key!=='Enter'||e.isComposing||e.defaultPrevented||e.target!==field.control||e.target.type==='file'||(e.target.tagName==='TEXTAREA'&&!e.ctrlKey&&!e.metaKey))return;
+   if(inSheet&&(e.target.tagName==='SELECT'||e.target.type==='checkbox'))return;
    e.preventDefault();onKeep(true);
   });
   return{el,dispose:()=>resize?.disconnect()};
@@ -863,7 +889,7 @@ addEventListener('hashchange',async()=>{if(!meta)return;const target=location.ha
 async function route(continueOpening=false){
  if(!meta)return;
  const at=performance.now(),hash=location.hash;
- lastHash=hash;liveScreen();for(const id of ['ov','cal-day-sheet','calendars-choice','calendars-preview'])overlays.find(d=>d.el.id===id)?.close();
+ lastHash=hash;liveScreen();for(const id of ['ov','cal-day-sheet','calendars-choice','calendars-preview','record-field-sheet'])overlays.find(d=>d.el.id===id)?.close();
  const m=/^#\/([^/?]+)(?:\/([^?]+))?(?:\?(.*))?$/.exec(location.hash)||[];
  let n=m[1]&&decodeURIComponent(m[1]);const id=m[2]&&decodeURIComponent(m[2]),q=new URLSearchParams(m[3]||'');
  if(!n){n=firstEntity();if(n){history.replaceState(null,'','#/'+n);lastHash=location.hash}}
@@ -3394,13 +3420,28 @@ function sameFormValue(f,a,b){
  const list=v=>v==null?[]:[v].flat(),x=list(a),y=list(b);
  return x.length===y.length&&x.every((file,i)=>file===y[i]||file.id!=null&&file.id===y[i].id);
 }
+function recordSheet(opts){
+ const d=ui.sheet({...opts,id:'record-field-sheet'}),viewport=window.visualViewport;
+ d.el.classList.add('record-sheet-backdrop');
+ if(viewport){
+  const update=()=>{
+   d.el.style.setProperty('--record-viewport-top',viewport.offsetTop+'px');
+   d.el.style.setProperty('--record-viewport-height',viewport.height+'px');
+  };
+  viewport.addEventListener('resize',update);viewport.addEventListener('scroll',update);update();
+  d.result.then(()=>{viewport.removeEventListener('resize',update);viewport.removeEventListener('scroll',update)});
+ }
+ return d;
+}
 function recordFields(ent,rec,{fixed,keys,computed,sections,sources,labelKeys,editable,onChange,canOpen}){
  const E=meta.entities[ent],fields=new Map(),drafts=new Map(),fl={};
  const adds=ui.el('div','property-adds',[],{hidden:''}),empty=ui.el('p','field-hint','No details to show.');
+ const addButton=ui.button({label:'+ Add a field',onClick:chooseField});
+ addButton.classList.add('record-add-field');addButton.hidden=true;
  const groups=ui.el('div',''),longFields=ui.el('div',''),main=ui.el('div','record-main',longFields);
- const details=ui.el('aside','record-details',ui.card({title:'Details',body:[groups,adds,empty],full:true}));
+ const details=ui.el('aside','record-details',ui.card({title:'Details',body:[groups,adds,addButton,empty],full:true}));
  const el=ui.el('div','record-layout',[details,main]);
- let active;
+ let active,sheet;
  const sectioned=new Set(sections.flatMap(s=>s.fields)),unsectioned=ks=>ks.filter(k=>!sectioned.has(k));
  const shown=new Set([...keys,...computed]);
  function group(ks,title,folded){
@@ -3423,6 +3464,10 @@ function recordFields(ent,rec,{fixed,keys,computed,sections,sources,labelKeys,ed
   const next=[...host.children].find(child=>fields.get(child.dataset.field).order>fields.get(k).order);
   host.insertBefore(node,next||null);
  }
+ function updateLayout(){
+  const hasMainContent=[...main.children].some(child=>!child.hidden&&child.children.length);
+  el.classList.toggle('record-layout-details-only',!hasMainContent);
+ }
  function paint(k,editor){
   const item=fields.get(k),{f,label,group,list,source,inLabel}=item,v=value(k),filled=hasFormValue(v),changed=drafts.has(k);
   const long=isLong(item,v),required=!!f.required,onEdit=item.editable&&!editor?()=>{if(canOpen())open(k)}:null;
@@ -3436,13 +3481,14 @@ function recordFields(ent,rec,{fixed,keys,computed,sections,sources,labelKeys,ed
   }else if(onEdit){
    item.node=item.button=ui.addProperty({label,onClick:onEdit});place(adds,item.node,k);
   }
-  group.hidden=!list.children.length;adds.hidden=!adds.children.length;
+  group.hidden=!list.children.length;addButton.hidden=adds.hidden=!adds.children.length;
   empty.hidden=!adds.hidden||[...groups.children].some(g=>!g.hidden);
   if(editor&&!long&&group.tagName==='DETAILS')group.open=true;
+  updateLayout();
  }
- function changedValues(){
+ function changedValues(includeSheet=false){
   const pending=new Map(drafts);
-  if(active){
+  if(active&&(!active.phone||includeSheet)){
    const {k,read}=active,item=fields.get(k),next=read();
    if(sameFormValue(item.f,item.saved,next))pending.delete(k);
    else pending.set(k,next);
@@ -3451,27 +3497,80 @@ function recordFields(ent,rec,{fixed,keys,computed,sections,sources,labelKeys,ed
  }
  function close(keep,focus=false){
   if(!active)return;
-  const {k,editor}=active;
-  const next=keep?changedValues():drafts;active=null;
+  const {k,editor,phone}=active,item=fields.get(k);
+  const next=keep?changedValues(true):drafts;active=null;
   if(next!==drafts){if(next.has(k))drafts.set(k,next.get(k));else drafts.delete(k)}
-  delete fl[k];editor.dispose();paint(k);onChange();
-  if(focus)fields.get(k).button?.focus();
+  if(phone&&sheet){const d=sheet;sheet=null;d.close()}
+  delete fl[k];editor.dispose();
+  if(!phone||keep)paint(k);
+  if(phone&&keep&&item.node?.parentElement===item.list&&item.group.tagName==='DETAILS')item.group.open=true;
+  onChange();
+  if(focus){
+   const button=phone&&(!item.button||item.node?.parentElement===adds)?addButton:item.button;
+   button?.focus({preventScroll:phone});
+  }
+ }
+ function showSheet(opts,onDismiss){
+  sheet?.close();
+  const d=recordSheet(opts);sheet=d;onChange();
+  d.result.then(()=>{
+   if(sheet!==d)return;
+   sheet=null;
+   if(onDismiss)onDismiss();else onChange();
+  });
+  return d;
+ }
+ function chooseField(){
+  if(!isPhone()||!canOpen()||!adds.children.length)return;
+  const options=[...adds.children].map(node=>{
+   const k=node.dataset.field,{label}=fields.get(k);
+   return {label,button:ui.listItem({title:label,onClick:()=>open(k)})};
+  });
+  const search=options.length>8?ui.input({type:'search',placeholder:'Search fields'}):null;
+  const empty=ui.el('p','field-hint','No matching fields.',{role:'status',hidden:''});
+  const list=ui.el('ul','list record-add-options',options.map(({button})=>ui.el('li','',button)));
+  search?.setAttribute('aria-label','Search fields');
+  if(search)search.oninput=()=>{
+   const query=search.value.trim().toLowerCase();let matches=0;
+   for(const {label,button} of options){
+    const found=label.toLowerCase().includes(query);button.parentElement.hidden=!found;
+    if(found)matches++;
+   }
+   list.hidden=!!query&&!matches;empty.hidden=!list.hidden;
+  };
+  const cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>sheet?.close()});
+  showSheet({title:'Add a field',body:ui.el('div','field',[search,list,empty]),actions:[cancel],initialFocus:search||options[0].button});
  }
  function open(k,error){
   const item=fields.get(k);if(!item?.editable)return false;
   if(active?.k===k&&!error)return true;
-  close(true);
-  const {f,label,source,inLabel}=item,v=value(k),long=isLong(item,v);
+  close(!active?.phone);
+  const {f,label,source,inLabel}=item,v=value(k),long=isLong(item,v),phone=isPhone();
   const {i,control,picker}=source?{i:templateSource(v)}:fieldInput(k,f,v,rec,E.lifecycle,fl,{inline:true,long,inLabel});
-  const hint=i.tagName==='TEXTAREA'?'Enter for a new line, Ctrl+Enter or Cmd+Enter to keep, Esc to revert.':undefined;
+  const hint=phone?f.hint:i.tagName==='TEXTAREA'?'Enter for a new line, Ctrl+Enter or Cmd+Enter to keep, Esc to revert.':undefined;
   const field=ui.field({id:'f_'+k,label,required:!!f.required,control:control||i,hideLabel:true,hint});
   const read=()=>f.type==='file'?fl[k].files:readValue(f,picker||field.control,rec);
   if(!drafts.has(k))item.saved=read();
-  const editor=ui.inlineEditor({field,label,clear:!['ref','bool','file'].includes(f.type),onChange,
+  const editor=ui.inlineEditor({field,label,clear:!['ref','bool','file'].includes(f.type),onChange,inSheet:phone,
    onKeep:focus=>{if(active?.k===k&&(focus||overlays.at(-1)?.layer!=='scan'))close(true,focus)},
    onCancel:()=>close(false,true)});
-  active={k,read,editor};paint(k,editor.el);if(error)field.setError(error);
-  field.control.focus();return true;
+  active={k,read,editor,phone};
+  if(error)field.setError(error);
+  if(phone){
+   const inputMode={email:'email',tel:'tel',number:'decimal',url:'url'}[i.type];
+   if(inputMode)i.inputMode=inputMode;
+   if(i.tagName==='INPUT'&&!['checkbox','file'].includes(i.type)&&!picker)i.enterKeyHint='done';
+   const cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>close(false,true)});
+   const done=ui.button({label:'Done',kind:'primary',onClick:()=>close(true,true)});
+   const d=showSheet({title:ui.propertyLabel({label,required:!!f.required}),body:editor.el,
+    actions:[cancel,done],initialFocus:i},()=>close(false,el.isConnected));
+   d.pane.classList.add('record-field-sheet');
+   i.focus({preventScroll:true});
+   if(i.selectionStart!=null)i.setSelectionRange(i.value.length,i.value.length);
+  }else{
+   paint(k,editor.el);field.control.focus();
+  }
+  return true;
  }
  function discard(){
   const first=active?.k??drafts.keys().next().value;
@@ -3480,7 +3579,7 @@ function recordFields(ent,rec,{fixed,keys,computed,sections,sources,labelKeys,ed
   fields.get(first)?.button?.focus();onChange();
  }
  for(const k of fields.keys())paint(k);
- return{el,main,open,discard,changedValues,keep:()=>close(true),editing:()=>!!active};
+ return{el,main,open,discard,changedValues,updateLayout,keep:()=>close(!active?.phone),editing:()=>!!(active||sheet),sheetOpen:()=>!!sheet};
 }
 async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=opts||{};const E=meta.entities[ent],fields=E.fields,lc=E.lifecycle,cando=E.can||{create:true,update:true,delete:true};
  // a record opens on its own page; a header's line (`back`) opens over its header
@@ -3570,10 +3669,11 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
  const enabled=k=>{const [original,,picker]=inp[k],i=picker?.control||original;return !i.disabled&&!wrap[k].hidden&&!(sources.has(k)&&i.readOnly)};
  const controlValue=k=>{const [i,f,picker]=inp[k];return f.type==='file'?fl[k].files:readValue(f,picker||i,rec)};
  const initial=new Map(!rec&&!modal?Object.keys(inp).filter(enabled).map(k=>[k,controlValue(k)]):[]);
- const liveFields=live?recordFields(ent,rec,{fixed,keys:editKeys.filter(k=>!onlyIn(k)),computed:order(comp,true),sections,sources,labelKeys,editable:(k,f)=>!lockedField(k,f),onChange:refreshChanges,canOpen:()=>!writing}):null;
+ const liveFields=live?recordFields(ent,rec,{fixed,keys:editKeys.filter(k=>!onlyIn(k)),computed:order(comp,true),sections,sources,labelKeys,editable:(k,f)=>!lockedField(k,f),onChange:()=>{if(page.active())refreshChanges()},canOpen:()=>!writing}):null;
  function refreshChanges(){
   const ks=live?[...liveFields.changedValues().keys()]:[...initial.keys()].filter(k=>!sameFormValue(fields[k],initial.get(k),controlValue(k)));
   dirty=!!ks.length;bar.update(ks.map(k=>ftitle(ent,k)));
+  if(liveFields?.sheetOpen())bar.el.hidden=true;
   preview?.setDirty(ks.some(k=>sources.has(k)));
  }
  const setFieldError=(k,message)=>{
@@ -3632,6 +3732,7 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
  if(related)body.append(related.el);
  preview=live&&sources.size?templatePreview(ent,rec):null;
  if(preview)body.append(preview.card);
+ liveFields?.updateLayout();
  if(modal)fm.append(g,acts);
  // what the form sends: the fields that can be changed (undefined: leave out of a new record)
  const uploaded=new WeakMap();
@@ -3661,7 +3762,7 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   if(!live){const i=inp[x.field][2]?.control||inp[x.field][0];
    if(i.hidden)i.closest('.md-editor')?.querySelector('[data-value="edit"]').click();i.focus()}
  }else formError.set(er.message)};
- fm.onsubmit=async e=>{e.preventDefault();if(!canSave||view||writing||live&&!liveFields.changedValues().size)return;
+ fm.onsubmit=async e=>{e.preventDefault();if(!canSave||view||writing||live&&(liveFields.sheetOpen()||!liveFields.changedValues().size))return;
   formError.clear();await ui.busy(sv,()=>write(async()=>{const b=await collect();if(!b)return;
   try{if(rec){if(rec.version!=null)b.version=rec.version;await api('PATCH',recordPath(ent,rec.id),b);dirty=false;if(modal)done();else{await openRecord(ent,rec.id,true);ui.toast('Saved')}}
    // started from another record (`create_from`): the record and its line are saved in one batch, all or nothing
@@ -3702,7 +3803,10 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   if(opts.keep)keepView(main,()=>main.replaceChildren(fm));else main.replaceChildren(fm);
   email?.load();preview?.load();ttl.textContent=rec?etitle(ent):name;document.title=name+' · '+etitle(ent);
  }
- const relatedLoad=related?.load().finally(()=>{if(opts.keep)related.el.style.setProperty('--related-height','0px')}),hadNotice=!!document.getElementById('record-update');
+ const relatedLoad=related?.load().finally(()=>{
+  if(opts.keep)related.el.style.setProperty('--related-height','0px');
+  liveFields.updateLayout();
+ }),hadNotice=!!document.getElementById('record-update');
  if(!rec)return;
  const active=()=>page.active()&&fm.isConnected&&page[slot+'Form']===run;
  page[slot]={
@@ -3786,7 +3890,7 @@ function scanInput(val,inline=false){const i=ui.input({type:'text',value:val,aut
  const row=ui.el('div','scan-input',[i,ui.iconButton({icon:'scan',label:'Scan with the camera',kind:'secondary',onClick:()=>cameraScan(i,inline)})]);return{i,control:{el:row,control:i}}}
 async function cameraScan(i,inline=false){const v=$('video',{className:'scan-video',muted:true});v.setAttribute('playsinline','');
  const er=$('div'),error=ui.formError(er);let stream=null,live=true;
- const d=ui.dialog({title:'Scan a code',body:[ui.el('div','scan-body',[v,ui.el('p','field-hint','Point the camera at the barcode or QR code.'),er])],actions:[ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)})],layer:'scan'});
+ const d=ui.dialog({title:'Scan a code',body:[ui.el('div','scan-body',[v,ui.el('p','field-hint','Point the camera at the barcode or QR code.'),er])],actions:[ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)})],layer:i.closest('.record-field-sheet')?'nested':'scan'});
  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});v.srcObject=stream;await v.play();const det=new BarcodeDetector();
   // look for a code five times a second until one is found or the dialog closes
   const look=()=>{if(!live)return;det.detect(v).then(found=>{if(found.length)d.close(found[0].rawValue);else setTimeout(look,200)},()=>setTimeout(look,200))};look()}

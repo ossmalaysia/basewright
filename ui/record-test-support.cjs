@@ -14,10 +14,15 @@ function recordDom() {
     dataset = {};
     attrs = {};
     events = new Map();
+    capture = new Map();
     className = '';
-    style = {};
+    style = new Map();
     value = '';
-    constructor(tag) { this.tagName = tag.toUpperCase(); }
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.style.setProperty = this.style.set.bind(this.style);
+      if (tag === 'input' || tag === 'textarea') this.selectionStart = this.selectionEnd = 0;
+    }
     classList = {
       contains: name => this.className.split(' ').includes(name),
       add: name => { if (!this.classList.contains(name)) this.className += ' ' + name; },
@@ -32,13 +37,16 @@ function recordDom() {
     getAttribute(key) { return this.attrs[key] ?? null; }
     removeAttribute(key) { delete this.attrs[key]; }
     get parentElement() { return this.parent; }
-    get isConnected() { return this === main || !!this.parent?.isConnected; }
+    get isConnected() { return this === document.body || !!this.parent?.isConnected; }
     get firstChild() { return this.children[0]; }
     get options() { return this.children; }
     get textContent() { return this.children.map(n => n instanceof Element ? n.textContent : n).join(''); }
     set textContent(value) { this.replaceChildren(value); }
     matches(css) {
       return css.split(',').some(selector => {
+        if (selector === '[inert]') return this.inert;
+        const attr = /^\[([\w-]+)=([^\]]+)\]$/.exec(selector);
+        if (attr) return this.getAttribute(attr[1]) === attr[2];
         if (selector[0] === '.') return this.classList.contains(selector.slice(1));
         if (selector[0] === '#') return this.id === selector.slice(1);
         return this.tagName.toLowerCase() === selector;
@@ -56,14 +64,18 @@ function recordDom() {
       this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, n);
     }
     append(...nodes) { for (const n of nodes) this.insertBefore(n, null); }
-    prepend(node) { this.insertBefore(node, this.firstChild); }
+    prepend(...nodes) { const first = this.firstChild; for (const n of nodes) this.insertBefore(n, first); }
     replaceChildren(...nodes) {
       for (const n of this.children) if (n instanceof Element) n.parent = null;
       this.children = []; this.append(...nodes);
     }
     replaceWith(next) { this.parent.insertBefore(next, this); this.remove(); }
     remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; } }
-    addEventListener(type, fn) { this.events.set(type, [...(this.events.get(type) || []), fn]); }
+    addEventListener(type, fn, capture) {
+      const events = capture === true ? this.capture : this.events;
+      events.set(type, [...(events.get(type) || []), fn]);
+    }
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
     focus() {
       const old = document.activeElement;
       document.activeElement = this;
@@ -71,7 +83,16 @@ function recordDom() {
     }
     dispatch(type, props = {}) {
       const event = {target: this, defaultPrevented: false, stopped: false, ...props,
-        preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }};
+        preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; },
+        stopImmediatePropagation() { this.stopped = true; }};
+      const path = [];
+      for (let n = this; n; n = n.parent) path.unshift(n);
+      for (const n of path) {
+        for (const fn of n.capture.get(type) || []) {
+          fn(event);
+          if (event.stopped) return;
+        }
+      }
       let result;
       for (let n = this; n && !event.stopped; n = n.parent) {
         if (n['on' + type]) result = n['on' + type](event);
@@ -84,6 +105,7 @@ function recordDom() {
       }
       return result;
     }
+    dispatchEvent(event) { return this.dispatch(event.type); }
     click() {
       const result = this.dispatch('click');
       return this.type === 'submit' ? this.closest('form').dispatch('submit') : result;
@@ -98,6 +120,9 @@ function recordDom() {
     return el;
   };
   const main = $('main');
+  document.body = $('body');
+  document.body.append(main);
+  document.addEventListener = document.body.addEventListener.bind(document.body);
   document.createElementNS = (_, tag) => $(tag);
   return {document, main, $};
 }

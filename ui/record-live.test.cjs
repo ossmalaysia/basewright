@@ -4,22 +4,29 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const {section, recordSource, recordDom} = require('./record-test-support.cjs');
 
-function fixture({rec = {id: 'asset-1', version: 4, name: 'Router', serial: 'ZX-10'}, opts = {}, patch, entity = {}, label} = {}) {
+function fixture({
+  rec = {id: 'asset-1', version: 4, name: 'Router', serial: 'ZX-10'},
+  opts = {}, patch, entity = {}, label, phone = false, viewport, referenceMatches, relatedResponse,
+} = {}) {
   const {$, document, main} = recordDom(), requests = [], refreshes = [];
   const context = vm.createContext({
     $, document: Object.assign(document, {getElementById: () => null}),
-    window: {getSelection: () => ''}, ICONS: {}, main, ttl: {}, cur: 'Asset', labs: {Asset: {[rec?.id]: label}},
-    overlays: [], listState: {}, NEG: /^retire/i, isPhone: () => false,
+    window: {getSelection: () => '', visualViewport: viewport}, ICONS: {}, main, ttl: {}, cur: 'Asset', labs: {Asset: {[rec?.id]: label}},
+    screenTiming: {cancel() {}}, listState: {}, NEG: /^retire/i, isPhone: () => phone,
+    Event, queueMicrotask, setTimeout, clearTimeout,
+    getComputedStyle: () => ({getPropertyValue: () => '300ms'}),
     Option: function (text, value) { return $('option', {value}, text); },
     ResizeObserver: class { observe() {} disconnect() {} },
     etitle: e => e, ftitle: (e, k) => fields[k]?.title || k,
-    refs: {},
+    refs: {}, refMore: {Asset: !!referenceMatches},
     screen: {active: () => true}, livePageReady() {}, templateSources: () => new Set(),
-    relatedCards: () => null, recordPath: (e, id) => `/records/${e}/${id}`,
+    recordPath: (e, id) => `/records/${e}/${id}`,
     emailFrame: () => $('iframe'),
     leaveOk: async () => true, keepView: (_, paint) => paint(),
     api: async (method, path, body) => {
       if (method === 'GET' && path.endsWith('/email')) return {to: [], cc: [], attachments: [], problems: [], html: ''};
+      if (method === 'GET' && path.endsWith('/related')) return relatedResponse;
+      if (method === 'GET' && path.startsWith('/records/Asset?q=')) return {items: referenceMatches};
       requests.push([method, path, {...body}]);
       return patch?.(body);
     },
@@ -35,14 +42,17 @@ function fixture({rec = {id: 'asset-1', version: 4, name: 'Router', serial: 'ZX-
   context.meta = {entities: {Asset: {...entity, fields}}};
   vm.runInContext([
     'let dirty=false, uiId=0;',
+    section('function lab(', '\n'),
     section('function fdef(', 'function cell('),
     section('function money(', '// Dates in the reader'),
     section('function stageValues(', 'function pick('),
+    section('const overlays=[],inertBefore=new Map();', 'const ui={'),
     recordSource,
-    section('function splitQuoted(', '// Related records on a record'),
+    section('ui.refPicker=function refInput(', '// The developer route'),
+    section('function splitQuoted(', 'function queuedEmailNotice('),
   ].join('\n'), context);
   vm.runInContext('ui.toast=()=>{};ui.confirm=async()=>true;', context);
-  const find = css => main.querySelector(css), row = key => main.querySelectorAll('.property-row').find(n => n.dataset.field === key);
+  const find = css => document.body.querySelector(css), row = key => main.querySelectorAll('.property-row').find(n => n.dataset.field === key);
   const edit = (key, value) => {
     row(key).click();
     const input = find('#f_' + key);
@@ -65,6 +75,42 @@ test('add chips use the input border, muted text and full radius in both themes'
   assert.notEqual(borderColor(light), borderColor(dark));
 });
 
+test('Details uses the single-column layout only when no main content renders', async () => {
+  const entity = {fields: {description: {type: 'text', multiline: true, title: 'Description'}}};
+  const details = fixture({entity});
+  const withDescription = fixture({entity, rec: {id: 'asset-1', name: 'Router', description: 'Installation notes'}});
+  const isDetailsOnly = f => f.find('.record-layout').classList.contains('record-layout-details-only');
+  await details.open();
+  await withDescription.open();
+  assert.ok(details.find('.record-details'));
+  assert.equal(isDetailsOnly(details), true);
+  assert.ok(withDescription.find('.record-text'));
+  assert.equal(isDetailsOnly(withDescription), false);
+
+  details.main.querySelectorAll('.property-add').find(chip => chip.dataset.field === 'description').click();
+  const input = details.find('#f_description');
+  assert.equal(isDetailsOnly(details), false);
+  input.value = 'Installation notes';
+  input.dispatch('keydown', {key: 'Enter', ctrlKey: true});
+  assert.equal(isDetailsOnly(details), false);
+  details.find('.save-bar-actions').querySelector('button').click();
+  assert.equal(isDetailsOnly(details), true);
+});
+
+test('the related loading card keeps two columns until the response shows no related records', async () => {
+  let finishLoading;
+  const relatedResponse = new Promise(resolve => { finishLoading = resolve; });
+  const f = fixture({relatedResponse, entity: {related: {assets: {entity: 'Asset'}}}});
+  await f.open();
+  const layout = f.find('.record-layout');
+  assert.ok(f.find('.record-main').querySelector('.skeleton'));
+  assert.equal(layout.classList.contains('record-layout-details-only'), false);
+  finishLoading({sections: [{name: 'assets', total: 0, items: []}]});
+  await new Promise(setImmediate);
+  assert.equal(f.find('.record-main').querySelector('.card'), null);
+  assert.equal(layout.classList.contains('record-layout-details-only'), true);
+});
+
 test('an optional empty field is an add chip and opens in its folded section', async () => {
   const f = fixture({entity: {sections: [{title: 'Site', fields: ['location'], folded: true}]}});
   await f.open();
@@ -85,6 +131,172 @@ test('clicking a row on the live page opens and focuses its existing field contr
   f.row('name').querySelector('dt').click();
   assert.equal(f.find('#f_name').value, 'Router');
   assert.equal(f.document.activeElement, f.find('#f_name'));
+});
+
+test('a phone row opens a sheet and Done marks a pending change in the save bar', async () => {
+  const viewport = Object.assign(new EventTarget(), {height: 720, offsetTop: 0});
+  const f = fixture({phone: true, viewport, entity: {fields: {name: {type: 'text', title: 'Name', required: true, hint: 'Use the device name'}}}});
+  await f.open();
+  const input = f.edit('name', 'Gateway');
+  const sheet = f.find('.sheet'), backdrop = f.find('.sheet-backdrop');
+  assert.ok(sheet.contains(input));
+  assert.equal(f.row('name').querySelector('input'), null);
+  assert.equal(sheet.querySelector('.dialog-title').textContent, 'Name *');
+  assert.equal(sheet.querySelector('.field-hint').textContent, 'Use the device name');
+  assert.equal(input.required, true);
+  assert.equal(f.document.activeElement, input);
+  assert.equal(input.selectionStart, 'Router'.length);
+  assert.equal(f.find('.save-bar').hidden, true);
+  assert.equal(f.dirty(), false);
+  Object.assign(viewport, {height: 430, offsetTop: 12});
+  viewport.dispatchEvent(new Event('resize'));
+  assert.equal(backdrop.style.get('--record-viewport-height'), '430px');
+  assert.equal(backdrop.style.get('--record-viewport-top'), '12px');
+  const actions = sheet.querySelector('.sheet-footer').querySelectorAll('button');
+  assert.deepEqual(actions.map(b => b.textContent), ['Cancel', 'Done']);
+  assert.ok(actions[1].classList.contains('btn-primary'));
+  actions[1].click();
+  assert.equal(f.find('.sheet'), null);
+  assert.equal(f.row('name').querySelector('.property-value').textContent, 'Gateway');
+  assert.ok(f.row('name').querySelector('.property-changed'));
+  assert.equal(f.find('.save-bar').hidden, false);
+  assert.equal(f.find('.save-bar-summary').textContent, '1 unsaved change · Name');
+  assert.equal(f.dirty(), true);
+  assert.deepEqual(f.requests, []);
+  await f.find('.save-bar').querySelector('.btn-primary').click();
+  assert.deepEqual(f.requests, [['PATCH', '/records/Asset/asset-1', {name: 'Gateway', version: 4}]]);
+});
+
+test('Cancel, Escape and the backdrop revert the phone edit and preserve earlier pending changes', async () => {
+  const f = fixture({phone: true});
+  await f.open();
+  f.edit('name', 'Gateway').dispatch('keydown', {key: 'Enter'});
+  for (const dismiss of [
+    () => f.find('.sheet-footer').querySelector('button').click(),
+    input => input.dispatch('keydown', {key: 'Escape'}),
+    () => f.find('.sheet-backdrop').click(),
+  ]) {
+    const input = f.edit('name', 'Switch');
+    assert.equal(f.find('.save-bar').hidden, true);
+    dismiss(input);
+    await Promise.resolve();
+    assert.equal(f.find('.sheet'), null);
+    assert.equal(f.row('name').querySelector('.property-value').textContent, 'Gateway');
+    assert.equal(f.find('.save-bar-summary').textContent, '1 unsaved change · Name');
+    assert.equal(f.find('.save-bar').hidden, false);
+    assert.equal(f.document.activeElement, f.row('name').querySelector('.property-edit'));
+  }
+});
+
+test('the phone Add a field sheet lists only empty optional editable fields', async () => {
+  const f = fixture({phone: true, rec: {id: 'asset-1', website: 'https://example.com', notes: '   ', remote: false, score: 42}, entity: {
+    fields: {
+      website: {type: 'url', title: 'Website'}, notes: {type: 'text', title: 'Notes <optional>'},
+      remote: {type: 'bool', title: 'Remote'}, asset_code: {type: 'text', numbering: true},
+    },
+    computed: {score: {type: 'number'}},
+    sections: [{title: 'Site', fields: ['location'], folded: true}],
+  }});
+  await f.open();
+  assert.equal(f.row('score').querySelector('button'), null);
+  f.row('score').click();
+  assert.equal(f.find('.sheet'), null);
+  const add = f.find('.record-add-field');
+  assert.equal(add.textContent, '+ Add a field');
+  add.click();
+  const choices = () => f.find('.record-add-options').querySelectorAll('.list-item');
+  assert.deepEqual(choices().map(b => b.textContent), ['Notes <optional>', 'Location']);
+  assert.equal(f.find('.sheet').querySelector('input'), null);
+  choices()[1].click();
+  const input = f.find('#f_location');
+  assert.ok(f.find('.sheet').contains(input));
+  assert.equal(f.document.activeElement, input);
+  input.value = 'Warehouse';
+  input.dispatch('keydown', {key: 'Enter'});
+  assert.equal(f.row('location').closest('details').open, true);
+  add.click();
+  assert.deepEqual(choices().map(b => b.textContent), ['Notes <optional>']);
+});
+
+test('the phone field chooser filters a list of more than eight empty fields', async () => {
+  const fields = Object.fromEntries(Array.from({length: 8}, (_, i) => ['slot_' + i, {type: 'text', title: 'Slot ' + i}]));
+  const f = fixture({phone: true, entity: {fields}});
+  await f.open();
+  f.find('.record-add-field').click();
+  const search = f.find('.sheet').querySelector('input');
+  assert.equal(search.type, 'search');
+  const matches = () => f.find('.record-add-options').children.filter(row => !row.hidden).map(row => row.textContent);
+  assert.equal(matches().length, 9);
+  search.value = ' SLOT 2 ';
+  search.dispatch('input');
+  assert.deepEqual(matches(), ['Slot 2']);
+  search.value = 'no match';
+  search.dispatch('input');
+  assert.equal(f.find('.sheet').querySelector('.field-hint').hidden, false);
+});
+
+test('a phone long-field card opens a growing textarea and Enter adds a line', async () => {
+  const f = fixture({phone: true, rec: {id: 'asset-1', description: 'First line'}, entity: {
+    fields: {description: {type: 'text', title: 'Description', multiline: true}},
+  }});
+  await f.open();
+  f.find('.record-text-edit').click();
+  const input = f.find('#f_description');
+  assert.ok(f.find('.sheet').contains(input));
+  assert.equal(input.tagName, 'TEXTAREA');
+  assert.equal(input.selectionStart, input.value.length);
+  input.getClientRects = () => [{}];
+  Object.assign(input, {scrollHeight: 200, offsetHeight: 182, clientHeight: 180});
+  input.dispatch('keydown', {key: 'Enter'});
+  assert.ok(f.find('.sheet'));
+  assert.equal(input.value, 'First line\n');
+  assert.equal(input.style.get('--inline-editor-h'), '202px');
+  f.find('.sheet-footer').querySelector('.btn-primary').click();
+  assert.equal(f.find('.record-text').querySelector('.card-body').textContent, 'First line\n');
+});
+
+test('phone text and date controls keep their native keyboard types', async () => {
+  const types = [
+    ['email', 'email', 'email'], ['phone', 'tel', 'tel'], ['number', 'number', 'decimal'],
+    ['url', 'url', 'url'], ['date', 'date', undefined],
+  ];
+  const fields = Object.fromEntries(types.map(([type]) => [type, {type, required: true}]));
+  const f = fixture({phone: true, entity: {fields}});
+  await f.open();
+  for (const [key, type, mode] of types) {
+    f.row(key).click();
+    const input = f.find('#f_' + key);
+    assert.ok(f.find('.sheet').contains(input));
+    assert.equal(input.type, type);
+    assert.equal(input.inputMode, mode);
+    f.find('.sheet-footer').querySelector('button').click();
+  }
+});
+
+test('phone enum and ref pickers stay inside the sheet and keep their raw values', async () => {
+  const f = fixture({phone: true, referenceMatches: [{id: 'asset-2', label: 'Back-up router'}],
+    rec: {id: 'asset-1', version: 4, status: 'READY', backup: 'asset-3'},
+    entity: {fields: {status: {type: 'enum', values: ['READY', 'NEEDS_REVIEW']}, backup: {type: 'ref', entity: 'Asset'}}},
+  });
+  await f.open();
+  f.row('status').click();
+  const status = f.find('#f_status');
+  assert.ok(f.find('.sheet').contains(status));
+  assert.equal(status.tagName, 'SELECT');
+  status.value = 'NEEDS_REVIEW';
+  f.find('.sheet-footer').querySelector('.btn-primary').click();
+  f.row('backup').click();
+  f.find('.ref-browse').click();
+  await new Promise(setImmediate);
+  const option = f.find('.sheet').querySelector('.ref-option');
+  assert.ok(option, f.find('.sheet').textContent);
+  assert.equal(option.textContent, 'Back-up router');
+  option.click();
+  assert.ok(f.find('.sheet'));
+  f.find('.sheet-footer').querySelector('.btn-primary').click();
+  assert.equal(f.find('.save-bar-summary').textContent, '2 unsaved changes · status, backup');
+  await f.find('.save-bar').querySelector('.btn-primary').click();
+  assert.deepEqual(f.requests, [['PATCH', '/records/Asset/asset-1', {status: 'NEEDS_REVIEW', backup: 'asset-2', version: 4}]]);
 });
 
 test('Escape reverts the open edit while preserving a previously kept change', async () => {
@@ -174,9 +386,14 @@ test('Details text, chips and links reserve the same pencil space at desktop and
   const row = section('.property-row{position:relative;', '}');
   const phone = section('.property-row,summary.property-heading{min-height:var(--tap)}', '.inline-clear>.btn.btn-icon');
   assert.match(row, /padding-inline-end:calc\(var\(--control-h-md\) \+ var\(--space-1\)\);/);
-  assert.match(phone, /\.property-row\{padding-inline-end:var\(--tap\)\}/);
+  assert.match(phone, /\.property-row\.is-editable\{padding-inline-end:var\(--tap\)\}/);
+  assert.match(phone, /\.property-row\{grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(phone, /\.property-value\{text-align:left;overflow-wrap:anywhere\}/);
+  assert.match(phone, /\.property-adds\{display:none\}/);
   assert.doesNotMatch(section('.property-row.is-editable{', '}'), /padding/);
-  assert.match(section('.property-value{', '}'), /text-align:right/);
+  assert.match(row, /grid-template-columns:var\(--measure-property-label\) minmax\(0,1fr\)/);
+  assert.match(section('.property-value{', '}'), /text-align:left/);
+  assert.match(section('.property-value a.property-compact{', '}'), /white-space:normal/);
 });
 
 test('label fields stay in Details, show the full value on hover and grow when opened', async () => {
@@ -300,6 +517,31 @@ test('the batch sends only changed fields with a version and reopens a rejected 
   fail = false;
   await save();
   assert.deepEqual(f.requests[1], ['PATCH', '/records/Asset/asset-1', {name: 'Gateway', owner: 'Operations', version: 4}]);
+  assert.deepEqual(f.refreshes, [['Asset', 'asset-1', true]]);
+});
+
+test('a phone Save error reopens the rejected field in a sheet with its pending value', async () => {
+  const f = fixture({phone: true, patch: ({name}) => {
+    if (name === 'Gateway') throw Object.assign(new Error('Invalid'), {err: {field: 'name', message: 'Name already in use'}});
+  }});
+  await f.open();
+  const save = () => f.find('.save-bar').querySelector('.btn-primary').click();
+  f.edit('name', 'Gateway').dispatch('keydown', {key: 'Enter'});
+  await save();
+  const input = f.find('#f_name');
+  assert.equal(f.find('.sheet').querySelector('input'), input);
+  assert.equal(f.document.activeElement, input);
+  assert.equal(input.value, 'Gateway');
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  assert.match(f.find('.sheet').querySelector('.field-error').textContent, /Name already in use/);
+  assert.equal(f.find('.save-bar').hidden, true);
+  input.value = 'Switch';
+  input.dispatch('keydown', {key: 'Enter'});
+  await save();
+  assert.deepEqual(f.requests, [
+    ['PATCH', '/records/Asset/asset-1', {name: 'Gateway', version: 4}],
+    ['PATCH', '/records/Asset/asset-1', {name: 'Switch', version: 4}],
+  ]);
   assert.deepEqual(f.refreshes, [['Asset', 'asset-1', true]]);
 });
 
