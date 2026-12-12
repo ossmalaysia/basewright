@@ -447,6 +447,9 @@ impl Db {
 }
 
 #[cfg(test)]
+pub(crate) mod test_sqlite;
+
+#[cfg(test)]
 mod list_index_names_tests {
     use super::*;
     struct NamesOnly;

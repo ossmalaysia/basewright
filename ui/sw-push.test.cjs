@@ -157,6 +157,21 @@ test('five unread items form one summary with newest titles first', async () => 
   assert.equal(w.calls.length, 3, 'clicking the summary marks nothing read');
 });
 
+test('a push click opens the window while marking it read is pending', async () => {
+  const w = worker();
+  w.answer(unread(1));
+  await w.push(1);
+  let finishRead, finished = false;
+  w.answer(() => new Promise(resolve => { finishRead = resolve; }));
+  const work = w.click(w.open.get('n1')).then(() => { finished = true; });
+  await new Promise(setImmediate);
+  assert.deepEqual(w.windows, ['/#/Record/1']);
+  assert.deepEqual(copy(w.calls.at(-1)), {url: '/api/v1/notifications/n1/read', options: {method: 'POST', credentials: 'same-origin'}});
+  assert.equal(finished, false);
+  finishRead();
+  await work;
+});
+
 test('a burst is processed in order and ends as one summary', async () => {
   const w = worker();
   const work = [];

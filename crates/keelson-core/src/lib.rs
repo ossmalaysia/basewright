@@ -2186,8 +2186,10 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         ("POST", ["backups", "cloudflare", action @ ("start" | "finish" | "disconnect")]) => Ok((200, backups::call(actor, &format!("cloudflare-{action}"), &Value::Object(parse_body(if body.trim().is_empty() { "{}" } else { body })?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         // ---- notifications: the person's own list, and their browsers for Web Push (push.rs)
         ("GET", ["notifications"]) => Ok((200, push::list(&app.db, actor, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
+        ("POST", ["notifications", "read"]) => Ok((200, push::mark_read_many(&app.db, actor, &push::parse_ids(&parse_body(body)?)?)?)),
         ("POST", ["notifications", "read-all"]) => Ok((200, push::mark_read(&app.db, actor, None)?)),
         ("POST", ["notifications", id, "read"]) => Ok((200, push::mark_read(&app.db, actor, Some(id))?)),
+        ("POST", ["notifications", "clear"]) => Ok((200, push::clear_many(&app.db, actor, &push::parse_ids(&parse_body(body)?)?)?)),
         ("POST", ["notifications", "clear-read"]) => Ok((200, push::clear(&app.db, actor, None)?)),
         ("POST", ["notifications", id, "clear"]) => Ok((200, push::clear(&app.db, actor, Some(id))?)),
         ("GET", ["push", "key"]) => Ok((200, push::key_info(&app.db, actor))),

@@ -4309,13 +4309,14 @@ async function notificationsPage(){
   head.replaceChildren(ui.pageHeader({title:'Notifications',actions}))};
  const empty=()=>none.replaceChildren(...(list.children.length?[]:[st.unread||st.read?ui.empty({icon:'check',title:'You’re all caught up.',text:st.read&&!st.done?'Earlier ones are under Show earlier.':''}):ui.empty({title:'Nothing yet.',text:'The app’s automations tell you here when something needs you.'})]));
  // mark read or clear every member of a group; the answer carries the counts
- const act=async(ids,how)=>{er.clear();let r=null;working++;try{for(const id of ids)r=await api('POST','/notifications/'+encodeURIComponent(id)+'/'+how)}catch(e){er.set(e.message)}finally{working--}
-  if(r){unread=st.unread=r.unread;st.read=r.read;paintCount();syncNotices();header();snapshot=null;page.work.request()}return r};
+ const act=async(ids,how)=>{if(active())er.clear();let r=null;const [id]=ids;working++;
+  try{r=ids.length===1?await api('POST','/notifications/'+encodeURIComponent(id)+'/'+how):await api('POST','/notifications/'+how,{ids})}catch(e){if(active())er.set(e.message)}finally{working--}
+  if(r){unread=r.unread;paintCount();syncNotices();if(active()){st.unread=r.unread;st.read=r.read;header();snapshot=null;page.work.request()}}return r};
  const row=(n,phase)=>{const ids=n.ids||[n.id],it=ui.el('div','notice-item'),a=ui.el('a','',[],{href:n.url&&n.url.startsWith('#')?n.url:'#'});
   it.dataset.focusItem=JSON.stringify([...ids].sort());
   a.append(ui.el('strong','',n.title));if(n.count>1)a.append(ui.chip({label:n.count+' times'}));
   if(!n.read_at){it.dataset.unread='';a.append(ui.el('span','field-label is-sr','Unread'))}if(n.body)a.append(ui.el('span','',' '+n.body));a.append(ui.el('small','',when(n.created_at)));
-  a.onclick=async e=>{e.preventDefault();if(!n.read_at)await act(ids,'read');openUrl(n.url)};
+  a.onclick=e=>{e.preventDefault();openUrl(n.url).catch(()=>{});if(!n.read_at)act(ids,'read').catch(()=>{})};
   const dismiss=async()=>{if(!await act(ids,n.read_at?'clear':'read')){swipeAt(it,0);return}it.remove();if(phase===st.phase&&st.off>0)st.off--;empty()};
   it.append(a,ui.iconButton({icon:'close',label:(n.read_at?'Clear ':'Mark read: ')+n.title,onClick:dismiss}));swipeAside(it,dismiss);return it};
  const query=(phase,off,limit=NOTICE_PAGE)=>'/notifications?group=1&limit='+limit+'&offset='+off+'&'+(phase==='unread'?'unread=1':'read=1');

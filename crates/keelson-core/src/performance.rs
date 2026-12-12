@@ -219,7 +219,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
         ("GET", [route @ "auth", action @ "state"] | [route @ "dev", action @ "status"] | [route @ "connectors", action @ "jobs"]
             | [route @ "push", action @ "key"] | [route @ "automations", action @ "runs"] | [route @ "remote-access", action @ "login"])
         | ("POST", [route @ "auth", action @ ("setup" | "login" | "logout")] | [route @ "backups", action @ ("run" | "check")]
-            | [route @ "notifications", action @ ("read-all" | "clear-read")] | [route @ "push", action @ ("test" | "subscriptions")]
+            | [route @ "notifications", action @ ("read" | "clear" | "read-all" | "clear-read")] | [route @ "push", action @ ("test" | "subscriptions")]
             | [route @ "tests", action @ "run"] | [route @ "account", action @ "password"] | [route @ "changes", action @ "validate"]
             | [route @ "remote-access", action @ ("login" | "named" | "quick" | "off" | "token")])
         | ("DELETE", [route @ "push", action @ "subscriptions"]) | ("PUT", [route @ "backups", action @ "settings"]) => (format!("{route}/{action}"), "rest", None),

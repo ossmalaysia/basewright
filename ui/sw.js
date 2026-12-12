@@ -213,9 +213,10 @@ self.addEventListener('notificationclick', e => {
   const d = e.notification.data || {}, u = d.url || '';
   const target = u.startsWith('#') ? '/' + u : u.startsWith('/') && !u.startsWith('//') ? u : '/';
   const read = d.id ? fetch('/api/v1/notifications/' + encodeURIComponent(d.id) + '/read', { method: 'POST', credentials: 'same-origin' }).catch(() => {}) : Promise.resolve();
-  e.waitUntil(read.then(() => self.clients.matchAll({ type: 'window', includeUncontrolled: true })).then(cs => {
+  const open = self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => {
     const c = cs.find(x => new URL(x.url).origin === location.origin);
     if (c) return c.focus().then(w => (w || c).postMessage({ type: 'open', url: target }));
     return self.clients.openWindow(target);
-  }));
+  });
+  e.waitUntil(Promise.all([read, open]));
 });
