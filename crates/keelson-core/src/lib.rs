@@ -2122,6 +2122,14 @@ pub fn need(actor: &Actor, scope: Scope) -> Result<(), ApiErr> {
     }
 }
 
+fn need_people_owner(actor: &Actor) -> Result<(), ApiErr> {
+    need(actor, Scope::Owner)?;
+    if actor.key {
+        return Err((403, "screen_only", "people and their access can only be changed by a signed-in owner on the screen, not with an API key".into(), None));
+    }
+    Ok(())
+}
+
 /// Every surface (REST, MCP, UI) goes through here: one place for scopes.
 pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str) -> Result<(u16, Value), ApiErr> {
     let full = path;
@@ -2211,7 +2219,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((200, json!({ "items": items })))
         }
         ("POST", ["users"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let b = parse_body(body)?;
             let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
             let role = Scope::parse(b.get("role").and_then(|v| v.as_str()).unwrap_or("use")).ok_or((422, "invalid_role", "role must be use, build or owner".to_string(), Some("role".to_string())))?;
@@ -2220,13 +2228,13 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((201, json!({"name": name, "role": role.as_str()})))
         }
         ("DELETE", ["users", name]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             users::remove(&app.db, name).map_err(|e| (422, "cannot_remove", e, None))?;
             audit(&app.db, "_user", name, "remove");
             Ok((200, json!({"removed": name})))
         }
         ("POST", ["users", name, "role"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let b = parse_body(body)?;
             let role = Scope::parse(b.get("role").and_then(|v| v.as_str()).unwrap_or("")).ok_or((422, "invalid_role", "role must be use, build or owner".to_string(), Some("role".to_string())))?;
             users::set_role(&app.db, name, role).map_err(|e| (422, "cannot_change", e, None))?;
@@ -2234,7 +2242,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((200, json!({"name": name, "role": role.as_str()})))
         }
         ("POST", ["users", name, "roles"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let roles = roles_from(&app.contract, &parse_body(body)?)?;
             users::set_roles(&app.db, name, &roles).map_err(|e| (404, "not_found", e, None))?;
             audit(&app.db, "_user", name, &format!("set roles [{}]", roles.join(", ")));
@@ -2345,7 +2353,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((200, access::summary(&app.contract)))
         }
         ("POST", ["users", name, "password"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let b = parse_body(body)?;
             users::set_password(&app.db, name, b.get("password").and_then(|v| v.as_str()).unwrap_or("")).map_err(|e| (422, "invalid_password", e, Some("password".to_string())))?;
             audit(&app.db, "_user", name, "reset password");
