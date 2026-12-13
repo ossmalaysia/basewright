@@ -863,7 +863,7 @@ fn hidden_with_paths_uncached(contract: &Value, edef: &Value, actor: &Actor, dep
     }
     // values read through a link that this person could not read where they are
     let mut blocked = out.clone();
-    for p in crate::lookups::paths(edef) {
+    for p in crate::lookups::access_paths(edef) {
         if lookup_hidden_at(contract, edef, actor, &p, depth, memo) {
             blocked.insert(p.join("."));
         }
@@ -919,6 +919,11 @@ pub fn contract_for(contract: &Value, actor: &Actor) -> Value {
         for (_, d) in e.get_mut("fields").and_then(|f| f.as_object_mut()).into_iter().flatten() {
             if d.get("from").is_some() {
                 d["readonly"] = json!(true);
+            }
+        }
+        if !crate::remote_access::is_admin(actor) || actor.scope < crate::auth::Scope::Build {
+            if let Some(push) = e.get_mut("calendar_push").and_then(Value::as_object_mut) {
+                push.retain(|key, _| key == "calendar");
             }
         }
         if e.get("source").is_some() {

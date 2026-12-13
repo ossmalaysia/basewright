@@ -89,6 +89,35 @@ At 768 px wide or less the menu leaves the page and becomes a drawer. A top bar 
 - Lists: choices show as chips, numbers line up on the right, dates are written the reader's way (a datetime at midnight as a date; when a record was made or changed as "5 minutes ago"), and a row of filters offers each column that is a choice, yes/no, a person or a link to a short list (the list endpoint's own `?field=value`). An empty list says so and offers New; an empty search offers to clear it.
 - A record's page shows its stage and a button for each move the person may make (from `/meta`: `allowed`, and each move's `title`); a move that asks for fields (`inputs`) asks in a dialog, and the server's message (a guard) is shown there. Locked records say why. Leaving a page with changes not saved asks first. Lines open over their header.
 
+## Calendars settings
+
+`#/Calendars` is in the Account menu, Settings, and page search. Owners always
+see it. Builders see it when the contract uses calendar push. Builders can read
+status and counts. Admins with build scope can also see previews, the events table,
+and **Needs a decision** at the top of the page.
+
+**Accounts** uses the same Microsoft sign-in instructions as Connectors and
+checks the sign-in until it finishes. **Calendars** lists configured names first,
+each with its switch state, details and available actions. Names that still need
+setup appear on a single line with **Choose a calendar** for owners. The app
+keeps the Outlook calendar's name for display.
+
+**Preview** shows changes in start order and counts unchanged records. Notes
+and errors appear under **What will happen**. In production, **Switch on** gets
+a new preview for its event and email counts. **Send this one** confirms the
+recipients for a single new event. Both actions use the destination in that
+preview. If it changes, the screen reloads Calendars and asks the owner to open
+Preview again. **Switch off** is available while a check is running. Timed
+events show the start and end in the app's time zone,
+including both dates when they differ. All-day events show the date.
+
+**Needs a decision** shows each event's link and date, what happened, any extra
+guests and the pending change, with actions below. It shows proposed values
+only for fields that change and asks before applying a decision. If the event
+or guest list changes, the card reloads for another review. **Events** can be
+filtered by state and paged, with errors under **State**. Accounts, Preview and
+Events tables stack into labelled rows on phones and omit empty cells.
+
 ## Live updates
 
 The screen takes a live cursor before its first data load. Visible tabs for the same signed-in person share one event stream using a Web Lock and BroadcastChannel when both are available. The screen checks on returning to view and on push. If streaming is unavailable, it checks every three seconds, or every fifteen seconds after five minutes without input, and retries the stream with jitter. After forty seconds of stream silence it checks the cursor, at most once a minute. If the session ends or a sign-in gate answers, a banner offers **Sign in**.
@@ -99,7 +128,12 @@ An open record shows **This record has new information** when a newer version or
 
 ## Installed app
 
-`/manifest.webmanifest` and `/sw.js` (see `crates/keelson-core/src/pwa.rs` and `ui/sw.js`) make the screen installable. The service worker keeps only the page and its icons; it never answers for `/api/`, `/mcp`, `/oauth/`, documents or files. Without a connection the page says so (`#off`) instead of showing anything kept. Sign-in has its own layer (`#si`), so a session that ends mid-edit asks for the password over the open form instead of replacing it.
+`/manifest.webmanifest` and `/sw.js` (see `crates/keelson-core/src/pwa.rs` and `ui/sw.js`) make the screen installable. The service worker caches the page and its icons. Requests to `/api/`, `/mcp`, `/oauth/`, documents and files go straight to the server. Without a connection the page says so (`#off`) instead of showing anything kept. Sign-in has its own layer (`#si`), so a session that ends mid-edit asks for the password over the open form instead of replacing it.
+
+The latest push replaces one still waiting for an offline device. The device
+checks the unread list on push and remembers which items it has announced.
+More than three pending items share a pop-up that opens Notifications. Open
+pop-ups close or shrink as items are read.
 
 ## Changing it
 
@@ -120,6 +154,7 @@ cargo test -p keelson ui_ -j 4
 cargo test -p keelson remote_ -j 4
 node --test ui/case-text.test.cjs   # the Tests page's own text reader and writer
 node --test ui/live.test.cjs        # live feed and refresh scheduling
+node --test ui/sw-push.test.cjs     # push pop-ups and unread checks
 node -e "const s=require('fs').readFileSync('ui/index.html','utf8');new Function([...s.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).join('\n'));console.log('ok')"
 ```
 
@@ -253,12 +288,13 @@ ETags and use `public, max-age=86400`. `/sw.js` always uses `no-store`.
 Matching `If-None-Match` validators (including lists and weak tags) return an
 empty 304 with the same security and cache headers.
 
-The service worker caches only the app shell. Root navigations return its
-cached page immediately and revalidate in the background. Changed HTML updates
-the shell cache and shows “A new version is available — Reload”; reloading
+The service worker returns the cached page for root navigations and revalidates
+it in the background. Changed HTML updates the shell cache and shows
+“A new version is available — Reload”; reloading
 still checks for unsaved edits. Cache names include the engine version and page
-hash; activation removes obsolete shell caches. Other navigations, API, MCP,
-OAuth, documents and files are never served by the worker.
+hash; activation removes obsolete shell caches. The device's push announcement
+history is kept in a separate cache. Other navigations, API, MCP, OAuth,
+documents and files are never served by the worker.
 
 `GET /api/v1/meta` uses `Cache-Control: private, no-cache` and
 `Vary: Cookie, Authorization`. Its ETag hashes the serialized response and the

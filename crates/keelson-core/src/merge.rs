@@ -810,8 +810,8 @@ fn check_end(view: &View<'_>, shown: &Value, touched: &BTreeMap<(String, String)
             }
             return Err((422, "merge_refused", message, None));
         }
-        if let Some(data) = raw(db, ent, id) {
-            if let Err(e) = crate::check_unique(db, ent, edef, &data, Some(id)) {
+        if let Some(mut data) = raw(db, ent, id) {
+            if let Err(e) = crate::check_unique(db, ent, edef, &mut data, Some(id)) {
                 let hide = access::hidden(contract, edef, actor);
                 // A value written during a failed merge could come from a hidden input.
                 let private_value = |f: &str| hide.contains(f) || (!actor.all_data && data.get(f).is_some_and(|v| {

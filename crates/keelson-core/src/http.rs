@@ -213,6 +213,8 @@ pub struct Server {
     pub trust_proxy: bool,
     /// Backups stored and scheduled by the native host.
     pub backups: Option<std::sync::Arc<dyn crate::backups::Host>>,
+    /// Calendar push settings, sign-in and provider calls on the native host.
+    pub calendars: Option<std::sync::Arc<dyn crate::calendars::service::Host>>,
     /// Connector settings, status and sync, kept and run by the native host.
     pub connectors: Option<std::sync::Arc<dyn crate::connectors::service::Host>>,
     /// Remote access (a tunnel run beside the server), when the host has it.
@@ -229,7 +231,7 @@ type AcceptStream<'a> = &'a mut dyn FnMut(live::Subscription) -> Result<(), ApiE
 impl Server {
     pub fn new(app: App, public_url: &str, dev: bool, follow_database: bool) -> Server {
         let loaded_version = changes::current_version(&app.db);
-        Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, connectors: None, loaded_version, live_contract: Default::default() }
+        Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, connectors: None, loaded_version, live_contract: Default::default() }
     }
 
     /// The server's public base URL: explicit --public-url, else what the proxy/tunnel reports.
@@ -258,6 +260,7 @@ impl Server {
         crate::remote_access::set_gate(Some(self.gate.clone()));
         crate::backups::set_host(self.backups.clone());
         crate::connectors::service::set_host(self.connectors.clone());
+        crate::calendars::service::set_host(self.calendars.clone());
         let mut out = self.answer(req, accept);
         let meta = req.path == "/api/v1/meta";
         if req.path.starts_with("/api/v1/") {
@@ -289,6 +292,7 @@ impl Server {
         crate::remote_access::set_gate(None);
         crate::backups::set_host(None);
         crate::connectors::service::set_host(None);
+        crate::calendars::service::set_host(None);
         add_security_headers(&mut out.headers, self.base_url(req).starts_with("https://"));
         out
     }

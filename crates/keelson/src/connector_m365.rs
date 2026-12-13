@@ -302,7 +302,7 @@ fn check_entity(entity: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_private(path: &Path, entity: &str, what: &str) -> Result<Option<Value>, String> {
+pub(crate) fn read_private(path: &Path, entity: &str, what: &str) -> Result<Option<Value>, String> {
     check_entity(entity)?;
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -445,8 +445,8 @@ impl MailPuller {
     fn new(source: Source) -> MailPuller {
         MailPuller {
             source,
-            agent: ureq::AgentBuilder::new().redirects(0).timeout_connect(Duration::from_secs(20)).timeout(Duration::from_secs(120)).build(),
-            poster: ureq::AgentBuilder::new().redirects(0).max_idle_connections(0).max_idle_connections_per_host(0).timeout_connect(Duration::from_secs(20)).timeout(Duration::from_secs(120)).build(),
+            agent: agent(true),
+            poster: agent(false),
             tokens: Mutex::default(),
             refreshing: Mutex::default(),
             sign_in_write: Mutex::default(),
@@ -571,8 +571,7 @@ impl MailPuller {
                 let refresh = saved.get("refresh_token").and_then(|r| r.as_str()).filter(|r| !r.is_empty()).ok_or(GErr::NotConnected)?.to_string();
                 let scopes = saved.get("scopes").and_then(|r| r.as_str()).unwrap_or(BASE_SCOPES).to_string();
                 let url = format!("{}/{}/oauth2/v2.0/token", s.login(), keelson_core::path_encode(tenant));
-                let form = [("client_id", client_id.as_str()), ("grant_type", "refresh_token"), ("refresh_token", refresh.as_str()), ("scope", scopes.as_str())];
-                let answer = self.token_request(&url, &form);
+                let answer = refresh_request(&self.poster, &url, client_id, &refresh, &scopes, None);
                 let _write = self.sign_in_write.lock().unwrap_or_else(|e| e.into_inner());
                 if self.signed_in(entity).map_err(GErr::SignIn)?.as_ref() != Some(&saved) { return Err(changed()); }
                 let v = match answer {
@@ -585,13 +584,7 @@ impl MailPuller {
                 };
                 // the new refresh token is saved before its access token is used:
                 // a crash between the two must never lose the only valid token
-                let mut next = saved.clone();
-                if let Some(rotated) = v.get("refresh_token").and_then(|r| r.as_str()).filter(|r| !r.is_empty()) {
-                    next["refresh_token"] = json!(rotated);
-                }
-                if let Some(sc) = v.get("scope").and_then(|x| x.as_str()) {
-                    next["scopes"] = json!(scope_with_offline(sc));
-                }
+                let next = rotated_sign_in(&saved, &v);
                 if next != saved {
                     self.store_sign_in(entity, &next).map_err(|_| GErr::SignIn("the new sign-in could not be saved".into()))?;
                 }
@@ -602,41 +595,13 @@ impl MailPuller {
     }
 
     fn cache_token(&self, key: String, v: &Value) -> Result<String, GErr> {
-        let token = v.get("access_token").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).ok_or_else(|| GErr::SignIn("the sign-in service gave no token".into()))?;
-        // used until five minutes before it expires (or half its life, if shorter)
-        let life = expires_in(v);
-        let until = Instant::now() + Duration::from_secs(life.saturating_sub(300).max(life / 2));
-        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (token.to_string(), until));
-        Ok(token.to_string())
+        let (token, until) = access_token(v).ok_or_else(|| GErr::SignIn("the sign-in service gave no token".into()))?;
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (token.clone(), until));
+        Ok(token)
     }
 
-    /// A form POST to the sign-in service. `Err(body)`: refused; `Err(String)`:
-    /// no usable answer, saying why (a network fault, or an answer that was
-    /// not a sign-in result), safe to show and to log.
-    /// A network fault is tried once more on a new connection: asking for a
-    /// token twice is harmless.
     pub(crate) fn token_request(&self, url: &str, form: &[(&str, &str)]) -> Result<Value, Value> {
-        let answer = match self.poster.post(url).send_form(form) {
-            Err(ureq::Error::Transport(_)) => self.poster.post(url).send_form(form),
-            other => other,
-        };
-        match answer {
-            Ok(r) => {
-                let status = r.status();
-                read_body(r).ok().and_then(|b| serde_json::from_slice(&b).ok())
-                    .ok_or_else(|| json!(format!("it answered {} without a sign-in result", status)))
-            }
-            Err(ureq::Error::Status(status, r)) => {
-                if (400..500).contains(&status) && status != 429 {
-                    if let Some(body) = read_body(r).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                        .filter(|b| b["error"].as_str().is_some()) {
-                        return Err(body);
-                    }
-                }
-                Err(json!(format!("it answered {} without a sign-in result", status)))
-            }
-            Err(ureq::Error::Transport(t)) => Err(json!(t.kind().to_string())),
-        }
+        token_request(&self.poster, url, form, None)
     }
 
     fn drop_token(&self, entity: &str, s: &Settings) {
@@ -666,7 +631,7 @@ impl MailPuller {
                     if sent >= self.tries {
                         return Err(GErr::Throttled);
                     }
-                    let wait = r.header("Retry-After").and_then(|h| h.trim().parse::<u64>().ok()).map(Duration::from_secs).unwrap_or_else(|| Duration::from_secs(1 << sent.min(5)));
+                    let wait = retry_after_seconds(&r).unwrap_or_else(|| Duration::from_secs(1 << sent.min(5)));
                     std::thread::sleep(wait.min(self.max_wait));
                 }
                 Err(ureq::Error::Status(c, r)) => {
@@ -680,45 +645,12 @@ impl MailPuller {
 
     // ---- signing in (device authorization grant)
 
-    /// Asks Microsoft for a code for a person to type at `verification_uri`.
     pub fn device_start(&self, t: &Target, scopes: &str) -> Result<DeviceCode, String> {
-        let url = format!("{}/{}/oauth2/v2.0/devicecode", t.login, keelson_core::path_encode(&t.tenant));
-        let v = self.token_request(&url, &[("client_id", t.client_id.as_str()), ("scope", scopes)]).map_err(|b| match b {
-            Value::String(why) => unreachable_words(&why),
-            b => format!("Microsoft refused to start the sign-in: {}", sign_in_words(&b)),
-        })?;
-        let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from).filter(|x| !x.is_empty());
-        let num = |k: &str, d: u64| v.get(k).and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok()))).unwrap_or(d);
-        Ok(DeviceCode {
-            device_code: text("device_code").ok_or("Microsoft gave no sign-in code")?,
-            user_code: text("user_code").ok_or("Microsoft gave no sign-in code")?,
-            verification_uri: text("verification_uri").unwrap_or_else(|| "https://microsoft.com/devicelogin".into()),
-            expires_in: num("expires_in", 900),
-            interval: num("interval", 5),
-        })
+        device_start(&self.poster, t, scopes)
     }
 
-    /// Asks once whether the person has signed in.
     pub fn device_poll(&self, t: &Target, device_code: &str) -> Poll {
-        let url = format!("{}/{}/oauth2/v2.0/token", t.login, keelson_core::path_encode(&t.tenant));
-        let form = [("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), ("client_id", t.client_id.as_str()), ("device_code", device_code)];
-        match self.token_request(&url, &form) {
-            Ok(v) => {
-                let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
-                if text("refresh_token").is_empty() || text("access_token").is_empty() {
-                    return Poll::Failed("Microsoft gave no lasting sign-in (offline_access was not granted)".into());
-                }
-                Poll::Done { refresh_token: text("refresh_token"), access_token: text("access_token"), scopes: scope_with_offline(&text("scope")) }
-            }
-            Err(Value::String(_)) => Poll::Pending,
-            Err(b) => match b.get("error").and_then(|e| e.as_str()).unwrap_or("") {
-                "authorization_pending" => Poll::Pending,
-                "slow_down" => Poll::SlowDown,
-                "authorization_declined" => Poll::Declined,
-                "expired_token" | "bad_verification_code" => Poll::Expired,
-                _ => Poll::Failed(sign_in_words(&b)),
-            },
-        }
+        device_poll(&self.poster, t, device_code)
     }
 
     /// The signed-in account: its name and address (`/me`).
@@ -1131,6 +1063,117 @@ fn capitalised(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
+/// A form POST to the sign-in service. `Err(body)`: refused; `Err(String)`:
+/// no usable answer, saying why (a network fault, or an answer that was
+/// not a sign-in result), safe to show and to log.
+/// A network fault is tried once more on a new connection: asking for a
+/// token twice is harmless.
+pub(crate) fn token_request(agent: &ureq::Agent, url: &str, form: &[(&str, &str)], allow: Option<&dyn Fn() -> bool>) -> Result<Value, Value> {
+    let send = || {
+        if allow.is_some_and(|allow| !allow()) { return Err(json!("the calendar request was deferred")); }
+        Ok(agent.post(url).send_form(form))
+    };
+    let answer = match send()? {
+        Err(ureq::Error::Transport(_)) => send()?,
+        other => other,
+    };
+    match answer {
+        Ok(r) => {
+            let status = r.status();
+            read_body(r).ok().and_then(|b| serde_json::from_slice(&b).ok())
+                .ok_or_else(|| json!(format!("it answered {} without a sign-in result", status)))
+        }
+        Err(ureq::Error::Status(status, r)) => {
+            if (400..500).contains(&status) && status != 429 {
+                if let Some(body) = read_body(r).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                    .filter(|b| b["error"].as_str().is_some()) {
+                    return Err(body);
+                }
+            }
+            Err(json!(format!("it answered {} without a sign-in result", status)))
+        }
+        Err(ureq::Error::Transport(t)) => Err(json!(t.kind().to_string())),
+    }
+}
+
+/// Asks Microsoft for a code for a person to type at `verification_uri`.
+pub(crate) fn device_start(agent: &ureq::Agent, t: &Target, scopes: &str) -> Result<DeviceCode, String> {
+    let url = format!("{}/{}/oauth2/v2.0/devicecode", t.login, keelson_core::path_encode(&t.tenant));
+    let v = token_request(agent, &url, &[("client_id", t.client_id.as_str()), ("scope", scopes)], None).map_err(|b| match b {
+        Value::String(why) => unreachable_words(&why),
+        b => format!("Microsoft refused to start the sign-in: {}", sign_in_words(&b)),
+    })?;
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from).filter(|x| !x.is_empty());
+    let num = |k: &str, d: u64| v.get(k).and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok()))).unwrap_or(d);
+    Ok(DeviceCode {
+        device_code: text("device_code").ok_or("Microsoft gave no sign-in code")?,
+        user_code: text("user_code").ok_or("Microsoft gave no sign-in code")?,
+        verification_uri: text("verification_uri").unwrap_or_else(|| "https://microsoft.com/devicelogin".into()),
+        expires_in: num("expires_in", 900),
+        interval: num("interval", 5),
+    })
+}
+
+/// Asks once whether the person has signed in.
+pub(crate) fn device_poll(agent: &ureq::Agent, t: &Target, device_code: &str) -> Poll {
+    let url = format!("{}/{}/oauth2/v2.0/token", t.login, keelson_core::path_encode(&t.tenant));
+    let form = [("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), ("client_id", t.client_id.as_str()), ("device_code", device_code)];
+    match token_request(agent, &url, &form, None) {
+        Ok(v) => {
+            let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+            if text("refresh_token").is_empty() || text("access_token").is_empty() {
+                return Poll::Failed("Microsoft gave no lasting sign-in (offline_access was not granted)".into());
+            }
+            Poll::Done { refresh_token: text("refresh_token"), access_token: text("access_token"), scopes: scope_with_offline(&text("scope")) }
+        }
+        Err(Value::String(_)) => Poll::Pending,
+        Err(b) => match b.get("error").and_then(|e| e.as_str()).unwrap_or("") {
+            "authorization_pending" => Poll::Pending,
+            "slow_down" => Poll::SlowDown,
+            "authorization_declined" => Poll::Declined,
+            "expired_token" | "bad_verification_code" => Poll::Expired,
+            _ => Poll::Failed(sign_in_words(&b)),
+        },
+    }
+}
+
+
+pub(crate) fn agent(reuse_connections: bool) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new().redirects(0)
+        .timeout_connect(Duration::from_secs(20)).timeout(Duration::from_secs(120));
+    if !reuse_connections {
+        builder = builder.max_idle_connections(0).max_idle_connections_per_host(0);
+    }
+    builder.build()
+}
+
+pub(crate) fn refresh_request(agent: &ureq::Agent, url: &str, client_id: &str, refresh: &str, scopes: &str, allow: Option<&dyn Fn() -> bool>) -> Result<Value, Value> {
+    token_request(agent, url, &[("client_id", client_id), ("grant_type", "refresh_token"), ("refresh_token", refresh), ("scope", scopes)], allow)
+}
+
+pub(crate) fn rotated_sign_in(saved: &Value, response: &Value) -> Value {
+    let mut next = saved.clone();
+    if let Some(rotated) = response["refresh_token"].as_str().filter(|r| !r.is_empty()) {
+        next["refresh_token"] = json!(rotated);
+    }
+    if let Some(scopes) = response["scope"].as_str() {
+        next["scopes"] = json!(scope_with_offline(scopes));
+    }
+    next
+}
+
+pub(crate) fn access_token(v: &Value) -> Option<(String, Instant)> {
+    let token = v["access_token"].as_str().filter(|t| !t.is_empty())?;
+    let life = expires_in(v);
+    // Use the token until five minutes before it expires, or half its life if shorter.
+    let until = Instant::now().checked_add(Duration::from_secs(life.saturating_sub(300).max(life / 2)))?;
+    Some((token.into(), until))
+}
+
+pub(crate) fn retry_after_seconds(r: &ureq::Response) -> Option<Duration> {
+    r.header("Retry-After")?.trim().parse().ok().map(Duration::from_secs)
+}
+
 fn expires_in(v: &Value) -> u64 {
     v.get("expires_in").and_then(|e| e.as_u64().or_else(|| e.as_str().and_then(|s| s.parse().ok()))).unwrap_or(3600)
 }
@@ -1208,7 +1251,7 @@ fn refresh_words(body: &Value) -> String {
 }
 
 /// The body of a response, refusing one too large.
-fn read_body(r: ureq::Response) -> Result<Vec<u8>, GErr> {
+pub(crate) fn read_body(r: ureq::Response) -> Result<Vec<u8>, GErr> {
     let mut out = vec![];
     r.into_reader().take(BODY_MAX + 1).read_to_end(&mut out).map_err(|e| GErr::Network(e.kind().to_string()))?;
     if out.len() as u64 > BODY_MAX {

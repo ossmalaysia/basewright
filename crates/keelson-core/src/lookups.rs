@@ -137,6 +137,12 @@ pub fn paths(edef: &Value) -> Vec<Vec<String>> {
     paths_of(edef, expressions(edef))
 }
 
+pub(crate) fn access_paths(edef: &Value) -> Vec<Vec<String>> {
+    let mut exprs = expressions(edef);
+    exprs.extend(crate::calendars::expressions(edef).map(|src| (src, false)));
+    paths_of(edef, exprs)
+}
+
 fn paths_of(edef: &Value, exprs: Vec<(&str, bool)>) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = vec![];
     for (src, guard) in exprs {

@@ -30,7 +30,7 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         tool("summarize", "Use a named view when one fits; summarize is for questions no view answers. Structured filters only. Never add currencies together; report _empty counts. Each row has list_filter to show its records.", crate::views::summarize_schema()["properties"].clone(), &["entity", "group_by", "measures"], true, false),
         tool("list_views", "List readable named summaries and calendars. Prefer a view when one fits. State its description/where when answering; never add up different currencies. _empty counts records without a value. Draw charts yourself.", json!({}), &[], true, false),
         tool("run_view", "Run a named summary or calendar, or drill into a summary group. Calendars take both from and to as inclusive YYYY-MM-DD dates and default to the current local month when omitted. State the view's description/where and period, report truncation and _empty counts, and keep currencies separate.", json!({"name": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"}, "filters": {"type": "object"}, "group": {"type": "object"}}), &["name"], true, false),
-        tool("describe_app", "Describe this app: entities, fields with types, computed fields, invariants and lifecycle states/transitions. Call this first.", json!({}), &[], true, false),
+        tool("describe_app", "Describe this app: entities, fields with types, computed fields, invariants, lifecycle states/transitions and named calendar pushes. Call this first.", json!({}), &[], true, false),
         tool("list_records", "List records of an entity. Optional exact-match filters, inclusive field.from/field.to ranges on date, datetime, number and money (plain datetime dates use app.timezone), and field.in comma-separated lists of 1 to 50 text, enum, ref, user or email values, a limit (default 50, max 500) and an offset. When more records follow, the result has next_offset: call again with offset=next_offset to read the rest. With labels=true the result also has _labels: {Entity: {id: name}} for the records returned and the records their ref fields point at, so you can say \"Happy Client\" instead of an id.",
             json!({"entity": ent, "fields": fields, "filter": {"type": "object", "description": "Field filters support field.from, field.to and field.in as well as exact matches, e.g. {\"stage\": \"Proposal\"}"}, "limit": {"type": "integer"}, "offset": {"type": "integer", "description": "Records to skip; use next_offset from the previous call"}, "labels": {"type": "boolean", "description": "Also return the names (labels) of these records and of the records they link to"}, "all_fields": {"type": "boolean", "description": "Return every field you may read. Without it (and without fields), an entity with a `card` in describe_app lists only the card's fields, and the result says which under summary"}}), &["entity"], true, false),
         tool("related", "A record's related records, as its page shows them: the sections its entity declares under `related` (e.g. a customer's contacts, deals and unpaid invoices), only those you may see, each with total. Without section: the first rows of every section. A timeline section merges several entities newest first by date (items: entity, id, at, title, text, direction; total and left_out, records with no date, come with its first page only; a section that cannot be read has error instead of items). With section: one page of it; pass offset=next_offset (a list) or cursor=next_cursor (a timeline) for the next page (limit default 20, max 100).",
@@ -112,6 +112,23 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         t.push(tool("get_test", "Read one contract test (case) by name.", json!({"name": {"type": "string"}}), &["name"], true, false));
         t.push(tool("run_tests", "Run contract tests, each in an empty scratch database of its own (never the app's data): all kept tests, those named, or one case given here. With `contract` (YAML) they run against that proposed contract instead of the live one. Returns passed, failed and, per case, failures in words.",
             json!({"names": {"type": "array", "items": {"type": "string"}}, "case": {"type": "object", "description": "An unsaved case to run"}, "contract": {"type": "string", "description": "A proposed contract (YAML) to run them against"}}), &[], true, false));
+    }
+    if scope >= Scope::Build {
+        t.push(tool("calendar_status", "See calendar accounts, named destinations, states, counts and which contract names are unset.", json!({}), &[], true, false));
+        if crate::remote_access::is_admin(actor) {
+            t.push(tool("calendar_events", "See tracked calendar events, including titles, invitees and events needing attention. Use Settings > Calendars to decide what to do.",
+                json!({"calendar":{"type":"string"}, "state":{"type":"string"}, "limit":{"type":"integer"}, "offset":{"type":"integer"}}), &[], true, false));
+            t.push(tool("calendar_preview", "See proposed event changes and who would be emailed. Works with the calendar switched off and saves nothing.",
+                json!({"name":{"type":"string"}}), &["name"], true, false));
+        }
+    }
+    if scope >= Scope::Owner {
+        t.push(tool("calendar_choices", "List the calendars a signed-in account owns and can edit.",
+            json!({"account":{"type":"string"}}), &["account"], true, false));
+        t.push(tool("calendar_set", "Name, repoint, or switch off a calendar. Find destination IDs with calendar_choices. To switch on, use Settings > Calendars on the Keelson screen.",
+            json!({"name":{"type":"string"}, "account":{"type":"string"}, "calendar_id":{"type":"string"}, "enabled":{"type":"boolean"}}), &["name"], false, false));
+        t.push(tool("calendar_remove", "Remove a named calendar. If upcoming events would be kept, show the count to the person and get confirmation before calling with confirm=true.",
+            json!({"name":{"type":"string"}, "confirm":{"type":"boolean"}}), &["name"], false, true));
     }
     if crate::remote_access::is_admin(actor) {
         t.push(tool("remote_access_status", "How this server is reached from outside (read only): whether a Cloudflare tunnel is on (quick, named or off), its public address, whether cloudflared is connected, when it last restarted, what set it up (the --tunnel flag, KEELSON_TUNNEL or the saved settings), and `gate`: whether a sign-in gate in front of the site (Cloudflare Access) was seen and when AI clients last got past it. `gate` is informational, noticed in memory since the server started; Keelson never trusts the gate for sign-in. Remote access cannot be changed over MCP: an admin changes it in Settings > Remote access, or with `keelson remote-access`, on the computer running Keelson.", json!({}), &[], true, false));
@@ -491,6 +508,21 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, St
         "backup_status" => ("GET", "/api/v1/backups".into(), String::new()),
         "backup_now" => ("POST", "/api/v1/backups/run".into(), "{}".into()),
         "list_people" => ("GET", "/api/v1/users".into(), String::new()),
+        "calendar_status" => ("GET", "/api/v1/calendars".into(), String::new()),
+        "calendar_events" => {
+            let q = ["calendar", "state", "limit", "offset"].into_iter().filter_map(|k| {
+                a.get(k).map(|v| format!("{}={}", k, enc(&v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))))
+            }).collect::<Vec<_>>().join("&");
+            ("GET", format!("/api/v1/calendars/events?{q}"), String::new())
+        }
+        "calendar_preview" => ("GET", format!("/api/v1/calendars/{}/preview", seg("name")?), String::new()),
+        "calendar_choices" => ("GET", format!("/api/v1/calendars/accounts/{}/choices", seg("account")?), String::new()),
+        "calendar_set" | "calendar_remove" => {
+            let mut options = a.as_object().cloned().unwrap_or_default();
+            options.remove("name");
+            let method = if name == "calendar_set" { "PUT" } else { "DELETE" };
+            (method, format!("/api/v1/calendars/{}", seg("name")?), Value::Object(options).to_string())
+        }
         "connector_status" => ("GET", "/api/v1/connectors".into(), String::new()),
         "connector_sends" => {
             let q = ["limit", "offset"].into_iter().filter_map(|k| a.get(k).map(|v| format!("{}={}", k, crate::path_encode(&v.to_string())))).collect::<Vec<_>>().join("&");

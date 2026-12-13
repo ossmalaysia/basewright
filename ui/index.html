@@ -266,6 +266,7 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .tok-ln{display:inline-block;min-width:var(--space-7);margin-right:var(--space-3);color:var(--color-text-disabled);text-align:right;user-select:none}
 .tok-key{color:var(--color-info-text);font-weight:var(--weight-semibold)}.tok-str{color:var(--color-success-text)}.tok-num{color:var(--color-warning-text)}.tok-com{color:var(--color-text-muted)}
 .table td .read-section,.table td .read-section *,.table td .field-hint{white-space:normal}.read-section{margin-bottom:var(--space-3)}.read-section summary{cursor:pointer;font-weight:var(--weight-semibold);margin-bottom:var(--space-3)}
+#calendars-preview .table :is(th,td),#calendars-events .table :is(th,td){white-space:normal;overflow-wrap:anywhere}
 .signin-code{margin:0;font:var(--weight-bold) var(--text-2xl)/var(--leading-normal) var(--mono);letter-spacing:.15em;overflow-wrap:anywhere}.read-heading{margin:var(--space-3) 0 var(--space-2);font-size:var(--text-sm);text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-muted)}.field-grid>.read-heading{grid-column:1/-1}
 .card-body>.table-wrap,.card-body>div>.table-wrap{border:0;box-shadow:none}.dialog-footer>.action-bar{width:100%;margin:0}.action-bar-group:nth-child(3){margin-left:auto}
 /* primitives:end */
@@ -659,7 +660,7 @@ document.getElementById('burger').onclick=()=>{const open=document.body.classLis
 {const top=document.getElementById('top');let seen=null;const io=new IntersectionObserver(es=>{for(const e of es)top.classList.toggle('big',e.isIntersecting)});
  new MutationObserver(()=>{const h=main.querySelector('h2');if(h===seen)return;if(seen)io.unobserve(seen);seen=h;top.classList.remove('big');if(h)io.observe(h)}).observe(main,{childList:true,subtree:true})}document.getElementById('bk').onclick=closeMenu;
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});matchMedia('(min-width:769px)').addEventListener('change',e=>{if(e.matches)closeMenu()});
-const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Workflows:id=>workflowsPage(id),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:()=>settingsPage(),Backups:()=>backupsPage(),Connectors:()=>connectorsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Files:()=>filesPage()};
+const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Workflows:id=>workflowsPage(id),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:()=>settingsPage(),Backups:()=>backupsPage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Files:()=>filesPage()};
 function head(t){const h=$('h1'),b=ui.iconButton({icon:'collapse',label:'Collapse menu'});b.classList.add('nav-collapse','cbtn');
  const lab=()=>{const rail=root.classList.contains('rail'),label=rail?'Expand menu':'Collapse menu';b.title=label;b.setAttribute('aria-label',label);b.replaceChildren(ui.icon(rail?'expand':'collapse'))};lab();
  b.onclick=()=>{const r=root.classList.toggle('rail');ls.set('keelson.menu',r?'rail':'full');lab()};
@@ -673,7 +674,7 @@ function foot(v,cv){let c=ls.get('keelson.theme');if(c!=='light'&&c!=='dark')c='
 function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});person.title='Signed in';if((me.roles||[]).length)person.append($('small',0,me.roles.join(', ')));
  side.replaceChildren(head((meta.app&&(meta.app.title||meta.app.name))||'Keelson'),person);
  // Every item remains a link to its address, including in the rail.
- const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Settings:'user',Backups:'file',Connectors:'external',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
+ const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Settings:'user',Backups:'file',Connectors:'external',Calendars:'calendar',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
  const item=(n,p,fn,t)=>{t=t||n;const a=ui.navItem({label:t,href:fn?'#':'#/'+n,icon:icons[n],current:n===cur&&!fn,count:['Approvals','Notifications'].includes(n)?0:undefined,onClick:e=>{closeMenu();if(fn){e.preventDefault();fn()}}});p.append(a);return a};
  // Keep fold memory and the phone's current-page group expansion.
  const grp=(k,label,fill,p,has)=>{const fk=(isPhone()?'p:':'')+k,shut=has?0:fk in fold?fold[fk]:isPhone()?1:0,g=ui.navGroup({key:k,label,open:!shut,onChange:open=>{fold[fk]=open?0:1;ls.set('keelson.fold',JSON.stringify(fold))}});
@@ -692,11 +693,11 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
    else if(x.items&&x.items.length)grp('m:'+(x.path||[x.group]).join('/'),x.title||x.group,b=>walk(x.items,b),p,holds(x.items))}};
  walk(tree,side);
  grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Workflows',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Workflows','Tests','Automations','Assets','Connect','Audit'].includes(cur));
- grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner')||(can('build')&&connectorEntities().length))item('Connectors',b);if(can('owner'))item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
+ grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner')||(can('build')&&connectorEntities().length))item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(can('owner'))item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
   item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;stopLive();
    // this device stops getting this person's notifications: the next person here must not see them
    try{const r='serviceWorker' in navigator&&await navigator.serviceWorker.getRegistration(),s=r&&r.pushManager&&await r.pushManager.getSubscription();if(s){await api('DELETE','/push/subscriptions',{endpoint:s.endpoint});await s.unsubscribe()}}catch(e){}
-   try{await post('/auth/logout',{})}catch(e){}location.hash='';location.reload()})},null,cur==='Settings'||cur==='Remote'||cur==='Backups'||cur==='Connectors');
+   try{await post('/auth/logout',{})}catch(e){}location.hash='';location.reload()})},null,cur==='Settings'||cur==='Remote'||cur==='Backups'||cur==='Connectors'||cur==='Calendars');
  side.append(foot(me.version,me.contract_version))}
 // Lists come one page at a time; search and sort run on the server, so they cover every record.
 // Filters are the list endpoint's own `?field=value` (exact match); `filters` holds the ones picked.
@@ -745,7 +746,7 @@ let lastHash='',dirty=false;
 let leaving=null;
 async function leaveOk(edited=false){if(!dirty&&!edited)return true;if(!leaving)leaving=ui.confirm({title:'Leave without saving?',confirmLabel:'Leave',tone:'danger'}).finally(()=>{leaving=null});return leaving}
 addEventListener('hashchange',async()=>{if(!meta)return;const target=location.hash;if(dirty){history.replaceState(null,'',lastHash);if(leaving)return;if(!await leaveOk())return;dirty=false;location.hash=target;return}route()});
-async function route(){if(!meta)return;lastHash=location.hash;liveScreen();for(const id of ['ov','cal-day-sheet'])overlays.find(d=>d.el.id===id)?.close();const m=/^#\/([^/?]+)(?:\/([^?]+))?(?:\?(.*))?$/.exec(location.hash)||[];const n=m[1]&&decodeURIComponent(m[1]),id=m[2]&&decodeURIComponent(m[2]),q=new URLSearchParams(m[3]||'');
+async function route(){if(!meta)return;lastHash=location.hash;liveScreen();for(const id of ['ov','cal-day-sheet','calendars-choice','calendars-preview'])overlays.find(d=>d.el.id===id)?.close();const m=/^#\/([^/?]+)(?:\/([^?]+))?(?:\?(.*))?$/.exec(location.hash)||[];const n=m[1]&&decodeURIComponent(m[1]),id=m[2]&&decodeURIComponent(m[2]),q=new URLSearchParams(m[3]||'');
  if(n==='_gallery'&&ls.get('keelson.dev')==='1'){componentGallery();return}
  if(!n){const f=firstEntity();if(f)history.replaceState(null,'','#/'+f);return f?route():null}
  if(n==='Calendar'&&id){const view=calendarViews.find(v=>v.name===id);if(view){await calendarPage(view,q);return}}
@@ -2398,6 +2399,14 @@ function emailState(state,label){
  return ui.chip({label:label||name,tone,dot:true});
 }
 function signedInAs(account){const a=account||{};return 'Signed in as '+(a.name||a.address||'a Microsoft account')+(a.name&&a.address?' ('+a.address+')':'')}
+function microsoftDeviceCode(r,{instruction,expires=when(r.expires_at)}){
+ const code=ui.el('p','signin-code',r.user_code),copy=ui.button({label:'Copy code',size:'sm'});
+ copy.onclick=()=>ui.busy(copy,async()=>{try{await navigator.clipboard.writeText(r.user_code);ui.toast('Code copied.')}catch(e){ui.toast('Select the code and copy it.')}});
+ return [ui.el('p','field-label',r.admin?'Waiting for an administrator to sign in':'Waiting for you to sign in'),
+  ui.el('p','field-hint',ui.link({href:r.verification_uri,label:'Open Microsoft sign-in',external:true})),
+  ui.el('p','field-hint',instruction),ui.el('div','form-row',[code,copy]),
+  ui.el('p','field-hint','This page updates by itself when you sign in. The code works until '+expires+'.')];
+}
 async function connectorsPage(){
  const page=ui.el('div','');page.append(ui.pageHeader({title:'Connectors'}));main.replaceChildren(page);
  const active=()=>cur==='Connectors'&&page.isConnected;
@@ -2457,12 +2466,7 @@ async function connectorsPage(){
   const watch=async()=>{if(waiting)return;waiting=true;try{for(let i=0;i<600&&active();i++){await new Promise(r=>setTimeout(r,2000));if(!active())break;const r=await api('GET',path+'/connect');if(r.state!=='waiting'){paintConn(r);if(r.state==='connected'||r.state==='needs_admin'){ui.toast('Connected to Microsoft.');await reload()}break}}}catch(e){}finally{waiting=false}};
   const paintConn=r=>{const rows=[];
    if(r.state==='waiting'){
-    const code=ui.el('p','signin-code',r.user_code),copy=ui.button({label:'Copy code',size:'sm'});
-    copy.onclick=()=>ui.busy(copy,async()=>{try{await navigator.clipboard.writeText(r.user_code);ui.toast('Code copied.')}catch(e){ui.toast('Select the code and copy it.')}});
-    rows.push(ui.el('p','field-label',r.admin?'Waiting for an administrator to sign in':'Waiting for you to sign in'),
-     ui.el('p','field-hint',['1. Open ',ui.link({href:r.verification_uri,label:r.verification_uri,external:true})]),
-     ui.el('p','field-hint','2. Type this code, then sign in as the account that can open the mailbox:'),row(code,copy),
-     ui.el('p','field-hint','This page updates by itself when you have signed in. The code works until '+when(r.expires_at)+'.'));
+    rows.push(...microsoftDeviceCode(r,{instruction:'Enter this code and sign in as the account that can open the mailbox.'}));
     const cancel=ui.button({label:'Cancel',kind:'ghost'});cancel.onclick=()=>run(cancel,async()=>{await api('POST',path+'/disconnect',{});await reload()});rows.push(row(cancel))}
    else if(r.state==='connected'||r.state==='needs_admin'){
     const a=r.account||{};rows.push(ui.el('p','field-label',sends?signedInAs(a):'Connected as '+(a.name||a.address||'a Microsoft account')+(a.name&&a.address?' ('+a.address+')':'')));
@@ -2614,9 +2618,424 @@ async function remotePage(){const page=$('div'),bar=ui.pageHeader({title:'Remote
  if(s.mode!=='off'){const off=box('Turn off'),b=ui.button({label:'Turn off',kind:'danger-secondary',size:'md'});off.append(b);b.onclick=async()=>{if(await ui.confirm({title:'Turn off remote access? People outside this computer lose access at once. The tunnel and DNS record stay in Cloudflare.',tone:'danger'}))return run(b,async()=>{await api('POST','/remote-access/off',{});await refresh()})}};
  flow.append(ui.el('p','field-hint','Loading…'));try{login=await api('GET','/remote-access/login');if(active()){drawLogin();pollLogin()}}catch(e){if(active()){ui.formError(er).set(e.message);drawLogin()}}
 }
+// calendars-settings-helpers:start
+function canSeeCalendars(){return can('owner')||(can('build')&&!!meta.has_calendar_push)}
+const calendarEventStates={creating:'Creating',synced:'On the calendar',error:'Could not finish',attention:'Needs a decision',kept:'Kept by hand',finished:'Ended',removed:'Removed'};
+const calendarPreviewActions={create:'Create an event',update:'Change the event',remove:'Remove the event',attention:'Wait for a decision',error:'Leave the event as it is'};
+function calendarSettingDate(event,zone){
+ if(!Number.isFinite(event?.start))return '—';
+ const offset=/^([+-])(\d\d):(\d\d)$/.exec(zone||'');
+ const adjust=!event.all_day&&offset?(offset[1]==='-'?-1:1)*(Number(offset[2])*60+Number(offset[3]))*60000:0;
+ const timeZone=event.all_day||offset?'UTC':zone||'UTC';
+ const date=new Intl.DateTimeFormat('en-GB',{timeZone,day:'numeric',month:'short',year:'numeric'});
+ const startDate=date.format(event.start+adjust);
+ if(event.all_day)return startDate;
+ const time=new Intl.DateTimeFormat('en-GB',{timeZone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+ const start=startDate+', '+time.format(event.start+adjust);
+ if(!Number.isFinite(event.end))return start;
+ const endDate=date.format(event.end+adjust);
+ return start+' to '+(endDate===startDate?'':endDate+', ')+time.format(event.end+adjust);
+}
+function calendarPreviewRows(items){
+ return items.filter(r=>r.action!=='none').sort((a,b)=>(a.event?.start??Infinity)-(b.event?.start??Infinity));
+}
+function calendarEmailAddresses(addresses){
+ return [...new Map(addresses.filter(Boolean).map(address=>[address.toLowerCase(),address])).values()];
+}
+function calendarEmailWords(addresses){
+ return addresses.length?addresses.join(', ')+' may receive an email.':'No one will be emailed.';
+}
+function calendarSwitchWords(items){
+ const creates=items.filter(r=>r.action==='create').length, people=calendarEmailAddresses(items.flatMap(r=>r.would_email||[])).length;
+ return 'This will create '+creates+(creates===1?' event':' events')+' and email '+people+(people===1?' person.':' people.');
+}
+function calendarDecisionInfo(row){
+ const detail=row.attention||{}, guests=detail.guests||[], event=detail.desired?.Event;
+ const removed=detail.desired==='Remove';
+ if(row.attention_kind==='deleted'){
+  return {happened:'Someone deleted the event from the calendar.',waiting:event?'Create the event again.':'There is no event to create.',action:event?'recreate':null,label:'Create it again',event,emails:calendarEmailAddresses([event?.attendee])};
+ }
+ const waiting=removed?'Remove the event.':event?'Change the event and keep the extra guests.':'There is no change to make.';
+ return {happened:'The event has extra guests.',waiting,action:removed||event?'approve':null,label:'Approve the change',event,emails:calendarEmailAddresses([...guests,event?.attendee])};
+}
+// calendars-settings-helpers:end
+const calendarSettingsPath='/calendars';
+const calendarAccountPath=id=>calendarSettingsPath+'/accounts/'+encodeURIComponent(id);
+const calendarNamePath=name=>calendarSettingsPath+'/'+encodeURIComponent(name);
+const calendarLine=text=>ui.el('p','field-hint',text);
+const calendarColumns=columns=>columns.map(([key,title])=>({key,title}));
+function calendarFacts(facts){
+ return ui.el('dl','read-list',facts.filter(([,value])=>value).map(([label,value])=>ui.el('div','read-item',[ui.el('dt','read-label',label),ui.el('dd','read-value',value)])));
+}
+function calendarSentence(text){return text?text.charAt(0).toUpperCase()+text.slice(1).replace(/[.!?]*$/,'.'):''}
+function calendarError(error,next){
+ const message=calendarSentence(error.message||'Something went wrong');
+ return error.err?.code==='different_user'?message:message+' '+next;
+}
+function calendarButton(label,error,active,work,next,kind='secondary'){
+ const button=ui.button({label,kind,size:'sm'});
+ button.onclick=()=>ui.busy(button,async()=>{
+  error.clear();
+  try{await work()}catch(e){if(active())error.set(calendarError(e,next))}
+ });
+ return button;
+}
+async function removeCalendarSetting(path,label,active){
+ const title='Remove '+label+'?';
+ if(!await ui.confirm({title,confirmLabel:'Remove',tone:'danger'})||!active())return false;
+ try{await api('DELETE',path,{})}catch(e){
+  if(e.err?.code!=='confirm_required')throw e;
+  if(!await ui.confirm({title,message:e.message,confirmLabel:'Remove',tone:'danger'})||!active())return false;
+  await api('DELETE',path,{confirm:true});
+ }
+ return true;
+}
+async function calendarsPage(){
+ const page=ui.el('div','',ui.pageHeader({title:'Calendars'}));
+ main.replaceChildren(page);
+ if(!canSeeCalendars()){page.append(calendarLine('Your access does not include calendar settings.'));return}
+ const active=()=>cur==='Calendars'&&page.isConnected;
+ const owner=can('owner'),admin=owner||!!me.sees_all_data,zone=meta.app?.timezone;
+ const note=ui.el('div',''),decisions=ui.el('div',''),aliases=ui.el('div','');
+ const ctx={active,owner,admin,zone,refresh,status:null};
+ const accounts=calendarAccountsCard(ctx),events=admin?calendarEventsCard(ctx):null;
+ const loadError=ui.formError(note);
+ page.append(note,decisions,accounts.card,aliases);
+ if(events)page.append(events.card);
+ async function refresh(decisionNotice){
+  const status=await api('GET',calendarSettingsPath);
+  if(!active())return;
+  ctx.status=status;loadError.clear();
+  note.querySelector('.field-hint')?.remove();
+  if(!status.available)note.append(calendarLine('Calendar push is unavailable on this server.'));
+  else if(!status.production)note.append(calendarLine('Calendar push is paused because the server is outside production mode.'));
+  accounts.paint();
+  aliases.replaceChildren(calendarAliasesCard(ctx));
+  if(admin&&status.available)await Promise.all([calendarDecisionsCard(ctx,decisions,decisionNotice),events.load()]);
+  else decisions.replaceChildren();
+  if(events)events.card.hidden=!status.available;
+ }
+ accounts.card.hidden=true;
+ if(events)events.card.hidden=true;
+ try{await refresh()}catch(e){if(active())loadError.set(calendarError(e,'Reload Calendars to try again.'))}
+}
+function calendarAccountsCard(ctx){
+ const {owner,active}=ctx,table=ui.el('div',''),flow=ui.el('div',''),errors=ui.el('div',''),error=ui.formError(errors);
+ const card=ui.card({title:'Accounts',body:[errors,table,flow]});
+ let signing=false;
+ const signIn=async account=>{
+  signing=true;paint();flow.replaceChildren();
+  const starting=account?calendarAccountPath(account.id)+'/connect':calendarSettingsPath+'/accounts';
+  try{
+   let r=await api('POST',starting,{});
+   if(!active())return;
+   if(r.state==='pending'){
+    flow.replaceChildren(...microsoftDeviceCode(r,{instruction:'Enter this code and sign in as '+(account?.address||'the Microsoft account you want to use')+'.',
+     expires:calendarSettingDate({start:r.expires_at},ctx.zone)}));
+    const path=calendarAccountPath(r.id)+'/connect';
+    do{
+     await new Promise(resolve=>setTimeout(resolve,2000));
+     if(!active())return;
+     r=await api('GET',path);
+    }while(active()&&r.state==='pending');
+   }
+   if(!active())return;
+   flow.replaceChildren();
+   if(r.state==='connected')ui.toast('Signed in to Microsoft.');
+   else flow.append(ui.banner({tone:'warning',text:r.state==='expired'?'The sign-in code expired. Sign in again for a new code.':
+    r.state==='refused'?'Microsoft refused the sign-in. Check the account and sign in again.':'The sign-in did not finish. Sign in again to get a new code.'}));
+   await ctx.refresh();
+  }catch(e){
+   if(active()){
+    flow.replaceChildren();
+    try{await ctx.refresh()}catch{}
+    if(active())error.set(calendarError(e,'Sign in again to get a new code.'));
+   }
+  }finally{signing=false;if(active())paint()}
+ };
+ const signButton=(label,account,kind)=>{
+  const b=calendarButton(label,error,active,()=>signIn(account),'Sign in again to get a new code.',kind);
+  b.disabled=signing;return b;
+ };
+ function paint(){
+  const s=ctx.status;
+  card.hidden=!s?.available;
+  if(card.hidden)return;
+  const remove=account=>calendarButton('Remove',error,active,async()=>{
+   if(await removeCalendarSetting(calendarAccountPath(account.id),account.address||'this account',active)){
+    ui.toast('Account removed.');await ctx.refresh();
+   }
+  },'Try removing the account again.','danger-secondary');
+  const columns=calendarColumns([['address','Account'],['signed_in','Sign-in status'],...(owner?[['actions','Actions']]:[])]);
+  const rows=s.accounts.map(account=>({
+   address:ui.el('span','read-value',account.address||(ctx.admin?'Microsoft account without an address':'Microsoft account')),
+   signed_in:ui.chip({label:account.signed_in?'Signed in':'Signed out',tone:account.signed_in?'success':'neutral'}),
+   actions:owner?ui.el('div','form-row',[signButton('Sign in again',account),remove(account)]):null
+  }));
+  table.replaceChildren(ui.table({columns,rows,cell:(r,c)=>r[c.key],cardsOnPhone:true,empty:calendarLine('No accounts have been added.')}).el);
+  if(owner)table.append(signButton('Add a Microsoft account',null,'primary'));
+ }
+ return {card,paint};
+}
+function calendarAliasesCard(ctx){
+ const {active,owner,admin,status:s}=ctx;
+ const errors=ui.el('div',''),error=ui.formError(errors);
+ const canSet=owner&&s.available;
+ const pick=cal=>calendarButton(cal.account?'Change calendar':'Choose a calendar',error,active,
+  ()=>chooseCalendar(ctx,cal),'Check the account and try choosing a calendar again.');
+ const configured=[...s.calendars].sort((a,b)=>a.name.localeCompare(b.name)).map(cal=>{
+  const account=s.accounts.find(a=>a.id===cal.account),path=calendarNamePath(cal.name);
+  if(!account)return unset(cal);
+  const header=ui.el('div','card-header',[ui.el('strong','read-value',cal.name),
+   ui.chip({label:cal.enabled?'On':'Off',tone:cal.enabled?'success':'neutral'})]);
+  const facts=calendarFacts([
+   ...(admin?[['Calendar',cal.calendar_name||'Calendar name unavailable'],['Account',account.address||'Microsoft account']]:[]),
+   ['Events',(cal.on_calendar||0)+' on the calendar, '+(cal.counts.attention||0)+(cal.counts.attention===1?' needs':' need')+' a decision'],
+   ['Why it is paused',cal.reason==='The calendar is switched off'?null:calendarSentence(cal.reason)]
+  ]);
+  const actions=[];
+  if(admin&&s.available)actions.push(calendarButton('Preview',error,active,async()=>{
+   const preview=await api('GET',path+'/preview');
+   if(active())await showCalendarPreview(ctx,cal,preview);
+  },'Try opening the preview again.'));
+  if(canSet){
+   actions.push(pick(cal));
+   if(cal.enabled||s.production&&account.signed_in){
+    const label=cal.enabled?'Switch off':'Switch on';
+    actions.push(calendarButton(label,error,active,async()=>{
+     const change={enabled:!cal.enabled};
+     if(!cal.enabled){
+      const preview=await api('GET',path+'/preview');
+      if(!active())return;
+      Object.assign(change,{account:preview.account,calendar_id:preview.calendar_id});
+      const message=calendarSwitchWords(preview.items)+(preview.items.some(r=>r.action==='error')?' Some events could not be checked. Open Preview to see them.':'');
+      if(!await ui.confirm({title:'Switch on '+cal.name+'?',message,confirmLabel:label})||!active())return;
+     }
+     try{await api('PUT',path,change)}catch(e){
+      if(e.err?.code!=='event_changed')throw e;
+      if(active()){ui.toast(e.message);await ctx.refresh()}
+      return;
+     }
+     ui.toast(cal.enabled?'Calendar switched off.':'Calendar switched on.');await ctx.refresh();
+    },'Check the calendar and try again.'));
+   }
+   actions.push(calendarButton('Remove',error,active,async()=>{
+    if(await removeCalendarSetting(path,cal.name,active)){ui.toast('Calendar removed.');await ctx.refresh()}
+   },'Try removing the calendar again.','danger-secondary'));
+  }
+  return ui.card({full:true,body:[header,facts],footer:actions.length?actions:null});
+ });
+ function unset(cal){
+  return ui.el('div','form-row',[ui.el('span','read-value',cal.name+' · Not set up'),canSet?pick(cal):null]);
+ }
+ const blocks=[...configured,...[...s.unset].sort((a,b)=>a.localeCompare(b)).map(name=>unset({name}))];
+ return ui.card({title:'Calendars',body:[errors,...(blocks.length?blocks:[calendarLine('No calendars are named in this app yet.')])]});
+}
+async function chooseCalendar(ctx,cal){
+ const accounts=ctx.status.accounts.filter(a=>a.signed_in),path=calendarNamePath(cal.name);
+ if(!accounts.length){
+  const close=ui.button({label:'Close',onClick:()=>dialog.close()});
+  const dialog=ui.dialog({id:'calendars-choice',title:'Choose a calendar',
+   body:calendarLine('Sign in to a Microsoft account in Accounts, then choose a calendar.'),actions:[close]});
+  return dialog.result;
+ }
+ const account=ui.select({options:accounts.map(a=>[a.id,a.address||'Microsoft account']),value:accounts.some(a=>a.id===cal.account)?cal.account:accounts[0].id});
+ const choice=ui.select({blank:true,blankLabel:'Choose a calendar',disabled:true});
+ const errors=ui.el('div',''),error=ui.formError(errors),form=ui.el('form','');
+ const fields=[ui.field({label:'Account',control:account}).el,ui.field({label:'Calendar',control:choice,required:true}).el];
+ const save=ui.button({label:'Save calendar',kind:'primary',type:'submit',disabled:true});
+ const cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>dialog.close()});
+ const dialog=ui.dialog({id:'calendars-choice',title:cal.account?'Change calendar':'Choose a calendar',form,body:[ui.card({body:[errors,ui.el('div','field-stack',fields)]})],actions:[cancel,save]});
+ const active=()=>ctx.active()&&dialog.el.isConnected;
+ let seq=0;
+ const load=async()=>{
+  const request=++seq,id=account.control.value,select=choice.control;
+  select.disabled=save.disabled=true;select.replaceChildren(new Option('Loading calendars…',''));error.clear();
+  try{
+   const data=await api('GET',calendarAccountPath(id)+'/choices');
+   if(!active()||request!==seq)return;
+   select.replaceChildren(new Option(data.items.length?'Choose a calendar':'No editable calendars',''),
+    ...data.items.map(c=>new Option(c.name||'Unnamed calendar',c.id)));
+   select.value=id===cal.account&&data.items.some(c=>c.id===cal.calendar_id)?cal.calendar_id:'';
+   select.disabled=!data.items.length;save.disabled=!select.value;
+   if(!data.items.length)error.set('This account has no editable calendars. Choose another account or make an editable calendar in Outlook.');
+  }catch(e){
+   if(active()&&request===seq){select.replaceChildren(new Option('Calendars unavailable',''));error.set(calendarError(e,'Check Accounts or choose another account.'))}
+  }
+ };
+ account.control.onchange=load;choice.control.onchange=()=>{save.disabled=!choice.control.value};
+ form.onsubmit=e=>{
+  e.preventDefault();
+  if(!choice.control.value)return;
+  return ui.busy(save,async()=>{
+   error.clear();account.control.disabled=choice.control.disabled=true;
+   try{
+    await api('PUT',path,{account:account.control.value,calendar_id:choice.control.value});
+   }catch(e){
+    if(active())error.set(calendarError(e,'Check the account and choose a calendar again.'));
+    return;
+   }finally{account.control.disabled=choice.control.disabled=false}
+   dialog.close();if(ctx.active()){ui.toast('Calendar saved.');await ctx.refresh()}
+  }).catch(e=>{if(active())error.set(calendarError(e,'Reload Calendars to see the saved choice.'));else if(ctx.active())ui.toast('The calendar was saved. Reload Calendars to see the change.')});
+ };
+ load();return dialog.result;
+}
+function calendarEventTitle(row){
+ const title=row.event?.title||meta.entities[row.entity]?.title||'Calendar event';
+ return meta.entities[row.entity]&&row.record?ui.link({href:'#/'+encodeURIComponent(row.entity)+'/'+encodeURIComponent(row.record),label:title}):title;
+}
+function showCalendarPreview(ctx,cal,preview){
+ const path=calendarNamePath(cal.name),errors=ui.el('div',''),error=ui.formError(errors),body=ui.el('div','');
+ const close=ui.button({label:'Close',kind:'ghost',onClick:()=>dialog.close()});
+ const dialog=ui.dialog({id:'calendars-preview',title:'Preview '+cal.name,size:'lg',
+  body:ui.card({full:true,body:[errors,body]}),actions:[close]});
+ const active=()=>ctx.active()&&dialog.el.isConnected;
+ const canSend=row=>ctx.owner&&ctx.status.production&&row.action==='create'&&row.can_send!==false;
+ function paint(items){
+  const rows=calendarPreviewRows(items),skipped=items.filter(r=>r.action==='none');
+  const notes=[...new Set(skipped.map(r=>r.note).filter(Boolean))];
+  const columns=calendarColumns([['date','Date and time'],['title','Title'],['action','What will happen'],['email','Who will be emailed'],
+   ...(rows.some(canSend)?[['send','Actions']]:[])]);
+  const table=ui.table({columns,rows,cardsOnPhone:true,empty:calendarLine('There are no changes to show.'),cell:(row,col)=>{
+   switch(col.key){
+    case 'date':return row.event?calendarSettingDate(row.event,ctx.zone):null;
+    case 'title':return calendarEventTitle(row);
+    case 'action':{
+     const hint=row.error?calendarSentence(row.error)+' Check the record and the account, then open Preview again.':calendarSentence(row.note);
+     return ui.el('div','read-value',[calendarPreviewActions[row.action],hint?calendarLine(hint):null]);
+    }
+    case 'email':return ui.el('span','read-value',row.would_email?.join(', ')||'No one');
+    case 'send':return canSend(row)?send(row):null;
+   }
+  }});
+  body.replaceChildren(table.el,calendarLine(skipped.length+(skipped.length===1?' record has':' records have')+' no changes.'),...notes.map(calendarLine));
+ }
+ const send=row=>calendarButton('Send this one',error,active,async()=>{
+  const message='This will create “'+row.event.title+'”. '+calendarEmailWords(row.would_email||[]);
+  if(!await ui.confirm({title:'Send this event?',message,confirmLabel:'Send this one'})||!active())return;
+  let result;
+  const destination={account:preview.account,calendar_id:preview.calendar_id};
+  try{result=await api('POST',path+'/send',{...destination,entity:row.entity,record:row.record,expected_event:row.event})}catch(e){
+   if(e.err?.code!=='event_changed')throw e;
+   if(e.message==='The calendar changed. Open the preview again.'){
+    if(active()){dialog.close();ui.toast(e.message);await ctx.refresh()}
+    return;
+   }
+   preview=await api('GET',path+'/preview');
+   if(active()){paint(preview.items);error.set('The event changed. Review the new preview before sending.')}
+   return;
+  }
+  if(!active())return;
+  if(result.state==='synced')ui.toast('Event added to the calendar.');
+  else if(result.state==='creating')ui.toast('The server is checking whether the event was created.');
+  else error.set(calendarSentence(result.error||'The event could not be sent')+' Check Events before you try again.');
+  preview=await api('GET',path+'/preview');
+  if(active()){paint(preview.items);await ctx.refresh()}
+ },'Check the preview and try again.');
+ paint(preview.items);return dialog.result;
+}
+function calendarEventsCard(ctx){
+ const {active,zone}=ctx,errors=ui.el('div',''),error=ui.formError(errors),paging=ui.el('div','');
+ const filter=ui.select({options:Object.entries(calendarEventStates),blank:true,blankLabel:'All states'});
+ const columns=calendarColumns([['title','Title'],['date','Date and time'],['calendar','Name in the app'],['state','State']]);
+ const table=ui.table({columns,cardsOnPhone:true,empty:ui.empty({icon:'calendar',title:'No events to show'}),cell:(row,col)=>{
+  if(col.key==='title')return calendarEventTitle(row);
+  if(col.key==='date')return row.event?calendarSettingDate(row.event,zone):null;
+  if(col.key==='state')return ui.el('div','read-value',[
+   ui.chip({label:calendarEventStates[row.state]||'Unknown',tone:row.state==='attention'?'warning':row.state==='error'?'danger':'neutral'}),
+   row.error?calendarLine(calendarSentence(row.error)):null
+  ]);
+  return row.calendar||null;
+ }});
+ const card=ui.card({title:'Events',body:[ui.el('div','form-row',ui.field({label:'State',control:filter}).el),errors,table.el,paging]});
+ card.id='calendars-events';
+ const size=25;
+ let offset=0,seq=0;
+ async function load(at=offset){
+  const request=++seq;
+  error.clear();
+  const args=new URLSearchParams({limit:size,offset:at});
+  if(filter.control.value)args.set('state',filter.control.value);
+  try{
+   const data=await api('GET',calendarSettingsPath+'/events?'+args);
+   if(!active()||request!==seq)return;
+   if(at&&!data.items.length)return load(Math.max(0,at-size));
+   offset=at;table.setRows(data.items);
+   paging.replaceChildren(...(data.total>size?[ui.pager({offset,count:data.items.length,total:data.total,pageSize:size,
+    onPrev:()=>load(Math.max(0,offset-size)),onNext:()=>load(data.next_offset)})]:[]));
+  }catch(e){if(active()&&request===seq)error.set(calendarError(e,'Reload Calendars to try loading events again.'))}
+ }
+ filter.control.onchange=()=>{offset=0;table.setRows([]);paging.replaceChildren();load()};
+ return {card,load};
+}
+function calendarDecisionChanges(row,proposed,zone){
+ if(!proposed)return [];
+ const deleted=row.attention_kind==='deleted',current=deleted?{}:row.event||{};
+ const dateChanged=['start','end','all_day'].some(key=>current[key]!==proposed[key]);
+ return [
+  ...(!deleted&&current.title!==proposed.title?[['Proposed title',proposed.title]]:[]),
+  ...(!deleted&&dateChanged?[['Proposed date and time',calendarSettingDate(proposed,zone)]]:[]),
+  ...((current.location||'')!==(proposed.location||'')?[['Proposed location',proposed.location||'None']]:[]),
+  ...((current.attendee||'').toLowerCase()!==(proposed.attendee||'').toLowerCase()?[['Proposed invitee',proposed.attendee||'None']]:[])
+ ];
+}
+async function calendarDecisionsCard(ctx,host,notice){
+ const {active,zone}=ctx,errors=ui.el('div',''),error=ui.formError(errors),paging=ui.el('div','');
+ const empty=()=>calendarLine('There are no events waiting for a decision.'),blocks=ui.el('div','',empty());
+ const card=ui.card({title:'Needs a decision',body:[errors,blocks],footer:paging});
+ function eventBlock(row){
+  const info=calendarDecisionInfo(row),account=ctx.status.accounts.find(a=>a.id===row.account);
+  const emails=info.emails.filter(address=>address.toLowerCase()!==account?.address?.toLowerCase());
+  const knownGuests=[row.attendee??row.event?.attendee,account?.address].map(address=>address?.toLowerCase());
+  const guests=calendarEmailAddresses(row.attention?.guests||[]).filter(address=>!knownGuests.includes(address.toLowerCase()));
+  const changes=calendarDecisionChanges(row,info.event,zone);
+  const facts=calendarFacts([
+   ['What happened',info.happened],['Extra guests',guests.join(', ')],
+   ['Change waiting',ui.el('div','',[info.waiting,...changes.map(([label,value])=>ui.el('div','',[ui.el('strong','',label+' '),value]))])]
+  ]);
+  const event=row.attention_kind==='deleted'&&info.event?info.event:row.event;
+  const header=ui.el('div','card-header',[
+   ui.el('strong','read-value',calendarEventTitle({...row,event})),calendarLine(calendarSettingDate(event,zone))
+  ]);
+  const keep=decide(row,'keep','Keep by hand','This leaves the calendar as it is. The app stops managing this event. No one will be emailed.');
+  const ready=ctx.status.production&&account?.signed_in&&ctx.status.calendars.some(cal=>cal.name===row.calendar&&cal.enabled);
+  const change=info.action&&ready?decide(row,info.action,info.label,info.waiting+' '+calendarEmailWords(emails)):null;
+  return ui.card({full:true,body:[header,facts],footer:[keep,change]});
+ }
+ const decide=(row,action,label,message)=>calendarButton(label,error,active,async()=>{
+  if(!await ui.confirm({title:label+'?',message,confirmLabel:label})||!active())return;
+  let result;
+  try{result=await api('POST',calendarSettingsPath+'/events/'+encodeURIComponent(row.id)+'/resolve',{action})}catch(e){
+   if(e.err?.code!=='event_changed')throw e;
+   await ctx.refresh('The event or its guests changed. Review the latest details before deciding.');
+   return;
+  }
+  if(!active())return;
+  if(result.state==='attention'){error.set('The decision is still waiting. Review the event and try again.');return}
+  ui.toast(({kept:'Event kept by hand.',synced:'The event is on the calendar.',removed:'The event was removed.',finished:'The event has ended.',creating:'The server is checking whether the event was created.'})[result.state]||'The event could not be changed. Check Events for details.');
+  await ctx.refresh();
+ },'Check the calendar and try the decision again.');
+ const size=25;
+ async function load(offset=0){
+  try{
+   const data=await api('GET',calendarSettingsPath+'/events?state=attention&limit='+size+'&offset='+offset);
+   if(!active())return;
+   if(offset&&!data.items.length)return load(Math.max(0,offset-size));
+   blocks.replaceChildren(...(data.items.length?data.items.map(eventBlock):[empty()]));
+   if(notice)error.set(notice);
+   paging.replaceChildren(...(data.total>size?[ui.pager({offset,count:data.items.length,total:data.total,pageSize:size,
+    onPrev:()=>load(Math.max(0,offset-size)),onNext:()=>load(data.next_offset)})]:[]));
+   if(data.total||notice)host.replaceChildren(card);else host.replaceChildren();
+  }catch(e){
+   if(active()){host.replaceChildren(card);error.set(calendarError(e,'Reload Calendars to check for events that need a decision.'))}
+  }
+ }
+ await load();
+}
 async function settingsPage(){const bar=ui.pageHeader({title:'Settings'});const er=ui.el('div','');main.replaceChildren(bar,er);
  if(can('build'))main.append(ui.card({title:'Backups',body:ui.link({href:'#/Backups',label:'Manage backups'})}));
  if(can('owner')||(can('build')&&connectorEntities().length))main.append(ui.card({title:'Connectors',body:ui.link({href:'#/Connectors',label:'Manage connectors'})}));
+ if(canSeeCalendars())main.append(ui.card({title:'Calendars',body:ui.link({href:'#/Calendars',label:'Manage calendars'})}));
  const run=async(f)=>{er.replaceChildren();try{await f();show('Settings')}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}};
  const sel=(options,value)=>ui.select({options,value});
  const roles=[['use','Staff: work with records'],['build','Builder: also propose changes'],['owner','Admin: also approve changes and manage access']];
@@ -3628,7 +4047,7 @@ async function gallery(){side.replaceChildren(head('Keelson'),foot());if(!can('o
 async function start(){try{const sr=await fetch(A+'/auth/state',{redirect:'manual'});if(sr.type==='opaqueredirect'&&gateSignIn())return;const st=await sr.json();if(st.dev){}else if(!st.claimed)await setupAdmin(st.setup_code_required);else if(!st.signed_in)await signIn();me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner();if(meta.setup)return gallery();summaryViews=[];calendarViews=[];calZones.clear();try{const views=(await api('GET','/views')).items||[];summaryViews=views.filter(v=>!v.layout);calendarViews=views.filter(v=>v.layout==='calendar')}catch(e){}if(can('build'))try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){}await startLive();if(!liveSignedOut)poll();if(meta.app&&meta.app.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>el.content=meta.app.theme_color);const n=Object.keys(meta.entities);
  if(!n.length){cur=null;nav();main.replaceChildren($('h2',0,'Empty workspace'),$('p',{className:'mut'},'No entities yet. Open Contract to add them yourself, or connect an AI client (see Connect) and ask it to propose your app. Changes go live when you approve them.'));return}
  if(!liveSignedOut)route();seedInbox();inboxRefresh.wake()}catch(e){if(!navigator.onLine||e instanceof TypeError||/offline/.test(e.message)){ui.appBanner('off',offlineBanner);const b=$('button',{className:'p'},'Try again');b.onclick=()=>location.reload();main.replaceChildren($('h2',0,'You\u2019re offline'),$('p',{className:'mut'},'This app shows only what the server sends; nothing is kept on this device. Connect, then try again.'),b);return}main.textContent='Failed to load: '+e.message}}
-// Installable: the service worker keeps only the page, so the installed app opens and can say it is offline.
+// Installable: the service worker keeps the shell, so the app opens and can say it is offline.
 // Notifications (GET /notifications): a count on the bell and the menu, the list on its own page,
 // and Web Push on this device when the person turns it on (only on their click).
 let unread=0;
@@ -3897,8 +4316,10 @@ async function checkServiceWorker(build){
  lastWorkerCheck=Date.now();
  try{const r=await navigator.serviceWorker?.getRegistration();await r?.update()}catch(e){}
 }
+async function syncNotices(){try{(await navigator.serviceWorker?.getRegistration())?.active?.postMessage({type:'notices'})}catch(e){}}
 function liveAnswer(w,prev){
  if(unread!==w.unread){unread=w.unread;paintCount()}
+ if(!prev||prev.unread!==w.unread)syncNotices();
  const newBuild=w.build&&BUILD&&!BUILD.startsWith('__')&&w.build!==BUILD;
  if(newBuild)checkServiceWorker(w.build);
  if((newBuild||(me.contract_version!=null&&w.contract_version!==me.contract_version))&&!document.getElementById('update-bar'))ui.appBanner('update-bar',updateBanner());
@@ -3916,6 +4337,7 @@ async function startLive(){
 }
 function liveVisibility(){
  if(document.hidden){live?.pause();clearTimeout(dayTimer);return}
+ syncNotices();
  checkServiceWorker();
  if(liveVisible()){
   live.resume();seedInbox();screen?.work.wake();inboxRefresh.wake();liveDay();
@@ -3989,13 +4411,13 @@ async function notificationsPage(){
  const depth={unread:0,read:0};let snapshot,working=0;
  const blocked=()=>working||liveInteraction();
  const header=()=>{const actions=[];
-  if(st.unread)actions.push(ui.button({label:'Mark all read',onClick:async()=>{await api('POST','/notifications/read-all');show('Notifications')}}));
-  if(st.read)actions.push(ui.button({label:'Clear read',onClick:async()=>{await api('POST','/notifications/clear-read');ui.toast('Read notifications cleared.');show('Notifications')}}));
+  if(st.unread)actions.push(ui.button({label:'Mark all read',onClick:async()=>{await api('POST','/notifications/read-all');syncNotices();show('Notifications')}}));
+  if(st.read)actions.push(ui.button({label:'Clear read',onClick:async()=>{await api('POST','/notifications/clear-read');syncNotices();ui.toast('Read notifications cleared.');show('Notifications')}}));
   head.replaceChildren(ui.pageHeader({title:'Notifications',actions}))};
  const empty=()=>none.replaceChildren(...(list.children.length?[]:[st.unread||st.read?ui.empty({icon:'check',title:'You’re all caught up.',text:st.read&&!st.done?'Earlier ones are under Show earlier.':''}):ui.empty({title:'Nothing yet.',text:'The app’s automations tell you here when something needs you.'})]));
  // mark read or clear every member of a group; the answer carries the counts
  const act=async(ids,how)=>{er.clear();let r=null;working++;try{for(const id of ids)r=await api('POST','/notifications/'+encodeURIComponent(id)+'/'+how)}catch(e){er.set(e.message)}finally{working--}
-  if(r){unread=st.unread=r.unread;st.read=r.read;paintCount();header();snapshot=null;page.work.request()}return r};
+  if(r){unread=st.unread=r.unread;st.read=r.read;paintCount();syncNotices();header();snapshot=null;page.work.request()}return r};
  const row=(n,phase)=>{const ids=n.ids||[n.id],it=ui.el('div','notice-item'),a=ui.el('a','',[],{href:n.url&&n.url.startsWith('#')?n.url:'#'});
   it.dataset.focusItem=JSON.stringify([...ids].sort());
   a.append(ui.el('strong','',n.title));if(n.count>1)a.append(ui.chip({label:n.count+' times'}));
@@ -4125,7 +4547,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
   inp.setAttribute('aria-activedescendant',items.length?'pr'+sel:'');const c=ul.children[sel];if(c)c.scrollIntoView({block:'nearest'})}
  async function pickIt(){const x=items[sel];if(!x)return;close();if(await leaveOk()){dirty=false;go(x.h)}}
  const menu=[];const walk=(a,p)=>{for(const x of a){if(x.entity)menu.push({t:x.title,k:p||'List',h:'#/'+x.entity});else walk(x.items||[],(p?p+' / ':'')+x.title)}};walk(meta.menu||menuEntities().map(([n])=>({entity:n,title:etitle(n)})),'');
- for(const p of(inbox.can?['Approvals']:[]).concat(['Notifications','Files','Settings','Assets','Connect'],can('owner')?['Remote']:[]).concat(can('build')?['Changes','Contract','Workflows','Backups'].concat(can('owner')||connectorEntities().length?['Connectors']:[]):[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
+ for(const p of(inbox.can?['Approvals']:[]).concat(['Notifications','Files','Settings','Assets','Connect'],can('owner')?['Remote']:[]).concat(can('build')?['Changes','Contract','Workflows','Backups'].concat(can('owner')||connectorEntities().length?['Connectors']:[]):[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
  for(const v of calendarViews)menu.push({t:v.label||v.name,k:'Calendar',h:calHref(v)});
  async function find(){const q=inp.value.trim().toLowerCase(),my=++seq;items=menu.filter(m=>!q||m.t.toLowerCase().includes(q)).slice(0,q?8:12);sel=0;draw();
   if(q.length<2)return;clearTimeout(tm);tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;

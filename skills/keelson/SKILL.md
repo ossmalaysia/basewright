@@ -266,7 +266,7 @@ entities:
 
 - Field types: `text`, `number`, `money`, `date` (written `YYYY-MM-DD`), `datetime` (ISO 8601 with `Z` or an offset, e.g. `2026-11-29T09:30:00+08:00`; stored and returned in UTC as `2026-11-29T01:30:00Z`), `enum` (+ `values`), `ref` (+ `entity`), `bool`, `email`, `phone`, `url` (checked on every write), `user` (an account's sign-in name, see Roles), `file` (see Files).
 - `money` option `currency`: the field holding the money's currency (`amount: { type: money, currency: currency }`, an enum or text field of the same entity), or a fixed code when every value is in one currency (`currency: MYR`). Views never add up money of different currencies.
-- Field options: `required`, `default` (`default: now` on a `datetime` field and `default: today` on a `date` field stamp the moment a record is made, in `app.timezone`, also when it is sent empty; a value given is kept, and an update never re-stamps), `unique: true` (no two records may share the value), `label` (the name used in error messages, e.g. `label: "Quote number"`), `index: true` (add database indexes for stored text, date, datetime, enum, number or money columns people sort or filter on), `code: { from: name, length: 3, drop: [SDN, BHD] }` (a `unique: true` text field left empty on create gets the first free code of exactly `length` characters made from the `from` field: initials, then more letters, the trailing `drop` words left off; a taken one gets 2, 3 ... as `SK2`; a taken code typed in is refused with the next free one named; when every code tried is taken the create is refused with `no_free_code`; such a field is never empty and need not be `required`), `format: html` (text fields, stored or computed: the screen shows the value rendered in a sandboxed frame with a Source button, and edits it as markup with a live preview; REST and MCP read and write the markup as written). A `file` field also takes `accept`, `max_mb`, `multiple` and `reuse` (see Files).
+- Field options: `required`, `default` (`default: now` on a `datetime` field and `default: today` on a `date` field stamp the moment a record is made, in `app.timezone`, also when it is sent empty; a value given is kept, and an update never re-stamps), `unique: true` (refuse writes that would repeat a nonempty value on another record, including on a computed field with `index: true`), `label` (the name used in error messages, e.g. `label: "Quote number"`), `index: true` (add database indexes for stored text, date, datetime, enum, number or money columns people sort or filter on), `code: { from: name, length: 3, drop: [SDN, BHD] }` (a `unique: true` text field left empty on create gets the first free code of exactly `length` characters made from the `from` field: initials, then more letters, the trailing `drop` words left off; a taken one gets 2, 3 ... as `SK2`; a taken code typed in is refused with the next free one named; when every code tried is taken the create is refused with `no_free_code`; such a field is never empty and need not be `required`), `format: html` (text fields, stored or computed: the screen shows the value rendered in a sandboxed frame with a Source button, and edits it as markup with a live preview; REST and MCP read and write the markup as written). A `file` field also takes `accept`, `max_mb`, `multiple` and `reuse` (see Files).
 - `format: markdown` applies to stored and computed text fields. The record opens on Preview, with a Preview / Source control above the text. The full-width editor opens on Edit and can Preview the current text. Lists and phone cards show plain text. The AI agent reads and writes the Markdown source through REST and MCP.
 - Field option `fill_from: wording.message` fills an empty stored text field on create from the text on a linked record. Use `fill_from: { from: wording.message, when: "use_wording == true" }` to fill only when an expression on the new record returns true. An object with just `from` also works. Defaults are applied before evaluating `when` and filling. Required fields and other rules are checked afterwards. Supply your own nonblank text to keep it verbatim. Updates and imports never fill it.
 
@@ -1597,9 +1597,13 @@ tool:
     (past that the run fails).
   - To find by a derived value, give the entity an indexed computed field:
     `email_domain: { type: text, expr: "domain(email)", index: true }`
-    (text or email, from the record's own stored fields, no `today()`):
-    it is kept with each record, and existing records are filled in when
-    the contract loads.
+    (text or email, from the record's own stored fields, no `today()` or
+    `now()`). It is kept with each record, and existing records are filled
+    in when the contract loads. A computed field's `unique` option takes
+    `true` or `false`. With `index: true` and `unique: true`, a write that
+    repeats a nonempty computed value on another record returns
+    `not_unique`. Records already in the database are not checked for
+    duplicates when uniqueness is added.
   - Not in a schedule's `for.where`, a `for_each`, or an automation that
     sends notifications. What it finds and stores must be readable (that
     entity and field) by everyone who can read where it is stored.
@@ -1740,14 +1744,18 @@ tool:
   notifications on, as a push. It is never sent about a record they cannot
   read. Hidden values used by the title, body, link, automation or step
   `if`, `when.changed`, a date trigger or a schedule's `where` also stop the
-  notification, including inside a peer or direct linked `for_each`. The push carries only title, body and
-  link. It is a step of the run (off the request, in the queue, not
+  notification, including inside a peer or direct linked `for_each`. The push
+  carries only the id, title, body and link. It is a step of the run (off the request, in the queue, not
   repeated). Pushes are sent by the native program's automation runner, a
   slice of at most about 5 seconds per pass, each claimed first so two
   servers on one database never both send it; they are retried after 1
   minute, 10 minutes and an hour, and a device the push service reports
-  gone (404/410) is forgotten, as are a removed person's devices. The
-  built-in screen turns the device off when the person signs out.
+  gone (404/410) is forgotten, as are a removed person's devices. The runner
+  drops queued pushes for read or cleared items. The latest push replaces
+  one still waiting for an offline device. The device checks the unread list,
+  closes pop-ups for items read elsewhere and groups more than three pending
+  items into one pop-up. The built-in screen turns off push for the device
+  when the person signs out.
   API keys see an empty inbox and `unread: 0` on `GET /api/v1/live`. The mark
   and clear routes return 403 `people_only` for API keys. AI-app OAuth tokens
   act as the person who authorized them.
@@ -3198,6 +3206,54 @@ portal it is `OutgoingMail`), draft through it; never send mail any other way.
    their reason, edit the draft and submit again.
 5. To follow up, read the record: its status, `sent_at`, and the error if it
    failed. Do not resubmit a failed or unknown send yourself; tell the person.
+
+## Push records to a calendar
+
+Use `calendar_push` once on a locally managed entity. Give it `calendar`
+(a lower-case name, up to 40 letters, digits or underscores, starting
+with a letter), a `where` expression and an `event` map. The event needs a
+`title` expression and either `date` or `start`. Give both `start_time`
+and `end_time` with `date` for a timed event in `app.timezone`. A date
+alone is all-day. With a datetime `start`, a missing datetime `end` gives
+30 minutes. Optional expressions are `location`, `show_as` (`free`,
+`tentative` or `busy`, default `busy`) and `attendee` (one address or
+null). The expressions can read computed fields and follow links. For
+an optional text field, use `if(starts == '', '09:00', starts)` to supply
+a default because empty text binds as an empty string. A stored bool
+named by `keep_by_hand` lets a person take over an event permanently.
+
+1. Ask the AI agent to call `calendar_status` and check the contract's
+   destination name. If the contract needs a change, ask the AI agent
+   to validate and propose it through the contract change flow.
+2. On the Keelson screen, an owner opens **Settings > Calendars** and
+   selects **Add a Microsoft account** or **Sign in again**. Use **Choose
+   a calendar** and **Save calendar** to set up the destination. With owner scope, the AI agent can
+   call `calendar_choices` and use `calendar_set` to point the contract
+   name at the selected account and calendar ID. Leave the name off
+   during setup. A signed-in AI client's OAuth grant is capped at build
+   scope. Use the owner screen for setup if the AI agent has that grant.
+3. Use **Preview** or ask the AI agent to call `calendar_preview` with
+   admin access and build scope or higher. Review the values and who would
+   get an email. In production, an owner can select **Send this one** on a
+   new event, then use **Switch on** when ready. If the destination changes,
+   open **Preview** again to review it before confirming.
+4. For a stalled or unexpected event, ask the AI agent for
+   `calendar_status` and `calendar_events`. Fix an unset name, a paused
+   name, a sign-in or invalid record values as indicated. For extra
+   guests or a deleted event, review **Needs a decision** on the screen
+   and choose **Keep by hand**, **Approve the change**, or **Create it
+   again** as available. Review the refreshed details if the record or
+   guest list changed.
+
+Moving a name switches it off and leaves existing events on their original
+calendar. The AI agent can switch names off or remove them with owner
+scope. Show the person the count of upcoming events before confirming
+removal. The confirmed operation leaves those events for people to manage.
+Only one production server may push to a calendar. Before restoring a database
+backup, switch calendars off. Use **Preview** after the restore to check events
+and kept records before switching on. A backup can predate later events and
+Keep decisions. Set `KEELSON_CALENDAR_CLIENT_ID` to give calendars a Microsoft
+app registration separate from mail.
 
 ## Not possible yet (say so rather than work around silently)
 

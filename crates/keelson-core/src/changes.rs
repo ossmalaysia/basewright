@@ -70,7 +70,11 @@ pub fn current_version(db: &Connection) -> i64 {
 }
 
 pub fn current_yaml(db: &Connection) -> Option<String> {
-    db.query_row("SELECT yaml FROM _contract_versions ORDER BY version DESC LIMIT 1", params![], |r| r.get(0)).ok()
+    read_current_yaml(db).ok().flatten()
+}
+
+pub fn read_current_yaml(db: &Connection) -> Result<Option<String>, crate::db::DbErr> {
+    db.query_row("SELECT yaml FROM _contract_versions ORDER BY version DESC LIMIT 1", params![], |r| r.get(0)).optional()
 }
 
 // Serialise version writers across native servers sharing PostgreSQL.
@@ -175,10 +179,16 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
         }
     }
     let mut errs = crate::check_contract(&c);
-    // a section named twice under `related:` would quietly keep only the last one
-    if c["entities"].as_object().is_some_and(|e| e.values().any(|d| d.get("related").is_some())) {
+    // JSON's map deserializer silently keeps the last occurrence of a key.
+    let has_section = |section| c["entities"].as_object().is_some_and(|e| e.values().any(|d| d.get(section).is_some()));
+    let (related, calendar) = (has_section("related"), has_section("calendar_push"));
+    if related || calendar {
         if let Err(e) = serde_yaml::from_str::<serde_yaml::Value>(yaml) {
-            errs.extend(crate::related::named_twice(&c, &e.to_string()));
+            let message = e.to_string();
+            if related { errs.extend(crate::related::named_twice(&c, &message)); }
+            if calendar && (message.contains(".calendar_push") || message.contains("duplicate entry with key \"calendar_push\"")) {
+                errs.push(format!("YAML parse error: {message}"));
+            }
         }
     }
     // these only read `c`: the access walks they repeat are worked out once
@@ -195,6 +205,7 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
         errs.extend(crate::filelist::check(&c));
         errs.extend(crate::display::check(&c));
         errs.extend(crate::connectors::check(&c));
+        errs.extend(crate::calendars::check(&c));
         errs.extend(crate::pwa::check(&c));
         errs.extend(crate::automations::check(&c));
         // the records a move makes: each copied value is checked against every
@@ -393,6 +404,49 @@ fn ftype(f: &Value) -> String {
     }
 }
 
+fn calendar_push_change(name: &str, old: Option<&Value>, new: Option<&Value>) -> Option<String> {
+    if old == new {
+        return None;
+    }
+    let Some(new) = new else {
+        let calendar = old?["calendar"].as_str().unwrap_or("?");
+        return Some(format!("Existing calendar events for {name} records stay on the calendar {calendar} and are no longer managed"));
+    };
+
+    let calendar = new["calendar"].as_str().unwrap_or("?");
+    let attendee = new["event"]["attendee"].as_str();
+    let invitations = match attendee {
+        Some(expr) => format!("and invite people (attendee: {expr})"),
+        None => "without inviting anyone".into(),
+    };
+    let mut text = format!("Push {name} records to the calendar {calendar} {invitations}");
+    if let Some(old) = old {
+        let old_calendar = old["calendar"].as_str().unwrap_or("?");
+        if old_calendar != calendar {
+            text.push_str(&format!(". Calendar name changed from {old_calendar} to {calendar}"));
+        }
+        match (old["event"]["attendee"].as_str(), attendee) {
+            (Some(before), Some(after)) if before != after => {
+                text.push_str(&format!(". Attendee changed from {before} to {after}"));
+            }
+            (None, Some(_)) => text.push_str(". Attendee added"),
+            (Some(before), None) => text.push_str(&format!(". Attendee removed (was {before})")),
+            _ => {}
+        }
+        let settings_changed = |old: &Value, new: &Value, ignored: &[&str]| {
+            old.as_object().into_iter().flat_map(|map| map.keys())
+                .chain(new.as_object().into_iter().flat_map(|map| map.keys()))
+                .any(|key| !ignored.contains(&key.as_str()) && old.get(key) != new.get(key))
+        };
+        if settings_changed(old, new, &["calendar", "event"])
+            || settings_changed(&old["event"], &new["event"], &["attendee"])
+        {
+            text.push_str(". Other calendar push settings changed");
+        }
+    }
+    Some(text)
+}
+
 /// Structural diff + data impact, in plain language. Reads data, changes nothing.
 pub fn report(db: &Connection, old: &Value, new: &Value) -> Value {
     let empty = serde_json::Map::new();
@@ -487,11 +541,17 @@ pub fn report(db: &Connection, old: &Value, new: &Value) -> Value {
                 }
             }
         }
+        if let Some(text) = calendar_push_change(name, existing.and_then(|def| def.get("calendar_push")), def.get("calendar_push")) {
+            push("calendar_push_changed", text, &mut lines);
+        }
     }
-    for name in oe.keys() {
+    for (name, def) in oe {
         if !ne.contains_key(name) {
             breaking = true;
             push("entity_removed", format!("Remove entity {}", name), &mut lines);
+            if let Some(text) = calendar_push_change(name, def.get("calendar_push"), None) {
+                push("calendar_push_changed", text, &mut lines);
+            }
             let rows = count_rows(db, name);
             if rows > 0 {
                 impact.push(format!("{} {} records are hidden from the app; the data is kept and returns if the entity is restored", rows, name));
