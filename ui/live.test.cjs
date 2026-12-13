@@ -311,7 +311,9 @@ test('session sign-in clears and suppresses the live sign-in banner until update
     let dialog,requests=0,stops=0,resumes=0;
     const h=harness({
       A:'/api/v1',meta:{},me:{actor:'Alex'},offlineBanner:{},$:node,
-      document:{getElementById:id=>banners.has(id)},
+      document:{getElementById:id=>banners.has(id)},window:{launchQueue:{}},navigator:{userAgent:''},
+      location:{href:'https://example.test/#/Mail/mail-1'},ls:{get:()=>'1'},
+      matchMedia:()=>({matches:false}),sessionStorage:{getItem:()=>null},
       fetch:async()=>++requests===1?{status:401}:{ok:true,json:async()=>'saved'},
       post:async()=>({name:'Alex'}),live:{stop(){stops++}},liveVisibility(){resumes++},
       ui:{el:node,input:node,field:()=>({el:node()}),toolbar:node,button:node,card:node,busy:(button,fn)=>fn(),
@@ -320,17 +322,21 @@ test('session sign-in clears and suppresses the live sign-in banner until update
       },
     });
     h.run([
-      'let locked=false, signing=null, liveSignedOut=false;',
+      'let locked=false, signing=null, liveSignedOut=false, installEvt=null;',
+      section('const appDisplay=', '// The build this page was served with'),
       section('function field(fm,', 'function setupAdmin('),
       section('async function api(', 'const main=document'),
       section('function showLiveSignIn(', 'async function quietGet('),
     ].join('\n'));
+    h.run('syncOpenAppBanner()');
+    assert.equal(banners.has('open-app-bar'),true);
     if(bannerFirst){h.run('showLiveSignIn()');assert.equal(banners.has('live-signin'),true)}
     const request=h.run("api('PATCH','/records/Mail/mail-1',{})");
     await flush();
     assert.equal(stops,1);
     assert.equal(dialog.layer,'signin');
     assert.equal(banners.has('live-signin'),false);
+    assert.equal(banners.has('open-app-bar'),false);
     h.run('showLiveSignIn()');
     assert.equal(banners.has('live-signin'),false);
     await dialog.form.onsubmit({preventDefault(){}});
@@ -339,6 +345,7 @@ test('session sign-in clears and suppresses the live sign-in banner until update
     assert.equal(h.run('locked || liveSignedOut'),false);
     assert.equal(resumes,1);
     assert.equal(banners.has('live-signin'),false);
+    assert.equal(banners.has('open-app-bar'),true);
   }
 });
 
