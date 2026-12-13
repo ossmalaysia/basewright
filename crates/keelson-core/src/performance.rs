@@ -250,7 +250,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
                 Some(ent) => Label::new(format!("MCP {name} {ent}"), "mcp", Some(ent)),
                 None => Label::new(format!("MCP {name}"), "mcp", None),
             }),
-            "list_views" | "run_view" | "describe_app" | "search_records" | "list_notifications"
+            "list_views" | "run_view" | "describe_app" | "describe_workflows" | "search_records" | "list_notifications"
             | "mark_notifications_read" | "clear_notifications" | "send_test_notification" | "batch_records" | "upload_file"
             | "create_upload_link" | "read_file" | "list_assets" | "backup_status" | "connector_status"
             | "get_contract" | "validate_change" | "propose_change" | "check_access" | "list_changes" | "get_change"
