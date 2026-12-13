@@ -198,7 +198,7 @@ self.addEventListener('push', e => queueNotice(e, async () => {
 }));
 
 self.addEventListener('message', e => {
-  if (e.data?.type !== 'notices') return;
+  if (e.origin !== self.location.origin || e.data?.type !== 'notices') return;
   queueNotice(e, async () => {
     const open = await showingNotices();
     if (!open.singles.length && !open.summary?.data.ids.length) return;
