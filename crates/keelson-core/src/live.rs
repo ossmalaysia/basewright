@@ -1,7 +1,7 @@
 //! Read-only invalidation hints for open screens. The cursor's anchor checks
 //! that it still names the same row after a restore or replacement.
 use crate::{access, auth::{self, Actor}, db::{Db, DbErr, OptionalExtension}, params, ApiErr};
-use pbkdf2::hmac::{Hmac, Mac};
+use pbkdf2::hmac::{Hmac, KeyInit, Mac};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -24,11 +24,11 @@ pub enum Credentials {
 
 impl Credentials {
     pub fn bearer(token: &str) -> Self {
-        Self::Bearer { digest: format!("{:x}", Sha256::digest(token.as_bytes())), oauth: token.starts_with("kat_") }
+        Self::Bearer { digest: crate::auth::hex(&Sha256::digest(token.as_bytes())), oauth: token.starts_with("kat_") }
     }
 
     pub fn session(token: &str) -> Self {
-        Self::SessionHash(format!("{:x}", Sha256::digest(token.as_bytes())))
+        Self::SessionHash(crate::auth::hex(&Sha256::digest(token.as_bytes())))
     }
 
     /// A lookup of an existing credential, with no password attempt or throttle update.

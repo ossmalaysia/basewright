@@ -1079,7 +1079,7 @@ fn remote_oauth_and_cross_site_changes_are_refused() {
     use sha2::{Digest, Sha256};
     let mut t = setup(false, None);
     let token = "kat_remote_regression";
-    let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+    let hash = crate::backup::hex(&Sha256::digest(token.as_bytes()));
     t.s.app.db.execute("INSERT INTO _oauth_tokens (hash, kind, client_id, actor, scope, expires) VALUES (?1, 'access', 'test', 'aisha', 'owner', ?2)", keelson_core::params![hash, (ra::now_ms()/1000 + 3600) as i64]).unwrap();
     assert!(keelson_core::oauth::lookup(&t.s.app.db, token).is_some());
     let bearer = format!("Bearer {token}");
