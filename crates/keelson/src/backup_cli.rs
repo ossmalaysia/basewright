@@ -126,7 +126,7 @@ pub(crate) fn publish(db_path: &str, contract_path: &str, provider: &dyn Provide
     let mut count = 0u64;
     if let Some(entities) = contract["entities"].as_object() {
         for name in entities.keys() {
-            count += db.query_row(&format!("SELECT COUNT(*) FROM \"{}\"", name.replace('"', "\"\"")), [], |r| r.get::<_, u64>(0)).map_err(|_| error("cannot count snapshot records"))?;
+            count += db.query_row(&format!("SELECT COUNT(*) FROM \"{}\"", name.replace('"', "\"\"")), [], |r| r.get::<_, i64>(0).map(|n| n as u64)).map_err(|_| error("cannot count snapshot records"))?;
         }
     }
     let created = keelson_core::now();

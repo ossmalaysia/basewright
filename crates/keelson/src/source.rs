@@ -379,7 +379,7 @@ impl Source {
             }
             Source::Sqlite { conn, .. } => {
                 let st = conn.prepare(&format!("SELECT * FROM ({}) AS _src LIMIT 0", sql)).map_err(|e| e.to_string())?;
-                Ok(st.column_names().iter().map(|n| Column { name: n.to_string(), ty: String::new() }).collect())
+                Ok(st.column_names().map(|n| Column { name: n.to_string(), ty: String::new() }).collect())
             }
         }
     }
