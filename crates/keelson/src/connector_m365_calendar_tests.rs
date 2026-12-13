@@ -249,7 +249,7 @@ fn calendar_graph_writes_exact_payloads_and_keeps_attendee_details() {
     let event = event();
     let tag = "Booking/id/training";
     let Outcome::Done(created) =
-        provider.create(to, tag, "transaction-id", &event, "Calendar tests")
+        provider.create(to, tag, "transaction-id", &event, "Calendar tests", 480)
     else {
         panic!("Could not create");
     };
@@ -268,7 +268,7 @@ fn calendar_graph_writes_exact_payloads_and_keeps_attendee_details() {
     update.location = None;
     update.show_as = ShowAs::Free;
     assert_eq!(
-        provider.update(to, EVENT_ID, remote.revision.as_deref(), &update, &remote.guests),
+        provider.update(to, EVENT_ID, remote.revision.as_deref(), &update, &remote.guests, 480),
         Outcome::Done(())
     );
     assert_eq!(provider.delete(to, EVENT_ID, remote.revision.as_deref()), Outcome::Done(()));
@@ -318,9 +318,38 @@ fn calendar_graph_writes_exact_payloads_and_keeps_attendee_details() {
     );
 }
 
+#[test]
+fn calendar_writes_timed_events_in_mapped_zones_and_falls_back_to_utc() {
+    let event = Event {
+        start: START + 3_600_000,
+        end: START + 17 * 3_600_000,
+        all_day: false,
+        ..event()
+    };
+    let singapore = managed(&event, &[], 480);
+    assert_eq!(
+        singapore["start"],
+        json!({"dateTime":"2027-01-01T09:00:00.000","timeZone":"Singapore Standard Time"})
+    );
+    assert_eq!(
+        singapore["end"],
+        json!({"dateTime":"2027-01-02T01:00:00.000","timeZone":"Singapore Standard Time"})
+    );
+
+    let unmapped = managed(&event, &[], 345);
+    assert_eq!(
+        unmapped["start"],
+        json!({"dateTime":"2027-01-01T01:00:00.000","timeZone":"UTC"})
+    );
+    assert_eq!(
+        unmapped["end"],
+        json!({"dateTime":"2027-01-01T17:00:00.000","timeZone":"UTC"})
+    );
+}
+
 fn tagged_event(property_id: &str, tag: &str) -> Value {
     json!({"id":"first","subject":"Training","isAllDay":true,
-        "start":write_time(START),"end":write_time(START + 86_400_000),"attendees":[],
+        "start":write_time(START, 0),"end":write_time(START + 86_400_000, 0),"attendees":[],
         "singleValueExtendedProperties":[{"id":property_id,"value":tag}]})
 }
 
@@ -1137,7 +1166,8 @@ fn calendar_slow_rest_send_and_mcp_preview_leave_the_native_write_queue_free() {
         };
         let http = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let base = format!("http://{}", http.server_addr());
-        let write_lock = Mutex::new(());
+        let write_lock = crate::performance::WriteQueue::default();
+        let timings = crate::performance::Store::new(f.dir.0.join("performance.json"), 1, 2, keelson_core::unix_millis);
         let database = f.dir.0.join("keelson.db");
         let contract = f.dir.0.join("contract.yaml");
         let streams =
@@ -1146,7 +1176,7 @@ fn calendar_slow_rest_send_and_mcp_preview_leave_the_native_write_queue_free() {
         thread::scope(|scope| {
             for _ in 0..2 {
                 let (http, streams, host) = (http.clone(), streams.clone(), f.manager.calendars());
-                let (database, contract, write_lock) = (&database, &contract, &write_lock);
+                let (database, contract, write_lock, timings) = (&database, &contract, &write_lock, &timings);
                 let (opened, ready) = mpsc::channel();
                 scope.spawn(move || {
                     keelson_core::set_time(Some(START as u64 + 1000));
@@ -1165,6 +1195,7 @@ fn calendar_slow_rest_send_and_mcp_preview_leave_the_native_write_queue_free() {
                         Some(write_lock),
                         &crate::Runner::Kick(kick),
                         &streams,
+                        timings,
                     );
                 });
                 ready.recv_timeout(Duration::from_secs(6)).unwrap();

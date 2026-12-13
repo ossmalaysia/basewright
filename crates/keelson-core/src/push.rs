@@ -384,6 +384,42 @@ fn counts(db: &Connection, actor: &Actor) -> Result<Value, ApiErr> {
     list(db, actor, "limit=1").map(|v| json!({"unread": v["unread"], "read": v["read"]}))
 }
 
+pub(crate) fn parse_ids(body: &Map<String, Value>) -> Result<Vec<String>, ApiErr> {
+    let bad_ids = || (400, "bad_request", "ids must be an array of 1 to 1000 non-empty strings".into(), Some("ids".into()));
+    let ids = body.get("ids").and_then(Value::as_array).filter(|ids| (1..=1000).contains(&ids.len())).ok_or_else(bad_ids)?;
+    ids.iter().map(|id| id.as_str().filter(|id| !id.is_empty()).map(str::to_owned).ok_or_else(bad_ids)).collect()
+}
+
+pub fn mark_read_many(db: &Connection, actor: &Actor, ids: &[String]) -> Result<Value, ApiErr> {
+    person(actor)?;
+    update_many(db, actor, ids, false)
+}
+
+pub fn clear_many(db: &Connection, actor: &Actor, ids: &[String]) -> Result<Value, ApiErr> {
+    person(actor)?;
+    update_many(db, actor, ids, true)
+}
+
+fn update_many(db: &Connection, actor: &Actor, ids: &[String], archive: bool) -> Result<Value, ApiErr> {
+    let now = crate::now();
+    let archived = if archive { ", archived_at = COALESCE(archived_at, ?3)" } else { "" };
+    // Bind one array so even the largest group is updated in a single statement.
+    let (members, ids) = if db.is_postgres() {
+        // PostgreSQL text cannot contain NUL, so these ids cannot match any row there.
+        ("SELECT jsonb_array_elements_text(CAST(?1 AS TEXT)::jsonb)", json!(ids.iter().filter(|id| !id.contains('\0')).collect::<Vec<_>>()))
+    } else {
+        ("SELECT value FROM json_each(?1)", json!(ids))
+    };
+    db.transaction(|| {
+        let n = db.execute(&format!("UPDATE _notifications SET read_at = COALESCE(read_at, ?3){archived} WHERE \"user\" = ?2 AND id IN ({members})"),
+            params![ids.to_string(), actor.name, now]).map_err(dberr)?;
+        if n == 0 {
+            return Err((404, "not_found", "no matching notifications".into(), None));
+        }
+        counts(db, actor)
+    }).map_err(dberr)?
+}
+
 /// `POST /api/v1/notifications/{id}/read`, or `read-all`.
 pub fn mark_read(db: &Connection, actor: &Actor, id: Option<&str>) -> Result<Value, ApiErr> {
     person(actor)?;
@@ -835,6 +871,69 @@ pub fn outcome_of(status: u16, body: &str) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn batch_db() -> Connection {
+        let db = Connection::new(Box::new(crate::db::test_sqlite::Sqlite(rusqlite::Connection::open_in_memory().unwrap())));
+        ensure(&db).unwrap();
+        db
+    }
+
+    #[test]
+    fn notification_batch_updates_only_own_rows_and_preserves_timestamps() {
+        let db = batch_db();
+        let actor = crate::auth::dev_actor();
+        let earlier = "2025-01-01T00:00:00Z";
+        let now = crate::now();
+        for (id, user, read_at) in [("unread", actor.name.as_str(), None), ("read", actor.name.as_str(), Some(earlier)),
+            ("clear", actor.name.as_str(), None), ("other", "other", None)] {
+            db.execute("INSERT INTO _notifications (id, \"user\", title, created_at, read_at) VALUES (?1, ?2, 'Notice', ?3, ?4)",
+                params![id, user, now, read_at]).unwrap();
+        }
+        let timestamps = |id: &str| db.query_row("SELECT read_at, archived_at FROM _notifications WHERE id = ?1", params![id],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))).unwrap();
+        let read = ["unread", "read", "other", "missing"].map(str::to_owned);
+        assert_eq!(mark_read_many(&db, &actor, &read).unwrap(), json!({"unread": 1, "read": 2}));
+        let (marked_at, archived_at) = timestamps("unread");
+        assert!(marked_at.is_some());
+        assert_eq!(archived_at, None);
+        assert_eq!(timestamps("read"), (Some(earlier.into()), None));
+        assert_eq!(timestamps("other"), (None, None));
+
+        let clear = ["unread", "clear", "other", "missing"].map(str::to_owned);
+        assert_eq!(clear_many(&db, &actor, &clear).unwrap(), json!({"unread": 0, "read": 1}));
+        let (read_at, archived_at) = timestamps("unread");
+        assert_eq!(read_at, marked_at);
+        assert!(archived_at.is_some());
+        let (read_at, archived_at) = timestamps("clear");
+        assert!(archived_at.is_some());
+        assert_eq!(read_at, archived_at);
+        assert_eq!(timestamps("other"), (None, None));
+
+        db.execute("UPDATE _notifications SET archived_at = ?1 WHERE id = 'clear'", params![earlier]).unwrap();
+        assert_eq!(clear_many(&db, &actor, &clear).unwrap(), json!({"unread": 0, "read": 1}));
+        assert_eq!(timestamps("clear"), (read_at, Some(earlier.into())));
+        let missing = ["other", "missing"].map(str::to_owned);
+        for action in [mark_read_many, clear_many] {
+            let err = action(&db, &actor, &missing).unwrap_err();
+            assert_eq!((err.0, err.1), (404, "not_found"));
+            assert_eq!(action(&db, &Actor { key: true, ..actor.clone() }, &read).unwrap_err().0, 403);
+        }
+    }
+
+    #[test]
+    fn notification_batch_routes_validate_ids_and_return_counts() {
+        let actor = crate::auth::dev_actor();
+        let mut app = App { db: batch_db(), contract: json!({}), contract_path: String::new(), throttle: Default::default(), files: None };
+        enqueue(&app.db, &actor.name, "own", ("Notice", None, None), None, None).unwrap();
+        for (path, read) in [("/api/v1/notifications/read", 1), ("/api/v1/notifications/clear", 0)] {
+            for body in [json!({}), json!({"ids": []}), json!({"ids": vec!["own"; 1001]}), json!({"ids": ["own", 1]}), json!({"ids": [""]}), json!({"ids": "own"})] {
+                let err = crate::route(&mut app, &actor, "POST", path, &body.to_string()).unwrap_err();
+                assert_eq!((err.0, err.1), (400, "bad_request"));
+            }
+            let body = json!({"ids": vec!["own"; 1000]}).to_string();
+            assert_eq!(crate::route(&mut app, &actor, "POST", path, &body).unwrap(), (200, json!({"unread": 0, "read": read})));
+        }
+    }
 
     #[test]
     fn base64url_round_trips_and_reads_standard_base64() {

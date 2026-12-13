@@ -723,7 +723,7 @@ fn rebase_runner_leaves_the_write_lock_free_while_preparing() {
     let a = propose(app, &left(), None);
     let b = propose(app, &right(), None);
     approve(app, &a, "").unwrap();
-    let lock = std::sync::Mutex::new(());
+    let lock = crate::performance::WriteQueue::default();
     let (entered, preparing) = std::sync::mpsc::channel();
     let (finished, resume) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {

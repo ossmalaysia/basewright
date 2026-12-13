@@ -44,6 +44,7 @@ pub mod related;
 pub mod create_from;
 pub mod remote_access;
 pub mod backups;
+pub mod performance;
 pub mod search;
 pub mod stored_rollups;
 pub mod uploadlink;
@@ -54,6 +55,8 @@ use auth::{Actor, Scope};
 pub use db::Db as Connection;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 pub type ApiErr = (u16, &'static str, String, Option<String>);
 
@@ -1017,10 +1020,30 @@ pub fn work_out(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&s
 /// children (or a `where` on them) never reads a child's stale stored total.
 const ROLLUP_DEPTH: usize = 8;
 
+/// All selected rollups over a child group share the same worked records.
+fn rollup_child_inputs<'a>(computed: &'a Map<String, Value>, only: Option<&BTreeSet<String>>, child: &str, via: &str, cdef: &Value) -> (BTreeSet<String>, Vec<&'a str>) {
+    let mut seeds = BTreeSet::new();
+    let mut filters = Vec::new();
+    for (name, def) in computed {
+        if only.is_some_and(|s| !s.contains(name)) || stored_rollups::is_stored(def) { continue; }
+        let Some(r) = def.get("rollup") else { continue };
+        if r["entity"].as_str() != Some(child) || r["via"].as_str() != Some(via) { continue; }
+        seeds.extend([r["field"].as_str(), r["by"].as_str()].into_iter().flatten().map(String::from));
+        if let Some(src) = r["where"].as_str() {
+            filters.push(src);
+            if let Ok(ast) = keelson_expr::parse(src) {
+                seeds.extend(keelson_expr::paths(&ast).into_iter().filter_map(|p| p.into_iter().next()));
+            }
+        }
+    }
+    (listing::computed_closure(cdef, &seeds).0, filters)
+}
+
 #[allow(clippy::too_many_arguments)]
-fn rollups_at(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&str>, rec: &mut Value, depth: usize, link_depth: usize, only: Option<&std::collections::BTreeSet<String>>) {
+fn rollups_at(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&str>, rec: &mut Value, depth: usize, link_depth: usize, only: Option<&BTreeSet<String>>) {
     let contract = loader.contract;
     let Some(computed) = edef.get("computed").and_then(|c| c.as_object()) else { return };
+    let mut groups = HashMap::new();
     for (name, cdef) in computed {
         if only.is_some_and(|s| !s.contains(name)) { continue; }
         let Some(r) = cdef.get("rollup") else { continue };
@@ -1036,36 +1059,36 @@ fn rollups_at(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&str
         let via = r.get("via").and_then(|e| e.as_str()).unwrap_or("");
         let op = r.get("op").and_then(|e| e.as_str()).unwrap_or("count");
         let field = r.get("field").and_then(|e| e.as_str()).unwrap_or("");
-        let cdef_child = contract.get("entities").and_then(|e| e.get(child)).cloned().unwrap_or(Value::Null);
         let mut values: Vec<f64> = vec![];
         let mut count = 0usize;
         // `latest` / `earliest`: the child with the greatest / least `by` so far (its `by`, id and `field`)
         let by = r.get("by").and_then(|e| e.as_str()).unwrap_or("");
         let mut pick: Option<(Value, String, Value)> = None;
-        if let (Some(id), false) = (id, cdef_child.is_null()) {
-            let child_computed = keelson_engine::Computed::compile(&cdef_child);
+        if let (Some(id), Some(cdef_child)) = (id, contract["entities"].get(child).filter(|d| !d.is_null())) {
+            let (child_only, filters, child_computed, filter_key) = groups.entry((child, via)).or_insert_with(|| {
+                let (child_only, filters) = rollup_child_inputs(computed, only, child, via, cdef_child);
+                let child_computed = keelson_engine::Computed::compile_only(cdef_child, &child_only);
+                let filter_key: Rc<[String]> = filters.iter().map(|f| (*f).into()).collect();
+                (Rc::new(child_only), filters, child_computed, filter_key)
+            });
             // `where` picks the children that count, e.g. only approved leave
-            let filter_src = r.get("where").and_then(|w| w.as_str());
-            let filter = filter_src.map(keelson_expr::parse);
-            // All rollups over this child group share one worked child, including
-            // the union of lookup paths used by their independent filters.
-            let filters: Vec<&str> = computed.iter().filter(|(n, d)| only.is_none_or(|s| s.contains(*n)) && d.pointer("/rollup/entity").and_then(Value::as_str) == Some(child) && d.pointer("/rollup/via").and_then(Value::as_str) == Some(via)).filter_map(|(_, d)| d.pointer("/rollup/where").and_then(Value::as_str)).collect();
+            let filter = r["where"].as_str().map(keelson_expr::parse);
             for (cid, mut c) in loader.children(child, via, id) {
-                let key = (child.to_string(), cid.clone(), depth, link_depth, filters.join("\n"));
+                let key = (child.to_string(), cid.clone(), depth, link_depth, Rc::clone(filter_key), Rc::clone(child_only));
                 let cached = loader.worked.borrow().get(&key).cloned();
                 if let Some(worked) = cached { c = worked; } else {
                     if depth < ROLLUP_DEPTH {
-                        rollups_at(loader, child, &cdef_child, Some(&cid), &mut c, depth + 1, link_depth, None);
+                        rollups_at(loader, child, cdef_child, Some(&cid), &mut c, depth + 1, link_depth, Some(child_only));
                     }
                     if link_depth < lookups::MAX_DEPTH {
-                        loader.attach_for_all(child, &cdef_child, &mut c, link_depth, &filters);
+                        loader.attach_only(child, cdef_child, &mut c, link_depth, Some(child_only), filters);
                     }
-                    child_computed.apply(&cdef_child, &mut c);
+                    child_computed.apply(cdef_child, &mut c);
                     loader.worked.borrow_mut().insert(key, c.clone());
                 }
                 let counts = match &filter {
                     None => true,
-                    Some(Ok(e)) => keelson_expr::eval(e, &keelson_engine::bindings(&cdef_child, &c)) == Ok(Value::Bool(true)),
+                    Some(Ok(e)) => keelson_expr::eval(e, &keelson_engine::bindings(cdef_child, &c)) == Ok(Value::Bool(true)),
                     Some(Err(_)) => false,
                 };
                 if !counts {
@@ -2100,6 +2123,14 @@ pub fn need(actor: &Actor, scope: Scope) -> Result<(), ApiErr> {
     }
 }
 
+fn need_people_owner(actor: &Actor) -> Result<(), ApiErr> {
+    need(actor, Scope::Owner)?;
+    if actor.key {
+        return Err((403, "screen_only", "people and their access can only be changed by a signed-in owner on the screen, not with an API key".into(), None));
+    }
+    Ok(())
+}
+
 /// Every surface (REST, MCP, UI) goes through here: one place for scopes.
 pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str) -> Result<(u16, Value), ApiErr> {
     let full = path;
@@ -2142,6 +2173,14 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         }
         ("POST", ["connectors", ent, action @ ("check" | "sync" | "reread")]) => Ok((200, connectors::service::call(actor, &app.contract, action, Some(ent), &Value::Object(parse_body(if body.trim().is_empty() { "{}" } else { body })?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("GET", ["backups"]) => Ok((200, backups::call(actor, "status", &Value::Null).map_err(|(c, code, m)| (c, code, m, None))?)),
+        ("GET", ["performance"]) => {
+            let mut args = Map::new();
+            let query = full.split_once('?').map(|(_, q)| q).unwrap_or_default();
+            for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+                args.entry(key.into_owned()).or_insert_with(|| Value::String(value.into_owned()));
+            }
+            Ok((200, performance::status(actor, &Value::Object(args), &app.contract)?))
+        }
         ("PUT", ["backups", "settings"]) => Ok((200, backups::call(actor, "settings", &Value::Object(parse_body(body)?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("POST", ["backups", action @ ("run" | "check")]) => Ok((200, backups::call(actor, action, &Value::Object(parse_body(body)?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("POST", ["backups", "r2", action @ ("verify" | "buckets" | "create-bucket")]) => Ok((200, backups::call(actor, action, &Value::Object(parse_body(body)?)).map_err(|(c, code, m)| (c, code, m, None))?)),
@@ -2150,8 +2189,10 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         ("POST", ["backups", "cloudflare", action @ ("start" | "finish" | "disconnect")]) => Ok((200, backups::call(actor, &format!("cloudflare-{action}"), &Value::Object(parse_body(if body.trim().is_empty() { "{}" } else { body })?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         // ---- notifications: the person's own list, and their browsers for Web Push (push.rs)
         ("GET", ["notifications"]) => Ok((200, push::list(&app.db, actor, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
+        ("POST", ["notifications", "read"]) => Ok((200, push::mark_read_many(&app.db, actor, &push::parse_ids(&parse_body(body)?)?)?)),
         ("POST", ["notifications", "read-all"]) => Ok((200, push::mark_read(&app.db, actor, None)?)),
         ("POST", ["notifications", id, "read"]) => Ok((200, push::mark_read(&app.db, actor, Some(id))?)),
+        ("POST", ["notifications", "clear"]) => Ok((200, push::clear_many(&app.db, actor, &push::parse_ids(&parse_body(body)?)?)?)),
         ("POST", ["notifications", "clear-read"]) => Ok((200, push::clear(&app.db, actor, None)?)),
         ("POST", ["notifications", id, "clear"]) => Ok((200, push::clear(&app.db, actor, Some(id))?)),
         ("GET", ["push", "key"]) => Ok((200, push::key_info(&app.db, actor))),
@@ -2183,7 +2224,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((200, json!({ "items": items })))
         }
         ("POST", ["users"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let b = parse_body(body)?;
             let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
             let role = Scope::parse(b.get("role").and_then(|v| v.as_str()).unwrap_or("use")).ok_or((422, "invalid_role", "role must be use, build or owner".to_string(), Some("role".to_string())))?;
@@ -2192,13 +2233,13 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((201, json!({"name": name, "role": role.as_str()})))
         }
         ("DELETE", ["users", name]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             users::remove(&app.db, name).map_err(|e| (422, "cannot_remove", e, None))?;
             audit(&app.db, "_user", name, "remove");
             Ok((200, json!({"removed": name})))
         }
         ("POST", ["users", name, "role"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let b = parse_body(body)?;
             let role = Scope::parse(b.get("role").and_then(|v| v.as_str()).unwrap_or("")).ok_or((422, "invalid_role", "role must be use, build or owner".to_string(), Some("role".to_string())))?;
             users::set_role(&app.db, name, role).map_err(|e| (422, "cannot_change", e, None))?;
@@ -2206,7 +2247,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((200, json!({"name": name, "role": role.as_str()})))
         }
         ("POST", ["users", name, "roles"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let roles = roles_from(&app.contract, &parse_body(body)?)?;
             users::set_roles(&app.db, name, &roles).map_err(|e| (404, "not_found", e, None))?;
             audit(&app.db, "_user", name, &format!("set roles [{}]", roles.join(", ")));
@@ -2323,7 +2364,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((200, access::summary(&app.contract)))
         }
         ("POST", ["users", name, "password"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let b = parse_body(body)?;
             users::set_password(&app.db, name, b.get("password").and_then(|v| v.as_str()).unwrap_or("")).map_err(|e| (422, "invalid_password", e, Some("password".to_string())))?;
             audit(&app.db, "_user", name, "reset password");

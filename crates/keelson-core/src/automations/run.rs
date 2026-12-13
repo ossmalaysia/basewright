@@ -20,9 +20,11 @@ use serde_json::{json, Map, Value};
 /// What one call of the runner did.
 #[derive(Debug, Default, PartialEq)]
 pub struct Slice {
-    /// Runs taken up (finished, failed, retried later or left for another runner).
+    /// Runs attempted, including those that could not be recorded.
     pub ran: usize,
-    /// Runs are still due: call again (after other work).
+    /// Runs finished, failed or rescheduled.
+    pub progressed: usize,
+    /// Runs or clock work are still due.
     pub more: bool,
     /// A run needs file bytes the host must fetch first (Cloudflare R2); it
     /// stays queued and due.
@@ -50,6 +52,7 @@ struct Run {
     record_id: String,
     step: i64,
     attempts: i64,
+    due_at: i64,
     error: Option<String>,
     error_count: i64,
     root: String,
@@ -69,7 +72,8 @@ struct Req {
 
 /// How a run ended this time.
 enum End {
-    Finished,
+    Recorded,
+    Unchanged,
     /// File bytes must be fetched first; the run stays queued.
     Fetch,
 }
@@ -92,18 +96,24 @@ pub fn run_due(app: &App, max_runs: usize, budget_ms: u64) -> Slice {
         if due.is_empty() {
             break;
         }
+        let progressed = slice.progressed;
         for run in due {
             if unix_millis().saturating_sub(start) >= budget_ms {
                 break 'outer;
             }
             slice.ran += 1;
-            if run.fired_by.as_deref() == Some("clock") && !may_start(app, &run, &mut started) {
-                continue;
+            let deferred = if run.fired_by.as_deref() == Some("clock") { defer_busy_clock_run(app, &run, &mut started) } else { None };
+            match deferred.unwrap_or_else(|| run_one(app, run)) {
+                End::Recorded => slice.progressed += 1,
+                End::Unchanged => {}
+                End::Fetch => {
+                    slice.fetch = true;
+                    break 'outer;
+                }
             }
-            if matches!(run_one(app, run), End::Fetch) {
-                slice.fetch = true;
-                break 'outer;
-            }
+        }
+        if slice.progressed == progressed {
+            break;
         }
     }
     crate::set_ctx(&saved.0, &saved.1);
@@ -122,9 +132,8 @@ pub const CLOCK_RUNS_PER_MINUTE: i64 = 100;
 /// rows, however long the history.
 pub const RECENT_CLOCK_RUNS: &str = "SELECT COUNT(*) FROM _automation_runs WHERE automation = ?1 AND updated_at > ?2 AND fired_by = 'clock' AND status != 'queued'";
 
-/// May this run the clock fired start now? If its automation has started its
-/// share this minute, the run waits a minute.
-fn may_start(app: &App, run: &Run, started: &mut std::collections::HashMap<String, i64>) -> bool {
+/// Defers a clock run for a minute once its automation has used its share.
+fn defer_busy_clock_run(app: &App, run: &Run, started: &mut std::collections::HashMap<String, i64>) -> Option<End> {
     let now = unix_millis();
     let n = started.entry(run.automation.clone()).or_insert_with(|| {
         app.db
@@ -135,16 +144,18 @@ fn may_start(app: &App, run: &Run, started: &mut std::collections::HashMap<Strin
             )
             .unwrap_or(0)
     });
-    if *n >= CLOCK_RUNS_PER_MINUTE {
-        let _ = app.db.execute("UPDATE _automation_runs SET due_at = ?2 WHERE id = ?1 AND status = 'queued'", params![run.id, (now + 60_000) as i64]);
-        return false;
+    if *n < CLOCK_RUNS_PER_MINUTE {
+        *n += 1;
+        return None;
     }
-    *n += 1;
-    true
+    Some(recorded(run, app.db.execute(
+        "UPDATE _automation_runs SET due_at = ?2 WHERE id = ?1 AND status = 'queued' AND step = ?3 AND attempts = ?4 AND due_at = ?5",
+        params![run.id, (now + 60_000) as i64, run.step, run.attempts, run.due_at],
+    )))
 }
 
 fn due_runs(app: &App, limit: usize) -> Vec<Run> {
-    let sql = "SELECT id, automation, entity, record_id, step, attempts, error, error_count, root, depth, fired_by, def_hash, named FROM _automation_runs \
+    let sql = "SELECT id, automation, entity, record_id, step, attempts, error, error_count, root, depth, fired_by, def_hash, named, due_at FROM _automation_runs \
                WHERE status = 'queued' AND due_at <= ?1 AND automation NOT IN (SELECT name FROM _automation_settings WHERE paused = 1) \
                ORDER BY due_at, id LIMIT ?2";
     runs_where(app, sql, params![unix_millis() as i64, limit as i64])
@@ -152,7 +163,7 @@ fn due_runs(app: &App, limit: usize) -> Vec<Run> {
 
 /// The queued run with this key, paused or not (a dry run's).
 fn run_by_key(app: &App, key: &str) -> Option<Run> {
-    let sql = "SELECT id, automation, entity, record_id, step, attempts, error, error_count, root, depth, fired_by, def_hash, named FROM _automation_runs WHERE \"key\" = ?1 AND ?2 = ?2";
+    let sql = "SELECT id, automation, entity, record_id, step, attempts, error, error_count, root, depth, fired_by, def_hash, named, due_at FROM _automation_runs WHERE \"key\" = ?1 AND ?2 = ?2";
     runs_where(app, sql, params![key, 0i64]).into_iter().next()
 }
 
@@ -173,6 +184,7 @@ fn runs_where(app: &App, sql: &str, p: Vec<crate::db::Param>) -> Vec<Run> {
             fired_by: r.get(10)?,
             def_hash: r.get(11)?,
             named: r.get::<_, Option<String>>(12)?.and_then(|t| serde_json::from_str::<Map<String, Value>>(&t).ok()).unwrap_or_default(),
+            due_at: r.get(13)?,
         })
     })
     .map(|rows| rows.flatten().collect())
@@ -279,12 +291,12 @@ fn run_steps(app: &App, mut run: Run) -> End {
                 Ok(true) => {}
                 Ok(false) => {
                     let n = app.db.execute(
-                        "UPDATE _automation_runs SET step = ?2, updated_at = ?3 WHERE id = ?1 AND step = ?4 AND status = 'queued'",
-                        params![run.id, i as i64 + 1, crate::now(), i as i64],
+                        "UPDATE _automation_runs SET step = ?2, updated_at = ?3 WHERE id = ?1 AND step = ?4 AND status = 'queued' AND attempts = ?5 AND due_at = ?6",
+                        params![run.id, i as i64 + 1, crate::now(), i as i64, run.attempts, run.due_at],
                     );
                     match n {
                         Ok(1) => {}
-                        Ok(_) => return End::Finished,
+                        Ok(_) => return fail(app, &run, step_not_recorded()),
                         Err(e) => return fail(app, &run, crate::dberr(e)),
                     }
                     run.step = i as i64 + 1;
@@ -309,10 +321,7 @@ fn run_steps(app: &App, mut run: Run) -> End {
         // a notification writes no record: it is queued for the people it names (push.rs)
         if action.get("notify").is_some() {
             if let Err(e) = execute_notify(app, &run, i as i64, def, edef, &rec, action) {
-                return match e.1 {
-                    "run_moved_on" => End::Finished,
-                    _ => fail(app, &run, e),
-                };
+                return fail(app, &run, e);
             }
             run.step = i as i64 + 1;
             continue;
@@ -332,8 +341,6 @@ fn run_steps(app: &App, mut run: Run) -> End {
             Ok(None) => {}
             Err(e) => {
                 return match e.1 {
-                    // another runner made this step: it carries on with the run
-                    "run_moved_on" => End::Finished,
                     "fetch_needed" => End::Fetch,
                     _ => fail(app, &run, e),
                 }
@@ -499,7 +506,7 @@ pub(crate) fn named_move(tdef: &Value, tent: &str, field: &str, cur: &Value, nam
 /// returned as {entity, id}.
 fn execute(app: &App, run: &Run, who: &Actor, step: i64, req: &Req, name: Option<&str>) -> Result<Option<Value>, ApiErr> {
     let db = &app.db;
-    set_chain(Some(Chain { root: run.root.clone(), depth: run.depth, fired_by: run.fired_by.clone() }));
+    set_chain(Some(Chain { run_id: run.id.clone(), root: run.root.clone(), depth: run.depth, fired_by: run.fired_by.clone() }));
     crate::set_ctx(&who.name, &format!("automation run {}", run.id));
     let done = db.transaction(|| -> Result<Option<Value>, ApiErr> {
         let (_, out) = handle(db, &app.contract, who, req.method, &req.path, &req.body.to_string())?;
@@ -511,12 +518,12 @@ fn execute(app: &App, run: &Run, who: &Actor, step: i64, req: &Req, name: Option
         let named_text = if named.is_empty() { None } else { Some(Value::Object(named).to_string()) };
         let n = db
             .execute(
-                "UPDATE _automation_runs SET step = ?2, updated_at = ?3, named = ?5 WHERE id = ?1 AND step = ?4 AND status = 'queued'",
-                params![run.id, step + 1, crate::now(), step, named_text],
+                "UPDATE _automation_runs SET step = ?2, updated_at = ?3, named = ?5 WHERE id = ?1 AND step = ?4 AND status = 'queued' AND attempts = ?6 AND due_at = ?7",
+                params![run.id, step + 1, crate::now(), step, named_text, run.attempts, run.due_at],
             )
             .map_err(crate::dberr)?;
         if n != 1 {
-            return Err((409, "run_moved_on", "another runner already made this step".into(), None));
+            return Err(step_not_recorded());
         }
         Ok(made)
     });
@@ -537,10 +544,13 @@ fn execute_notify(app: &App, run: &Run, step: i64, def: &Value, edef: &Value, re
         deciding.extend(action.get("if").and_then(|c| c.as_str()).map(String::from));
         crate::push::notify_deciding(app, &run.automation, &deciding, &run.entity, edef, rec, action)?;
         let n = db
-            .execute("UPDATE _automation_runs SET step = ?2, updated_at = ?3 WHERE id = ?1 AND step = ?4 AND status = 'queued'", params![run.id, step + 1, crate::now(), step])
+            .execute(
+                "UPDATE _automation_runs SET step = ?2, updated_at = ?3 WHERE id = ?1 AND step = ?4 AND status = 'queued' AND attempts = ?5 AND due_at = ?6",
+                params![run.id, step + 1, crate::now(), step, run.attempts, run.due_at],
+            )
             .map_err(crate::dberr)?;
         if n != 1 {
-            return Err((409, "run_moved_on", "another runner already made this step".into(), None));
+            return Err(step_not_recorded());
         }
         Ok(())
     });
@@ -721,7 +731,7 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
             let msg = format!("stopped: the automations started by one change may make at most {} writes", MAX_WRITES);
             return Err(fail(app, run, (422, "too_many_writes", msg, None)));
         }
-        set_chain(Some(Chain { root: run.root.clone(), depth: run.depth, fired_by: run.fired_by.clone() }));
+        set_chain(Some(Chain { run_id: run.id.clone(), root: run.root.clone(), depth: run.depth, fired_by: run.fired_by.clone() }));
         crate::set_ctx(&who.name, &format!("automation run {}", run.id));
         let done = app.db.transaction(|| -> Result<(), ApiErr> {
             crate::documents::lock_template_writes(&app.db, &app.contract)?;
@@ -783,7 +793,7 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
         };
         match outcome {
             Ok(()) => {}
-            Err(e) if e.1 == "run_moved_on" => return Err(End::Finished),
+            Err(e) if e.1 == "run_moved_on" => return Err(End::Unchanged),
             Err(e) if e.1 == "fetch_needed" => return Err(End::Fetch),
             Err(e) if transient(&e) => return Err(fail(app, run, e)),
             Err(e) => {
@@ -797,7 +807,7 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
                 );
                 match n {
                     // another runner finished this record meanwhile: it carries on with the run
-                    Ok(0) => return Err(End::Finished),
+                    Ok(0) => return Err(End::Unchanged),
                     Ok(_) => {
                         let mut detail = Vec::new();
                         for line in msg.lines() {
@@ -833,21 +843,45 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
     // all done: the run moves on past this action
     let n = app
         .db
-        .execute("UPDATE _automation_runs SET step = ?2, updated_at = ?3 WHERE id = ?1 AND step = ?4 AND status = 'queued'", params![run.id, step + 1, crate::now(), step]);
+        .execute(
+            "UPDATE _automation_runs SET step = ?2, updated_at = ?3 WHERE id = ?1 AND step = ?4 AND status = 'queued' AND attempts = ?5 AND due_at = ?6",
+            params![run.id, step + 1, crate::now(), step, run.attempts, run.due_at],
+        );
     match n {
         Ok(1) => Ok(()),
-        Ok(_) => Err(End::Finished),
+        Ok(_) => Err(fail(app, run, step_not_recorded())),
         Err(e) => Err(fail(app, run, crate::dberr(e))),
     }
 }
 
+fn step_not_recorded() -> ApiErr {
+    (503, "db_error", "the automation step could not be recorded".into(), None)
+}
+
+fn recorded(run: &Run, result: Result<usize, crate::db::DbErr>) -> End {
+    match result {
+        Ok(1) => End::Recorded,
+        Ok(_) => End::Unchanged,
+        Err(e) => {
+            eprintln!("keelson: could not update automation run {}: {}", run.id, e);
+            End::Unchanged
+        }
+    }
+}
+
 fn end(app: &App, run: &Run, status: &str, note: Option<String>) -> End {
-    trace(json!({"kind": "end", "status": status, "note": note}));
-    let _ = app.db.execute(
-        "UPDATE _automation_runs SET status = ?2, error = ?3, updated_at = ?4 WHERE id = ?1 AND status = 'queued' AND step = ?5",
-        params![run.id, status, note.or_else(|| if status == "done" { None } else { run.error.clone() }), crate::now(), run.step],
-    );
-    End::Finished
+    let error = note.clone().or_else(|| if status == "done" { None } else { run.error.clone() });
+    match app.db.execute(
+        "UPDATE _automation_runs SET status = ?2, error = ?3, updated_at = ?4 WHERE id = ?1 AND status = 'queued' AND step = ?5 AND attempts = ?6 AND due_at = ?7",
+        params![run.id, status, error, crate::now(), run.step, run.attempts, run.due_at],
+    ) {
+        Ok(1) => {
+            trace(json!({"kind": "end", "status": status, "note": note}));
+            End::Recorded
+        }
+        Ok(_) => fail(app, run, (503, "db_error", "the automation result could not be recorded".into(), None)),
+        Err(e) => fail(app, run, crate::dberr(e)),
+    }
 }
 
 /// A failed attempt: queued again later for a passing error while retries
@@ -862,14 +896,16 @@ fn fail(app: &App, run: &Run, e: ApiErr) -> End {
         Some(ms) => ("queued", unix_millis() + ms),
         None => ("failed", unix_millis()),
     };
-    let ended = app.db.execute(
-        "UPDATE _automation_runs SET status = ?2, error = ?3, error_count = ?4, attempts = ?5, due_at = ?6, updated_at = ?7 WHERE id = ?1 AND status = 'queued' AND step = ?8",
-        params![run.id, status, msg, count, attempts, due as i64, crate::now(), run.step],
-    );
-    if status == "failed" && matches!(ended, Ok(1)) {
+    // A rolled-back step can leave this exact attempt queued. Record its
+    // failure only if another runner hasn't finished or rescheduled it.
+    let ended = recorded(run, app.db.execute(
+        "UPDATE _automation_runs SET status = ?2, error = ?3, error_count = ?4, attempts = ?5, due_at = ?6, updated_at = ?7 WHERE id = ?1 AND status = 'queued' AND step = ?8 AND attempts = ?9 AND due_at = ?10",
+        params![run.id, status, msg, count, attempts, due as i64, crate::now(), run.step, run.attempts, run.due_at],
+    ));
+    if status == "failed" && matches!(ended, End::Recorded) {
         alert_owners(app, run, &msg, e.1);
     }
-    End::Finished
+    ended
 }
 
 fn run_error(e: &ApiErr) -> String {
@@ -944,6 +980,8 @@ fn try_inner(app: &App, name: &str, id: &str, proposed: bool) -> Result<Value, A
     let ent = entity_of(def).to_string();
     let saved_store = crate::documents::current_store();
     let saved_ctx = crate::ctx();
+    let saved_clock = keelson_engine::clock();
+    crate::set_clock(&app.contract);
     crate::documents::set_store(None);
     TRACE.with(|t| *t.borrow_mut() = Some(vec![]));
     let mut found: Option<Result<Value, ApiErr>> = None;
@@ -974,6 +1012,7 @@ fn try_inner(app: &App, name: &str, id: &str, proposed: bool) -> Result<Value, A
         Err(()) // always undone
     });
     let steps = TRACE.with(|t| t.borrow_mut().take()).unwrap_or_default();
+    keelson_engine::set_clock(saved_clock);
     crate::documents::set_store(saved_store);
     crate::set_ctx(&saved_ctx.0, &saved_ctx.1);
     set_chain(None);

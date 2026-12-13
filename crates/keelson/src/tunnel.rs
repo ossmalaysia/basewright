@@ -398,7 +398,7 @@ mod signals {
         std::thread::spawn(|| loop {
             let sig = CAUGHT.load(Ordering::SeqCst);
             if sig != 0 {
-                eprintln!("keelson: stopping (signal {}); stopping cloudflared", sig);
+                eprintln!("keelson: stopping (signal {})", sig);
                 super::stop();
                 std::process::exit(128 + sig);
             }

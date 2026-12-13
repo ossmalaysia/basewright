@@ -173,6 +173,7 @@ struct Run<'a> {
     settings: Settings,
     yaml: Option<String>,
     contract: Cow<'a, Value>,
+    offset_min: i32,
     clock: &'a dyn Fn() -> i64,
     writes: HashMap<String, usize>,
     expected_create: Option<Event>,
@@ -185,7 +186,8 @@ impl<'a> Run<'a> {
     fn new(app: &'a App, provider: &'a dyn Provider, store: &'a SettingsStore, clock: &'a dyn Fn() -> i64) -> Result<Self, ApiErr> {
         let yaml = crate::changes::read_current_yaml(&app.db).map_err(dberr)?;
         let contract = yaml.as_deref().map(parse_live).transpose()?.map_or(Cow::Borrowed(&app.contract), Cow::Owned);
-        Ok(Self { app, provider, store, settings: store.load()?, yaml, contract, clock, writes: HashMap::new(),
+        let offset_min = crate::timezone_offset(&contract).unwrap_or_default();
+        Ok(Self { app, provider, store, settings: store.load()?, yaml, contract, offset_min, clock, writes: HashMap::new(),
             expected_create: None, deadline: None, calls: 0, requests: Cell::new(0) })
     }
 
@@ -227,7 +229,9 @@ impl<'a> Run<'a> {
                 else { yaml.as_deref().map(parse_live).transpose()?.map_or(Cow::Borrowed(&self.app.contract), Cow::Owned) };
             let rec = load(db, &contract, &row.entity, &row.record)?;
             Ok(desired(db, &contract, &row.entity, &row.calendar, rec, account.address.as_deref(), (self.clock)()) == *want &&
-                contract["app"]["title"] == self.contract["app"]["title"])
+                contract["app"]["title"] == self.contract["app"]["title"] &&
+                (!matches!(want, Desired::Event(event) if !event.all_day) ||
+                    crate::timezone_offset(&contract).unwrap_or_default() == self.offset_min))
         }).map_err(dberr)?
     }
 
@@ -405,7 +409,7 @@ impl<'a> Run<'a> {
         let answer = {
             let allow = || self.allow_request(row, &[event.end]);
             if self.request_ready(row, &[event.end]) {
-                self.provider.create(Destination { account, calendar_id: &calendar, allow_request: Some(&allow) }, &row.tag, &row.transaction_id, &event, title)
+                self.provider.create(Destination { account, calendar_id: &calendar, allow_request: Some(&allow) }, &row.tag, &row.transaction_id, &event, title, self.offset_min)
             } else { Outcome::NotDone { retryable: true, retry_after: None } }
         };
         match answer {
@@ -541,7 +545,7 @@ impl<'a> Run<'a> {
                         remote.guests.iter().find(|g| g.address.eq_ignore_ascii_case(&address))
                             .cloned().unwrap_or_else(|| Guest::new(address))
                     }).collect::<Vec<_>>();
-                    self.provider.update(to, &id, revision, event, &attendees)
+                    self.provider.update(to, &id, revision, event, &attendees, self.offset_min)
                 }
                 Desired::Remove => self.provider.delete(to, &id, revision),
                 _ => unreachable!(),

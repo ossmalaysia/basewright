@@ -136,6 +136,8 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
     if scope >= Scope::Owner {
         t.push(tool("connector_restart_jobs", "Ask the background worker to run a tick now, starting a replacement if the old thread has exited. If a tick is still running, the request waits for it to finish. Check connector_status to see progress.", json!({}), &[], false, false));
         t.push(tool("backup_now", "Run an encrypted backup using saved settings.", json!({}), &[], false, false));
+        t.push(tool("performance_status", "Read ranked screen and server timings and the observed causes of slow moments. Owner scope. Defaults to all retained history, up to 7 days. Use from/to for inclusive app-local dates, period for a rolling range, or the legacy window on its own. Returns the covered UTC bounds and the sort and order used for both rankings.",
+            crate::performance::parameters(), &[], true, false));
         t.push(tool("list_people", "List the accounts that can sign in (admin only, read only): each has name (the sign-in name a `user` field holds), role (its access: use, build or owner), created_at and roles (the app roles from the contract, which decide what records and fields the person can see and change). Roles are changed by an admin in Settings > People, not here and not on a record.", json!({}), &[], true, false));
         t.push(tool("connector_settings", "Update settings for a connector entity. Set send_from to the list of addresses it may send from.",
             json!({"entity": {"type": "string"}, "settings": {"type": "object", "properties": {"send_from": {"type": "array", "items": {"type": "string"}}}}}), &["entity", "settings"], false, false));
@@ -305,6 +307,9 @@ fn get_document(app: &App, actor: &Actor, a: &Value) -> Result<Vec<Value>, Strin
 }
 
 fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, String> {
+    if name == "performance_status" {
+        return crate::performance::status(actor, a, &app.contract).map_err(api_err);
+    }
     if name == "upload_file" {
         return upload_file(app, actor, a);
     }
@@ -700,5 +705,69 @@ pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
         "prompts/list" => ok(guides::prompts(actor)),
         "prompts/get" => guides::get_prompt(app, actor, &params).map_or_else(|(c, m)| err(c, &m), ok),
         _ => err(-32601, &format!("method `{}` not found", method)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn performance_labels_cover_all_listed_mcp_tools() {
+        let contract = crate::changes::parse_and_check(r#"
+app: { title: Performance }
+roles:
+  ops: { title: Operations }
+entities:
+  Widget:
+    fields:
+      name: { type: text }
+    documents:
+      summary:
+        template: "<p>{{ record.name }}</p>"
+  Task:
+    fields:
+      title: { type: text }
+    access:
+      - { roles: [ops], allow: [all] }
+  Mail:
+    source: { connector: microsoft365.mail }
+    fields:
+      message_id: { type: text, from: internet_message_id }
+views:
+  widgets:
+    on: Widget
+    measures: { count: "count()" }
+automations:
+  follow_up:
+    run_as: ops
+    when: { entity: Widget, created: true }
+    do:
+      - create: { entity: Task, data: { title: "'Follow up'" } }
+"#).unwrap();
+
+        for scope in [Scope::Use, Scope::Build, Scope::Owner] {
+            let actor = Actor { via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
+                name: "admin".into(), scope, roles: vec![], all_data: true, key: false };
+            for tool in tools(&actor, &contract) {
+                let name = tool["name"].as_str().unwrap();
+                let label = |arguments| crate::performance::label("POST", "/mcp", Some(&json!({
+                    "method": "tools/call", "params": { "name": name, "arguments": arguments }
+                })), &contract);
+                if name == "performance_status" {
+                    assert_eq!(label(json!({})), None);
+                    continue;
+                }
+                let without_entity = label(json!({})).unwrap_or_else(|| panic!("{scope:?}: missing label for {name}"));
+                assert_eq!(without_entity.name, format!("MCP {name}"), "{scope:?}: {name}");
+                assert_eq!(without_entity.entity, None, "{scope:?}: {name}");
+
+                if tool.pointer("/inputSchema/properties/entity").is_some() {
+                    let with_entity = label(json!({"entity": "Widget"})).unwrap();
+                    assert_eq!(with_entity.name, format!("MCP {name} Widget"), "{scope:?}: {name}");
+                    assert_eq!(with_entity.entity.as_deref(), Some("Widget"), "{scope:?}: {name}");
+                }
+            }
+        }
     }
 }

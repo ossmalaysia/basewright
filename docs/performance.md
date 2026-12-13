@@ -5,6 +5,29 @@ How fast the API is, measured the same way each time with
 numbers before it. Add a new section for each new measurement, newest first;
 keep the old ones.
 
+## 2026-12-12: rollups work out only the child fields they use
+
+**Change.** Each group of rollups over the same child entity and link shares
+the child fields it reads for values, ordering and filters. The engine works
+out those fields and their dependencies, including totals over grandchildren.
+List prefetch follows the same selection and batches the links used by those
+expressions and filters. A read-count test checks that asking for a single
+total skips the grandchild and linked records used only by another total.
+
+**Result.** Median of seven requests on a copy of a working business app
+(release build, development server, Apple M4 Pro, other work running), each
+list asked with its own columns, 50 per page. Every list, record and summary
+answer was compared between the two builds: 2,884 answers, no difference in
+any value.
+
+| List | Before | After |
+|---|---|---|
+| Header with line totals, 88 records | 271 ms | 73 ms |
+| Its lines, 193 records | 171 ms | 37 ms |
+| Second header with line totals, 15 records | 150 ms | 34 ms |
+| Its lines, 29 records | 105 ms | 33 ms |
+| A record showing its parent's total, 9 records | 72 ms | 2 ms |
+
 ## 2026-12-02: lists page in SQL, project fields and batch totals
 
 Measured on Apple M4 Pro (12 cores, 64 GB), macOS 26.5.1 arm64, release

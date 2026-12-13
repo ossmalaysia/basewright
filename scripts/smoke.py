@@ -335,6 +335,7 @@ lines = [json.loads(l) for l in out.stdout.splitlines() if l.strip()]
 check("stdio mcp", len(lines) == 2 and json.loads(lines[1]["result"]["content"][0]["text"])["total"] == 1, out.stderr)
 
 srv.terminate()
+srv.wait(timeout=10)
 
 # --- a fresh server reached from outside (tunnel) cannot be claimed without the console code
 d2 = tempfile.mkdtemp(prefix="keelson-smoke-")
@@ -361,6 +362,7 @@ st, h, body = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "mallory", "
 st, h, body = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "owner", "password": "owner long password", "setup_code": setup_code.lower()}), REMOTE)
 check("owner claims remotely with the console code", st == 201 and "Secure" in h.get("set-cookie", ""))
 srv.terminate()
+srv.wait(timeout=10)
 
 # --- build flow: dev server (live reload, no sign-in) -> diff -> propose to "production" -> admin approves
 def start(args, **kw):
@@ -749,7 +751,8 @@ r = cli("validate", bad); check("matches: a pattern that is not valid is rejecte
 st, h, text = raw("GET", "/healthz"); check("health endpoint", st == 200 and json.loads(text)["ok"] is True)
 open(DEVC, "w").write(NEW)
 raw("GET", "/api/v1/meta")
-srv.terminate(); srv.wait()
+srv.terminate()
+srv.wait(timeout=10)
 
 r = cli("claude-skill", dev_dir); check("claude skill installed into a project", r.returncode == 0 and "keelson propose" in open(os.path.join(dev_dir, ".claude/skills/keelson/SKILL.md")).read())
 open(os.path.join(dev_dir, "AGENTS.md"), "w").write("# Mine\n\nKeep this.\n")
@@ -1057,7 +1060,8 @@ if not PG:
 
 if PG:
     # --- PostgreSQL only: the database holds the app, so the server needs no disk of its own
-    srv.terminate(); srv.wait()
+    srv.terminate()
+    srv.wait(timeout=10)
     empty_dir = tempfile.mkdtemp(prefix="keelson-nodisk-")
     srv = start(["serve", "--contract", os.path.join(empty_dir, "contract.yaml"), *dbargs("main", DB), "--port", str(PORT)])
     st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"}); cookie = hd["set-cookie"].split(";")[0]

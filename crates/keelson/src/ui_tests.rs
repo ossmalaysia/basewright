@@ -18,7 +18,8 @@ fn ui_markdown_fields_render_safely_and_keep_the_source_editable() {
         assert!(markdown.contains(required), "Markdown is missing {required}");
     }
     for wiring in ["td.textContent=mdText(mdParse(s))", "format==='markdown'?mdText(mdParse(s))",
-        "return markdownInput(f,String(val))", "return markdownView(s,f.title||f.label||k)",
+        "return markdownInput(f,String(val))", "readVal(ent,k,f,v,true,inLabel)",
+        "if(f.format==='markdown'&&s)return live?mdRender(mdParse(s)):markdownView(s,f.title||f.label||k)",
         "d.format==='markdown'||", ".field-grid>.field:has(.md-editor){grid-column:1/-1",
         "i.closest('.md-editor')?.querySelector('[data-value=\"edit\"]').click()"] {
         assert!(UI.contains(wiring), "Markdown is missing {wiring}");
@@ -214,7 +215,7 @@ fn ui_primitives_use_tokens_and_no_inline_styles() {
 
 #[test]
 fn ui_component_gallery_is_opt_in() {
-    assert!(UI.contains("if(n==='_gallery'&&ls.get('keelson.dev')==='1'){componentGallery();return}"));
+    assert!(UI.contains("if(n==='_gallery'&&ls.get('keelson.dev')==='1'){screenTiming.open();componentGallery();return}"));
     let pages = UI.split_once("const PAGES=").unwrap().1.split_once(';').unwrap().0;
     assert!(!pages.contains("_gallery"));
     let gallery = UI.split_once("function componentGallery(){").unwrap().1
@@ -255,7 +256,7 @@ fn ui_no_native_dialogs() {
 
 #[test]
 fn ui_overlay_navigation_and_layers() {
-    assert!(UI.contains("history.replaceState(null,'',lastHash);if(leaving)return;if(!await leaveOk())return;dirty=false;location.hash=target"));
+    assert!(UI.contains("screenTiming.cancel();history.replaceState(null,'',lastHash);if(leaving)return;if(!await leaveOk())return;dirty=false;screenTiming.skip(target);location.hash=target"));
     assert!(UI.contains("aria-modal"));
     assert!(UI.contains("el.inert=top?el!==top.el"));
     assert!(UI.contains("e.key==='Tab'"));
@@ -309,6 +310,7 @@ fn ui_list_uses_components_and_keeps_typed_cells() {
     let table = UI.split_once(" table({columns,").unwrap().1.split_once(" pageHeader(").unwrap().0;
     assert!(table.contains("'aria-sort'"));
     assert!(table.contains("'button','th-sort'"));
+    assert!(table.contains("th.title=c.hint;header.setAttribute('aria-description',c.hint)"));
     assert!(table.contains("if(i===0&&onRowHref)"));
     assert!(table.contains("ui.link({href:onRowHref(r)"));
     assert!(table.contains("a.tabIndex=-1"));
@@ -338,9 +340,14 @@ fn ui_record_preserves_read_layout_and_contract_sections() {
     for helper in ["pageHeader", "banner", "field", "actionBar", "formError", "busy"] {
         assert!(record.contains(&format!("ui.{helper}(")), "missing record helper: {helper}");
     }
-    assert!(record.contains("NEG.test(t.title||t.name||'')?'danger-secondary'"));
-    assert!(record.contains("fm.append(g,acts,xb)"));
+    assert!(record.contains("const negative=t=>[t.name,t.title,t.to].some(v=>NEG.test(v||''))"));
+    assert!(record.contains("const danger=negative(t)") && record.contains("kind:danger?'danger-secondary'"));
+    assert!(record.contains("if(modal)fm.append(g,acts)"));
     assert!(record.contains("actions:[acts],form:fm"));
+    assert!(record.contains("const liveFields=live?recordFields("));
+    assert!(record.contains("fm.append(g,xb,liveFields.el)"));
+    assert!(record.contains("ui.headerActions({primary:primaryButton,secondary:[...moveButtons,...tools],overflow:destructive})"));
+    assert!(record.contains("ui.saveBar({save:sv,") && record.contains("fm.append(bar.el)"));
 }
 
 #[test]
@@ -354,7 +361,13 @@ fn ui_record_inputs_and_lines_use_components() {
         assert!(fields.contains(rule), "missing long-text rule: {rule}");
     }
     assert!(UI.contains("readValue(f,picker||i,rec)"), "save the chosen ID, not the search label");
-    assert!(UI.contains("ks.files.filter(x=>x instanceof File)"), "upload dropped files too");
+    let collect = UI.split_once("// what the form sends: the fields that can be changed").unwrap().1
+        .split_once("const fail=er=>").unwrap().0;
+    for wiring in ["const uploaded=new WeakMap()", "async function collect()", "live?liveFields.changedValues()",
+        "if(x instanceof File)", "if(!uploaded.has(x))uploaded.set(x,(await upload(x)).id)",
+        "files.push(uploaded.get(x))", "b[k]=f.multiple?files:files[0]??null"] {
+        assert!(collect.contains(wiring), "missing dropped file upload wiring: {wiring}");
+    }
     assert!(UI.contains("copy.type='button'"), "phone Save must not also submit its clone");
     assert!(UI.contains(".action-bar-more>.btn,.action-bar-more>.menu-wrap{flex:1 1 0;min-width:0}"));
     let lines = UI.split_once("async function linesBox(").unwrap().1
@@ -396,16 +409,18 @@ fn ui_template_preview_uses_its_record_form_and_pdf_components() {
     }
     let form = UI.split_once("async function form(").unwrap().1
         .split_once("function askInputs(").unwrap().0;
-    assert!(form.contains("rec&&!modal&&sources.size?templatePreview("));
-    assert!(form.contains("if(preview)fm.append(preview.card)"));
-    assert!(form.contains("else main.replaceChildren(fm);\n  email?.load();preview?.load();ttl.textContent"));
+    assert!(form.contains("live=!!rec&&!modal"));
+    assert!(form.contains("live&&sources.size?templatePreview(ent,rec):null"));
+    assert!(form.contains("body=liveFields?.main||fm"));
+    assert!(form.contains("if(preview)body.append(preview.card)"));
+    assert!(form.contains("preview?.load()"));
     assert!(form.contains("source?templateSource(v,label.id)"));
     assert!(UI.contains("!x.draft_current&&x.preview_available!==false"));
     assert!(UI.contains("input.wrap='off'"));
     assert!(UI.contains("r.headers.get('Keelson-Warnings')"));
     let pdf = UI.split_once("async function viewPdf(").unwrap().1
         .split_once("function templateSources(").unwrap().0;
-    assert!(pdf.contains("actions:[save,tab,print]"));
+    assert!(pdf.contains("host.append(note,body,ui.toolbar({actions:[save,tab,print]}))"));
     assert!(pdf.contains("if(!body.isConnected)dispose()"));
     assert!(pdf.contains("loading?.destroy()"));
     assert!(UI.contains(".template-preview .toolbar-actions{flex-wrap:wrap;max-width:100%}"));
@@ -420,6 +435,30 @@ fn ui_template_preview_uses_its_record_form_and_pdf_components() {
     assert!(form.contains("def.required||hasFormValue(initialValue(key))"));
     assert!(form.contains("className:'read-section edit-section',open"));
     assert!(form.contains("if(message&&section)section.open=true"));
+}
+
+#[test]
+fn ui_document_preview_footers_use_buttons() {
+    let doc = UI.split_once("function viewDoc(").unwrap().1
+        .split_once("function closeDoc(").unwrap().0;
+    let pdf = UI.split_once("async function viewPdf(").unwrap().1
+        .split_once("function templateSources(").unwrap().0;
+    for (viewer, actions) in [(doc, "actions:[tab,pr]"), (pdf, "actions:[tab,print,save]")] {
+        assert!(!viewer.contains("ui.link("));
+        assert!(viewer.contains(actions), "wrong footer order: {actions}");
+        assert_eq!(viewer.matches("kind:'primary'").count(), 1);
+        // The href button must keep native navigation, including modified clicks.
+        assert!(viewer.contains("tab=ui.button({href:url,label:'Open in new tab',kind:'secondary',icon:'external'});"));
+        assert!(viewer.contains("tab.target='_blank';tab.rel='noopener';"));
+    }
+    assert!(doc.contains("pr=ui.button({label:'Print / Save as PDF',kind:'primary',icon:'print',onClick:"));
+    assert!(pdf.contains("print=ui.button({label:'Print',kind:'secondary',icon:'print',onClick:"));
+    assert!(pdf.contains("save=ui.button({href:url,label:'Download',kind:'primary',icon:'download'});save.download="));
+    let icons = UI.split_once("const ICONS={").unwrap().1.split_once("};").unwrap().0;
+    for icon in ["download:'M", "print:'M"] {
+        assert!(icons.contains(icon), "missing icon: {icon}");
+    }
+    assert!(UI.contains(".dialog-footer>button,.dialog-footer>a.btn{width:100%}"));
 }
 
 #[test]
@@ -509,6 +548,30 @@ fn ui_offers_a_refresh_when_a_newer_screen_or_contract_is_live() {
     // the menu's foot names the contract version; applying or rolling back a change reads it again
     assert!(UI.contains("side.append(foot(me.version,me.contract_version))"));
     assert!(!UI.contains("meta=await api('GET','/meta');show("), "after a change, me is read again too");
+}
+
+#[test]
+fn ui_performance_leads_with_screen_openings_and_shares_the_ranked_list() {
+    let page = UI.split_once("async function performancePage()").unwrap().1.split_once("// workflow-layout:start").unwrap().0;
+    assert!(page.contains("body.replaceChildren(...[since,screens,calls,"));
+    assert_eq!(page.matches("=rankedCard({").count(), 2);
+    for part in ["title:'Slowest screens'", "what:'Screen',count:'Opens'", "what:'What',count:'Calls'", "No screens opened in this period yet.",
+        "limit=20", "ui.listItem({", "ui.table({", " · P50 ", " · P95 ", " · max ", "onRowClick:openDetails",
+        "['last-hour','Last hour']", "['last-24-hours','Last 24 hours']", "periodField(options,period)", "periodDateFields(from,to,",
+        "sumRange(period,calToday(zone,Date.now()))", "calDateSpan(calToday(zone,start),calToday(zone,end))",
+        "Timings are kept for ${s.kept_days} days", "Date.parse(s.since)>start", "periodQuery(period,from,to)",
+        "address.set('sort',sort);address.set('order',order)", "history.replaceState(null,'',hash)", "api('GET','/performance?'+p)",
+        "label:'Sort by'", "['p95:asc','Fastest P95']", "sortable:true", "sort:tableSort,onRowClick:openDetails,onSort:",
+        "['Network',row.network]", "['Server',row.server]", "['Drawing',row.drawing]"] {
+        assert!(page.contains(part), "missing performance UI: {part}");
+    }
+    assert!(!page.contains("ui.segmented"));
+    let collection = UI.split_once("const screenTiming=").unwrap().1.split_once("const can=").unwrap().0;
+    for part in ["requestAnimationFrame(()=>requestAnimationFrame(", "fetch(A+'/performance/screens'", "keepalive:true",
+        "setTimeout(send,10000)", "'pagehide'", "'visibilitychange'", "Server-Timing"] {
+        assert!(collection.contains(part), "missing screen collection: {part}");
+    }
+    assert!(!collection.contains("api("));
 }
 
 #[test]
@@ -918,7 +981,7 @@ fn ui_background_jobs_banner_card_and_record_notice_use_their_scoped_status() {
     let record = UI.split_once("function queuedEmailNotice").unwrap().1.split_once("// The fields a move asks for").unwrap().0;
     for part in ["Waiting · sending stalled", "r.$sending?.stalled_since", "r.$sending.queued_at", "tone:'warning'",
         "can('owner')?['Tell an admin or see '", "if(E.sends&&chip",
-        "if(stageChanged&&!editing&&!dirty&&!overlays.length)", "await openRecord(ent,rec.id,true)"] {
+        "if(stageChanged&&!editing&&!dirty&&!liveFields?.editing()&&!overlays.length){\n    fm.inert=true;try{await openRecord(ent,rec.id,true)}"] {
         assert!(record.contains(part), "missing {part}");
     }
     assert!(UI.contains("if(screen?.queuedEmail)screen.work.request()"));
@@ -931,7 +994,7 @@ fn ui_audit_log_list_is_drawn_after_it_loads() {
     // the Audit log is a list that is not an entity, so that check must let it through
     // (it once stayed on the loading skeleton for good)
     let show = UI.split_once("async function show(").unwrap().1.split_once("// One record on its own page").unwrap().0;
-    assert!(show.contains("if(!p.active()||(n!=='Audit'&&!meta.entities[n]))return;\n render()}"));
+    assert!(show.contains("if(!p.active()||(n!=='Audit'&&!meta.entities[n]))return false;\n return render()}"));
     assert!(!show.contains("if(cur!==n||!meta.entities[n])return;"), "Audit is never stopped by the entity check");
 }
 
@@ -1000,25 +1063,39 @@ fn ui_automations_page_lists_rules_and_failed_runs() {
     assert!(UI.contains("item('Tests',b);if(hasAutos)item('Automations',b)"));
     assert!(UI.contains("hasAutos=((await api('GET','/automations')).items||[]).length>0"));
     let page = UI.split_once("// Build > Automations: which rules have failed").unwrap().1.split_once("// Settings > Connectors:").unwrap().0;
-    for card in ["ui.card({title:'Rules'})", "ui.card({title:'Failed runs'})"] {
-        assert!(page.contains(card), "missing card: {card}");
-    }
+    assert!(page.contains("ui.card({title:'Rules'})") && page.contains("ui.card({title:'Failed runs'})"));
+    assert!(page.contains("page.append(failedCard,rulesCard)"));
     // only the existing REST calls
     for call in ["api('GET','/automations')", "api('GET','/automations/runs?status=failed&limit=100')", "'/automations/runs/'+encodeURIComponent(r.id)+'/retry'", "'/automations/'+encodeURIComponent(r.name)+'/paused',{paused:!r.paused}"] {
         assert!(page.contains(call), "missing REST call: {call}");
     }
-    // both tables turn into cards on a phone
-    assert_eq!(page.matches("cardsOnPhone:true").count(), 2);
-    // the hint, the empty state, the counts and the row actions
-    for words in ["When a rule fails, owners are notified. You can also ask your AI client to check failed rules and propose a fix.", "No rule has failed.", "title:'Done'", "title:'Skipped'", "title:'Failed'", "label:'Try the rule'", "label:'Run again'", "label:r.paused?'Resume':'Pause'", "tone:'danger'"] {
+    assert_eq!(page.matches("ui.el('ul','list test-list'").count(), 2);
+    assert!(!page.contains("ui.table("));
+    // failed runs are readable without opening a row and are shown in API order
+    assert!(page.contains("ui.el('p','field-hint','No rule has failed.')") && page.contains("runs.slice(0,failedShown).map(failedRow)"));
+    assert!(page.contains("r.attempts>1") && page.contains("when(r.updated_at||r.created_at)"));
+    assert!(page.contains("'Showing the newest '+runs.length+' of '+total+'.'") && page.contains("Only an admin can run a rule again or try it on a record."));
+    assert!(page.contains("ui.menu(") && page.contains("label:'More'") && page.contains("label:'Try the rule'"));
+    assert!(page.contains("label:'Run again'") && page.contains("setAttribute('aria-label','Run again on '+recordLabel)"));
+    // rules are folded by default, with an independent search, filter and page size
+    assert!(page.contains("$('details',{className:'test-row'})") && page.contains("d.open=opened.has(r.name)"));
+    assert!(page.contains("d.append(head,ui.el('div','test-row-body'") && page.contains("ui.el('summary','list-item'"));
+    assert!(page.contains("ui.toolbar(") && page.contains("type:'search'") && page.contains("label:'Search rules'"));
+    assert!(page.contains("options:[['all','All'],['failed','Failed'],['paused','Paused']]") && page.contains("[title,trigger,r.name].some("));
+    assert!(page.contains("r.runs?.failed>0?0:r.paused?1:2") && page.contains("rank(a)-rank(b)"));
+    assert!(page.contains("PAGE=10") && page.contains("ui.loadMore({shown:rulesShown") && page.contains("ui.loadMore({shown:failedShown"));
+    assert!(page.contains("querySelectorAll('.test-row>summary')[n]") && page.contains("querySelectorAll('.list-item-title')[n]"));
+    for words in ["ui.el('p','field-hint','When a rule fails, owners are notified. You can also ask your AI client to check failed rules and propose a fix.')", "' with failures, '", "' done, '", "' skipped, '", "' failed'", "' waiting'", "label:'Paused',tone:'warning'", "label:n.failed+' failed',tone:'danger'", "label:r.paused?'Resume':'Pause'"] {
         assert!(page.contains(words), "missing words: {words}");
     }
     // pausing asks first; running again refreshes both cards; errors stay inside the card
     assert!(page.contains("if(!r.paused&&!await ui.confirm(") && page.contains("confirmLabel:'Pause'"));
     assert!(page.contains("await refresh()") && page.contains("rulesEr.append(say(e))") && page.contains("failedEr.append(say(e))"));
-    // Pause, Resume and Run again are the owner's
-    assert!(page.contains("const owner=can('owner')") && page.contains("...(owner?[{key:'act',title:'Actions'}]:[])"));
+    // both rows keep their actions behind the owner check
+    assert!(page.contains("const owner=can('owner')") && page.matches("if(owner){").count() == 2);
     // plain words: a rule by its title, a record by its label, backticks stripped, no internal names as labels
+    assert!(page.contains("r.title&&r.title!==r.name?r.title:r.name.replace(/_/g,' ')") && page.contains("const title=ruleTitle(r)"));
+    assert!(page.contains("title:'Pause “'+title+'”?'"));
     assert!(page.contains("titleOf(r.automation)") && page.contains("lab(r.entity,r.record_id)") && page.contains("replace(/\\x60/g,'')") && page.contains("'Step '+(r.step+1)"));
     for internal in ["title:'automation'", "title:'Trigger'", "title:'Entity'", "title:'Status'", "title:'record_id'"] {
         assert!(!page.contains(internal), "an internal name as a label: {internal}");
@@ -1117,10 +1194,11 @@ fn ui_honours_a_connector_entitys_marks() {
 fn ui_calendar_views_have_their_own_route_and_use_the_view_endpoint() {
     assert!(UI.contains("summaryViews=views.filter(v=>!v.layout)"));
     assert!(UI.contains("calendarViews=views.filter(v=>v.layout==='calendar')"));
-    let route = UI.split_once("async function route(){").unwrap().1.split_once("function firstEntity()").unwrap().0;
-    let calendar = route.find("if(n==='Calendar'&&id){const view=calendarViews.find(v=>v.name===id);if(view){await calendarPage(view,q);return}}").unwrap();
-    assert!(calendar < route.find("if(!meta.entities[n])").unwrap());
-    assert!(route.contains("if(id)return openRecord(n,id==='new'?null:id)"));
+    let route = UI.split_once("async function route(").unwrap().1.split_once("function firstEntity()").unwrap().0;
+    let calendar = route.find("n==='Calendar'&&id&&calendarViews.find(v=>v.name===id)").unwrap();
+    assert!(calendar < route.find("Object.hasOwn(meta.entities,n)").unwrap());
+    assert!(route.contains("view?calendarPage(view,q)"));
+    assert!(route.contains("id?openRecord(n,id==='new'?null:id)"));
     let nav = UI.split_once("function nav(){").unwrap().1.split_once("// Lists come one page").unwrap().0;
     assert!(nav.contains("current:v===currentCal") && nav.contains("holds(x.items)"));
     assert!(nav.contains("if(!holds(tree,v.on))calItem(v,side)"));
@@ -1179,9 +1257,12 @@ fn ui_summaries_use_views_and_record_lists_only() {
     assert_eq!(UI.matches("api('GET','/views')").count(), 1);
     let page = UI.split_once("async function summariesPage(){").unwrap().1
         .split_once("async function backupsPage(){").unwrap().0;
-    for helper in ["pageHeader", "input", "field", "card", "table", "sheet", "skeleton", "banner"] {
+    for helper in ["pageHeader", "card", "table", "sheet", "skeleton", "banner"] {
         assert!(page.contains(&format!("ui.{helper}(")), "{helper}");
     }
+    let period = UI.split_once("const periodField=").unwrap().1.split_once("function periodQuery(").unwrap().0;
+    assert!(period.contains("ui.field({label:'Period',control:ui.select("));
+    assert_eq!(period.matches("ui.input({type:'date'").count(), 2);
     assert!(page.contains("cardsOnPhone:true"));
     assert!(page.contains("filter(m=>!m.hidden)"));
     assert!(page.contains("JSON.stringify(r[g]??null)"));
@@ -1207,7 +1288,9 @@ fn ui_summaries_use_views_and_record_lists_only() {
     assert!(!page.contains("'None'"));
     // the period bar shows only when a view has a date, and says which ones it bounds
     assert!(page.contains("summaryViews.filter(v=>v.date)"));
-    assert!(page.contains("label:'From',control:from") && page.contains("label:'To',control:to"));
+    assert!(page.contains("periodField(summaryPeriods,period)"));
+    assert!(page.contains("sumRange(name,calToday(meta.app?.timezone||'UTC',Date.now()))"));
+    assert!(UI.contains("label:'From',control:start") && UI.contains("label:'To',control:end"));
     assert!(page.contains("go('#/Summaries'"));
     assert!(page.contains("if(v.date)"));
     assert!(page.contains("liveScreen(summaryViews.map(v=>v.on),30000,true)"));

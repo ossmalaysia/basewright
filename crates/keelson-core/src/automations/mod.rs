@@ -202,6 +202,7 @@ pub struct Event {
 /// The run a write is made by, so the runs it fires continue its chain.
 #[derive(Clone, Debug)]
 pub struct Chain {
+    pub run_id: String,
     pub root: String,
     pub depth: i64,
     /// The person whose change started the chain.
@@ -322,7 +323,7 @@ fn queue(db: &Connection, contract: &Value, ev: &Event) -> Result<(), ApiErr> {
     let chain = CHAIN.with(|c| c.borrow().clone());
     for (name, def) in all(contract) {
         if entity_of(def) == ev.entity && clock::date_trigger(def).is_some() {
-            clock::on_write(db, contract, name, def, ev)?;
+            clock::on_write(db, contract, name, def, ev, chain.as_ref())?;
             continue;
         }
         if entity_of(def) != ev.entity || !trigger(def).map(|t| fires(edef, &t, ev)).unwrap_or(false) || paused(db, name) {

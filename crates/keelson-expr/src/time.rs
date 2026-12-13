@@ -165,9 +165,14 @@ fn fmt_utc(secs: i64) -> String {
     format!("{}T{:02}:{:02}:{:02}Z", fmt_date(days), sod / 3600, sod % 3600 / 60, sod % 60)
 }
 
+/// UTC seconds at the start of a civil day in a fixed-offset timezone.
+pub fn local_day_start(days: i64, offset_min: i32) -> i64 {
+    days * 86400 - i64::from(offset_min) * 60
+}
+
 fn utc_seconds(s: &str) -> Option<i64> {
     let p = parse(s.trim())?;
-    Some(p.days * 86400 + p.secs? - i64::from(p.offset?) * 60)
+    Some(local_day_start(p.days, p.offset?) + p.secs?)
 }
 
 /// A datetime as Keelson stores it: UTC, `YYYY-MM-DDTHH:MM:SSZ`. Takes ISO

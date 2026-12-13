@@ -1,6 +1,6 @@
 // `list_people` (MCP) and GET /api/v1/users: an account's app roles are readable only by an admin
 // (owner scope), whoever asks and however (a key, a person through MCP); never a password hash.
-use keelson_core::{auth::{Actor, Scope, Via}, users, App};
+use keelson_core::{auth::{self, Actor, Scope, Via}, route, users, App};
 use serde_json::json;
 
 fn app() -> App {
@@ -38,5 +38,35 @@ fn list_people_is_for_admins_only_and_gives_roles() {
             }
             assert!(!text.contains("Long-enough-pass-1") && !text.contains("$argon") && !text.contains("hash"), "{text}");
         }
+    }
+}
+
+#[test]
+fn people_writes_require_a_signed_in_owner() {
+    let mut app = app();
+    users::create(&app.db, "root", "a long root password", Scope::Owner).unwrap();
+    let token = users::start_session(&app.db, "root").unwrap();
+    let owner = users::session(&app.db, &token).unwrap();
+    let secret = auth::create(&app.db, "owner-key", Scope::Owner, &[]).unwrap();
+    let key = auth::authenticate(&app.db, Some(&secret)).unwrap();
+
+    let (status, body) = route(&mut app, &key, "GET", "/api/v1/users", "").unwrap();
+    assert_eq!(status, 200);
+    assert!(body["items"].as_array().unwrap().iter().any(|u| u["name"] == "ali" && u["roles"] == json!(["engineer"])));
+
+    for (method, path, body, status) in [
+        ("POST", "/api/v1/users", r#"{"name":"bea","password":"a long bea password","role":"owner"}"#, 201),
+        ("POST", "/api/v1/users/ali/role", r#"{"role":"owner"}"#, 200),
+        ("POST", "/api/v1/users/ali/roles", r#"{"roles":["admin"]}"#, 200),
+        ("POST", "/api/v1/users/ali/password", r#"{"password":"a new long password"}"#, 200),
+        ("DELETE", "/api/v1/users/ali", "", 200),
+    ] {
+        let error = route(&mut app, &key, method, path, body).unwrap_err();
+        assert_eq!((error.0, error.1, error.2.as_str(), error.3), (
+            403, "screen_only",
+            "people and their access can only be changed by a signed-in owner on the screen, not with an API key",
+            None,
+        ), "{method} {path}");
+        assert_eq!(route(&mut app, &owner, method, path, body).unwrap().0, status, "{method} {path}");
     }
 }

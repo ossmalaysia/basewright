@@ -69,9 +69,10 @@ pub trait Provider: Send + Sync {
     fn list_calendars(&self, account: &Account) -> Outcome<Vec<Choice>>;
     fn find_by_tag(&self, to: Destination<'_>, tag: &str) -> Outcome<Option<RemoteEvent>>;
     fn get(&self, to: Destination<'_>, id: &str) -> Outcome<RemoteEvent>;
-    fn create(&self, to: Destination<'_>, tag: &str, transaction_id: &str, event: &Event, app_title: &str) -> Outcome<RemoteEvent>;
+    /// The app's fixed offset in minutes is available when formatting event times.
+    fn create(&self, to: Destination<'_>, tag: &str, transaction_id: &str, event: &Event, app_title: &str, offset_min: i32) -> Outcome<RemoteEvent>;
     /// Replace all managed fields and the guest list. Leave other fields alone.
-    fn update(&self, to: Destination<'_>, id: &str, revision: Option<&str>, event: &Event, guests: &[Guest]) -> Outcome<()>;
+    fn update(&self, to: Destination<'_>, id: &str, revision: Option<&str>, event: &Event, guests: &[Guest], offset_min: i32) -> Outcome<()>;
     fn delete(&self, to: Destination<'_>, id: &str, revision: Option<&str>) -> Outcome<()>;
 }
 

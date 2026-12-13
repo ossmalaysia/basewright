@@ -174,6 +174,127 @@ fn a_page_of_rollups_reads_children_in_one_query() {
     assert_eq!(counts,vec![3,3,3]);
 }
 
+#[test]
+fn projected_rollups_match_full_rollups_over_the_same_children() {
+    let (db, c) = open(r#"
+entities:
+  Batch:
+    fields:
+      rate: {type: number}
+    computed:
+      line_count: {type: number, rollup: {entity: Line, via: mirror, op: count}}
+      extra_total: {type: number, rollup: {entity: Line, via: alternate, op: sum, field: extra}}
+      total: {type: number, rollup: {entity: Line, via: batch, op: sum, field: amount, where: "tag.enabled && eligible"}}
+      latest: {type: number, rollup: {entity: Line, via: batch, op: latest, field: amount, by: priority, where: "gate.enabled"}}
+      earliest: {type: number, rollup: {entity: Line, via: batch, op: earliest, field: amount, by: priority, where: "gate.enabled"}}
+  Line:
+    fields:
+      batch: {type: ref, entity: Batch}
+      mirror: {type: ref, entity: Batch}
+      alternate: {type: ref, entity: Batch}
+      qty: {type: number}
+      tag: {type: ref, entity: Switch}
+      gate: {type: ref, entity: Switch}
+      addon: {type: ref, entity: Addon}
+    computed:
+      part_total: {type: number, rollup: {entity: Part, via: line, op: sum, field: doubled}}
+      z_base: {type: number, expr: "qty * batch.rate"}
+      amount: {type: number, expr: "z_base + part_total"}
+      priority: {type: number, expr: "-qty"}
+      eligible: {type: bool, expr: "qty > 1"}
+      extra: {type: number, expr: "addon.value"}
+  Part:
+    fields:
+      line: {type: ref, entity: Line}
+      qty: {type: number}
+    computed:
+      doubled: {type: number, expr: "qty * 2"}
+  Switch:
+    fields:
+      enabled: {type: bool}
+  Addon:
+    fields:
+      value: {type: number}
+"#);
+    let insert = |ent, id, data: Value| crate::test_support::insert_raw(&db, ent, id, Some("x"), Some("x"), &data.to_string());
+    insert("Batch", "batch", json!({"rate": 3}));
+    insert("Switch", "on", json!({"enabled": true}));
+    insert("Switch", "off", json!({"enabled": false}));
+    insert("Addon", "addon", json!({"value": 4}));
+    for (id, qty, part, tag, gate) in [("a", 2, 2, "on", "on"), ("b", 5, 4, "off", "on"), ("c", 1, 10, "on", "off")] {
+        insert("Line", id, json!({"batch": "batch", "mirror": "batch", "alternate": "batch", "qty": qty,
+            "tag": tag, "gate": gate, "addon": "addon", "z_base": -1, "part_total": -1}));
+        insert("Part", id, json!({"line": id, "qty": part}));
+    }
+
+    let e = &c["entities"]["Batch"];
+    let list = |q| listing::list(&db, &c, &root(), "Batch", e, q).unwrap()["items"][0].clone();
+    let full = list("");
+    assert_eq!(full["extra_total"], json!(12.0), "the same children were counted through another link first");
+    let query = "fields=line_count,total,latest,earliest";
+    let narrow = list(query);
+    let record = keelson_core::get_one(&db, "Batch", "batch").unwrap();
+    assert_eq!(keelson_core::fresh(&db, &c, "Batch", e, record.clone()), full);
+    let single = listing::get_one_shown(&db, &c, &root(), "Batch", e, record, query).unwrap();
+    assert_eq!(single, narrow);
+    for (field, expected) in [("line_count", json!(3)), ("total", json!(10.0)), ("latest", json!(10)), ("earliest", json!(23))] {
+        assert_eq!(narrow[field], expected, "{field}");
+        assert_eq!(narrow[field], full[field], "{field}");
+    }
+}
+
+#[test]
+fn projected_rollups_skip_reads_for_unused_child_expressions() {
+    let (db, c) = open(r#"
+entities:
+  Batch:
+    fields:
+      title: {type: text}
+    computed:
+      total: {type: number, rollup: {entity: Line, via: batch, op: sum, field: qty}}
+      extra: {type: number, rollup: {entity: Line, via: batch, op: sum, field: extra}}
+  Line:
+    fields:
+      batch: {type: ref, entity: Batch}
+      qty: {type: number}
+      addon: {type: ref, entity: Addon}
+    computed:
+      part_total: {type: number, rollup: {entity: Part, via: line, op: sum, field: qty}}
+      extra: {type: number, expr: "part_total + addon.value"}
+  Part:
+    fields:
+      line: {type: ref, entity: Line}
+      qty: {type: number}
+  Addon:
+    fields:
+      value: {type: number}
+"#);
+    let insert = |ent, id, data| crate::test_support::insert_raw(&db, ent, id, Some("x"), Some("x"), data);
+    insert("Batch", "batch", r#"{"title":"Batch"}"#);
+    insert("Line", "line", r#"{"batch":"batch","qty":4,"addon":"addon"}"#);
+    insert("Part", "part", r#"{"line":"line","qty":5}"#);
+    insert("Addon", "addon", r#"{"value":7}"#);
+    let e = &c["entities"]["Batch"];
+    let list = |q| {
+        let before = db.reads();
+        let row = listing::list(&db, &c, &root(), "Batch", e, q).unwrap()["items"][0].clone();
+        (row, db.reads().rows - before.rows)
+    };
+    let (narrow, rows) = list("fields=total");
+    assert_eq!(narrow["total"], json!(4.0));
+    assert_eq!(rows, 3, "count, batch and line only");
+    let (full, rows) = list("");
+    assert_eq!(full["total"], narrow["total"]);
+    assert_eq!(full["extra"], json!(12.0));
+    assert_eq!(rows, 5, "also reads the part and addon");
+
+    let record = keelson_core::get_one(&db, "Batch", "batch").unwrap();
+    let before = db.reads();
+    let single = listing::get_one_shown(&db, &c, &root(), "Batch", e, record, "fields=total").unwrap();
+    assert_eq!(single, narrow);
+    assert_eq!(db.reads().rows - before.rows, 1, "reads just the line on a single-record projection");
+}
+
 // T17
 #[test]
 fn sort_indexes_follow_the_contract() {

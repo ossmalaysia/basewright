@@ -431,10 +431,11 @@ fn backup_retries_pending_notifications_during_the_wait() {
 fn backup_write_queue_only_exempts_single_backup_mcp_calls_and_backup_routes() {
     use keelson_core::http::Request;
     let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"backup_now"}}"#;
-    let queued = |method: &str, path: &str, body: &str| crate::needs_write_queue(&Request {
-        method: method.into(), path: path.into(), query: String::new(), body: body.as_bytes().into(),
-        headers: vec![], peer_loopback: true, peer_ip: None,
-    });
+    let queued = |method: &str, path: &str, body: &str| {
+        let request = Request { method: method.into(), path: path.into(), query: String::new(), body: body.as_bytes().into(),
+            headers: vec![], peer_loopback: true, peer_ip: None };
+        crate::needs_write_queue(&request, crate::parse_mcp(&request).as_ref())
+    };
     for (method, path, body) in [("GET", "/api/v1/things", ""), ("HEAD", "/", ""), ("POST", "/api/v1/remote-access/quick", "{}"),
         ("POST", "/api/v1/backups/run", "{}"), ("PUT", "/api/v1/backups/settings", "{}"), ("POST", "/mcp", call)] {
         assert!(!queued(method, path, body), "{method} {path}");

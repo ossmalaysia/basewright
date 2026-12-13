@@ -1,5 +1,5 @@
 use super::*;
-use crate::{auth::{Actor, Scope, Via}, db::{self, Backend, Cell, DbErr, Dialect, Param, Row}, params, App};
+use crate::{auth::{Actor, Scope, Via}, db::{self, test_sqlite::Sqlite}, params, App};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -48,54 +48,6 @@ entities:
         show_as: "if(booking.status == 'HELD', 'tentative', 'busy')"
         attendee: "if(booking.status == 'CONFIRMED', trainer, null)"
 "#;
-
-struct Sqlite(rusqlite::Connection);
-
-fn db_error(e: rusqlite::Error) -> DbErr {
-    DbErr { message: e.to_string(), no_rows: false }
-}
-
-fn bind(p: &Param) -> rusqlite::types::Value {
-    use rusqlite::types::Value as Sql;
-    match p {
-        Param::Null => Sql::Null,
-        Param::Int(n) => Sql::Integer(*n),
-        Param::Text(t) => Sql::Text(t.clone()),
-    }
-}
-
-impl Backend for Sqlite {
-    fn dialect(&self) -> Dialect { Dialect::Sqlite }
-    fn execute(&self, sql: &str, p: &[Param]) -> Result<usize, DbErr> {
-        self.0.execute(sql, rusqlite::params_from_iter(p.iter().map(bind))).map_err(db_error)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), DbErr> {
-        self.0.execute_batch(sql).map_err(db_error)
-    }
-    fn query(&self, sql: &str, p: &[Param]) -> Result<Vec<Row>, DbErr> {
-        use rusqlite::types::ValueRef;
-        let mut s = self.0.prepare(sql).map_err(db_error)?;
-        let cols = s.column_count();
-        let rows = s.query_map(rusqlite::params_from_iter(p.iter().map(bind)), |r| {
-            let mut cells = vec![];
-            for i in 0..cols {
-                cells.push(match r.get_ref(i)? {
-                    ValueRef::Integer(n) => Cell::Int(n),
-                    ValueRef::Real(n) => Cell::Real(n),
-                    ValueRef::Text(b) => Cell::Text(String::from_utf8_lossy(b).into_owned()),
-                    _ => Cell::Null,
-                });
-            }
-            Ok(Row(cells))
-        }).map_err(db_error)?;
-        rows.map(|r| r.map_err(db_error)).collect()
-    }
-    fn transactional(&self) -> bool { true }
-    fn begin_read(&self) -> Result<(), DbErr> { self.execute_batch("BEGIN") }
-    fn begin(&self) -> Result<(), DbErr> { self.execute_batch("BEGIN IMMEDIATE") }
-    fn commit(&self) -> Result<(), DbErr> { self.execute_batch("COMMIT") }
-    fn rollback(&self) -> Result<(), DbErr> { self.execute_batch("ROLLBACK") }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Call {
@@ -213,7 +165,7 @@ impl Provider for Fake {
     fn get(&self, to: Destination<'_>, id: &str) -> Outcome<RemoteEvent> {
         self.perform("get", to, id, |s| s.events.get(&remote_key(to, id)).map(|(_, e)| Outcome::Done(e.clone())).unwrap_or(Outcome::Gone))
     }
-    fn create(&self, to: Destination<'_>, tag: &str, transaction_id: &str, event: &Event, title: &str) -> Outcome<RemoteEvent> {
+    fn create(&self, to: Destination<'_>, tag: &str, transaction_id: &str, event: &Event, title: &str, _offset_min: i32) -> Outcome<RemoteEvent> {
         assert_eq!(title, self.app_title);
         self.perform("create", to, transaction_id, |s| {
             let remote = RemoteEvent { id: format!("event-{transaction_id}"), revision: None, event: event.clone(), guests: event.attendee.iter().map(Guest::new).collect() };
@@ -221,7 +173,7 @@ impl Provider for Fake {
             Outcome::Done(remote)
         })
     }
-    fn update(&self, to: Destination<'_>, id: &str, revision: Option<&str>, event: &Event, guests: &[Guest]) -> Outcome<()> {
+    fn update(&self, to: Destination<'_>, id: &str, revision: Option<&str>, event: &Event, guests: &[Guest], _offset_min: i32) -> Outcome<()> {
         self.perform("update", to, id, |s| {
             let Some((_, old)) = s.events.get_mut(&remote_key(to, id)) else { return Outcome::Gone };
             if revision.is_some() && revision != old.revision.as_deref() { return Fault::Failure { wait: None, retry: true }.answer(); }
@@ -1103,7 +1055,7 @@ fn portal_training_bookings_push_only_active_training_days() {
     f.configure(true);
     f.put("Customer", "customer", json!({"name":"Example Works","customer_code":"EXW"}));
     f.put("Quotation", "quote", json!({"customer":"customer","status":"ISSUED"}));
-    f.put("Trainer", "trainer", json!({"name":"Example Trainer","email":OLD}));
+    f.put("Trainer", "trainer", json!({"name":"Example Trainer","email":OLD,"kind":"STAFF"}));
     f.put("TrainingSession", "leave", json!({"trainer":"trainer","kind":"LEAVE","status":"ACTIVE","day":"2027-01-09","morning":"BOOKED"}));
     let admin = Actor { name: "admin".into(), roles: vec!["admin".into()], ..actor(Scope::Owner, Via::Screen, false) };
     for (id, day) in [("complete", "2027-01-10"), ("cancel", "2027-01-11"), ("release", "2027-01-12")] {
@@ -1111,10 +1063,15 @@ fn portal_training_bookings_push_only_active_training_days() {
         f.put("TrainingSession", id, json!({"booking":id,"trainer":"trainer","kind":"TRAINING","status":"ACTIVE","day":day,"morning":"BOOKED"}));
         f.tick();
         f.calls(&["find","create"]);
-        let event = storage::live(&f.app.db, "TrainingSession", id, NAME).unwrap().unwrap().last_sent.unwrap();
+        let row = storage::live(&f.app.db, "TrainingSession", id, NAME).unwrap().unwrap();
+        let event = row.last_sent.unwrap();
         assert_eq!(event.title, format!("[Hold] {TITLE}"));
         assert_eq!(event.show_as, ShowAs::Tentative);
-        assert_eq!(event.attendee, None);
+        assert_eq!(event.attendee.as_deref(), Some(OLD));
+        let remote = f.fake().state.lock().unwrap();
+        let key = (ACCOUNT.into(), "original".into(), row.provider_id.unwrap());
+        assert_eq!(remote.events[&key].1.guests, [Guest::new(OLD)]);
+        drop(remote);
         assert_eq!(event.location.as_deref(), Some("Online"));
         assert_eq!(event.end - event.start, 4 * 60 * MIN);
         let path = format!("/api/v1/records/TrainingBooking/{id}");
@@ -1154,6 +1111,23 @@ fn portal_training_bookings_push_only_active_training_days() {
         }
     }
     assert!(storage::live(&f.app.db, "TrainingSession", "leave", NAME).unwrap().is_none());
+
+    f.put("Trainer", "partner", json!({"name":"Partner Trainer","email":NEW,"kind":"PARTNER"}));
+    f.put("TrainingBooking", "partner", json!({"title":TITLE,"customer":"customer","quotation":"quote","status":"HELD","mode":"VIRTUAL"}));
+    f.put("TrainingSession", "partner", json!({"booking":"partner","trainer":"partner","kind":"TRAINING","status":"ACTIVE","day":"2027-01-13","morning":"BOOKED"}));
+    f.tick();
+    f.calls(&["find","create"]);
+    let row = storage::live(&f.app.db, "TrainingSession", "partner", NAME).unwrap().unwrap();
+    assert_eq!(row.last_sent.unwrap().attendee, None);
+    let key = (ACCOUNT.into(), "original".into(), row.provider_id.unwrap());
+    assert!(f.fake().state.lock().unwrap().events[&key].1.guests.is_empty());
+
+    crate::route(&mut f.app, &admin, "PATCH", "/api/v1/records/TrainingBooking/partner", r#"{"status":"CONFIRMED"}"#).unwrap();
+    f.tick();
+    f.calls(&["get","update"]);
+    let row = storage::live(&f.app.db, "TrainingSession", "partner", NAME).unwrap().unwrap();
+    assert_eq!(row.last_sent.unwrap().attendee.as_deref(), Some(NEW));
+    assert_eq!(f.fake().state.lock().unwrap().events[&key].1.guests, [Guest::new(NEW)]);
 }
 
 #[test]
