@@ -10,6 +10,22 @@
   },
   "releases": [
     {
+      "version": "0.0.13",
+      "date": "2026-12-13",
+      "summary": "Screens that update by themselves, links that open in the installed app, an accounting template, and AI agents that give new fields a proper type.",
+      "changes": [
+        "**Open screens update by themselves.** A change made by anyone, on the screen or over the API or MCP, shows on an open list, Approvals, Summaries or Notifications without a refresh. An open record shows \"This record has new information\" with a **Load latest** button, and a form being edited keeps what was typed. New endpoints: `GET /api/v1/live` and `GET /api/v1/live/stream` (server-sent events). If the stream is blocked, and on the Cloudflare Worker, pages check every few seconds instead.",
+        "API keys can no longer mark or clear a person's notifications.",
+        "**Links open in the installed app.** With the screen installed as an app in desktop Chrome, a link to a record opens in the app, reusing the open window, and asks first when there is unsaved work. A browser tab offers an **Open in the app** button. The app also installs behind a sign-in gate such as Cloudflare Access.",
+        "**Related lists show names, not ids**, also when the page first opens.",
+        "A record page leaves out related sections with no records, and one loading card stands for the whole block, so empty sections no longer flash and vanish.",
+        "**AI agents give new fields a proper type.** The build guide has a new section, \"Choosing a new field's type and rules\": `enum` for a set of choices, `ref` for a link, `money`, `number` with a range, `date`/`datetime`, `email`/`phone`/`url`, `bool` or a computed value, plus `required`, `unique`, `searchable`, `read`/`write` roles and invariants. `text` is kept for free words. The MCP instructions point agents to it.",
+        "`validate_change` and `propose_change` list a new `text` field under `impact` when its name suggests another type, such as \"Deal.status is text, but its name suggests a fixed set of choices: use enum\". It is a warning only and never blocks a proposal; text fields already in the live contract show under `already_true`.",
+        "**Accounting template** (`templates/accounting`): double-entry accounting for a Malaysian SME, with a chart of accounts, SST tax codes, invoices, credit and debit notes, bills, receipts, payments with approval, bank reconciliation, journals and monthly periods. Its summaries give the trial balance, P&L, balance sheet, ageing and SST, and it makes tax invoices, official receipts and payment vouchers as PDFs.",
+        "Checking a contract whose moves make records (`creates:`) is much faster: about 0.2 seconds instead of 10 for the accounting template, measured on a release build."
+      ]
+    },
+    {
       "version": "0.0.12",
       "date": "2026-12-11",
       "summary": "Security and correctness fixes for what 0.0.11 added: moves that make records, running totals, barcodes and the warehouse template. Update if you use any of them.",

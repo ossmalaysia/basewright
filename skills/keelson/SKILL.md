@@ -141,6 +141,8 @@ keelson user list
       what you will extend, what is new and why, and what happens to the
       records already there.
 
+   If the plan adds fields, follow [Choosing a new field's type and rules](#choosing-a-new-fields-type-and-rules).
+
 3. **Check it loaded.** After every edit:
 
    ```bash
@@ -407,6 +409,29 @@ AI has to guess its keys.
 | a technical value people rarely need (an outside system's id, a reference used by an integration) | a plain field in a `folded: true` section | mixed in with the business fields |
 | long or multi-line text (notes, terms) | `text`; the record view shows it full width with its line breaks | split into several fields |
 | a list of a few plain words (tags) | a child entity, one record per tag (an `enum` or a `ref`); or one comma-separated text field when nothing filters on them | a JSON array |
+
+### Choosing a new field's type and rules
+
+Never default a new field to `text`. Choose the type based on what the value represents.
+
+- Use `enum` with `values` and a `default` for a known set of choices such as status, stage, type, category, priority or source. Use a `ref` to a small entity for choices people add themselves.
+- Use `ref` with `entity` for a link to another record. Use `user` for a sign-in account.
+- Use `money` with `currency` for a price, cost, fee or total.
+- Use `number` with a range invariant for counts, quantities, percentages and rates. For example, `qty > 0` or `discount >= 0 && discount <= 100`.
+- Use `date` or `datetime` for a due date, start date, expiry or the moment something was sent. To stamp new records, use `default: today` on a `date` or `default: now` on a `datetime`.
+- Use `email`, `phone` or `url` for email addresses, phone numbers or web addresses.
+- Use `bool` with a `default` for yes/no values.
+- Define values worked out from other fields under `computed` and never store them as fields.
+
+For each new field, decide which rules apply.
+
+- Set `required: true` when a record makes no sense without the value. Give it a `default` if existing records need one.
+- Use `unique: true` for codes or numbers that must not repeat, or entity-level `unique: [a, b]` when a combination must be unique. Use `searchable: true` for fields people look up.
+- Set field `read:` and `write:` roles for costs, margins, internal information and personal data.
+- Use an invariant with a plain-language `message` for rules between fields.
+- Keep `text` for free words such as names, notes, descriptions and addresses. Say in the proposal why each new `text` field needs free text.
+
+`validate_change` and `propose_change` flag a new `text` field in `impact` when its name suggests another type.
 
 When a source payload is JSON (an import, a webhook, an AI's output), read
 its keys and decide per key with this table; check that every key has a
@@ -845,6 +870,7 @@ its deals, its unpaid invoices. Declare them as sections under `related:` on
 the entity whose page shows them. Nothing is stored: each section is a saved
 query run when the page opens, through the ordinary list as the person
 looking, like views.
+The page leaves out empty sections, while REST and MCP still return them with `total: 0`.
 
 ```yaml
 Customer:
@@ -1712,6 +1738,9 @@ tool:
   minute, 10 minutes and an hour, and a device the push service reports
   gone (404/410) is forgotten, as are a removed person's devices. The
   built-in screen turns the device off when the person signs out.
+  API keys see an empty inbox and `unread: 0` on `GET /api/v1/live`. The mark
+  and clear routes return 403 `people_only` for API keys. AI-app OAuth tokens
+  act as the person who authorized them.
 - **It acts as `run_as` and nothing more**: the actor `automation:<name>`
   with only that role, never an admin and never a person. Every rule,
   access rule, `roles:` on a move, guard and invariant applies; a refusal
@@ -1899,6 +1928,8 @@ navigations in the background, and offers Reload when new HTML is available.
 | `POST /api/v1/batch` | several record writes, all or nothing (see Header and lines) |
 | `GET /api/v1/meta`, `GET /api/v1/openapi.json` | the contract as JSON (as the person may know it), with what a screen needs: each entity's `title`, `label` (how its records are named), `menu: { show, group, path, order }`, `list` (its columns, or `null`), `parts` (`[{ entity, via }]`, its lines), each field's and each move's `title`, and at the top `menu`, the menu tree in order (see Contract format); OpenAPI 3.1. MCP: `describe_app` |
 | `GET /api/v1/automations`, `GET /api/v1/automations/runs?status=` | automations and their runs (see Automations) |
+| `GET /api/v1/live?since=<cursor>` | check for changed entity types the caller may read, the caller's unread notifications, the contract version and build. Keep the returned cursor and reload on `reset: true`. Use scope. |
+| `GET /api/v1/live/stream` | native Server-Sent Events with the same payload and the cursor as event ID. Resume with `Last-Event-ID` or `since`. Fall back to the JSON check on 429 or on hosts that return 501. |
 
 Record ids may hold any character an old system used (`cat_adobe:MYR`,
 `a/b`, `100%`, accented letters): always percent-encode the id as a path
@@ -2803,7 +2834,8 @@ business data in them:
 
 - `GET /manifest.webmanifest` (`application/manifest+json`): `name` and
   `short_name` from `app.title` and `app.name`, `start_url: /`,
-  `display: standalone`, `theme_color` from `app.theme_color` (optional,
+  `display: standalone`, `launch_handler.client_mode: focus-existing`,
+  and `theme_color` from `app.theme_color` (optional,
   `"#rrggbb"`, checked) or the screen's blue. Icons: the `logo` asset at
   `/app-icon.png` when it is a square PNG of 144 px or more (its real size
   declared; a wide letterhead logo is not used, and serving it there makes
@@ -2817,18 +2849,45 @@ business data in them:
   never answers for `/api/`, `/mcp`, `/oauth/`, documents or files: data and
   sign-in always go to the server.
 
+The page requests the manifest with the browser's cookies so it passes the gate after sign-in
+without a bypass.
+
+**Opening links.** On desktop Chrome, supported links open in the installed
+app and reuse its open window. The app asks before leaving unsaved work.
+Each person controls this in the app's settings under **Opening supported
+links**. On iPhone and iPad, links always open in the browser.
+[Chrome's guide to opening links in installed apps](https://developer.chrome.com/docs/capabilities/pwa-navigation-management).
+
+A link from a mail or chat app may open in a browser tab. On desktop Chrome,
+the tab offers **Open in the app** after you sign in and the page loads, if
+you've opened the installed app for that site at least once on this computer
+in the same Chrome profile. You can dismiss the banner for that tab. If
+**Opening supported links** is off, the button opens another browser tab.
+To turn it on, open **More → App info → Settings** in the installed app.
+[Chrome help for managing web app settings](https://support.google.com/chrome/answer/9658361?hl=en-001#manage-web-app-settings).
+
 **Which build and contract are live.** `GET /api/v1/whoami` gives `version`
 (the engine), `build` (the screen now served) and `contract_version`. The
 served page carries its own build (`<meta name="keelson-build">`), and the
 menu's foot shows "Keelson vX" (hover: the screen's build) and "Contract
-vN". An open screen asks `whoami` when it comes back into view and once a
-minute; when the build or the contract version differs from what it was
-drawn with, it shows "Update available — Refresh". Refresh drops the kept
+vN". An open screen compares the build and contract versions from the live
+feed with those it was drawn with and shows **Refresh** when they differ. Refresh drops the kept
 page and reloads, so the new one shows at once. If someone says a screen
 looks old or a page is empty where a count says otherwise: compare the
 foot's contract version with `whoami`, and have them press Refresh (or
 close and reopen the installed app). The Approvals page reads the contract
 again by itself when a waiting record is of a kind the screen does not know.
+
+**Live updates on the open screen.** Visible tabs for the same person share a
+stream where the browser supports it. When streaming is unavailable, the screen
+checks for changes every three seconds, or fifteen seconds after five minutes
+without input. It checks again on returning to view or on push. The bell count,
+the Approvals count and the open list, Notifications, Calendar or Summaries
+catch up quietly. Summaries keep the selected **From** and **To** dates as
+their results refresh. An open record offers **Load latest** when newer data is
+available. An edit or move only shows the notice when the record itself has a
+newer version, and asks before replacing unsaved values. An expired session
+shows a **Sign in** banner.
 
 **Notifications on a device (Web Push).** The native program makes a VAPID
 key pair on its first start and keeps it in the database; only the public

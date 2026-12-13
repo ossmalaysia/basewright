@@ -98,8 +98,25 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
       </ul>
     </section>
 
+    <section class="release" id="v0.0.13">
+      <h2><a href="#v0.0.13">0.0.13</a> <span class="meta">13 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">Screens that update by themselves, links that open in the installed app, an accounting template, and AI agents that give new fields a proper type.</p>
+      <ul>
+        <li><b>Open screens update by themselves.</b> A change made by anyone, on the screen or over the API or MCP, shows on an open list, Approvals, Summaries or Notifications without a refresh. An open record shows &quot;This record has new information&quot; with a <b>Load latest</b> button, and a form being edited keeps what was typed. New endpoints: <code>GET /api/v1/live</code> and <code>GET /api/v1/live/stream</code> (server-sent events). If the stream is blocked, and on the Cloudflare Worker, pages check every few seconds instead.</li>
+        <li>API keys can no longer mark or clear a person's notifications.</li>
+        <li><b>Links open in the installed app.</b> With the screen installed as an app in desktop Chrome, a link to a record opens in the app, reusing the open window, and asks first when there is unsaved work. A browser tab offers an <b>Open in the app</b> button. The app also installs behind a sign-in gate such as Cloudflare Access.</li>
+        <li><b>Related lists show names, not ids</b>, also when the page first opens.</li>
+        <li>A record page leaves out related sections with no records, and one loading card stands for the whole block, so empty sections no longer flash and vanish.</li>
+        <li><b>AI agents give new fields a proper type.</b> The build guide has a new section, &quot;Choosing a new field's type and rules&quot;: <code>enum</code> for a set of choices, <code>ref</code> for a link, <code>money</code>, <code>number</code> with a range, <code>date</code>/<code>datetime</code>, <code>email</code>/<code>phone</code>/<code>url</code>, <code>bool</code> or a computed value, plus <code>required</code>, <code>unique</code>, <code>searchable</code>, <code>read</code>/<code>write</code> roles and invariants. <code>text</code> is kept for free words. The MCP instructions point agents to it.</li>
+        <li><code>validate_change</code> and <code>propose_change</code> list a new <code>text</code> field under <code>impact</code> when its name suggests another type, such as &quot;Deal.status is text, but its name suggests a fixed set of choices: use enum&quot;. It is a warning only and never blocks a proposal; text fields already in the live contract show under <code>already_true</code>.</li>
+        <li><b>Accounting template</b> (<code>templates/accounting</code>): double-entry accounting for a Malaysian SME, with a chart of accounts, SST tax codes, invoices, credit and debit notes, bills, receipts, payments with approval, bank reconciliation, journals and monthly periods. Its summaries give the trial balance, P&amp;L, balance sheet, ageing and SST, and it makes tax invoices, official receipts and payment vouchers as PDFs.</li>
+        <li>Checking a contract whose moves make records (<code>creates:</code>) is much faster: about 0.2 seconds instead of 10 for the accounting template, measured on a release build.</li>
+      </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/keelson/releases/tag/v0.0.13">Downloads and checksums</a></p>
+    </section>
+
     <section class="release" id="v0.0.12">
-      <h2><a href="#v0.0.12">0.0.12</a> <span class="meta">11 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.12">0.0.12</a> <span class="meta">11 Dec 2026</span></h2>
       <p class="summary">Security and correctness fixes for what 0.0.11 added: moves that make records, running totals, barcodes and the warehouse template. Update if you use any of them.</p>
       <ul>
         <li><b>Moves that make records</b> (<code>creates:</code>) now check every linked line they use. If the person making the move may not read one of them, or <code>where</code> uses a value hidden from them, the whole move is refused.</li>

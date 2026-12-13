@@ -78,6 +78,7 @@ flowchart TB
 | `…core/src/mcp.rs` | MCP JSON-RPC. Each tool maps to a REST route. |
 | `…core/src/parts.rs` | Header and lines: `part_of` links, the parent's locks and rules re-checked when a part changes, and `POST /api/v1/batch` (one transaction, rules checked at the end). |
 | `…core/src/changes.rs` | Change requests: validation, plain-language diff, data-impact dry run, approval, contract versions, rollback. |
+| `…core/src/live.rs` | Read-only audit cursors and access-filtered entity invalidation for the JSON live check and native stream. |
 | `…core/src/openapi.rs` | OpenAPI 3.1 generated from the live contract. |
 | `…core/src/assets.rs` | The asset library: named, versioned images (logo, stamp) and fonts uploaded by an admin, bytes in the file store. |
 | `…core/src/documents.rs` | Documents: resolve a layout from the contract or a template record, filter the data for the viewer and audience, and keep the HTML and PDF on an issue move. Free HTML templates use escaped, fuel-limited MiniJinja with no loader. |
@@ -86,6 +87,7 @@ flowchart TB
 | `…core/src/pdf.rs` | Measures, wraps and paginates the resolved `Doc`, including running page bands, repeated table headers and options for keeping content together. It uses `ttf-parser`, embedded font subsets and `pdf-writer`. The native host and Worker use the same renderer. Built-in regular, bold and italic faces are in `fonts/`. |
 | `…core/src/fill_from.rs` | Resolves create-time text from a linked record, checks data access and expands record placeholders. |
 | `crates/keelson` | **The native host.** Command line, socket loop (`tiny_http`), dev mode, stdio MCP, and `backends.rs` with the SQLite and PostgreSQL drivers (TLS modes, reconnects, SQL rewriting for PostgreSQL). |
+| `crates/keelson/src/live_stream.rs` | One watcher with a separate database connection, handing events to bounded queues and socket writers outside the request pool. |
 | `crates/keelson/src/service.rs` | Service mode: systemd, launchd, Windows SCM. |
 | `crates/keelson-worker` | **The Cloudflare host.** A Worker fetch handler that forwards to one Durable Object per workspace, and a driver for that object's SQLite storage. |
 
