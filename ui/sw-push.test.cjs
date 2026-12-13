@@ -12,6 +12,7 @@ function worker({host = 'fcm.googleapis.com', storage = new Map()} = {}) {
   const listeners = {}, open = new Map(), shown = [], calls = [], messages = [], windows = [];
   let answer = unread(), timer, rejectShow = false;
   const self = {
+    location: {origin: 'https://example.org'},
     addEventListener(type, fn) { listeners[type] = fn; },
     registration: {
       pushManager: {getSubscription: async () => ({endpoint: `https://${host}/endpoint`})},
@@ -28,7 +29,7 @@ function worker({host = 'fcm.googleapis.com', storage = new Map()} = {}) {
       openWindow: async url => windows.push(url)
     }
   };
-  vm.runInNewContext(source, {self, URL, Response, AbortController, location: {origin: 'https://example.org'},
+  vm.runInNewContext(source, {self, URL, Response, AbortController, location: self.location,
     setTimeout(fn, ms) { assert.equal(ms, 5000); timer = fn; return fn; }, clearTimeout() { timer = null; },
     caches: {
       match: async () => undefined,
@@ -47,17 +48,21 @@ function worker({host = 'fcm.googleapis.com', storage = new Map()} = {}) {
   const dispatch = (type, event) => {
     let work;
     listeners[type]({...event, waitUntil(p) { work = p; }});
+    return work;
+  };
+  const dispatchWithWork = (type, event) => {
+    const work = dispatch(type, event);
     assert.ok(work, `${type} must call waitUntil`);
     return work;
   };
-  return {open, shown, calls, messages, windows, storage, answer: value => { answer = value; },
+  return {open, shown, calls, messages, windows, storage, dispatch, answer: value => { answer = value; },
     timeout: () => timer(), failShow: () => { rejectShow = true; },
     push(n) {
       const {created_at, ...data} = notice(n);
-      return dispatch('push', {data: {json: () => data}});
+      return dispatchWithWork('push', {data: {json: () => data}});
     },
-    notices: () => dispatch('message', {data: {type: 'notices'}}),
-    click: notification => dispatch('notificationclick', {notification})};
+    notices: () => dispatchWithWork('message', {origin: self.location.origin, data: {type: 'notices'}}),
+    click: notification => dispatchWithWork('notificationclick', {notification})};
 }
 
 test('a read push closes stale pop-ups and still tells the windows', async () => {
@@ -219,6 +224,18 @@ test('page messages skip an empty tray, close read singles and keep them on fail
   await w.notices();
   assert.equal(w.open.size, 0);
   assert.equal(w.shown.length, 1);
+});
+
+test('page messages from another origin are ignored', async () => {
+  const w = worker();
+  w.answer(unread(1));
+  await w.push(1);
+  w.answer(unread());
+
+  const work = w.dispatch('message', {origin: 'https://other.example.org', data: {type: 'notices'}});
+  assert.equal(work, undefined);
+  assert.equal(w.calls.length, 1);
+  assert.ok(w.open.has('n1'));
 });
 
 test('page messages shrink a summary quietly and split it into quiet singles', async () => {
