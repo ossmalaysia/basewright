@@ -930,7 +930,7 @@ fn ui_audit_log_list_is_drawn_after_it_loads() {
     // show() skips drawing a list the person has left, and one for an unknown entity;
     // the Audit log is a list that is not an entity, so that check must let it through
     // (it once stayed on the loading skeleton for good)
-    let show = UI.split_once("async function show(n,q)").unwrap().1.split_once("// One record on its own page").unwrap().0;
+    let show = UI.split_once("async function show(").unwrap().1.split_once("// One record on its own page").unwrap().0;
     assert!(show.contains("if(!p.active()||(n!=='Audit'&&!meta.entities[n]))return;\n render()}"));
     assert!(!show.contains("if(cur!==n||!meta.entities[n])return;"), "Audit is never stopped by the entity check");
 }
@@ -941,8 +941,8 @@ fn ui_tests_page_has_three_cards_and_uses_the_test_routes() {
     assert!(pages.contains("Tests:()=>testsPage()"));
     // in the Build group beside Changes and Contract, for build scope and up; the group opens on the page
     let nav = UI.split_once("function head(t)").unwrap().1.split_once("// Lists come one page").unwrap().0;
-    assert!(nav.contains("if(can('build')){item('Changes',b);item('Contract',b);item('Tests',b);if(hasAutos)item('Automations',b)}"));
-    assert!(nav.contains("['Changes','Contract','Tests','Automations','Assets','Connect','Audit'].includes(cur)"));
+    assert!(nav.contains("if(can('build')){item('Changes',b);item('Contract',b);item('Workflows',b);item('Tests',b);if(hasAutos)item('Automations',b)}"));
+    assert!(nav.contains("['Changes','Contract','Workflows','Tests','Automations','Assets','Connect','Audit'].includes(cur)"));
     let page = UI.split_once("// Build > Tests: a case, and the trace of a dry run").unwrap().1.split_once("// Settings > Connectors:").unwrap().0;
     // each topic is its own card; making a case and trying a rule are the owner's
     for card in ["ui.card({title:'Test cases'})", "ui.card({title:'New test case'})", "ui.card({title:'Try a rule'})"] {
@@ -1036,6 +1036,72 @@ fn ui_tests_page_reads_and_writes_cases_as_text_without_a_library() {
     // the round trip over an app's case files (KEELSON_CASES_DIR) is checked by `node --test ui/case-text.test.cjs`
     let test = include_str!("../../../ui/case-text.test.cjs");
     assert!(test.contains("caseRead(caseText(cases))"));
+}
+
+#[test]
+fn ui_workflows_rest_and_mcp_require_build_for_sessions_and_keys() {
+    use keelson_core::{auth::{self, Scope}, changes, http::{Request, Server}, users, workflows, App};
+    use serde_json::{json, Value};
+
+    const CONTRACT: &str = r#"
+app: {title: Task tracker}
+entities:
+  Task:
+    fields:
+      state: {type: enum, values: [OPEN, CLOSED]}
+    lifecycle:
+      field: state
+      initial: OPEN
+      transitions:
+        - {from: OPEN, to: CLOSED}
+"#;
+    let (db, contract) = crate::test_support::open(CONTRACT);
+    auth::ensure(&db).unwrap();
+    users::ensure(&db).unwrap();
+    changes::ensure(&db).unwrap();
+    let version = changes::record_version(&db, CONTRACT, "local", None, "initial").unwrap();
+    users::create(&db, "reader", "a-password-for-tests", Scope::Use).unwrap();
+    let session = users::start_session(&db, "reader").unwrap();
+    let use_key = auth::create(&db, "use-key", Scope::Use, &[]).unwrap();
+    let build_key = auth::create(&db, "build-key", Scope::Build, &[]).unwrap();
+    let mut server = Server::new(App { db, contract, contract_path: String::new(),
+        throttle: users::Throttle::default(), files: None }, "", false, false);
+
+    let session = ("Cookie".to_owned(), format!("{}={session}", users::COOKIE));
+    let key_header = |key: &str| ("Authorization".to_owned(), format!("Bearer {key}"));
+    let rest = |server: &mut Server, header: (String, String)| server.handle(&Request {
+        method: "GET".into(), path: "/api/v1/workflows".into(), query: String::new(), body: vec![],
+        headers: vec![header], peer_loopback: true, peer_ip: None,
+    });
+    assert_eq!(rest(&mut server, session.clone()).status, 403);
+    assert_eq!(rest(&mut server, key_header(&use_key)).status, 403);
+    let answer = rest(&mut server, key_header(&build_key));
+    assert_eq!(answer.status, 200);
+    let rest_graph: Value = serde_json::from_slice(&answer.body).unwrap();
+    let mut graph = workflows::workflow_graph(&server.app.contract);
+    graph["version"] = json!(version);
+    assert_eq!(rest_graph, graph);
+
+    let call = |server: &mut Server, header: (String, String), message: Value| {
+        let answer = server.handle(&Request {
+            method: "POST".into(), path: "/mcp".into(), query: String::new(), body: message.to_string().into_bytes(),
+            headers: vec![header], peer_loopback: true, peer_ip: None,
+        });
+        assert_eq!(answer.status, 200);
+        serde_json::from_slice::<Value>(&answer.body).unwrap()
+    };
+    let tools = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let describe = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "describe_workflows"}});
+    for header in [session, key_header(&use_key)] {
+        let listed = call(&mut server, header.clone(), tools.clone());
+        assert!(!listed["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "describe_workflows"));
+        assert_eq!(call(&mut server, header, describe.clone())["error"]["code"], -32602);
+    }
+    let listed = call(&mut server, key_header(&build_key), tools);
+    assert!(listed["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "describe_workflows" && tool["annotations"]["readOnlyHint"] == true));
+    let answer = call(&mut server, key_header(&build_key), describe);
+    let mcp_graph: Value = serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(mcp_graph, rest_graph);
 }
 
 #[test]
