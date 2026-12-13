@@ -46,6 +46,7 @@ pub mod search;
 pub mod stored_rollups;
 pub mod uploadlink;
 pub mod users;
+pub mod workflows;
 
 use auth::{Actor, Scope};
 pub use db::Db as Connection;
@@ -2038,6 +2039,12 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         }
         // names only, so a person field can offer a list of colleagues
         ("GET", ["people"]) => Ok((200, json!({"items": users::list(&app.db).into_iter().map(|u| json!({"name": u.0})).collect::<Vec<_>>()}))),
+        ("GET", ["workflows"]) => {
+            need(actor, Scope::Build)?;
+            let mut graph = workflows::workflow_graph(&app.contract);
+            graph["version"] = json!(changes::current_version(&app.db));
+            Ok((200, graph))
+        }
         // ---- automations: their runs, "Run again" and the pause switch (outside the contract)
         ("GET", ["automations"]) => {
             need(actor, Scope::Build)?;

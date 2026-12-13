@@ -145,6 +145,20 @@ interactive verification remain separate from these source checks.
 
 `#/Automations` (build scope and up, after Tests in the Build menu; hidden when the contract has no automations, which the screen learns from one `GET /api/v1/automations` at start-up) has two cards built only on the existing automation calls: "Rules" (title, what fires it in words, Done / Skipped / Failed counts with a danger chip for failures, Pause or Resume behind a confirmation) and "Failed runs" (rule, record link, step, error with backticks removed, when, attempts, and per row "Try the rule" and "Run again"). Both tables are `cardsOnPhone`; errors from an action appear inside the card. Pause, Resume, Run again and Try the rule are the owner's. "Try the rule" sets a module variable (`triedPreset`) and opens `#/Tests`; the "Try a rule" card reads it once, chooses that rule and record and runs the trial. No new class. Text: the top hint, "No rule has failed.", "Step n" (the run's step index plus one). `ui/fixtures/capture-automations.js` fakes the API for each state (empty, several, after Run again, paused, an action error).
 
+## Build > Workflows
+
+`#/Workflows/<Entity>` uses the same Build access as Contract. Its entity picker
+shows state and move counts. The cards read `GET /api/v1/workflows` for the live
+contract version, states, moves and automation effects. Select a state to
+highlight related moves, or select a move arrow or chip to open its row. The
+Other automations card lists additional triggers, child entity automations and
+links to related workflows.
+
+The `.workflow-*` styles arrange the picker, cards, diagram and detail rows.
+The SVG flows down below 700 px and across on wider screens. It scales to the
+card with a 70% floor and scrolls inside the diagram region when wider. The
+layout is tested with `node --test ui/workflows.test.cjs`.
+
 ## Summaries
 
 `#/Summaries` is available to every signed-in person beside Notifications when one
