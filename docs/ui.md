@@ -122,7 +122,7 @@ Events tables stack into labelled rows on phones and omit empty cells.
 
 The screen takes a live cursor before its first data load. Visible tabs for the same signed-in person share one event stream using a Web Lock and BroadcastChannel when both are available. The screen checks on returning to view and on push. If streaming is unavailable, it checks every three seconds, or every fifteen seconds after five minutes without input, and retries the stream with jitter. After forty seconds of stream silence it checks the cursor, at most once a minute. If the session ends or a sign-in gate answers, a banner offers **Sign in**.
 
-The open list, including an admin's Audit log, checks changed record types from its links, lines, related sections and worked-out fields. It compares the returned rows and labels, keeps the search, filters, sort, focus, scroll and pages loaded with **Load more**, and catches up when an open control or selection is finished. The bell follows the live unread count. Notifications and the current Calendar period refresh quietly. Approvals and its count refresh at most every fifteen seconds and wait for an open decision. Summaries refresh at most every thirty seconds using the selected **From** and **To** dates. Date-based pages check again when the local day changes. Screens such as Settings, Changes, Files and Backups keep their own loading behavior.
+The open list, including an admin's Audit log, checks changed record types from its links, lines, related sections and worked-out fields. It compares the returned rows and labels, keeps the search, filters, sort, focus, scroll and pages loaded with **Load more**, and catches up when an open control or selection is finished. The bell follows the live unread count. Notifications and the current Calendar period refresh quietly. Approvals and its count refresh at most every fifteen seconds and wait for an open decision. Summaries refresh at most every thirty seconds and keep the selected **Period**. Date-based pages check again when the local day changes. Screens such as Settings, Changes, Files and Backups keep their own loading behavior.
 
 An open record shows **This record has new information** when a newer version or changed details are available. An edit or move shows **This record was changed by someone else** when that record's version advances. **Load latest** keeps the page's scroll position and asks before discarding edits. A record that is no longer readable is shown as unavailable.
 
@@ -195,10 +195,15 @@ the Summaries period controls and cards. Each card runs `GET /api/v1/views/<name
 The heading is
 “Summaries” and the hint is “Worked out now from the records you can see. Ask your
 AI client for charts.” The period bar (`.sum-period`) shows only when some view has
-a date: labelled “From” / “To” date inputs side by side (also on a phone), a ghost
-“Clear” when a bound is set, and a hint naming the views it bounds (“The period
-applies to …. The others cover all time.”). Bounds stay in the hash; cards for
-views without a date say “All time”.
+a date. The “Period” select defaults to “All time” and offers the last 7 or 30
+days, this month, last month, this quarter, this year, and custom dates. Presets
+use the app's time zone and keep their names in the hash so links stay relative.
+Rolling ranges include today, and month, quarter, and year presets cover the
+whole calendar period. “Custom dates” shows “From” and “To” beside the select on
+a desktop and side by side below it on a phone. Custom bounds stay in the hash,
+and older links with a bound open as Custom dates. The hint shows resolved
+preset dates and names the views the period applies to. Cards for views without
+a date say “All time”.
 
 On a desktop each card shows the label, muted description, and a `cardsOnPhone`
 table of groups and visible measures. Enums, reference labels, calendar buckets,
@@ -237,8 +242,8 @@ that case shows “This server cannot open records for an ungrouped summary.”
 No Rust logic is changed here.
 
 `ui/fixtures/capture-summaries.js` fakes the catalogue, view and label calls for
-several views, an empty period, truncation, a `too_many_records` error, and a
-record sheet at 390/1280 in light/dark. Browser capture and interaction review
+several views, an empty period, truncation, a `too_many_records` error, a record
+sheet, and preset and custom periods at 390/1280 in light/dark. Browser capture and interaction review
 are assigned to the reviewer; the script also checks currency bar widths,
 request bounds, label chunk sizes and one Tab stop per row.
 
@@ -346,6 +351,7 @@ both phone and desktop. Offline banners use the specified `neutral-inverse`
 tone. Toasts last four seconds, pause on hover/focus, and have a Close control;
 danger toasts stay until dismissed. `--dur-toast` holds the four-second lifetime. The document iframe lives in the scrolling
 dialog body. Overlay styles use the layer tokens and existing component classes.
+Document previews use `md` footer buttons, with Download primary for PDFs and Print / Save as PDF primary for HTML. Download and Open in new tab use `ui.button({href,…})`.
 
 Step 3 replaces native confirmations, the password prompt (now masked, with a
 10-character minimum), and the password-change alert (now a toast followed by

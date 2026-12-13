@@ -419,7 +419,7 @@ fn ui_template_preview_uses_its_record_form_and_pdf_components() {
     assert!(UI.contains("r.headers.get('Keelson-Warnings')"));
     let pdf = UI.split_once("async function viewPdf(").unwrap().1
         .split_once("function templateSources(").unwrap().0;
-    assert!(pdf.contains("actions:[save,tab,print]"));
+    assert!(pdf.contains("host.append(note,body,ui.toolbar({actions:[save,tab,print]}))"));
     assert!(pdf.contains("if(!body.isConnected)dispose()"));
     assert!(pdf.contains("loading?.destroy()"));
     assert!(UI.contains(".template-preview .toolbar-actions{flex-wrap:wrap;max-width:100%}"));
@@ -434,6 +434,30 @@ fn ui_template_preview_uses_its_record_form_and_pdf_components() {
     assert!(form.contains("def.required||hasFormValue(initialValue(key))"));
     assert!(form.contains("className:'read-section edit-section',open"));
     assert!(form.contains("if(message&&section)section.open=true"));
+}
+
+#[test]
+fn ui_document_preview_footers_use_buttons() {
+    let doc = UI.split_once("function viewDoc(").unwrap().1
+        .split_once("function closeDoc(").unwrap().0;
+    let pdf = UI.split_once("async function viewPdf(").unwrap().1
+        .split_once("function templateSources(").unwrap().0;
+    for (viewer, actions) in [(doc, "actions:[tab,pr]"), (pdf, "actions:[tab,print,save]")] {
+        assert!(!viewer.contains("ui.link("));
+        assert!(viewer.contains(actions), "wrong footer order: {actions}");
+        assert_eq!(viewer.matches("kind:'primary'").count(), 1);
+        // The href button must keep native navigation, including modified clicks.
+        assert!(viewer.contains("tab=ui.button({href:url,label:'Open in new tab',kind:'secondary',icon:'external'});"));
+        assert!(viewer.contains("tab.target='_blank';tab.rel='noopener';"));
+    }
+    assert!(doc.contains("pr=ui.button({label:'Print / Save as PDF',kind:'primary',icon:'print',onClick:"));
+    assert!(pdf.contains("print=ui.button({label:'Print',kind:'secondary',icon:'print',onClick:"));
+    assert!(pdf.contains("save=ui.button({href:url,label:'Download',kind:'primary',icon:'download'});save.download="));
+    let icons = UI.split_once("const ICONS={").unwrap().1.split_once("};").unwrap().0;
+    for icon in ["download:'M", "print:'M"] {
+        assert!(icons.contains(icon), "missing icon: {icon}");
+    }
+    assert!(UI.contains(".dialog-footer>button,.dialog-footer>a.btn{width:100%}"));
 }
 
 #[test]
@@ -1188,7 +1212,9 @@ fn ui_summaries_use_views_and_record_lists_only() {
     assert!(!page.contains("'None'"));
     // the period bar shows only when a view has a date, and says which ones it bounds
     assert!(page.contains("summaryViews.filter(v=>v.date)"));
-    assert!(page.contains("label:'From',control:from") && page.contains("label:'To',control:to"));
+    assert!(page.contains("ui.field({label:'Period',control:ui.select("));
+    assert!(page.contains("sumRange(name,calToday(meta.app?.timezone||'UTC',Date.now()))"));
+    assert!(page.contains("label:'From',control:start") && page.contains("label:'To',control:end"));
     assert!(page.contains("go('#/Summaries'"));
     assert!(page.contains("if(v.date)"));
     assert!(page.contains("liveScreen(summaryViews.map(v=>v.on),30000,true)"));
