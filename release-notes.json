@@ -1,5 +1,12 @@
 {
   "$comment": "The one source of Keelson's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+  "next": {
+    "summary": "Merged and tested; included in the next release.",
+    "changes": [
+      "**AI agents give new fields a proper type.** The build guide has a new section, \"Choosing a new field's type and rules\": `enum` for a set of choices, `ref` for a link, `money`, `number` with a range, `date`/`datetime`, `email`/`phone`/`url`, `bool` or a computed value, plus `required`, `unique`, `searchable`, `read`/`write` roles and invariants. `text` is kept for free words. The MCP instructions point agents to it.",
+      "`validate_change` and `propose_change` list a new `text` field under `impact` when its name suggests another type, such as \"Deal.status is text, but its name suggests a fixed set of choices: use enum\". It is a warning only and never blocks a proposal; text fields already in the live contract show under `already_true`."
+    ]
+  },
   "releases": [
     {
       "version": "0.0.12",

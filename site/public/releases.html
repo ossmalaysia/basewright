@@ -88,6 +88,15 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
+    <section class="release" id="next">
+      <h2>Next release <span class="tag">Not released yet</span></h2>
+      <p class="summary">Merged and tested; included in the next release.</p>
+      <ul>
+        <li><b>AI agents give new fields a proper type.</b> The build guide has a new section, &quot;Choosing a new field's type and rules&quot;: <code>enum</code> for a set of choices, <code>ref</code> for a link, <code>money</code>, <code>number</code> with a range, <code>date</code>/<code>datetime</code>, <code>email</code>/<code>phone</code>/<code>url</code>, <code>bool</code> or a computed value, plus <code>required</code>, <code>unique</code>, <code>searchable</code>, <code>read</code>/<code>write</code> roles and invariants. <code>text</code> is kept for free words. The MCP instructions point agents to it.</li>
+        <li><code>validate_change</code> and <code>propose_change</code> list a new <code>text</code> field under <code>impact</code> when its name suggests another type, such as &quot;Deal.status is text, but its name suggests a fixed set of choices: use enum&quot;. It is a warning only and never blocks a proposal; text fields already in the live contract show under <code>already_true</code>.</li>
+      </ul>
+    </section>
+
     <section class="release" id="v0.0.12">
       <h2><a href="#v0.0.12">0.0.12</a> <span class="meta">11 Dec 2026</span> <span class="tag">Latest</span></h2>
       <p class="summary">Security and correctness fixes for what 0.0.11 added: moves that make records, running totals, barcodes and the warehouse template. Update if you use any of them.</p>
