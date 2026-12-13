@@ -236,6 +236,16 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
                 "_labels": {"type": "object", "description": "{ Entity: { id: name } }"}}})), "400": err.clone(), "404": err.clone()}},
     }));
     let obj = json!({"type": "object"});
+    paths.insert("/api/v1/workflows".into(), json!({"get": {
+        "operationId": "describeWorkflows", "tags": ["build"],
+        "description": "The live contract version and its lifecycle states, moves, automation effects and linked workflows. Build scope.",
+        "responses": {"200": ok_json(json!({"type": "object",
+            "required": ["version", "app_title", "roles", "entity_titles", "workflows"],
+            "properties": {"version": {"type": "integer"}, "app_title": {"type": ["string", "null"]},
+                "roles": {"type": "object"}, "entity_titles": {"type": "object"},
+                "workflows": {"type": "array", "items": {"type": "object"}}}})), "403": err.clone()}
+    }}));
+
     // contract tests and the dry run (cases.rs, automations/run.rs)
     let body = |props: Value, req: &[&str]| json!({"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": props, "required": req}}}});
     let name_param = json!([{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}]);

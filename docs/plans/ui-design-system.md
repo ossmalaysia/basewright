@@ -690,6 +690,7 @@ One control in every case. It replaces `refInput()`:
   - `card-flush`: no padding, for a table or list inside
   - `card-action`: a whole-card button, the template picker (hover edge `--color-accent`)
 - **Email card:** a read list for the envelope, attachment sizes and status, plus a warning banner for preview problems. Its `.email-message`, `.email-frame` and `.email-measure` subparts give the sandboxed HTML a white background and size it to its content.
+- **Workflow cards** use `card-full` inside `.workflow-page`. The diagram is a scrollable SVG region with token-coloured states and arrows. The move card groups expandable rows by source state. The automation card lists triggers, effects and linked workflows. The `.workflow-*` subparts use the existing fields, chips, icons and links.
 - **Rule:** never put a card in a card. A table inside a card uses `card-flush` or no card.
 - **JS:** `ui.card({ title, actions, body, flush, full }) → HTMLElement`.
 - **Replaces:** `.box`, `.ib` (approvals), the notification list's `.table-wrap`, the template `.card`, `.inbox`.
