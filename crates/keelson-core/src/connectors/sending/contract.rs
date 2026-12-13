@@ -1,6 +1,6 @@
 use super::{connector_of, result_fact, text, to_fields, STATES};
-use crate::{connectors, documents, parts};
-use serde_json::Value;
+use crate::{access, automations, connectors, documents, parts};
+use serde_json::{Map, Value};
 
 pub(super) fn moves(edef: &Value) -> impl Iterator<Item = &Value> {
     edef.pointer("/lifecycle/transitions").and_then(Value::as_array).into_iter().flatten()
@@ -23,12 +23,45 @@ pub(super) fn parent_refs<'a>(edef: &Value, parent: &'a str) -> impl Iterator<It
     parts::part_refs(edef).into_iter().filter(move |(_, e)| e == parent).map(|(f, _)| f)
 }
 
+fn system_only(roles: &Value) -> bool {
+    matches!(roles.as_array().map(Vec::as_slice), Some([role]) if role == "system")
+}
+
+fn steps_set_field(
+    entities: &Map<String, Value>,
+    steps: &Value,
+    source: &str,
+    entity: &str,
+    field: &str,
+) -> bool {
+    steps.as_array().into_iter().flatten().any(|step| {
+        let update = &step["update"];
+        if update["set"].get(field).is_some() {
+            let targets_entity = match update.get("record") {
+                None => source == entity,
+                Some(record) => entities.get(source).is_some_and(|def| {
+                    parent_refs(def, entity).any(|link| record == link.as_str())
+                }),
+            };
+            if targets_entity {
+                return true;
+            }
+        }
+        let create = &step["create"];
+        let each = &step["for_each"];
+        (create["entity"] == entity && create["data"].get(field).is_some())
+            || each["entity"].as_str().is_some_and(|source| {
+                steps_set_field(entities, &each["do"], source, entity, field)
+            })
+    })
+}
+
 pub(crate) fn check(contract: &Value) -> Vec<String> {
     let mut errs = vec![];
     let Some(entities) = contract["entities"].as_object() else { return errs };
-    let system_inherited = contract["roles"].as_object().into_iter().flatten().any(|(name, role)| {
-        name != "system" && role["inherits"].as_array().is_some_and(|roles| roles.iter().any(|r| r == "system"))
-    });
+    let other_roles: Vec<String> = contract["roles"].as_object().into_iter()
+        .flat_map(|roles| roles.keys()).filter(|role| role.as_str() != "system").cloned().collect();
+    let system_inherited = access::effective(contract, &other_roles).contains("system");
     for (ent, edef) in entities {
         let Some(send) = edef.get("send") else {
             for (field, _) in to_fields(edef) {
@@ -51,11 +84,16 @@ pub(crate) fn check(contract: &Value) -> Vec<String> {
         }
         match send.get("for") {
             Some(Value::String(field)) => {
-                let system_only_user = edef["fields"].get(field).is_some_and(|def| {
-                    def["type"] == "user"
-                        && def["write"].as_array().is_some_and(|roles| roles.len() == 1 && roles[0] == "system")
+                let system_only_user = !system_inherited && edef["fields"].get(field).is_some_and(|def| {
+                    def["type"] == "user" && system_only(&def["write"])
                         && def["default"] != "current_user"
-                        && !system_inherited
+                        && def.get("fill_from").is_none()
+                }) && !moves(edef).any(|mv| {
+                    mv["set"].get(field).is_some_and(|value| {
+                        !system_only(&mv["roles"]) || value == "current_user"
+                    })
+                }) && !automations::all(contract).into_iter().any(|(_, automation)| {
+                    steps_set_field(entities, &automation["do"], automations::entity_of(automation), ent, field)
                 });
                 if !system_only_user {
                     errs.push(format!("{spot}.for: {field} must be a user field only the system can write"));
@@ -177,4 +215,109 @@ pub(crate) fn check(contract: &Value) -> Vec<String> {
         }
     }
     errs
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::changes::parse_and_check;
+
+    const CONTRACT: &str = r#"
+app: { title: Email sends }
+roles:
+  system: { title: System }
+  staff: { title: Staff }
+entities:
+  OutgoingMail:
+    send:
+      connector: microsoft365.mail
+      for: owner
+      on: send
+      results: { sent: Sent, failed: Failed, unknown: Unknown }
+      recipients: { entity: Recipient, address: email, kind: kind }
+    fields:
+      stage: { type: enum, values: [Draft, Sending, Sent, Failed, Unknown] }
+      owner: { type: user, write: [system] }
+      mailbox: { type: email, to: from }
+      subject: { type: text, to: subject }
+      body: { type: text, to: text }
+    lifecycle:
+      field: stage
+      initial: Draft
+      transitions:
+        - { name: send, from: [Draft], to: Sending }
+        - { name: sent, from: [Sending], to: Sent, roles: [connector] }
+        - { name: failed, from: [Sending], to: Failed, roles: [connector] }
+        - { name: unknown, from: [Sending], to: Unknown, roles: [connector] }
+        - { name: recovered_sent, from: [Unknown], to: Sent, roles: [connector] }
+        - { name: recovered_failed, from: [Unknown], to: Failed, roles: [connector] }
+  Recipient:
+    fields:
+      mail: { type: ref, entity: OutgoingMail, required: true, part_of: true }
+      email: { type: email }
+      kind: { type: enum, values: [TO, CC] }
+      owner: { type: text }
+"#;
+    const FOR_ERROR: &str = "OutgoingMail.send.for: owner must be a user field only the system can write";
+
+    fn with_transition_set(roles: &str, value: &str) -> String {
+        CONTRACT.replace("to: Sending }", &format!("to: Sending, roles: [{roles}], set: {{ owner: {value} }} }}"))
+    }
+
+    #[test]
+    fn send_for_refuses_transitive_system_inheritance() {
+        let yaml = CONTRACT.replace(
+            "staff: { title: Staff }",
+            "staff: { title: Staff, inherits: [middle] }\n  middle: { title: Middle, inherits: [system] }",
+        );
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
+    }
+
+    #[test]
+    fn send_for_refuses_a_transition_set_by_staff() {
+        let yaml = with_transition_set("staff", "current_owner");
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
+    }
+
+    #[test]
+    fn send_for_accepts_a_system_only_transition_set() {
+        parse_and_check(&with_transition_set("system", "current_owner")).unwrap();
+    }
+
+    #[test]
+    fn send_for_refuses_current_user_even_on_a_system_only_transition() {
+        let yaml = with_transition_set("system", "current_user");
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
+    }
+
+    #[test]
+    fn send_for_refuses_fill_from() {
+        let yaml = CONTRACT.replace("write: [system]", "write: [system], fill_from: wording.owner");
+        let errors = parse_and_check(&yaml).unwrap_err();
+        assert!(errors.iter().any(|error| error == FOR_ERROR), "{errors:?}");
+    }
+
+    fn with_automation(source: &str, action: &str) -> String {
+        format!(
+            "{CONTRACT}\nautomations:\n  assign:\n    run_as: system\n    when: {{ entity: {source}, created: true }}\n    do:\n      - {action}\n"
+        )
+    }
+
+    #[test]
+    fn send_for_refuses_automation_writes_to_the_field() {
+        for (source, action) in [
+            ("OutgoingMail", r#"update: { set: { owner: "null" } }"#),
+            ("Recipient", r#"update: { record: mail, set: { owner: "null" } }"#),
+            ("Recipient", r#"create: { entity: OutgoingMail, data: { owner: "null" } }"#),
+            ("OutgoingMail", r#"for_each: { entity: OutgoingMail, same: [stage], do: [{ update: { set: { owner: "null" } } }] }"#),
+        ] {
+            let errors = parse_and_check(&with_automation(source, action)).unwrap_err();
+            assert!(errors.iter().any(|error| error == FOR_ERROR), "{action}: {errors:?}");
+        }
+    }
+
+    #[test]
+    fn send_for_accepts_automation_writes_to_a_same_named_field_on_another_entity() {
+        let yaml = with_automation("Recipient", r#"update: { set: { owner: "null" } }"#);
+        parse_and_check(&yaml).unwrap();
+    }
 }
