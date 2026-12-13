@@ -692,7 +692,7 @@ impl PersonalSending {
             if recovering {
                 for (entity, def) in app.contract["entities"].as_object().into_iter().flatten() {
                     if sending::connector_of(def) == Some(super::NAME) {
-                        sending::resend_personal(app, entity, now as i64, id, account.address())?;
+                        sending::resend_personal(app, entity, now as i64, id, account.address(), account.owner())?;
                     }
                 }
                 account.value["outage"] = Value::Null;

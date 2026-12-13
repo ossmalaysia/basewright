@@ -46,6 +46,12 @@ pub(crate) fn check(contract: &Value) -> Vec<String> {
             errs.push(format!("{}.connector: `{}` cannot send", spot, name));
             continue;
         }
+        if let Some(field) = send.get("for") {
+            let def = field.as_str().and_then(|name| edef["fields"].get(name).or_else(|| edef["computed"].get(name)));
+            if !def.is_some_and(|d| d["type"] == "user") {
+                errs.push(format!("{}.for: must name a user field of {}", spot, ent));
+            }
+        }
         let on = on_move(edef);
         if on.is_none() {
             errs.push(format!("{}.on: `{}` is not a move of {}", spot, text(send, "on"), ent));

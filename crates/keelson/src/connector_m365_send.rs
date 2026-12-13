@@ -1,7 +1,7 @@
 //! Send through Graph and find the tagged copy in Sent Items.
 use super::{mail, mailbox_for_id, mailboxes_of, read_body, retry_after_seconds, Auth, GErr, Kind, MailPuller, Settings};
 use keelson_core::assets::base64;
-use keelson_core::connectors::sending::{Attachment, Lookup, Message, Reply, SendOutcome, Sender, TAG_HEADER};
+use keelson_core::connectors::sending::{Attachment, Lookup, Message, Reply, SendAuthority, SendOutcome, Sender, TAG_HEADER};
 use keelson_core::{is_email, path_encode, App};
 use serde_json::{json, Map, Value};
 use std::fmt::Write;
@@ -66,11 +66,15 @@ pub(super) fn expand_property(id: &str) -> String {
 }
 
 impl MailPuller {
-    pub(crate) fn personal_for(&self, app: &App, mailbox: &str) -> Result<Option<String>, String> {
+    pub(crate) fn personal_for(&self, app: &App, mailbox: &str, authority: &SendAuthority) -> Result<Option<String>, String> {
         let Some(store) = &self.personal else { return Ok(None) };
         let tenant = self.admin_tenant(&app.contract)?;
         let accounts = store.accounts(&app.db, tenant.as_deref()).map_err(|e| e.2)?;
-        Ok(accounts.into_iter().find(|a| a.address().eq_ignore_ascii_case(mailbox)).map(|a| a.id))
+        let Some(account) = accounts.into_iter().find(|a| a.address().eq_ignore_ascii_case(mailbox)) else { return Ok(None) };
+        if !authority.allows(account.owner()) {
+            return Err(format!("Only {} can send from their own connection; it must be drafted for or approved by them", mailbox));
+        }
+        Ok(Some(account.id))
     }
 
     fn send_settings(&self, entity: &str) -> Result<(Value, Settings, Value), String> {
@@ -104,8 +108,8 @@ impl Sender for MailPuller {
         self.send_settings(entity).map(|_| ())
     }
 
-    fn personal_connection(&self, app: &App, entity: &str, mailbox: &str) -> Result<Option<String>, String> {
-        if let Some(id) = self.personal_for(app, mailbox)? { return Ok(Some(id)); }
+    fn personal_connection(&self, app: &App, entity: &str, mailbox: &str, authority: &SendAuthority) -> Result<Option<String>, String> {
+        if let Some(id) = self.personal_for(app, mailbox, authority)? { return Ok(Some(id)); }
         let raw = self.raw(entity).unwrap_or_default();
         let saved = self.signed_in(entity)?;
         if admin_choice(&raw, saved.as_ref(), mailbox) {
@@ -129,6 +133,13 @@ impl Sender for MailPuller {
     }
 
     fn send_via(&self, app: &App, entity: &str, _: &Map<String, Value>, message: &Message, personal: Option<&str>) -> SendOutcome {
+        // The queue records the selected connection. Check it again before dispatch
+        // in case a connection was added or removed while preparing the message.
+        match self.personal_for(app, &message.from, &message.authority) {
+            Err(error) => return refused(error),
+            Ok(current) if current.as_deref() != personal => return refused(RECONNECT.into()),
+            Ok(_) => {}
+        }
         self.send_mail(entity, message, personal.map(|id| (app, id)))
     }
 

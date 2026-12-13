@@ -348,6 +348,7 @@ result states.
 send:
   connector: microsoft365.mail
   on: queue
+  for: drafted_for
   results: { sent: Sent, failed: Failed, unknown: Unknown }
   recipients: { entity: Recipient, address: email, kind: kind }
   cc_fields: [copy_to]
@@ -368,6 +369,9 @@ Declare a move from the queue move's target to each result, plus explicit moves 
 to Sent and Failed for the outcome of a later lookup. Include `connector` in each result
 move's roles. Use `lock_states` to hold the draft and its parts still while a send is
 pending. The connector uses the normal record write path for result moves and their fields.
+
+Optional `send.for` names a `user` field on the sending entity. In this example, declare
+`drafted_for` with `type: user`. Its value identifies the user the message was drafted for.
 
 The recipient entity must be a `part_of` child and have the named email and enum fields. The enum
 must include `TO` and `CC`. Every non-empty email in `to_fields` is added as To and every one in
@@ -512,17 +516,18 @@ A self-hosted server can set
 client and tenant. Enable public client flows and grant the delegated permissions on that app.
 
 The **Admin connection** on the sending entity uses its existing settings
-and delegated `Mail.Send.Shared` permission. A send uses a personal connection whose
-verified address matches From, ignoring case, whenever one exists. That address is
-available independently of the admin sender choices. For other addresses, the worker uses
-the admin connection and its configured sender choices. If no connection can send from
-the address, the worker refuses the send. The organisation's mailbox sync continues to
-use the sign-in configured on the reading entity.
+and delegated `Mail.Send.Shared` permission. The worker matches the From address to a
+personal connection, ignoring case. It uses that connection only when its owner approved
+or queued the send, or the record's `send.for` field names the connection owner. An empty
+or omitted `send.for` leaves approval by the connection owner as the only way to use it.
+A refusal for a personal address stops the send, even if the admin connection lists that
+address. Addresses with no personal connection use the admin connection and its configured
+sender choices. Mailbox sync uses the sign-in configured on the reading entity.
 
 If a personal sign-in lapses, attempts using its address fail with the sign-in error.
 The hourly check asks that staff user to sign in again. Once the connection recovers,
-the worker resumes eligible approved emails for that sender. Personal sign-in lapses
-require recovery of that connection even when the admin connection also serves the address.
+the worker resumes eligible approved emails that still meet the ownership rule. Personal sign-in
+lapses require recovery of that connection even when the admin connection also serves the address.
 
 For a shared mailbox, grant the signed-in account Send As or Send on Behalf in Exchange.
 Sending through the shared mailbox's Graph endpoint also requires Full Access. Graph cannot

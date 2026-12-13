@@ -1,4 +1,4 @@
-use super::{contract, message::Draft, result_fact, sender, text, Delivery, Lookup, SendOutcome};
+use super::{contract, message::Draft, result_fact, sender, text, Delivery, Lookup, Message, SendOutcome};
 use crate::auth::{Actor, Scope};
 use crate::db::OptionalExtension;
 use crate::{access, approvals, connectors, dberr, get_one, iso, new_id, params, ApiErr, App, Connection};
@@ -231,10 +231,11 @@ fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &
         Ok(rec) if rec[stage] == on["to"] && row.is_latest(&app.db)? => rec,
         _ => return failed("The record is no longer waiting for this send".into()),
     };
-    let draft = match Draft::load(app, &row.entity, edef, &row.record, &row.id, rec, None) {
+    let mut draft = match Draft::load(app, &row.entity, edef, &row.record, &row.id, rec, None) {
         Ok(draft) => draft,
         Err(error) => return failed(error),
     };
+    draft.message.authority.owner.clone_from(&row.owner);
     let mailbox = &draft.message.from;
     let recipients = draft.message.recipients.clone();
     let logged = app.db.execute("UPDATE _sends SET mailbox = ?2, recipients = ?3, content = ?4 WHERE id = ?1 AND state = 'sending' AND due_at = ?5",
@@ -243,7 +244,7 @@ fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &
     let redirect = match delivery.target() { Ok(target) => target, Err(error) => return failed(error) };
     let Some(sender) = sender(&row.connector) else { return failed("This server has no sender for the connector".into()) };
     let Some(options) = edef["send"].as_object() else { return failed("The sending connector has no options".into()) };
-    let personal = match sender.personal_connection(app, &row.entity, mailbox) {
+    let personal = match sender.personal_connection(app, &row.entity, mailbox, &draft.message.authority) {
         Ok(personal) => personal,
         Err(error) => return failed(error),
     };
@@ -491,15 +492,16 @@ struct Refused {
 /// The host owns the recovery trigger. Each record is isolated inside the
 /// transaction so its move, audit and enqueue commit with the owner's notice.
 pub fn resend_refused(app: &App, entity: &str, now: i64, settings: &Settings, can_send: impl Fn(&str) -> bool) -> Result<(), ApiErr> {
-    resend_connection(app, entity, now, None, can_send, Some(settings))
+    resend_connection(app, entity, now, None, |message| settings.allows(&message.from) && can_send(&message.from))
 }
 
-pub fn resend_personal(app: &App, entity: &str, now: i64, id: &str, address: &str) -> Result<(), ApiErr> {
-    resend_connection(app, entity, now, Some(id), |mailbox| address.eq_ignore_ascii_case(mailbox), None)
+pub fn resend_personal(app: &App, entity: &str, now: i64, id: &str, address: &str, connection_owner: &str) -> Result<(), ApiErr> {
+    resend_connection(app, entity, now, Some(id), |message| {
+        address.eq_ignore_ascii_case(&message.from) && message.authority.allows(connection_owner)
+    })
 }
 
-fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, can_send: impl Fn(&str) -> bool,
-    settings: Option<&Settings>) -> Result<(), ApiErr> {
+fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, can_send: impl Fn(&Message) -> bool) -> Result<(), ApiErr> {
     let edef = &app.contract["entities"][entity];
     if connectors::source_of(edef).is_some() || !app.db.transactional() { return Ok(()); }
     let Some(connector) = super::connector_of(edef) else { return Ok(()) };
@@ -533,7 +535,7 @@ fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, 
         for row in rows {
             let Some(owner) = row.owner.as_deref().and_then(|name| crate::users::actor_for(db, name)) else { continue };
             db.execute_batch("SAVEPOINT resend_email").map_err(dberr)?;
-            match resend_one(app, entity, edef, connector, on, &row, &owner, settings, &can_send, now) {
+            match resend_one(app, entity, edef, connector, on, &row, &owner, &can_send, now) {
                 Ok(label) => {
                     db.execute_batch("RELEASE SAVEPOINT resend_email").map_err(dberr)?;
                     if let Some(label) = label { notices.entry(owner.name).or_default().push((row.id, label)); }
@@ -564,7 +566,7 @@ fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, 
 
 #[allow(clippy::too_many_arguments)]
 fn resend_one(app: &App, entity: &str, edef: &Value, connector: &str, on: &Value, row: &Refused, owner: &Actor,
-    settings: Option<&Settings>, can_send: &impl Fn(&str) -> bool, now: i64) -> Result<Option<String>, ApiErr> {
+    can_send: &impl Fn(&Message) -> bool, now: i64) -> Result<Option<String>, ApiErr> {
     let Some(content) = row.content.as_deref() else { return Ok(None) };
     let db = &app.db;
     crate::documents::lock_template_writes(db, &app.contract)?;
@@ -585,10 +587,10 @@ fn resend_one(app: &App, entity: &str, edef: &Value, connector: &str, on: &Value
     let version = row.version + 2;
     let mut worked = Value::Object(data);
     let values = crate::record(&row.record, version, &created, &at, &worked.to_string());
-    let draft = Draft::load(app, entity, edef, &row.record, &row.id, values.clone(), None)
+    let mut draft = Draft::load(app, entity, edef, &row.record, &row.id, values.clone(), None)
         .map_err(|message| (500, "db_error", message, None))?;
-    let mailbox = &draft.message.from;
-    if draft.content_hash() != content || draft.bad_recipient || settings.is_some_and(|s| !s.allows(mailbox)) || !can_send(mailbox) ||
+    draft.message.authority.owner.clone_from(&row.owner);
+    if draft.content_hash() != content || draft.bad_recipient || !can_send(&draft.message) ||
         super::check_refs(db, &app.contract, edef, owner, &draft.values).is_err() {
         return Ok(None);
     }

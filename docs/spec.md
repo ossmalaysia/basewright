@@ -398,10 +398,14 @@ deletes the dropped record as the connector under the entity's sync lock.
 
 A sending entity names the connector, a named `on` move, the `sent`, `failed` and `unknown`
 states under `results`, and the `part_of` recipient entity and its address and kind fields.
-Optional `cc_fields` lists email fields on the sending record. The move's save creates
-a queue row in the same transaction. The native worker claims attempts, checks the mailbox
-against the connector's `send_from` list and records the result through a normal lifecycle
-move. Each result needs a move from the queue move's target that allows `connector`.
+Optional `cc_fields` lists email fields on the sending record. Optional `send.for` names a
+`user` field on that entity whose value identifies the user the email was drafted for.
+The move's save creates a queue row in the same transaction. A mailbox with a personal
+sending connection can send only if its owner is the queued send's owner or the user
+named by `send.for`. This rule also applies during personal connection recovery. An
+ownership refusal stops the send. Mailboxes without personal connections use the
+connector's admin sender choices. The native worker records the result through a normal
+lifecycle move. Each result needs a move from the queue move's target that allows `connector`.
 The `unknown` state also needs explicit moves to the `sent` and `failed` states that allow
 `connector`, so the worker can record the outcome of a later lookup. The lifecycle holds
 status, and result moves still obey guards and locks.
@@ -457,7 +461,9 @@ The screen lists every attachment this way, and a PDF opens in its viewer. The p
 builder and the caller's read access, including for files, kept documents and
 quoted mail. It returns 404 for a non-sending entity or an unreadable record.
 Build problems leave the readable parts in the response. Previewing has no write
-effect and uses the intended recipients even on test servers.
+effect and uses the intended recipients even on test servers. The personal connection
+check uses the queued send's owner when the record is in the queue stage and has an
+attempt. Otherwise it uses the caller's authority for a prospective send.
 
 The inbox includes `subject` on sending records. An email log item from
 `GET /api/v1/connectors/{Entity}/sends` or MCP `connector_sends` includes the

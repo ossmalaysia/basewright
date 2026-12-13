@@ -6,7 +6,7 @@ mod quote;
 mod queue;
 
 pub(crate) use contract::check;
-pub use message::{Attachment, Delivery, Message, Recipients, Reply};
+pub use message::{Attachment, Delivery, Message, Recipients, Reply, SendAuthority};
 pub(crate) use queue::{enqueue, is_on, list, migrate, stalled_record, DDL};
 pub use queue::{connection_down, connection_up, last_sent, personal_connection_notice, resend_personal, resend_refused, tick, waiting, Settings, Waiting};
 
@@ -69,7 +69,7 @@ pub trait Sender: Send + Sync {
     fn ready(&self, entity: &str, options: &Map<String, Value>) -> Result<(), String>;
     /// Select a personal connection for this address. The queue records the
     /// choice before sending and checks shared readiness when there is none.
-    fn personal_connection(&self, _app: &App, _entity: &str, _mailbox: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn personal_connection(&self, _app: &App, _entity: &str, _mailbox: &str, _authority: &SendAuthority) -> Result<Option<String>, String> { Ok(None) }
     /// Write `message.tag_header()` on the outgoing mail.
     /// Error text and codes are safe to show, without credentials or mail content.
     fn send(&self, entity: &str, options: &Map<String, Value>, message: &Message) -> SendOutcome;

@@ -1112,8 +1112,9 @@ impl Host for Manager {
         self.admin_send_from(entity)
     }
 
-    fn personal_from(&self, app: &App, connector: &str, mailbox: &str) -> bool {
-        connector == m365::NAME && self.mail().personal_for(app, mailbox).is_ok_and(|id| id.is_some())
+    fn personal_from(&self, app: &App, connector: &str, mailbox: &str, authority: &sending::SendAuthority) -> Result<bool, String> {
+        if connector != m365::NAME { return Ok(false); }
+        self.mail().personal_for(app, mailbox, authority).map(|id| id.is_some())
     }
 
     fn user_removed(&self, db: &keelson_core::Connection, user: &str) {

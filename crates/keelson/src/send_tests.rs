@@ -1,7 +1,7 @@
 use crate::{connector_server::Manager, open_app, test_support::{root, who}};
 use keelson_core::auth::{self, Scope};
 use keelson_core::connectors::{self, service, Connector, Fact};
-use keelson_core::connectors::sending::{self, Delivery, Lookup, Message, SendOutcome};
+use keelson_core::connectors::sending::{self, Delivery, Lookup, Message, SendAuthority, SendOutcome};
 use keelson_core::http::{Request, Server};
 use keelson_core::{changes, get_one, params, route, users};
 use serde_json::{json, Map, Value};
@@ -53,7 +53,7 @@ impl sending::Sender for TestMail {
     fn ready(&self, _: &str, _: &Map<String, Value>) -> Result<(), String> {
         MAIL.with_borrow(|m| m.blocked.clone().map_or(Ok(()), Err))
     }
-    fn personal_connection(&self, _: &keelson_core::App, _: &str, mailbox: &str) -> Result<Option<String>, String> {
+    fn personal_connection(&self, _: &keelson_core::App, _: &str, mailbox: &str, _: &SendAuthority) -> Result<Option<String>, String> {
         Ok(MAIL.with_borrow(|m| m.personal.filter(|(address, _)| address.eq_ignore_ascii_case(mailbox))
             .map(|(_, id)| id.to_string())))
     }
@@ -579,13 +579,21 @@ fn send_resend_keeps_the_approval_and_owner_and_tells_each_owner_once() {
 
 #[test]
 fn personal_send_recovery_resumes_only_its_own_failed_attempts() {
-    let mut f = Fixture::production();
+    let yaml = CONTRACT.replace("on: send", "on: send\n      for: owner");
+    let mut f = Fixture::with_contract(Delivery { production: true, redirect: None }, &yaml);
+    users::create(&f.server.app.db, "staff", "staff long password", Scope::Use).unwrap();
+    users::set_roles(&f.server.app.db, "staff", &["clerk".into()]).unwrap();
+    let staff = users::actor_for(&f.server.app.db, "staff").unwrap();
     let address = "personal@example.test";
-    let personal = f.queue(json!({"mailbox": address}));
+    let drafted_for_owner = f.queue(json!({"mailbox": address, "owner": "staff"}));
+    let personal = f.draft(json!({"mailbox": address}));
+    route(&mut f.server.app, &staff, "PATCH", &path(&personal), r#"{"stage":"Sending"}"#).unwrap();
+    // The test sender also records failures made before the ownership check existed.
+    let legacy = f.queue(json!({"mailbox": address, "owner": "root"}));
     MAIL.with_borrow_mut(|m| {
         m.personal = Some((address, "personal"));
         m.blocked = Some(SIGNIN.into());
-        m.sends.push_back(SendOutcome::Failed { error: SIGNIN.into(), code: None, retry_after: None });
+        m.sends.extend((0..3).map(|_| SendOutcome::Failed { error: SIGNIN.into(), code: None, retry_after: None }));
     });
     f.tick(0);
     assert_eq!(f.record(&personal)["error"], SIGNIN);
@@ -597,13 +605,16 @@ fn personal_send_recovery_resumes_only_its_own_failed_attempts() {
     assert_eq!(admin_told(&f, "Email sending stopped").len(), 1);
     keelson_core::set_time(Some(AT + MINUTE));
     let app = &f.server.app;
-    sending::resend_personal(app, "OutgoingMail", (AT + MINUTE) as i64, "personal", address).unwrap();
+    sending::resend_personal(app, "OutgoingMail", (AT + MINUTE) as i64, "personal", address, "staff").unwrap();
     assert_eq!(f.record(&personal)["stage"], "Sending");
+    assert_eq!(f.record(&drafted_for_owner)["stage"], "Sending");
+    assert_eq!(f.record(&legacy)["stage"], "Failed");
     assert_eq!(f.record(&shared)["stage"], "Failed");
 
-    MAIL.with_borrow_mut(|m| m.sends.push_back(sent()));
+    MAIL.with_borrow_mut(|m| m.sends.extend([sent(), sent()]));
     f.tick(MINUTE);
     assert_eq!(f.record(&personal)["stage"], "Sent");
+    assert_eq!(f.record(&drafted_for_owner)["stage"], "Sent");
     assert!(sending::last_sent(&app.db, None, Some("personal"), Some(address)).is_some());
     assert!(sending::last_sent(&app.db, Some("OutgoingMail"), None, None).is_none());
     assert!(admin_told(&f, "Email sending working again").is_empty());
@@ -1453,6 +1464,9 @@ invalid_contract!(recipient_address_missing, "address: email", "address: missing
 invalid_contract!(recipient_kind_missing, "kind: kind", "kind: missing", "needs an enum field named");
 invalid_contract!(recipient_kind_lacks_cc, "values: [TO, CC]", "values: [TO]", "with TO and CC values");
 invalid_contract!(invalid_cc_field, "cc_fields: [copied_email]", "cc_fields: [draft]", "is not an email field");
+invalid_contract!(send_for_wrong_type, "on: send", "on: send\n      for: subject", "OutgoingMail.send.for: must name a user field");
+invalid_contract!(send_for_missing_field, "on: send", "on: send\n      for: missing", "OutgoingMail.send.for: must name a user field");
+invalid_contract!(send_for_wrong_shape, "on: send", "on: send\n      for: [owner]", "OutgoingMail.send.for: must name a user field");
 invalid_contract!(input_without_send, "    send:", "    ignored:", "has no `send`");
 invalid_contract!(missing_from, ", to: from }", " }", "needs a field with `to: from`");
 invalid_contract!(missing_subject, ", to: subject }", " }", "needs a field with `to: subject`");

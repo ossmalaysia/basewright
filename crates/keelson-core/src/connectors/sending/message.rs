@@ -42,6 +42,7 @@ pub struct Reply {
 pub struct Message {
     pub tag: String,
     pub from: String,
+    pub authority: SendAuthority,
     pub from_name: Option<String>,
     pub recipients: Recipients,
     pub subject: String,
@@ -49,6 +50,20 @@ pub struct Message {
     pub html: String,
     pub reply_to: Option<Reply>,
     pub attachments: Vec<Attachment>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SendAuthority {
+    /// The user on whose authority the send was queued.
+    pub owner: Option<String>,
+    /// The user named by the record's optional `send.for` field.
+    pub drafted_for: Option<String>,
+}
+
+impl SendAuthority {
+    pub fn allows(&self, user: &str) -> bool {
+        self.owner.as_deref() == Some(user) || self.drafted_for.as_deref() == Some(user)
+    }
 }
 
 impl Message {
@@ -89,6 +104,8 @@ pub(super) struct Draft<'a> {
 impl<'a> Draft<'a> {
     pub fn load(app: &App, entity: &str, edef: &'a Value, id: &str, tag: &str, mut values: Value, reader: Option<&Actor>) -> Result<Self, String> {
         work_out(&lookups::Loader::new(&app.db, &app.contract), entity, edef, Some(id), &mut values);
+        let drafted_for = edef["send"]["for"].as_str().and_then(|field| values[field].as_str())
+            .filter(|user| !user.is_empty()).map(str::to_owned);
         if let Some(reader) = reader {
             access::strip(&mut values, &access::hidden(&app.contract, edef, reader));
         }
@@ -98,6 +115,7 @@ impl<'a> Draft<'a> {
         let message = Message {
             tag: tag.into(),
             from: get("from"),
+            authority: SendAuthority { owner: None, drafted_for },
             from_name: Some(get("from_name")).filter(|n| !n.is_empty()),
             recipients,
             subject: get("subject"),
