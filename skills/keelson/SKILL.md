@@ -858,6 +858,7 @@ its deals, its unpaid invoices. Declare them as sections under `related:` on
 the entity whose page shows them. Nothing is stored: each section is a saved
 query run when the page opens, through the ordinary list as the person
 looking, like views.
+The page leaves out empty sections, while REST and MCP still return them with `total: 0`.
 
 ```yaml
 Customer:

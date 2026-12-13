@@ -52,7 +52,7 @@
  /* component sizes (section 3 names these; never write the number) */
  --size-card-image:84px;--size-dot:6px;--size-check:18px;--size-counter:18px;--size-chip-h:22px;--size-avatar-sm:20px;--size-avatar-md:28px;--size-rail-tile:28px;
  --size-toggle-w:36px;--size-toggle-h:20px;--size-spinner:16px;--size-handle-w:36px;--size-handle-h:4px;--size-list-item:60px;
- --share:0%;--swipe-x:0px;--email-height:var(--space-8);--pdf-w:auto;--pdf-h:auto;--bar-w:3px;--bar-w-lg:4px;--banner-stack-h:0px}
+ --share:0%;--swipe-x:0px;--email-height:var(--space-8);--pdf-w:auto;--pdf-h:auto;--related-height:0px;--bar-w:3px;--bar-w-lg:4px;--banner-stack-h:0px}
 :root[data-theme=dark]{color-scheme:dark;
  --color-bg:#0f1217;--color-surface:#171b21;--color-surface-sunken:#1e232b;--color-surface-raised:#20262f;
  --color-overlay:rgba(0,0,0,.6);--color-hover:#232a34;--color-selected:var(--blue-900d);--color-paper:#ffffff;
@@ -146,6 +146,7 @@
 .table-wrap[data-ui]{overflow:auto;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);box-shadow:var(--shadow-1);margin-bottom:var(--space-4)}.table-wrap[data-ui].tall{max-height:calc(100dvh - var(--size-table-offset));min-height:var(--size-table-min)}.table[data-ui]{width:100%;border-collapse:separate;border-spacing:0}.table[data-ui] :is(th,td){padding:var(--space-2) var(--space-3);border-bottom:var(--border-w) solid var(--color-border);max-width:var(--measure-cell);overflow:hidden;text-overflow:ellipsis;font-size:var(--text-md)}.table[data-ui] thead:where(.table-head) th{font-size:var(--text-sm);font-weight:var(--weight-semibold);background:var(--color-surface-sunken);color:var(--color-text-muted);position:sticky;top:0;z-index:var(--z-sticky)}.table .num{text-align:right;font-variant-numeric:tabular-nums}.table-clickable tbody:where(.table-body) tr:where(.table-row){cursor:pointer}.table .table-empty{white-space:normal}.th-sort[data-ui]{border:0;padding:0;min-height:var(--control-h-md);background:transparent;color:inherit;display:inline-flex;gap:var(--space-1);align-items:center;font-weight:inherit}.table :focus-visible,.list-item:focus-visible,.menu-item:focus-visible{outline-offset:calc(-1*var(--focus-offset))}
 .table-bar{display:block;width:var(--share);height:var(--size-handle-h);border-radius:var(--radius-sm);background:var(--color-accent);margin-top:var(--space-1)}
 .table[data-ui] tr.related-nested>td{max-width:none;overflow:visible;white-space:normal;text-align:left;font-weight:var(--weight-regular);font-size:var(--text-md);padding-left:var(--space-4);border-left:var(--border-w) solid var(--color-border)}
+[data-related]{min-height:var(--related-height,0)}
 .list{overflow:hidden;list-style:none;margin:0 0 var(--space-4);padding:0;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);box-shadow:var(--shadow-1)}.list-item[data-ui]{display:flex;align-items:center;gap:var(--space-3);width:100%;min-height:var(--size-list-item);padding:var(--space-2) var(--space-3);border:0;border-bottom:var(--border-w) solid var(--color-border);border-radius:0;background:var(--color-surface);color:var(--color-text);text-align:left;text-decoration:none}.list-item-main{flex:1;min-width:0}.list-item-title,.list-item-sub,.list-item-meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.list-item-meta{font-size:var(--text-xs);color:var(--color-text-muted);font-variant-numeric:tabular-nums;margin-top:var(--space-1)}.list-item-title{font-size:var(--text-lg);font-weight:var(--weight-semibold)}.list-item-sub{font-size:var(--text-sm);color:var(--color-text-muted)}.list-item-side{display:flex;flex-direction:column;align-items:flex-end;gap:var(--space-1);max-width:48%}.list-item-amount{font-weight:var(--weight-semibold);font-variant-numeric:tabular-nums}.list-item:active{background:var(--color-hover)}
 /* Summaries: the period's dates side by side; on a phone one compact row per group under a heading per currency with its totals. */
 .test-list{overflow:visible}.test-list>li:first-child .list-item{border-radius:var(--radius-md) var(--radius-md) 0 0}.test-row>summary{list-style:none;cursor:pointer}.test-row>summary::-webkit-details-marker{display:none}.test-row[open]>summary{background:var(--color-hover)}.test-row[open] :is(.list-item-title,.list-item-sub){white-space:normal}.test-row-body{display:grid;gap:var(--space-2);padding:var(--space-3);border-bottom:var(--border-w) solid var(--color-border)}.test-row-body>.form-row,.test-row-body>p{margin:0}.test-row-body .menu-wrap{margin-left:auto}
@@ -2429,18 +2430,16 @@ function emailCard(entity,id){
  }).catch(e=>{if(card.isConnected)content.replaceChildren(ui.banner({tone:'danger',title:'Email preview could not be loaded',text:e.message}))});
  return {card,load};
 }
-// Related records on a record's page (/meta `related`, GET /records/{E}/{id}/related): one card per
-// section, loaded after the page shows. A list is a short table with "See all"; a timeline runs newest
-// first and pages by the cursor the server gives ("Load more"). A list row whose entity has sections of
-// its own gets an arrow that loads them under the row (one level deep, on click, kept until the page
-// changes); there a plain section listing the page's own entity is left out, so it does not point back.
+// Related records on a record's page (/meta `related`, GET /records/{E}/{id}/related): one loading
+// card, then a card for each section with records or an error. A list is a short table with "See all";
+// a timeline runs newest first and pages by the server's cursor ("Load more"). A list row whose entity
+// has sections gets an arrow that loads them under the row (one level deep, on click, kept until the
+// page changes). The nested block leaves out plain sections that point back to the page's entity.
 function relatedCards(ent,rec,probes){const secs=Object.entries(meta.entities[ent].related||{});if(!secs.length)return null;
  return relatedSections(ent,rec.id,secs,false,probes)}
 function relatedSections(E,id,secs,nested,probes){const path='/records/'+E+'/'+encodeURIComponent(id)+'/related';
- const el=ui.el('div','',[],{'data-related':''}),parts={},merge=j=>{for(const[e,m]of Object.entries(j._labels||{}))labs[e]=Object.assign(labs[e]||{},m)};
- for(const[name,s]of secs){const body=ui.el('div','',ui.skeleton({lines:3})),card=ui.card({title:s.title||name,body,full:true});parts[name]={s,body,card};el.append(card)}
- const none=s=>ui.el('p','field-hint','No '+String(s.title||'records').toLowerCase()+' yet.');
- const list=(s,sec)=>{const L=s.entity,d=meta.entities[L],rows=sec.items||[],total=sec.total??rows.length;if(!d||!total)return[none(s)];
+ const el=ui.el('div','',ui.card({body:ui.skeleton({lines:3}),full:true}),{'data-related':''}),merge=j=>{for(const[e,m]of Object.entries(j._labels||{}))labs[e]=Object.assign(labs[e]||{},m)};
+ const list=(s,sec)=>{const L=s.entity,d=meta.entities[L],rows=sec.items||[],total=sec.total??rows.length;
   const keys=(d.list&&d.list.length?d.list:Object.keys(d.fields)).filter(k=>k!==s.via).slice(0,4);
   const columns=keys.map(k=>{const f=fdef(L,k);return{key:k,title:ftitle(L,k),num:!!f&&['number','money'].includes(f.type)}});
   if(!columns.length)columns.push({key:'id',title:'ID'});
@@ -2464,7 +2463,7 @@ function relatedSections(E,id,secs,nested,probes){const path='/records/'+E+'/'+e
   // the date first, so a narrow screen that cuts the line still shows when it happened
   const sub=[fdef(it.entity,src.at)?.type==='date'?day(it.at):when(it.at),etitle(it.entity),it.text!=null&&it.text!==''?humanEnum(fmt(src.text,it.text,it.entity)):null].filter(Boolean).join(' · ');
   return ui.el('li','',ui.listItem({title,subtitle:sub,chip:it.direction?{label:humanEnum(String(it.direction))}:null,href:'#/'+it.entity+'/'+encodeURIComponent(it.id)}))};
- const timeline=(name,s,sec)=>{const total=sec.total??(sec.items||[]).length;if(!total)return[none(s)];
+ const timeline=(name,s,sec)=>{const total=sec.total??(sec.items||[]).length;
   const ul=ui.el('ul','list card-flush'),more=ui.el('div');let cursor=sec.next_cursor||null,shown=0;
   const add=items=>{let first=null;for(const it of items){const li=item(s,it);first=first||li.firstChild;ul.append(li)}shown+=items.length;return first};
   const pager=()=>more.replaceChildren(ui.loadMore({shown,total:cursor?total:shown,onMore:async()=>{
@@ -2474,10 +2473,11 @@ function relatedSections(E,id,secs,nested,probes){const path='/records/'+E+'/'+e
   add(sec.items||[]);pager();return[ul,more]};
  const load=()=>api('GET',path).then(j=>{if(!el.isConnected)return false;for(const sec of j.sections||[])merge(sec);
   probes?.push({url:path,data:j,active:()=>el.isConnected});
-  const got=new Map((j.sections||[]).map(x=>[x.name,x]));
-  for(const[name,{s,body,card}]of Object.entries(parts)){const sec=got.get(name);if(!sec){card.remove();continue}
-   body.replaceChildren(...(sec.error?[ui.banner({tone:'danger',title:'This part could not be loaded',text:sec.error.message||''})]:sec.kind==='timeline'?timeline(name,s,sec):list(s,sec)))}
-  if(nested&&!el.children.length)el.append(ui.el('p','field-hint','Nothing related to show.'));return true;
+  const got=new Map((j.sections||[]).map(x=>[x.name,x])),cards=[];
+  for(const[name,s]of secs){const sec=got.get(name);if(!sec||(!sec.error&&(sec.total??sec.items?.length??0)===0))continue;
+   const body=ui.el('div','',sec.error?[ui.banner({tone:'danger',title:'This part could not be loaded',text:sec.error.message||''})]:sec.kind==='timeline'?timeline(name,s,sec):list(s,sec));
+   cards.push(ui.card({title:s.title||name,body,full:true}))}
+  if(nested&&!cards.length)cards.push(ui.el('p','field-hint','Nothing related to show.'));el.replaceChildren(...cards);return true;
  }).catch(e=>{if(el.isConnected)el.replaceChildren(ui.banner({tone:'danger',title:'Related records could not be loaded',text:e.message}));return false});
  return{el,load}}
 function queuedEmailNotice(header,record,normalChip){
@@ -2609,10 +2609,11 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   monitor.result.then(()=>{if(page.active())page.work.request()});
   if(opts.scroll!=null)queueMicrotask(()=>{monitor.pane.querySelector('.dialog-body').scrollTop=opts.scroll});
  }else{
+  if(opts.keep&&related){const old=main.querySelector('[data-related]');if(old)related.el.style.setProperty('--related-height',old.getBoundingClientRect().height+'px')}
   if(opts.keep)keepView(main,()=>main.replaceChildren(fm));else main.replaceChildren(fm);
   email?.load();ttl.textContent=rec?etitle(ent):name;document.title=name+' · '+etitle(ent);
  }
- const relatedLoad=related?.load(),hadNotice=!!document.getElementById('record-update');
+ const relatedLoad=related?.load().finally(()=>{if(opts.keep)related.el.style.setProperty('--related-height','0px')}),hadNotice=!!document.getElementById('record-update');
  if(!rec)return;
  const active=()=>page.active()&&fm.isConnected&&page[slot+'Form']===run;
  page[slot]={

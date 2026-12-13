@@ -734,6 +734,7 @@ See `docs/contract-tests.md` for a complete example.
 `related:` on an entity declares sections that a record's page shows: the
 records of another entity that link to it. Nothing is stored; each section
 is a saved query run when asked, through `listing::list` as the caller.
+The page leaves out empty sections, while REST and MCP still return them with `total: 0`.
 
 ```yaml
 Customer:
