@@ -124,16 +124,19 @@ Each takes a date range; drill down from any row to the postings behind it.
 - Recurring invoices, statements of account as a PDF with a running balance,
   cost centres and projects.
 
+## Build cost
+
+Token spend and time with and without Keelson: see [cost.md](cost.md).
+
 ## Engine findings
 
-Found while building this template; none is changed here, each is proposed
+Found while building this template; none is changed here; each is proposed
 separately:
 
 - **Contract check speed with `creates:`.** This contract (11 moves that
-  post, 42 `creates` entries) takes about 10 s to check in a release build
-  (about 50 s in debug) against 0.14 s with the `creates` removed; the server
-  checks it at start and on every proposed change. `move_creates::check` runs
-  outside the shared memo the other access checks use.
+  post, 42 `creates` entries) took about 10 s to check in a release build
+  (about 50 s in debug). Fixed in #100: the check now shares the access cache
+  and takes about 0.2 s.
 - **App settings.** A document cannot read a single settings record (company
   name, default accounts), and a default or computed value cannot look a
   record up by value. The template works around both with a `CompanyProfile`
