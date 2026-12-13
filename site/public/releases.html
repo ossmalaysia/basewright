@@ -107,6 +107,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li><b>Mail</b>: one record per email reached through several mailboxes, matched on sender, time, subject and attachments. Each mailbox has its own folders and a <b>Keep only mail with known contacts</b> switch; the contract's <code>source.known</code> names the records to match and an optional <code>label</code> for the wording.</li>
         <li><b>Sending as yourself</b>: <code>send.for</code> names a user field only the system can write, and each person can connect their own Microsoft 365 mailbox to send the emails they own. An API key never sends through its creator's personal connection.</li>
         <li><b>Remote access</b> shows a read-only page to every signed-in person: the addresses and health, never tokens or secrets.</li>
+        <li><b>Narrower record pickers</b>: a <code>ref</code> field's <code>filter_by</code> lists only matching records, by another field of the same record (<code>filter_by: { company: company }</code>, following unsaved edits) or by a fixed value (<code>filter_by: { active: true }</code>, <code>{ value: &quot;OPEN&quot; }</code> for text). A picked record that no longer matches stays shown. It is a picker aid, not a write check.</li>
       </ul>
     </section>
 
