@@ -6,7 +6,18 @@
       "**Record-backed layouts**: `layout_from` selects a saved layout with a contract fallback. Preview the saved layout on a record and compare it with the one in use. A document's `when` controls when a draft is available or a version is issued, while kept versions remain available to permitted readers.",
       "**Document layout options** include running headers and footers, filtered and shaded table rows, accounting money, subtotals after a group, bullet lists, justified and italic text, and individually styled box entries.",
       "**Create and automate**: `fill_from` fills blank text from a linked record on create, with an optional condition. Automation loops can reach peers that share a field value with the triggering record using `for_each.same`.",
-      "**Warehouse template**: confirming a transfer or a pick now posts its stock movements itself, in one step on the built-in screen too, and nobody can post them by hand. Before, someone could post only one side of a transfer and leave or cancel it, so stock appeared or disappeared. Stock can be received only after **Start receiving**. An app already made from the template keeps its own contract: propose the same changes there."
+      "**Warehouse template**: confirming a transfer or a pick now posts its stock movements itself, in one step on the built-in screen too, and nobody can post them by hand. Before, someone could post only one side of a transfer and leave or cancel it, so stock appeared or disappeared. Stock can be received only after **Start receiving**. An app already made from the template keeps its own contract: propose the same changes there.",
+      "**Calendar push**: an entity's `calendar_push` sends its records to an outside calendar as events, Microsoft 365 first, with invitations for an `attendee`, times in the app's time zone, and a review screen for events changed by hand. See `docs/calendars.md`.",
+      "**Performance page** for admins: the slowest calls and screens, split into network, server and drawing time, with P50, P95 and Max, sortable columns and the same period choice as Summaries.",
+      "**Summaries period presets**: Last 7 days, Last 30 days, This month, Last month, This quarter, This year or custom dates.",
+      "**Record page**: view and edit on one live page; on a phone a field opens in a pop-up editor, and wide screens lay out Details in columns.",
+      "**Notifications**: a group opens at once and is marked read in one call; a device that was off no longer shows again what was read elsewhere.",
+      "**Automations**: failed runs come first and rules are a short searchable list; a run that moves its own date no longer loops, and saves are let in while the runner works.",
+      "`unique: true` works on an indexed computed field. Lists work out only the line fields a total needs.",
+      "**API keys cannot create or change people.** Adding, removing or resetting a person and changing their access is done on the screen.",
+      "**Mail**: one record per email reached through several mailboxes, matched on sender, time, subject and attachments. Each mailbox has its own folders and a **Keep only mail with known contacts** switch; the contract's `source.known` names the records to match and an optional `label` for the wording.",
+      "**Sending as yourself**: `send.for` names a user field only the system can write, and each person can connect their own Microsoft 365 mailbox to send the emails they own. An API key never sends through its creator's personal connection.",
+      "**Remote access** shows a read-only page to every signed-in person: the addresses and health, never tokens or secrets."
     ]
   },
   "releases": [

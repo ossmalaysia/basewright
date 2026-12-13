@@ -96,6 +96,17 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li><b>Document layout options</b> include running headers and footers, filtered and shaded table rows, accounting money, subtotals after a group, bullet lists, justified and italic text, and individually styled box entries.</li>
         <li><b>Create and automate</b>: <code>fill_from</code> fills blank text from a linked record on create, with an optional condition. Automation loops can reach peers that share a field value with the triggering record using <code>for_each.same</code>.</li>
         <li><b>Warehouse template</b>: confirming a transfer or a pick now posts its stock movements itself, in one step on the built-in screen too, and nobody can post them by hand. Before, someone could post only one side of a transfer and leave or cancel it, so stock appeared or disappeared. Stock can be received only after <b>Start receiving</b>. An app already made from the template keeps its own contract: propose the same changes there.</li>
+        <li><b>Calendar push</b>: an entity's <code>calendar_push</code> sends its records to an outside calendar as events, Microsoft 365 first, with invitations for an <code>attendee</code>, times in the app's time zone, and a review screen for events changed by hand. See <code>docs/calendars.md</code>.</li>
+        <li><b>Performance page</b> for admins: the slowest calls and screens, split into network, server and drawing time, with P50, P95 and Max, sortable columns and the same period choice as Summaries.</li>
+        <li><b>Summaries period presets</b>: Last 7 days, Last 30 days, This month, Last month, This quarter, This year or custom dates.</li>
+        <li><b>Record page</b>: view and edit on one live page; on a phone a field opens in a pop-up editor, and wide screens lay out Details in columns.</li>
+        <li><b>Notifications</b>: a group opens at once and is marked read in one call; a device that was off no longer shows again what was read elsewhere.</li>
+        <li><b>Automations</b>: failed runs come first and rules are a short searchable list; a run that moves its own date no longer loops, and saves are let in while the runner works.</li>
+        <li><code>unique: true</code> works on an indexed computed field. Lists work out only the line fields a total needs.</li>
+        <li><b>API keys cannot create or change people.</b> Adding, removing or resetting a person and changing their access is done on the screen.</li>
+        <li><b>Mail</b>: one record per email reached through several mailboxes, matched on sender, time, subject and attachments. Each mailbox has its own folders and a <b>Keep only mail with known contacts</b> switch; the contract's <code>source.known</code> names the records to match and an optional <code>label</code> for the wording.</li>
+        <li><b>Sending as yourself</b>: <code>send.for</code> names a user field only the system can write, and each person can connect their own Microsoft 365 mailbox to send the emails they own. An API key never sends through its creator's personal connection.</li>
+        <li><b>Remote access</b> shows a read-only page to every signed-in person: the addresses and health, never tokens or secrets.</li>
       </ul>
     </section>
 
