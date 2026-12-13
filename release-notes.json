@@ -3,7 +3,10 @@
   "next": {
     "summary": "Merged and tested; included in the next release.",
     "changes": [
-      "**Warehouse template**: confirming a transfer or a pick now posts its stock movements itself, in one step on the built-in screen too, and nobody can post them by hand. Before, someone could post only one side of a transfer and leave or cancel it, so stock appeared or disappeared. Stock can be received only after **Start receiving**. An app already made from the template keeps its own contract: propose the same changes there."
+      "**Warehouse template**: confirming a transfer or a pick now posts its stock movements itself, in one step on the built-in screen too, and nobody can post them by hand. Before, someone could post only one side of a transfer and leave or cancel it, so stock appeared or disappeared. Stock can be received only after **Start receiving**. An app already made from the template keeps its own contract: propose the same changes there.",
+      "**Record-backed layouts**: `layout_from` selects a saved layout with a contract fallback. Preview the saved layout on a record and compare it with the one in use. A document's `when` controls when a draft is available or a version is issued, while kept versions remain available to permitted readers.",
+      "**Document layout options** include running headers and footers, filtered and shaded table rows, accounting money, subtotals after a group, bullet lists, justified and italic text, and individually styled box entries.",
+      "**Create and automate**: `fill_from` fills blank text from a linked record on create, with an optional condition. Automation loops can reach peers that share a field value with the triggering record using `for_each.same`."
     ]
   },
   "releases": [
