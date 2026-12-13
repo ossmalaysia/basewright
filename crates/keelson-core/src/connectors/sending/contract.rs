@@ -27,31 +27,14 @@ fn system_only(roles: &Value) -> bool {
     matches!(roles.as_array().map(Vec::as_slice), Some([role]) if role == "system")
 }
 
-fn system_only_move(edef: &Value, mv: &Value) -> bool {
-    if !system_only(&mv["roles"]) {
-        return false;
-    }
-    let Some(stage) = edef["lifecycle"]["field"].as_str() else { return true };
-    let Some(fact) = edef["fields"][stage]["from"].as_str() else { return true };
-    // Connectors have all-data access. A source fact can change a mapped stage;
-    // a send result fact can replace the destination on a result move.
-    if result_fact(edef, fact).is_none() {
-        return connectors::source_of(edef).is_none();
-    }
-    let sending = on_move(edef).and_then(|on| on["to"].as_str());
-    let unknown = edef["send"]["results"]["unknown"].as_str();
-    !sending.into_iter().chain(unknown).any(|state| from(mv, state))
-}
-
 fn moves_write_field(entities: &Map<String, Value>, entity: &str, field: &str) -> bool {
+    // Automation move steps use these same lifecycle transitions.
     entities.iter().any(|(source, edef)| {
         moves(edef).any(|mv| {
-            let set = if source == entity { mv["set"].get(field) } else { None };
-            let creates = || mv["creates"].as_array().into_iter().flatten().any(|create| {
-                create["entity"] == entity && create["data"].get(field).is_some()
-            });
-            set.is_some_and(|value| value == "current_user")
-                || (set.is_some() || creates()) && !system_only_move(edef, mv)
+            (source == entity && mv["set"].get(field).is_some())
+                || mv["creates"].as_array().into_iter().flatten().any(|create| {
+                    create["entity"] == entity && create["data"].get(field).is_some()
+                })
         })
     })
 }
@@ -358,8 +341,18 @@ entities:
     }
 
     #[test]
-    fn send_for_accepts_a_system_only_transition_set() {
-        parse_and_check(&with_transition_set("system", "current_owner")).unwrap();
+    fn send_for_refuses_a_system_only_transition_set() {
+        let yaml = with_transition_set("system", "current_owner");
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
+    }
+
+    #[test]
+    fn send_for_refuses_a_system_only_transition_copy() {
+        let yaml = with_transition_set("system", "requested_owner").replace(
+            "      owner: { type: user, write: [system] }",
+            "      owner: { type: user, write: [system] }\n      requested_owner: { type: user, write: [staff] }",
+        );
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
     }
 
     #[test]
@@ -408,8 +401,8 @@ entities:
     }
 
     #[test]
-    fn send_for_accepts_a_system_only_transition_create() {
-        parse_and_check(&with_transition_create("system")).unwrap();
+    fn send_for_refuses_a_system_only_transition_create() {
+        assert_eq!(parse_and_check(&with_transition_create("system")).unwrap_err(), [FOR_ERROR]);
     }
 
     #[test]
@@ -427,10 +420,23 @@ entities:
         assert!(errors.iter().any(|error| error == FOR_ERROR), "{errors:?}");
     }
 
-    fn with_automation(source: &str, action: &str) -> String {
+    fn with_automation(contract: &str, source: &str, action: &str) -> String {
         format!(
-            "{CONTRACT}\nautomations:\n  assign:\n    run_as: system\n    when: {{ entity: {source}, created: true }}\n    do:\n      - {action}\n"
+            "{contract}\nautomations:\n  assign:\n    run_as: system\n    when: {{ entity: {source}, created: true }}\n    do:\n      - {action}\n"
         )
+    }
+
+    #[test]
+    fn send_for_refuses_an_automation_move_that_writes_the_field() {
+        parse_and_check(&with_automation(CONTRACT, "OutgoingMail", "move: send")).unwrap();
+
+        let contract = with_transition_set("system", "null");
+        let yaml = with_automation(&contract, "OutgoingMail", "move: send");
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
+
+        let contract = with_transition_create("system");
+        let yaml = with_automation(&contract, "Dispatch", "move: dispatch");
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
     }
 
     #[test]
@@ -441,14 +447,14 @@ entities:
             ("Recipient", r#"create: { entity: OutgoingMail, data: { owner: "null" } }"#),
             ("OutgoingMail", r#"for_each: { entity: OutgoingMail, same: [stage], do: [{ update: { set: { owner: "null" } } }] }"#),
         ] {
-            let errors = parse_and_check(&with_automation(source, action)).unwrap_err();
+            let errors = parse_and_check(&with_automation(CONTRACT, source, action)).unwrap_err();
             assert!(errors.iter().any(|error| error == FOR_ERROR), "{action}: {errors:?}");
         }
     }
 
     #[test]
     fn send_for_accepts_automation_writes_to_a_same_named_field_on_another_entity() {
-        let yaml = with_automation("Recipient", r#"update: { set: { owner: "null" } }"#);
+        let yaml = with_automation(CONTRACT, "Recipient", r#"update: { set: { owner: "null" } }"#);
         parse_and_check(&yaml).unwrap();
     }
 }

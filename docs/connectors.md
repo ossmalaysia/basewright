@@ -372,9 +372,13 @@ pending. The connector uses the normal record write path for result moves and th
 
 Optional `send.for` names a stored `user` field on the sending entity. Declare
 `drafted_for: { type: user, write: [system] }` under `fields` for this example.
-Reserve the `system` role for system writes and keep other roles from inheriting it.
-The field cannot use `default: current_user`, which fills in the person creating the record.
 Its value identifies the user whose personal connection may send the message.
+Only direct system writes can set the field. Keep other roles from inheriting `system`.
+The field cannot have a default, a `fill_from` rule, or a connector `from` mapping.
+It cannot be the lifecycle field or be set by a merge or an automation. Validation
+refuses any lifecycle move that sets the field or includes it in a created record's
+`data`, regardless of the move's roles or the assigned value. The same rule applies to
+moves triggered by automation `move:` steps.
 
 The recipient entity must be a `part_of` child and have the named email and enum fields. The enum
 must include `TO` and `CC`. Every non-empty email in `to_fields` is added as To and every one in

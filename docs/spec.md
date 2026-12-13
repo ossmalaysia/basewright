@@ -400,8 +400,12 @@ A sending entity names the connector, a named `on` move, the `sent`, `failed` an
 states under `results`, and the `part_of` recipient entity and its address and kind fields.
 Optional `cc_fields` lists email fields on the sending record. Optional `send.for` names a
 stored `user` field on that entity whose value identifies the user the email was drafted for.
-The field must declare exactly `write: [system]`. Validation refuses a computed field,
-`default: current_user`, and any contract where another role inherits `system`.
+The field must declare exactly `write: [system]` and can only be set by direct system
+writes. Validation refuses any other role inheriting `system`, any `default`, `fill_from`,
+or connector `from` on the field, use as the lifecycle field, and writes by merges or
+automations. Any lifecycle transition that sets the field or creates a record with the
+field in its `data` is refused, regardless of its roles or assigned value. This includes
+transitions triggered by automation `move:` steps.
 The move's save creates a queue row in the same transaction. A mailbox with a personal
 sending connection can send only if its owner is the queued send's owner or the user
 named by `send.for`. This rule also applies during personal connection recovery. An
