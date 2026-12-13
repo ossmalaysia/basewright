@@ -8,7 +8,7 @@ pub(crate) fn get(app: &App, actor: &Actor, entity: &str, id: &str) -> Result<Va
     crate::need(actor, Scope::Use)?;
     let missing = || (404, "not_found", "Email not found".into(), None);
     let edef = &app.contract["entities"][entity];
-    super::connector_of(edef).ok_or_else(missing)?;
+    let connector = super::connector_of(edef).ok_or_else(missing)?;
     app.db.read_snapshot(|| {
         let record = get_one(&app.db, entity, id).map_err(|e| if e.0 == 404 { missing() } else { e })?;
         if !access::can(&app.db, &app.contract, edef, actor, "read", &record) {
@@ -19,7 +19,7 @@ pub(crate) fn get(app: &App, actor: &Actor, entity: &str, id: &str) -> Result<Va
         let draft = Draft::load(app, entity, edef, id, "", record, Some(actor)).map_err(failed)?;
         let mut problems = vec![];
         let settings = Settings { send_from: crate::connectors::service::send_from(entity), ..Settings::default() };
-        if !settings.allows(&draft.message.from) {
+        if !settings.allows(&draft.message.from) && !crate::connectors::service::personal_from(connector, &draft.message.from) {
             problems.push(super::MAILBOX_NOT_ALLOWED.into());
         }
         let msg = draft.preview(app, actor, &mut problems).map_err(failed)?;

@@ -848,7 +848,7 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
    else if(x.items&&x.items.length)grp('m:'+(x.path||[x.group]).join('/'),x.title||x.group,b=>walk(x.items,b),p,holds(x.items))}};
  walk(tree,side);
  grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Tests','Automations','Assets','Connect','Audit'].includes(cur));
- grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(can('owner')||(can('build')&&connectorEntities().length))item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(can('owner'))item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
+ grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(can('owner'))item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
   item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;screenTiming.session(false);stopLive();
    // this device stops getting this person's notifications: the next person here must not see them
    try{const r='serviceWorker' in navigator&&await navigator.serviceWorker.getRegistration(),s=r&&r.pushManager&&await r.pushManager.getSubscription();if(s){await api('DELETE','/push/subscriptions',{endpoint:s.endpoint});await s.unsubscribe()}}catch(e){}
@@ -2063,6 +2063,8 @@ async function automationsPage(){
 // Settings > Connectors: one section per entity that reads or sends through a connector.
 // Everyone with build scope sees the status; only an owner changes the connection or starts a sync.
 const connectorEntities=()=>Object.keys(meta.entities).filter(n=>meta.entities[n].source||meta.entities[n].sends);
+const canSeeConnectors=()=>can('owner')||(can('build')&&connectorEntities().length>0)
+ ||(me.is_user&&Object.values(meta.entities).some(entity=>entity.sends));
 const backgroundJobsUrl='#/Connectors?section=background-jobs';
 const jobsBanner=document.getElementById('jobs-banner');
 let jobsCardView,jobsFetch;
@@ -2151,10 +2153,81 @@ function microsoftDeviceCode(r,{instruction,expires=when(r.expires_at)}){
   ui.el('p','field-hint',instruction),ui.el('div','form-row',[code,copy]),
   ui.el('p','field-hint','This page updates by itself when you sign in. The code works until '+expires+'.')];
 }
+const personalSendingPath='/connectors/personal-sending';
+async function personalSendingCard(host,active){
+ const details=ui.el('div',''),flow=ui.el('div',''),errors=ui.el('div',''),error=ui.formError(errors),list=ui.el('div','');
+ const card=ui.card({title:'Send email as me',body:[errors,details,flow]});
+ const chip=connection=>ui.chip({label:connection.needs_sign_in?'Sign in again':'Ready',
+  tone:connection.needs_sign_in?'danger':'success',dot:true});
+ const last=connection=>connection.last_sent?when(connection.last_sent):'Never yet';
+ let current, signing=false;
+ const run=(button,work)=>ui.busy(button,async()=>{error.clear();try{await work()}catch(e){if(active())error.set(e.message)}});
+ const disconnect=connection=>{
+  const button=ui.button({label:'Disconnect',kind:'danger-secondary',size:'sm'});
+  button.disabled=signing&&connection.id===current.connection?.id;
+  button.onclick=()=>run(button,async()=>{
+   if(!await ui.confirm({title:'Disconnect from Microsoft?',message:'Disconnect the personal sending connection for '+connection.address+'?',confirmLabel:'Disconnect',tone:'danger'}))return;
+   await api('DELETE',personalSendingPath+'/'+encodeURIComponent(connection.id));
+   if(active())await load();
+  });
+  return button;
+ };
+ const signIn=async()=>{
+  signing=true;paint();flow.replaceChildren();
+  try{
+   const path=personalSendingPath+'/connect';
+   let result=await api('POST',path,{});
+   if(!active())return;
+   if(result.state==='waiting'){
+    flow.replaceChildren(...microsoftDeviceCode(result,{instruction:'Enter this code and sign in with your own Microsoft account.'}));
+    do{
+     await new Promise(resolve=>setTimeout(resolve,2000));
+     if(!active())return;
+     result=await api('GET',path);
+    }while(active()&&result.state==='waiting');
+   }
+   if(!active())return;
+   if(result.state==='connected'){
+    ui.toast('Connected to Microsoft.');await load();
+   }else{
+    error.set(result.state==='expired'?'The sign-in code expired. Connect again for a new code.':
+     result.state==='refused'?'Microsoft declined the sign-in.':'The Microsoft sign-in did not finish.');
+   }
+  }finally{
+   signing=false;
+   if(active()){flow.replaceChildren();paint()}
+  }
+ };
+ function paint(){
+  const connection=current.connection;
+  const button=ui.button({label:connection?'Sign in again':'Connect',kind:'primary'});
+  button.disabled=signing;button.onclick=()=>run(button,signIn);
+  details.replaceChildren(
+   ...(connection?[ui.el('p','field-label',connection.address),chip(connection),ui.el('p','field-hint','Last sent '+last(connection))]:[]),
+   ui.el('div','form-row',[button,...(connection?[disconnect(connection)]:[])]));
+  if(current.connections){
+   const columns=[['address','Address'],['connected_by','Connected by'],['status','Status'],['last_sent','Last sent'],['action','Actions']]
+    .map(([key,title])=>({key,title}));
+   const table=ui.table({columns,rows:current.connections,cardsOnPhone:true,empty:ui.empty({title:'No personal sending connections yet.'}),
+    cell:(row,column)=>column.key==='status'?chip(row):column.key==='last_sent'?last(row):column.key==='action'?disconnect(row):row[column.key]});
+   list.replaceChildren(ui.card({title:'Personal sending connections',body:table.el}));
+  }
+ }
+ async function load(){
+  const status=await api('GET',personalSendingPath);
+  if(!active()||!status.available)return;
+  current=status;paint();host.replaceChildren(card,list);
+ }
+ try{await load()}catch(e){if(active())host.replaceChildren(ui.banner({tone:'danger',text:e.message}))}
+}
 async function connectorsPage(){
  const page=ui.el('div','');page.append(ui.pageHeader({title:'Connectors'}));main.replaceChildren(page);
  const active=()=>cur==='Connectors'&&page.isConnected;
  const say=s=>s?(/^\S*@/.test(s)?s:s.charAt(0).toUpperCase()+s.slice(1))+(/[.!?]$/.test(s)?'':'.'):s;
+ if(me.is_user&&Object.values(meta.entities).some(entity=>entity.sends)){
+  const personal=ui.el('div','');page.append(personal);void personalSendingCard(personal,active);
+ }
+ if(!can('build'))return;
  const s=await api('GET','/connectors');if(!active())return false;
  if(s.jobs){jobsCardView=backgroundJobsCard(s.jobs,s.available);page.append(jobsCardView.card);paintJobs(s.jobs);
   if(location.hash===backgroundJobsUrl)jobsCardView.card.scrollIntoView({block:'start'});}
@@ -2166,15 +2239,17 @@ async function connectorsPage(){
  const step=(n,text,detail)=>ui.el('div','',[ui.el('p','field-label',n+'. '+text),ui.el('p','field-hint',detail)]);
  for(const c0 of s.connectors){
   const E=meta.entities[c0.entity],sends=!!E?.sends,sendOnly=sends&&!E?.source,path='/connectors/'+encodeURIComponent(c0.entity);
-  const card=ui.card({title:etitle(c0.entity)}),body=card.querySelector('.card-body'),chip=ui.el('span','',[]),status=ui.el('div',''),er=ui.el('div','');
+  const card=ui.card({title:sendOnly&&c0.connector==='microsoft365.mail'?'Admin connection · '+etitle(c0.entity):etitle(c0.entity)}),body=card.querySelector('.card-body'),chip=ui.el('span','',[]),status=ui.el('div',''),er=ui.el('div','');
   card.querySelector('.card-header').append(chip);body.append(status);
   const part=(title,...kids)=>ui.card({title,body:kids});
   const log=()=>{if(sends)page.append(emailLog(c0.entity,path,active))};
   const run=(button,fn)=>ui.busy(button,async()=>{er.replaceChildren();try{await fn()}catch(e){if(active())er.append(ui.banner({tone:'danger',text:say(e.message)}))}});
   const paint=c=>{
    if(sendOnly){
-    chip.replaceChildren(ui.chip({label:c.reconnect_needed?'Sign in again':c.connected?'Signed in':'Signed out',tone:c.reconnect_needed?'danger':c.connected?'success':'neutral',dot:true}));
-    status.replaceChildren(...(c.reconnect_needed?[ui.banner({tone:'danger',title:'Sign in again',text:say(c.reason)})]:c.reason?[ui.banner({tone:'warning',text:say(c.reason)})]:[]));return;
+    const ready=c.send_status?c.send_status==='ready':c.connected&&!c.reason;
+    chip.replaceChildren(ui.chip({label:ready?'Ready':'Sign in again',tone:ready?'success':c.reconnect_needed?'danger':'neutral',dot:true}));
+    status.replaceChildren(ui.el('p','field-hint','Last sent '+(c.last_sent?when(c.last_sent):'Never yet')),
+     ...(c.reason?[ui.banner({tone:c.reconnect_needed?'danger':'warning',text:say(c.reason)})]:[]));return;
    }
    const ready=c.syncs&&!c.reason;chip.replaceChildren(ui.chip({label:c.running?'Syncing now':ready?'Syncing':'Not syncing',tone:c.running?'info':ready?'success':'neutral',dot:true}));
    const rows=[];
@@ -2218,7 +2293,7 @@ async function connectorsPage(){
     const adminBtn=ui.button({label:'Sign in as an administrator',size:'sm'});adminBtn.onclick=()=>signIn(true,adminBtn);
     if(r.state==='needs_admin')rows.push(ui.banner({tone:'warning',title:'An administrator must sign in once',text:'A group mailbox can only be read after a Microsoft 365 administrator signs in here once and approves group access.',action:adminBtn}));
     const again=ui.button({label:sends?'Sign in again':'Connect again'}),off=ui.button({label:'Disconnect',kind:'danger-secondary'});
-    again.onclick=()=>signIn(false,again);off.onclick=()=>run(off,async()=>{if(!await ui.confirm({title:'Disconnect from Microsoft?',message:sendOnly?'Sending stops until someone signs in again.':'Syncing stops until someone signs in again. Records already saved are kept.',confirmLabel:'Disconnect',tone:'danger'}))return;await api('POST',path+'/disconnect',{});await reload()});
+    again.onclick=()=>signIn(false,again);off.onclick=()=>run(off,async()=>{if(!await ui.confirm({title:'Disconnect from Microsoft?',message:sendOnly?'The admin connection will need a new sign-in to send email.':'Syncing stops until someone signs in again. Records already saved are kept.',confirmLabel:'Disconnect',tone:'danger'}))return;await api('POST',path+'/disconnect',{});await reload()});
     rows.push(row(...(sends||c0.reconnect_needed?[again]:[]),off))}
    else{
     if(r.state==='failed')rows.push(ui.banner({tone:'danger',text:r.message||'The sign-in did not finish.'}));
@@ -2779,7 +2854,7 @@ async function calendarDecisionsCard(ctx,host,notice){
 }
 async function settingsPage(){const bar=ui.pageHeader({title:'Settings'});const er=ui.el('div','');main.replaceChildren(bar,er);
  if(can('build'))main.append(ui.card({title:'Backups',body:ui.link({href:'#/Backups',label:'Manage backups'})}));
- if(can('owner')||(can('build')&&connectorEntities().length))main.append(ui.card({title:'Connectors',body:ui.link({href:'#/Connectors',label:'Manage connectors'})}));
+ if(canSeeConnectors())main.append(ui.card({title:'Connectors',body:ui.link({href:'#/Connectors',label:'Manage connectors'})}));
  if(canSeeCalendars())main.append(ui.card({title:'Calendars',body:ui.link({href:'#/Calendars',label:'Manage calendars'})}));
  const run=async(f)=>{er.replaceChildren();try{await f();show('Settings')}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}};
  const sel=(options,value)=>ui.select({options,value});
@@ -4538,7 +4613,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
   inp.setAttribute('aria-activedescendant',items.length?'pr'+sel:'');const c=ul.children[sel];if(c)c.scrollIntoView({block:'nearest'})}
  async function pickIt(){const x=items[sel];if(!x)return;const waited=dirty;close();if(await leaveOk()){dirty=false;go(x.h,waited)}}
  const menu=[];const walk=(a,p)=>{for(const x of a){if(x.entity)menu.push({t:x.title,k:p||'List',h:'#/'+x.entity});else walk(x.items||[],(p?p+' / ':'')+x.title)}};walk(meta.menu||menuEntities().map(([n])=>({entity:n,title:etitle(n)})),'');
- for(const p of(inbox.can?['Approvals']:[]).concat(['Notifications','Files','Settings','Assets','Connect'],can('owner')?['Remote','Performance']:[]).concat(can('build')?['Changes','Contract','Backups'].concat(can('owner')||connectorEntities().length?['Connectors']:[]):[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
+ for(const p of(inbox.can?['Approvals']:[]).concat(['Notifications','Files','Settings','Assets','Connect'],can('owner')?['Remote','Performance']:[]).concat(can('build')?['Changes','Contract','Backups']:[],canSeeConnectors()?['Connectors']:[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
  for(const v of calendarViews)menu.push({t:v.label||v.name,k:'Calendar',h:calHref(v)});
  async function find(){const q=inp.value.trim().toLowerCase(),my=++seq;items=menu.filter(m=>!q||m.t.toLowerCase().includes(q)).slice(0,q?8:12);sel=0;draw();
   if(q.length<2)return;clearTimeout(tm);tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;

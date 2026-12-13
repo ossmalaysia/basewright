@@ -494,11 +494,30 @@ a redirect the worker fails the send.
 
 ### Microsoft 365
 
-In Settings → Connectors, sign in on the **sending entity** with a work or school account.
-It has its own `connectors/<Entity>.json` and sign-in, even if another entity reads the same
-mailbox. The app registration in Entra needs the delegated `Mail.Send.Shared` permission,
-which does not require admin consent. Sign in again after adding it. An older sign-in can
-still read mail while missing permission to send. [Microsoft Graph permissions](https://learn.microsoft.com/en-us/graph/permissions-reference#mail-send-shared)
+In Settings → Connectors → **Send email as me**, staff can connect their own work or
+school Microsoft account using a device code. Microsoft Graph supplies the sending address
+from the signed-in account's mail address or user principal name. Each staff user manages
+their own connection. Admins can see all the addresses, their owners, sign-in status and
+last sent time, and disconnect any personal connection. Use the screen for these actions.
+
+A personal connection requests delegated `Mail.Send`, `User.Read` for the signed-in
+identity, and `offline_access` to renew the sign-in. Its refresh token is kept in a private
+`connectors/send-account-<id>.token.json` file. A self-hosted server can set
+`KEELSON_SEND_CLIENT_ID` and `KEELSON_SEND_TENANT` for a different Microsoft Entra public
+client and tenant. Enable public client flows and grant the delegated permissions on that app.
+
+The **Admin connection** on the sending entity uses its existing settings
+and delegated `Mail.Send.Shared` permission. A send uses a personal connection whose
+verified address matches From, ignoring case, whenever one exists. That address is
+available independently of the admin sender choices. For other addresses, the worker uses
+the admin connection and its configured sender choices. If no connection can send from
+the address, the worker refuses the send. The organisation's mailbox sync continues to
+use the sign-in configured on the reading entity.
+
+If a personal sign-in lapses, attempts using its address fail with the sign-in error.
+The hourly check asks that staff user to sign in again. Once the connection recovers,
+the worker resumes eligible approved emails for that sender. Personal sign-in lapses
+require recovery of that connection even when the admin connection also serves the address.
 
 For a shared mailbox, grant the signed-in account Send As or Send on Behalf in Exchange.
 Sending through the shared mailbox's Graph endpoint also requires Full Access. Graph cannot
@@ -519,11 +538,11 @@ takes one body, so new emails send the HTML body when it is available and use pl
 | What the email log shows | What it means |
 | --- | --- |
 | Sent | Microsoft accepted the email (`202`). It returns no Message-ID. A later Sent Items lookup for an Unknown attempt records the Message-ID it finds. A reading entity can map `keelson_send` to link the synced copy to its send attempt. |
-| Sign in again to allow sending | The sign-in is missing sending permission, is expired, or Microsoft rejected it (`401`). Reconnect the sending entity. |
+| Sign in again to allow sending | The sign-in is missing sending permission, is expired, or Microsoft rejected it (`401`). Reconnect the personal or admin connection that serves the From address. |
 | The signed-in account has no Send As right on the mailbox | Exchange refused delegation (`403`). Check Send As or Send on Behalf for that account. For other `403` access errors, check the app consent and mailbox rights. |
 | Microsoft 365 group mailboxes cannot send email | Choose a user or shared mailbox as the sender. |
 | The attachment is larger than 3 MB | The file must be reduced before sending. |
 | Microsoft's error message (`400`) | Microsoft rejected the request. Correct the issue described in the log. |
 | Microsoft 365 is limiting how fast email can be sent or is temporarily unavailable (`429` or `503`) | The worker retries and waits at least as long as Microsoft's `Retry-After` asks. A `504` (gateway timeout) is not retried: Microsoft may already have taken the email, so it is looked up in Sent Items first. |
 | sign-in failed: the Microsoft sign-in service could not be reached (why) | The sign-in service gave no usable answer: a network fault (`Dns Failed`, `Connection Failed`, `Io`) or an answer that was not a sign-in result. The sign-in is first asked once more on a new connection; sign-in and sending each open their own connection, never an idle one that may have quietly died. Nothing was sent; the worker retries after 1, 5 and 30 minutes. If it keeps failing, check this machine's connection to `login.microsoftonline.com`. |
-| Unknown | A timeout, a lost response, or another server error left acceptance uncertain. The worker checks up to five pages of Sent Items by tag. Leave the attempt for lookup or verify Sent Items before sending again. |
+| Unknown | A timeout, a lost response, or another server error left acceptance uncertain. The worker checks up to five pages of Sent Items by tag when the sending entity's admin connection has read access to the mailbox. Verify Sent Items manually when read access is unavailable. |

@@ -40,6 +40,7 @@ struct Mailbox {
     lookups: VecDeque<Lookup>,
     messages: Vec<Message>,
     searched: Vec<(String, String)>,
+    personal: Option<(&'static str, &'static str)>,
 }
 
 thread_local! {
@@ -51,6 +52,10 @@ impl sending::Sender for TestMail {
     fn signin_error(&self) -> Option<&'static str> { Some(SIGNIN) }
     fn ready(&self, _: &str, _: &Map<String, Value>) -> Result<(), String> {
         MAIL.with_borrow(|m| m.blocked.clone().map_or(Ok(()), Err))
+    }
+    fn personal_connection(&self, _: &str, mailbox: &str) -> Result<Option<String>, String> {
+        Ok(MAIL.with_borrow(|m| m.personal.filter(|(address, _)| address.eq_ignore_ascii_case(mailbox))
+            .map(|(_, id)| id.to_string())))
     }
     fn send(&self, _: &str, _: &Map<String, Value>, message: &Message) -> SendOutcome {
         MAIL.with_borrow_mut(|m| {
@@ -570,6 +575,38 @@ fn send_resend_keeps_the_approval_and_owner_and_tells_each_owner_once() {
     assert_eq!(f.record(&a)["stage"], "Sent");
     assert_eq!(f.record(&b)["stage"], "Sent");
     assert_eq!(f.log().len(), 4);
+}
+
+#[test]
+fn personal_send_recovery_resumes_only_its_own_failed_attempts() {
+    let mut f = Fixture::production();
+    let address = "personal@example.test";
+    let personal = f.queue(json!({"mailbox": address}));
+    MAIL.with_borrow_mut(|m| {
+        m.personal = Some((address, "personal"));
+        m.blocked = Some(SIGNIN.into());
+        m.sends.push_back(SendOutcome::Failed { error: SIGNIN.into(), code: None, retry_after: None });
+    });
+    f.tick(0);
+    assert_eq!(f.record(&personal)["error"], SIGNIN);
+    assert!(admin_told(&f, "Email sending stopped").is_empty());
+
+    let shared = f.queue(json!({}));
+    f.tick(0);
+    assert_eq!(f.record(&shared)["error"], SIGNIN);
+    assert_eq!(admin_told(&f, "Email sending stopped").len(), 1);
+    keelson_core::set_time(Some(AT + MINUTE));
+    let app = &f.server.app;
+    sending::resend_personal(app, "OutgoingMail", (AT + MINUTE) as i64, "personal", address).unwrap();
+    assert_eq!(f.record(&personal)["stage"], "Sending");
+    assert_eq!(f.record(&shared)["stage"], "Failed");
+
+    MAIL.with_borrow_mut(|m| m.sends.push_back(sent()));
+    f.tick(MINUTE);
+    assert_eq!(f.record(&personal)["stage"], "Sent");
+    assert!(sending::last_sent(&app.db, None, Some("personal"), Some(address)).is_some());
+    assert!(sending::last_sent(&app.db, Some("OutgoingMail"), None, None).is_none());
+    assert!(admin_told(&f, "Email sending working again").is_empty());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! now), shared by REST and MCP like backups (`backups.rs`). Reading the
 //! status needs build scope; anything that changes or runs something needs
 //! owner scope. The host returns public fields only: never a secret.
-use crate::auth::{Actor, Scope};
+use crate::auth::{Actor, Scope, Via};
 use crate::remote_access::Refusal;
 use crate::App;
 use serde_json::{json, Value};
@@ -17,6 +17,10 @@ pub trait Host: Send + Sync {
     fn call(&self, contract: &Value, action: &str, entity: Option<&str>, body: &Value) -> Result<Value, Refusal>;
 
     fn send_from(&self, _entity: &str) -> Vec<String> { vec![] }
+    fn personal_from(&self, _connector: &str, _mailbox: &str) -> bool { false }
+    fn personal_sending(&self, _app: &App, _user: &str, _admin: bool, _method: &str, _path: &[&str]) -> Result<Value, Refusal> {
+        Ok(json!({"available": false}))
+    }
     fn stalled_since(&self) -> Option<u64> { None }
     fn jobs_status(&self, _app: &App) -> Value { no_jobs() }
 }
@@ -41,6 +45,10 @@ pub(super) fn send_from(entity: &str) -> Vec<String> {
     HOST.with(|h| h.borrow().as_ref().map(|host| host.send_from(entity)).unwrap_or_default())
 }
 
+pub(super) fn personal_from(connector: &str, mailbox: &str) -> bool {
+    HOST.with(|h| h.borrow().as_ref().is_some_and(|host| host.personal_from(connector, mailbox)))
+}
+
 pub(super) fn stalled_since() -> Option<u64> {
     HOST.with(|h| h.borrow().as_ref().and_then(|host| host.stalled_since()))
 }
@@ -58,6 +66,24 @@ pub(crate) fn jobs(actor: &Actor, app: &App) -> Result<Value, Refusal> {
         return Err((403, "forbidden", "Background jobs are shown to admins with build scope or higher".into()));
     }
     Ok(HOST.with(|h| h.borrow().as_ref().map_or_else(no_jobs, |host| host.jobs_status(app))))
+}
+
+pub(crate) fn personal_sending(app: &App, actor: &Actor, method: &str, path: &[&str], body: &str) -> Result<Value, Refusal> {
+    if actor.key || actor.via != Via::Screen {
+        return Err((403, "screen_only", "Manage personal sending connections in Settings > Connectors on the screen".into()));
+    }
+    if !crate::users::exists(&app.db, &actor.name) {
+        return Err((403, "forbidden", "Sign in as a staff user to manage personal sending connections".into()));
+    }
+    if method == "POST" && !body.trim().is_empty() && serde_json::from_str::<Value>(body).ok() != Some(json!({})) {
+        return Err((400, "bad_request", "Microsoft supplies the address after you sign in".into()));
+    }
+    let admin = crate::remote_access::is_admin(actor);
+    HOST.with(|h| match h.borrow().as_ref() {
+        Some(host) => host.personal_sending(app, &actor.name, admin, method, path),
+        None if method == "GET" && path.is_empty() => Ok(json!({"available": false})),
+        None => Err((409, "unavailable", "Personal sending connections need the native Keelson server".into())),
+    })
 }
 
 /// The connector entities of a contract: (entity, connector).

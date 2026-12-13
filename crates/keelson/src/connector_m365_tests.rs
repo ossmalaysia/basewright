@@ -102,6 +102,7 @@ pub(crate) struct World {
     pub(crate) device: VecDeque<String>,
     /// A refresh refused with this body.
     pub(crate) refresh_reject: Option<Value>,
+    pub(crate) refresh_reject_by_token: HashMap<String, Value>,
     pub(crate) refresh_status: Option<u16>,
     pub(crate) refresh_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     pub(crate) refreshes: u32,
@@ -128,7 +129,7 @@ impl Drop for Stub {
     }
 }
 
-fn form(body: &str, key: &str) -> String {
+pub(crate) fn form(body: &str, key: &str) -> String {
     body.split('&').find_map(|kv| kv.strip_prefix(&format!("{}=", key))).map(|v| keelson_core::pct(v)).unwrap_or_default()
 }
 
@@ -151,11 +152,12 @@ fn reply(w: &mut World, rq: &Seen) -> (u16, Vec<(&'static str, String)>, Value) 
     if rq.method == "POST" && path == "/organizations/oauth2/v2.0/token" {
         let grant = form(&rq.body, "grant_type");
         if grant == "refresh_token" {
-            w.refresh_seen.push(form(&rq.body, "refresh_token"));
+            let refresh = form(&rq.body, "refresh_token");
+            w.refresh_seen.push(refresh.clone());
             if let Some(status) = w.refresh_status {
                 return (status, vec![], json!({"error": "temporarily_unavailable"}));
             }
-            if let Some(e) = &w.refresh_reject {
+            if let Some(e) = w.refresh_reject_by_token.get(&refresh).or(w.refresh_reject.as_ref()) {
                 return (400, vec![], e.clone());
             }
             w.refreshes += 1;
@@ -166,6 +168,7 @@ fn reply(w: &mut World, rq: &Seen) -> (u16, Vec<(&'static str, String)>, Value) 
         return match outcome.as_str() {
             "ok" => (200, vec![], json!({"token_type": "Bearer", "expires_in": 3599, "access_token": "sat-0", "refresh_token": "rt-1", "scope": "https://graph.microsoft.com/Mail.Read.Shared https://graph.microsoft.com/User.Read openid profile offline_access"})),
             "ok_send" => (200, vec![], json!({"token_type": "Bearer", "expires_in": 3599, "access_token": "sat-0", "refresh_token": "rt-1", "scope": "Mail.Read.Shared User.Read openid profile offline_access https://graph.microsoft.com/Mail.Send.Shared"})),
+            "ok_personal" => (200, vec![], json!({"token_type": "Bearer", "expires_in": 3599, "access_token": "personal-access", "refresh_token": "personal-refresh", "scope": "User.Read https://graph.microsoft.com/Mail.Send"})),
             "ok_admin" => (200, vec![], json!({"token_type": "Bearer", "expires_in": 3599, "access_token": "sat-0", "refresh_token": "rt-1", "scope": "https://graph.microsoft.com/Mail.Read.Shared https://graph.microsoft.com/User.Read https://graph.microsoft.com/GroupMember.Read.All https://graph.microsoft.com/Group-Conversation.Read.All openid profile offline_access"})),
             "slow_down" => err("slow_down"),
             "declined" => err("authorization_declined"),

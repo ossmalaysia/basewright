@@ -921,12 +921,13 @@ fn ui_contract_page_reads_as_folding_coloured_parts_with_a_search() {
 fn ui_connectors_page_follows_the_backups_pattern() {
     let pages = UI.split_once("const PAGES=").unwrap().1.split_once(';').unwrap().0;
     assert!(pages.contains("Connectors:()=>connectorsPage()"));
-    // the menu item, like Backups, is for build scope and up
+    // Staff can open their personal sending settings from the Account menu.
     let nav = UI.split_once("function head(t)").unwrap().1.split_once("// Lists come one page").unwrap().0;
-    assert!(nav.contains("if(can('owner')||(can('build')&&connectorEntities().length))item('Connectors',b)"));
+    assert!(nav.contains("if(canSeeConnectors())item('Connectors',b)"));
     assert!(nav.contains("cur==='Connectors'"), "the Account group opens on the page");
     assert!(UI.contains("const connectorEntities=()=>Object.keys(meta.entities).filter(n=>meta.entities[n].source||meta.entities[n].sends)"));
     let page = UI.split_once("async function connectorsPage(){").unwrap().1.split_once("async function remotePage(){").unwrap().0;
+    assert!(page.find("personalSendingCard(personal,active)").unwrap() < page.find("if(!can('build'))return").unwrap());
     // the form and buttons are the owner's; status is for everyone who may open the page
     assert!(page.contains("if(!can('owner'))"));
     for call in ["api('GET','/connectors')", "path+'/settings',b)", "path+'/check',{}", "path+'/sync',{}", "path+'/connect'", "path+'/disconnect'", "path+'/mailboxes'", "path+'/mailboxes?verify='"] {
@@ -962,10 +963,10 @@ fn ui_connectors_page_follows_the_backups_pattern() {
 #[test]
 fn ui_send_only_signin_outage_has_one_danger_banner_for_all_readers() {
     let page = UI.split_once("async function connectorsPage(){").unwrap().1.split_once("async function remotePage(){").unwrap().0;
-    let send_only = page.split_once("if(sendOnly){").unwrap().1.split_once("const ready=").unwrap().0;
-    assert_eq!(send_only.matches("ui.banner({tone:'danger',title:'Sign in again'").count(), 1);
-    assert!(send_only.contains("ui.banner({tone:'danger',title:'Sign in again',text:say(c.reason)})"));
-    assert!(send_only.contains("label:c.reconnect_needed?'Sign in again'") && send_only.contains("tone:c.reconnect_needed?'danger'"));
+    let send_only = page.split_once("if(sendOnly){").unwrap().1.split_once("const ready=c.syncs").unwrap().0;
+    assert_eq!(send_only.matches("ui.banner(").count(), 1);
+    assert!(send_only.contains("ui.banner({tone:c.reconnect_needed?'danger':'warning',text:say(c.reason)})"));
+    assert!(send_only.contains("label:ready?'Ready':'Sign in again'") && send_only.contains("c.last_sent"));
     assert!(page.find("paint(c0)").unwrap() < page.find("if(!can('owner'))").unwrap());
     assert!(page.contains("if(c0.reconnect_needed&&!sendOnly)"));
 }

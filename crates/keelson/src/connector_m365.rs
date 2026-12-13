@@ -44,6 +44,8 @@ use std::time::{Duration, Instant};
 
 #[path = "connector_m365_send.rs"]
 mod send;
+#[path = "connector_m365_personal.rs"]
+pub(crate) mod personal;
 pub use send::{can_send_from, SEND_SCOPE};
 pub use mail::NAME;
 
@@ -419,6 +421,7 @@ enum Source {
 /// The Microsoft 365 mail puller.
 pub struct MailPuller {
     source: Source,
+    pub(crate) personal: Option<personal::PersonalSending>,
     agent: ureq::Agent,
     /// For POSTs (sign-in, sending): keeps no idle connection, so each opens
     /// its own. ureq repeats a request on a pooled connection that has
@@ -445,6 +448,7 @@ impl MailPuller {
     fn new(source: Source) -> MailPuller {
         MailPuller {
             source,
+            personal: None,
             agent: agent(true),
             poster: agent(false),
             tokens: Mutex::default(),
@@ -458,7 +462,10 @@ impl MailPuller {
     }
     /// Reads each entity's settings from `<data_dir>/connectors/<Entity>.json`.
     pub fn from_dir(data_dir: PathBuf) -> MailPuller {
-        MailPuller::new(Source::Dir(data_dir))
+        let personal = personal::PersonalSending::new(&data_dir);
+        let mut puller = MailPuller::new(Source::Dir(data_dir));
+        puller.personal = Some(personal);
+        puller
     }
     /// The same settings (a settings file's JSON) for every entity, with the
     /// sign-in kept in memory (tests).

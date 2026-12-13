@@ -194,7 +194,7 @@ impl Manager {
         Self::with_delivery(contract, db, MailPuller::from_dir(data), delivery, dev)
     }
 
-    fn with_delivery(contract: &str, db: &str, mail: MailPuller, delivery: connectors::sending::Delivery, dev: bool) -> Manager {
+    pub(crate) fn with_delivery(contract: &str, db: &str, mail: MailPuller, delivery: connectors::sending::Delivery, dev: bool) -> Manager {
         let data = remote_access::Paths::for_server(contract, db).dir;
         let calendars = Arc::new(crate::calendar_server::CalendarHost::new(&data, delivery.production && !dev));
         Manager(Arc::new(Inner {
@@ -372,7 +372,8 @@ impl Manager {
         let edef = app.map(|a| &a.contract["entities"][ent]);
         let reads = edef.and_then(connectors::source_of).is_some();
         let sends = edef.and_then(connectors::sending::connector_of) == Some(connector);
-        let blocked = if sends && !reads && connector == m365::NAME {
+        let send_only = sends && !reads && connector == m365::NAME;
+        let blocked = if send_only {
             if st.reconnect_needed {
                 let why = signin_reason(st.last_error.as_deref()).map(|why| format!(" ({})", why)).unwrap_or_default();
                 Some(format!("Microsoft no longer accepts the saved sign-in{}. Sign in again so emails can be sent.", why))
@@ -386,6 +387,9 @@ impl Manager {
         let rereading = app.and_then(|a| connectors::rereading(&a.db, ent).ok()).unwrap_or(0);
         // the signed-in account (never the token), and each mailbox's last read
         let token = self.0.mail.signed_in(ent).ok().flatten();
+        let last_sent = if send_only {
+            app.and_then(|a| sending::last_sent(&a.db, Some(ent), None, None))
+        } else { None };
         let can_send_from = if connector == m365::NAME {
             m365::can_send_from(raw.as_ref().unwrap_or(&Value::Null), token.as_ref())
         } else { vec![] };
@@ -406,12 +410,14 @@ impl Manager {
             "entity": ent, "connector": connector,
             "syncs": self.puller(connector).is_some() && !self.postgres() && reads,
             "reason": blocked,
-            "enabled": raw.as_ref().and_then(|r| r.get("enabled")).and_then(|e| e.as_bool()).unwrap_or(false),
+            "enabled": if send_only { blocked.is_none() } else { raw.as_ref().and_then(|r| r.get("enabled")).and_then(Value::as_bool).unwrap_or(false) },
+            "send_status": send_only.then_some(if blocked.is_none() { "ready" } else { "sign_in_again" }),
+            "last_sent": last_sent,
             "start_date": raw.as_ref().and_then(|r| r.get("start_date")).cloned().unwrap_or(Value::Null),
             "settings_complete": raw.as_ref().map(|r| m365::Settings::parse(r).is_ok()).unwrap_or(false),
             "settings": Manager::public(&raw, &can_send_from),
             "running": self.running(ent),
-            "last_run": st.last_run, "last_success": st.last_success, "last_error": st.last_error,
+            "last_run": if send_only { last_sent } else { st.last_run }, "last_success": st.last_success, "last_error": st.last_error,
             "last_counts": st.last_counts,
             "totals": {"created": st.totals[0], "updated": st.totals[1], "removed": st.totals[2], "failed": st.totals[3]},
             "failed_items": failed, "failed_count": failed_count,
@@ -901,7 +907,8 @@ impl Manager {
     }
 
     pub(crate) fn send_tick(&self, app: &App, clock: impl Fn() -> i64) -> Result<(), keelson_core::ApiErr> {
-        let mut error = None;
+        let mut error = self.mail().personal.as_ref()
+            .and_then(|store| store.tick(app, clock().max(0) as u64).err());
         let mut checked = HashMap::new();
         for (ent, def) in app.contract["entities"].as_object().into_iter().flatten() {
             if !send_only(def) || !self.signin_mode(ent) { continue; }
@@ -919,7 +926,7 @@ impl Manager {
             checked.insert(ent.clone(), token);
         }
         let refused = sending::tick(app, &self.0.delivery, &clock, |entity| sending::Settings {
-            send_from: self.send_from(entity), secrets: self.secrets(entity),
+            send_from: self.admin_send_from(entity), secrets: self.secrets(entity),
             signin_managed: checked.contains_key(entity),
             reconnect_needed: checked.contains_key(entity) && self.state(entity).reconnect_needed,
         })?;
@@ -988,10 +995,19 @@ impl Manager {
         let token = self.mail().signed_in(ent).map_err(|e| (500, "state_unreadable", e, None))?;
         let choices = m365::can_send_from(&raw, token.as_ref());
         sending::connection_up(app, ent)?;
-        let settings = sending::Settings { send_from: self.send_from(ent), ..sending::Settings::default() };
-        sending::resend_refused(app, ent, now, &settings, |mailbox| choices.iter().any(|a| a.eq_ignore_ascii_case(mailbox)))?;
+        let personal = self.mail().personal.as_ref().map(|store| store.accounts()).transpose()
+            .map_err(|e| (e.0, e.1, e.2, None))?.unwrap_or_default();
+        let settings = sending::Settings { send_from: self.admin_send_from(ent), ..sending::Settings::default() };
+        sending::resend_refused(app, ent, now, &settings, |mailbox|
+            choices.iter().any(|a| a.eq_ignore_ascii_case(mailbox))
+                && !personal.iter().any(|a| a.address().eq_ignore_ascii_case(mailbox)))?;
         st.resend_pending = false;
         self.save_state(ent, &st).map_err(|e| (e.0, e.1, e.2, None))
+    }
+
+    fn admin_send_from(&self, entity: &str) -> Vec<String> {
+        let raw = self.raw(entity).ok().flatten().unwrap_or(Value::Null);
+        raw["send_from"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
     }
 
     /// One turn of the loop: every entity that is due and ready is run.
@@ -1092,8 +1108,39 @@ impl Host for Manager {
     }
 
     fn send_from(&self, entity: &str) -> Vec<String> {
-        let raw = self.raw(entity).ok().flatten().unwrap_or(Value::Null);
-        raw["send_from"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+        self.admin_send_from(entity)
+    }
+
+    fn personal_from(&self, connector: &str, mailbox: &str) -> bool {
+        connector == m365::NAME && self.mail().personal_for(mailbox).is_ok_and(|id| id.is_some())
+    }
+
+    fn personal_sending(&self, app: &App, user: &str, admin: bool, method: &str, path: &[&str]) -> Result<Value, Refusal> {
+        let unavailable = || (409, "unavailable", "This app has no Microsoft sending connector".into());
+        let store = self.mail().personal.as_ref().filter(|_| app.contract["entities"].as_object().into_iter().flatten()
+            .any(|(_, def)| sending::connector_of(def) == Some(m365::NAME)));
+        let Some(store) = store else {
+            return if method == "GET" && path.is_empty() { Ok(json!({"available": false})) } else { Err(unavailable()) };
+        };
+        let own = m365::personal::account_id(user);
+        match (method, path) {
+            ("GET", []) => {
+                let connection = store.read(&own)?.map(|account| account.view(app));
+                let mut status = json!({"available": true, "connection": connection});
+                if admin {
+                    status["connections"] = json!(store.accounts()?.iter().map(|account| account.view(app)).collect::<Vec<_>>());
+                }
+                Ok(status)
+            }
+            ("POST", ["connect"]) => store.begin(user),
+            ("GET", ["connect"]) => store.poll(user),
+            ("DELETE", [id]) if *id == own || admin => {
+                store.disconnect(id)?;
+                Ok(json!({"state": "disconnected"}))
+            }
+            ("DELETE", [_]) => Err((403, "forbidden", "You can only disconnect your own personal sending connection".into())),
+            _ => Err((404, "not_found", "No such personal sending route".into())),
+        }
     }
 
     fn call(&self, contract: &Value, action: &str, entity: Option<&str>, body: &Value) -> Result<Value, Refusal> {

@@ -2164,6 +2164,8 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((200, calendars::service::route(app, actor, method, rest, query, body)?))
         }
         // ---- connectors: the native host's settings, status and sync (connectors/service.rs)
+        (method, ["connectors", "personal-sending", rest @ ..]) =>
+            Ok((200, connectors::service::personal_sending(app, actor, method, rest, body).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("GET", ["connectors", ent, "sends"]) => Ok((200, connectors::sending::list(app, actor, ent, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
         ("GET", ["connectors"]) => Ok((200, connectors::service::status(actor, app).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("GET", ["connectors", "jobs"]) => Ok((200, connectors::service::jobs(actor, app).map_err(|(c, code, m)| (c, code, m, None))?)),
