@@ -398,7 +398,7 @@ fn ui_template_preview_uses_its_record_form_and_pdf_components() {
         .split_once("function askInputs(").unwrap().0;
     assert!(form.contains("rec&&!modal&&sources.size?templatePreview("));
     assert!(form.contains("if(preview)fm.append(preview.card)"));
-    assert!(form.contains("main.replaceChildren(fm);email?.load();preview?.load();related?.load()"));
+    assert!(form.contains("else main.replaceChildren(fm);\n  email?.load();preview?.load();ttl.textContent"));
     assert!(form.contains("source?templateSource(v,label.id)"));
     assert!(UI.contains("!x.draft_current&&x.preview_available!==false"));
     assert!(UI.contains("input.wrap='off'"));

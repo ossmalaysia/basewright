@@ -91,7 +91,7 @@ fn impact_of_proposed_text_fields_suggests_types() {
       due_date: { type: text }
       notes: { type: text }
 "#);
-    let validated = changes::validate(&db, &old, &yaml).unwrap();
+    let validated = changes::validate(&db, &old, &yaml, true).unwrap();
     let proposed = changes::propose(&db, &old, &yaml, "Add payment details", "root", "mcp").unwrap();
     let expected = [
         "Payment.status is text, but its name suggests a fixed set of choices: use enum (or a ref to a small entity)",
