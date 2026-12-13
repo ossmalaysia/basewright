@@ -27,6 +27,35 @@ fn system_only(roles: &Value) -> bool {
     matches!(roles.as_array().map(Vec::as_slice), Some([role]) if role == "system")
 }
 
+fn system_only_move(edef: &Value, mv: &Value) -> bool {
+    if !system_only(&mv["roles"]) {
+        return false;
+    }
+    let Some(stage) = edef["lifecycle"]["field"].as_str() else { return true };
+    let Some(fact) = edef["fields"][stage]["from"].as_str() else { return true };
+    // Connectors have all-data access. A source fact can change a mapped stage;
+    // a send result fact can replace the destination on a result move.
+    if result_fact(edef, fact).is_none() {
+        return connectors::source_of(edef).is_none();
+    }
+    let sending = on_move(edef).and_then(|on| on["to"].as_str());
+    let unknown = edef["send"]["results"]["unknown"].as_str();
+    !sending.into_iter().chain(unknown).any(|state| from(mv, state))
+}
+
+fn moves_write_field(entities: &Map<String, Value>, entity: &str, field: &str) -> bool {
+    entities.iter().any(|(source, edef)| {
+        moves(edef).any(|mv| {
+            let set = if source == entity { mv["set"].get(field) } else { None };
+            let creates = || mv["creates"].as_array().into_iter().flatten().any(|create| {
+                create["entity"] == entity && create["data"].get(field).is_some()
+            });
+            set.is_some_and(|value| value == "current_user")
+                || (set.is_some() || creates()) && !system_only_move(edef, mv)
+        })
+    })
+}
+
 fn steps_set_field(
     entities: &Map<String, Value>,
     steps: &Value,
@@ -86,13 +115,13 @@ pub(crate) fn check(contract: &Value) -> Vec<String> {
             Some(Value::String(field)) => {
                 let system_only_user = !system_inherited && edef["fields"].get(field).is_some_and(|def| {
                     def["type"] == "user" && system_only(&def["write"])
-                        && def["default"] != "current_user"
+                        && def.get("default").is_none()
                         && def.get("fill_from").is_none()
-                }) && !moves(edef).any(|mv| {
-                    mv["set"].get(field).is_some_and(|value| {
-                        !system_only(&mv["roles"]) || value == "current_user"
-                    })
-                }) && !automations::all(contract).into_iter().any(|(_, automation)| {
+                        && def.get("from").is_none()
+                }) && edef["lifecycle"]["field"] != field.as_str()
+                && ["keep", "drop"].iter().all(|side| edef["merge"][side]["set"].get(field).is_none())
+                && !moves_write_field(entities, ent, field)
+                && !automations::all(contract).into_iter().any(|(_, automation)| {
                     steps_set_field(entities, &automation["do"], automations::entity_of(automation), ent, field)
                 });
                 if !system_only_user {
@@ -273,6 +302,56 @@ entities:
     }
 
     #[test]
+    fn send_for_refuses_creation_defaults() {
+        for value in ["current_user", "alice", "null"] {
+            let yaml = CONTRACT.replace("write: [system]", &format!("write: [system], default: {value}"));
+            assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR], "{value}");
+        }
+    }
+
+    #[test]
+    fn send_for_refuses_a_connector_source_mapping() {
+        let yaml = CONTRACT.replace("    send:", "    source: { connector: microsoft365.mail }\n    send:")
+            .replace("write: [system]", "write: [system], from: from_name");
+        let errors = parse_and_check(&yaml).unwrap_err();
+        assert!(errors.iter().any(|error| error == FOR_ERROR), "{errors:?}");
+    }
+
+    #[test]
+    fn send_for_refuses_a_connector_result_mapping() {
+        let yaml = CONTRACT.replace("write: [system]", "write: [system], from: internet_message_id");
+        let errors = parse_and_check(&yaml).unwrap_err();
+        assert!(errors.iter().any(|error| error == FOR_ERROR), "{errors:?}");
+    }
+
+    #[test]
+    fn send_for_refuses_the_lifecycle_field() {
+        let yaml = CONTRACT.replace("field: stage", "field: owner\n      states: [Draft, Sending, Sent, Failed, Unknown]");
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
+    }
+
+    #[test]
+    fn send_for_refuses_merge_keep_sets() {
+        let yaml = CONTRACT.replace("    send:", r#"    merge: { roles: [system], keep: { set: { owner: "drop.owner" } }, drop: delete }
+    send:"#);
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
+    }
+
+    #[test]
+    fn send_for_refuses_merge_drop_sets() {
+        let yaml = CONTRACT.replace("    send:", r#"    merge: { roles: [system], drop: { set: { owner: "keep.owner" } } }
+    send:"#);
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
+    }
+
+    #[test]
+    fn send_for_accepts_merges_that_set_other_fields() {
+        let yaml = CONTRACT.replace("    send:", r#"    merge: { roles: [staff], keep: { set: { subject: "drop.subject" } }, drop: delete }
+    send:"#);
+        parse_and_check(&yaml).unwrap();
+    }
+
+    #[test]
     fn send_for_refuses_a_transition_set_by_staff() {
         let yaml = with_transition_set("staff", "current_owner");
         assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
@@ -286,6 +365,58 @@ entities:
     #[test]
     fn send_for_refuses_current_user_even_on_a_system_only_transition() {
         let yaml = with_transition_set("system", "current_user");
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
+    }
+
+    #[test]
+    fn send_for_refuses_transition_sets_triggered_by_a_connector_source() {
+        let yaml = with_transition_set("system", "null")
+            .replace("    send:", "    source: { connector: microsoft365.mail }\n    send:")
+            .replace("stage: { type: enum, values:", "stage: { type: text, from: subject, values:");
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
+    }
+
+    #[test]
+    fn send_for_refuses_transition_sets_triggered_by_a_connector_result() {
+        let yaml = CONTRACT.replace("stage: { type: enum, values:", "stage: { type: text, from: internet_message_id, values:")
+            .replace("        - { name: sent,", "        - { name: assign, from: [Sending], to: Assigned, roles: [system], set: { owner: null } }\n        - { name: sent,");
+        assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
+    }
+
+    fn with_transition_create(roles: &str) -> String {
+        format!(r#"{CONTRACT}
+  Dispatch:
+    fields:
+      stage: {{ type: enum, values: [Draft, Done] }}
+    lifecycle:
+      field: stage
+      initial: Draft
+      transitions:
+        - name: dispatch
+          from: [Draft]
+          to: Done
+          roles: [{roles}]
+          creates:
+            - entity: OutgoingMail
+              data: {{ owner: "'alice'" }}
+"#)
+    }
+
+    #[test]
+    fn send_for_refuses_a_transition_create_by_staff() {
+        assert_eq!(parse_and_check(&with_transition_create("staff")).unwrap_err(), [FOR_ERROR]);
+    }
+
+    #[test]
+    fn send_for_accepts_a_system_only_transition_create() {
+        parse_and_check(&with_transition_create("system")).unwrap();
+    }
+
+    #[test]
+    fn send_for_refuses_transition_creates_triggered_by_a_connector_source() {
+        let yaml = with_transition_create("system")
+            .replace("  Dispatch:\n", "  Dispatch:\n    source: { connector: microsoft365.mail }\n")
+            .replace("stage: { type: enum, values: [Draft, Done] }", "stage: { type: text, from: subject }");
         assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR]);
     }
 
