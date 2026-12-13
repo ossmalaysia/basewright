@@ -606,8 +606,20 @@ impl PersonalSending {
 
     pub fn tick(&self, app: &App, mail: &MailPuller, now: u64) -> Result<(), ApiErr> {
         let api_error = |e: Refusal| (e.0, e.1, e.2, None);
+        // Use saved addresses to order checks. Each check rereads the account
+        // under its file lock and handles any read error there.
+        let mut accounts: Vec<_> = self
+            .account_ids()
+            .map_err(api_error)?
+            .into_iter()
+            .map(|id| {
+                let address = self.read(&id).ok().flatten().map(|a| a.address().to_owned());
+                (address, id)
+            })
+            .collect();
+        accounts.sort_unstable();
         let mut error = None;
-        for id in self.account_ids().map_err(api_error)? {
+        for (_, id) in accounts {
             if let Err(e) = self.check(app, mail, &id, now, api_error) {
                 error.get_or_insert(e);
             }
