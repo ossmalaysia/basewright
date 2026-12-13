@@ -28,6 +28,7 @@ Mail:
     direction:   { type: enum, values: [IN, OUT], from: direction }
     thread:      { type: text,  from: thread }
     message_id:  { type: text,  from: internet_message_id }
+    inboxes:     { type: text,  from: mailboxes }
     files:       { type: file, multiple: true, from: attachments }
     removed:     { type: bool,  from: removed }
     customer:    { type: ref, entity: Customer }   # ordinary: filled by rules, people or an agent
@@ -41,6 +42,32 @@ values include the fact's. It refuses `from:` on an entity without `source:` or 
 that the connector cannot always fill, and a connector entity that is numbered, is a part of another
 entity, or has a lifecycle that locks a `from:` field. An automation cannot create a connector
 entity's record or set a `from:` field.
+
+### Keep only mail with known customers
+
+The optional `source.known` block names the records that identify known customers. For example,
+the following source uses contact email addresses and a list of special domains.
+
+```yaml
+source:
+  connector: microsoft365.mail
+  folders: [inbox, sent]
+  known:
+    emails: { entity: Contact, field: email }
+    ignore_domains: { entity: MailDomain, field: domain, where: "kind == 'OURS'" }
+    exact_only_domains: { entity: MailDomain, field: domain, where: "kind == 'FREE_MAIL'" }
+```
+
+`emails` is required. The two domain lists are optional. Each list names an entity and a stored
+text or email field. An optional `where` expression selects that entity's rows. The contract
+validator checks the list definitions and expressions. Each sync run reads the lists once.
+
+When a mailbox has **Keep only mail with known customers** on, a new message needs a match in
+From, To or Cc. Addresses and domains are trimmed and lowercased. An ignored domain never counts,
+even for a listed address. An exact-only domain counts for a listed address. Other domains count
+if any listed email has that exact domain. A skipped message leaves no record, attachment or
+connector item, and the sync position advances past it. Existing mail still syncs normally, and a
+copy that matches an existing record still adds its mailbox to that record.
 
 ### The facts of `microsoft365.mail`
 
@@ -65,7 +92,8 @@ entity's record or set a `from:` field.
 | `list_mail` | bool | From the `List-Id` header (a mailing list). Always set |
 | `web_link` | url | A link to the mail in Outlook on the web |
 | `mailbox` | email | The address of the mailbox it was read from. Always set |
-| `removed` | bool | Set when the mail was removed at the source. Always set |
+| `mailboxes` | text | The addresses of the mailboxes it was read from, comma separated. Always set |
+| `removed` | bool | Set when every copy is gone at the source. Always set |
 
 "Always set" facts can be used on a `required` field; the others cannot.
 
@@ -78,10 +106,11 @@ A connector's records are made and changed by the connector alone.
 - Nobody can write a `from:` field. The screens show these fields as read-only.
 - Other fields (`customer`, `contact` and anything you add) are written under the normal access
   rules, and a sync never overwrites them.
-- A mail removed in the mailbox is kept and flagged (`removed`), never deleted.
+- A mail removed at the source is kept and flagged (`removed`) when every copy is gone.
 
-Each outside item becomes one record, once: the provider's id is unique per entity. A later change
-at the source updates only the `from:` fields whose value changed. Writes are made by the app
+Each outside item becomes one record. The provider's id is unique per entity. Copies matched
+across different mailboxes contribute to `mailboxes`, and the first copy supplies the other facts.
+A later change at the source updates only the `from:` fields whose value changed. Writes are made by the app
 itself (actor `connector:<name>`, surface `connector`) through the normal write path, so
 validation, unique keys, refs, automations and the audit log all apply. A failure on one item (a
 validation error, say) never stops the others: it is listed under failed items and tried again
@@ -189,8 +218,26 @@ group's watermark, which hold no secret) is kept with the status.
 Settings > Connectors (build scope and up can read it; only an owner can change settings, check or
 sync) shows, for each connector entity: whether it syncs and, if not, why in plain words (not set
 up, settings incomplete, no start date, turned off, or the server cannot sync); the last sync and
-the next; the counts of the last run and the totals (new, updated, unchanged, removed, failed); the
+the next; the counts of the last run (including skipped items); the totals; the
 last error; the items that failed with their errors; and a banner while a run is in progress.
+
+Next to each reading mailbox the owner can set **Keep only mail with known customers**. User
+mailboxes also have a **Read** choice for Inbox, Sent Items, or both, limited to the folders the
+contract allows. Groups read one stream of posts. User mailboxes inherit the contract's folders
+when no folder choice is saved. If `known_only` is absent from saved settings, the switch defaults
+to on for user mailboxes (including shared mailboxes) and off for groups. An explicit `true` or
+`false` is kept. The switch requires `source.known`. Without it, the UI adds new mailboxes with
+the switch off. If the switch is on and the list is missing, sync stores nothing new from that
+mailbox, reports its error, and keeps its position. The UI shows the switch checked and explains
+why sync is paused.
+
+The settings API accepts mailbox addresses or entries such as
+`{"address":"shared@example.test","folders":["sent"],"known_only":true}` in `mailboxes`. An
+address alone keeps effective settings for a mailbox that stays chosen. Saving the mailbox list
+writes an explicit `known_only` value for each mailbox. Leave out `folders` to preserve
+its current choice, or send `null` to inherit the contract's folders. An explicit list is
+intersected with the contract's list. An empty list reads no folders. For a new user mailbox on
+a contract without `source.known`, send `"known_only":false` explicitly.
 
 Admins get a notification, in the app and as a push on each device where they turned
 notifications on (linking to `#/Connectors`), when:
@@ -247,6 +294,7 @@ CLI, from the machine that holds the database:
 keelson connector status [--contract contract.yaml] [--db keelson.db]
 keelson connector sync <Entity> [--contract contract.yaml] [--db keelson.db]
 keelson connector ingest <Entity> <changes.json> [--contract contract.yaml] [--db keelson.db]
+keelson connector fold <Entity> --keep <record id> --drop <record id> [--contract contract.yaml] [--db keelson.db]
 keelson connector connect <Entity> [--admin] [--mailbox <address>]... [--contract ...] [--db ...]
 keelson connector disconnect <Entity> [--contract contract.yaml] [--db keelson.db]
 keelson connector reread <Entity> [--since <YYYY-MM-DD>] [--contract contract.yaml] [--db keelson.db]
@@ -256,7 +304,7 @@ keelson connector reread <Entity> [--since <YYYY-MM-DD>] [--contract contract.ya
 given with `--mailbox` (each checked first), or lists the ones the account can choose.
 
 `status` prints the status as REST gives it. `sync` runs one sync here with the saved settings.
-Only one run per entity happens at a time (the loop, Sync now, `sync` and `ingest` share a lock).
+The loop, Sync now, `sync`, `ingest` and `fold` share the entity's sync lock.
 
 ### `keelson connector ingest`
 
@@ -274,11 +322,18 @@ system. The saved position of the connector is not touched. The file is a list o
 ]
 ```
 
-`id` is the provider's id for the item. A new id creates a record; a known one updates only the
-fields whose fact changed (nothing is written when none did); a fact left out leaves its field as
-it is. A removed item is kept and flagged. A file fact is `{"name", "mime", "data": "<base64>"}`
+`id` is the provider's id for the item. A new id creates a record or joins a matching copy from
+another place. A known id updates only changed fields. A fact left out leaves its field as it is.
+A file fact is `{"name", "mime", "data": "<base64>"}`
 or `{"path": "<file next to the changes file>"}`. Items that fail are reported and tried again the
 next time they are ingested; the others are applied.
+
+### `keelson connector fold`
+
+Folds an existing duplicate into the selected record. It moves the dropped record's provider
+items to the kept record, audits the deletion and returns `kept`, `dropped` and `items_moved`.
+The next sync reads the copies again to fill joined facts such as `mailboxes`. Attachments owned
+by the dropped record are detached through the normal delete path and remain in storage.
 
 ## Filing mail
 
@@ -306,9 +361,12 @@ Write contract test cases for each rule and run them with `keelson test` (guide:
 ## Limits
 
 - Several mailboxes per entity, read with one sign-in. Records of a mailbox that was there before
-  `mailboxes` existed keep Microsoft's own ids; every other mailbox's ids are `<address>|<id>`, so
-  the same mail in two mailboxes is two records. Taking a mailbox off the list stops reading it and
-  keeps its records.
+  `mailboxes` existed keep Microsoft's own ids. Every other mailbox's ids are `<address>|<id>`.
+  Copies in different mailboxes match by lowercased sender address, `at` timestamp, trimmed
+  lowercase subject, and sorted lowercase attachment names. The fingerprint is independent of
+  the Message-ID, so a user-mailbox message can match a group post. A full read includes the
+  `attachment_names` fact even when the mail has no attachments. Taking a mailbox off the list
+  stops reading it and keeps its records.
 - Shared mailboxes cannot be listed by Microsoft Graph; they are typed.
 - A sign-in stops on a password change or reset, 90 days unused, or a revocation: sign in again.
   A tenant that blocks device sign-in must use an app registration.
@@ -335,6 +393,7 @@ result states.
 send:
   connector: microsoft365.mail
   on: queue
+  for: drafted_for
   results: { sent: Sent, failed: Failed, unknown: Unknown }
   recipients: { entity: Recipient, address: email, kind: kind }
   cc_fields: [copy_to]
@@ -355,6 +414,16 @@ Declare a move from the queue move's target to each result, plus explicit moves 
 to Sent and Failed for the outcome of a later lookup. Include `connector` in each result
 move's roles. Use `lock_states` to hold the draft and its parts still while a send is
 pending. The connector uses the normal record write path for result moves and their fields.
+
+Optional `send.for` names a stored `user` field on the sending entity. Declare
+`drafted_for: { type: user, write: [system] }` under `fields` for this example.
+Its value identifies the user whose personal connection may send the message.
+Only direct system writes can set the field. Keep other roles from inheriting `system`.
+The field cannot have a default, a `fill_from` rule, or a connector `from` mapping.
+It cannot be the lifecycle field or be set by a merge or an automation. Validation
+refuses any lifecycle move that sets the field or includes it in a created record's
+`data`, regardless of the move's roles or the assigned value. The same rule applies to
+moves triggered by automation `move:` steps.
 
 The recipient entity must be a `part_of` child and have the named email and enum fields. The enum
 must include `TO` and `CC`. Every non-empty email in `to_fields` is added as To and every one in
@@ -481,11 +550,36 @@ a redirect the worker fails the send.
 
 ### Microsoft 365
 
-In Settings → Connectors, sign in on the **sending entity** with a work or school account.
-It has its own `connectors/<Entity>.json` and sign-in, even if another entity reads the same
-mailbox. The app registration in Entra needs the delegated `Mail.Send.Shared` permission,
-which does not require admin consent. Sign in again after adding it. An older sign-in can
-still read mail while missing permission to send. [Microsoft Graph permissions](https://learn.microsoft.com/en-us/graph/permissions-reference#mail-send-shared)
+In Settings → Connectors → **Send email as me**, staff can connect their own work or
+school Microsoft account using a device code. Microsoft Graph supplies the sending address
+from the signed-in account's mail address or user principal name. An admin must first sign
+in to the Microsoft sending connector, and personal connections must use the same Microsoft
+Entra tenant. Each staff user manages
+their own connection. Admins can see all the addresses, their owners, sign-in status and
+last sent time, and disconnect any personal connection. Use the screen for these actions.
+
+A personal connection requests delegated `Mail.Send`, `User.Read` for the signed-in
+identity, `openid` for the tenant ID, and `offline_access` to renew the sign-in. The server
+stores the refresh token, tenant ID, and portal user's creation time in a private
+`connectors/send-account-<id>.token.json` file. Removing a portal user also removes their
+connection. Staff with connections saved before tenant and user binding must reconnect.
+A self-hosted server can set
+`KEELSON_SEND_CLIENT_ID` and `KEELSON_SEND_TENANT` for a different Microsoft Entra public
+client and tenant. Enable public client flows and grant the delegated permissions on that app.
+
+The **Admin connection** on the sending entity uses its existing settings
+and delegated `Mail.Send.Shared` permission. The worker matches the From address to a
+personal connection, ignoring case. It uses that connection only when its owner approved
+or queued the send, or the record's `send.for` field names the connection owner. An empty
+or omitted `send.for` leaves approval by the connection owner as the only way to use it.
+A refusal for a personal address stops the send, even if the admin connection lists that
+address. Addresses with no personal connection use the admin connection and its configured
+sender choices. Mailbox sync uses the sign-in configured on the reading entity.
+
+If a personal sign-in lapses, attempts using its address fail with the sign-in error.
+The hourly check asks that staff user to sign in again. Once the connection recovers,
+the worker resumes eligible approved emails that still meet the ownership rule. Personal sign-in
+lapses require recovery of that connection even when the admin connection also serves the address.
 
 For a shared mailbox, grant the signed-in account Send As or Send on Behalf in Exchange.
 Sending through the shared mailbox's Graph endpoint also requires Full Access. Graph cannot
@@ -506,11 +600,11 @@ takes one body, so new emails send the HTML body when it is available and use pl
 | What the email log shows | What it means |
 | --- | --- |
 | Sent | Microsoft accepted the email (`202`). It returns no Message-ID. A later Sent Items lookup for an Unknown attempt records the Message-ID it finds. A reading entity can map `keelson_send` to link the synced copy to its send attempt. |
-| Sign in again to allow sending | The sign-in is missing sending permission, is expired, or Microsoft rejected it (`401`). Reconnect the sending entity. |
+| Sign in again to allow sending | The sign-in is missing sending permission, is expired, or Microsoft rejected it (`401`). Reconnect the personal or admin connection that serves the From address. |
 | The signed-in account has no Send As right on the mailbox | Exchange refused delegation (`403`). Check Send As or Send on Behalf for that account. For other `403` access errors, check the app consent and mailbox rights. |
 | Microsoft 365 group mailboxes cannot send email | Choose a user or shared mailbox as the sender. |
 | The attachment is larger than 3 MB | The file must be reduced before sending. |
 | Microsoft's error message (`400`) | Microsoft rejected the request. Correct the issue described in the log. |
 | Microsoft 365 is limiting how fast email can be sent or is temporarily unavailable (`429` or `503`) | The worker retries and waits at least as long as Microsoft's `Retry-After` asks. A `504` (gateway timeout) is not retried: Microsoft may already have taken the email, so it is looked up in Sent Items first. |
 | sign-in failed: the Microsoft sign-in service could not be reached (why) | The sign-in service gave no usable answer: a network fault (`Dns Failed`, `Connection Failed`, `Io`) or an answer that was not a sign-in result. The sign-in is first asked once more on a new connection; sign-in and sending each open their own connection, never an idle one that may have quietly died. Nothing was sent; the worker retries after 1, 5 and 30 minutes. If it keeps failing, check this machine's connection to `login.microsoftonline.com`. |
-| Unknown | A timeout, a lost response, or another server error left acceptance uncertain. The worker checks up to five pages of Sent Items by tag. Leave the attempt for lookup or verify Sent Items before sending again. |
+| Unknown | A timeout, a lost response, or another server error left acceptance uncertain. The worker checks up to five pages of Sent Items by tag when the sending entity's admin connection has read access to the mailbox. Verify Sent Items manually when read access is unavailable. |

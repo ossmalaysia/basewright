@@ -2990,6 +2990,7 @@ Mail:
     subject:  { type: text, from: subject }
     sender:   { type: email, from: from }
     at:       { type: datetime, from: at }
+    inboxes:  { type: text, from: mailboxes }
     customer: { type: ref, entity: Customer }   # ordinary: people or rules fill it
 ```
 
@@ -3003,6 +3004,31 @@ its customer ("whoever sees the customer sees the mail"); a record with no
 customer is then seen only by roles that read everything. Filing is done by
 automations on `created`, people, or an AI client; the connector does not file.
 
+Mail copies in different mailboxes share one record when the lowercased sender,
+`at` timestamp, trimmed lowercase subject, and sorted lowercase attachment names
+match. The fingerprint is independent of the Message-ID, so it applies to both
+user-mailbox messages and group posts. The `mailboxes` text fact lists the addresses
+where the mail was read. A removal flags the record only when every copy is gone.
+
+Use `source.known` when owners should be able to keep only mail with known customers.
+
+```yaml
+source:
+  connector: microsoft365.mail
+  folders: [inbox, sent]
+  known:
+    emails: { entity: Contact, field: email }
+    ignore_domains: { entity: MailDomain, field: domain, where: "kind == 'OURS'" }
+    exact_only_domains: { entity: MailDomain, field: domain, where: "kind == 'FREE_MAIL'" }
+```
+
+`emails` is required and both domain lists are optional. Each selector names a stored text or
+email field, with an optional `where` expression on that entity. The lists are read once per
+sync run. When the mailbox switch is on, a new message must have a listed address or a listed
+address's exact domain in From, To or Cc. An ignored domain never counts, and an exact-only domain
+needs an exact address match. Addresses and domains are trimmed and lowercased. A skipped mail
+leaves no record, file or connector item. Existing copies can still join their record.
+
 Connecting needs no secret by default: the owner opens Settings → Connectors,
 presses Connect, and signs in at Microsoft's address with the code shown (device
 sign-in), as an account that can open the mailbox; then chooses the mailboxes
@@ -3013,6 +3039,16 @@ the sign-in are private files on the server (`connectors/<Entity>.json`,
 `.token.json`), never in the contract; no tool returns a secret or token, and no
 MCP tool starts a sign-in.
 
+Beside each reading mailbox, the owner can turn **Keep only mail with known customers** on or
+off. User mailboxes also have a **Read** choice limited to the contract's folders. Groups have
+one stream. When no folder choice is saved, user mailboxes inherit the contract's folders.
+When `known_only` is absent from saved settings, user mailboxes default to on and groups default
+to off. An explicit `true` or `false` is kept, and saving the mailbox list writes each effective
+value explicitly. If `source.known` is absent, specify `known_only: false` for a new user mailbox
+in the settings API. The UI does this when adding a mailbox under such a contract. A mailbox whose
+switch is on while the block is missing stores nothing new, reports an error, and keeps its
+position. The UI shows the switch checked and explains why sync is paused.
+
 To read items again after a connector fix (to refresh their `from:` fields),
 the owner uses "read again": `POST /api/v1/connectors/<Entity>/reread` (body
 optional `{"since": "YYYY-MM-DD"}`, items first seen on or after it), MCP
@@ -3021,6 +3057,11 @@ returns `marked`; the status shows `rereading` until the syncs have read them
 (at most 100 per run). They are not failures and raise no alert; only one that
 fails when read again becomes an ordinary failed item. Never write an `error`
 into `_connector_items` to force a read.
+
+For an existing duplicate, run `keelson connector fold <Entity> --keep <record id> --drop <record id>`
+on the machine that holds the database. It keeps the selected record, moves
+the duplicate's provider items to it, and audits the duplicate's deletion.
+The next sync reads the copies again to fill joined facts such as `mailboxes`.
 
 ### Background jobs stalled
 

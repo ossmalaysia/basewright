@@ -50,6 +50,12 @@ pub fn count(db: &Connection) -> i64 {
     db.query_row("SELECT COUNT(*) FROM _users", params![], |r| r.get(0)).unwrap_or(0)
 }
 
+pub fn created_at(db: &Connection, name: &str) -> Result<Option<String>, crate::db::DbErr> {
+    use crate::db::OptionalExtension;
+    db.query_row("SELECT created_at FROM _users WHERE name = ?1", params![name], |r| r.get::<_, Option<String>>(0))
+        .optional().map(Option::flatten)
+}
+
 pub fn exists(db: &Connection, name: &str) -> bool {
     db.query_row("SELECT 1 FROM _users WHERE name = ?1", params![name], |_| Ok(())).is_ok()
 }
@@ -174,6 +180,7 @@ pub fn remove(db: &Connection, name: &str) -> Result<(), String> {
     sign_out_everywhere(db, name);
     // their devices get no more notifications (the table may not exist on an old database)
     let _ = db.execute("DELETE FROM _push_subscriptions WHERE \"user\" = ?1", params![name]);
+    crate::connectors::service::user_removed(db, name);
     Ok(())
 }
 

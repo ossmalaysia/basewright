@@ -387,14 +387,51 @@ with a status, or a server whose writes are not transactional (Cloudflare Worker
 `source:` names a connector that fills an entity. `from:` maps its read facts to read-only
 fields. On an entity with `send:`, `from:` can also map the send results `error`, `sent_at`
 and `internet_message_id`. `to:` maps stored or computed fields to send inputs and requires
-`send:`. See [Connectors](connectors.md#sending) for the fact types.
+`send:`. See [Connectors](connectors.md) for the fact types.
+
+`source.known` is an optional address filter for connectors that declare address facts. Its
+`emails` selector and optional `ignore_domains` and `exact_only_domains` selectors each name an
+`entity` and stored text or email `field`, with an optional row `where` expression. The contract
+validates these references and expressions. The sync run snapshots the lists. It compares
+trimmed, lowercased addresses from From, To and Cc for Microsoft 365 mail. Ignored domains never
+match. Exact-only domains require an exact email match. Other domains can match the exact domain
+of any listed email.
+
+Microsoft 365 mailbox settings support `folders` and `known_only`. A user mailbox reads
+the intersection of its selection and `source.folders`, or inherits the contract when no choice
+is saved. A group reads one stream. An absent `known_only` defaults to true for a user mailbox
+and false for a group, including in previously saved settings. An explicit boolean takes
+precedence. Saving the mailbox list writes the effective boolean for each mailbox. Saving true
+requires `source.known`. If it is missing at sync time while filtering is on, that mailbox
+stores nothing new, reports an error, and keeps its position. Filtering applies only to new
+records. A skipped item stores no record, file or connector item, and the position advances.
+Matching copies can still join an existing record as aliases.
+
+Microsoft 365 mail copies in different mailboxes share one record when their fingerprints
+match. A full read supplies the fingerprint from the lowercased sender address, `at` timestamp,
+trimmed lowercase subject, and sorted lowercase attachment names. The fingerprint is
+independent of the Message-ID. The `mailboxes` text fact holds the comma-separated addresses
+where the mail was read. A removal flags the record only when every copy is gone.
+`keelson connector fold <Entity> --keep <record id> --drop <record id>` moves an existing
+duplicate's provider items to the kept record, marks the copies for reread and
+deletes the dropped record as the connector under the entity's sync lock.
 
 A sending entity names the connector, a named `on` move, the `sent`, `failed` and `unknown`
 states under `results`, and the `part_of` recipient entity and its address and kind fields.
-Optional `cc_fields` lists email fields on the sending record. The move's save creates
-a queue row in the same transaction. The native worker claims attempts, checks the mailbox
-against the connector's `send_from` list and records the result through a normal lifecycle
-move. Each result needs a move from the queue move's target that allows `connector`.
+Optional `cc_fields` lists email fields on the sending record. Optional `send.for` names a
+stored `user` field on that entity whose value identifies the user the email was drafted for.
+The field must declare exactly `write: [system]` and can only be set by direct system
+writes. Validation refuses any other role inheriting `system`, any `default`, `fill_from`,
+or connector `from` on the field, use as the lifecycle field, and writes by merges or
+automations. Any lifecycle transition that sets the field or creates a record with the
+field in its `data` is refused, regardless of its roles or assigned value. This includes
+transitions triggered by automation `move:` steps.
+The move's save creates a queue row in the same transaction. A mailbox with a personal
+sending connection can send only if its owner is the queued send's owner or the user
+named by `send.for`. This rule also applies during personal connection recovery. An
+ownership refusal stops the send. Mailboxes without personal connections use the
+connector's admin sender choices. The native worker records the result through a normal
+lifecycle move. Each result needs a move from the queue move's target that allows `connector`.
 The `unknown` state also needs explicit moves to the `sent` and `failed` states that allow
 `connector`, so the worker can record the outcome of a later lookup. The lifecycle holds
 status, and result moves still obey guards and locks.
@@ -450,7 +487,9 @@ The screen lists every attachment this way, and a PDF opens in its viewer. The p
 builder and the caller's read access, including for files, kept documents and
 quoted mail. It returns 404 for a non-sending entity or an unreadable record.
 Build problems leave the readable parts in the response. Previewing has no write
-effect and uses the intended recipients even on test servers.
+effect and uses the intended recipients even on test servers. The personal connection
+check uses the queued send's owner when the record is in the queue stage and has an
+attempt. Otherwise it uses the caller's authority for a prospective send.
 
 The inbox includes `subject` on sending records. An email log item from
 `GET /api/v1/connectors/{Entity}/sends` or MCP `connector_sends` includes the

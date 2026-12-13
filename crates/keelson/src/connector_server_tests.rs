@@ -4,7 +4,7 @@
 //! the change report, MCP descriptions, the automation check). Against the
 //! stand-in for Microsoft of connector_m365_tests. Made-up data only.
 use crate::backup::Scratch;
-use crate::connector_m365_tests::{mailbox, stub, Stub, CONTRACT, MAILBOX, SECRET};
+use crate::connector_m365_tests::{known_contract, mailbox, stub, Stub, CONTRACT, MAILBOX, SECRET};
 use crate::connector_server::{Manager, ALERT_AFTER_MS};
 use keelson_core::auth::{self, Actor, Scope};
 use keelson_core::connectors::service::{self, Host};
@@ -31,8 +31,9 @@ impl Fixture {
     fn file(&self) -> Value {
         serde_json::from_slice(&fs::read(self.settings_file()).unwrap()).unwrap()
     }
-    /// Points the saved settings at the stand-in (a file edit: never settable by a request).
+    /// Points the saved settings at the stand-in for tests of unfiltered sync.
     fn point_at(&self, s: &Stub) {
+        self.set(json!({"mailboxes": [{"address": MAILBOX, "known_only": false}]}));
         let mut v = self.file();
         v["login_url"] = json!(s.base);
         v["graph_url"] = json!(format!("{}/v1.0", s.base));
@@ -78,6 +79,57 @@ fn fixture() -> Fixture {
 
 fn full_settings() -> Value {
     json!({"tenant_id": "tenant-1", "client_id": "client-1", "client_secret": SECRET, "mailbox": MAILBOX, "start_date": "2026-11-01", "enabled": true})
+}
+
+#[test]
+fn mailbox_settings_validate_and_save_effective_defaults() {
+    let f = fixture();
+    f.set(full_settings());
+    let status = f.status();
+    assert_eq!(status["mailboxes"][0]["known_only"], true);
+    assert_eq!(status["settings"]["mailboxes"][0]["known_only"], true);
+    assert_eq!(status["mailboxes"][0]["effective_folders"], json!(["inbox", "sent"]));
+    assert!(status["mailboxes"][0].get("folders").is_none());
+
+    let legacy = f.file();
+    for (entry, words) in [
+        (json!({"address": MAILBOX, "folders": ["archive"]}), "The mailbox folders must be Inbox or Sent Items."),
+        (json!({"address": MAILBOX, "known_only": "yes"}), "Keep only mail with known customers must be true or false."),
+        (json!({"address": MAILBOX, "known_only": true}), keelson_core::connectors::KNOWN_REQUIRED),
+        (json!(MAILBOX), keelson_core::connectors::KNOWN_REQUIRED),
+    ] {
+        let error = f.m.update("Mail", &json!({"mailboxes": [entry]})).unwrap_err();
+        assert_eq!((error.0, error.1, error.2.as_str()), (400, "invalid_settings", words));
+        assert_eq!(f.file(), legacy);
+    }
+
+    let group = "team@example.test";
+    let mut settings = legacy;
+    settings.as_object_mut().unwrap().remove("mailbox");
+    settings["mailboxes"] = json!([
+        {"address": MAILBOX, "kind": "user", "bare_ids": true},
+        {"address": group, "kind": "group", "group_id": "team"}
+    ]);
+    crate::remote_access::write_private(&f.settings_file(), &settings.to_string()).unwrap();
+    let status = f.status();
+    assert_eq!(status["mailboxes"][0]["known_only"], true);
+    assert_eq!(status["mailboxes"][1]["known_only"], false);
+
+    fs::write(f.contract_path(), known_contract()).unwrap();
+    f.set(json!({"mailboxes": [MAILBOX, group]}));
+    let saved = f.file();
+    assert_eq!(saved["mailboxes"][0]["known_only"], true);
+    assert_eq!(saved["mailboxes"][1]["known_only"], false);
+    assert!(saved["mailboxes"][0].get("folders").is_none());
+    assert_eq!(saved["mailboxes"][0]["bare_ids"], true);
+
+    fs::write(f.contract_path(), CONTRACT.replace("folders: [inbox, sent]", "folders: [inbox]")).unwrap();
+    let status = f.set(json!({"mailboxes": [{"address": MAILBOX, "folders": ["inbox", "sent"], "known_only": false}]}));
+    assert_eq!(status["mail_folders"], json!(["inbox"]));
+    assert_eq!(status["mailboxes"][0]["effective_folders"], json!(["inbox"]));
+    assert_eq!(status["mailboxes"][0]["known_only"], false);
+    assert_eq!(f.file()["mailboxes"][0]["folders"], json!(["inbox", "sent"]));
+    assert_eq!(f.file()["mailboxes"][0]["known_only"], false);
 }
 
 /// Resets the test clock when a test ends.

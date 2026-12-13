@@ -1,8 +1,8 @@
 //! Send through Graph and find the tagged copy in Sent Items.
 use super::{mail, mailbox_for_id, mailboxes_of, read_body, retry_after_seconds, Auth, GErr, Kind, MailPuller, Settings};
 use keelson_core::assets::base64;
-use keelson_core::connectors::sending::{Attachment, Lookup, Message, Reply, SendOutcome, Sender, TAG_HEADER};
-use keelson_core::{is_email, path_encode};
+use keelson_core::connectors::sending::{Attachment, Lookup, Message, Reply, SendAuthority, SendOutcome, Sender, TAG_HEADER};
+use keelson_core::{is_email, path_encode, App};
 use serde_json::{json, Map, Value};
 use std::fmt::Write;
 use std::time::Duration;
@@ -15,7 +15,7 @@ pub const SEND_SCOPE: &str = "Mail.Send.Shared";
 pub(super) const SENT_PROPERTY_ID: &str = "String {00020386-0000-0000-C000-000000000046} Name X-Keelson-Send";
 const SEND_MAIL_INLINE_ATTACHMENT_MAX_BYTES: usize = 3 * 1024 * 1024;
 const MIME_SEND_MAX_REQUEST_CHARS: usize = 4 * 1024 * 1024;
-const RECONNECT: &str = "Sign in again to allow sending";
+pub(super) const RECONNECT: &str = "Sign in again to allow sending";
 const GROUP: &str = "Microsoft 365 group mailboxes cannot send email";
 
 /// Graph cannot list Send As rights. These are the addresses an owner can choose.
@@ -32,11 +32,11 @@ pub fn can_send_from(raw: &Value, token: Option<&Value>) -> Vec<String> {
     list
 }
 
-fn address_ok(address: &str) -> bool {
+pub(super) fn address_ok(address: &str) -> bool {
     is_email(address) && !address.chars().any(|c| c.is_control() || ",;<>".contains(c))
 }
 
-fn scope_allows_send(token: &Value) -> bool {
+pub(super) fn scope_allows_send(token: &Value) -> bool {
     token["scopes"].as_str().is_some_and(|scopes| scopes.split_whitespace().any(|s| {
         s.trim_start_matches("https://graph.microsoft.com/").eq_ignore_ascii_case(SEND_SCOPE)
     }))
@@ -66,6 +66,17 @@ pub(super) fn expand_property(id: &str) -> String {
 }
 
 impl MailPuller {
+    pub(crate) fn personal_for(&self, app: &App, mailbox: &str, authority: &SendAuthority) -> Result<Option<String>, String> {
+        let Some(store) = &self.personal else { return Ok(None) };
+        let tenant = self.admin_tenant(&app.contract)?;
+        let accounts = store.accounts(&app.db, tenant.as_deref()).map_err(|e| e.2)?;
+        let Some(account) = accounts.into_iter().find(|a| a.address().eq_ignore_ascii_case(mailbox)) else { return Ok(None) };
+        if !authority.allows(account.owner()) {
+            return Err(format!("Only {} can send from their own connection; it must be drafted for or approved by them", mailbox));
+        }
+        Ok(Some(account.id))
+    }
+
     fn send_settings(&self, entity: &str) -> Result<(Value, Settings, Value), String> {
         let raw = self.raw(entity).map_err(|_| RECONNECT)?;
         let settings = Settings::parse(&raw).map_err(|_| RECONNECT)?;
@@ -97,18 +108,69 @@ impl Sender for MailPuller {
         self.send_settings(entity).map(|_| ())
     }
 
-    fn send(&self, entity: &str, _: &Map<String, Value>, message: &Message) -> SendOutcome {
-        let refused = |error| SendOutcome::Failed { error, code: None, retry_after: None };
-        if let Some(file) = message.attachments.iter().find(|a| a.bytes.len() > SEND_MAIL_INLINE_ATTACHMENT_MAX_BYTES) {
-            return refused(format!("The attachment {} is larger than 3 MB", file.name));
+    fn personal_connection(&self, app: &App, entity: &str, mailbox: &str, authority: &SendAuthority) -> Result<Option<String>, String> {
+        if let Some(id) = self.personal_for(app, mailbox, authority)? { return Ok(Some(id)); }
+        let raw = self.raw(entity).unwrap_or_default();
+        let saved = self.signed_in(entity)?;
+        if admin_choice(&raw, saved.as_ref(), mailbox) {
+            Ok(None)
+        } else {
+            Err(sender_choice_error(mailbox))
         }
-        let (raw, settings, saved) = match self.send_settings(entity) {
-            Ok(s) => s,
+    }
+
+    fn send(&self, entity: &str, _: &Map<String, Value>, message: &Message) -> SendOutcome {
+        if let Some(error) = attachment_error(message) { return refused(error); }
+        let raw = self.raw(entity).unwrap_or_default();
+        let saved = match self.signed_in(entity) {
+            Ok(saved) => saved,
             Err(error) => return refused(error),
         };
-        if !can_send_from(&raw, Some(&saved)).iter().any(|a| a.eq_ignore_ascii_case(&message.from)) {
-            return refused(format!("{} is not one of the connector's sender choices", message.from));
+        if !admin_choice(&raw, saved.as_ref(), &message.from) {
+            return refused(sender_choice_error(&message.from));
         }
+        self.send_mail(entity, message, None)
+    }
+
+    fn send_via(&self, app: &App, entity: &str, _: &Map<String, Value>, message: &Message, personal: Option<&str>) -> SendOutcome {
+        // The queue records the selected connection. Check it again before dispatch
+        // in case a connection was added or removed while preparing the message.
+        match self.personal_for(app, &message.from, &message.authority) {
+            Err(error) => return refused(error),
+            Ok(current) if current.as_deref() != personal => return refused(RECONNECT.into()),
+            Ok(_) => {}
+        }
+        self.send_mail(entity, message, personal.map(|id| (app, id)))
+    }
+
+    fn lookup(&self, entity: &str, _: &Map<String, Value>, mailbox: &str, tag: &str, since: &str) -> Lookup {
+        let incomplete = Lookup::NotFound { complete: false };
+        let (Ok(settings), Some(since)) = (self.settings(entity), super::start_time(since)) else { return incomplete };
+        let filter = path_encode(&format!("sentDateTime ge {}", since));
+        let base = format!("{}/mailFolders/SentItems/messages", settings.user_path(mailbox));
+        let mut url = format!("{}?$filter={}&$select=id,sentDateTime,internetMessageId,internetMessageHeaders&$expand={}&$top=50",
+            base, filter, expand_property(SENT_PROPERTY_ID));
+        for _ in 0..5 {
+            let Ok(page) = self.get(entity, &settings, &url) else { return incomplete };
+            let Some(items) = page["value"].as_array() else { return incomplete };
+            if let Some(item) = items.iter().find(|item| property(item, SENT_PROPERTY_ID) == Some(tag) || header(item, TAG_HEADER) == Some(tag)) {
+                let Some(sent_at) = item["sentDateTime"].as_str().and_then(keelson_expr::normalize_datetime) else { return incomplete };
+                let message_id = item["internetMessageId"].as_str().unwrap_or_default().to_string();
+                return Lookup::Found { sent_at, message_id };
+            }
+            match page.get("@odata.nextLink") {
+                None | Some(Value::Null) => return Lookup::NotFound { complete: true },
+                Some(Value::String(next)) if next.starts_with(&format!("{}/", settings.graph())) => url = next.clone(),
+                _ => return incomplete,
+            }
+        }
+        incomplete
+    }
+}
+
+impl MailPuller {
+    fn send_mail(&self, entity: &str, message: &Message, personal: Option<(&App, &str)>) -> SendOutcome {
+        if let Some(error) = attachment_error(message) { return refused(error); }
         if message.recipients.to.is_empty() || !message.recipients.to.iter().chain(&message.recipients.cc).all(|a| address_ok(a)) {
             return refused("The email needs valid To and Cc addresses and at least one To recipient".into());
         }
@@ -138,37 +200,56 @@ impl Sender for MailPuller {
             Some(body) => ("text/plain", body),
             None => ("application/json", json_mail(message, &subject).to_string()),
         };
+        if let Some((app, id)) = personal {
+            let Some(store) = &self.personal else { return refused(RECONNECT.into()) };
+            return store.send(app, self, id, &message.from, |url, token, refresh, rotated| {
+                self.post_mail(url, token, content_type, &body, message, &[Some(refresh), Some(rotated)], true)
+            }).unwrap_or_else(token_failure);
+        }
+        let (raw, settings, saved) = match self.send_settings(entity) {
+            Ok(s) => s,
+            Err(error) => return refused(error),
+        };
+        if !can_send_from(&raw, Some(&saved)).iter().any(|a| a.eq_ignore_ascii_case(&message.from)) {
+            return refused(sender_choice_error(&message.from));
+        }
         let token = match self.token(entity, &settings) {
             Ok(token) => token,
-            Err(GErr::Reconnect(_) | GErr::NotConnected) => return refused(RECONNECT.into()),
-            // nothing was sent yet: no answer from the sign-in service is tried again (1, 5, 30 min)
-            Err(e) if e.unreachable() => return not_reached(e.words()),
-            Err(e) => return refused(e.words()),
+            Err(error) => return token_failure(error),
         };
         // A refresh can return fewer scopes than the saved sign-in had.
         let current = self.signed_in(entity).ok().flatten().unwrap_or_default();
         if !scope_allows_send(&current) { return refused(RECONNECT.into()); }
-        let response = self.poster.post(&format!("{}/sendMail", settings.user_path(&message.from)))
-            .set("Authorization", &format!("Bearer {}", token))
-            .set("Content-Type", content_type)
-            .send_bytes(body.as_bytes());
+        let url = format!("{}/sendMail", settings.user_path(&message.from));
+        let secrets = [saved["refresh_token"].as_str(), current["refresh_token"].as_str(), raw["client_secret"].as_str()];
+        let result = self.post_mail(&url, &token, content_type, &body, message, &secrets, false);
+        if matches!(&result, SendOutcome::Failed { code: Some(code), .. } if code == "401") {
+            self.drop_token(entity, &settings);
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn post_mail(&self, url: &str, token: &str, content_type: &str, body: &str, message: &Message,
+        credentials: &[Option<&str>], personal: bool) -> SendOutcome {
+        let response = self.poster.post(url).set("Authorization", &format!("Bearer {token}"))
+            .set("Content-Type", content_type).send_bytes(body.as_bytes());
         match response {
             Ok(r) if r.status() == 202 => SendOutcome::Sent { sent_at: keelson_core::now(), message_id: String::new() },
             Ok(_) => unknown("Microsoft 365 gave an unexpected send response"),
+            Err(ureq::Error::Status(403, r)) if personal && r.header("WWW-Authenticate").is_some_and(|h| {
+                let header = h.to_ascii_lowercase();
+                header.contains("insufficient_claims") || header.contains("insufficient_scope")
+            }) => refused(RECONNECT.into()),
             Err(ureq::Error::Status(status, r)) => {
-                if status == 401 { self.drop_token(entity, &settings); }
-                let secrets = [
-                    Some(token.as_str()), saved["refresh_token"].as_str(), current["refresh_token"].as_str(),
-                    raw["client_secret"].as_str(), Some(body.as_str()), Some(message.text.as_str()), Some(message.html.as_str()),
-                ];
+                let mut secrets = vec![Some(token), Some(body), Some(message.text.as_str()), Some(message.html.as_str())];
+                secrets.extend_from_slice(credentials);
                 send_failure(status, r, &message.from, &secrets)
             }
             Err(ureq::Error::Transport(e)) => match e.kind() {
-                // the request never left this machine: a name or proxy fault may pass, so it is tried again
                 ureq::ErrorKind::Dns | ureq::ErrorKind::ProxyConnect => {
                     not_reached(format!("Microsoft 365 could not be reached to send the email ({})", e.kind()))
                 }
-                // a setting that cannot heal by waiting
                 ureq::ErrorKind::InvalidUrl | ureq::ErrorKind::UnknownScheme | ureq::ErrorKind::InvalidProxyUrl | ureq::ErrorKind::ProxyUnauthorized => {
                     refused(format!("Microsoft 365 could not be reached to send the email ({})", e.kind()))
                 }
@@ -176,29 +257,33 @@ impl Sender for MailPuller {
             },
         }
     }
+}
 
-    fn lookup(&self, entity: &str, _: &Map<String, Value>, mailbox: &str, tag: &str, since: &str) -> Lookup {
-        let incomplete = Lookup::NotFound { complete: false };
-        let (Ok(settings), Some(since)) = (self.settings(entity), super::start_time(since)) else { return incomplete };
-        let filter = path_encode(&format!("sentDateTime ge {}", since));
-        let base = format!("{}/mailFolders/SentItems/messages", settings.user_path(mailbox));
-        let mut url = format!("{}?$filter={}&$select=id,sentDateTime,internetMessageId,internetMessageHeaders&$expand={}&$top=50",
-            base, filter, expand_property(SENT_PROPERTY_ID));
-        for _ in 0..5 {
-            let Ok(page) = self.get(entity, &settings, &url) else { return incomplete };
-            let Some(items) = page["value"].as_array() else { return incomplete };
-            if let Some(item) = items.iter().find(|item| property(item, SENT_PROPERTY_ID) == Some(tag) || header(item, TAG_HEADER) == Some(tag)) {
-                let Some(sent_at) = item["sentDateTime"].as_str().and_then(keelson_expr::normalize_datetime) else { return incomplete };
-                let message_id = item["internetMessageId"].as_str().unwrap_or_default().to_string();
-                return Lookup::Found { sent_at, message_id };
-            }
-            match page.get("@odata.nextLink") {
-                None | Some(Value::Null) => return Lookup::NotFound { complete: true },
-                Some(Value::String(next)) if next.starts_with(&format!("{}/", settings.graph())) => url = next.clone(),
-                _ => return incomplete,
-            }
-        }
-        incomplete
+fn admin_choice(raw: &Value, saved: Option<&Value>, mailbox: &str) -> bool {
+    can_send_from(raw, saved).iter().any(|a| a.eq_ignore_ascii_case(mailbox))
+        // A disconnected admin can still have choices from the previous sign-in.
+        || (saved.is_none() && raw["send_from"].as_array().into_iter().flatten()
+            .any(|a| a.as_str().is_some_and(|a| a.eq_ignore_ascii_case(mailbox))))
+}
+
+fn sender_choice_error(mailbox: &str) -> String {
+    format!("{} is not one of the connector's sender choices", mailbox)
+}
+
+fn attachment_error(message: &Message) -> Option<String> {
+    message.attachments.iter().find(|a| a.bytes.len() > SEND_MAIL_INLINE_ATTACHMENT_MAX_BYTES)
+        .map(|file| format!("The attachment {} is larger than 3 MB", file.name))
+}
+
+fn refused(error: String) -> SendOutcome {
+    SendOutcome::Failed { error, code: None, retry_after: None }
+}
+
+fn token_failure(error: GErr) -> SendOutcome {
+    match error {
+        GErr::Reconnect(_) | GErr::NotConnected => refused(RECONNECT.into()),
+        e if e.unreachable() => not_reached(e.words()),
+        e => refused(e.words()),
     }
 }
 

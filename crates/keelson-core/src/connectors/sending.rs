@@ -6,12 +6,13 @@ mod quote;
 mod queue;
 
 pub(crate) use contract::check;
-pub use message::{Attachment, Delivery, Message, Recipients, Reply};
+pub use message::{Attachment, Delivery, Message, Recipients, Reply, SendAuthority};
 pub(crate) use queue::{enqueue, is_on, list, migrate, stalled_record, DDL};
-pub use queue::{connection_down, connection_up, resend_refused, tick, waiting, Settings, Waiting};
+pub use queue::{connection_down, connection_up, last_sent, personal_connection_notice, resend_personal, resend_refused, tick, waiting, Settings, Waiting};
 
 use super::{Fact, FactType};
 use crate::auth::Actor;
+use crate::App;
 use serde_json::{Map, Value};
 use std::sync::RwLock;
 use std::time::Duration;
@@ -66,9 +67,15 @@ pub trait Sender: Send + Sync {
     fn signin_error(&self) -> Option<&'static str> { None }
     /// Check that the connector is signed in and has permission to send.
     fn ready(&self, entity: &str, options: &Map<String, Value>) -> Result<(), String>;
+    /// Select a personal connection for this address. The queue records the
+    /// choice before sending and checks shared readiness when there is none.
+    fn personal_connection(&self, _app: &App, _entity: &str, _mailbox: &str, _authority: &SendAuthority) -> Result<Option<String>, String> { Ok(None) }
     /// Write `message.tag_header()` on the outgoing mail.
     /// Error text and codes are safe to show, without credentials or mail content.
     fn send(&self, entity: &str, options: &Map<String, Value>, message: &Message) -> SendOutcome;
+    fn send_via(&self, _app: &App, entity: &str, options: &Map<String, Value>, message: &Message, _personal: Option<&str>) -> SendOutcome {
+        self.send(entity, options, message)
+    }
     fn lookup(&self, entity: &str, options: &Map<String, Value>, mailbox: &str, tag: &str, since: &str) -> Lookup;
 }
 
