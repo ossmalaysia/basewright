@@ -2,7 +2,7 @@ use keelson_core::{iso, performance::{self, Host, Label, Order, Query, Range, Sc
 use serde_json::{json, Value};
 use std::{cmp::Ordering, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, ops::RangeInclusive};
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex, MutexGuard, TryLockError, Weak};
+use std::sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 const SLOT: u64 = 5 * 60 * 1_000;
@@ -580,23 +580,37 @@ fn load_average() -> Option<f64> {
 
 #[derive(Default)]
 pub struct WriteQueue {
-    lock: Mutex<()>,
-    holder: std::sync::RwLock<String>,
-    visible: AtomicBool,
-    #[cfg(test)]
-    waiting: AtomicUsize,
+    state: Mutex<WriteState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct WriteState {
+    next: u64,
+    serving: u64,
+    holder: Option<String>,
 }
 
 pub struct Writing<'a> {
     queue: &'a WriteQueue,
-    _guard: MutexGuard<'a, ()>,
     since: Instant,
     pub wait: Duration,
     pub holder: Option<String>,
 }
 
 impl Drop for Writing<'_> {
-    fn drop(&mut self) { self.queue.visible.store(false, Relaxed); }
+    fn drop(&mut self) {
+        let mut state = self
+            .queue
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.holder = None;
+        state.serving += 1;
+        if state.serving < state.next {
+            self.queue.ready.notify_all();
+        }
+    }
 }
 
 impl Writing<'_> {
@@ -605,36 +619,51 @@ impl Writing<'_> {
 
 impl WriteQueue {
     pub fn lock(&self, label: &str) -> Writing<'_> {
-        let mut wait = Duration::ZERO;
-        let mut holder = None;
-        let guard = match self.lock.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                let start = Instant::now();
-                if let Ok(current) = self.holder.try_read() {
-                    if self.visible.load(Relaxed) { holder = Some(current.clone()); }
-                }
-                #[cfg(test)]
-                self.waiting.fetch_add(1, Relaxed);
-                let guard = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                #[cfg(test)]
-                self.waiting.fetch_sub(1, Relaxed);
-                wait = start.elapsed();
-                guard
-            }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Give every caller its place before waiting. A runner starting its
+        // next slice must wait behind requests queued during its last slice.
+        let ticket = state.next;
+        state.next += 1;
+        let (wait, holder) = if state.serving == ticket {
+            (Duration::ZERO, None)
+        } else {
+            let start = Instant::now();
+            let holder = state.holder.clone();
+            state = self
+                .ready
+                .wait_while(state, |s| s.serving != ticket)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (start.elapsed(), holder)
         };
-        let since = Instant::now();
-        if let Ok(mut current) = self.holder.try_write() {
-            current.clear();
-            current.push_str(label);
-            self.visible.store(true, Relaxed);
-        }
-        Writing { queue: self, _guard: guard, since, wait, holder }
+        state.holder = Some(label.into());
+        Writing { queue: self, since: Instant::now(), wait, holder }
     }
 
     #[cfg(test)]
-    pub fn try_lock(&self) -> std::sync::TryLockResult<MutexGuard<'_, ()>> { self.lock.try_lock() }
+    pub fn try_lock(&self) -> Option<Writing<'_>> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.next != state.serving {
+            return None;
+        }
+        state.next += 1;
+        state.holder = Some("Test request".into());
+        Some(Writing { queue: self, since: Instant::now(), wait: Duration::ZERO, holder: None })
+    }
+
+    #[cfg(test)]
+    fn waiting(&self) -> u64 {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.next - state.serving - u64::from(state.holder.is_some())
+    }
 }
 
 #[cfg(test)]
@@ -1210,8 +1239,8 @@ views:
                 finished.send((out.status, timing)).unwrap();
             });
             let deadline = Instant::now() + Duration::from_secs(5);
-            while queue.waiting.load(Relaxed) == 0 && Instant::now() < deadline { std::thread::yield_now(); }
-            assert_eq!(queue.waiting.load(Relaxed), 1);
+            while queue.waiting() == 0 && Instant::now() < deadline { std::thread::yield_now(); }
+            assert_eq!(queue.waiting(), 1);
             assert_eq!(reply.recv_timeout(Duration::from_millis(1050)), Err(mpsc::RecvTimeoutError::Timeout));
             drop(held);
             let (status, timing) = reply.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1222,5 +1251,64 @@ views:
         assert!(answer["calls"][0]["wait"].as_f64().unwrap() >= 1000.0);
         assert_eq!(answer["slow_calls"][0]["holder"], "Automation runner");
         assert_eq!(answer["moments"][0]["causes"], json!([{"kind":"waiting","holder":"Automation runner"}]));
+    }
+
+    #[test]
+    fn a_waiting_write_request_gets_in_between_automation_slices() {
+        use keelson_core::params;
+
+        let dir = Dir::new("automation-queue");
+        let db_path = dir.s("workspace.db");
+        let store = Store::new(dir.path("performance.json"), 2, 4, now);
+        let queue = WriteQueue::default();
+        let contract = json!({"app": {"name": "Queue test"}, "entities": {"Widget": {"fields": {"name": {"type": "text"}}}}});
+        let db = crate::open_db(&db_path).unwrap();
+        keelson_core::ensure_tables(&db, &contract).unwrap();
+        let key = auth::create(&db, "owner", Scope::Owner, &[]).unwrap();
+        let backlog = (crate::RUN_SLICE.0 * 3) as i64;
+        // A backlog for a removed rule is cheap to seed. Each queued row
+        // still needs to be visited and recorded as cancelled by the runner.
+        db.execute(
+            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?1)
+             INSERT INTO _automation_runs (id, automation, entity, record_id, \"trigger\", \"key\", due_at, status, root)
+             SELECT 'run-' || n, 'removed', 'Widget', 'widget-' || n, 'created', 'key-' || n, 0, 'queued', 'root-' || n FROM seq",
+            params![backlog],
+        ).unwrap();
+        db.execute_batch(
+            "CREATE TABLE request_observed (completed INTEGER);
+             CREATE TRIGGER observe_request AFTER INSERT ON Widget BEGIN
+               INSERT INTO request_observed SELECT COUNT(*) FROM _automation_runs WHERE status = 'cancelled';
+             END",
+        ).unwrap();
+
+        let server = || {
+            let app = keelson_core::App { db: crate::backends::open(&db_path).unwrap(), contract: contract.clone(), contract_path: String::new(), throttle: Default::default(), files: None };
+            Server::new(app, "", false, false)
+        };
+        let wait_for = |count| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while queue.waiting() < count && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            assert_eq!(queue.waiting(), count);
+        };
+        std::thread::scope(|threads| {
+            // Put the runner and the write request in order before either
+            // can proceed, then let them contend for the lock between slices.
+            let held = queue.lock("Setup");
+            threads.spawn(|| crate::run_automations(&mut server(), Some(&queue)));
+            wait_for(1);
+            let request = threads.spawn(|| {
+                let req = request("POST", "/api/v1/records/Widget", json!({"name": "while running"}), &key);
+                run(&mut server(), &req, &store, Some(&queue))
+            });
+            wait_for(2);
+            drop(held);
+            assert_eq!(request.join().unwrap().status, 201);
+        });
+        let at_write: i64 = db.query_row("SELECT completed FROM request_observed", params![], |r| r.get(0)).unwrap();
+        assert!((1..=crate::RUN_SLICE.0 as i64).contains(&at_write), "the request saw {at_write} finished runs");
+        let finished: i64 = db.query_row("SELECT COUNT(*) FROM _automation_runs WHERE status = 'cancelled'", params![], |r| r.get(0)).unwrap();
+        assert_eq!(finished, backlog);
     }
 }

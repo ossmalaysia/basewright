@@ -499,12 +499,14 @@ enum Runner {
 /// long queue never holds the write lock for long.
 const RUN_SLICE: (usize, u64) = (100, 200);
 
-/// Runs what is due, a slice at a time, until nothing is (or a bound is hit).
+/// Runs due slices while they make progress, up to the pass limit.
 fn run_automations(core: &mut keelson_core::http::Server, lock: Option<&performance::WriteQueue>) {
     for _ in 0..50 {
-        let _writing = lock.map(|l| l.lock("Automation runner"));
-        let slice = core.run_automations(RUN_SLICE.0, RUN_SLICE.1);
-        if !slice.more {
+        let slice = {
+            let _writing = lock.map(|l| l.lock("Automation runner"));
+            core.run_automations(RUN_SLICE.0, RUN_SLICE.1)
+        };
+        if !slice.more || slice.progressed == 0 {
             break;
         }
     }
@@ -796,7 +798,7 @@ fn answer(mut req: tiny_http::Request, core: &mut keelson_core::http::Server, ma
 fn run_all_due(app: &keelson_core::App) {
     for _ in 0..50 {
         let slice = keelson_core::automations::run_due(app, RUN_SLICE.0, RUN_SLICE.1);
-        if !slice.more {
+        if !slice.more || slice.progressed == 0 {
             break;
         }
     }

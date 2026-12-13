@@ -1533,8 +1533,9 @@ tool:
   before|after: 30d | 12h | 15m }` (neither: at the date). It fires once per
   record per date value, at that time: a date with no time means 00:00 in
   `app.timezone`. Changing the date moves it; clearing it or deleting the
-  record cancels it. Adding (or changing) a date automation never fires for
-  history: existing records whose time is still to come are armed, those
+  record cancels it. A run can change or clear the date that fired it and
+  still records its own outcome. Adding (or changing) a date automation never
+  fires for history: existing records whose time is still to come are armed, those
   already past are not; removed and added back, it is armed again the same
   way. Changing `app.timezone` moves the due times. Put the "still
   applies?" test in `if` (`status == 'Issued'`): it is checked when the time
