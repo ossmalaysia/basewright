@@ -7,8 +7,8 @@ pub const SCREENS_PATH: &str = "/api/v1/performance/screens";
 pub const SCREEN_BODY_LIMIT: usize = 16 * 1024;
 pub const SCREEN_BATCH_LIMIT: usize = 20;
 const PAGES: &[&str] = &[
-    "Summaries", "Changes", "Contract", "Tests", "Automations", "Assets", "Connect", "Settings",
-    "Backups", "Performance", "Connectors", "Calendars", "Remote", "Notifications", "Approvals", "Files", "Audit",
+    "Summaries", "Changes", "Contract", "Workflows", "Tests", "Automations", "Assets", "Connect",
+    "Settings", "Backups", "Performance", "Connectors", "Calendars", "Remote", "Notifications", "Approvals", "Files", "Audit",
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
