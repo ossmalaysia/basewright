@@ -89,6 +89,8 @@ At 768 px wide or less the menu leaves the page and becomes a drawer. A top bar 
 - Lists: choices show as chips, numbers line up on the right, dates are written the reader's way (a datetime at midnight as a date; when a record was made or changed as "5 minutes ago"), and a row of filters offers each column that is a choice, yes/no, a person or a link to a short list (the list endpoint's own `?field=value`). An empty list says so and offers New; an empty search offers to clear it.
 - A record's page shows its stage and a button for each move the person may make (from `/meta`: `allowed`, and each move's `title`); a move that asks for fields (`inputs`) asks in a dialog, and the server's message (a guard) is shown there. Locked records say why. Leaving a page with changes not saved asks first. Lines open over their header.
 
+Record pages use the available content width. On wide screens, a record with long text or related sections shows them on the left and a growing Details column on the right. Long field text stays at a readable width inside its card, and Details scrolls with the page. A record with only Details uses one field column in a narrow content area and grows to as many as four columns as space allows.
+
 ## Calendars settings
 
 `#/Calendars` is in the Account menu, Settings, and page search. Owners always
