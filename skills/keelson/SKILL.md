@@ -2980,6 +2980,7 @@ Mail:
     subject:  { type: text, from: subject }
     sender:   { type: email, from: from }
     at:       { type: datetime, from: at }
+    inboxes:  { type: text, from: mailboxes }
     customer: { type: ref, entity: Customer }   # ordinary: people or rules fill it
 ```
 
@@ -2992,6 +2993,10 @@ a sync never overwrites them. Give such an entity the same access pattern as
 its customer ("whoever sees the customer sees the mail"); a record with no
 customer is then seen only by roles that read everything. Filing is done by
 automations on `created`, people, or an AI client; the connector does not file.
+
+Mail matched across several mailboxes has one record. The `mailboxes` text
+fact lists the addresses it was read from. A removal flags the record only
+when every copy is gone.
 
 Connecting needs no secret by default: the owner opens Settings → Connectors,
 presses Connect, and signs in at Microsoft's address with the code shown (device
@@ -3011,6 +3016,11 @@ returns `marked`; the status shows `rereading` until the syncs have read them
 (at most 100 per run). They are not failures and raise no alert; only one that
 fails when read again becomes an ordinary failed item. Never write an `error`
 into `_connector_items` to force a read.
+
+For an existing duplicate, run `keelson connector fold <Entity> --keep <record id> --drop <record id>`
+on the machine that holds the database. It keeps the selected record, moves
+the duplicate's provider items to it, and audits the duplicate's deletion.
+The next sync reads the copies again to fill joined facts such as `mailboxes`.
 
 ### Background jobs stalled
 

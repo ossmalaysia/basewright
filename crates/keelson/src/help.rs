@@ -216,6 +216,7 @@ bytes; every upload is a new version and is audited. `list` shows which
 declared assets are still missing.",
         "connector" => "\
 keelson connector ingest <Entity> <changes.json> [--contract contract.yaml] [--db keelson.db | --database-url postgres://...]
+keelson connector fold <Entity> --keep <id> --drop <id> [--contract contract.yaml] [--db keelson.db | --database-url postgres://...]
 keelson connector status [--contract contract.yaml] [--db keelson.db]
 keelson connector sync <Entity> [--contract contract.yaml] [--db keelson.db]
 keelson connector connect <Entity> [--admin] [--mailbox <address>]... [--contract contract.yaml] [--db keelson.db]
@@ -234,7 +235,8 @@ sync runs one sync now with the saved settings (refused while another
 runs, or when it is off or has no start date). Settings are kept in
 <data dir>/connectors/<Entity>.json (mode 0600) and changed in Settings >
 Connectors or with PUT /api/v1/connectors/<Entity>/settings.
-
+fold moves a duplicate record's items to the kept record, marks them for
+reread, and deletes the duplicate under the entity's sync lock.
 
 Applies a file of changes to an entity filled by a connector (`source:` in the
 contract), exactly as its connector would: as the app itself, through the
@@ -242,8 +244,8 @@ normal write path, one item at a time. The file is a list of changes:
   {\"id\": \"<provider id>\", \"facts\": {\"subject\": \"...\", ...}}   new or changed item
   {\"id\": \"<provider id>\", \"removed\": true}                      removed at the source
 An item seen before updates only the fields whose fact changed (none: nothing
-is written); a fact left out leaves its field as it is. A removed item is kept
-and flagged. A file fact is {\"name\", \"mime\", \"data\": base64} or
+is written); a fact left out leaves its field as it is. A record is flagged
+when all copies are removed. A file fact is {\"name\", \"mime\", \"data\": base64} or
 {\"path\": <file next to the changes file>}. An item that fails is reported and
 tried again the next time it is ingested; the others are applied.",
         "import" => "\

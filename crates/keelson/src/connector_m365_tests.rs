@@ -3,7 +3,7 @@
 //! Made-up mailboxes, people and messages only; no network.
 use crate::connector_m365::{self as m365, MailPuller};
 use crate::test_support::{open, root};
-use keelson_core::connectors::{self, Report};
+use keelson_core::connectors::{self, Connector, Puller, Report};
 use keelson_core::{handle, params, App};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -42,6 +42,7 @@ entities:
       link: { type: url, from: web_link }
       removed: { type: bool, from: removed }
       mailbox: { type: email, from: mailbox }
+      inboxes: { type: text, from: mailboxes }
       customer: { type: ref, entity: Customer }
 "#;
 
@@ -422,7 +423,8 @@ impl Stub {
 pub(crate) fn message_in(s: &Stub, address: &str, id: &str, folder: &str, subject: &str) -> Value {
     let shown = s.message(id, folder, subject);
     if address != MAILBOX {
-        let full = s.w().messages.remove(id).unwrap();
+        let mut full = s.w().messages.remove(id).unwrap();
+        full["internetMessageId"] = json!(format!("<{}.{}@example.test>", id, address));
         s.w().other.insert(format!("{}/{}", address, id), full);
     }
     shown
@@ -507,6 +509,7 @@ fn a_first_sync_reads_both_folders_page_by_page_and_a_second_writes_nothing() {
     assert_eq!(m1["body"], "Hello, about Quote request.");
     assert_eq!((m1["list"].as_bool(), m1["auto"].as_bool(), m1["removed"].as_bool()), (Some(true), Some(false), Some(false)));
     assert_eq!(m1["message_id"], "<m-1@example.test>");
+    assert_eq!(m1["inboxes"], MAILBOX);
     let m3 = mail(&app, "m-3");
     assert_eq!((m3["direction"].as_str(), m3["at"].as_str()), (Some("OUT"), Some("2026-11-30T00:59:00Z")), "sent time in Sent Items");
     // the saved links: each folder's delta link, and no secret or token anywhere
@@ -591,6 +594,88 @@ fn a_message_moved_between_folders_stays_one_record() {
     let r = sync(&app, &p).unwrap();
     assert_eq!(r.removed, 1, "{:?}", r);
     assert_eq!(mail(&app, "m-3")["removed"], true);
+}
+
+#[test]
+fn group_post_keys_use_full_facts_and_prefer_the_internet_message_id() {
+    let desc = &connectors::microsoft365_mail::DESCRIPTION;
+    let post = json!({"receivedDateTime": "2026-12-13T05:02:28Z", "sender": {"emailAddress": {"address": "Buyer@Example.test"}}});
+    let mut a = m365::post_facts(&json!({"id": "thread-a", "topic": "Quote Request "}), &post);
+    let mut b = m365::post_facts(&json!({"id": "thread-b", "topic": "quote request"}), &post);
+    a.insert("mailbox".into(), json!("GENERAL@example.test"));
+    b.insert("mailbox".into(), json!("billing@example.test"));
+    assert_eq!(desc.place_of(&a).as_deref(), Some("general@example.test"));
+    assert_eq!(desc.same_item_key(&a), None, "no attachment facts on a partial read");
+    a.insert("attachment_names".into(), json!("Quote.PDF,  specs.xlsx"));
+    b.insert("attachment_names".into(), json!("SPECS.XLSX, quote.pdf"));
+    assert_ne!(a["thread"], b["thread"]);
+    assert_eq!(desc.same_item_key(&a).as_deref(), Some("fp:buyer@example.test|2026-12-13T05:02:28Z|quote request|quote.pdf,specs.xlsx"));
+    assert_eq!(desc.same_item_key(&a), desc.same_item_key(&b));
+    a.insert("internet_message_id".into(), json!("  <ID@Example.test>  "));
+    assert_eq!(desc.same_item_key(&a).as_deref(), Some("mid:<id@example.test>"));
+    a.remove("attachment_names");
+    assert_eq!(desc.same_item_key(&a).as_deref(), Some("mid:<id@example.test>"));
+    b.insert("attachment_names".into(), Value::Null);
+    assert_eq!(desc.same_item_key(&b).as_deref(), Some("fp:buyer@example.test|2026-12-13T05:02:28Z|quote request|"));
+}
+
+#[test]
+fn a_filed_group_post_keeps_its_key_on_a_partial_upsert() {
+    let app = app();
+    let at = "2026-12-13T05:02:28Z";
+    let pid = "general@example.test|general-thread|general-post";
+    let post = json!({"receivedDateTime": at, "sender": {"emailAddress": {"address": "buyer@example.test"}}});
+    let mut facts = m365::post_facts(&json!({"id": "general-thread", "topic": "Order"}), &post);
+    facts.insert("mailbox".into(), json!("general@example.test"));
+    facts.insert("mailboxes".into(), json!("general@example.test"));
+    facts.insert("attachment_names".into(), Value::Null);
+    let upsert = |facts| connectors::apply(&app, "Mail", &[connectors::Change::Upsert { id: pid.into(), facts }]).unwrap();
+    assert_eq!(upsert(facts.clone()).created, 1);
+    let key = || connectors::item(&app.db, "Mail", pid).unwrap().unwrap().match_key;
+    assert_eq!(key().as_deref(), Some("fp:buyer@example.test|2026-12-13T05:02:28Z|order|"));
+    let original = key();
+    facts.remove("attachment_names");
+    facts.insert("subject".into(), json!("Order corrected"));
+    assert_eq!(upsert(facts).updated, 1);
+    assert_eq!(key(), original);
+    assert_eq!(mail(&app, pid)["subject"], "Order corrected");
+}
+
+#[test]
+fn a_group_post_in_two_mailboxes_is_filed_once() {
+    let s = stub();
+    let mut settings = s.settings();
+    settings["mailboxes"] = json!([
+        {"address": "general@example.test", "kind": "group", "group_id": "general"},
+        {"address": "billing@example.test", "kind": "group", "group_id": "billing"}
+    ]);
+    let at = "2026-12-13T05:02:28Z";
+    for group in ["general", "billing"] {
+        let thread = format!("{}-thread", group);
+        let post = format!("{}-post", group);
+        let mut w = s.w();
+        w.threads.insert(group.into(), vec![json!({"id": thread, "topic": "Order", "lastDeliveredDateTime": at})]);
+        w.posts.insert(thread, vec![json!({"id": post, "receivedDateTime": at, "hasAttachments": true,
+            "conversationId": group, "sender": {"emailAddress": {"address": "buyer@example.test"}}})]);
+        w.attachments.insert(post, vec![attachment("a-1", "fileAttachment", "order.txt", 5, false, Some("order"))]);
+    }
+    let app = app();
+    let p = MailPuller::with_settings(settings);
+    let primary = "general@example.test|general-thread|general-post";
+    let alias = "billing@example.test|billing-thread|billing-post";
+    let r = sync(&app, &p).unwrap();
+    assert_eq!((r.created, r.updated, r.failed.len()), (1, 1, 0));
+    assert_eq!(mails(&app), 1);
+    let rec = mail(&app, primary);
+    assert_eq!(mail(&app, alias)["id"], rec["id"]);
+    assert_eq!(rec["inboxes"], "general@example.test, billing@example.test");
+    assert_eq!(rec["thread"], "general");
+    assert_eq!(rec["files"][0]["name"], "order.txt");
+    let changes = p.fetch("Mail", &Default::default(), &[primary.into()], &|id| connectors::is_filed(&app.db, "Mail", id)).unwrap();
+    let connectors::Change::Upsert { facts, .. } = &changes[0] else { panic!("expected an upsert") };
+    assert_eq!(facts["mailboxes"], "general@example.test");
+    assert!(!facts.contains_key("attachment_names"));
+    assert!(s.seen().iter().filter(|r| r.url.contains("/posts?")).all(|r| !r.url.contains("$expand")));
 }
 
 pub(crate) fn attachment(id: &str, kind: &str, name: &str, size: u64, inline: bool, content: Option<&str>) -> Value {

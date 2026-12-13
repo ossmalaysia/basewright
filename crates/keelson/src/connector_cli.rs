@@ -4,6 +4,9 @@
 //!   For tests, and for loading items from another system. The saved position
 //!   of the connector is not touched. It takes the entity's sync lock, so it is
 //!   refused while a sync of that entity runs (a server's loop or "sync now").
+//! - `fold <Entity> --keep <id> --drop <id>`: under the same lock, moves the
+//!   dropped record's items to the kept record as aliases and marks them all
+//!   to be read again.
 //! - `status`: every connector entity's status, as REST gives it (no secrets).
 //! - `sync <Entity>`: one run now, here, with the saved settings.
 //! - `connect <Entity> [--admin] [--mailbox <address>]...`: sign in with
@@ -17,6 +20,7 @@ use serde_json::Value;
 use std::path::Path;
 
 pub const USAGE: &str = "usage: keelson connector ingest <Entity> <changes.json> [--contract contract.yaml] [--db keelson.db | --database-url postgres://...]
+       keelson connector fold <Entity> --keep <id> --drop <id> [--contract contract.yaml] [--db keelson.db | --database-url postgres://...]
        keelson connector status [--contract contract.yaml] [--db keelson.db]
        keelson connector sync <Entity> [--contract contract.yaml] [--db keelson.db]
        keelson connector connect <Entity> [--admin] [--mailbox <address>]... [--contract contract.yaml] [--db keelson.db]
@@ -42,16 +46,27 @@ pub fn main(rest: &[String]) -> i32 {
 /// Does the work and returns what to print: the report, as JSON.
 pub fn run(rest: &[String]) -> Result<String, String> {
     let action = rest.first().map(String::as_str).unwrap_or("");
-    if !matches!(action, "ingest" | "status" | "sync" | "connect" | "disconnect" | "reread") {
+    if !matches!(action, "ingest" | "fold" | "status" | "sync" | "connect" | "disconnect" | "reread") {
         return Err(USAGE.into());
     }
     let mut plain: Vec<&str> = vec![];
+    let (mut keep, mut drop) = (None, None);
     let mut i = 1;
     while i < rest.len() {
         let s = rest[i].as_str();
-        if WITH_VALUE.contains(&s) {
+        if WITH_VALUE.contains(&s) || (action == "fold" && matches!(s, "--keep" | "--drop")) {
             if i + 1 == rest.len() {
                 return Err(format!("{} needs a value", s));
+            }
+            if action == "fold" && matches!(s, "--keep" | "--drop") {
+                let id = rest[i + 1].as_str();
+                if id.trim().is_empty() || id.starts_with("--") {
+                    return Err(format!("{} needs a record id", s));
+                }
+                let slot = if s == "--keep" { &mut keep } else { &mut drop };
+                if slot.replace(id).is_some() {
+                    return Err(format!("give {} once", s));
+                }
             }
             i += 1;
         } else if s == "--admin" && action == "connect" {
@@ -124,6 +139,17 @@ pub fn run(rest: &[String]) -> Result<String, String> {
         let [entity] = plain[..] else { return Err(USAGE.into()) };
         let (m, _) = crate::connector_server::local(rest)?;
         let out = m.run(entity).map_err(|e| format!("error: {}", e.2))?;
+        return Ok(serde_json::to_string_pretty(&out).unwrap_or_default());
+    }
+    if action == "fold" {
+        let ([entity], Some(keep), Some(drop)) = (plain.as_slice(), keep, drop) else { return Err(USAGE.into()) };
+        if entity.is_empty() || !entity.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err("error: an entity name must be alphanumeric".into());
+        }
+        let (contract_path, db) = (crate::opt(rest, "--contract", "contract.yaml"), crate::database_target(rest, "keelson.db"));
+        let _guard = crate::connector_server::Manager::new(&contract_path, &db).guard(entity).map_err(|e| format!("error: {}", e.2))?;
+        let app = crate::open_app(&contract_path, &db)?;
+        let out = connectors::fold(&app, entity, keep, drop).map_err(|e| format!("error: {}", e.2))?;
         return Ok(serde_json::to_string_pretty(&out).unwrap_or_default());
     }
     let [entity, file] = plain[..] else { return Err(USAGE.into()) };

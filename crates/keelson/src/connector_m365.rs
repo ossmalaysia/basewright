@@ -780,6 +780,7 @@ impl MailPuller {
         };
         let mut facts = facts_of(folder, &m);
         facts.insert("mailbox".into(), json!(mb.address));
+        facts.insert("mailboxes".into(), json!(mb.address));
         if filed(&id) {
             return Ok(Change::Upsert { id, facts });
         }
@@ -976,6 +977,7 @@ impl MailPuller {
     fn post(&self, entity: &str, s: &Settings, mb: &Mailbox, gid: &str, t: &Value, p: &Value, id: &str, filed: Filed) -> Result<Change, GErr> {
         let mut facts = post_facts(t, p);
         facts.insert("mailbox".into(), json!(mb.address));
+        facts.insert("mailboxes".into(), json!(mb.address));
         // A group has no Sent Items: a post written from the group's own domain is the business's
         // own mail (OUT), anything else came in. Exact domain, never a suffix.
         let domain = |a: &str| a.rsplit_once('@').map(|(_, d)| d.trim().to_lowercase()).unwrap_or_default();

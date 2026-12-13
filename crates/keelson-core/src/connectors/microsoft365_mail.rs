@@ -16,7 +16,7 @@ pub const TEXT_MAX: usize = 64 * 1024;
 /// A file attachment larger than this is named in `attachment_names` only.
 pub const ATTACHMENT_MAX: u64 = 25 * 1024 * 1024;
 
-static FACTS: [Fact; 20] = [
+static FACTS: [Fact; 21] = [
     Fact { name: "subject", kind: FactType::Text, always: false },
     Fact { name: "text", kind: FactType::Text, always: false },
     Fact { name: "preview", kind: FactType::Text, always: false },
@@ -36,6 +36,7 @@ static FACTS: [Fact; 20] = [
     Fact { name: "list_mail", kind: FactType::Bool, always: true },
     Fact { name: "web_link", kind: FactType::Url, always: false },
     Fact { name: "mailbox", kind: FactType::Email, always: true },
+    Fact { name: "mailboxes", kind: FactType::Text, always: true },
     Fact { name: REMOVED, kind: FactType::Bool, always: true },
 ];
 
@@ -56,6 +57,26 @@ impl Connector for Description {
     fn can_send(&self) -> bool { true }
     fn facts(&self) -> &'static [Fact] {
         &FACTS
+    }
+    fn same_item_key(&self, facts: &Map<String, Value>) -> Option<String> {
+        let text = |name| facts.get(name).and_then(Value::as_str);
+        if let Some(mid) = text("internet_message_id").map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(format!("mid:{}", mid.to_lowercase()));
+        }
+        let from = text("from")?.to_lowercase();
+        let at = text("at")?;
+        // A filed item leaves attachment_names out. Only a full read can supply the fingerprint.
+        let names = facts.get("attachment_names")?.as_str().unwrap_or_default();
+        let mut names: Vec<_> = names.split(',').map(str::trim).map(str::to_lowercase).collect();
+        names.sort_unstable();
+        let subject = text("subject").unwrap_or_default().trim().to_lowercase();
+        Some(format!("fp:{}|{}|{}|{}", from, at, subject, names.join(",")))
+    }
+    fn joined_facts(&self) -> &'static [&'static str] {
+        &["mailboxes"]
+    }
+    fn place_of(&self, facts: &Map<String, Value>) -> Option<String> {
+        facts.get("mailbox").and_then(Value::as_str).map(str::to_lowercase)
     }
     fn check_options(&self, options: &Map<String, Value>) -> Vec<String> {
         let mut errs = vec![];

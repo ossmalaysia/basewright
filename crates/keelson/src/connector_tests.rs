@@ -32,6 +32,8 @@ entities:
       direction: { type: enum, values: [IN, OUT], from: direction }
       size: { type: number, from: size }
       files: { type: file, multiple: true, from: files }
+      places: { type: text, from: places }
+      contacts: { type: email, from: contacts }
       removed: { type: bool, from: removed }
       owner: { type: user, default: current_user }
       customer: { type: ref, entity: Customer }
@@ -214,6 +216,56 @@ fn removal_flags_and_keeps_the_record() {
     assert_eq!(r.updated, 1);
     assert_eq!(record_of(&app, "m-1")["removed"], false);
     assert!(!connectors::item(&app.db, "Item", "m-1").unwrap().unwrap().removed);
+}
+
+#[test]
+fn copies_share_one_record_and_only_the_primary_updates_ordinary_facts() {
+    let app = app();
+    let primary = up("a-1", json!({"key": "shared", "place": "a", "places": "a", "contacts": "a@example.test", "title": "Primary"}));
+    let alias = up("b-1", json!({"key": "shared", "place": "b", "places": " A, , b, B ", "contacts": "b@example.test", "title": "Copy"}));
+    let r = connectors::apply(&app, "Item", &[primary, alias.clone()]).unwrap();
+    assert_eq!((r.created, r.updated, r.failed.len()), (1, 1, 0));
+    assert_eq!(items(&app).len(), 1);
+    let joined = record_of(&app, "b-1");
+    assert_eq!(joined["id"], record_of(&app, "a-1")["id"]);
+    assert_eq!(joined["places"], "a, b");
+    assert_eq!(joined["contacts"], "a@example.test, b@example.test");
+    assert_eq!(joined["title"], "Primary");
+    assert!(connectors::item(&app.db, "Item", "b-1").unwrap().unwrap().alias);
+
+    let r = connectors::apply(&app, "Item", &[alias.clone()]).unwrap();
+    assert_eq!(r.unchanged, 1);
+    assert_eq!(record_of(&app, "b-1")["version"], joined["version"]);
+
+    let changed = up("a-1", json!({"title": "Edited primary", "places": "a", "key": "different", "place": "wrong"}));
+    assert_eq!(connectors::apply(&app, "Item", &[changed]).unwrap().updated, 1);
+    let edited = record_of(&app, "a-1");
+    assert_eq!(edited["places"], "a, b");
+    assert_eq!(edited["title"], "Edited primary");
+    let item = connectors::item(&app.db, "Item", "a-1").unwrap().unwrap();
+    assert_eq!((item.match_key.as_deref(), item.place.as_deref()), (Some("shared"), Some("a")));
+
+    assert_eq!(connectors::apply(&app, "Item", &[rm("a-1")]).unwrap().unchanged, 1);
+    assert!(connectors::item(&app.db, "Item", "a-1").unwrap().unwrap().removed);
+    assert_eq!(record_of(&app, "b-1"), edited);
+    assert_eq!(connectors::apply(&app, "Item", &[rm("b-1")]).unwrap().removed, 1);
+    assert_eq!(record_of(&app, "a-1")["removed"], true);
+    assert_eq!(connectors::apply(&app, "Item", &[alias]).unwrap().updated, 1);
+    let restored = record_of(&app, "a-1");
+    assert_eq!(restored["removed"], false);
+    assert_eq!(restored["title"], "Edited primary");
+}
+
+#[test]
+fn items_with_the_same_key_in_the_same_place_keep_separate_records() {
+    let app = app();
+    let copy = |id, place| up(id, json!({"key": "shared", "place": place, "places": place, "title": id}));
+    let r = connectors::apply(&app, "Item", &[copy("a-1", "a"), copy("a-2", "a"), copy("b-1", "b"), copy("b-2", "b")]).unwrap();
+    assert_eq!((r.created, r.updated), (2, 2));
+    assert_eq!(items(&app).len(), 2);
+    assert_ne!(record_of(&app, "a-1")["id"], record_of(&app, "a-2")["id"]);
+    assert_ne!(record_of(&app, "b-1")["id"], record_of(&app, "b-2")["id"]);
+    assert!(items(&app).iter().all(|rec| rec["places"] == "a, b"));
 }
 
 #[test]
@@ -527,7 +579,7 @@ fn the_generated_descriptions_do_not_offer_what_is_refused() {
     assert!(api["paths"]["/api/v1/records/Customer"].get("post").is_some());
 }
 
-// ---- keelson connector ingest
+// ---- keelson connector ingest and fold
 
 #[test]
 fn ingest_applies_a_file_of_changes() {
@@ -565,6 +617,49 @@ fn ingest_applies_a_file_of_changes() {
     assert!(crate::connector_cli::run(&args(dir.join("escape.json").to_str().unwrap())).unwrap_err().contains("must stay inside"));
     assert!(crate::connector_cli::run(&["ingest".to_string()]).unwrap_err().starts_with("usage"));
     assert!(crate::help::command("connector").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fold_moves_provider_items_and_marks_them_to_be_read_again() {
+    testing::register();
+    let dir = std::env::temp_dir().join(format!("keelson-fold-{}-{}", std::process::id(), keelson_core::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let contract = dir.join("contract.yaml");
+    let db = dir.join("k.db");
+    std::fs::write(&contract, BASE).unwrap();
+    let (contract, db) = (contract.to_str().unwrap(), db.to_str().unwrap());
+    let app = crate::open_app(contract, db).unwrap();
+    let r = connectors::apply(&app, "Item", &[up("m-1", first()), up("m-2", first())]).unwrap();
+    assert_eq!(r.created, 2);
+    let kept = record_of(&app, "m-1");
+    let dropped = record_of(&app, "m-2");
+    let (keep, drop) = (kept["id"].as_str().unwrap(), dropped["id"].as_str().unwrap());
+    let args: Vec<String> = ["fold", "Item", "--keep", keep, "--drop", drop, "--contract", contract, "--db", db]
+        .into_iter().map(String::from).collect();
+
+    let guard = crate::connector_server::Manager::new(contract, db).guard("Item").unwrap();
+    assert!(crate::connector_cli::run(&args).unwrap_err().contains("a sync of Item is running"));
+    std::mem::drop(guard);
+
+    let log = handle(&app.db, &app.contract, &root(), "POST", "/api/v1/records/Log", &json!({"item": drop}).to_string()).unwrap().1;
+    assert!(crate::connector_cli::run(&args).unwrap_err().contains("still refer to it"));
+    assert_eq!(record_of(&app, "m-2"), dropped);
+    assert!(!connectors::item(&app.db, "Item", "m-2").unwrap().unwrap().alias);
+    assert_eq!(connectors::rereading(&app.db, "Item").unwrap(), 0);
+    let log_path = format!("/api/v1/records/Log/{}", log["id"].as_str().unwrap());
+    handle(&app.db, &app.contract, &root(), "DELETE", &log_path, "").unwrap();
+
+    let out: Value = serde_json::from_str(&crate::connector_cli::run(&args).unwrap()).unwrap();
+    assert_eq!(out, json!({"kept": keep, "dropped": drop, "items_moved": 1}));
+    assert_eq!(items(&app), vec![kept.clone()]);
+    assert_eq!(record_of(&app, "m-2"), kept);
+    assert!(!connectors::item(&app.db, "Item", "m-1").unwrap().unwrap().alias);
+    assert!(connectors::item(&app.db, "Item", "m-2").unwrap().unwrap().alias);
+    let mut reread = connectors::reread_ids(&app.db, "Item", 10).unwrap();
+    reread.sort();
+    assert_eq!(reread, ["m-1", "m-2"]);
+    assert!(audit_rows(&app, "Item").contains(&("delete".into(), "connector:test.items".into(), "connector".into())));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -656,12 +751,14 @@ fn reading_again_is_bounded_per_run() {
 }
 
 #[test]
-fn a_database_from_before_reading_again_gets_the_column() {
+fn an_older_connector_database_gains_reread_and_matching_columns() {
     let contract = app().contract;
     let db = crate::backends::open(":memory:").unwrap();
     db.execute_batch("CREATE TABLE _connector_items (entity TEXT NOT NULL, provider_id TEXT NOT NULL, record_id TEXT, removed INTEGER NOT NULL DEFAULT 0, error TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (entity, provider_id)); INSERT INTO _connector_items VALUES ('Item', 'm-1', 'r-1', 0, NULL, '2026-01-01', '2026-01-01');").unwrap();
     keelson_core::ensure_tables(&db, &contract).unwrap();
     keelson_core::ensure_tables(&db, &contract).unwrap();
+    let old = connectors::item(&db, "Item", "m-1").unwrap().unwrap();
+    assert_eq!((old.match_key, old.place, old.alias), (None, None, false));
     assert_eq!(connectors::rereading(&db, "Item").unwrap(), 0);
     assert_eq!(connectors::mark_reread(&db, "Item", None).unwrap(), 1);
     assert!(!connectors::is_filed(&db, "Item", "m-1"), "a marked item is read in full");

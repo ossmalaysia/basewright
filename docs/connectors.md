@@ -28,6 +28,7 @@ Mail:
     direction:   { type: enum, values: [IN, OUT], from: direction }
     thread:      { type: text,  from: thread }
     message_id:  { type: text,  from: internet_message_id }
+    inboxes:     { type: text,  from: mailboxes }
     files:       { type: file, multiple: true, from: attachments }
     removed:     { type: bool,  from: removed }
     customer:    { type: ref, entity: Customer }   # ordinary: filled by rules, people or an agent
@@ -65,7 +66,8 @@ entity's record or set a `from:` field.
 | `list_mail` | bool | From the `List-Id` header (a mailing list). Always set |
 | `web_link` | url | A link to the mail in Outlook on the web |
 | `mailbox` | email | The address of the mailbox it was read from. Always set |
-| `removed` | bool | Set when the mail was removed at the source. Always set |
+| `mailboxes` | text | The addresses of the mailboxes it was read from, comma separated. Always set |
+| `removed` | bool | Set when every copy is gone at the source. Always set |
 
 "Always set" facts can be used on a `required` field; the others cannot.
 
@@ -78,10 +80,11 @@ A connector's records are made and changed by the connector alone.
 - Nobody can write a `from:` field. The screens show these fields as read-only.
 - Other fields (`customer`, `contact` and anything you add) are written under the normal access
   rules, and a sync never overwrites them.
-- A mail removed in the mailbox is kept and flagged (`removed`), never deleted.
+- A mail removed at the source is kept and flagged (`removed`) when every copy is gone.
 
-Each outside item becomes one record, once: the provider's id is unique per entity. A later change
-at the source updates only the `from:` fields whose value changed. Writes are made by the app
+Each outside item becomes one record. The provider's id is unique per entity. Copies matched
+across different mailboxes contribute to `mailboxes`, and the first copy supplies the other facts.
+A later change at the source updates only the `from:` fields whose value changed. Writes are made by the app
 itself (actor `connector:<name>`, surface `connector`) through the normal write path, so
 validation, unique keys, refs, automations and the audit log all apply. A failure on one item (a
 validation error, say) never stops the others: it is listed under failed items and tried again
@@ -247,6 +250,7 @@ CLI, from the machine that holds the database:
 keelson connector status [--contract contract.yaml] [--db keelson.db]
 keelson connector sync <Entity> [--contract contract.yaml] [--db keelson.db]
 keelson connector ingest <Entity> <changes.json> [--contract contract.yaml] [--db keelson.db]
+keelson connector fold <Entity> --keep <record id> --drop <record id> [--contract contract.yaml] [--db keelson.db]
 keelson connector connect <Entity> [--admin] [--mailbox <address>]... [--contract ...] [--db ...]
 keelson connector disconnect <Entity> [--contract contract.yaml] [--db keelson.db]
 keelson connector reread <Entity> [--since <YYYY-MM-DD>] [--contract contract.yaml] [--db keelson.db]
@@ -256,7 +260,7 @@ keelson connector reread <Entity> [--since <YYYY-MM-DD>] [--contract contract.ya
 given with `--mailbox` (each checked first), or lists the ones the account can choose.
 
 `status` prints the status as REST gives it. `sync` runs one sync here with the saved settings.
-Only one run per entity happens at a time (the loop, Sync now, `sync` and `ingest` share a lock).
+The loop, Sync now, `sync`, `ingest` and `fold` share the entity's sync lock.
 
 ### `keelson connector ingest`
 
@@ -274,11 +278,18 @@ system. The saved position of the connector is not touched. The file is a list o
 ]
 ```
 
-`id` is the provider's id for the item. A new id creates a record; a known one updates only the
-fields whose fact changed (nothing is written when none did); a fact left out leaves its field as
-it is. A removed item is kept and flagged. A file fact is `{"name", "mime", "data": "<base64>"}`
+`id` is the provider's id for the item. A new id creates a record or joins a matching copy from
+another place. A known id updates only changed fields. A fact left out leaves its field as it is.
+A file fact is `{"name", "mime", "data": "<base64>"}`
 or `{"path": "<file next to the changes file>"}`. Items that fail are reported and tried again the
 next time they are ingested; the others are applied.
+
+### `keelson connector fold`
+
+Folds an existing duplicate into the selected record. It moves the dropped record's provider
+items to the kept record, audits the deletion and returns `kept`, `dropped` and `items_moved`.
+The next sync reads the copies again to fill joined facts such as `mailboxes`. Attachments owned
+by the dropped record are detached through the normal delete path and remain in storage.
 
 ## Filing mail
 

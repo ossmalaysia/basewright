@@ -289,7 +289,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     // audit logs from before the client address was recorded
     let _ = db.execute(if db.is_postgres() { "ALTER TABLE _audit ADD COLUMN IF NOT EXISTS ip TEXT" } else { "ALTER TABLE _audit ADD COLUMN ip TEXT" }, params![]);
     documents::migrate(db);
-    connectors::migrate(db);
+    connectors::migrate(db).map_err(|e| format!("schema: {}", e))?;
     connectors::sending::migrate(db);
     push::migrate(db);
     // databases created by an earlier build of automations
@@ -901,8 +901,15 @@ fn validate_values(edef: &Value, out: &mut Map<String, Value>, required: bool) -
                 }
             }
             "email" => {
-                if !val.as_str().map(|s| is_email(s.trim())).unwrap_or(false) {
-                    return Err((422, "invalid_email", format!("{} must be an email address, such as name@example.com", label(k, fdef)), Some(k.clone())));
+                let joined = fdef.get("from").and_then(Value::as_str).is_some_and(|fact| {
+                    connectors::source_of(edef).and_then(connectors::find).is_some_and(|conn| conn.joined_facts().contains(&fact))
+                });
+                let valid = val.as_str().is_some_and(|s| {
+                    if joined { s.split(',').all(|address| is_email(address.trim())) } else { is_email(s.trim()) }
+                });
+                if !valid {
+                    let expected = if joined { "comma-separated email addresses" } else { "an email address" };
+                    return Err((422, "invalid_email", format!("{} must be {}, such as name@example.com", label(k, fdef), expected), Some(k.clone())));
                 }
             }
             "phone" => {
@@ -2045,8 +2052,7 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                 if !access::can(db, contract, edef, actor, "delete", &cur) {
                     return Err(denied(&format!("delete this {}", ent)));
                 }
-                // removed at the source is kept and flagged, never deleted
-                connectors::check_delete(ent, edef)?;
+                connectors::check_delete(ent, edef, actor)?;
                 check_locked(ent, edef, &cur)?;
                 parts::before_write(db, contract, actor, ent, edef, id, Some(&cur), None)?;
                 db.transaction(|| {
