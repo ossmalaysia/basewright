@@ -44,6 +44,7 @@ pub mod create_from;
 pub mod remote_access;
 pub mod backups;
 pub mod search;
+mod skills;
 pub mod stored_rollups;
 pub mod uploadlink;
 pub mod users;
@@ -542,6 +543,7 @@ pub fn check_contract(c: &Value) -> Vec<String> {
     let mut errs = views::check(c);
     errs.extend(related::check(c));
     errs.extend(create_from::check(c));
+    errs.extend(skills::check(c));
     if let Err(e) = timezone_offset(c) {
         errs.push(e);
     }

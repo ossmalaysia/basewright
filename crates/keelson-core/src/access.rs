@@ -138,12 +138,16 @@ pub fn can_with(links: &Links, edef: &Value, actor: &Actor, action: &str, record
     }
     let mine = effective(links.contract, &actor.roles);
     let plan = links.plan(edef, &mine, action);
-    let Plan::Rules { conditions, needed } = plan.as_ref() else { return true };
+    allows(&plan, links, edef, actor, &mine, record)
+}
+
+fn allows(plan: &Plan, links: &Links, edef: &Value, actor: &Actor, mine: &BTreeSet<String>, record: &Value) -> bool {
+    let Plan::Rules { conditions, needed } = plan else { return true };
     let mut bindings = keelson_engine::bindings(edef, record);
     if let Some(o) = bindings.as_object_mut() {
         // never linked records that a stored or posted record carries itself
         o.remove(LINKS_KEY);
-        o.insert("user".into(), user_value(actor, &mine));
+        o.insert("user".into(), user_value(actor, mine));
     }
     let mut attached = false;
     for (e, linked) in conditions {
@@ -181,6 +185,10 @@ fn plan_for(contract: &Value, edef: &Value, mine: &BTreeSet<String>, action: &st
         return Plan::All;
     }
     let wheres: Vec<&str> = rules.iter().filter_map(|r| r.get("where").and_then(|w| w.as_str())).collect();
+    conditional(contract, edef, &wheres)
+}
+
+fn conditional(contract: &Value, edef: &Value, wheres: &[&str]) -> Plan {
     let mut conditions: Vec<(Expr, bool)> = wheres
         .iter()
         .filter_map(|w| keelson_expr::parse(w).ok())
@@ -190,7 +198,7 @@ fn plan_for(contract: &Value, edef: &Value, mine: &BTreeSet<String>, action: &st
         })
         .collect();
     conditions.sort_by_key(|(_, linked)| *linked);
-    Plan::Rules { conditions, needed: needs(contract, edef, wheres.into_iter()) }
+    Plan::Rules { conditions, needed: needs(contract, edef, wheres.iter().copied()) }
 }
 
 /// The records of `items` this person may read, loading what their rules
@@ -253,6 +261,14 @@ const CHUNK: usize = 100;
 impl<'a> Links<'a> {
     pub fn new(db: &'a Db, contract: &'a Value) -> Links<'a> {
         Links { db: Some(db), contract, cache: RefCell::new(HashMap::new()), plans: RefCell::new(HashMap::new()) }
+    }
+
+    /// A record condition with the same bindings as an access `where`.
+    /// Applies even to an administrator.
+    pub(crate) fn condition<'b>(&'b self, edef: &'b Value, actor: &'b Actor, src: &str) -> impl Fn(&Value) -> bool + 'b {
+        let plan = conditional(self.contract, edef, &[src]);
+        let mine = effective(self.contract, &actor.roles);
+        move |record| allows(&plan, self, edef, actor, &mine, record)
     }
 
     /// Links that read no database: every linked record is missing unless
@@ -993,6 +1009,14 @@ fn contract_for_unmarked(contract: &Value, actor: &Actor) -> Value {
         let names_unseen = |src: Option<&Value>| {
             src.and_then(|s| s.as_str()).and_then(|s| keelson_expr::parse(s).ok()).map(|x| link_paths(&x).iter().any(|p| passes_unreadable(contract, &edef, actor, p))).unwrap_or(false)
         };
+        if let Some(skills) = e.get("skills") {
+            let when = skills.get("when");
+            if ["name", "description", "body"].iter().any(|k| skills[*k].as_str().is_some_and(|f| hide.contains(f)))
+                || reveals(when) || names_unseen(when)
+            {
+                e.as_object_mut().unwrap().remove("skills");
+            }
+        }
         for rule in e.get_mut("access").and_then(|a| a.as_array_mut()).into_iter().flatten() {
             if reveals(rule.get("where")) || names_unseen(rule.get("where")) {
                 rule["where"] = json!("(a condition on a field you cannot see)");
@@ -1102,34 +1126,38 @@ pub fn check(contract: &Value) -> Vec<String> {
                 }
             }
             if let Some(w) = rule.get("where") {
-                match w.as_str().map(keelson_expr::parse) {
-                    Some(Ok(ast)) => {
-                        let (fields, calls) = keelson_expr::references(&ast);
-                        for f in fields {
-                            let ok = f == "user" || f == "null" || f == "true" || f == "false" || edef.get("fields").and_then(|x| x.get(&f)).is_some() || edef.get("computed").and_then(|x| x.get(&f)).is_some();
-                            if !ok {
-                                errs.push(format!("{}.where: `{}` is not a field of {}", at, f, ename));
-                            }
-                        }
-                        for c in calls.iter().filter(|c| !keelson_expr::FUNCTIONS.contains(&c.as_str())) {
-                            errs.push(format!("{}.where: unknown function `{}`", at, c));
-                        }
-                        for p in link_paths(&ast) {
-                            if let Some(e) = link_path_error(contract, ename, edef, &p) {
-                                errs.push(format!("{}.where: {}", at, e));
-                            }
-                        }
-                        for f in keelson_expr::references(&ast).0.iter().filter(|f| computed_reads_link(edef, f, 0)) {
-                            errs.push(format!("{}.where: `{}` is worked out through a link; an access rule reads a linked record only directly (`link.field`), never through a computed field", at, f));
-                        }
-                    }
-                    Some(Err(e)) => errs.push(format!("{}.where: does not parse: {}", at, e.0)),
-                    None => errs.push(format!("{}.where: must be an expression in quotes", at)),
-                }
+                check_condition(contract, ename, edef, &format!("{}.where", at), w, &mut errs);
             }
         }
     }
     errs
+}
+
+pub(crate) fn check_condition(contract: &Value, ename: &str, edef: &Value, at: &str, w: &Value, errs: &mut Vec<String>) {
+    match w.as_str().map(keelson_expr::parse) {
+        Some(Ok(ast)) => {
+            let (fields, calls) = keelson_expr::references(&ast);
+            for f in fields {
+                let ok = f == "user" || f == "null" || f == "true" || f == "false" || edef.get("fields").and_then(|x| x.get(&f)).is_some() || edef.get("computed").and_then(|x| x.get(&f)).is_some();
+                if !ok {
+                    errs.push(format!("{}: `{}` is not a field of {}", at, f, ename));
+                }
+            }
+            for c in calls.iter().filter(|c| !keelson_expr::FUNCTIONS.contains(&c.as_str())) {
+                errs.push(format!("{}: unknown function `{}`", at, c));
+            }
+            for p in link_paths(&ast) {
+                if let Some(e) = link_path_error(contract, ename, edef, &p) {
+                    errs.push(format!("{}: {}", at, e));
+                }
+            }
+            for f in keelson_expr::references(&ast).0.iter().filter(|f| computed_reads_link(edef, f, 0)) {
+                errs.push(format!("{}: `{}` is worked out through a link; an access rule reads a linked record only directly (`link.field`), never through a computed field", at, f));
+            }
+        }
+        Some(Err(e)) => errs.push(format!("{}: does not parse: {}", at, e.0)),
+        None => errs.push(format!("{}: must be an expression in quotes", at)),
+    }
 }
 
 /// What is wrong with a path an access rule reads through a link, if anything:

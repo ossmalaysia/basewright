@@ -31,6 +31,8 @@ mod assets_tests;
 #[cfg(test)]
 mod mcp_files_tests;
 #[cfg(test)]
+mod mcp_protocol_tests;
+#[cfg(test)]
 mod file_reuse_tests;
 #[cfg(test)]
 mod upload_link_tests;

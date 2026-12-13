@@ -3,10 +3,22 @@
 //! Tools are only a thin skin over the same routes the REST API uses, so
 //! validation, rules, scopes and audit are identical on every surface.
 use crate::auth::{Actor, Scope};
-use crate::{automations, guides, App};
+use crate::{automations, guides, skills, App};
 use serde_json::{json, Value};
 
-const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const LEGACY_PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const MODERN_PROTOCOL: &str = "2026-07-28";
+const PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+const CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
+const INVALID_PARAMS: i64 = -32602;
+const METHOD_NOT_FOUND: i64 = -32601;
+const HEADER_MISMATCH: i64 = -32020;
+const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
+
+fn supported_versions() -> Vec<&'static str> {
+    std::iter::once(MODERN_PROTOCOL).chain(LEGACY_PROTOCOLS).collect()
+}
 
 fn tool(name: &str, desc: &str, props: Value, required: &[&str], read_only: bool, destructive: bool) -> Value {
     json!({
@@ -615,36 +627,131 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, St
     Ok(out)
 }
 
-/// Handle one JSON-RPC message. `None` = notification, nothing to send back.
-pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
-    let actor = &Actor { via: crate::auth::Via::Mcp, ..actor.clone() };
-    let id = msg.get("id").cloned();
-    let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
-    let params = msg.get("params").cloned().unwrap_or(json!({}));
-    let id = match id {
-        Some(i) if !i.is_null() => i,
-        _ => return None, // notifications (e.g. notifications/initialized) and responses
-    };
-    let ok = |result: Value| Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
-    let err = |code: i64, message: &str| Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}));
-    match method {
-        "initialize" => {
-            let want = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
-            let version = if PROTOCOLS.contains(&want) { want } else { PROTOCOLS[0] };
-            let title = app.contract["app"]["title"].as_str().unwrap_or("Keelson");
-            ok(json!({
-                "protocolVersion": version,
-                "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false, "subscribe": false }, "prompts": { "listChanged": false } },
-                "serverInfo": { "name": "keelson", "title": format!("Keelson - {}", title), "version": env!("CARGO_PKG_VERSION") },
-                "instructions": guides::instructions(actor),
-            }))
+fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn standard_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    let mut values = headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case(name));
+    let (_, value) = values.next()?;
+    if values.next().is_some() || !value.bytes().all(|b| matches!(b, b'\t' | b' '..=b'~')) {
+        return None;
+    }
+    Some(value)
+}
+
+fn name_matches(header: &str, name: &str) -> bool {
+    match header.strip_prefix("=?base64?").and_then(|value| value.strip_suffix("?=")) {
+        Some(encoded) if encoded.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) => {
+            crate::files::decode_base64(encoded).as_deref() == Some(name.as_bytes())
         }
-        "ping" => ok(json!({})),
+        Some(_) => false,
+        None => header == name && header.trim_matches([' ', '\t']) == header,
+    }
+}
+
+fn mismatched_header(headers: &[(String, String)], version: &str, method: &str, params: &Value) -> Option<&'static str> {
+    for (name, expected) in [("MCP-Protocol-Version", version), ("Mcp-Method", method)] {
+        if standard_header(headers, name) != Some(expected) {
+            return Some(name);
+        }
+    }
+    let field = match method {
+        "tools/call" | "prompts/get" => "name",
+        "resources/read" => "uri",
+        _ => return None,
+    };
+    match (standard_header(headers, "Mcp-Name"), params[field].as_str()) {
+        (Some(header), Some(name)) if name_matches(header, name) => None,
+        _ => Some("Mcp-Name"),
+    }
+}
+
+/// Handle one stdio JSON-RPC message. `None` means there is no reply.
+pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
+    handle_message(app, actor, msg, None).1
+}
+
+/// Both transports use the same metadata checks and dispatch. HTTP adds
+/// mirrored-header validation and uses the returned transport status.
+pub(crate) fn handle_message(app: &mut App, actor: &Actor, msg: &Value, http_headers: Option<&[(String, String)]>) -> (u16, Option<Value>) {
+    let Some(id) = msg.get("id").filter(|id| !id.is_null()) else {
+        return (202, None); // notifications (e.g. notifications/initialized)
+    };
+    let method = msg["method"].as_str().unwrap_or("");
+    let params = &msg["params"];
+    let meta = &params["_meta"];
+    // Other metadata (such as a legacy progressToken) does not select the
+    // modern era. Recognize partial modern metadata so missing fields fail.
+    let modern = method != "initialize" && [PROTOCOL_VERSION, CLIENT_CAPABILITIES, CLIENT_INFO].iter().any(|key| meta.get(*key).is_some());
+    if modern {
+        let Some(version) = meta[PROTOCOL_VERSION].as_str() else {
+            return (400, Some(rpc_error(id, INVALID_PARAMS, &format!("_meta.{PROTOCOL_VERSION} must be a string"))));
+        };
+        if !meta[CLIENT_CAPABILITIES].is_object() {
+            return (400, Some(rpc_error(id, INVALID_PARAMS, &format!("_meta.{CLIENT_CAPABILITIES} must be an object"))));
+        }
+        if let Some(name) = http_headers.and_then(|headers| mismatched_header(headers, version, method, params)) {
+            return (400, Some(rpc_error(id, HEADER_MISMATCH, &format!("Header mismatch: {name} is missing, malformed, or does not match the request body"))));
+        }
+        if version != MODERN_PROTOCOL {
+            let mut error = rpc_error(id, UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version");
+            error["error"]["data"] = json!({"supported": supported_versions(), "requested": version});
+            return (400, Some(error));
+        }
+    }
+
+    let actor = &Actor { via: crate::auth::Via::Mcp, ..actor.clone() };
+    let response = dispatch(app, actor, id, method, params, modern);
+    let status = if modern && response["error"]["code"] == METHOD_NOT_FOUND { 404 } else { 200 };
+    (status, Some(response))
+}
+
+fn dispatch(app: &mut App, actor: &Actor, id: &Value, method: &str, params: &Value, modern: bool) -> Value {
+    let ok = |mut result: Value| {
+        if modern || method == "server/discover" {
+            result["resultType"] = json!("complete");
+            match method {
+                "server/discover" | "tools/list" | "prompts/list" | "resources/list" | "resources/templates/list" | "resources/read" => {
+                    result["ttlMs"] = json!(0);
+                    result["cacheScope"] = json!("private");
+                }
+                _ => {}
+            }
+        }
+        json!({"jsonrpc": "2.0", "id": id, "result": result})
+    };
+    let err = |code, message: &str| rpc_error(id, code, message);
+    match method {
+        "initialize" | "server/discover" => {
+            let title = app.contract["app"]["title"].as_str().unwrap_or("Keelson");
+            let server = json!({ "name": "keelson", "title": format!("Keelson - {}", title), "version": env!("CARGO_PKG_VERSION") });
+            let instructions = guides::instructions(actor, &app.contract);
+            let mut capabilities = json!({ "tools": {}, "resources": {}, "prompts": {} });
+            if skills::entity(&app.contract).is_some() {
+                capabilities["extensions"] = json!({ (skills::EXTENSION): {} });
+            }
+            if method == "server/discover" {
+                ok(json!({
+                    "supportedVersions": supported_versions(), "capabilities": capabilities,
+                    "_meta": { "io.modelcontextprotocol/serverInfo": server }, "instructions": instructions,
+                }))
+            } else {
+                let want = params["protocolVersion"].as_str().unwrap_or("");
+                let version = if LEGACY_PROTOCOLS.contains(&want) { want } else { LEGACY_PROTOCOLS[0] };
+                capabilities["tools"] = json!({ "listChanged": false });
+                capabilities["resources"] = json!({ "listChanged": false, "subscribe": false });
+                capabilities["prompts"] = json!({ "listChanged": false });
+                ok(json!({ "protocolVersion": version, "capabilities": capabilities, "serverInfo": server, "instructions": instructions }))
+            }
+        }
+        "ping" if !modern => ok(json!({})),
+        // The registry is built in a fixed order, with entries selected by scope.
         "tools/list" => ok(json!({ "tools": tools(actor, &app.contract) })),
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             if !tools(actor, &app.contract).iter().any(|t| t["name"] == name) {
-                return err(-32602, &format!("unknown tool `{}`", name));
+                return err(INVALID_PARAMS, &format!("unknown tool `{}`", name));
             }
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             if name == "read_file" || name == "get_document" {
@@ -659,12 +766,24 @@ pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
                 Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
             }
         }
-        // the guides, for any MCP client (guides.rs)
+        "skills/list" => skills::list(app, actor).map_or_else(|(c, m)| err(c, m), ok),
+        "skills/get" => {
+            let uri = params["uri"].as_str().unwrap_or("");
+            skills::get(app, actor, uri, false).map_or_else(|(c, m)| err(c, m), ok)
+        }
+        // The guides stay in resources/list. Skills have their own listing.
         "resources/list" => ok(guides::resources(actor)),
         "resources/templates/list" => ok(json!({ "resourceTemplates": [] })),
-        "resources/read" => guides::read(app, actor, &params).map_or_else(|(c, m)| err(c, &m), ok),
+        "resources/read" => {
+            let uri = params["uri"].as_str().unwrap_or("");
+            if skills::is_resource_uri(uri) {
+                skills::get(app, actor, uri, true).map_or_else(|(c, m)| err(c, m), ok)
+            } else {
+                guides::read(app, actor, params).map_or_else(|(c, m)| err(if modern && c == -32002 { INVALID_PARAMS } else { c }, &m), ok)
+            }
+        }
         "prompts/list" => ok(guides::prompts(actor)),
-        "prompts/get" => guides::get_prompt(app, actor, &params).map_or_else(|(c, m)| err(c, &m), ok),
-        _ => err(-32601, &format!("method `{}` not found", method)),
+        "prompts/get" => guides::get_prompt(app, actor, params).map_or_else(|(c, m)| err(c, &m), ok),
+        _ => err(METHOD_NOT_FOUND, &format!("method `{}` not found", method)),
     }
 }

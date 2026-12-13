@@ -175,7 +175,7 @@ pub fn get_prompt(app: &mut App, actor: &Actor, params: &Value) -> Result<Value,
 
 /// The `instructions` an MCP client gets on connecting: what to call first and
 /// where the guides are, naming only what this caller may read.
-pub fn instructions(actor: &Actor) -> String {
+pub fn instructions(actor: &Actor, contract: &Value) -> String {
     let mut s = String::from(
         "Keelson is a governed business app backend. Call describe_app first to learn the entities and rules. All writes are validated by the engine (required fields, enums, lifecycle transitions, invariants); when a write is refused, read the error and fix the input rather than retrying. Use explain_record to answer 'why' from engine facts.",
     );
@@ -189,6 +189,12 @@ pub fn instructions(actor: &Actor) -> String {
         s.push_str(&format!(" A guide to this app as your account sees it is the MCP resource {}, and the prompt work-with-this-app. Changing the app itself is for an admin.", APP_URI));
     }
     s.push_str(" If your client does not show resources or prompts, describe_app has the same facts.");
+    if let Some((name, def)) = crate::skills::entity(contract) {
+        if crate::access::may_ever(contract, def, actor, "read") {
+            let index = if def["card"].is_object() { "a compact index" } else { "the records" };
+            s.push_str(&format!(" Use skills/list if your client supports the skills extension, or use list_records on {name} for {index} and get_record to open a record."));
+        }
+    }
     s
 }
 
