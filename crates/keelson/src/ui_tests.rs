@@ -1224,7 +1224,7 @@ fn ui_summaries_use_views_and_record_lists_only() {
     assert!(page.contains("summaryViews.filter(v=>v.date)"));
     assert!(page.contains("periodField(summaryPeriods,period)"));
     assert!(page.contains("sumRange(name,calToday(meta.app?.timezone||'UTC',Date.now()))"));
-    assert!(page.contains("label:'From',control:start") && page.contains("label:'To',control:end"));
+    assert!(UI.contains("label:'From',control:start") && UI.contains("label:'To',control:end"));
     assert!(page.contains("go('#/Summaries'"));
     assert!(page.contains("if(v.date)"));
     assert!(page.contains("liveScreen(summaryViews.map(v=>v.on),30000,true)"));
