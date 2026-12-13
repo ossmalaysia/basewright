@@ -456,6 +456,81 @@ pre{font:var(--text-xs)/1.5 var(--mono);background:var(--color-surface-sunken);b
  form.page{padding-bottom:0}
 }
 }
+/* Workflows cards: state diagram, grouped moves and automation details. */
+.workflow-page{max-width:var(--measure-page);overflow-wrap:anywhere}
+.workflow-context{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--space-3);margin-bottom:var(--space-4);flex-wrap:wrap}
+.workflow-picker{width:min(100%,var(--measure-form));min-width:0}
+.workflow-picker .input{min-height:var(--tap)}
+.workflow-context p,.workflow-diagram-field{margin:0}
+.workflow-diagram{overflow:auto;overscroll-behavior-x:contain;background:var(--color-surface-sunken);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm);max-width:100%;min-width:0}
+.workflow-diagram>svg{display:block}
+.workflow-legend{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-4);margin:var(--space-3) 0 0;padding:0;list-style:none;color:var(--color-text-muted);font-size:var(--text-xs)}
+.workflow-legend li{display:inline-flex;align-items:center;gap:var(--space-1)}
+.workflow-initial-dot{background:var(--color-link);width:var(--size-dot);height:var(--size-dot);border-radius:var(--radius-full);margin-inline:var(--space-1)}
+.workflow-terminal-icon{width:var(--icon-sm);height:var(--space-3);border:var(--bar-w) double currentColor;border-radius:var(--radius-sm)}
+.workflow-approval-icon{color:var(--color-warning-text)}
+.workflow-status:empty{display:none}
+.workflow-diagram-target{cursor:pointer;outline:none}
+.workflow-diagram-target text,.workflow-diagram-glyph{pointer-events:none}
+.workflow-diagram-target.is-muted{opacity:.22}
+.workflow-diagram-target.is-muted:is(:hover,:focus-visible){opacity:1}
+.workflow-edge{color:var(--color-text-muted)}
+.workflow-edge.is-return{color:var(--color-border-strong)}
+.workflow-edge.is-approval{color:var(--color-warning)}
+.workflow-edge:is(.is-active,:hover,:focus-visible){color:var(--color-link)}
+.workflow-edge.is-approval:is(.is-active,:hover,:focus-visible){color:var(--color-warning-text)}
+.workflow-line{stroke:currentColor;fill:none;stroke-width:var(--focus-w);stroke-linecap:round;stroke-linejoin:round}
+.workflow-edge.is-return .workflow-line{stroke-dasharray:var(--space-1) var(--space-1)}
+.workflow-path-hit{stroke:transparent;fill:none;stroke-width:var(--space-4)}
+.workflow-label-hit{fill:transparent}
+.workflow-label-box{fill:var(--color-surface-raised);stroke:var(--color-border);stroke-width:var(--border-w)}
+.workflow-label-text{font-size:var(--text-xs);font-weight:var(--weight-medium);fill:var(--color-text)}
+.is-approval .workflow-label-box{fill:var(--color-warning-subtle);stroke:var(--color-warning)}
+.is-approval .workflow-label-text{fill:var(--color-warning-text)}
+.workflow-edge:is(.is-active,:hover,:focus-visible) .workflow-label-box{stroke:currentColor;stroke-width:var(--focus-w)}
+.workflow-state-box{fill:var(--color-surface);stroke:var(--color-border-strong);stroke-width:var(--border-w)}
+.workflow-state-inner{fill:none;stroke:var(--color-border-strong);stroke-width:var(--border-w);pointer-events:none}
+.workflow-state-text{font-size:var(--text-sm);font-weight:var(--weight-semibold);fill:var(--color-text)}
+.workflow-state.is-initial .workflow-state-box{fill:var(--color-accent-subtle);stroke:var(--color-link)}
+.workflow-state:is(.is-selected,:hover,:focus-visible) .workflow-state-box{fill:var(--color-accent-subtle);stroke:var(--color-link);stroke-width:var(--focus-w)}
+.workflow-columns,.workflow-move summary{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.22fr) minmax(0,1.28fr) minmax(0,.9fr) var(--icon-sm);gap:var(--space-3);align-items:center}
+.workflow-columns{padding:var(--space-2) var(--space-3);color:var(--color-text-muted);font-size:var(--text-xs);font-weight:var(--weight-semibold);border-block-end:var(--border-w) solid var(--color-border)}
+.workflow-group-title{margin:0;padding:var(--space-2) var(--space-3);background:var(--color-surface-sunken);font-size:var(--text-sm);font-weight:var(--weight-semibold)}
+.workflow-move{border-block-end:var(--border-w) solid var(--color-border)}
+.workflow-move:last-child{border-block-end:0}
+.workflow-move summary{cursor:pointer;min-height:var(--tap);padding:var(--space-2) var(--space-3);list-style:none}
+.workflow-move summary::-webkit-details-marker{display:none}
+.workflow-move summary:focus-visible{outline-offset:calc(-1 * var(--focus-offset))}
+.workflow-move:is([open],.is-related) summary{background:var(--color-selected)}
+.workflow-move[open] .workflow-chevron{transform:rotate(90deg)}
+.workflow-move-title,.workflow-auto-title{font-weight:var(--weight-semibold)}
+.workflow-chips{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1)}
+.workflow-chips .chip{height:auto;min-height:var(--size-chip-h);max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.workflow-move-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-4);padding:var(--space-4) var(--space-3);border-block-start:var(--border-w) solid var(--color-border)}
+.workflow-move-body>p,.workflow-wide{grid-column:1/-1}
+.workflow-move-body p,.workflow-auto p,.workflow-move-body pre,.workflow-links p{margin:0}
+.workflow-detail h5,.workflow-auto-group h5{margin:0 0 var(--space-1);font-size:var(--text-sm);font-weight:var(--weight-semibold)}
+.workflow-detail p+pre,.workflow-auto p+p{margin-top:var(--space-2)}
+.workflow-automations,.workflow-links{list-style:none;margin:0;padding:0}
+.workflow-auto,.workflow-links li{padding:var(--space-2) 0;border-block-end:var(--border-w) solid var(--color-border)}
+.workflow-auto:last-child,.workflow-links li:last-child{border-block-end:0}
+.workflow-auto-steps{margin:var(--space-1) 0 0;padding-inline-start:var(--space-5);color:var(--color-text-muted)}
+.workflow-auto-steps li+li{margin-block-start:var(--space-1)}
+.workflow-auto-group+.workflow-auto-group{margin-top:var(--space-3)}
+.workflow-child,.workflow-links-group{border-block-start:var(--border-w) solid var(--color-border);margin-top:var(--space-4);padding-top:var(--space-3)}
+.workflow-child h4,.workflow-links-group h4{margin:0 0 var(--space-2);font-size:var(--text-md)}
+.workflow-links-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-4)}
+.workflow-links .link{display:inline-flex;min-height:var(--tap);align-items:center;font-weight:var(--weight-semibold)}
+@media (hover:hover){.workflow-move summary:hover{background:var(--color-hover)}}
+@media (max-width:768px){
+ .workflow-columns{display:none}
+ .workflow-group-title{margin-top:var(--space-3);border-radius:var(--radius-sm)}
+ .workflow-move,.workflow-move:last-child{border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm);margin-block-start:var(--space-2)}
+ .workflow-move summary{grid-template-columns:minmax(0,1fr) var(--icon-sm);gap:var(--space-2)}
+ .workflow-move summary>span:not(.workflow-chevron){grid-column:1}
+ .workflow-chevron{grid-row:1;grid-column:2}
+ .workflow-move-body,.workflow-links-grid{grid-template-columns:minmax(0,1fr)}
+}
 </style></head><body>
 <div id="jobs-banner" hidden></div>
 <div id="app-shell"><header id="top"><span id="ttl">Keelson</span></header>
@@ -465,6 +540,7 @@ const $=(t,p,x)=>{const e=document.createElement(t);if(p)for(const k in p)e[k]=p
 // primitives:start — shared components used by screen renderers.
 // Original geometric paths; no external icon set.
 const ICONS={
+ workflows:'M3 3h7v6H3zm11 0h7v6h-7zm-5 12h7v6H9zM6 9h1v3h11V9h1v4h-6v2h-2v-2H6z',
  calendar:'M6 2h2v3h8V2h2v3h4v17H2V5h4zm-2 9v9h16v-9zm0-4v2h16V7zm3 6h3v3H7zm7 0h3v3h-3z',
  menu:'M3 5h18v2H3zm0 6h18v2H3zm0 6h18v2H3z',scan:'M3 5h2v14H3zm4 0h1v14H7zm3 0h2v14h-2zm4 0h1v14h-1zm3 0h1v14h-1zm2 0h2v14h-2z',search:'M10 2a8 8 0 1 0 4.9 14.3l5.7 5.7 1.4-1.4-5.7-5.7A8 8 0 0 0 10 2zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12z',
  bell:'M5 16V9a7 7 0 0 1 14 0v7l2 2v1H3v-1zm4 4h6a3 3 0 0 1-6 0z',close:'M5 4l7 7 7-7 1 1-7 7 7 7-1 1-7-7-7 7-1-1 7-7-7-7z',
@@ -815,7 +891,7 @@ document.getElementById('burger').onclick=()=>{const open=document.body.classLis
 {const top=document.getElementById('top');let seen=null;const io=new IntersectionObserver(es=>{for(const e of es)top.classList.toggle('big',e.isIntersecting)});
  new MutationObserver(()=>{const h=main.querySelector('h2');if(h===seen)return;if(seen)io.unobserve(seen);seen=h;top.classList.remove('big');if(h)io.observe(h)}).observe(main,{childList:true,subtree:true})}document.getElementById('bk').onclick=closeMenu;
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});matchMedia('(min-width:769px)').addEventListener('change',e=>{if(e.matches)closeMenu()});
-const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:()=>settingsPage(),Backups:()=>backupsPage(),Performance:()=>performancePage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Files:()=>filesPage()};
+const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Workflows:id=>workflowsPage(id),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:()=>settingsPage(),Backups:()=>backupsPage(),Performance:()=>performancePage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Files:()=>filesPage()};
 function head(t){const h=$('h1'),b=ui.iconButton({icon:'collapse',label:'Collapse menu'});b.classList.add('nav-collapse','cbtn');
  const lab=()=>{const rail=root.classList.contains('rail'),label=rail?'Expand menu':'Collapse menu';b.title=label;b.setAttribute('aria-label',label);b.replaceChildren(ui.icon(rail?'expand':'collapse'))};lab();
  b.onclick=()=>{const r=root.classList.toggle('rail');ls.set('keelson.menu',r?'rail':'full');lab()};
@@ -829,7 +905,7 @@ function foot(v,cv){let c=ls.get('keelson.theme');if(c!=='light'&&c!=='dark')c='
 function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});person.title='Signed in';if((me.roles||[]).length)person.append($('small',0,me.roles.join(', ')));
  side.replaceChildren(head((meta.app&&(meta.app.title||meta.app.name))||'Keelson'),person);
  // Every item remains a link to its address, including in the rail.
- const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Remote:'external',Changes:'arrow-right',Contract:'file',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
+ const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
  const item=(n,p,fn,t)=>{t=t||n;const a=ui.navItem({label:t,href:fn?'#':'#/'+n,icon:icons[n],current:n===cur&&!fn,count:['Approvals','Notifications'].includes(n)?0:undefined,onClick:e=>{closeMenu();if(fn){e.preventDefault();fn()}}});p.append(a);return a};
  // Keep fold memory and the phone's current-page group expansion.
  const grp=(k,label,fill,p,has)=>{const fk=(isPhone()?'p:':'')+k,shut=has?0:fk in fold?fold[fk]:isPhone()?1:0,g=ui.navGroup({key:k,label,open:!shut,onChange:open=>{fold[fk]=open?0:1;ls.set('keelson.fold',JSON.stringify(fold))}});
@@ -847,7 +923,7 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
   for(const x of items){if(x.entity){if(p===side)for(const v of calendarViews)if(v.on===x.entity)calItem(v,p);item(x.entity,p,null,x.title||etitle(x.entity))}
    else if(x.items&&x.items.length)grp('m:'+(x.path||[x.group]).join('/'),x.title||x.group,b=>walk(x.items,b),p,holds(x.items))}};
  walk(tree,side);
- grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Tests','Automations','Assets','Connect','Audit'].includes(cur));
+ grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Workflows',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Workflows','Tests','Automations','Assets','Connect','Audit'].includes(cur));
  grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(can('owner'))item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
   item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;screenTiming.session(false);stopLive();
    // this device stops getting this person's notifications: the next person here must not see them
@@ -916,16 +992,16 @@ async function route(continueOpening=false){
  if(!kind){if(n){cur=null;nav();main.replaceChildren($('h2',0,'Not found'),$('p',{className:'mut'},'There is nothing called “'+n+'” here, or you may not see it.'))}return}
  let success=false;
  try{
-  const shown=await (view?calendarPage(view,q):page?show(n):id?openRecord(n,id==='new'?null:id):show(n,q));
+  const shown=await (view?calendarPage(view,q):page?show(n,undefined,id):id?openRecord(n,id==='new'?null:id):show(n,q));
   success=shown!==false;return shown;
  }finally{screenTiming.drawn(opening,success)}
 }
 function firstEntity(){const f=x=>{for(const i of x){if(i.entity)return i.entity;const r=i.items&&f(i.items);if(r)return r}};return meta.menu?f(meta.menu):(menuEntities()[0]||[])[0]||Object.keys(meta.entities)[0]}
-async function show(n,q){q=q||new URLSearchParams();cur=n;filt=q.get('q')||'';off=isPhone()?0:Number(q.get('offset'))||0;lim=Math.min(1000,Math.max(0,Math.floor(Number(q.get('limit')))||0));const s=q.get('sort');sort=s?{c:s.replace(/^-/,''),d:s.startsWith('-')?-1:1}:null;
+async function show(n,q,pageId){q=q||new URLSearchParams();cur=n;filt=q.get('q')||'';off=isPhone()?0:Number(q.get('offset'))||0;lim=Math.min(1000,Math.max(0,Math.floor(Number(q.get('limit')))||0));const s=q.get('sort');sort=s?{c:s.replace(/^-/,''),d:s.startsWith('-')?-1:1}:null;
  const p=liveScreen(PAGES[n]||n==='Audit'?[]:[n],3000,!PAGES[n]);
  filters={};for(const[k,v]of q)if(!['q','sort','offset','limit'].includes(k))filters[k]=v;
  nav();ttl.textContent=n==='Remote'?'Remote access':PAGES[n]||n==='Audit'?n:etitle(n);document.title=ttl.textContent+' \u00b7 '+((meta.app&&(meta.app.title||meta.app.name))||'Keelson');main.replaceChildren($('p',{className:'mut'},'Loading…'));
- if(PAGES[n]){try{return await PAGES[n]()}catch(e){if(p.active())main.replaceChildren($('p',{className:'er'},e.message));return false}}
+ if(PAGES[n]){try{return await PAGES[n](pageId)}catch(e){if(p.active())main.replaceChildren($('p',{className:'er'},e.message));return false}}
  main.replaceChildren(ui.skeleton({kind:isPhone()&&n!=='Audit'?'cards':'rows'}));
  try{if(await load()===undefined)return false}catch(e){if(!p.active())return false;const errors=$('div');main.replaceChildren(errors);ui.formError(errors).set(e.message);return false}
  // the person moved on (e.g. to Settings) while the list loaded: draw nothing for the old list.
@@ -1694,6 +1770,640 @@ async function performancePage(){
   if(restoreFocus)(header.noun==='screens'?screens:calls).querySelector('th[aria-sort]:not([aria-sort="none"]) button')?.focus({preventScroll:true});
  }
  return load();
+}
+
+// workflow-layout:start
+function workflowHuman(name){
+  const words=String(name).replace(/[_-]+/g,' ');
+  const title=words===words.toUpperCase()?words.toLowerCase():words;
+  return title.charAt(0).toUpperCase()+title.slice(1);
+}
+
+function workflowLocked(workflow,state){
+  return workflow.lock_states.includes(state)||(workflow.lock_terminal&&workflow.terminal.includes(state));
+}
+
+function workflowApproval(move,from){
+  return move.approval!=null&&(move.approval.from||move.from).includes(from);
+}
+
+function workflowLayers(workflow){
+  const states=new Map(workflow.states.map(state=>[state,{state,rank:0,order:0,incoming:[],outgoing:[]}]));
+  const edges=[];
+  workflow.moves.forEach((move,index)=>{
+    const to=states.get(move.to);
+    const sources=[...new Set(move.from)].map(state=>states.get(state)).filter(Boolean);
+    if(!to||!sources.length)return;
+    const shared=sources.length>=3;
+    for(const from of sources){
+      const edge={from,to,sources:[from],move,index,shared,back:false,approval:workflowApproval(move,from.state)};
+      from.outgoing.push(edge);
+      to.incoming.push(edge);
+      if(!shared)edges.push(edge);
+    }
+    if(shared)edges.push({to,sources,move,index,shared,approval:sources.some(node=>workflowApproval(move,node.state))});
+  });
+
+  // DFS marks returns to ancestors. Reverse finish order is a topological order of the remaining edges.
+  const visited=new Set(),ancestors=new Set(),finished=[];
+  function visit(node){
+    if(visited.has(node))return;
+    visited.add(node);
+    ancestors.add(node);
+    for(const edge of node.outgoing){
+      if(ancestors.has(edge.to))edge.back=true;
+      else visit(edge.to);
+    }
+    ancestors.delete(node);
+    finished.push(node);
+  }
+  const initial=states.get(workflow.initial);
+  if(initial)visit(initial);
+  for(const node of states.values())visit(node);
+  for(const node of finished.reverse()){
+    for(const edge of node.outgoing)if(!edge.back)edge.to.rank=Math.max(edge.to.rank,node.rank+1);
+  }
+
+  const ranks=[];
+  for(const node of states.values())(ranks[node.rank]??=[]).push(node);
+  for(const rank of ranks)rank.forEach((node,index)=>{node.order=index});
+  const centre=node=>(node.order+.5)/ranks[node.rank].length;
+  function sweep(orderedRanks,direction){
+    for(const rank of orderedRanks){
+      const centres=new Map(rank.map(node=>{
+        const neighbours=(direction<0?node.incoming:node.outgoing).filter(edge=>!edge.back&&!edge.shared)
+          .map(edge=>direction<0?edge.from:edge.to).filter(other=>other.rank===node.rank+direction);
+        return [node,neighbours.length?neighbours.reduce((sum,other)=>sum+centre(other),0)/neighbours.length:centre(node)];
+      }));
+      rank.sort((a,b)=>centres.get(a)-centres.get(b)||a.order-b.order);
+      rank.forEach((node,index)=>{node.order=index});
+    }
+  }
+  for(let pass=0;pass<2;pass++){
+    sweep(ranks.slice(1),-1);
+    sweep(ranks.slice(0,-1).reverse(),1);
+  }
+  return {ranks,edges};
+}
+
+function workflowWrap(text,width,measure,breakWords=false){
+  const lines=[];
+  let line='';
+  for(const word of text.trim().split(/\s+/)){
+    if(line&&measure(line+' '+word)>width){lines.push(line);line=word}
+    else line=line?line+' '+word:word;
+    if(breakWords&&measure(line)>width){
+      let part='';
+      for(const char of line){
+        if(part&&measure(part+char)>width){lines.push(part);part=''}
+        part+=char;
+      }
+      line=part;
+    }
+  }
+  if(line)lines.push(line);
+  return lines;
+}
+
+function workflowLayout(workflow,graph,availableWidth,viewportWidth,measure){
+  const vertical=viewportWidth<700,minScale=.7,tap=Math.ceil(44/minScale),padding=12,sharedGap=12,chipGap=6;
+  const copies=new Map(graph.ranks.flat().map(node=>[node,{...node,sharedExits:[]}]));
+  const ranks=graph.ranks.map(rank=>rank.map(node=>copies.get(node))),nodes=ranks.flat();
+  const edges=graph.edges.map(edge=>({...edge,from:copies.get(edge.from),to:copies.get(edge.to),sources:edge.sources.map(node=>copies.get(node))}));
+  if(!nodes.length)return {width:0,height:0,scale:1,nodes:[],edges:[],vertical};
+  const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
+  const xy=(u,v)=>vertical?[v,u]:[u,v];
+  const stateWidth=word=>Math.ceil(measure(word,'state'))+20;
+  const widestWord=rank=>Math.max(76,...rank.flatMap(node=>workflowHuman(node.state).split(/\s+/).map(stateWidth)));
+  const rankSize=Math.max(...ranks.map(rank=>rank.length));
+  const edgeWidth=text=>measure(text,'edge');
+  function sizeLabel(edge,maxWidth=Infinity){
+    const label=edge.move.title+(edge.shared?' · from '+edge.sources.length+' states':'');
+    const inset=edge.approval?30:14;
+    edge.lines=workflowWrap(label,Math.min(vertical?146:100,Math.floor(maxWidth)-inset),edgeWidth,edge.shared);
+    edge.labelWidth=Math.ceil(Math.max(0,...edge.lines.map(edgeWidth)))+inset;
+    edge.labelHeight=Math.max(22,edge.lines.length*14+6);
+  }
+
+  // u follows the ranks. v runs across them, with long forward edges on one side and returns on the other.
+  const lanes=[[],[]],flowEdges=[];
+  for(const edge of edges){
+    if(edge.shared){edge.route='shared';edge.to.sharedExits.push(edge);continue}
+    flowEdges.push(edge);
+    const distance=edge.to.rank-edge.from.rank;
+    edge.route=edge.back||distance<=0?'return':distance>1?'long':'direct';
+    sizeLabel(edge);
+    if(edge.route==='long'||edge.route==='return')lanes[Number(edge.route==='return')].push(edge);
+  }
+  const laneSize=edge=>vertical?11:Math.max(tap,edge.labelHeight)+8;
+  const laneWidths=lanes.map(list=>list.reduce((total,edge)=>total+laneSize(edge),0));
+  const phoneWidth=Math.min(120,(availableWidth-2*padding-laneWidths[0]-laneWidths[1]-12*(rankSize-1))/rankSize);
+  for(const rank of ranks){
+    const width=vertical?phoneWidth:Math.max(widestWord(rank),...rank.map(node=>Math.min(106,stateWidth(workflowHuman(node.state)))));
+    for(const node of rank){
+      node.width=vertical?Math.max(width,widestWord([node])):width;
+      node.lines=workflowWrap(workflowHuman(node.state),node.width-20,text=>measure(text,'state'));
+    }
+  }
+  const stateHeight=Math.max(tap,...nodes.map(node=>node.lines.length*15+(workflowLocked(workflow,node.state)?25:16)));
+  const labelCrossSize=edge=>Math.max(tap,edge.labelHeight);
+  const labelAlongSize=edge=>Math.max(tap,edge.labelWidth);
+  const sharedHeight=node=>node.sharedExits.reduce((total,edge)=>total+labelCrossSize(edge),0)+
+    Math.max(0,node.sharedExits.length-1)*chipGap;
+  const sharedSpace=node=>node.sharedExits.length?sharedHeight(node)+sharedGap:0;
+  const rowWidth=rank=>rank.reduce((total,node)=>total+node.width,0)+12*(rank.length-1);
+  const columnHeight=rank=>rank.reduce((height,node)=>height+stateHeight+sharedSpace(node),28*(rank.length-1));
+  if(!vertical)for(const node of nodes){
+    for(const edge of node.sharedExits)sizeLabel(edge,node.width-(node.sharedExits.length>1?12:0));
+  }
+  // Keep room for a state and a tap target on even the narrowest vertical canvas.
+  const boxBand=vertical?
+    Math.max(...ranks.map(rowWidth),Math.max(...nodes.map(node=>node.width))+tap+sharedGap):
+    Math.max(...ranks.map(columnHeight));
+  const gapLabels=new Set(flowEdges.filter(edge=>edge.route==='direct'));
+  let geometry,unplaced;
+  do{
+    const gaps=Array.from({length:ranks.length+1},()=>({starts:[],ends:[],labels:[]}));
+    const ports=new Map(nodes.map(node=>[node,{starts:[],ends:[]}]));
+    for(const edge of flowEdges){
+      const endGap=gaps[edge.to.rank];
+      edge.end={edge,node:edge.to};
+      endGap.ends.push(edge.end);
+      ports.get(edge.to).ends.push(edge.end);
+      edge.start={edge,node:edge.from};
+      const startGap=gaps[edge.from.rank+1];
+      startGap.starts.push(edge.start);
+      ports.get(edge.from).starts.push(edge.start);
+      if(gapLabels.has(edge))startGap.labels.push(edge);
+    }
+
+    const labelBand=vertical?Math.max(0,...flowEdges.map(labelAlongSize)):
+      Math.max(...gaps.map(gap=>gap.labels.reduce((sum,edge)=>sum+labelCrossSize(edge)+chipGap,0)));
+    const bodyStart=padding+laneWidths[0];
+    const bodySize=Math.max(boxBand+2*padding,labelBand+2*padding,vertical?availableWidth-bodyStart-padding-laneWidths[1]:0);
+    const bodyEnd=bodyStart+bodySize;
+    const breadth=Math.ceil(bodyEnd+laneWidths[1]+padding);
+    lanes.forEach((list,side)=>{
+      let boundary=side?bodyEnd:bodyStart;
+      const direction=side?1:-1;
+      for(const edge of list){
+        const size=laneSize(edge);
+        edge.lane=boundary+direction*size/2;
+        boundary+=direction*size;
+      }
+    });
+    const rankLengths=ranks.map(rank=>{
+      const center=bodyStart+bodySize/2;
+      if(!vertical){
+        let top=center-columnHeight(rank)/2;
+        for(const node of rank){
+          top+=sharedSpace(node);
+          node.v=top+stateHeight/2;
+          node.offset=node.width/2;
+          top+=stateHeight+28;
+        }
+        return rank[0].width;
+      }
+      let length=stateHeight,left=center-rowWidth(rank)/2;
+      for(const node of rank){
+        node.v=left+node.width/2;
+        node.offset=stateHeight/2;
+        left+=node.width+12;
+      }
+      for(const [index,node] of rank.entries()){
+        if(!node.sharedExits.length)continue;
+        for(const edge of node.sharedExits)sizeLabel(edge,bodySize-2*padding-node.width-sharedGap);
+        const room=Math.max(...node.sharedExits.map(labelAlongSize))+sharedGap;
+        const height=sharedHeight(node);
+        const previous=rank[index-1];
+        const leftLimit=previous?previous.v+previous.width/2+chipGap:bodyStart+padding;
+        const boxLeft=node.v-node.width/2;
+        // Stagger the target within this rank when its chip would cover the neighbouring state.
+        if(height>stateHeight||boxLeft-room<leftLimit){
+          const rowHeight=Math.max(stateHeight,height);
+          node.v+=Math.max(0,bodyStart+padding+room-boxLeft);
+          node.offset=length+sharedGap+rowHeight/2;
+          length+=sharedGap+rowHeight;
+        }
+      }
+      return length;
+    });
+    const destination=({edge,node})=>edge.route==='direct'?
+      (node===edge.from?edge.to.v:edge.from.v):edge.lane;
+    for(const [node,sides] of ports){
+      for(const side of Object.values(sides)){
+        side.sort((a,b)=>destination(a)-destination(b));
+        const spacing=Math.min(10,((vertical?node.width:stateHeight)-20)/Math.max(1,side.length-1));
+        side.forEach((port,index)=>{port.v=node.v+(index-(side.length-1)/2)*spacing});
+      }
+    }
+
+    let cursor=padding;
+    gaps.forEach((gap,index)=>{
+      gap.starts.sort((a,b)=>a.v-b.v);
+      gap.ends.sort((a,b)=>a.v-b.v);
+      if(vertical&&(gap.starts.length||gap.ends.length)){
+        cursor+=6;
+        for(const port of [...gap.starts,...gap.ends]){
+          const {edge}=port,labelled=port===edge.start;
+          const size=labelled?labelCrossSize(edge)+10:9;
+          port.channel=cursor+size/2;
+          if(labelled)edge.labelU=port.channel;
+          cursor+=size;
+        }
+        cursor+=6;
+      }else if(!vertical){
+        const before=gap.starts.length?6+4*gap.starts.length:0,after=gap.ends.length?6+4*gap.ends.length:0;
+        const minGap=index>0&&index<ranks.length?24:0;
+        const width=Math.max(minGap,before+after,...gap.labels.map(edge=>labelAlongSize(edge)+before+after));
+        gap.starts.forEach((port,slot)=>{port.channel=cursor+4+slot*4});
+        gap.ends.forEach((port,slot)=>{port.channel=cursor+width-4-(gap.ends.length-1-slot)*4});
+        const preferred=edge=>edge.route==='direct'?(edge.start.v+edge.end.v)/2:edge.start.v;
+        gap.labels.sort((a,b)=>preferred(a)-preferred(b));
+        let top=bodyStart+padding;
+        let remaining=gap.labels.reduce((sum,edge)=>sum+labelCrossSize(edge)+chipGap,-chipGap);
+        for(const edge of gap.labels){
+          const half=labelCrossSize(edge)/2;
+          edge.labelU=cursor+(width+before-after)/2;
+          edge.labelV=clamp(preferred(edge),top+half,bodyEnd-padding-remaining+half);
+          top=edge.labelV+half+chipGap;
+          remaining-=labelCrossSize(edge)+chipGap;
+        }
+        cursor+=width;
+      }
+      const rank=ranks[index];
+      if(!rank)return;
+      const size=vertical?stateHeight:rank[0].width;
+      for(const node of rank){
+        node.u=cursor+node.offset;
+        for(const port of ports.get(node).ends)port.u=node.u-size/2;
+        for(const port of ports.get(node).starts)port.u=node.u+size/2;
+      }
+      cursor+=rankLengths[index];
+    });
+
+    unplaced=[];
+    for(const node of nodes){
+      if(!node.sharedExits.length)continue;
+      const face=node.v-(vertical?node.width:stateHeight)/2;
+      let position=vertical?node.u-sharedHeight(node)/2:face-sharedGap-sharedHeight(node);
+      for(const edge of node.sharedExits){
+        const half=labelCrossSize(edge)/2;
+        if(vertical){
+          edge.labelU=position+half;
+          edge.labelV=face-sharedGap-labelAlongSize(edge)/2;
+          const start=edge.labelV+edge.labelWidth/2;
+          edge.points=edge.labelU===node.u?[[start,node.u],[face,node.u]]:
+            [[start,edge.labelU],[face-6,edge.labelU],[face-6,node.u],[face,node.u]];
+        }else{
+          edge.labelU=node.u;
+          edge.labelV=position+half;
+          const start=edge.labelV+edge.labelHeight/2;
+          const right=node.u+node.width/2-2;
+          edge.points=edge===node.sharedExits.at(-1)?[[node.u,start],[node.u,face]]:
+            [[node.u+edge.labelWidth/2,edge.labelV],[right,edge.labelV],[right,face-6],[node.u,face-6],[node.u,face]];
+        }
+        position+=2*half+chipGap;
+      }
+    }
+    for(const edge of flowEdges){
+      const {start,end,route}=edge,outer=route==='return'||route==='long';
+      const departure=start.channel,arrival=end.channel,points=[];
+      if(vertical){
+        const u=edge.labelU,from=start.v,to=outer?edge.lane:end.v;
+        const half=labelAlongSize(edge)/2+4;
+        const v=clamp((from+to)/2,half,breadth-half);
+        edge.labelV=v;
+        points.push([start.u,from],[u,from]);
+        if(v<Math.min(from,to)||v>Math.max(from,to))points.push([u,v],[u+8,v],[u+8,to]);
+        else points.push([u,to]);
+      }else{
+        points.push([start.u,start.v],[departure,start.v]);
+        if(gapLabels.has(edge)){
+          const exit=outer?edge.labelU+edge.labelWidth/2+5:arrival;
+          points.push([departure,edge.labelV],[exit,edge.labelV],[exit,outer?edge.lane:end.v]);
+        }else{
+          // If the lane segment is too short for a label, reserve room in the departure gap.
+          if(Math.abs(arrival-departure)<labelAlongSize(edge)+8){unplaced.push(edge);continue}
+          edge.labelU=(arrival+departure)/2;
+          edge.labelV=edge.lane;
+          points.push([departure,edge.lane]);
+        }
+      }
+      if(outer)points.push([arrival,edge.lane],[arrival,end.v]);
+      else if(vertical)points.push([end.channel,end.v]);
+      points.push([end.u,end.v]);
+      edge.points=points.map(([u,v])=>xy(u,v));
+    }
+    for(const edge of unplaced)gapLabels.add(edge);
+    const length=Math.ceil(cursor+padding);
+    geometry=vertical?{width:breadth,height:length}:{width:length,height:breadth};
+  }while(unplaced.length);
+  for(const edge of edges){
+    const [x,y]=xy(edge.labelU,edge.labelV);
+    edge.label={x:x-edge.labelWidth/2,y:y-edge.labelHeight/2,width:edge.labelWidth,height:edge.labelHeight};
+    edge.hit={x:x-labelAlongSize(edge)/2,y:y-labelCrossSize(edge)/2,width:labelAlongSize(edge),height:labelCrossSize(edge)};
+  }
+  for(const node of nodes){
+    const [x,y]=xy(node.u,node.v);
+    node.box={x:x-node.width/2,y:y-stateHeight/2,width:node.width,height:stateHeight};
+  }
+  return {...geometry,scale:clamp(availableWidth/geometry.width,minScale,1),nodes,edges,vertical};
+}
+// workflow-layout:end
+
+function workflowSvg(tag,attributes,...children){
+  const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [key,value] of Object.entries(attributes))el.setAttribute(key,value);
+  el.append(...children);
+  return el;
+}
+
+function workflowSvgAction(el,label,action){
+  el.setAttribute('role','button');
+  el.setAttribute('tabindex','0');
+  el.setAttribute('aria-label',label);
+  el.onclick=action;
+  el.onkeydown=event=>{
+    if(event.key==='Enter'||event.key===' '){event.preventDefault();action()}
+  };
+  return el;
+}
+
+function workflowSvgText(lines,x,y,spacing,isState=false){
+  return workflowSvg('text',{class:isState?'workflow-state-text':'workflow-label-text','text-anchor':'middle','aria-hidden':'true'},...lines.map((line,index)=>
+    workflowSvg('tspan',{x,y:y+(index-(lines.length-1)/2)*spacing,'dominant-baseline':'central'},line)));
+}
+
+function workflowGlyph(name,x,y,size,fill){
+  return workflowSvg('svg',{x,y,width:size,height:size,viewBox:'0 0 24 24',fill,'aria-hidden':'true',class:'workflow-diagram-glyph'},
+    ui.icon(name).firstElementChild);
+}
+
+function workflowDrawState(workflow,node,onSelect){
+  const {x,y,width,height}=node.box;
+  const terminal=workflow.terminal.includes(node.state),locked=workflowLocked(workflow,node.state),initial=workflow.initial===node.state;
+  const group=workflowSvg('g',{class:'workflow-diagram-target workflow-state'+(initial?' is-initial':'')},
+    workflowSvg('rect',{class:'workflow-state-box',x,y,width,height,rx:8}));
+  if(terminal)group.append(workflowSvg('rect',{class:'workflow-state-inner',x:x+4,y:y+4,width:width-8,height:height-8,rx:5}));
+  if(initial)group.append(workflowSvg('circle',{cx:x+11,cy:y+11,r:3,fill:'var(--color-link)'}));
+  if(locked)group.append(workflowGlyph('lock',x+width-19,y+7,12,'var(--color-text-muted)'));
+  group.append(workflowSvgText(node.lines,x+width/2,y+height/2+(locked?6:0),15,true));
+  const label=[workflowHuman(node.state),initial&&'initial',terminal&&'terminal',locked&&'locked'].filter(Boolean).join(', ');
+  return workflowSvgAction(group,label,()=>onSelect(node.state));
+}
+
+function workflowDrawEdge(edge,onOpen){
+  const {x,y,width,height}=edge.label;
+  const path='M '+edge.points.map(point=>point.join(' ')).join(' L ');
+  const arrow=edge.approval?'workflow-approval-arrow':edge.route==='return'?'workflow-return-arrow':'workflow-move-arrow';
+  const line=workflowSvg('g',{'aria-hidden':'true'},
+    workflowSvg('path',{class:'workflow-line',d:path,'marker-end':`url(#${arrow})`}),
+    workflowSvg('path',{class:'workflow-path-hit',d:path}));
+  const open=()=>onOpen(edge);
+  line.onclick=open;
+  const chip=workflowSvg('g',{},
+    workflowSvg('rect',{class:'workflow-label-hit',...edge.hit}),
+    workflowSvg('rect',{class:'workflow-label-box',...edge.label,rx:5}),
+    workflowSvgText(edge.lines,x+width/2+(edge.approval?8:0),y+height/2,14));
+  if(edge.approval)chip.append(workflowGlyph('check',x+6,y+height/2-6,12,'var(--color-warning-text)'));
+  for(const element of [line,chip]){
+    element.classList.add('workflow-diagram-target','workflow-edge');
+    element.classList.toggle('is-approval',edge.approval);
+    element.classList.toggle('is-return',edge.route==='return');
+  }
+  const from=edge.shared?`${edge.sources.length} states`:workflowHuman(edge.from.state);
+  const label=`${edge.move.title}, from ${from} to ${workflowHuman(edge.to.state)}`+(edge.approval?', needs approval':'');
+  return {line,chip:workflowSvgAction(chip,label,open)};
+}
+
+function workflowDiagram(workflow,graph,title,onSelect,onOpen){
+  const el=ui.el('div','workflow-diagram',[],{role:'region','aria-label':'State diagram'});
+  const status=ui.el('p','field-hint workflow-status',[],{role:'status'});
+  const initial=ui.el('span','workflow-initial-dot',[],{'aria-hidden':true});
+  const terminal=ui.el('span','workflow-terminal-icon',[],{'aria-hidden':true});
+  const approval=ui.icon('check','sm');
+  approval.classList.add('workflow-approval-icon');
+  const legend=ui.el('ul','workflow-legend',[[initial,'Initial'],[terminal,'Terminal'],[ui.icon('lock','sm'),'Locked'],[approval,'Needs approval']]
+    .map(item=>ui.el('li','',item)));
+  const field=ui.el('p','field-hint workflow-diagram-field',['Lifecycle field ',ui.el('code','',workflow.field)]);
+  const card=ui.card({title:'State diagram',actions:[field],body:[el,legend,status],full:true});
+  const nodes=new Map(),edges=new Map();
+  let previousWidth,previousVertical;
+  function update(){
+    const width=el.clientWidth,vertical=innerWidth<700;
+    if(!width||!graph.ranks.length||(width===previousWidth&&vertical===previousVertical))return;
+    previousWidth=width;
+    previousVertical=vertical;
+    const active=document.activeElement;
+    const activeNode=[...nodes.values()].indexOf(active);
+    const activeEdge=[...edges.values()].findIndex(drawing=>drawing.chip===active);
+    const context=document.createElement('canvas').getContext('2d');
+    const style=getComputedStyle(el);
+    const font=kind=>['--weight-'+(kind==='state'?'semibold':'medium'),'--text-'+(kind==='state'?'sm':'xs'),'--font']
+      .map(token=>style.getPropertyValue(token).trim()).join(' ');
+    const fonts={state:font('state'),edge:font('edge')};
+    const measure=(value,kind)=>{context.font=fonts[kind];return context.measureText(value).width};
+    const layout=workflowLayout(workflow,graph,width,innerWidth,measure);
+    const marker=(id,fill)=>workflowSvg('marker',{id,viewBox:'0 0 9 9',refX:8,refY:4.5,
+      markerUnits:'userSpaceOnUse',markerWidth:9,markerHeight:9,orient:'auto'},workflowSvg('path',{d:'M 0 0 L 8 4.5 L 0 9 Z',fill}));
+    nodes.clear();
+    edges.clear();
+    for(const node of layout.nodes)nodes.set(node,workflowDrawState(workflow,node,onSelect));
+    for(const edge of layout.edges)edges.set(edge,workflowDrawEdge(edge,onOpen));
+    const lines=[...edges.values()].map(drawing=>drawing.line),chips=[...edges.values()].map(drawing=>drawing.chip);
+    const viewWidth=Math.max(width,layout.width);
+    el.replaceChildren(workflowSvg('svg',{role:'group','aria-label':title+' state diagram',
+      viewBox:`${(layout.width-viewWidth)/2} 0 ${viewWidth} ${layout.height}`,
+      width:viewWidth*layout.scale,height:layout.height*layout.scale},
+      workflowSvg('defs',{},marker('workflow-move-arrow','var(--color-text-muted)'),
+        marker('workflow-return-arrow','var(--color-border-strong)'),marker('workflow-approval-arrow','var(--color-warning)')),
+      ...lines,...chips,...nodes.values()));
+    if(Math.ceil(layout.width*layout.scale)>width)el.tabIndex=0;
+    else el.removeAttribute('tabindex');
+    ([...nodes.values()][activeNode]||chips[activeEdge])?.focus({preventScroll:true});
+  }
+  if(!graph.ranks.length)el.append(ui.el('p','field-hint','No states declared.'));
+  return {el,card,status,nodes,edges,update};
+}
+
+async function workflowsPage(entity){
+  if(!can('build')){
+    main.replaceChildren(ui.banner({tone:'danger',text:'Build access is required to see workflows.'}));
+    return false;
+  }
+  const currentScreen=screen;
+  const page=ui.el('div','workflow-page',ui.pageHeader({title:'Workflows'}));
+  main.replaceChildren(page);
+  const data=await api('GET','/workflows');
+  if(!currentScreen.active()||!page.isConnected)return false;
+  const workflows=new Map(data.workflows.map(workflow=>[workflow.name,workflow]));
+  if(!workflows.size){
+    page.append(ui.card({body:ui.el('p','field-hint','No entities declare a lifecycle.')}));
+    return;
+  }
+  const title=name=>Object.hasOwn(data.entity_titles,name)?data.entity_titles[name]:name;
+  const moveTitle=(name,move)=>workflows.get(name)?.moves.find(item=>item.name===move)?.title||workflowHuman(move);
+  const role=name=>Object.hasOwn(data.roles,name)?data.roles[name]:null;
+  const href=name=>'#/Workflows/'+encodeURIComponent(name);
+  const count=(n,noun)=>n+' '+noun+(n===1?'':'s');
+  const chosen=workflows.get(entity)||data.workflows.reduce((best,workflow)=>workflow.moves.length>best.moves.length?workflow:best);
+  if(location.hash!==href(chosen.name)){
+    history.replaceState(null,'',href(chosen.name));
+    lastHash=location.hash;
+  }
+  const picker=ui.select({value:chosen.name,options:data.workflows.map(workflow=>[workflow.name,
+    `${title(workflow.name)} · ${count(workflow.states.length,'state')} · ${count(workflow.moves.length,'move')}`])});
+  picker.control.onchange=()=>{location.hash=href(picker.control.value)};
+  const field=ui.field({label:'Entity',control:picker});
+  field.el.classList.add('workflow-picker');
+  page.append(ui.el('div','workflow-context',[field.el,ui.el('p','field-hint',`Contract v${data.version} · Read only`)]));
+
+  const chips=values=>ui.el('div','workflow-chips',values.map(label=>ui.chip({label})));
+  const hint=text=>ui.el('p','field-hint',text);
+  const code=text=>ui.el('code','',String(text));
+  const detail=(label,body,wide=false)=>ui.el('section','workflow-detail'+(wide?' workflow-wide':''),[ui.el('h5','',label),body]);
+  function triggerLabel(trigger,name){
+    switch(trigger.kind){
+      case 'create':return 'On create';
+      case 'change':return 'On change · '+(trigger.fields===true?'Any field':trigger.fields.join(', '));
+      case 'date':return trigger.before?`${trigger.before} before ${trigger.field}`:
+        trigger.after?`${trigger.after} after ${trigger.field}`:'On '+trigger.field;
+      case 'schedule':return trigger.every;
+      case 'move':return 'On move · '+(trigger.to!=null?'Into '+workflowHuman(trigger.to):moveTitle(name,trigger.name));
+    }
+  }
+  function steps(effects){
+    return ui.el('ul','workflow-auto-steps',effects.map(step=>{
+      let label;
+      switch(step.kind){
+        case 'notify':label='Sends a notification';break;
+        case 'create':label='Creates '+title(step.entity);break;
+        case 'update':label=step.record?'Updates the linked '+title(step.entity):'Updates the record';break;
+        case 'move':label=(step.record?'Moves the linked '+title(step.entity):'Moves the record')+' · '+moveTitle(step.entity,step.name);break;
+        case 'for_each':label='For each '+title(step.entity)+(Array.isArray(step.same)?' with matching '+step.same.join(', '):'');break;
+      }
+      return ui.el('li','',[label,step.if!=null?[' if ',code(step.if)]:[],step.where!=null?[' where ',code(step.where)]:[],
+        step.steps?.length?steps(step.steps):null].flat());
+    }));
+  }
+  function automationList(items,showTrigger=false){
+    return ui.el('ul','workflow-automations',items.map(item=>ui.el('li','workflow-auto',[
+      ui.el('p','workflow-auto-title',item.title),showTrigger?hint(triggerLabel(item.trigger,item.entity)):null,
+      item.trigger.where!=null?hint(['For records where ',code(item.trigger.where)]):null,
+      item.if!=null?hint(['Runs if ',code(item.if)]):null,item.steps.length?steps(item.steps):null])));
+  }
+  function automationGroups(groups){
+    const headings={create:'On create',change:'On change',date:'On a date',schedule:'On a schedule',move:'On move'};
+    return Object.entries(headings).filter(([kind])=>groups[kind]?.length).map(([kind,heading])=>
+      ui.el('section','workflow-auto-group',[ui.el('h5','',heading),automationList(groups[kind],kind!=='create')]));
+  }
+  function linkedGroup(heading,links,peerKey){
+    const list=links.length?ui.el('ul','workflow-links',links.map(link=>{
+      const peer=link[peerKey];
+      const name=workflows.has(peer)?ui.link({href:href(peer),label:title(peer)}):ui.el('span','workflow-auto-title',title(peer));
+      return ui.el('li','',[name,hint(`${moveTitle(link.target,link.move)} · ${link.title}`)]);
+    })):hint('None');
+    return ui.el('section','workflow-auto-group',[ui.el('h5','',heading),list]);
+  }
+
+  function moveRow(move,from,index){
+    const any='Any role that may update the record';
+    const roles=move.roles.map(name=>{
+      const definition=role(name),inherits=definition?.inherits||[];
+      return ui.chip({label:definition?.title||name,title:inherits.length?'Inherits '+inherits.map(parent=>role(parent)?.title||parent).join(', '):null});
+    });
+    if(!roles.length)roles.push(ui.chip({label:'Any role',title:any}));
+    const summary=ui.el('summary','',[
+      ui.el('span','workflow-move-title',move.title),
+      ui.el('span','workflow-chips',[ui.chip({label:workflowHuman(from)}),'→',ui.chip({label:workflowHuman(move.to),tone:'info'})]),
+      ui.el('span','workflow-chips',roles),
+      ui.el('span','workflow-chips field-hint',[workflowApproval(move,from)?ui.chip({label:'Needs approval',tone:'warning',icon:'check'}):null,
+        count(move.automations.length,'automation')]),
+      ui.el('span','workflow-chevron',ui.icon('chevron-right','sm'),{'aria-hidden':true}),
+    ]);
+    const condition=ui.el('div','',[
+      move.message!=null?ui.el('p','',String(move.message)):null,
+      move.guard!=null?ui.el('pre','',code(move.guard)):null,
+      move.message==null&&move.guard==null?hint('No condition declared.'):null,
+    ]);
+    const values=items=>items.length?chips(items):hint('None');
+    const body=ui.el('div','workflow-move-body',[
+      move.description?ui.el('p','',String(move.description)):null,!move.roles.length?hint(any):null,
+      move.from.length>=3?detail('From states',chips(move.from.map(workflowHuman)),true):null,
+      detail('Condition',condition,true),detail('Filled when made',values(move.inputs)),detail('Sets',values(move.set)),
+      detail('Makes records',values(move.creates.map(title))),
+      detail('Automations that fire',move.automations.length?automationList(move.automations):hint('None'),true),
+    ]);
+    return {from,to:move.to,index,summary,el:ui.el('details','workflow-move',[summary,body])};
+  }
+
+  const graph=workflowLayers(chosen),groups=new Map(graph.ranks.flat().map(node=>[node.state,[]]));
+  chosen.moves.forEach((move,index)=>{
+    for(const from of new Set(move.from)){
+      if(!groups.has(from))groups.set(from,[]);
+      groups.get(from).push(moveRow(move,from,index));
+    }
+  });
+  const rows=[...groups.values()].flat();
+  const columns=ui.el('div','workflow-columns',['Move','States','Roles','Approval and automations'].map(label=>ui.el('span','',label)),{'aria-hidden':true});
+  const moveGroups=[...groups].filter(([,entries])=>entries.length).map(([from,entries])=>
+    ui.el('section','',[ui.el('h4','workflow-group-title',workflowHuman(from)),...entries.map(row=>row.el)]));
+  const moves=ui.card({title:'Moves',body:rows.length?[columns,...moveGroups]:hint('No moves declared.'),full:true});
+  const other=automationGroups(chosen.other_automations);
+  for(const child of chosen.child_automations){
+    other.push(ui.el('section','workflow-child',[ui.el('h4','',title(child.entity)),
+      hint('Child of '+title(chosen.name)+' via '+child.references.join(', ')),...automationGroups(child.automations)]));
+  }
+  if(!other.length)other.push(hint('No other automations.'));
+  const {incoming,outgoing}=chosen.linked_workflows;
+  other.push(ui.el('section','workflow-links-group',[ui.el('h4','', 'Linked workflows'),
+    ui.el('div','workflow-links-grid',[linkedGroup('Incoming',incoming,'source'),linkedGroup('Outgoing',outgoing,'target')])]));
+
+  let selected=null;
+  function reflectState(){
+    const related=new Set();
+    for(const [node,element] of diagram.nodes){
+      const pressed=selected===node.state;
+      const neighbour=node.incoming.some(edge=>edge.from.state===selected)||node.outgoing.some(edge=>edge.to.state===selected);
+      element.classList.toggle('is-selected',pressed);
+      element.classList.toggle('is-muted',selected!==null&&!pressed&&!neighbour);
+      element.setAttribute('aria-pressed',String(pressed));
+    }
+    for(const [edge,{chip,line}] of diagram.edges){
+      const touches=edge.sources.some(node=>node.state===selected)||edge.to.state===selected;
+      for(const element of [chip,line]){
+        element.classList.toggle('is-active',touches);
+        element.classList.toggle('is-muted',selected!==null&&!touches);
+      }
+    }
+    for(const row of rows){
+      const touches=row.from===selected||row.to===selected;
+      row.el.classList.toggle('is-related',touches);
+      if(touches)related.add(row.index);
+    }
+    diagram.status.textContent=selected===null?'':workflowHuman(selected)+' · '+count(related.size,'connected move');
+  }
+  function openMove(edge){
+    const from=edge.shared?selected:edge.from.state;
+    const row=rows.find(row=>row.index===edge.index&&row.from===from)||rows.find(row=>row.index===edge.index);
+    if(!row)return;
+    row.el.open=true;
+    row.summary.focus({preventScroll:true});
+    row.el.scrollIntoView({block:'nearest'});
+  }
+  const diagram=workflowDiagram(chosen,graph,title(chosen.name),state=>{
+    selected=selected===state?null:state;
+    reflectState();
+  },openMove);
+  page.append(diagram.card,moves,ui.card({title:'Other automations',body:other,full:true}));
+  const resize=()=>{diagram.update();reflectState()};
+  const observer=new ResizeObserver(resize);
+  observer.observe(diagram.el);
+  const direction=matchMedia('(min-width:700px)');
+  direction.addEventListener('change',resize);
+  currentScreen.dispose=()=>{observer.disconnect();direction.removeEventListener('change',resize)};
+  resize();
 }
 
 // Build > Tests keeps a case as text (YAML) that people may write by hand. The few shapes a case uses are
@@ -4349,7 +5059,7 @@ async function quietGet(path,signal){
  return r.json();
 }
 function liveScreen(roots=[],interval=3000,dated=false){
- screen?.work.clear();listSequence.invalidate();clearTimeout(ftimer);ftimer=null;
+ screen?.dispose?.();screen?.work.clear();listSequence.invalidate();clearTimeout(ftimer);ftimer=null;
  if(document.getElementById('record-update'))ui.appBanner('record-update',null);
  const p={types:liveTypes(meta?.entities||{},roots),dated,active:()=>screen===p&&location.hash===lastHash};
  p.work=liveQueue(()=>p.refresh(),()=>p.queuedEmail?1000:interval,()=>!p.active()||!liveVisible()||!p.refresh?null:!p.blocked?.());
@@ -4634,7 +5344,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
   inp.setAttribute('aria-activedescendant',items.length?'pr'+sel:'');const c=ul.children[sel];if(c)c.scrollIntoView({block:'nearest'})}
  async function pickIt(){const x=items[sel];if(!x)return;const waited=dirty;close();if(await leaveOk()){dirty=false;go(x.h,waited)}}
  const menu=[];const walk=(a,p)=>{for(const x of a){if(x.entity)menu.push({t:x.title,k:p||'List',h:'#/'+x.entity});else walk(x.items||[],(p?p+' / ':'')+x.title)}};walk(meta.menu||menuEntities().map(([n])=>({entity:n,title:etitle(n)})),'');
- for(const p of(inbox.can?['Approvals']:[]).concat(['Notifications','Files','Settings','Assets','Connect'],can('owner')?['Remote','Performance']:[]).concat(can('build')?['Changes','Contract','Backups']:[],canSeeConnectors()?['Connectors']:[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
+ for(const p of(inbox.can?['Approvals']:[]).concat(['Notifications','Files','Settings','Assets','Connect'],can('owner')?['Remote','Performance']:[]).concat(can('build')?['Changes','Contract','Workflows','Backups']:[],canSeeConnectors()?['Connectors']:[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
  for(const v of calendarViews)menu.push({t:v.label||v.name,k:'Calendar',h:calHref(v)});
  async function find(){const q=inp.value.trim().toLowerCase(),my=++seq;items=menu.filter(m=>!q||m.t.toLowerCase().includes(q)).slice(0,q?8:12);sel=0;draw();
   if(q.length<2)return;clearTimeout(tm);tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;

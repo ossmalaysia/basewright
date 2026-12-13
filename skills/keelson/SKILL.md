@@ -1392,6 +1392,16 @@ entities:
   `roles`; a guard is only known when the move is tried). Show only the
   allowed moves. `/api/v1/access` lists `restricted_moves`.
 
+#### See a workflow
+
+With Build access, open **Build → Workflows**, then pick an entity. Select a
+state to highlight its moves or select an arrow to open the move's details.
+Over REST, use `GET /api/v1/workflows`. Over MCP, the AI agent calls
+`describe_workflows` with no arguments. The answer holds the live contract
+version, each lifecycle's states and moves, the roles and conditions for each
+move, its approval rule, and the automation effects and links to other
+workflows. It reads contract structure without opening or changing any records.
+
 #### The approval inbox: what waits for me
 
 Mark the moves that are approval decisions with `approval`:

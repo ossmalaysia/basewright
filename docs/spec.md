@@ -1483,6 +1483,7 @@ Base: `/api/v1`. One deployment serves one environment (environment is bound by 
 | `GET /meta/contract` | effective contract (filtered by principal) |
 | `GET /meta/ui` | UI metadata for renderer |
 | `GET /openapi.json` | OpenAPI 3.1, regenerated per version |
+| `GET /workflows` | live contract `version`, lifecycle graphs, role titles and inheritance, and entity titles (Build scope) |
 | `GET /live?since=<cursor>` | read-only invalidation hints for visible entity types, own unread notifications, contract version and build |
 | `GET /live/stream` | native Server-Sent Events with the same live payload |
 | `GET /notifications` | caller's inbox and read and unread counts |
@@ -1490,6 +1491,11 @@ Base: `/api/v1`. One deployment serves one environment (environment is bound by 
 | `POST /notifications/{id}/clear`, `POST /notifications/clear-read` | clear one notification or all read notifications from the inbox |
 | `/changes/*` | Change requests (build scope to read or propose, owner to decide). `GET /changes` returns `{items, total, limit, offset, next_offset?}` with proposed changes first, each group newest first with id as the tie-breaker. `limit` defaults to 25 (1–200), `offset` to 0. Light items include the applied version, change class and test counts when known. `report=1` includes full reports with viewer redaction. `GET /changes/{id}` includes the report, proposed contract and test cases. Use `contract=0` to read just the change and its report. |
 | `/approvals/*` | pending operations + CR approvals |
+
+`GET /api/v1/workflows` uses the same Build gate as `GET /api/v1/contract`.
+Signed-in people and credentials with Build scope or above may read the declared
+states, moves, conditions, approval rules, and automation effects and links.
+The call takes no inputs, reads no record data, and makes no changes or moves.
 
 Filtering syntax: `?filter=` with the SQL-translatable CEL subset (validated, parameterised; never string-concatenated). Pagination: opaque cursor on `(sort keys, id)`. Response header `Keelson-Contract-Hash`.
 
@@ -1870,6 +1876,7 @@ commands:
 - **Tool generation (use level):** one tool per command (`close_deal`), per view (`view_pipeline_by_stage`), plus generic `search_<entity>`, `get_<entity>`, `explain_value`, `explain_access`, `describe_entity`. Input schemas are JSON Schema from the contract; descriptions come from `description`/`why`.
 - **Tool list varies by authorisation, never by connection:** the list is computed from (token scopes ∩ user policies ∩ client allowlist keyed on the token's `client_id`) and the active bundle. `cacheScope` is per-principal; `ttlMs` short (default 60 s) so swaps propagate even to clients not listening.
 - **Tool annotations:** reads `readOnlyHint: true`; delete or `confirm: true` commands `destructiveHint: true`; `idempotent: true` → `idempotentHint: true`; all `openWorldHint: false`. Annotations are hints for clients; the server never relies on them for safety.
+- **Workflows** (Build scope): `describe_workflows` reads `GET /api/v1/workflows` with no arguments. It returns the live version, lifecycle states and moves, automation effects and links between entities.
 - **Tool budget:** v1 uses the per-client tool allowlist (§8.7) and MUST keep generic tools available so clients with tool limits still work; selectable toolsets in v1.1. **[VERIFY]** practical tool-count limits in major clients.
 - **Files** (use scope, the caller's own rights): `upload_file {name, mime, content_base64}` is `POST /api/v1/files` from base64 (same checks, same pending file only its uploader can see or attach, same storage and answer `{id, name, mime, size, sha256}`); the file is attached by setting a `file` field to its id with `create_record`/`update_record`, where the field's `accept` and `max_mb` are checked. A field with `reuse: true` also takes the id of a file attached to another record that the caller may read now (record and field): it is linked in `_file_links`, never copied or moved; removing it from the field, clearing the field or deleting the record removes only the link; the file is readable through any live link by whoever may read that record field; links already in the field pass later writes unchecked (one whose owner let go of the file reads as missing). Any other borrowed id is `invalid_file`, identical to an unknown id. `create_upload_link {name, mime?}` is `POST /api/v1/uploads`: a one-time url the caller's own code tool sends the raw bytes to, so a file need not pass through the model as base64. `list_files {q?, type?, kind?, entity?, sort?, limit?, offset?}` is `GET /api/v1/files` (same answer, same checks; an unknown argument is refused): a listed `file_id` can go into a `reuse` field; a kept document version (`source: document`) is attached through its `attach_document` ref. `reuse` must be true or false and is refused on a connector field (`from`). The decoded file must be within `KEELSON_MAX_UPLOAD_MB` (`too_large`); the whole request stays within the same request-body limit, so over HTTP a file can be about 3/4 of it (the limit is not raised for `/mcp`: the body is read before sign-in). Refusals: `invalid_base64`, `empty_file`, `required`, `files_not_configured`. `read_file {id}` passes exactly the check of `GET /api/v1/files/{id}` (record and field readable, or the caller's own pending file), refusing anything else as `not_found` like a missing id; it returns the description as text, then an `image` block for PNG/JPEG/GIF/WebP (sniffed from the bytes), a text resource for text, JSON, XML and CSV, else a `blob` resource; over 5 MB, only the description and a note to use REST. On a host that fetches bytes asynchronously (R2) it refuses with `fetch_needed` and the host runs it again. `get_document {entity, id, document, version?, preview?, template?}` is `GET /api/v1/documents/{Entity}/{id}/{doc}?format=pdf` (same checks and refusals: record readable, `may_open` for a kept version, `pdf_not_available` for a template): the description as text (`name`, `size`, `version`, `draft`, `warnings`), then the PDF as a `blob` resource; over 5 MB, only the description and the REST address; `fetch_needed` on an asynchronous host as for `read_file`.
 - **Merge** (use scope): `preview_merge {entity, keep, drop}` (read-only) and `merge_records {entity, keep, drop, confirm_token}` (destructive) are the two steps of §4.12.2; a key may preview but not confirm.
@@ -1891,6 +1898,7 @@ Scope: **grid, form, record view, command buttons, Explain, Build panel, Setting
 
 - Renderer: TypeScript/React SPA built in `ui/`, embedded in the binary, talks only to REST (`/meta/ui`, entity routes). Grid component: open-source data grid (Glide Data Grid or AG Grid Community) **[DECISION]**.
 - Everything renders from defaults derived from the contract; `ui.yaml` only adjusts.
+- **Build → Workflows** (Build scope) reads the live graph. Pick an entity to see its state diagram, expand moves for conditions, roles and effects, and follow links to other workflows. The hash keeps the selected entity.
 
 ```yaml
 ui:
