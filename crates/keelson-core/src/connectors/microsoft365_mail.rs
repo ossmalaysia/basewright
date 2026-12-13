@@ -62,9 +62,6 @@ impl Connector for Description {
         let text = |name| facts.get(name).and_then(Value::as_str);
         let from = text("from")?.to_lowercase();
         let subject = text("subject").unwrap_or_default().trim().to_lowercase();
-        if let Some(mid) = text("internet_message_id").map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(format!("mid:{}|{}|{}", mid.to_lowercase(), from, subject));
-        }
         let at = text("at")?;
         // A filed item leaves attachment_names out. Only a full read can supply the fingerprint.
         let names = facts.get("attachment_names")?.as_str().unwrap_or_default();

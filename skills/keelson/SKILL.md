@@ -2994,9 +2994,11 @@ its customer ("whoever sees the customer sees the mail"); a record with no
 customer is then seen only by roles that read everything. Filing is done by
 automations on `created`, people, or an AI client; the connector does not file.
 
-Mail matched across several mailboxes has one record. The `mailboxes` text
-fact lists the addresses it was read from. A removal flags the record only
-when every copy is gone.
+Mail copies in different mailboxes share one record when the lowercased sender,
+`at` timestamp, trimmed lowercase subject, and sorted lowercase attachment names
+match. The fingerprint is independent of the Message-ID, so it applies to both
+user-mailbox messages and group posts. The `mailboxes` text fact lists the addresses
+where the mail was read. A removal flags the record only when every copy is gone.
 
 Connecting needs no secret by default: the owner opens Settings → Connectors,
 presses Connect, and signs in at Microsoft's address with the code shown (device

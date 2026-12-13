@@ -389,9 +389,11 @@ fields. On an entity with `send:`, `from:` can also map the send results `error`
 and `internet_message_id`. `to:` maps stored or computed fields to send inputs and requires
 `send:`. See [Connectors](connectors.md) for the fact types.
 
-Microsoft 365 mail matched across several mailboxes has one record. The `mailboxes`
-text fact holds the comma-separated addresses where it was read. A removal flags
-the record only when every copy is gone.
+Microsoft 365 mail copies in different mailboxes share one record when their fingerprints
+match. A full read supplies the fingerprint from the lowercased sender address, `at` timestamp,
+trimmed lowercase subject, and sorted lowercase attachment names. The fingerprint is
+independent of the Message-ID. The `mailboxes` text fact holds the comma-separated addresses
+where the mail was read. A removal flags the record only when every copy is gone.
 `keelson connector fold <Entity> --keep <record id> --drop <record id>` moves an existing
 duplicate's provider items to the kept record, marks the copies for reread and
 deletes the dropped record as the connector under the entity's sync lock.

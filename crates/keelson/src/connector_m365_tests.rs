@@ -613,7 +613,7 @@ fn a_message_moved_between_folders_stays_one_record() {
 }
 
 #[test]
-fn group_post_keys_use_full_facts_and_prefer_the_internet_message_id() {
+fn group_post_keys_use_full_facts() {
     let desc = &connectors::microsoft365_mail::DESCRIPTION;
     let post = json!({"receivedDateTime": "2026-12-13T05:02:28Z", "sender": {"emailAddress": {"address": "Buyer@Example.test"}}});
     let mut a = m365::post_facts(&json!({"id": "thread-a", "topic": "Quote Request "}), &post);
@@ -627,22 +627,42 @@ fn group_post_keys_use_full_facts_and_prefer_the_internet_message_id() {
     assert_ne!(a["thread"], b["thread"]);
     assert_eq!(desc.same_item_key(&a).as_deref(), Some("fp:buyer@example.test|2026-12-13T05:02:28Z|quote request|quote.pdf,specs.xlsx"));
     assert_eq!(desc.same_item_key(&a), desc.same_item_key(&b));
-    a.insert("internet_message_id".into(), json!("  <ID@Example.test>  "));
-    let expected = Some("mid:<id@example.test>|buyer@example.test|quote request");
-    assert_eq!(desc.same_item_key(&a).as_deref(), expected);
-    a.remove("attachment_names");
-    assert_eq!(desc.same_item_key(&a).as_deref(), expected);
     b.insert("attachment_names".into(), Value::Null);
     assert_eq!(desc.same_item_key(&b).as_deref(), Some("fp:buyer@example.test|2026-12-13T05:02:28Z|quote request|"));
 }
 
 #[test]
-fn a_message_id_match_requires_the_same_sender_and_subject() {
+fn a_user_mail_with_a_message_id_and_a_group_post_have_the_same_key() {
+    let desc = &connectors::microsoft365_mail::DESCRIPTION;
+    let at = "2026-12-13T05:02:28Z";
+    let mut message = m365::facts_of("sentitems", &json!({
+        "sentDateTime": at, "subject": " Quote Request ", "internetMessageId": "<id@example.test>",
+        "from": {"emailAddress": {"address": "Buyer@Example.test"}},
+    }));
+    let mut post = m365::post_facts(&json!({"id": "thread-a", "topic": "quote request"}), &json!({
+        "receivedDateTime": at, "sender": {"emailAddress": {"address": "buyer@example.test"}},
+    }));
+    message.insert("mailbox".into(), json!(MAILBOX));
+    post.insert("mailbox".into(), json!("general@example.test"));
+    assert_eq!(message["internet_message_id"], "<id@example.test>");
+    assert!(post["internet_message_id"].is_null());
+    assert_ne!(desc.place_of(&message), desc.place_of(&post));
+    assert_eq!(desc.same_item_key(&message), None, "a partial read has no attachment_names key");
+    message.insert("attachment_names".into(), json!("Quote.PDF, specs.xlsx"));
+    post.insert("attachment_names".into(), json!("SPECS.XLSX, quote.pdf"));
+    assert_eq!(desc.same_item_key(&message).as_deref(), Some("fp:buyer@example.test|2026-12-13T05:02:28Z|quote request|quote.pdf,specs.xlsx"));
+    assert_eq!(desc.same_item_key(&message), desc.same_item_key(&post));
+}
+
+#[test]
+fn reusing_a_message_id_does_not_match_different_senders_or_subjects() {
     let desc = &connectors::microsoft365_mail::DESCRIPTION;
     let original = json!({
         "internet_message_id": "<id@example.test>",
         "from": "Buyer@Example.test",
+        "at": "2026-12-13T05:02:28Z",
         "subject": "Quote request",
+        "attachment_names": null,
     });
     let original = original.as_object().unwrap();
     let key = desc.same_item_key(original).unwrap();
@@ -715,6 +735,42 @@ fn a_group_post_in_two_mailboxes_is_filed_once() {
     assert_eq!(facts["mailboxes"], "general@example.test");
     assert!(!facts.contains_key("attachment_names"));
     assert!(s.seen().iter().filter(|r| r.url.contains("/posts?")).all(|r| !r.url.contains("$expand")));
+}
+
+#[test]
+fn a_sent_message_and_its_group_post_are_filed_once() {
+    let s = stub();
+    let mut settings = s.settings();
+    settings["mailboxes"] = json!([
+        {"address": MAILBOX, "kind": "user"},
+        {"address": "general@example.test", "kind": "group", "group_id": "general"}
+    ]);
+    let mut message = s.message("sent-order", "sentitems", "Order");
+    message["hasAttachments"] = json!(true);
+    let at = message["sentDateTime"].clone();
+    let from = message["from"].clone();
+    {
+        let mut w = s.w();
+        w.messages.get_mut("sent-order").unwrap()["hasAttachments"] = json!(true);
+        w.threads.insert("general".into(), vec![json!({"id": "thread", "topic": "Order", "lastDeliveredDateTime": at})]);
+        w.posts.insert("thread".into(), vec![json!({"id": "post", "receivedDateTime": at, "hasAttachments": true, "sender": from})]);
+        let files = vec![attachment("a-1", "fileAttachment", "order.txt", 5, false, Some("order"))];
+        w.attachments.insert("sent-order".into(), files.clone());
+        w.attachments.insert("post".into(), files);
+    }
+    s.page("inbox:initial", vec![], None, Some("inbox-d1"));
+    s.page("sentitems:initial", vec![message], None, Some("sent-d1"));
+
+    let app = app();
+    let p = MailPuller::with_settings(settings);
+    let r = sync(&app, &p).unwrap();
+    assert_eq!((r.created, r.updated, r.failed.len()), (1, 1, 0), "{:?}", r);
+    assert_eq!(mails(&app), 1);
+    let rec = mail(&app, &format!("{}|sent-order", MAILBOX));
+    assert_eq!(mail(&app, "general@example.test|thread|post")["id"], rec["id"]);
+    assert_eq!(rec["inboxes"], format!("{}, general@example.test", MAILBOX));
+    assert_eq!(rec["message_id"], "<sent-order@example.test>");
+    assert_eq!(rec["files"][0]["name"], "order.txt");
 }
 
 pub(crate) fn attachment(id: &str, kind: &str, name: &str, size: u64, inline: bool, content: Option<&str>) -> Value {
