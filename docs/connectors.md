@@ -370,8 +370,11 @@ to Sent and Failed for the outcome of a later lookup. Include `connector` in eac
 move's roles. Use `lock_states` to hold the draft and its parts still while a send is
 pending. The connector uses the normal record write path for result moves and their fields.
 
-Optional `send.for` names a `user` field on the sending entity. In this example, declare
-`drafted_for` with `type: user`. Its value identifies the user the message was drafted for.
+Optional `send.for` names a stored `user` field on the sending entity. Declare
+`drafted_for: { type: user, write: [system] }` under `fields` for this example.
+Reserve the `system` role for system writes and keep other roles from inheriting it.
+The field cannot use `default: current_user`, which fills in the person creating the record.
+Its value identifies the user whose personal connection may send the message.
 
 The recipient entity must be a `part_of` child and have the named email and enum fields. The enum
 must include `TO` and `CC`. Every non-empty email in `to_fields` is added as To and every one in

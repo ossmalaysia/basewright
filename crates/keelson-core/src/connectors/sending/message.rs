@@ -56,7 +56,7 @@ pub struct Message {
 pub struct SendAuthority {
     /// The user on whose authority the send was queued.
     pub owner: Option<String>,
-    /// The user named by the record's optional `send.for` field.
+    /// The user named by the record's optional system-written `send.for` field.
     pub drafted_for: Option<String>,
 }
 

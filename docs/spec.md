@@ -399,7 +399,9 @@ deletes the dropped record as the connector under the entity's sync lock.
 A sending entity names the connector, a named `on` move, the `sent`, `failed` and `unknown`
 states under `results`, and the `part_of` recipient entity and its address and kind fields.
 Optional `cc_fields` lists email fields on the sending record. Optional `send.for` names a
-`user` field on that entity whose value identifies the user the email was drafted for.
+stored `user` field on that entity whose value identifies the user the email was drafted for.
+The field must declare exactly `write: [system]`. Validation refuses a computed field,
+`default: current_user`, and any contract where another role inherits `system`.
 The move's save creates a queue row in the same transaction. A mailbox with a personal
 sending connection can send only if its owner is the queued send's owner or the user
 named by `send.for`. This rule also applies during personal connection recovery. An

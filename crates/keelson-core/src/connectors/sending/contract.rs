@@ -26,6 +26,9 @@ pub(super) fn parent_refs<'a>(edef: &Value, parent: &'a str) -> impl Iterator<It
 pub(crate) fn check(contract: &Value) -> Vec<String> {
     let mut errs = vec![];
     let Some(entities) = contract["entities"].as_object() else { return errs };
+    let system_inherited = contract["roles"].as_object().into_iter().flatten().any(|(name, role)| {
+        name != "system" && role["inherits"].as_array().is_some_and(|roles| roles.iter().any(|r| r == "system"))
+    });
     for (ent, edef) in entities {
         let Some(send) = edef.get("send") else {
             for (field, _) in to_fields(edef) {
@@ -46,11 +49,20 @@ pub(crate) fn check(contract: &Value) -> Vec<String> {
             errs.push(format!("{}.connector: `{}` cannot send", spot, name));
             continue;
         }
-        if let Some(field) = send.get("for") {
-            let def = field.as_str().and_then(|name| edef["fields"].get(name).or_else(|| edef["computed"].get(name)));
-            if !def.is_some_and(|d| d["type"] == "user") {
-                errs.push(format!("{}.for: must name a user field of {}", spot, ent));
+        match send.get("for") {
+            Some(Value::String(field)) => {
+                let system_only_user = edef["fields"].get(field).is_some_and(|def| {
+                    def["type"] == "user"
+                        && def["write"].as_array().is_some_and(|roles| roles.len() == 1 && roles[0] == "system")
+                        && def["default"] != "current_user"
+                        && !system_inherited
+                });
+                if !system_only_user {
+                    errs.push(format!("{spot}.for: {field} must be a user field only the system can write"));
+                }
             }
+            Some(_) => errs.push(format!("{spot}.for: must name a user field only the system can write")),
+            None => {}
         }
         let on = on_move(edef);
         if on.is_none() {

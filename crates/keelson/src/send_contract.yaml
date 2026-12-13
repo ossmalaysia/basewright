@@ -1,6 +1,7 @@
 app: { title: Email sends, timezone: '+08:00' }
 roles:
   clerk: { title: Clerk }
+  system: { title: System }
 entities:
   OutgoingMail:
     label: "{stage} email"
@@ -23,7 +24,7 @@ entities:
       files: { type: file, multiple: true, reuse: true, to: attachments }
       document: { type: ref, entity: Issued, to: attach_document }
       reply: { type: ref, entity: IncomingMail, to: reply_to }
-      owner: { type: user }
+      owner: { type: user, write: [system] }
       approved_by: { type: user }
       approved_at: { type: datetime }
       error: { type: text, from: error }

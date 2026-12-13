@@ -20,6 +20,8 @@ const MB: &str = "shared%40example.test";
 
 pub(crate) const CONTRACT: &str = r#"
 app: { title: Mail tests, timezone: "+08:00" }
+roles:
+  system: { title: System }
 entities:
   Customer:
     fields:

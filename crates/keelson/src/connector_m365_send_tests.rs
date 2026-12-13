@@ -31,7 +31,7 @@ const OUTGOING: &str = r#"
       stage: { type: enum, values: [Draft, Sending, Sent, Failed, Unknown], default: Draft }
       mailbox: { type: email, to: from }
       subject: { type: text, to: subject }
-      drafted_for: { type: user }
+      drafted_for: { type: user, write: [system] }
       body: { type: text, to: text }
       original: { type: ref, entity: Mail, to: reply_to }
     lifecycle:
