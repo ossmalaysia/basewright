@@ -3031,11 +3031,13 @@ MCP tool starts a sign-in.
 
 Beside each reading mailbox, the owner can turn **Keep only mail with known customers** on or
 off. User mailboxes also have a **Read** choice limited to the contract's folders. Groups have
-one stream. Old settings inherit the contract's folders and leave the switch off. New user
-mailboxes default to on and new groups default to off. If `source.known` is absent, specify
-`known_only: false` for a new user mailbox in the settings API. The UI does this when adding a
-mailbox under such a contract. A mailbox whose switch is on while the block is missing reports
-an error and pauses until its settings or the contract are fixed.
+one stream. When no folder choice is saved, user mailboxes inherit the contract's folders.
+When `known_only` is absent from saved settings, user mailboxes default to on and groups default
+to off. An explicit `true` or `false` is kept, and saving the mailbox list writes each effective
+value explicitly. If `source.known` is absent, specify `known_only: false` for a new user mailbox
+in the settings API. The UI does this when adding a mailbox under such a contract. A mailbox whose
+switch is on while the block is missing stores nothing new, reports an error, and keeps its
+position. The UI shows the switch checked and explains why sync is paused.
 
 To read items again after a connector fix (to refresh their `from:` fields),
 the owner uses "read again": `POST /api/v1/connectors/<Entity>/reread` (body

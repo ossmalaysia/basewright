@@ -531,13 +531,7 @@ impl Manager {
                 }
                 let mut mb = match saved.iter().find(|m| m.address == address) {
                     Some(m) => m.clone(),
-                    None => {
-                        let mut mb = self.0.mail.detect(ent, &settings, &address).map_err(|(code, words)| (422, code, words))?;
-                        if reads_mail {
-                            mb.known_only = Some(mb.kind == m365::Kind::User);
-                        }
-                        mb
-                    }
+                    None => self.0.mail.detect(ent, &settings, &address).map_err(|(code, words)| (422, code, words))?,
                 };
                 if reads_mail {
                     if let Some(value) = entry.get("folders") {

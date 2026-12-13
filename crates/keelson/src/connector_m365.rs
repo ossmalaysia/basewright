@@ -119,10 +119,6 @@ impl Mailbox {
         let mut value = self.public_value();
         value["group_id"] = json!(self.group_id);
         value["bare_ids"] = json!(self.bare_ids);
-        // An absent switch in existing settings stays absent when saved again.
-        if self.known_only.is_none() {
-            value.as_object_mut().unwrap().remove("known_only");
-        }
         value
     }
 
@@ -146,7 +142,7 @@ impl Mailbox {
     }
 
     pub fn known_only(&self) -> bool {
-        self.known_only.unwrap_or(false)
+        self.known_only.unwrap_or(self.kind == Kind::User)
     }
 
     fn upsert(&self, id: String, facts: Map<String, Value>, attachment_error: Option<String>) -> Change {

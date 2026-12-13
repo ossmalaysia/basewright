@@ -223,15 +223,18 @@ last error; the items that failed with their errors; and a banner while a run is
 
 Next to each reading mailbox the owner can set **Keep only mail with known customers**. User
 mailboxes also have a **Read** choice for Inbox, Sent Items, or both, limited to the folders the
-contract allows. Groups read one stream of posts. Existing mailboxes inherit the contract's folders
-and have the switch off when those settings are absent. Newly chosen user mailboxes default to
-on, and groups default to off. The switch requires `source.known`. Without it, the UI adds new
-mailboxes with the switch off. If the contract loses its known-customer list while the switch is
-on, sync pauses that mailbox and shows its error without advancing its position.
+contract allows. Groups read one stream of posts. User mailboxes inherit the contract's folders
+when no folder choice is saved. If `known_only` is absent from saved settings, the switch defaults
+to on for user mailboxes (including shared mailboxes) and off for groups. An explicit `true` or
+`false` is kept. The switch requires `source.known`. Without it, the UI adds new mailboxes with
+the switch off. If the switch is on and the list is missing, sync stores nothing new from that
+mailbox, reports its error, and keeps its position. The UI shows the switch checked and explains
+why sync is paused.
 
 The settings API accepts mailbox addresses or entries such as
 `{"address":"shared@example.test","folders":["sent"],"known_only":true}` in `mailboxes`. An
-address alone keeps settings for a mailbox that stays chosen. Leave out `folders` to preserve
+address alone keeps effective settings for a mailbox that stays chosen. Saving the mailbox list
+writes an explicit `known_only` value for each mailbox. Leave out `folders` to preserve
 its current choice, or send `null` to inherit the contract's folders. An explicit list is
 intersected with the contract's list. An empty list reads no folders. For a new user mailbox on
 a contract without `source.known`, send `"known_only":false` explicitly.

@@ -404,7 +404,9 @@ impl Stub {
             "login_url": self.base, "graph_url": format!("{}/v1.0", self.base)})
     }
     pub(crate) fn puller(&self) -> MailPuller {
-        let mut p = MailPuller::with_settings(self.settings());
+        let mut settings = self.settings();
+        settings["mailboxes"] = json!([{"address": MAILBOX, "bare_ids": true, "known_only": false}]);
+        let mut p = MailPuller::with_settings(settings);
         p.max_wait = Duration::from_millis(5);
         p
     }
@@ -539,7 +541,7 @@ fn a_sent_only_mailbox_skips_inbox_even_when_delta_reports_a_move() {
     let moved = s.message("moved", "inbox", "Moved from Sent Items");
     s.page("sent-d1", vec![removed_entry(moved["id"].as_str().unwrap())], None, Some("sent-d2"));
     let mut settings = s.settings();
-    settings["mailboxes"] = json!([{"address": MAILBOX, "folders": ["sent"], "bare_ids": true}]);
+    settings["mailboxes"] = json!([{"address": MAILBOX, "folders": ["sent"], "bare_ids": true, "known_only": false}]);
     let p = MailPuller::with_settings(settings);
     let app = app();
     assert_eq!(sync(&app, &p).unwrap().created, 1);
@@ -552,6 +554,42 @@ fn a_sent_only_mailbox_skips_inbox_even_when_delta_reports_a_move() {
 
 fn create(app: &App, entity: &str, value: Value) {
     handle(&app.db, &app.contract, &root(), "POST", &format!("/api/v1/records/{entity}"), &value.to_string()).unwrap();
+}
+
+#[test]
+fn saved_mailboxes_without_known_only_filter_user_mail_and_keep_group_mail() {
+    let s = stub();
+    let mut settings = s.settings();
+    let group = "general@example.test";
+    settings["mailboxes"] = json!([
+        {"address": MAILBOX, "kind": "user", "folders": ["inbox"]},
+        {"address": group, "kind": "group", "group_id": "general"}
+    ]);
+    let mailboxes = m365::mailboxes_of(&settings);
+    assert_eq!(mailboxes[0].public_value()["known_only"], true);
+    assert_eq!(mailboxes[1].public_value()["known_only"], false);
+
+    let buyer = json!({"emailAddress": {"address": "buyer@known.test"}});
+    let mut known = s.message("known", "inbox", "Known customer");
+    known["from"] = buyer.clone();
+    let unknown = s.message("unknown", "inbox", "Unknown sender");
+    {
+        let mut w = s.w();
+        w.messages.get_mut("known").unwrap()["from"] = buyer;
+        let at = "2026-11-30T01:00:00Z";
+        w.threads.insert("general".into(), vec![json!({"id": "thread", "topic": "Group mail", "lastDeliveredDateTime": at})]);
+        w.posts.insert("thread".into(), vec![json!({"id": "post", "receivedDateTime": at,
+            "sender": {"emailAddress": {"address": "unknown@example.test"}}})]);
+    }
+    s.page("inbox:initial", vec![known, unknown], None, Some("inbox-d1"));
+
+    let app = app_with_contract(&known_contract());
+    create(&app, "Contact", json!({"email": "buyer@known.test"}));
+    let report = sync(&app, &MailPuller::with_settings(settings)).unwrap();
+    assert_eq!((report.created, report.skipped, report.failed.len()), (2, 1, 0));
+    assert_eq!(mail(&app, &format!("{MAILBOX}|known"))["subject"], "Known customer");
+    assert_eq!(mail(&app, &format!("{group}|thread|post"))["subject"], "Group mail");
+    assert!(connectors::item(&app.db, "Mail", &format!("{MAILBOX}|unknown")).unwrap().is_none());
 }
 
 #[test]
@@ -641,15 +679,23 @@ fn a_known_only_copy_joins_existing_mail_even_when_its_addresses_are_unknown() {
 
 #[test]
 fn missing_known_configuration_reports_a_mailbox_error_and_keeps_its_cursor() {
-    let app = app();
-    let settings = json!({"auth": "signin", "signin_client_id": "test-client", "start_date": "2026-11-01",
-        "mailboxes": [{"address": MAILBOX, "bare_ids": true, "known_only": true}]});
-    let report = sync(&app, &MailPuller::with_settings(settings)).unwrap();
-    assert_eq!(report.created, 0);
-    assert_eq!(mails(&app), 0);
-    let position = connectors::position(&app.db, "Mail").unwrap();
-    assert_eq!(position[&format!("{MAILBOX}.error")], connectors::KNOWN_REQUIRED);
-    assert!(!position.contains_key("inbox"));
+    for mailbox in [
+        json!({"address": MAILBOX, "kind": "user", "bare_ids": true}),
+        json!({"address": MAILBOX, "kind": "user", "bare_ids": true, "known_only": true}),
+    ] {
+        let app = app();
+        connectors::apply_batch(&app, "Mail", &connectors::Batch {
+            position: [("inbox".into(), "saved cursor".into())].into(),
+            ..Default::default()
+        }).unwrap();
+        let settings = json!({"auth": "signin", "signin_client_id": "test-client", "start_date": "2026-11-01", "mailboxes": [mailbox]});
+        let report = sync(&app, &MailPuller::with_settings(settings)).unwrap();
+        assert_eq!(report.created, 0);
+        assert_eq!(mails(&app), 0);
+        let position = connectors::position(&app.db, "Mail").unwrap();
+        assert_eq!(position[&format!("{MAILBOX}.error")], connectors::KNOWN_REQUIRED);
+        assert_eq!(position["inbox"], "saved cursor");
+    }
 }
 
 #[test]
@@ -901,7 +947,7 @@ fn a_sent_message_and_its_group_post_are_filed_once() {
     let s = stub();
     let mut settings = s.settings();
     settings["mailboxes"] = json!([
-        {"address": MAILBOX, "kind": "user"},
+        {"address": MAILBOX, "kind": "user", "known_only": false},
         {"address": "general@example.test", "kind": "group", "group_id": "general"}
     ]);
     let mut message = s.message("sent-order", "sentitems", "Order");

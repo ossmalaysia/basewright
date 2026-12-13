@@ -197,7 +197,7 @@ fn a_rotated_refresh_token_is_saved_before_its_access_token_is_used() {
     me(&s);
     crate::connector_m365_tests::mailbox(&s);
     let f = fixture();
-    f.write(&s, json!({"auth": "signin", "mailboxes": [{"address": MAILBOX, "kind": "user", "bare_ids": true}], "start_date": "2026-11-01", "enabled": true}));
+    f.write(&s, json!({"auth": "signin", "mailboxes": [{"address": MAILBOX, "kind": "user", "bare_ids": true, "known_only": false}], "start_date": "2026-11-01", "enabled": true}));
     m365::write_token(&f.tmp.0, "Mail", &json!({"refresh_token": "rt-1", "scopes": m365::BASE_SCOPES})).unwrap();
     s.w().token_file = Some(f.token_file());
     f.m.run("Mail").unwrap();
@@ -217,7 +217,7 @@ fn a_refused_refresh_stops_the_sync_and_asks_to_sign_in_again() {
     let f = fixture();
     f.write(&s, json!({"auth": "signin", "mailboxes": [MAILBOX], "start_date": "2026-11-01", "enabled": true}));
     // (a list of plain addresses in the file is read as user mailboxes)
-    f.write(&s, json!({"auth": "signin", "mailboxes": [{"address": MAILBOX, "kind": "user"}], "start_date": "2026-11-01", "enabled": true}));
+    f.write(&s, json!({"auth": "signin", "mailboxes": [{"address": MAILBOX, "kind": "user", "known_only": false}], "start_date": "2026-11-01", "enabled": true}));
     m365::write_token(&f.tmp.0, "Mail", &json!({"refresh_token": "rt-1", "scopes": m365::BASE_SCOPES})).unwrap();
     s.w().refresh_reject = Some(json!({"error": "invalid_grant", "error_codes": [50173], "error_description": "AADSTS50173: made-up text rt-1"}));
     let e = f.m.run("Mail").unwrap_err();
@@ -488,7 +488,7 @@ fn two_mailboxes_keep_their_own_positions_and_ids_and_one_removed_keeps_its_reco
     s.w().pages.insert(format!("{}:inbox:initial", OTHER), json!({"value": [b], "@odata.deltaLink": s.link("b-inbox-d1").0}));
     s.w().pages.insert(format!("{}:sentitems:initial", OTHER), json!({"value": [], "@odata.deltaLink": s.link("b-sent-d1").0}));
     let app = app();
-    let both = json!([{"address": MAILBOX, "kind": "user"}, {"address": OTHER, "kind": "user"}]);
+    let both = json!([{"address": MAILBOX, "kind": "user", "known_only": false}, {"address": OTHER, "kind": "user", "known_only": false}]);
     let r = sync(&app, &signed_in(&s, both, false)).unwrap();
     assert_eq!(r.created, 2, "{:?}", r);
     assert_eq!(mail(&app, &format!("{}|m-1", MAILBOX))["subject"], "To the first");
@@ -501,7 +501,7 @@ fn two_mailboxes_keep_their_own_positions_and_ids_and_one_removed_keeps_its_reco
     s.page("a-inbox-d1", vec![], None, Some("a-inbox-d2"));
     s.page("a-sent-d1", vec![], None, Some("a-sent-d2"));
     let asked = s.seen().len();
-    sync(&app, &signed_in(&s, json!([{"address": MAILBOX, "kind": "user"}]), false)).unwrap();
+    sync(&app, &signed_in(&s, json!([{"address": MAILBOX, "kind": "user", "known_only": false}]), false)).unwrap();
     assert!(!s.seen()[asked..].iter().any(|r| r.url.contains("sales2")), "not read any more");
     assert_eq!(mails(&app), 2);
 }
@@ -514,7 +514,8 @@ fn a_mailbox_that_cannot_be_read_is_noted_and_the_others_go_on() {
     s.page("sentitems:initial", vec![], None, Some("a-sent-d1"));
     s.w().denied_users.push(OTHER.into());
     let app = app();
-    let r = sync(&app, &signed_in(&s, json!([{"address": OTHER, "kind": "user"}, {"address": MAILBOX, "kind": "user"}]), false)).unwrap();
+    let chosen = json!([{"address": OTHER, "kind": "user", "known_only": false}, {"address": MAILBOX, "kind": "user", "known_only": false}]);
+    let r = sync(&app, &signed_in(&s, chosen, false)).unwrap();
     assert_eq!(r.created, 1);
     let pos = connectors::position(&app.db, "Mail").unwrap();
     assert!(pos[&format!("{}.error", OTHER)].contains("403"), "{:?}", pos);
@@ -563,7 +564,9 @@ fn the_sign_in_routes_are_the_owners_and_never_show_a_token() {
 fn settings_from_before_sign_in_still_work_as_an_app_registration() {
     let s = stub();
     crate::connector_m365_tests::mailbox(&s);
-    let f = fixture();
+    let f = fixture_with_contract(&crate::connector_m365_tests::known_contract());
+    let app = crate::open_app(&f.contract_path(), &f.db_path()).unwrap();
+    keelson_core::handle(&app.db, &app.contract, &crate::test_support::root(), "POST", "/api/v1/records/Contact", r#"{"email":"ana.buyer@example.test"}"#).unwrap();
     let mut v = s.settings();
     v["enabled"] = json!(true);
     crate::remote_access::ensure_dir(&f.tmp.0.join("connectors")).unwrap();
