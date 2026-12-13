@@ -43,26 +43,28 @@ that the connector cannot always fill, and a connector entity that is numbered, 
 entity, or has a lifecycle that locks a `from:` field. An automation cannot create a connector
 entity's record or set a `from:` field.
 
-### Keep only mail with known customers
+### Filter mail by known addresses
 
-The optional `source.known` block names the records that identify known customers. For example,
-the following source uses contact email addresses and a list of special domains.
+The optional `source.known` block names the records used to match addresses. This example
+uses contact email addresses and a list of special domains.
 
 ```yaml
 source:
   connector: microsoft365.mail
   folders: [inbox, sent]
   known:
+    label: known members
     emails: { entity: Contact, field: email }
     ignore_domains: { entity: MailDomain, field: domain, where: "kind == 'OURS'" }
     exact_only_domains: { entity: MailDomain, field: domain, where: "kind == 'FREE_MAIL'" }
 ```
 
-`emails` is required. The two domain lists are optional. Each list names an entity and a stored
+`label` is an optional plural noun phrase used in settings and messages. It defaults to
+**known contacts**. `emails` is required. The two domain lists are optional. Each list names an entity and a stored
 text or email field. An optional `where` expression selects that entity's rows. The contract
 validator checks the list definitions and expressions. Each sync run reads the lists once.
 
-When a mailbox has **Keep only mail with known customers** on, a new message needs a match in
+When the switch is on, a new message needs a match in
 From, To or Cc. Addresses and domains are trimmed and lowercased. An ignored domain never counts,
 even for a listed address. An exact-only domain counts for a listed address. Other domains count
 if any listed email has that exact domain. A skipped message leaves no record, attachment or
@@ -221,7 +223,8 @@ up, settings incomplete, no start date, turned off, or the server cannot sync); 
 the next; the counts of the last run (including skipped items); the totals; the
 last error; the items that failed with their errors; and a banner while a run is in progress.
 
-Next to each reading mailbox the owner can set **Keep only mail with known customers**. User
+Next to each reading mailbox the owner can set **Keep only mail with known contacts**, or the
+equivalent using the label from the contract. User
 mailboxes also have a **Read** choice for Inbox, Sent Items, or both, limited to the folders the
 contract allows. Groups read one stream of posts. User mailboxes inherit the contract's folders
 when no folder choice is saved. If `known_only` is absent from saved settings, the switch defaults
@@ -560,8 +563,8 @@ last sent time, and disconnect any personal connection. Use the screen for these
 
 A personal connection requests delegated `Mail.Send`, `User.Read` for the signed-in
 identity, `openid` for the tenant ID, and `offline_access` to renew the sign-in. The server
-stores the refresh token, tenant ID, and portal user's creation time in a private
-`connectors/send-account-<id>.token.json` file. Removing a portal user also removes their
+stores the refresh token, tenant ID, and person's creation time in a private
+`connectors/send-account-<id>.token.json` file. Removing a person also removes their
 connection. Staff with connections saved before tenant and user binding must reconnect.
 A self-hosted server can set
 `KEELSON_SEND_CLIENT_ID` and `KEELSON_SEND_TENANT` for a different Microsoft Entra public
@@ -571,7 +574,8 @@ The **Admin connection** on the sending entity uses its existing settings
 and delegated `Mail.Send.Shared` permission. The worker matches the From address to a
 personal connection, ignoring case. It uses that connection only when its owner approved
 or queued the send, or the record's `send.for` field names the connection owner. An empty
-or omitted `send.for` leaves approval by the connection owner as the only way to use it.
+or omitted `send.for` leaves approval by the signed-in connection owner as the only way to
+use it. An API key's creator is recorded for attribution and grants no personal sending authority.
 A refusal for a personal address stops the send, even if the admin connection lists that
 address. Addresses with no personal connection use the admin connection and its configured
 sender choices. Mailbox sync uses the sign-in configured on the reading entity.

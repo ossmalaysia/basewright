@@ -1,4 +1,4 @@
-//! Delegated Microsoft sending credentials, one per signed-in portal user.
+//! Delegated Microsoft sending credentials, one per signed-in person.
 use super::{refresh_words, unreachable_words, GErr, MailPuller, Poll, Target};
 use crate::remote_access;
 use keelson_core::connectors::sending::{self, SendOutcome};

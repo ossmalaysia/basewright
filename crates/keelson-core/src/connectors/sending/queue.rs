@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS _sends (
     id TEXT PRIMARY KEY, entity TEXT NOT NULL, record TEXT NOT NULL, connector TEXT NOT NULL, record_version INTEGER NOT NULL,
     attempt INTEGER NOT NULL, state TEXT NOT NULL, tag TEXT NOT NULL, mailbox TEXT, recipients TEXT, error TEXT, provider_code TEXT,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, owner TEXT, due_at BIGINT, attempt_at BIGINT, first_empty BIGINT,
-    apply_at BIGINT, apply_error TEXT, sent_at TEXT, message_id TEXT, content TEXT, personal_connection TEXT,
+    apply_at BIGINT, apply_error TEXT, sent_at TEXT, message_id TEXT, content TEXT, personal_connection TEXT, personal_approver TEXT,
     UNIQUE (entity, record, record_version, attempt)
 );
 CREATE INDEX IF NOT EXISTS _sends_due ON _sends (due_at);
@@ -21,7 +21,7 @@ CREATE INDEX IF NOT EXISTS _sends_waiting ON _sends (entity, created_at) WHERE s
 
 pub(crate) fn migrate(db: &Connection) {
     let if_missing = if db.is_postgres() { "IF NOT EXISTS " } else { "" };
-    for column in ["content", "personal_connection"] {
+    for column in ["content", "personal_connection", "personal_approver"] {
         let _ = db.execute(&format!("ALTER TABLE _sends ADD COLUMN {if_missing}{column} TEXT"), params![]);
     }
 }
@@ -72,14 +72,20 @@ pub(crate) fn stalled_record(db: &Connection, ent: &str, edef: &Value, id: &str,
 pub(crate) fn enqueue(db: &Connection, ent: &str, edef: &Value, id: &str, version: i64, mv: Option<&Value>, actor: &Actor) -> Result<(), ApiErr> {
     let Some(connector) = super::connector_of(edef) else { return Ok(()) };
     if !is_on(edef, mv) { return Ok(()); }
-    enqueue_attempt(db, ent, id, connector, version, actor.owner.as_deref(), crate::unix_millis() as i64)
+    let authority = (actor.owner.as_deref(), personal_approver(actor));
+    enqueue_attempt(db, ent, id, connector, version, authority, crate::unix_millis() as i64)
 }
 
-fn enqueue_attempt(db: &Connection, ent: &str, id: &str, connector: &str, version: i64, owner: Option<&str>, now: i64) -> Result<(), ApiErr> {
+pub(super) fn personal_approver(actor: &Actor) -> Option<&str> {
+    // For API keys, owner identifies the key's creator for attribution.
+    actor.owner.as_deref().filter(|_| !actor.key)
+}
+
+fn enqueue_attempt(db: &Connection, ent: &str, id: &str, connector: &str, version: i64, (owner, approver): (Option<&str>, Option<&str>), now: i64) -> Result<(), ApiErr> {
     let tag = new_id();
     db.execute(
-        "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, created_at, updated_at, owner, due_at) VALUES (?1, ?2, ?3, ?4, ?5, 1, 'queued', ?1, ?6, ?6, ?7, ?8)",
-        params![tag, ent, id, connector, version, iso(now.max(0) as u64), owner, now],
+        "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, created_at, updated_at, owner, due_at, personal_approver) VALUES (?1, ?2, ?3, ?4, ?5, 1, 'queued', ?1, ?6, ?6, ?7, ?8, ?9)",
+        params![tag, ent, id, connector, version, iso(now.max(0) as u64), owner, now, approver],
     ).map_err(dberr)?;
     Ok(())
 }
@@ -104,15 +110,17 @@ struct Attempt {
     sent_at: Option<String>,
     message_id: Option<String>,
     owner: Option<String>,
+    personal_approver: Option<String>,
 }
 
 fn due(db: &Connection, now: i64) -> Result<Vec<Attempt>, ApiErr> {
-    let mut st = db.prepare("SELECT id, entity, record, connector, attempt, state, mailbox, due_at, attempt_at, first_empty, apply_at, error, sent_at, message_id, owner
+    let mut st = db.prepare("SELECT id, entity, record, connector, attempt, state, mailbox, due_at, attempt_at, first_empty, apply_at, error, sent_at, message_id, owner, personal_approver
         FROM _sends WHERE due_at <= ?1 OR apply_at <= ?1 ORDER BY COALESCE(apply_at, due_at), id LIMIT 50").map_err(dberr)?;
     st.query_map(params![now], |r| Ok(Attempt {
         id: r.get(0)?, entity: r.get(1)?, record: r.get(2)?, connector: r.get(3)?,
         attempt: r.get(4)?, state: r.get(5)?, mailbox: r.get(6)?, due_at: r.get(7)?, attempt_at: r.get(8)?,
-        first_empty: r.get(9)?, apply_at: r.get(10)?, error: r.get(11)?, sent_at: r.get(12)?, message_id: r.get(13)?, owner: r.get(14)?,
+        first_empty: r.get(9)?, apply_at: r.get(10)?, error: r.get(11)?, sent_at: r.get(12)?, message_id: r.get(13)?,
+        owner: r.get(14)?, personal_approver: r.get(15)?,
     })).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)
 }
 
@@ -235,7 +243,7 @@ fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &
         Ok(draft) => draft,
         Err(error) => return failed(error),
     };
-    draft.message.authority.owner.clone_from(&row.owner);
+    draft.message.authority.owner.clone_from(&row.personal_approver);
     let mailbox = &draft.message.from;
     let recipients = draft.message.recipients.clone();
     let logged = app.db.execute("UPDATE _sends SET mailbox = ?2, recipients = ?3, content = ?4 WHERE id = ?1 AND state = 'sending' AND due_at = ?5",
@@ -311,8 +319,8 @@ fn finish(app: &App, row: &Attempt, held: &str, lease: i64, outcome: SendOutcome
             let tag = new_id();
             let due = now.saturating_add(delay);
             db.execute(
-                "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, mailbox, recipients, created_at, updated_at, owner, due_at)
-                 SELECT ?2, entity, record, connector, record_version, attempt + 1, 'queued', ?2, mailbox, recipients, ?3, ?3, owner, ?4 FROM _sends WHERE id = ?1",
+                "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, mailbox, recipients, created_at, updated_at, owner, due_at, personal_approver)
+                 SELECT ?2, entity, record, connector, record_version, attempt + 1, 'queued', ?2, mailbox, recipients, ?3, ?3, owner, ?4, personal_approver FROM _sends WHERE id = ?1",
                 params![row.id, tag, at, due],
             ).map_err(dberr)?;
             return Ok(None);
@@ -486,6 +494,7 @@ struct Refused {
     recipients: Option<String>,
     content: Option<String>,
     approved: String,
+    personal_approver: Option<String>,
 }
 
 /// Continue an earlier approval after its sending connector recovers.
@@ -513,7 +522,7 @@ fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, 
     crate::set_ctx(&connectors::actor(connector).name, "connector");
     let done = db.transaction(|| {
         let mut stmt = db.prepare(
-            "SELECT s.id, s.record, s.record_version, s.owner, s.recipients, s.content, first.created_at
+            "SELECT s.id, s.record, s.record_version, s.owner, s.recipients, s.content, first.created_at, s.personal_approver
              FROM _sends s JOIN _sends first ON first.entity = s.entity AND first.record = s.record
                 AND first.record_version = s.record_version AND first.attempt = 1
              WHERE s.entity = ?1 AND s.connector = ?2 AND s.state = 'failed' AND s.error = ?3
@@ -528,7 +537,8 @@ fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, 
              ORDER BY s.updated_at, s.id"
         ).map_err(dberr)?;
         let rows = stmt.query_map(params![entity, connector, error, since, at, personal.unwrap_or_default()], |r| Ok(Refused {
-            id: r.get(0)?, record: r.get(1)?, version: r.get(2)?, owner: r.get(3)?, recipients: r.get(4)?, content: r.get(5)?, approved: r.get(6)?,
+            id: r.get(0)?, record: r.get(1)?, version: r.get(2)?, owner: r.get(3)?, recipients: r.get(4)?, content: r.get(5)?,
+            approved: r.get(6)?, personal_approver: r.get(7)?,
         })).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
         let mut notices = BTreeMap::<String, Vec<(String, String)>>::new();
         let mut error = None;
@@ -589,7 +599,7 @@ fn resend_one(app: &App, entity: &str, edef: &Value, connector: &str, on: &Value
     let values = crate::record(&row.record, version, &created, &at, &worked.to_string());
     let mut draft = Draft::load(app, entity, edef, &row.record, &row.id, values.clone(), None)
         .map_err(|message| (500, "db_error", message, None))?;
-    draft.message.authority.owner.clone_from(&row.owner);
+    draft.message.authority.owner.clone_from(&row.personal_approver);
     if draft.content_hash() != content || draft.bad_recipient || !can_send(&draft.message) ||
         super::check_refs(db, &app.contract, edef, owner, &draft.values).is_err() {
         return Ok(None);
@@ -635,7 +645,8 @@ fn resend_one(app: &App, entity: &str, edef: &Value, connector: &str, on: &Value
     let loader = crate::lookups::Loader::new(db, &app.contract);
     crate::documents::check_template_write(&loader, &before, Some(owner), |ent, id| ent == entity && id == row.record)?;
     crate::audit_checked(db, entity, &row.record, "update")?;
-    enqueue_attempt(db, entity, &row.record, connector, version, Some(&owner.name), now)?;
+    let authority = (Some(owner.name.as_str()), row.personal_approver.as_deref());
+    enqueue_attempt(db, entity, &row.record, connector, version, authority, now)?;
     crate::automations::on_write(db, &app.contract, entity, &row.record, Some(&old), worked.as_object().unwrap(), Some(on), version)?;
     let label = crate::access::can(db, &app.contract, edef, owner, "read", &values)
         .then(|| mail_label(app, edef, owner, &values)).flatten();

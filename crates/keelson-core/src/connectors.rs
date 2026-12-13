@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::RwLock;
 
 mod known_addresses;
-pub use known_addresses::KNOWN_REQUIRED;
+pub use known_addresses::{known_label, KNOWN_REQUIRED};
 use known_addresses::KnownAddresses;
 
 pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _connector_items (entity TEXT NOT NULL, provider_id TEXT NOT NULL, record_id TEXT, removed INTEGER NOT NULL DEFAULT 0, error TEXT, reread INTEGER NOT NULL DEFAULT 0, match_key TEXT, place TEXT, alias INTEGER NOT NULL DEFAULT 0, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (entity, provider_id));\

@@ -4,7 +4,12 @@ use keelson_expr::Expr;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
-pub const KNOWN_REQUIRED: &str = "The app contract must define known customers before this mailbox can keep only their mail.";
+pub const KNOWN_REQUIRED: &str = "The app contract must define known contacts before this mailbox can keep only their mail.";
+
+pub fn known_label(known: Option<&Value>) -> &str {
+    known.and_then(|v| v["label"].as_str()).map(str::trim)
+        .filter(|label| !label.is_empty()).unwrap_or("known contacts")
+}
 
 struct List<'a> {
     entity: &'a str,
@@ -39,7 +44,7 @@ impl<'a> List<'a> {
         Ok(Self { entity, definition, field, condition })
     }
 
-    fn read(&self, app: &App) -> Result<HashSet<String>, ApiErr> {
+    fn read(&self, app: &App, label: &str) -> Result<HashSet<String>, ApiErr> {
         let mut statement = app.db.prepare(&format!("SELECT id, version, created_at, updated_at, data FROM \"{}\"", self.entity))
             .map_err(crate::dberr)?;
         let rows = statement.query_map(params![], |r| {
@@ -51,7 +56,7 @@ impl<'a> List<'a> {
             let Some(value) = row[self.field].as_str().map(normalize).filter(|s| !s.is_empty()) else { continue };
             if let Some(condition) = &self.condition {
                 let keep = keelson_expr::eval(condition, &keelson_engine::bindings(self.definition, &row))
-                    .map_err(|e| config_error(format!("The known-customer condition for {}.{} failed: {e}", self.entity, self.field)))?;
+                    .map_err(|e| config_error(format!("The condition for {label} on {}.{} failed: {e}", self.entity, self.field)))?;
                 if keep != Value::Bool(true) { continue; }
             }
             values.insert(value);
@@ -68,9 +73,12 @@ struct Lists<'a> {
 
 impl<'a> Lists<'a> {
     fn parse(contract: &'a Value, value: &'a Value) -> Result<Self, String> {
-        let map = value.as_object().ok_or(": use a map with `emails` and optional `ignore_domains` and `exact_only_domains`")?;
-        if let Some(extra) = map.keys().find(|k| !["emails", "ignore_domains", "exact_only_domains"].contains(&k.as_str())) {
+        let map = value.as_object().ok_or(": use a map with `emails` and optional `label`, `ignore_domains` and `exact_only_domains`")?;
+        if let Some(extra) = map.keys().find(|k| !["emails", "label", "ignore_domains", "exact_only_domains"].contains(&k.as_str())) {
             return Err(format!(".{extra}: unknown option"));
+        }
+        if map.get("label").is_some_and(|label| !label.as_str().is_some_and(|s| !s.trim().is_empty())) {
+            return Err(".label: use a non-blank plural noun phrase".into());
         }
         Ok(Self {
             emails: List::parse(contract, map.get("emails").ok_or(".emails: name the entity and field holding known email addresses")?, "emails")?,
@@ -88,7 +96,7 @@ pub(super) fn check(contract: &Value, connector: &dyn Connector, value: &Value) 
 }
 
 fn config_error(message: String) -> ApiErr {
-    (422, "invalid_known_customers", message, None)
+    (422, "invalid_known_addresses", message, None)
 }
 
 fn normalize(value: &str) -> String {
@@ -110,9 +118,10 @@ impl KnownAddresses {
     pub(super) fn load(app: &App, definition: &Value) -> Result<Self, ApiErr> {
         let value = definition["source"].get("known").ok_or_else(|| config_error(KNOWN_REQUIRED.into()))?;
         let lists = Lists::parse(&app.contract, value).map_err(|e| config_error(format!("source.known{e}")))?;
+        let label = known_label(Some(value));
         let (emails, ignored, exact) = app.db.read_snapshot(|| {
-            let read = |list: Option<List>| list.map(|list| list.read(app)).transpose().map(Option::unwrap_or_default);
-            Ok::<_, ApiErr>((lists.emails.read(app)?, read(lists.ignore_domains)?, read(lists.exact_only_domains)?))
+            let read = |list: Option<List>| list.map(|list| list.read(app, label)).transpose().map(Option::unwrap_or_default);
+            Ok::<_, ApiErr>((lists.emails.read(app, label)?, read(lists.ignore_domains)?, read(lists.exact_only_domains)?))
         }).map_err(crate::dberr)??;
         let domains = emails.iter().filter_map(|email| domain(email))
             .filter(|d| !ignored.contains(*d) && !exact.contains(*d)).map(String::from).collect();

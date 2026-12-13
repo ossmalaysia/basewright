@@ -419,6 +419,7 @@ impl Manager {
             "mailboxes": mailboxes,
             "mail_folders": allowed_folders,
             "known_available": mail_source.is_some_and(|source| source.contains_key("known")),
+            "known_label": connectors::known_label(mail_source.and_then(|source| source.get("known"))),
             "can_send_from": can_send_from,
             "entity": ent, "connector": connector,
             "syncs": self.puller(connector).is_some() && !self.postgres() && reads,
@@ -518,7 +519,7 @@ impl Manager {
         if let Some(list) = fields.get("mailboxes").and_then(|m| m.as_array()) {
             let edef = &contract["entities"][ent];
             let reads_mail = connectors::source_of(edef) == Some(m365::NAME);
-            let has_known = edef["source"].get("known").is_some();
+            let known = edef["source"].get("known");
             let sign_in = self.mail().signed_in(ent).ok().flatten();
             drop(one);
             let saved = m365::mailboxes_of(&Value::Object(raw.clone()));
@@ -550,12 +551,14 @@ impl Manager {
                         if mb.kind == m365::Kind::User { mb.folders = folders; }
                     }
                     if let Some(value) = entry.get("known_only") {
-                        mb.known_only = Some(value.as_bool().ok_or_else(|| bad("Keep only mail with known customers must be true or false."))?);
+                        mb.known_only = Some(value.as_bool().ok_or_else(|| {
+                            bad(format!("Keep only mail with {} must be true or false.", connectors::known_label(known)))
+                        })?);
                     }
                 }
                 chosen.push(mb);
             }
-            if reads_mail && !has_known && chosen.iter().any(m365::Mailbox::known_only) {
+            if reads_mail && known.is_none() && chosen.iter().any(m365::Mailbox::known_only) {
                 return Err(bad(connectors::KNOWN_REQUIRED));
             }
             raw.insert("mailboxes".into(), Value::Array(chosen.iter().map(|m| m.value()).collect()));

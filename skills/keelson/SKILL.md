@@ -3010,18 +3010,21 @@ match. The fingerprint is independent of the Message-ID, so it applies to both
 user-mailbox messages and group posts. The `mailboxes` text fact lists the addresses
 where the mail was read. A removal flags the record only when every copy is gone.
 
-Use `source.known` when owners should be able to keep only mail with known customers.
+Use `source.known` when owners should be able to filter incoming mail by known addresses.
 
 ```yaml
 source:
   connector: microsoft365.mail
   folders: [inbox, sent]
   known:
+    label: known members
     emails: { entity: Contact, field: email }
     ignore_domains: { entity: MailDomain, field: domain, where: "kind == 'OURS'" }
     exact_only_domains: { entity: MailDomain, field: domain, where: "kind == 'FREE_MAIL'" }
 ```
 
+`source.known.label` is optional text containing a non-blank plural noun phrase. The
+mailbox switch and messages use it and default to `known contacts`.
 `emails` is required and both domain lists are optional. Each selector names a stored text or
 email field, with an optional `where` expression on that entity. The lists are read once per
 sync run. When the mailbox switch is on, a new message must have a listed address or a listed
@@ -3039,8 +3042,9 @@ the sign-in are private files on the server (`connectors/<Entity>.json`,
 `.token.json`), never in the contract; no tool returns a secret or token, and no
 MCP tool starts a sign-in.
 
-Beside each reading mailbox, the owner can turn **Keep only mail with known customers** on or
-off. User mailboxes also have a **Read** choice limited to the contract's folders. Groups have
+Beside each reading mailbox, the owner can turn **Keep only mail with known contacts** on or
+off. The switch uses the contract's label when supplied. User mailboxes also have a **Read**
+choice limited to the contract's folders. Groups have
 one stream. When no folder choice is saved, user mailboxes inherit the contract's folders.
 When `known_only` is absent from saved settings, user mailboxes default to on and groups default
 to off. An explicit `true` or `false` is kept, and saving the mailbox list writes each effective

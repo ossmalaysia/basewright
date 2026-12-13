@@ -943,7 +943,7 @@ fn ui_connectors_page_follows_the_backups_pattern() {
     assert!(page.contains("'Connected as '") && page.contains("label:'Disconnect'") && page.contains("kindLabel"));
     assert!(page.contains("An administrator must sign in once") && page.contains("signIn(true,adminBtn)"), "a group: the administrator sign-in, offered");
     assert!(page.contains("Shared mailboxes cannot be listed by Microsoft; type the address."));
-    for label in ["Inbox and Sent Items", "Sent Items only", "Inbox only", "Keep only mail with known customers", "Other mail is skipped and never stored."] {
+    for label in ["Inbox and Sent Items", "Sent Items only", "Inbox only", "Keep only mail with ${knownLabel}", "c0.known_label||'known contacts'", "Other mail is skipped and never stored."] {
         assert!(page.contains(label), "missing mailbox control text: {label}");
     }
     assert!(page.contains("m.kind==='user'?ui.select") && page.contains("c0.mail_folders"));

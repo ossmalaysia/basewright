@@ -888,15 +888,14 @@ impl MailPuller {
     /// The file attachments kept (up to 25 MB each, not inline), and the names of all.
     ///
     /// `post`: a group post's. Microsoft refuses a post's attachment as a
-    /// resource (403) and serves its content at `/$value` (measured against a
-    /// live tenant by the previous portal, and seen again on 2026-12-04), so
+    /// resource (403) and serves its content at `/$value`, so
     /// its bytes are read there. A post's file that still cannot be read is
     /// named only: the mail is kept without it, since nothing a retry does
     /// would change the answer.
     fn attachments(&self, entity: &str, s: &Settings, base: &str, post: bool, names: &mut Option<Vec<String>>) -> Result<Vec<Value>, GErr> {
         let name_of = |a: &Value| a.get("name").and_then(Value::as_str).unwrap_or("attachment").to_string();
         // A post's list is refused as a sub-resource (403) and served as an expansion of the
-        // post, to the same caller (measured by the previous portal; seen again on 2026-12-04).
+        // post, to the same caller.
         // The inner $select keeps the bytes out of the list.
         let list = if post {
             let post_url = base.trim_end_matches("/attachments");

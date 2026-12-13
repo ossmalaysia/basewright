@@ -718,7 +718,7 @@ fn field_type_warnings(c: &Value) -> Vec<String> {
             if name == "number"
                 || ["_text", "_raw", "_number", "_no"].iter().any(|&suffix| name.ends_with(suffix))
                 || has(&["ref", "reference"])
-                || ["zoho", "external", "note", "description", "reason", "name",
+                || ["legacy", "external", "note", "description", "reason", "name",
                     "address", "remark", "comment", "subject", "body", "title"].iter().any(|&part| name.contains(part))
             {
                 continue;
@@ -1649,7 +1649,7 @@ mod field_type_tests {
                 "email_mobile": {"type": "text"},
                 "workemail": {"type": "text"},
                 "billing_mobile": {"type": "text"},
-                "portal_homepage": {"type": "text"},
+                "app_homepage": {"type": "text"},
                 "start_date_at": {"type": "text"},
                 "paid_on": {"type": "text"},
                 "date_received": {"type": "text"},
@@ -1664,7 +1664,7 @@ mod field_type_tests {
                 "tier": {"type": "text", "code": {"from": "title", "length": 3}},
                 "contact_phone_notes": {"type": "text"},
                 "external_crm_account": {"type": "text"},
-                "zoho_status": {"type": "text"},
+                "legacy_status": {"type": "text"},
                 "referral_source": {"type": "text"},
                 "customer_ref": {"type": "text"},
                 "price_text": {"type": "text"},
@@ -1682,7 +1682,7 @@ mod field_type_tests {
             "PurchaseOrder.email_mobile is text, but its name suggests an email address: use email",
             "PurchaseOrder.workemail is text, but its name suggests an email address: use email",
             "PurchaseOrder.billing_mobile is text, but its name suggests a phone number: use phone",
-            "PurchaseOrder.portal_homepage is text, but its name suggests a web address: use url",
+            "PurchaseOrder.app_homepage is text, but its name suggests a web address: use url",
             "PurchaseOrder.start_date_at is text, but its name suggests a moment: use datetime",
             "PurchaseOrder.paid_on is text, but its name suggests a date: use date",
             "PurchaseOrder.date_received is text, but its name suggests a date: use date",

@@ -66,7 +66,7 @@ every event it tracks that has not finished.
    whatever its record says now. This is checked before any change or removal. A record whose event
    would already have ended is never created. Moving the record to a future date after its tracked
    event ended creates no replacement event. The preview explains this in its `note` field.
-3. **Kept by hand**: `keep_by_hand` true, or a person choosing Keep, sets `kept`. The portal makes no
+3. **Kept by hand**: `keep_by_hand` true, or a person choosing Keep, sets `kept`. Keelson makes no
    call for it again. A record with the mark and no event is skipped. Clearing the mark does not take
    an event back.
 4. **Create**: save the row first (`creating`, with a random `transaction_id`), then look for the
@@ -81,10 +81,10 @@ every event it tracks that has not finished.
    - Guests: the only expected ones are the attendee last sent and the account itself. Any other
      address means `attention` (`guests`), with the event untouched. This holds for a lapsed hold too.
    - Otherwise update or delete. An update sends every managed field, so a hand-moved event comes
-     back to the portal's values when the record next changes.
+     back to the app's values when the record next changes.
 6. **Attendee equal to the account's own address** is dropped: the event is on that calendar already.
 7. **Change of attendee** is one update with the new list. On an approved change of an event with
-   extra guests, the extra guests stay on the list; only the portal's own attendee is replaced.
+   extra guests, the extra guests stay on the list; only Keelson's own attendee is replaced.
 8. **Daily look**: an event not read for 24 hours is read once. Deleted at the provider means
    `attention` (`deleted`). Nothing is written by this look.
 9. The event keeps the account and calendar it was made on. Pointing a name at another calendar

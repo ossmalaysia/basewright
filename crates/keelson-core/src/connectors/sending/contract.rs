@@ -286,7 +286,7 @@ entities:
 
     #[test]
     fn send_for_refuses_creation_defaults() {
-        for value in ["current_user", "alice", "null"] {
+        for value in ["current_user", "test-user", "null"] {
             let yaml = CONTRACT.replace("write: [system]", &format!("write: [system], default: {value}"));
             assert_eq!(parse_and_check(&yaml).unwrap_err(), [FOR_ERROR], "{value}");
         }
@@ -391,7 +391,7 @@ entities:
           roles: [{roles}]
           creates:
             - entity: OutgoingMail
-              data: {{ owner: "'alice'" }}
+              data: {{ owner: "'test-user'" }}
 "#)
     }
 

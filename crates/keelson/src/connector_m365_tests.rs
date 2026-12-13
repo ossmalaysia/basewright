@@ -65,7 +65,7 @@ pub(crate) fn known_contract() -> String {
   MailDomain:
     fields:
       domain: { type: text }
-      kind: { type: enum, values: [OURS, FREE_MAIL, NOT_A_CUSTOMER, FORM_SERVICE] }
+      kind: { type: enum, values: [OURS, FREE_MAIL, OTHER] }
 "#
 }
 
@@ -434,7 +434,7 @@ impl Stub {
     pub(crate) fn message(&self, id: &str, folder: &str, subject: &str) -> Value {
         let full = json!({
             "id": id, "subject": subject, "bodyPreview": format!("{} (preview)", subject),
-            "from": {"emailAddress": {"name": "Ana Buyer", "address": "Ana.Buyer@example.test"}},
+            "from": {"emailAddress": {"name": "Example Buyer", "address": "Example.Buyer@example.test"}},
             "toRecipients": [{"emailAddress": {"name": "Shared", "address": MAILBOX}}, {"emailAddress": {"address": "sales@example.test"}}],
             "ccRecipients": [{"emailAddress": {"address": "boss@example.test"}}],
             "receivedDateTime": "2026-11-30T01:00:00Z", "sentDateTime": "2026-11-30T00:59:00Z",
@@ -569,8 +569,8 @@ fn saved_mailboxes_without_known_only_filter_user_mail_and_keep_group_mail() {
     assert_eq!(mailboxes[0].public_value()["known_only"], true);
     assert_eq!(mailboxes[1].public_value()["known_only"], false);
 
-    let buyer = json!({"emailAddress": {"address": "buyer@known.test"}});
-    let mut known = s.message("known", "inbox", "Known customer");
+    let buyer = json!({"emailAddress": {"address": "buyer@example.org"}});
+    let mut known = s.message("known", "inbox", "Known contact");
     known["from"] = buyer.clone();
     let unknown = s.message("unknown", "inbox", "Unknown sender");
     {
@@ -584,10 +584,10 @@ fn saved_mailboxes_without_known_only_filter_user_mail_and_keep_group_mail() {
     s.page("inbox:initial", vec![known, unknown], None, Some("inbox-d1"));
 
     let app = app_with_contract(&known_contract());
-    create(&app, "Contact", json!({"email": "buyer@known.test"}));
+    create(&app, "Contact", json!({"email": "buyer@example.org"}));
     let report = sync(&app, &MailPuller::with_settings(settings)).unwrap();
     assert_eq!((report.created, report.skipped, report.failed.len()), (2, 1, 0));
-    assert_eq!(mail(&app, &format!("{MAILBOX}|known"))["subject"], "Known customer");
+    assert_eq!(mail(&app, &format!("{MAILBOX}|known"))["subject"], "Known contact");
     assert_eq!(mail(&app, &format!("{group}|thread|post"))["subject"], "Group mail");
     assert!(connectors::item(&app.db, "Mail", &format!("{MAILBOX}|unknown")).unwrap().is_none());
 }
@@ -597,26 +597,26 @@ fn known_only_uses_a_run_snapshot_and_keeps_no_record_item_or_file_for_skipped_m
     use connectors::{testing, Batch, Change};
 
     let app = app_with_contract(&known_contract());
-    for email in ["  Ana.Buyer@Example.Test  ", "private@free.test", "employee@ours.test"] {
+    for email in ["  Example.Buyer@Example.Test  ", "private@example.com", "employee@example.org"] {
         create(&app, "Contact", json!({"email": email}));
     }
-    for (domain, kind) in [(" OURS.TEST ", "OURS"), ("Free.Test", "FREE_MAIL"), ("example.test", "NOT_A_CUSTOMER")] {
+    for (domain, kind) in [(" EXAMPLE.ORG ", "OURS"), ("Example.Com", "FREE_MAIL"), ("example.test", "OTHER")] {
         create(&app, "MailDomain", json!({"domain": domain, "kind": kind}));
     }
     let message = |id: &str, from: &str, cc: &str, files: Value| Change::KnownOnly {
         id: id.into(),
-        facts: json!({"subject": id, "from": from, "to": "inbox@ours.test, unknown@other.test", "cc": cc,
+        facts: json!({"subject": id, "from": from, "to": "inbox@example.org, unknown@example.com", "cc": cc,
             "mailbox": MAILBOX, "at": "2026-11-30T01:00:00Z", "attachments": files}).as_object().unwrap().clone(),
         attachment_error: None,
     };
     let changes = vec![
-        message("exact", "ANA.BUYER@example.test", "unknown@other.test", Value::Null),
-        message("domain", "new-person@example.test", "unknown@other.test", Value::Null),
-        message("free-exact", "unknown@other.test", "unknown@other.test; PRIVATE@FREE.TEST ", Value::Null),
-        message("free-other", "other@free.test", "unknown@other.test", Value::Null),
-        message("ours", "employee@ours.test", "unknown@other.test", Value::Null),
-        message("ours-other", "support@ours.test", "unknown@other.test", Value::Null),
-        message("unknown", "unknown@other.test", "unknown@other.test", json!([
+        message("exact", "EXAMPLE.BUYER@example.test", "unknown@example.com", Value::Null),
+        message("domain", "new-person@example.test", "unknown@example.com", Value::Null),
+        message("free-exact", "unknown@example.com", "unknown@example.com; PRIVATE@EXAMPLE.COM ", Value::Null),
+        message("free-other", "other@example.com", "unknown@example.com", Value::Null),
+        message("ours", "employee@example.org", "unknown@example.com", Value::Null),
+        message("ours-other", "support@example.org", "unknown@example.com", Value::Null),
+        message("unknown", "unknown@example.com", "unknown@example.com", json!([
             {"name": "ignored.txt", "mime": "text/plain", "data": "aWdub3JlZA=="}
         ])),
     ];
@@ -624,7 +624,7 @@ fn known_only_uses_a_run_snapshot_and_keeps_no_record_item_or_file_for_skipped_m
     testing::queue_fetch(vec![changes.last().unwrap().clone()]);
     testing::queue(Ok(Batch { changes: changes.into_iter().take(6).collect(), more: true, ..Batch::default() }));
     testing::queue(Ok(Batch {
-        changes: vec![message("late-contact", "late@late.test", "unknown@other.test", Value::Null)],
+        changes: vec![message("late-contact", "late@example.com", "unknown@example.com", Value::Null)],
         position: [("inbox".into(), "delta".into())].into(),
         more: false,
     }));
@@ -632,7 +632,7 @@ fn known_only_uses_a_run_snapshot_and_keeps_no_record_item_or_file_for_skipped_m
     let (first, more) = run.pull().unwrap();
     assert!(more);
     assert_eq!((first.created, first.skipped, first.failed.len()), (3, 4, 0));
-    create(&app, "Contact", json!({"email": "late@late.test"}));
+    create(&app, "Contact", json!({"email": "late@example.com"}));
     let (second, more) = run.pull().unwrap();
     assert!(!more);
     assert_eq!((second.created, second.skipped, second.failed.len()), (0, 1, 0));
@@ -655,7 +655,7 @@ fn a_known_only_copy_joins_existing_mail_even_when_its_addresses_are_unknown() {
     let app = app_with_contract(&known_contract());
     let other = "other@example.test";
     let facts = |mailbox: &str, subject: &str| json!({
-        "from": "unknown@other.test", "at": "2026-11-30T01:00:00Z", "subject": subject,
+        "from": "unknown@example.com", "at": "2026-11-30T01:00:00Z", "subject": subject,
         "mailbox": mailbox, "mailboxes": mailbox, "attachment_names": null
     }).as_object().unwrap().clone();
     let id = format!("{other}|alias");
@@ -707,6 +707,7 @@ fn known_contract_validates_list_entities_fields_and_conditions() {
         ("field: email", "field: missing", "Mail.source.known.emails.field: unknown field `Contact.missing`"),
         ("kind == 'OURS'", "kind == (", "Mail.source.known.ignore_domains.where:"),
         ("kind == 'FREE_MAIL'", "typo == 'FREE_MAIL'", "Mail.source.known.exact_only_domains.where: unknown field `MailDomain.typo`"),
+        ("      known:", "      known:\n        label: ' '", "Mail.source.known.label: use a non-blank plural noun phrase"),
     ] {
         let err = keelson_core::changes::parse_and_check(&contract.replace(before, after)).unwrap_err().join("\n");
         assert!(err.contains(error), "{err}");
@@ -723,8 +724,8 @@ fn a_first_sync_reads_both_folders_page_by_page_and_a_second_writes_nothing() {
     assert_eq!((r.created, r.failed.len()), (3, 0), "{:?}", r);
     let m1 = mail(&app, "m-1");
     assert_eq!((m1["subject"].as_str(), m1["direction"].as_str(), m1["at"].as_str()), (Some("Quote request"), Some("IN"), Some("2026-11-30T01:00:00Z")));
-    assert_eq!(m1["sender"], "ana.buyer@example.test");
-    assert_eq!(m1["sender_name"], "Ana Buyer");
+    assert_eq!(m1["sender"], "example.buyer@example.test");
+    assert_eq!(m1["sender_name"], "Example Buyer");
     assert_eq!(m1["to"], "shared@example.test, sales@example.test");
     assert_eq!(m1["cc"], "boss@example.test");
     assert_eq!(m1["body"], "Hello, about Quote request.");
@@ -1241,7 +1242,7 @@ fn ingest_works_in_the_shipped_binary_for_microsoft365_mail() {
     std::fs::write(dir.join("contract.yaml"), CONTRACT).unwrap();
     std::fs::write(dir.join("po.txt"), "made-up order").unwrap();
     let changes = json!([
-        {"id": "old-1", "facts": {"subject": "Old quote", "from": "ana.buyer@example.test", "at": "2026-10-01T09:00:00+08:00", "direction": "IN", "has_attachments": true,
+        {"id": "old-1", "facts": {"subject": "Old quote", "from": "example.buyer@example.test", "at": "2026-10-01T09:00:00+08:00", "direction": "IN", "has_attachments": true,
             "auto_reply": false, "list_mail": false, "attachments": [{"path": "po.txt", "mime": "text/plain"}], "attachment_names": "po.txt"}},
         {"id": "old-2", "facts": {"subject": "Old reply", "at": "2026-10-01T10:00:00Z", "direction": "OUT", "has_attachments": false, "auto_reply": false, "list_mail": false}}
     ]);

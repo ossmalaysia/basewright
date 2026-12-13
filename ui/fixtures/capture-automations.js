@@ -50,7 +50,7 @@ globalThis.captureAutomations = async (page) => {
         step: 0, attempts: 1, error: 'The sender address did not match a contact.', updated_at: at, created_at: at };
     }),
   ];
-  const subjects = ['Quote for Alder Works', 'Website form: Hello', 'Re: delivery date', 'Invoice enquiry',
+  const subjects = ['Quote for Example Works', 'Website form: Hello', 'Re: delivery date', 'Invoice enquiry',
     'Re: New supplier form', 'Sample request', 'Updated shipping details', 'Quote for Oak Lane',
     'Checking stock', 'Order confirmation', 'Re: Site visit', 'New contact details'];
   let failed = all.slice(), queued = [], paused = new Set(initiallyPaused), refuse = false;
@@ -76,9 +76,9 @@ globalThis.captureAutomations = async (page) => {
   const STATES = {
     empty: async () => { },
     several: async () => { },
-    'after-again': async () => { await page.getByRole('button', { name: 'Run again on Quote for Alder Works' }).click(); await wait(800); },
+    'after-again': async () => { await page.getByRole('button', { name: 'Run again on Quote for Example Works' }).click(); await wait(800); },
     paused: async () => { await page.getByRole('radio', { name: 'Paused' }).click(); await page.getByText('Remind the owner of a quiet deal', { exact: true }).click(); },
-    error: async () => { refuse = true; await page.getByRole('button', { name: 'Run again on Quote for Alder Works' }).click(); await wait(800); },
+    error: async () => { refuse = true; await page.getByRole('button', { name: 'Run again on Quote for Example Works' }).click(); await wait(800); },
   };
   for (const [name, setup] of Object.entries(STATES)) for (const [w, h] of [[390, 844], [1280, 900]]) for (const cs of ['light', 'dark']) {
     failed = name === 'empty' ? [] : all.slice(); queued = []; paused = new Set(initiallyPaused); refuse = false;
