@@ -193,6 +193,8 @@ fn ui_primitives_use_tokens_and_no_inline_styles() {
     let css = UI.split_once("/* primitives:start").unwrap().1
         .split_once("/* primitives:end */").unwrap().0;
     for line in css.lines().filter(|line| !line.starts_with("@media")) {
+        let line = line.strip_prefix("@container ")
+            .and_then(|query| query.split_once('{')).map_or(line, |(_, rules)| rules);
         assert!(!line.contains("px"), "literal primitive size: {line}");
         for declaration in line.split(';') {
             if declaration.contains("transition:") || declaration.contains("animation:") {
@@ -435,6 +437,29 @@ fn ui_template_preview_uses_its_record_form_and_pdf_components() {
     assert!(form.contains("def.required||hasFormValue(initialValue(key))"));
     assert!(form.contains("className:'read-section edit-section',open"));
     assert!(form.contains("if(message&&section)section.open=true"));
+}
+
+#[test]
+fn ui_record_uses_available_content_width() {
+    let css = UI.split_once("<style>").unwrap().1.split_once("</style>").unwrap().0;
+    assert!(css.contains("form.page{width:auto;max-width:var(--measure-page)}"));
+    assert!(css.contains("form.page:has(>.record-layout){max-width:none}"));
+    assert!(css.contains("#main:has(>form.page>.record-layout){container-type:inline-size}"));
+    assert!(css.contains(".record-main .card[data-ui]{max-width:none}"));
+    assert!(css.contains(".record-text>.card-body{max-width:var(--measure-text)}"));
+    assert!(css.contains(".record-layout-details-only{display:block;max-width:var(--measure-record-details)}"));
+    let wide = css.split_once("@container (min-width:756px){").unwrap().1
+        .split_once("\n}").unwrap().0;
+    assert!(wide.contains("grid-template-areas:'main details';grid-template-columns:minmax(0,1fr) clamp(var(--measure-record-column-min),34%,var(--measure-record-details-max))"));
+    assert!(wide.contains(".record-layout-details-only{max-width:none}"));
+    assert!(wide.contains(".record-layout-details-only .property-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(max(var(--measure-record-column-min),calc((100% - 3 * var(--space-4)) / 4)),1fr));column-gap:var(--space-4)}"));
+    assert!(wide.contains(".record-layout-details-only .property-list>:is(summary,.property-heading){grid-column:1/-1}"));
+    assert!(!css.contains("100cqh"));
+    for (selector, declarations) in css.split('}').filter_map(|rule| rule.rsplit_once('{')) {
+        if selector.contains(".record-details") {
+            assert!(!declarations.contains("position:sticky") && !declarations.contains("overflow-y:"));
+        }
+    }
 }
 
 #[test]
@@ -845,7 +870,7 @@ fn ui_class_check_reads_assignments_not_prose_or_queries() {
 #[test]
 fn ui_no_literal_sizes() {
     let outside = format!("{}{}", UI.split_once("/* tokens:start").unwrap().0, UI.split_once("/* tokens:end */").unwrap().1);
-    // Media queries are the sole breakpoint exception, in CSS and matchMedia.
+    // Width breakpoints are allowed in media and container queries and matchMedia.
     let mut checked = String::new();
     let mut rest = outside.as_str();
     while let Some(i) = [rest.find("(max-width:"), rest.find("(min-width:")].into_iter().flatten().min() {
