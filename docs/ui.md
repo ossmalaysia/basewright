@@ -52,7 +52,7 @@ Screen renderers compose the shared `ui.*` helpers:
   cards and Load more.
 - Overlays: `ui.dialog`, `ui.sheet`, `ui.menu`, and promise-based `ui.confirm`, `ui.prompt`, `ui.notice`, with focus trapping/return and explicit layer tokens.
 - Lists: `ui.table`, `ui.listItem`, `ui.pager`, `ui.loadMore`; tables retain numeric alignment, sortable headers, one record-link Tab stop per row, truncation titles, optional phone cards and scrolling inside `.table-wrap`.
-- Related records: `relatedSections` draws a record's `related` sections as `ui.card`s (a `ui.table` with phone cards, or a timeline list with Load more). A table row whose entity has its own sections ends with a chevron IconButton ("Show related for …", `aria-expanded`, `aria-controls`) that opens a `tr.related-nested` under the row with that record's cards, one level deep, kept between toggles.
+- Related records: `relatedSections` shows one loading card, then a card for each section with records or an error. A list uses a `ui.table` with phone cards, and a timeline uses a list with Load more. A table row whose entity has its own sections ends with a chevron IconButton ("Show related for …", `aria-expanded`, `aria-controls`) that opens a `tr.related-nested` under the row with that record's cards, one level deep, kept between toggles. If no cards are left, the nested row says "Nothing related to show."
 - Layout: `ui.pageHeader`, `ui.toolbar`, `ui.actionBar`. Moves, tools and destructive/dismiss actions remain separate; phones show one action plus More at equal widths.
 - Navigation: `ui.navItem`, `ui.navGroup`, `ui.segmented`, `ui.user`, and IconButtons for the top bar and collapse control. The expanded sidebar and phone drawer remain words-only; rail tiles and counters remain available. The top title hides while the page heading is visible.
 
@@ -89,6 +89,14 @@ At 768 px wide or less the menu leaves the page and becomes a drawer. A top bar 
 - Lists: choices show as chips, numbers line up on the right, dates are written the reader's way (a datetime at midnight as a date; when a record was made or changed as "5 minutes ago"), and a row of filters offers each column that is a choice, yes/no, a person or a link to a short list (the list endpoint's own `?field=value`). An empty list says so and offers New; an empty search offers to clear it.
 - A record's page shows its stage and a button for each move the person may make (from `/meta`: `allowed`, and each move's `title`); a move that asks for fields (`inputs`) asks in a dialog, and the server's message (a guard) is shown there. Locked records say why. Leaving a page with changes not saved asks first. Lines open over their header.
 
+## Live updates
+
+The screen takes a live cursor before its first data load. Visible tabs for the same signed-in person share one event stream using a Web Lock and BroadcastChannel when both are available. The screen checks on returning to view and on push. If streaming is unavailable, it checks every three seconds, or every fifteen seconds after five minutes without input, and retries the stream with jitter. After forty seconds of stream silence it checks the cursor, at most once a minute. If the session ends or a sign-in gate answers, a banner offers **Sign in**.
+
+The open list, including an admin's Audit log, checks changed record types from its links, lines, related sections and worked-out fields. It compares the returned rows and labels, keeps the search, filters, sort, focus, scroll and pages loaded with **Load more**, and catches up when an open control or selection is finished. The bell follows the live unread count. Notifications and the current Calendar period refresh quietly. Approvals and its count refresh at most every fifteen seconds and wait for an open decision. Summaries refresh at most every thirty seconds using the selected **From** and **To** dates. Date-based pages check again when the local day changes. Screens such as Settings, Changes, Files and Backups keep their own loading behavior.
+
+An open record shows **This record has new information** when a newer version or changed details are available. An edit or move shows **This record was changed by someone else** when that record's version advances. **Load latest** keeps the page's scroll position and asks before discarding edits. A record that is no longer readable is shown as unavailable.
+
 ## Installed app
 
 `/manifest.webmanifest` and `/sw.js` (see `crates/keelson-core/src/pwa.rs` and `ui/sw.js`) make the screen installable. The service worker keeps only the page and its icons; it never answers for `/api/`, `/mcp`, `/oauth/`, documents or files. Without a connection the page says so (`#off`) instead of showing anything kept. Sign-in has its own layer (`#si`), so a session that ends mid-edit asks for the password over the open form instead of replacing it.
@@ -111,6 +119,7 @@ Keep the one-file/plain-JS/no-build/no-external-resource constraint. From `engin
 cargo test -p keelson ui_ -j 4
 cargo test -p keelson remote_ -j 4
 node --test ui/case-text.test.cjs   # the Tests page's own text reader and writer
+node --test ui/live.test.cjs        # live feed and refresh scheduling
 node -e "const s=require('fs').readFileSync('ui/index.html','utf8');new Function([...s.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).join('\n'));console.log('ok')"
 ```
 

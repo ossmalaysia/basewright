@@ -188,6 +188,14 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
         errs.extend(crate::connectors::check(&c));
         errs.extend(crate::pwa::check(&c));
         errs.extend(crate::automations::check(&c));
+        // the records a move makes: each copied value is checked against every
+        // role, the same walks as above, so they share the answers too
+        for (name, def) in c.get("entities").and_then(|e| e.as_object()).into_iter().flatten() {
+            for t in def.pointer("/lifecycle/transitions").and_then(|x| x.as_array()).into_iter().flatten() {
+                let at = format!("{}.lifecycle.{}", name, t.get("name").and_then(|x| x.as_str()).unwrap_or("?"));
+                errs.extend(crate::move_creates::check(&c, &at, name, def, t));
+            }
+        }
     });
     if let Some(ents) = c.get("entities").and_then(|e| e.as_object()) {
         for (name, def) in ents {
@@ -256,7 +264,6 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
                 }
                 if let Some(ts) = lc.get("transitions").and_then(|x| x.as_array()) {
                     for t in ts {
-                        errs.extend(crate::move_creates::check(&c, &format!("{}.lifecycle.{}", name, t.get("name").and_then(|x| x.as_str()).unwrap_or("?")), name, def, t));
                         if let Some(g) = t.get("guard").and_then(|g| g.as_str()) {
                             let n = t.get("name").and_then(|x| x.as_str()).unwrap_or("?");
                             exprs.push((format!("{}.lifecycle.{}.guard", name, n), g.to_string()));
@@ -613,10 +620,61 @@ fn standing(db: &Connection, c: &Value) -> Vec<Finding> {
             out.push(Finding { key: format!("invariant\u{1f}{name}\u{1f}{msg}"), count: n, text: format!("{} of {} existing {} records do not satisfy \"{}\"{}", n, rows, name, msg, DRY_RUN_TAIL) });
         }
     }
-    for w in crate::related::warnings(c) {
+    for w in crate::related::warnings(c).into_iter().chain(field_type_warnings(c)) {
         out.push(Finding { key: w.clone(), count: 0, text: w });
     }
     out
+}
+
+fn field_type_warnings(c: &Value) -> Vec<String> {
+    let Some(entities) = c["entities"].as_object() else { return vec![] };
+    let entity_names: std::collections::HashMap<_, _> = entities.keys().map(|entity| {
+        (crate::display::humanise(entity).to_lowercase().replace(' ', "_"), entity)
+    }).collect();
+    let mut warnings = vec![];
+    for (entity, def) in entities {
+        for (field, spec) in def["fields"].as_object().into_iter().flatten() {
+            if spec["type"] != "text" || ["format", "input", "code", "rollup"].iter().any(|&key| spec.get(key).is_some()) {
+                continue;
+            }
+            let name = field.to_lowercase();
+            let has = |words: &[&str]| name.split('_').any(|part| words.contains(&part));
+            if name == "number"
+                || ["_text", "_raw", "_number", "_no"].iter().any(|&suffix| name.ends_with(suffix))
+                || has(&["ref", "reference"])
+                || ["zoho", "external", "note", "description", "reason", "name",
+                    "address", "remark", "comment", "subject", "body", "title"].iter().any(|&part| name.contains(part))
+            {
+                continue;
+            }
+
+            let last = name.rsplit('_').next().unwrap_or_default();
+            let (what, kind) = if matches!(last, "status" | "stage" | "type" | "kind" | "category" | "priority" | "level" | "tier" | "source" | "channel") {
+                ("a fixed set of choices", "enum (or a ref to a small entity)")
+            } else if has(&["email"]) || name.ends_with("email") {
+                ("an email address", "email")
+            } else if has(&["phone", "mobile", "tel", "fax", "whatsapp"]) {
+                ("a phone number", "phone")
+            } else if has(&["url", "website", "link", "homepage"]) {
+                ("a web address", "url")
+            } else if last == "at" {
+                ("a moment", "datetime")
+            } else if has(&["date"]) || matches!(last, "on" | "deadline" | "due" | "expiry" | "expires" | "dob" | "birthday") {
+                ("a date", "date")
+            } else if has(&["amount", "price", "cost", "fee", "total", "budget", "revenue", "subtotal", "balance"]) {
+                ("an amount of money", "money")
+            } else if has(&["qty", "quantity", "percent", "pct", "rate", "count", "discount"]) {
+                ("a number", "number")
+            } else if let Some(target) = entity_names.get(&name).or_else(|| name.strip_suffix("_id").and_then(|base| entity_names.get(base))) {
+                warnings.push(format!("{entity}.{field} is text, but its name suggests a link to {target}: use ref"));
+                continue;
+            } else {
+                continue;
+            };
+            warnings.push(format!("{entity}.{field} is text, but its name suggests {what}: use {kind}"));
+        }
+    }
+    warnings
 }
 
 fn invalid(errs: Vec<String>) -> ApiErr {
@@ -1354,5 +1412,66 @@ mod kept_check_tests {
         assert!(parse_and_check(&broken).is_err());
         assert!(parse_and_check(&broken).is_err(), "the refusal is kept too");
         assert_eq!(parse_and_check(good).expect("still valid"), first);
+    }
+}
+
+#[cfg(test)]
+mod field_type_tests {
+    use super::{field_type_warnings, json};
+
+    #[test]
+    fn field_type_warnings_match_names_in_order_and_skip_intentional_text() {
+        let contract = json!({"entities": {
+            "CRMAccount": {},
+            "CustomerRef": {},
+            "PurchaseOrder": {"fields": {
+                "EMAIL_STATUS": {"type": "text"},
+                "email_mobile": {"type": "text"},
+                "workemail": {"type": "text"},
+                "billing_mobile": {"type": "text"},
+                "portal_homepage": {"type": "text"},
+                "start_date_at": {"type": "text"},
+                "paid_on": {"type": "text"},
+                "date_received": {"type": "text"},
+                "discount_amount": {"type": "text"},
+                "refund_amount": {"type": "text"},
+                "discount_pct": {"type": "text"},
+                "crm_account_id": {"type": "text"},
+                "purchase_order": {"type": "text"},
+                "stage": {"type": "enum"},
+                "website": {"type": "text", "format": "html"},
+                "priority": {"type": "text", "input": "barcode"},
+                "tier": {"type": "text", "code": {"from": "title", "length": 3}},
+                "contact_phone_notes": {"type": "text"},
+                "external_crm_account": {"type": "text"},
+                "zoho_status": {"type": "text"},
+                "referral_source": {"type": "text"},
+                "customer_ref": {"type": "text"},
+                "price_text": {"type": "text"},
+                "email_raw": {"type": "text"},
+                "phone_number": {"type": "text"},
+                "account_no": {"type": "text"}
+            }, "computed": {
+                "status": {"type": "text", "expr": "'Open'"},
+                "total": {"type": "text", "rollup": {"entity": "Line", "via": "order", "op": "count"}}
+            }},
+            "Number": {"fields": {"number": {"type": "text"}}}
+        }});
+        assert_eq!(field_type_warnings(&contract), [
+            "PurchaseOrder.EMAIL_STATUS is text, but its name suggests a fixed set of choices: use enum (or a ref to a small entity)",
+            "PurchaseOrder.email_mobile is text, but its name suggests an email address: use email",
+            "PurchaseOrder.workemail is text, but its name suggests an email address: use email",
+            "PurchaseOrder.billing_mobile is text, but its name suggests a phone number: use phone",
+            "PurchaseOrder.portal_homepage is text, but its name suggests a web address: use url",
+            "PurchaseOrder.start_date_at is text, but its name suggests a moment: use datetime",
+            "PurchaseOrder.paid_on is text, but its name suggests a date: use date",
+            "PurchaseOrder.date_received is text, but its name suggests a date: use date",
+            "PurchaseOrder.discount_amount is text, but its name suggests an amount of money: use money",
+            "PurchaseOrder.refund_amount is text, but its name suggests an amount of money: use money",
+            "PurchaseOrder.discount_pct is text, but its name suggests a number: use number",
+            "PurchaseOrder.crm_account_id is text, but its name suggests a link to CRMAccount: use ref",
+            "PurchaseOrder.purchase_order is text, but its name suggests a link to PurchaseOrder: use ref",
+            "PurchaseOrder.referral_source is text, but its name suggests a fixed set of choices: use enum (or a ref to a small entity)",
+        ]);
     }
 }

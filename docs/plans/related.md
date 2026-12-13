@@ -116,7 +116,7 @@ On the record page, after its fields and line items:
   back; timelines stay. Timeline items do not expand.
 - **A timeline** is a card of items, newest first: date, kind, title and short text, with in/out
   marked when `direction` is given. Each item opens its record. "Load more" fetches the next page.
-- Empty sections say so in one line ("No mail yet").
+- The page leaves out empty sections (owner, 2026-12-11, superseding the earlier empty message).
 
 The screen follows `engine/docs/ui.md` and is checked at 390 and 1280 px, light and dark.
 

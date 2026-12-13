@@ -24,6 +24,7 @@ pub mod import;
 pub mod inbox;
 pub mod labels;
 pub mod listing;
+pub mod live;
 pub mod views;
 pub mod lookups;
 pub mod move_creates;
@@ -209,12 +210,13 @@ pub fn template_text(id: &str) -> Option<String> {
         "crm" => Some(include_str!("../../../templates/crm/contract.yaml").to_string()),
         "empty" => Some(include_str!("../../../templates/empty/contract.yaml").to_string()),
         "wms" => Some(include_str!("../../../templates/wms/contract.yaml").to_string()),
+        "accounting" => Some(include_str!("../../../templates/accounting/contract.yaml").to_string()),
         _ => None,
     })
 }
 
 pub fn template_ids() -> Vec<String> {
-    let mut ids = vec!["crm".to_string(), "empty".to_string(), "wms".to_string()];
+    let mut ids = vec!["accounting".to_string(), "crm".to_string(), "empty".to_string(), "wms".to_string()];
     if let Ok(rd) = std::fs::read_dir("templates") {
         for e in rd.flatten() {
             let id = e.file_name().to_string_lossy().to_string();
@@ -1942,7 +1944,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             "roles": access::effective(&app.contract, &actor.roles), "sees_all_data": actor.all_data,
             "setup": setup, "contract_version": changes::current_version(&app.db), "version": env!("CARGO_PKG_VERSION"),
             // the screen's build now served (pwa.rs): an open screen with another one offers a refresh
-            "build": pwa::build_tag(&http::ui_page()),
+            "build": http::ui_build(),
         }))),
         ("GET", ["templates"]) => Ok((200, template_list())),
         // ---- remote access: the status, read only on this surface (MCP, batch). Changes are
@@ -2338,6 +2340,7 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/assets/template-crm.jpg" =>Some(("image/jpeg", include_bytes!("../../../ui/assets/template-crm.jpg"))),
         "/assets/template-empty.jpg" => Some(("image/jpeg", include_bytes!("../../../ui/assets/template-empty.jpg"))),
         "/assets/template-wms.jpg" => Some(("image/jpeg", include_bytes!("../../../ui/assets/template-wms.jpg"))),
+        "/assets/template-accounting.jpg" => Some(("image/jpeg", include_bytes!("../../../ui/assets/template-accounting.jpg"))),
         // pdf.js (vendor/pdfjs), loaded by the screen's PDF viewer only when a PDF is opened;
         // the version is in the path, so a new one is fetched at once
         "/assets/pdfjs-5.7.284/pdf.min.mjs" => Some(("text/javascript", include_bytes!("../../../vendor/pdfjs/pdf.min.mjs"))),
@@ -2439,7 +2442,8 @@ mod field_type_tests {
         assert!(check_contract(&c).is_empty(), "{:?}", check_contract(&c));
         assert_eq!(c["entities"]["Contact"]["fields"]["email"]["type"], "email");
         assert_eq!(c["entities"]["Company"]["fields"]["website"]["type"], "url");
-        assert_eq!(template_list()["items"][0]["version"], "1.1.0");
+        let items = template_list()["items"].as_array().unwrap().clone();
+        assert_eq!(items.iter().find(|t| t["id"] == "crm").unwrap()["version"], "1.1.0");
     }
 }
 

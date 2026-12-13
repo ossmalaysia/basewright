@@ -36,6 +36,7 @@ globalThis.captureRelated = async (page) => {
   ];
   const states = {
     full: { people: { items: people, total: 7 }, open: { items: [{ id: 'o1', number: 'ORD-0041', status: 'OPEN', total: 1820.5 }], total: 9 }, story: { items: notes(0, 4), total: 11, left_out: 0, next_cursor: 'c1' } },
+    mixed: { people: { items: people.slice(0, 2), total: 2 }, open: { items: [], total: 0 }, story: { items: [], total: 0, left_out: 0 } },
     empty: { people: { items: [], total: 0 }, open: { items: [], total: 0 }, story: { items: [], total: 0, left_out: 0 } },
     failed: { people: { items: people.slice(0, 2), total: 2 }, open: { error: { code: 'too_many_records', message: 'This section matches more than 20,000 records, too many to show here.' } }, story: { items: notes(0, 2), total: 2, left_out: 0 } },
   };
@@ -67,11 +68,18 @@ globalThis.captureRelated = async (page) => {
     for (const [w, h] of [[390, 2400], [1280, 1800]]) for (const cs of ['light', 'dark']) {
       await page.setViewportSize({ width: w, height: h });
       await page.emulateMedia({ colorScheme: cs });
-      for (const name of ['full', 'more', 'empty', 'failed', 'expanded']) {
+      for (const name of ['full', 'more', 'mixed', 'empty', 'failed', 'expanded']) {
         state = name === 'more' || name === 'expanded' ? 'full' : name;
         await page.goto('about:blank'); await page.goto(BASE + '#/Account/a1');
         await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
-        await page.waitForFunction(() => document.querySelector('[data-related]') && !document.querySelector('[data-related] .skeleton'));
+        await page.waitForFunction(() => {
+          const block = document.querySelector('[data-related]');
+          return !!block && !block.querySelector('.skeleton');
+        });
+        if (name === 'mixed' || name === 'empty') {
+          const cards = await page.locator('[data-related] > .card').count();
+          if (cards !== (name === 'mixed' ? 1 : 0)) errors.push(`${name} ${w} ${cs}: unexpected card count ${cards}`);
+        }
         if (name === 'more') { await page.getByRole('button', { name: 'Load more' }).click(); await page.waitForFunction(() => document.querySelectorAll('[data-related] .list-item').length >= 8); }
         if (name === 'expanded') {
           await page.getByRole('button', { name: 'Show related for Ava Tan', exact: true }).click();
@@ -90,5 +98,5 @@ globalThis.captureRelated = async (page) => {
     await page.context().unroute('**/api/v1/**', routeApi);
     page.off('pageerror', onError);
   }
-  return errors.length ? errors.join('\n') : 'ok: 5 states';
+  return errors.length ? errors.join('\n') : 'ok: 6 states';
 }

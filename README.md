@@ -143,7 +143,9 @@ approved it and when.
 1. **Propose** a new contract: from the **Contract** page, from an AI client,
    or from a developer's machine with `keelson propose`.
 2. **Review**: Keelson shows what changes in plain language and what it means
-   for existing data.
+   for existing data. It also flags a new text field whose name suggests
+   another type (a status, an email, an amount, a date), so AI clients give new
+   fields a proper type and rules.
 3. **Approve**: an admin presses *Approve and apply*. It is live on the next
    request, with no restart. Every version is kept and can be rolled back.
 
@@ -371,6 +373,11 @@ Keelson listens only on the local machine by default.
   your own domain. See [docs/deploy-cloudflare.md](docs/deploy-cloudflare.md).
 
 Either way, create the admin account before you publish it.
+
+People can install the screen as an app from Chrome. In desktop Chrome, links
+to records then open in the app. Open screens update by themselves when
+anyone changes a record, on the screen or over the API or MCP (on the
+Cloudflare Worker they check every few seconds instead).
 
 ## Not built yet
 

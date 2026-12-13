@@ -79,6 +79,51 @@ fn impact_folds_what_is_already_true_on_the_live_contract() {
 }
 
 #[test]
+fn impact_of_proposed_text_fields_suggests_types() {
+    let (db, old) = open(CONTRACT);
+    changes::ensure(&db).unwrap();
+    changes::record_version(&db, CONTRACT, "root", None, "first").unwrap();
+    let yaml = CONTRACT.replace("      number: { type: text }\n", r#"      number: { type: text }
+      status: { type: text }
+      contact_email: { type: text }
+      total_amount: { type: text }
+      due_date: { type: text }
+      notes: { type: text }
+"#);
+    let validated = changes::validate(&db, &old, &yaml).unwrap();
+    let proposed = changes::propose(&db, &old, &yaml, "Add payment details", "root", "mcp").unwrap();
+    let expected = [
+        "Payment.status is text, but its name suggests a fixed set of choices: use enum (or a ref to a small entity)",
+        "Payment.contact_email is text, but its name suggests an email address: use email",
+        "Payment.total_amount is text, but its name suggests an amount of money: use money",
+        "Payment.due_date is text, but its name suggests a date: use date",
+    ];
+    assert_eq!(texts(&validated, "impact"), expected);
+    assert_eq!(texts(&proposed["report"], "impact"), expected);
+}
+
+#[test]
+fn impact_folds_existing_text_field_warnings_into_already_true() {
+    let yaml = CONTRACT.replace("      number: { type: text }\n", "      number: { type: text }\n      contact_email: { type: text }\n");
+    let (db, old) = open(&yaml);
+    let new = changes::parse_and_check(&yaml.replace("name: Impact", "name: Payment review")).unwrap();
+    let rep = changes::report(&db, &old, &new);
+    assert!(texts(&rep, "impact").is_empty(), "{rep}");
+    assert_eq!(texts(&rep, "already_true"), [
+        "Payment.contact_email is text, but its name suggests an email address: use email",
+    ]);
+}
+
+#[test]
+fn impact_has_no_type_warning_for_an_enum_status() {
+    let (db, old) = open(CONTRACT);
+    let yaml = CONTRACT.replace("      number: { type: text }\n", "      number: { type: text }\n      status: { type: enum, values: [OPEN, PAID], default: OPEN }\n");
+    let new = changes::parse_and_check(&yaml).unwrap();
+    let rep = changes::report(&db, &old, &new);
+    assert!(texts(&rep, "impact").is_empty(), "{rep}");
+}
+
+#[test]
 fn impact_shows_a_new_rule_and_a_worse_one_prominently() {
     let (db, old) = fixture();
     // a new rule, and the lock rule now also refusing drafts: 3 lines instead of 2
