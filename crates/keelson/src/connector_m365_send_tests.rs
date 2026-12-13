@@ -369,6 +369,7 @@ fn mfa() -> Value {
 fn save_send_signin(mgr: &Manager, scopes: bool) {
     let mut signed_in = token("out-refresh", scopes);
     signed_in["connected_at"] = json!(keelson_core::iso(AT));
+    signed_in["tid"] = json!(crate::connector_m365_tests::TENANT);
     mgr.mail().save_sign_in(OUT, &signed_in).unwrap();
 }
 
@@ -636,6 +637,123 @@ fn read_personal_file(path: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
+fn stored_personal_connection() -> (Scratch, Manager, keelson_core::App, String) {
+    let dir = Scratch::new(&std::env::temp_dir()).unwrap();
+    let raw = json!({
+        "auth": "signin", "send_from": [OWN],
+        "login_url": "http://127.0.0.1:1", "graph_url": "http://127.0.0.1:1/v1.0",
+    });
+    write_settings(&dir.0, OUT, &raw);
+    let mut mail = MailPuller::from_dir(dir.0.clone());
+    mail.personal = Some(m365::personal::PersonalSending::with_target(&dir.0, m365::target_of(&raw).unwrap()));
+    let (mgr, app) = manager(&dir.0, mail);
+    app.db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES ('root', 'owner', '', '', 1, '2026-01-01')",
+        keelson_core::params![]).unwrap();
+    save_send_signin(&mgr, true);
+    let staff = add_staff(&app, "staff");
+    let id = m365::personal::account_id(&staff.name);
+    let token = json!({
+        "user_id": staff.name, "address": OWN, "refresh_token": "personal-refresh",
+        "created_at": "2026-01-01", "tid": crate::connector_m365_tests::TENANT,
+    });
+    crate::remote_access::write_private(&personal_file(&dir.0, &id), &token.to_string()).unwrap();
+    (dir, mgr, app, id)
+}
+
+#[test]
+fn a_personal_signin_from_a_foreign_tenant_cannot_claim_an_admin_tenant_address() {
+    let s = stub();
+    let (dir, mgr, mut app) = send_only(&s);
+    save_send_signin(&mgr, true);
+    let staff = add_staff(&app, "staff");
+    s.w().me = json!({"mail": OWN});
+    s.w().device.push_back("foreign_personal".into());
+
+    personal_route(&mgr, &mut app, &staff, "POST", "/connect", "{}").unwrap();
+    let refused = personal_route(&mgr, &mut app, &staff, "GET", "/connect", "").unwrap_err();
+    assert_eq!(refused.0, 409);
+    assert!(refused.2.contains("tenant"));
+    assert!(!s.seen().iter().any(|r| r.url.starts_with("/v1.0/me?")));
+    assert!(!personal_file(&dir.0, &m365::personal::account_id(&staff.name)).exists());
+    assert!(mgr.mail().personal_connection(&app, OUT, OWN).unwrap().is_none());
+}
+
+#[test]
+fn a_personal_signin_cannot_start_without_a_known_admin_tenant() {
+    let (_dir, mgr, mut app, _) = stored_personal_connection();
+    let staff = crate::test_support::who("staff", &[]);
+    mgr.mail().save_sign_in(OUT, &token("out-refresh", true)).unwrap();
+    let refused = personal_route(&mgr, &mut app, &staff, "POST", "/connect", "{}").unwrap_err();
+    assert_eq!(refused.0, 409);
+    assert_eq!(refused.2, "An admin must connect the Microsoft mail connector first");
+}
+
+#[test]
+fn a_personal_signin_requires_a_known_admin_tenant_at_completion() {
+    let s = stub();
+    let (dir, mgr, mut app) = send_only(&s);
+    let staff = add_staff(&app, "staff");
+    mgr.mail().save_sign_in(OUT, &token("out-refresh", true)).unwrap();
+
+    // An existing admin sign-in can learn its tenant on its next refresh.
+    send_health_tick(&mgr, AT);
+    assert_eq!(mgr.mail().signed_in(OUT).unwrap().unwrap()["tid"], crate::connector_m365_tests::TENANT);
+    personal_route(&mgr, &mut app, &staff, "POST", "/connect", "{}").unwrap();
+    mgr.mail().forget_sign_in(OUT).unwrap();
+    s.w().device.push_back("ok_personal".into());
+    assert_eq!(personal_route(&mgr, &mut app, &staff, "GET", "/connect", "").unwrap_err().2,
+        "An admin must connect the Microsoft mail connector first");
+    assert!(!personal_file(&dir.0, &m365::personal::account_id(&staff.name)).exists());
+}
+
+#[test]
+fn personal_routes_are_refused_after_the_admin_tenant_changes() {
+    let (_dir, mgr, app, id) = stored_personal_connection();
+    assert_eq!(mgr.mail().personal_for(&app, OWN).unwrap().as_deref(), Some(id.as_str()));
+
+    let mut admin = mgr.mail().signed_in(OUT).unwrap().unwrap();
+    admin["tid"] = json!(crate::connector_m365_tests::FOREIGN_TENANT);
+    mgr.mail().save_sign_in(OUT, &admin).unwrap();
+    assert!(mgr.mail().personal_connection(&app, OUT, OWN).unwrap().is_none());
+    let from = Message { from: OWN.into(), ..message() };
+    assert!(matches!(mgr.mail().send_via(&app, OUT, &Map::new(), &from, Some(&id)),
+        SendOutcome::Failed { error, .. } if error == super::RECONNECT));
+}
+
+#[test]
+fn removing_a_user_deletes_their_connection_and_disables_the_personal_route() {
+    let (dir, mgr, mut app, id) = stored_personal_connection();
+    let file = personal_file(&dir.0, &id);
+    assert!(file.is_file());
+    assert_eq!(mgr.mail().personal_for(&app, OWN).unwrap().as_deref(), Some(id.as_str()));
+
+    keelson_core::connectors::service::set_host(Some(std::sync::Arc::new(mgr.clone())));
+    let result = keelson_core::route(&mut app, &crate::test_support::root(), "DELETE", "/api/v1/users/staff", "");
+    keelson_core::connectors::service::set_host(None);
+    assert_eq!(result.unwrap().0, 200);
+    assert!(!file.exists());
+    assert!(mgr.mail().personal_connection(&app, OUT, OWN).unwrap().is_none());
+}
+
+#[test]
+fn re_created_user_cannot_inherit_a_leftover_connection_and_the_hourly_check_deletes_it() {
+    let (dir, mgr, mut app, id) = stored_personal_connection();
+    let file = personal_file(&dir.0, &id);
+
+    // Simulate a file left over from a removal before credential cleanup.
+    keelson_core::users::remove(&app.db, "staff").unwrap();
+    assert!(mgr.mail().personal_for(&app, OWN).unwrap().is_none());
+    let staff = add_staff(&app, "staff");
+    app.db.execute("UPDATE _users SET created_at = '2026-02-01' WHERE name = 'staff'", keelson_core::params![]).unwrap();
+    assert!(file.is_file());
+    assert!(mgr.mail().personal_connection(&app, OUT, OWN).unwrap().is_none());
+    let admin = personal_route(&mgr, &mut app, &crate::test_support::root(), "GET", "", "").unwrap();
+    assert_eq!(admin["connections"], json!([]));
+    assert!(personal_route(&mgr, &mut app, &staff, "GET", "", "").unwrap()["connection"].is_null());
+    mgr.mail().personal.as_ref().unwrap().tick(&app, mgr.mail(), AT + HOUR).unwrap();
+    assert!(!file.exists());
+}
+
 #[test]
 fn personal_device_signin_is_bound_to_the_screen_user_and_the_graph_identity() {
     let s = stub();
@@ -643,10 +761,13 @@ fn personal_device_signin_is_bound_to_the_screen_user_and_the_graph_identity() {
     let first = add_staff(&app, "first");
     let second = add_staff(&app, "second");
     let admin = crate::test_support::root();
+    save_send_signin(&mgr, true);
     let first_id = connect_personal(&s, &mgr, &mut app, &first, "First@Example.test", AT);
     let first_path = personal_file(&dir.0, &first_id);
     let first_token = read_personal_file(&first_path);
     assert_eq!(first_token["user_id"], "first");
+    assert_eq!(first_token["created_at"], "2026-01-01");
+    assert_eq!(first_token["tid"], crate::connector_m365_tests::TENANT);
     assert_eq!(first_token["address"], "first@example.test");
     assert_eq!(first_token["refresh_token"], "personal-refresh");
     assert!(dir.0.join("connectors").join(format!("send-account-{first_id}.lock")).is_file());
@@ -657,7 +778,7 @@ fn personal_device_signin_is_bound_to_the_screen_user_and_the_graph_identity() {
     }
     let requests = s.seen();
     let start = requests.iter().find(|r| r.url.ends_with("/devicecode")).unwrap();
-    assert_eq!(crate::connector_m365_tests::form(&start.body, "scope"), "offline_access User.Read Mail.Send");
+    assert_eq!(crate::connector_m365_tests::form(&start.body, "scope"), "offline_access openid User.Read Mail.Send");
     assert!(requests.iter().any(|r| r.url.starts_with("/v1.0/me?") && r.header("Authorization") == Some("Bearer personal-access")));
 
     let protected = format!("/{first_id}");
@@ -703,15 +824,21 @@ fn sending_prefers_a_matching_personal_connection_and_keeps_lapsed_signins_on_th
     let file = personal_file(&dir.0, &id);
     let from = Message { from: OWN.to_ascii_uppercase(), ..message() };
     s.w().token_file = Some(file.clone());
-    sent(send(mgr.mail(), &from));
-    sent(send(mgr.mail(), &from));
+    let send_from = |app: &keelson_core::App, message: &Message| {
+        match mgr.mail().personal_connection(app, OUT, &message.from) {
+            Ok(personal) => mgr.mail().send_via(app, OUT, &Map::new(), message, personal.as_deref()),
+            Err(error) => SendOutcome::Failed { error, code: None, retry_after: None },
+        }
+    };
+    sent(send_from(&app, &from));
+    sent(send_from(&app, &from));
     assert_eq!(posts(&s).iter().map(|post| post.url.as_str()).collect::<Vec<_>>(), ["/v1.0/me/sendMail"; 2]);
     assert_eq!(s.w().refresh_seen, ["personal-refresh"]);
     assert_eq!(s.w().file_at_graph, ["Bearer sat-1 rt-2"; 2]);
     let refresh = s.seen().into_iter().find(|r| r.body.contains("grant_type=refresh_token")).unwrap();
-    assert_eq!(crate::connector_m365_tests::form(&refresh.body, "scope"), "offline_access User.Read Mail.Send");
+    assert_eq!(crate::connector_m365_tests::form(&refresh.body, "scope"), "offline_access openid User.Read Mail.Send");
 
-    let refusal = |message: &Message| match send(mgr.mail(), message) {
+    let refusal = |message: &Message| match send_from(&app, message) {
         SendOutcome::Failed { error, .. } => error,
         other => panic!("expected refusal, got {other:?}"),
     };
@@ -729,7 +856,7 @@ fn sending_prefers_a_matching_personal_connection_and_keeps_lapsed_signins_on_th
     assert_eq!(refusal(&unknown), "unknown@example.test is not one of the connector's sender choices");
     assert_eq!(posts(&s).len(), 2);
     personal_route(&mgr, &mut app, &user, "DELETE", &format!("/{id}"), "").unwrap();
-    sent(send(mgr.mail(), &from));
+    sent(send_from(&app, &from));
     assert!(posts(&s)[2].url.starts_with("/v1.0/users/"));
 }
 
@@ -739,15 +866,17 @@ fn hourly_personal_signin_check_notifies_only_the_owner_once_per_outage() {
     let (_dir, mgr, mut app) = send_only(&s);
     let first = add_staff(&app, "first");
     let second = add_staff(&app, "second");
+    save_send_signin(&mgr, true);
     connect_personal(&s, &mgr, &mut app, &first, OWN, AT);
     connect_personal(&s, &mgr, &mut app, &second, MAILBOX, AT);
-    send_health_tick(&mgr, AT);
+    let store = mgr.mail().personal.as_ref().unwrap();
+    store.tick(&app, mgr.mail(), AT).unwrap();
     assert_eq!(s.w().refresh_seen.len(), 2);
     s.w().refresh_reject_by_token.insert("rt-2".into(), mfa());
-    send_health_tick(&mgr, AT + HOUR - 1);
+    store.tick(&app, mgr.mail(), AT + HOUR - 1).unwrap();
     assert_eq!(s.w().refresh_seen.len(), 2, "the accounts are checked hourly");
-    send_health_tick(&mgr, AT + HOUR);
-    send_health_tick(&mgr, AT + 2 * HOUR);
+    store.tick(&app, mgr.mail(), AT + HOUR).unwrap();
+    store.tick(&app, mgr.mail(), AT + 2 * HOUR).unwrap();
     let user: String = app.db.query_row("SELECT \"user\" FROM _notifications WHERE title = ?1",
         keelson_core::params![format!("Sign in again to send as {OWN}")], |r| r.get(0)).unwrap();
     assert_eq!(user, "first");
@@ -757,7 +886,7 @@ fn hourly_personal_signin_check_notifies_only_the_owner_once_per_outage() {
     assert_eq!(status["connections"][0]["needs_sign_in"], true);
     assert_eq!(status["connections"][1]["needs_sign_in"], false);
     s.w().refresh_reject_by_token.clear();
-    send_health_tick(&mgr, AT + 3 * HOUR);
+    store.tick(&app, mgr.mail(), AT + 3 * HOUR).unwrap();
     let user: String = app.db.query_row("SELECT \"user\" FROM _notifications WHERE title = 'Email sending working again'",
         keelson_core::params![], |r| r.get(0)).unwrap();
     assert_eq!(user, "first");
@@ -769,18 +898,22 @@ fn a_saved_personal_address_without_a_refresh_token_still_owns_its_route() {
     let p = MailPuller::from_dir(dir.0.clone());
     write_settings(&dir.0, OUT, &json!({"send_from": [OWN],
         "login_url": "http://127.0.0.1:1", "graph_url": "http://127.0.0.1:1/v1.0"}));
-    p.save_sign_in(OUT, &token("admin-refresh", true)).unwrap();
     let (mgr, mut app) = manager(&dir.0, p);
+    save_send_signin(&mgr, true);
     let owner = add_staff(&app, "staff");
     let other = add_staff(&app, "other");
     let id = m365::personal::account_id(&owner.name);
     let file = personal_file(&dir.0, &id);
-    crate::remote_access::write_private(&file, &json!({"user_id": owner.name, "address": OWN}).to_string()).unwrap();
+    crate::remote_access::write_private(&file, &json!({"user_id": owner.name, "address": OWN,
+        "created_at": "2026-01-01", "tid": crate::connector_m365_tests::TENANT}).to_string()).unwrap();
 
     let from = Message { from: OWN.to_ascii_uppercase(), ..message() };
-    assert!(matches!(send(mgr.mail(), &from), SendOutcome::Failed { error, .. } if error == super::RECONNECT));
+    let personal = mgr.mail().personal_connection(&app, OUT, &from.from).unwrap();
+    assert_eq!(personal.as_deref(), Some(id.as_str()));
+    assert!(matches!(mgr.mail().send_via(&app, OUT, &Map::new(), &from, personal.as_deref()),
+        SendOutcome::Failed { error, .. } if error == super::RECONNECT));
     let store = mgr.mail().personal.as_ref().unwrap();
-    for now in [AT, AT + HOUR] { store.tick(&app, now).unwrap(); }
+    for now in [AT, AT + HOUR] { store.tick(&app, mgr.mail(), now).unwrap(); }
     let mut query = app.db.prepare("SELECT \"user\" FROM _notifications WHERE title = ?1").unwrap();
     let owners: Vec<String> = query.query_map(keelson_core::params![format!("Sign in again to send as {OWN}")], |r| r.get(0))
         .unwrap().collect::<Result<_, _>>().unwrap();
@@ -795,7 +928,7 @@ fn a_saved_personal_address_without_a_refresh_token_still_owns_its_route() {
     let status = personal_route(&mgr, &mut app, &owner, "GET", "", "").unwrap();
     assert_eq!(status["connection"]["needs_sign_in"], true);
     personal_route(&mgr, &mut app, &owner, "DELETE", &path, "").unwrap();
-    assert!(mgr.mail().personal_connection(OUT, OWN).unwrap().is_none());
+    assert!(mgr.mail().personal_connection(&app, OUT, OWN).unwrap().is_none());
 }
 
 #[test]
@@ -817,6 +950,7 @@ fn sending_entity_signs_in_with_the_send_scope() {
     }
     assert_eq!(manager.connect_state(OUT)["state"], "connected");
     manager.mail().ready(OUT, &Map::new()).unwrap();
+    assert_eq!(manager.mail().signed_in(OUT).unwrap().unwrap()["tid"], crate::connector_m365_tests::TENANT);
     assert!(manager.mail().signed_in("Mail").unwrap().is_none());
 }
 

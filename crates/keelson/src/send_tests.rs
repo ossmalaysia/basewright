@@ -53,7 +53,7 @@ impl sending::Sender for TestMail {
     fn ready(&self, _: &str, _: &Map<String, Value>) -> Result<(), String> {
         MAIL.with_borrow(|m| m.blocked.clone().map_or(Ok(()), Err))
     }
-    fn personal_connection(&self, _: &str, mailbox: &str) -> Result<Option<String>, String> {
+    fn personal_connection(&self, _: &keelson_core::App, _: &str, mailbox: &str) -> Result<Option<String>, String> {
         Ok(MAIL.with_borrow(|m| m.personal.filter(|(address, _)| address.eq_ignore_ascii_case(mailbox))
             .map(|(_, id)| id.to_string())))
     }

@@ -2,7 +2,7 @@
 use super::{mail, mailbox_for_id, mailboxes_of, read_body, retry_after_seconds, Auth, GErr, Kind, MailPuller, Settings};
 use keelson_core::assets::base64;
 use keelson_core::connectors::sending::{Attachment, Lookup, Message, Reply, SendOutcome, Sender, TAG_HEADER};
-use keelson_core::{is_email, path_encode};
+use keelson_core::{is_email, path_encode, App};
 use serde_json::{json, Map, Value};
 use std::fmt::Write;
 use std::time::Duration;
@@ -36,7 +36,7 @@ pub(super) fn address_ok(address: &str) -> bool {
     is_email(address) && !address.chars().any(|c| c.is_control() || ",;<>".contains(c))
 }
 
-fn scope_allows_send(token: &Value) -> bool {
+pub(super) fn scope_allows_send(token: &Value) -> bool {
     token["scopes"].as_str().is_some_and(|scopes| scopes.split_whitespace().any(|s| {
         s.trim_start_matches("https://graph.microsoft.com/").eq_ignore_ascii_case(SEND_SCOPE)
     }))
@@ -66,9 +66,10 @@ pub(super) fn expand_property(id: &str) -> String {
 }
 
 impl MailPuller {
-    pub(crate) fn personal_for(&self, mailbox: &str) -> Result<Option<String>, String> {
+    pub(crate) fn personal_for(&self, app: &App, mailbox: &str) -> Result<Option<String>, String> {
         let Some(store) = &self.personal else { return Ok(None) };
-        let accounts = store.accounts().map_err(|e| e.2)?;
+        let tenant = self.admin_tenant(&app.contract)?;
+        let accounts = store.accounts(&app.db, tenant.as_deref()).map_err(|e| e.2)?;
         Ok(accounts.into_iter().find(|a| a.address().eq_ignore_ascii_case(mailbox)).map(|a| a.id))
     }
 
@@ -103,31 +104,61 @@ impl Sender for MailPuller {
         self.send_settings(entity).map(|_| ())
     }
 
-    fn personal_connection(&self, entity: &str, mailbox: &str) -> Result<Option<String>, String> {
-        if let Some(id) = self.personal_for(mailbox)? { return Ok(Some(id)); }
+    fn personal_connection(&self, app: &App, entity: &str, mailbox: &str) -> Result<Option<String>, String> {
+        if let Some(id) = self.personal_for(app, mailbox)? { return Ok(Some(id)); }
         let raw = self.raw(entity).unwrap_or_default();
         let saved = self.signed_in(entity)?;
-        let choice = can_send_from(&raw, saved.as_ref()).iter().any(|a| a.eq_ignore_ascii_case(mailbox));
-        // A disconnected admin account can still have sender choices saved
-        // from its previous sign-in. Keep the sign-in refusal for those mails.
-        let saved_choice = saved.is_none() && raw["send_from"].as_array().into_iter().flatten()
-            .any(|a| a.as_str().is_some_and(|a| a.eq_ignore_ascii_case(mailbox)));
-        if choice || saved_choice {
+        if admin_choice(&raw, saved.as_ref(), mailbox) {
             Ok(None)
         } else {
             Err(sender_choice_error(mailbox))
         }
     }
 
-    fn send(&self, entity: &str, options: &Map<String, Value>, message: &Message) -> SendOutcome {
+    fn send(&self, entity: &str, _: &Map<String, Value>, message: &Message) -> SendOutcome {
         if let Some(error) = attachment_error(message) { return refused(error); }
-        match self.personal_connection(entity, &message.from) {
-            Ok(personal) => self.send_via(entity, options, message, personal.as_deref()),
-            Err(error) => refused(error),
+        let raw = self.raw(entity).unwrap_or_default();
+        let saved = match self.signed_in(entity) {
+            Ok(saved) => saved,
+            Err(error) => return refused(error),
+        };
+        if !admin_choice(&raw, saved.as_ref(), &message.from) {
+            return refused(sender_choice_error(&message.from));
         }
+        self.send_mail(entity, message, None)
     }
 
-    fn send_via(&self, entity: &str, _: &Map<String, Value>, message: &Message, personal: Option<&str>) -> SendOutcome {
+    fn send_via(&self, app: &App, entity: &str, _: &Map<String, Value>, message: &Message, personal: Option<&str>) -> SendOutcome {
+        self.send_mail(entity, message, personal.map(|id| (app, id)))
+    }
+
+    fn lookup(&self, entity: &str, _: &Map<String, Value>, mailbox: &str, tag: &str, since: &str) -> Lookup {
+        let incomplete = Lookup::NotFound { complete: false };
+        let (Ok(settings), Some(since)) = (self.settings(entity), super::start_time(since)) else { return incomplete };
+        let filter = path_encode(&format!("sentDateTime ge {}", since));
+        let base = format!("{}/mailFolders/SentItems/messages", settings.user_path(mailbox));
+        let mut url = format!("{}?$filter={}&$select=id,sentDateTime,internetMessageId,internetMessageHeaders&$expand={}&$top=50",
+            base, filter, expand_property(SENT_PROPERTY_ID));
+        for _ in 0..5 {
+            let Ok(page) = self.get(entity, &settings, &url) else { return incomplete };
+            let Some(items) = page["value"].as_array() else { return incomplete };
+            if let Some(item) = items.iter().find(|item| property(item, SENT_PROPERTY_ID) == Some(tag) || header(item, TAG_HEADER) == Some(tag)) {
+                let Some(sent_at) = item["sentDateTime"].as_str().and_then(keelson_expr::normalize_datetime) else { return incomplete };
+                let message_id = item["internetMessageId"].as_str().unwrap_or_default().to_string();
+                return Lookup::Found { sent_at, message_id };
+            }
+            match page.get("@odata.nextLink") {
+                None | Some(Value::Null) => return Lookup::NotFound { complete: true },
+                Some(Value::String(next)) if next.starts_with(&format!("{}/", settings.graph())) => url = next.clone(),
+                _ => return incomplete,
+            }
+        }
+        incomplete
+    }
+}
+
+impl MailPuller {
+    fn send_mail(&self, entity: &str, message: &Message, personal: Option<(&App, &str)>) -> SendOutcome {
         if let Some(error) = attachment_error(message) { return refused(error); }
         if message.recipients.to.is_empty() || !message.recipients.to.iter().chain(&message.recipients.cc).all(|a| address_ok(a)) {
             return refused("The email needs valid To and Cc addresses and at least one To recipient".into());
@@ -158,9 +189,9 @@ impl Sender for MailPuller {
             Some(body) => ("text/plain", body),
             None => ("application/json", json_mail(message, &subject).to_string()),
         };
-        if let Some(id) = personal {
+        if let Some((app, id)) = personal {
             let Some(store) = &self.personal else { return refused(RECONNECT.into()) };
-            return store.send(id, &message.from, |url, token, refresh, rotated| {
+            return store.send(app, self, id, &message.from, |url, token, refresh, rotated| {
                 self.post_mail(url, token, content_type, &body, message, &[Some(refresh), Some(rotated)], true)
             }).unwrap_or_else(token_failure);
         }
@@ -187,32 +218,6 @@ impl Sender for MailPuller {
         result
     }
 
-    fn lookup(&self, entity: &str, _: &Map<String, Value>, mailbox: &str, tag: &str, since: &str) -> Lookup {
-        let incomplete = Lookup::NotFound { complete: false };
-        let (Ok(settings), Some(since)) = (self.settings(entity), super::start_time(since)) else { return incomplete };
-        let filter = path_encode(&format!("sentDateTime ge {}", since));
-        let base = format!("{}/mailFolders/SentItems/messages", settings.user_path(mailbox));
-        let mut url = format!("{}?$filter={}&$select=id,sentDateTime,internetMessageId,internetMessageHeaders&$expand={}&$top=50",
-            base, filter, expand_property(SENT_PROPERTY_ID));
-        for _ in 0..5 {
-            let Ok(page) = self.get(entity, &settings, &url) else { return incomplete };
-            let Some(items) = page["value"].as_array() else { return incomplete };
-            if let Some(item) = items.iter().find(|item| property(item, SENT_PROPERTY_ID) == Some(tag) || header(item, TAG_HEADER) == Some(tag)) {
-                let Some(sent_at) = item["sentDateTime"].as_str().and_then(keelson_expr::normalize_datetime) else { return incomplete };
-                let message_id = item["internetMessageId"].as_str().unwrap_or_default().to_string();
-                return Lookup::Found { sent_at, message_id };
-            }
-            match page.get("@odata.nextLink") {
-                None | Some(Value::Null) => return Lookup::NotFound { complete: true },
-                Some(Value::String(next)) if next.starts_with(&format!("{}/", settings.graph())) => url = next.clone(),
-                _ => return incomplete,
-            }
-        }
-        incomplete
-    }
-}
-
-impl MailPuller {
     #[allow(clippy::too_many_arguments)]
     fn post_mail(&self, url: &str, token: &str, content_type: &str, body: &str, message: &Message,
         credentials: &[Option<&str>], personal: bool) -> SendOutcome {
@@ -241,6 +246,13 @@ impl MailPuller {
             },
         }
     }
+}
+
+fn admin_choice(raw: &Value, saved: Option<&Value>, mailbox: &str) -> bool {
+    can_send_from(raw, saved).iter().any(|a| a.eq_ignore_ascii_case(mailbox))
+        // A disconnected admin can still have choices from the previous sign-in.
+        || (saved.is_none() && raw["send_from"].as_array().into_iter().flatten()
+            .any(|a| a.as_str().is_some_and(|a| a.eq_ignore_ascii_case(mailbox))))
 }
 
 fn sender_choice_error(mailbox: &str) -> String {

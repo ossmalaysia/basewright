@@ -1,8 +1,8 @@
 //! Delegated Microsoft sending credentials, one per signed-in portal user.
-use super::{refresh_words, unreachable_words, GErr, Poll, Target};
+use super::{refresh_words, unreachable_words, GErr, MailPuller, Poll, Target};
 use crate::remote_access;
 use keelson_core::connectors::sending::{self, SendOutcome};
-use keelson_core::{iso, new_id, path_encode, unix_millis, ApiErr, App};
+use keelson_core::{iso, new_id, path_encode, unix_millis, users, ApiErr, App, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const SCOPES: &str = "offline_access User.Read Mail.Send";
+const SCOPES: &str = "offline_access openid User.Read Mail.Send";
 const HOUR: u64 = 3_600_000;
 const RETRY: u64 = 300_000;
 
@@ -23,6 +23,16 @@ fn storage_error(_: String) -> Refusal {
         "send_account_storage",
         "The personal sending connection could not be read or saved".into(),
     )
+}
+
+fn user_created_at(db: &Connection, user: &str) -> Result<Option<String>, Refusal> {
+    users::created_at(db, user).map_err(|e| storage_error(e.to_string()))
+}
+
+fn require_tenant(mail: &MailPuller, app: &App) -> Result<String, Refusal> {
+    mail.admin_tenant(&app.contract).map_err(storage_error)?.ok_or_else(|| {
+        (409, "admin_signin_required", "An admin must connect the Microsoft mail connector first".into())
+    })
 }
 
 fn has_send_scope(scopes: &str) -> bool {
@@ -60,6 +70,13 @@ impl Account {
     pub fn address(&self) -> &str {
         self.value["address"].as_str().unwrap()
     }
+    fn owner_matches(&self, db: &Connection) -> Result<bool, Refusal> {
+        Ok(user_created_at(db, self.owner())?
+            .is_some_and(|created_at| text(&self.value, "created_at") == Some(created_at.as_str())))
+    }
+    fn tenant_matches(&self, tenant: &str) -> bool {
+        text(&self.value, "tid") == Some(tenant)
+    }
     fn outage(&self) -> Option<&str> {
         text(&self.value, "outage")
     }
@@ -89,6 +106,7 @@ struct Cached {
 
 #[derive(Clone)]
 struct Pending {
+    created_at: String,
     code: super::DeviceCode,
     expires_at: u64,
     next_poll: u64,
@@ -159,7 +177,7 @@ impl PersonalSending {
         self.lock_file(&format!("send-account-{id}.lock"))
     }
 
-    pub fn read(&self, id: &str) -> Result<Option<Account>, Refusal> {
+    fn read(&self, id: &str) -> Result<Option<Account>, Refusal> {
         if !valid_id(id) {
             return Err((
                 404,
@@ -188,13 +206,33 @@ impl PersonalSending {
             .map_err(storage_error)
     }
 
-    pub fn accounts(&self) -> Result<Vec<Account>, Refusal> {
+    pub fn connection(&self, db: &Connection, id: &str, tenant: Option<&str>) -> Result<Option<Account>, Refusal> {
+        let Some(tenant) = tenant else { return Ok(None) };
+        let Some(account) = self.read(id)?.filter(|a| a.tenant_matches(tenant)) else {
+            return Ok(None);
+        };
+        Ok(account.owner_matches(db)?.then_some(account))
+    }
+
+    pub fn accounts(&self, db: &Connection, tenant: Option<&str>) -> Result<Vec<Account>, Refusal> {
+        let Some(tenant) = tenant else { return Ok(vec![]) };
+        let mut accounts = Vec::new();
+        for id in self.account_ids()? {
+            if let Some(account) = self.connection(db, &id, Some(tenant))? {
+                accounts.push(account);
+            }
+        }
+        accounts.sort_by(|a, b| a.address().cmp(b.address()));
+        Ok(accounts)
+    }
+
+    fn account_ids(&self) -> Result<Vec<String>, Refusal> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
             Err(e) => return Err(storage_error(e.to_string())),
         };
-        let mut accounts = Vec::new();
+        let mut ids = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|e| storage_error(e.to_string()))?;
             let file = entry.file_name();
@@ -206,30 +244,32 @@ impl PersonalSending {
             else {
                 continue;
             };
-            if let Some(account) = self.read(id)? {
-                accounts.push(account);
-            }
+            ids.push(id.to_owned());
         }
-        accounts.sort_by(|a, b| a.address().cmp(b.address()));
-        Ok(accounts)
+        Ok(ids)
     }
 
-    pub fn begin(&self, user: &str) -> Result<Value, Refusal> {
+    pub fn begin(&self, app: &App, mail: &MailPuller, user: &str) -> Result<Value, Refusal> {
+        require_tenant(mail, app)?;
         let id = account_id(user);
         let _lock = self.lock(&id)?;
+        let created_at = user_created_at(&app.db, user)?.ok_or_else(|| {
+            (403, "forbidden", "Sign in as a staff user to manage personal sending connections".into())
+        })?;
         let now = unix_millis();
         if let Some(flow) = self
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&id)
-            .filter(|flow| flow.expires_at > now)
+            .filter(|flow| flow.expires_at > now && flow.created_at == created_at)
         {
             return Ok(flow.view());
         }
         let code = super::device_start(&self.auth, &self.target, SCOPES)
             .map_err(|e| (502, "signin_failed", e))?;
         let flow = Pending {
+            created_at,
             expires_at: now.saturating_add(code.expires_in.saturating_mul(1000)),
             next_poll: now.saturating_add(code.interval.saturating_mul(1000)),
             code,
@@ -241,7 +281,7 @@ impl PersonalSending {
         Ok(result)
     }
 
-    pub fn poll(&self, user: &str) -> Result<Value, Refusal> {
+    pub fn poll(&self, app: &App, mail: &MailPuller, user: &str) -> Result<Value, Refusal> {
         let id = account_id(user);
         let _lock = self.lock(&id)?;
         let now = unix_millis();
@@ -251,10 +291,12 @@ impl PersonalSending {
             .unwrap_or_else(|e| e.into_inner())
             .get(&id)
             .cloned();
-        let Some(mut flow) = flow else {
-            return Ok(
-                json!({"state": if self.read(&id)?.is_some() { "connected" } else { "disconnected" }}),
-            );
+        let created_at = user_created_at(&app.db, user)?;
+        let Some(mut flow) = flow.filter(|f| Some(&f.created_at) == created_at.as_ref()) else {
+            self.clear_pending(&id);
+            let tenant = mail.admin_tenant(&app.contract).map_err(storage_error)?;
+            let connected = self.connection(&app.db, &id, tenant.as_deref())?.is_some();
+            return Ok(json!({"state": if connected { "connected" } else { "disconnected" }}));
         };
         if flow.expires_at <= now {
             self.clear_pending(&id);
@@ -284,7 +326,9 @@ impl PersonalSending {
                         access_token,
                         refresh_token,
                         scopes,
+                        tid,
                     } => {
+                        let tenant = require_tenant(mail, app)?;
                         if !has_send_scope(&scopes) {
                             return Err((
                                 409,
@@ -292,8 +336,18 @@ impl PersonalSending {
                                 "Microsoft did not grant the Mail.Send permission".into(),
                             ));
                         }
+                        if tid.as_deref() != Some(tenant.as_str()) {
+                            return Err((409, "signin_failed",
+                                "Sign in with a Microsoft account in the admin mail connector's tenant".into()));
+                        }
                         let address = self.identity(&access_token)?;
-                        self.bind(&id, user, &address, &refresh_token)?;
+                        self.bind(app, mail, Account {
+                            id,
+                            value: json!({
+                                "user_id": user, "created_at": flow.created_at, "address": address,
+                                "tid": tenant, "refresh_token": refresh_token,
+                            }),
+                        })?;
                         Ok(json!({"state": "connected", "address": address}))
                     }
                     Poll::Declined => Ok(json!({"state": "refused"})),
@@ -335,12 +389,17 @@ impl PersonalSending {
 
     // The caller holds the account lock. Serialize address claims across
     // accounts as well, so one verified address can never have two routes.
-    fn bind(&self, id: &str, user: &str, address: &str, refresh: &str) -> Result<(), Refusal> {
+    fn bind(&self, app: &App, mail: &MailPuller, mut account: Account) -> Result<(), Refusal> {
         let _bindings = self.lock_file("send-accounts.lock")?;
+        let tenant = require_tenant(mail, app)?;
+        if !account.tenant_matches(&tenant) || !account.owner_matches(&app.db)? {
+            return Err((409, "signin_failed", "The account changed during sign-in. Start again.".into()));
+        }
+        let id = &account.id;
         if self
-            .accounts()?
+            .accounts(&app.db, Some(&tenant))?
             .iter()
-            .any(|a| a.id != id && a.address().eq_ignore_ascii_case(address))
+            .any(|a| &a.id != id && a.address().eq_ignore_ascii_case(account.address()))
         {
             return Err((
                 409,
@@ -349,16 +408,12 @@ impl PersonalSending {
             ));
         }
         let old = self
-            .read(id)?
-            .filter(|a| a.address().eq_ignore_ascii_case(address));
+            .connection(&app.db, id, Some(&tenant))?
+            .filter(|a| a.address().eq_ignore_ascii_case(account.address()));
         let outage = old.as_ref().and_then(Account::outage);
-        self.save(&Account {
-            id: id.into(),
-            value: json!({
-                "user_id": user, "address": address, "refresh_token": refresh,
-                "outage": outage, "recovering": outage.is_some(),
-            }),
-        })?;
+        account.value["outage"] = json!(outage);
+        account.value["recovering"] = json!(outage.is_some());
+        self.save(&account)?;
         self.clear_token(id);
         self.checks
             .lock()
@@ -369,12 +424,35 @@ impl PersonalSending {
 
     pub fn disconnect(&self, id: &str) -> Result<(), Refusal> {
         let _lock = self.lock(id)?;
+        self.delete_locked(id)?;
+        self.clear_pending(id);
+        Ok(())
+    }
+
+    pub fn user_removed(&self, db: &Connection, user: &str) -> Result<(), Refusal> {
+        if !self.dir.try_exists().map_err(|e| storage_error(e.to_string()))? {
+            return Ok(());
+        }
+        let id = account_id(user);
+        let _lock = self.lock(&id)?;
+        let created_at = user_created_at(db, user)?;
+        // The name may already have been re-created by a different process.
+        if created_at.is_none() || self.read(&id)?.is_some_and(|a| text(&a.value, "created_at") != created_at.as_deref()) {
+            self.delete_locked(&id)?;
+        }
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.get(&id).is_some_and(|flow| Some(&flow.created_at) != created_at.as_ref()) {
+            pending.remove(&id);
+        }
+        Ok(())
+    }
+
+    fn delete_locked(&self, id: &str) -> Result<(), Refusal> {
         match fs::remove_file(self.path(id)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(storage_error(e.to_string())),
         }
-        self.clear_pending(id);
         self.clear_token(id);
         self.checks
             .lock()
@@ -413,7 +491,7 @@ impl PersonalSending {
         let url = format!(
             "{}/{}/oauth2/v2.0/token",
             self.target.login,
-            path_encode(&self.target.tenant)
+            path_encode(account.value["tid"].as_str().ok_or(GErr::NotConnected)?)
         );
         let answer = super::refresh_request(
             &self.auth,
@@ -475,13 +553,16 @@ impl PersonalSending {
 
     pub fn send(
         &self,
+        app: &App,
+        mail: &MailPuller,
         id: &str,
         address: &str,
         post: impl FnOnce(&str, &str, &str, &str) -> SendOutcome,
     ) -> Result<SendOutcome, GErr> {
         let _lock = self.lock(id).map_err(|e| GErr::SignIn(e.2))?;
+        let tenant = mail.admin_tenant(&app.contract).map_err(GErr::SignIn)?;
         let mut account = self
-            .read(id)
+            .connection(&app.db, id, tenant.as_deref())
             .map_err(|e| GErr::SignIn(e.2))?
             .filter(|a| a.address().eq_ignore_ascii_case(address))
             .ok_or(GErr::NotConnected)?;
@@ -501,6 +582,12 @@ impl PersonalSending {
             }
             result => result?,
         };
+        // Recheck after a refresh, which can outlast a user removal or a new admin sign-in.
+        if !account.owner_matches(&app.db).map_err(|e| GErr::SignIn(e.2))?
+            || mail.admin_tenant(&app.contract).map_err(GErr::SignIn)? != tenant
+        {
+            return Err(GErr::NotConnected);
+        }
         let url = format!("{}/me/sendMail", self.target.graph);
         let outcome = post(
             &url,
@@ -517,11 +604,11 @@ impl PersonalSending {
         Ok(outcome)
     }
 
-    pub fn tick(&self, app: &App, now: u64) -> Result<(), ApiErr> {
+    pub fn tick(&self, app: &App, mail: &MailPuller, now: u64) -> Result<(), ApiErr> {
         let api_error = |e: Refusal| (e.0, e.1, e.2, None);
         let mut error = None;
-        for account in self.accounts().map_err(api_error)? {
-            if let Err(e) = self.check(app, &account.id, now, api_error) {
+        for id in self.account_ids().map_err(api_error)? {
+            if let Err(e) = self.check(app, mail, &id, now, api_error) {
                 error.get_or_insert(e);
             }
         }
@@ -531,6 +618,7 @@ impl PersonalSending {
     fn check(
         &self,
         app: &App,
+        mail: &MailPuller,
         id: &str,
         now: u64,
         api_error: impl Fn(Refusal) -> ApiErr,
@@ -539,6 +627,13 @@ impl PersonalSending {
         let Some(mut account) = self.read(id).map_err(&api_error)? else {
             return Ok(());
         };
+        if !account.owner_matches(&app.db).map_err(&api_error)? {
+            return self.delete_locked(id).map_err(api_error);
+        }
+        let tenant = mail.admin_tenant(&app.contract).map_err(|e| api_error(storage_error(e)))?;
+        if !tenant.as_deref().is_some_and(|tid| account.tenant_matches(tid)) {
+            return Ok(());
+        }
         let due = self
             .checks
             .lock()
@@ -568,6 +663,12 @@ impl PersonalSending {
                 .insert(id.into(), now.saturating_add(delay));
         }
         if let Some(outage) = account.outage() {
+            if !account.owner_matches(&app.db).map_err(&api_error)? {
+                return self.delete_locked(id).map_err(api_error);
+            }
+            if mail.admin_tenant(&app.contract).map_err(|e| api_error(storage_error(e)))? != tenant {
+                return Ok(());
+            }
             let recovering = account.recovering();
             sending::personal_connection_notice(
                 app,

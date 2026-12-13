@@ -17,7 +17,8 @@ pub trait Host: Send + Sync {
     fn call(&self, contract: &Value, action: &str, entity: Option<&str>, body: &Value) -> Result<Value, Refusal>;
 
     fn send_from(&self, _entity: &str) -> Vec<String> { vec![] }
-    fn personal_from(&self, _connector: &str, _mailbox: &str) -> bool { false }
+    fn personal_from(&self, _app: &App, _connector: &str, _mailbox: &str) -> bool { false }
+    fn user_removed(&self, _db: &crate::Connection, _user: &str) {}
     fn personal_sending(&self, _app: &App, _user: &str, _admin: bool, _method: &str, _path: &[&str]) -> Result<Value, Refusal> {
         Ok(json!({"available": false}))
     }
@@ -45,8 +46,16 @@ pub(super) fn send_from(entity: &str) -> Vec<String> {
     HOST.with(|h| h.borrow().as_ref().map(|host| host.send_from(entity)).unwrap_or_default())
 }
 
-pub(super) fn personal_from(connector: &str, mailbox: &str) -> bool {
-    HOST.with(|h| h.borrow().as_ref().is_some_and(|host| host.personal_from(connector, mailbox)))
+pub(super) fn personal_from(app: &App, connector: &str, mailbox: &str) -> bool {
+    HOST.with(|h| h.borrow().as_ref().is_some_and(|host| host.personal_from(app, connector, mailbox)))
+}
+
+pub(crate) fn user_removed(db: &crate::Connection, user: &str) {
+    HOST.with(|h| {
+        if let Some(host) = h.borrow().as_ref() {
+            host.user_removed(db, user);
+        }
+    });
 }
 
 pub(super) fn stalled_since() -> Option<u64> {

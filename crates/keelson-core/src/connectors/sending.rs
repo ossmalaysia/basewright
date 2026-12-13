@@ -12,6 +12,7 @@ pub use queue::{connection_down, connection_up, last_sent, personal_connection_n
 
 use super::{Fact, FactType};
 use crate::auth::Actor;
+use crate::App;
 use serde_json::{Map, Value};
 use std::sync::RwLock;
 use std::time::Duration;
@@ -68,11 +69,11 @@ pub trait Sender: Send + Sync {
     fn ready(&self, entity: &str, options: &Map<String, Value>) -> Result<(), String>;
     /// Select a personal connection for this address. The queue records the
     /// choice before sending and checks shared readiness when there is none.
-    fn personal_connection(&self, _entity: &str, _mailbox: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn personal_connection(&self, _app: &App, _entity: &str, _mailbox: &str) -> Result<Option<String>, String> { Ok(None) }
     /// Write `message.tag_header()` on the outgoing mail.
     /// Error text and codes are safe to show, without credentials or mail content.
     fn send(&self, entity: &str, options: &Map<String, Value>, message: &Message) -> SendOutcome;
-    fn send_via(&self, entity: &str, options: &Map<String, Value>, message: &Message, _personal: Option<&str>) -> SendOutcome {
+    fn send_via(&self, _app: &App, entity: &str, options: &Map<String, Value>, message: &Message, _personal: Option<&str>) -> SendOutcome {
         self.send(entity, options, message)
     }
     fn lookup(&self, entity: &str, options: &Map<String, Value>, mailbox: &str, tag: &str, since: &str) -> Lookup;

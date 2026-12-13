@@ -243,7 +243,7 @@ fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &
     let redirect = match delivery.target() { Ok(target) => target, Err(error) => return failed(error) };
     let Some(sender) = sender(&row.connector) else { return failed("This server has no sender for the connector".into()) };
     let Some(options) = edef["send"].as_object() else { return failed("The sending connector has no options".into()) };
-    let personal = match sender.personal_connection(&row.entity, mailbox) {
+    let personal = match sender.personal_connection(app, &row.entity, mailbox) {
         Ok(personal) => personal,
         Err(error) => return failed(error),
     };
@@ -263,7 +263,7 @@ fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &
                     params![row.id, intended.log().to_string(), personal, lease]).map_err(dberr)?;
                 if logged == 0 { return failed("The send claim expired".into()); }
             }
-            let outcome = sender.send_via(&row.entity, options, &message, personal.as_deref());
+            let outcome = sender.send_via(app, &row.entity, options, &message, personal.as_deref());
             let down = matches!(&outcome, SendOutcome::Failed { code: Some(c), .. } if c == "401" || c == "403");
             Ok((outcome, down, personal.is_some()))
         }

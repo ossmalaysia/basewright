@@ -19,7 +19,7 @@ pub(crate) fn get(app: &App, actor: &Actor, entity: &str, id: &str) -> Result<Va
         let draft = Draft::load(app, entity, edef, id, "", record, Some(actor)).map_err(failed)?;
         let mut problems = vec![];
         let settings = Settings { send_from: crate::connectors::service::send_from(entity), ..Settings::default() };
-        if !settings.allows(&draft.message.from) && !crate::connectors::service::personal_from(connector, &draft.message.from) {
+        if !settings.allows(&draft.message.from) && !crate::connectors::service::personal_from(app, connector, &draft.message.from) {
             problems.push(super::MAILBOX_NOT_ALLOWED.into());
         }
         let msg = draft.preview(app, actor, &mut problems).map_err(failed)?;

@@ -496,13 +496,18 @@ a redirect the worker fails the send.
 
 In Settings → Connectors → **Send email as me**, staff can connect their own work or
 school Microsoft account using a device code. Microsoft Graph supplies the sending address
-from the signed-in account's mail address or user principal name. Each staff user manages
+from the signed-in account's mail address or user principal name. An admin must first sign
+in to the Microsoft sending connector, and personal connections must use the same Microsoft
+Entra tenant. Each staff user manages
 their own connection. Admins can see all the addresses, their owners, sign-in status and
 last sent time, and disconnect any personal connection. Use the screen for these actions.
 
 A personal connection requests delegated `Mail.Send`, `User.Read` for the signed-in
-identity, and `offline_access` to renew the sign-in. Its refresh token is kept in a private
-`connectors/send-account-<id>.token.json` file. A self-hosted server can set
+identity, `openid` for the tenant ID, and `offline_access` to renew the sign-in. The server
+stores the refresh token, tenant ID, and portal user's creation time in a private
+`connectors/send-account-<id>.token.json` file. Removing a portal user also removes their
+connection. Staff with connections saved before tenant and user binding must reconnect.
+A self-hosted server can set
 `KEELSON_SEND_CLIENT_ID` and `KEELSON_SEND_TENANT` for a different Microsoft Entra public
 client and tenant. Enable public client flows and grant the delegated permissions on that app.
 

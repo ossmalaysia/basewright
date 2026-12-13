@@ -404,7 +404,7 @@ pub enum Poll {
     SlowDown,
     Declined,
     Expired,
-    Done { refresh_token: String, access_token: String, scopes: String },
+    Done { refresh_token: String, access_token: String, scopes: String, tid: Option<String> },
     Failed(String),
 }
 
@@ -501,6 +501,27 @@ impl MailPuller {
         }
     }
 
+    /// Personal senders belong to the tenant of the signed-in admin sending
+    /// connector. A workspace with conflicting admin tenants has no single tenant.
+    pub(crate) fn admin_tenant(&self, contract: &Value) -> Result<Option<String>, String> {
+        let mut tenant = None;
+        for (entity, def) in contract["entities"].as_object().into_iter().flatten() {
+            if keelson_core::connectors::sending::connector_of(def) != Some(NAME) {
+                continue;
+            }
+            let Some(saved) = self.signed_in(entity)? else { continue };
+            let Some(tid) = saved["tid"].as_str().filter(|s| !s.is_empty()) else { continue };
+            if auth_mode(&self.raw(entity)?) != "signin" {
+                continue;
+            }
+            if tenant.as_deref().is_some_and(|current| current != tid) {
+                return Ok(None);
+            }
+            tenant = Some(tid.to_owned());
+        }
+        Ok(tenant)
+    }
+
     /// Saves a new sign-in and forgets the previous access tokens.
     pub fn save_sign_in(&self, entity: &str, v: &Value) -> Result<(), String> {
         let _one = self.sign_in_write.lock().unwrap_or_else(|e| e.into_inner());
@@ -576,7 +597,11 @@ impl MailPuller {
                 let changed = || GErr::SignIn("the saved sign-in changed during the refresh".into());
                 if checked.is_some_and(|t| t.get("connected_at") != saved.get("connected_at")) { return Err(changed()); }
                 let refresh = saved.get("refresh_token").and_then(|r| r.as_str()).filter(|r| !r.is_empty()).ok_or(GErr::NotConnected)?.to_string();
-                let scopes = saved.get("scopes").and_then(|r| r.as_str()).unwrap_or(BASE_SCOPES).to_string();
+                let mut scopes = saved["scopes"].as_str().unwrap_or(BASE_SCOPES).to_string();
+                if saved["tid"].is_null() && send::scope_allows_send(&saved)
+                    && !scopes.split_whitespace().any(|s| s == "openid") {
+                    scopes.push_str(" openid");
+                }
                 let url = format!("{}/{}/oauth2/v2.0/token", s.login(), keelson_core::path_encode(tenant));
                 let answer = refresh_request(&self.poster, &url, client_id, &refresh, &scopes, None);
                 let _write = self.sign_in_write.lock().unwrap_or_else(|e| e.into_inner());
@@ -591,7 +616,12 @@ impl MailPuller {
                 };
                 // the new refresh token is saved before its access token is used:
                 // a crash between the two must never lose the only valid token
-                let next = rotated_sign_in(&saved, &v);
+                let mut next = rotated_sign_in(&saved, &v);
+                if saved["tid"].is_null() {
+                    if let Some(tid) = response_tenant(&v) {
+                        next["tid"] = json!(tid);
+                    }
+                }
                 if next != saved {
                     self.store_sign_in(entity, &next).map_err(|_| GErr::SignIn("the new sign-in could not be saved".into()))?;
                 }
@@ -1133,7 +1163,10 @@ pub(crate) fn device_poll(agent: &ureq::Agent, t: &Target, device_code: &str) ->
             if text("refresh_token").is_empty() || text("access_token").is_empty() {
                 return Poll::Failed("Microsoft gave no lasting sign-in (offline_access was not granted)".into());
             }
-            Poll::Done { refresh_token: text("refresh_token"), access_token: text("access_token"), scopes: scope_with_offline(&text("scope")) }
+            Poll::Done {
+                refresh_token: text("refresh_token"), access_token: text("access_token"),
+                scopes: scope_with_offline(&text("scope")), tid: response_tenant(&v),
+            }
         }
         Err(Value::String(_)) => Poll::Pending,
         Err(b) => match b.get("error").and_then(|e| e.as_str()).unwrap_or("") {
@@ -1154,6 +1187,28 @@ pub(crate) fn agent(reuse_connections: bool) -> ureq::Agent {
         builder = builder.max_idle_connections(0).max_idle_connections_per_host(0);
     }
     builder.build()
+}
+
+// Read claims only from tokens received directly from the configured OAuth
+// server in response to our token request. Graph access tokens can be opaque.
+fn response_tenant(response: &Value) -> Option<String> {
+    ["id_token", "access_token"].into_iter().find_map(|key| {
+        let mut parts = response[key].as_str()?.split('.');
+        let (header, payload, signature) = (parts.next()?, parts.next()?, parts.next()?);
+        if header.is_empty() || signature.is_empty() || parts.next().is_some() {
+            return None;
+        }
+        let claims: Value = serde_json::from_slice(&keelson_core::push::b64url_decode(payload)?).ok()?;
+        let tid = claims["tid"].as_str()?;
+        let mut groups = tid.split('-');
+        if [8, 4, 4, 4, 12].into_iter().all(|len| {
+            groups.next().is_some_and(|s| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        }) && groups.next().is_none() {
+            Some(tid.to_ascii_lowercase())
+        } else {
+            None
+        }
+    })
 }
 
 pub(crate) fn refresh_request(agent: &ureq::Agent, url: &str, client_id: &str, refresh: &str, scopes: &str, allow: Option<&dyn Fn() -> bool>) -> Result<Value, Value> {

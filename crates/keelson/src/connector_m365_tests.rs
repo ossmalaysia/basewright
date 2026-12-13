@@ -14,6 +14,8 @@ use std::time::Duration;
 
 pub(crate) const SECRET: &str = "s3cret-made-up-value";
 pub(crate) const MAILBOX: &str = "shared@example.test";
+pub(crate) const TENANT: &str = "11111111-1111-4111-8111-111111111111";
+pub(crate) const FOREIGN_TENANT: &str = "22222222-2222-4222-8222-222222222222";
 const MB: &str = "shared%40example.test";
 
 pub(crate) const CONTRACT: &str = r#"
@@ -149,7 +151,12 @@ fn reply(w: &mut World, rq: &Seen) -> (u16, Vec<(&'static str, String)>, Value) 
         }
         return (200, vec![], json!({"device_code": "dc-made-up", "user_code": "ABCD-1234", "verification_uri": "https://microsoft.com/devicelogin", "expires_in": 900, "interval": 0, "message": "made-up"}));
     }
-    if rq.method == "POST" && path == "/organizations/oauth2/v2.0/token" {
+    let id_token = |tid| {
+        let claims = keelson_core::push::b64url(json!({"tid": tid}).to_string().as_bytes());
+        format!("mock.{claims}.signature")
+    };
+    if rq.method == "POST" && (path == "/organizations/oauth2/v2.0/token"
+        || path == format!("/{TENANT}/oauth2/v2.0/token")) {
         let grant = form(&rq.body, "grant_type");
         if grant == "refresh_token" {
             let refresh = form(&rq.body, "refresh_token");
@@ -161,14 +168,18 @@ fn reply(w: &mut World, rq: &Seen) -> (u16, Vec<(&'static str, String)>, Value) 
                 return (400, vec![], e.clone());
             }
             w.refreshes += 1;
-            return (200, vec![], json!({"token_type": "Bearer", "expires_in": 3599, "access_token": format!("sat-{}", w.refreshes), "refresh_token": format!("rt-{}", w.refreshes + 1), "scope": form(&rq.body, "scope")}));
+            return (200, vec![], json!({"token_type": "Bearer", "expires_in": 3599, "access_token": format!("sat-{}", w.refreshes), "refresh_token": format!("rt-{}", w.refreshes + 1), "scope": form(&rq.body, "scope"), "id_token": id_token(TENANT)}));
         }
         let outcome = w.device.pop_front().unwrap_or_else(|| "pending".into());
         let err = |e: &str| (400, vec![], json!({"error": e, "error_description": "made-up"}));
         return match outcome.as_str() {
             "ok" => (200, vec![], json!({"token_type": "Bearer", "expires_in": 3599, "access_token": "sat-0", "refresh_token": "rt-1", "scope": "https://graph.microsoft.com/Mail.Read.Shared https://graph.microsoft.com/User.Read openid profile offline_access"})),
-            "ok_send" => (200, vec![], json!({"token_type": "Bearer", "expires_in": 3599, "access_token": "sat-0", "refresh_token": "rt-1", "scope": "Mail.Read.Shared User.Read openid profile offline_access https://graph.microsoft.com/Mail.Send.Shared"})),
-            "ok_personal" => (200, vec![], json!({"token_type": "Bearer", "expires_in": 3599, "access_token": "personal-access", "refresh_token": "personal-refresh", "scope": "User.Read https://graph.microsoft.com/Mail.Send"})),
+            "ok_send" => (200, vec![], json!({"token_type": "Bearer", "expires_in": 3599, "access_token": "sat-0", "refresh_token": "rt-1", "id_token": id_token(TENANT), "scope": "Mail.Read.Shared User.Read openid profile offline_access https://graph.microsoft.com/Mail.Send.Shared"})),
+            "ok_personal" | "foreign_personal" => (200, vec![], json!({
+                "token_type": "Bearer", "expires_in": 3599, "access_token": "personal-access", "refresh_token": "personal-refresh",
+                "scope": "User.Read https://graph.microsoft.com/Mail.Send",
+                "id_token": id_token(if outcome == "ok_personal" { TENANT } else { FOREIGN_TENANT }),
+            })),
             "ok_admin" => (200, vec![], json!({"token_type": "Bearer", "expires_in": 3599, "access_token": "sat-0", "refresh_token": "rt-1", "scope": "https://graph.microsoft.com/Mail.Read.Shared https://graph.microsoft.com/User.Read https://graph.microsoft.com/GroupMember.Read.All https://graph.microsoft.com/Group-Conversation.Read.All openid profile offline_access"})),
             "slow_down" => err("slow_down"),
             "declined" => err("authorization_declined"),

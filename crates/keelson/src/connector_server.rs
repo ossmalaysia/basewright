@@ -630,7 +630,7 @@ impl Manager {
                 m365::Poll::Declined => return finish("failed", Some("The sign-in was declined.".into()), None),
                 m365::Poll::Expired => return finish("failed", Some("The code expired before anyone signed in. Start again.".into()), None),
                 m365::Poll::Failed(w) => return finish("failed", Some(format!("Sign-in failed: {}.", w)), None),
-                m365::Poll::Done { refresh_token, access_token, scopes } => {
+                m365::Poll::Done { refresh_token, access_token, scopes, tid } => {
                     let (name, address) = self.0.mail.account(target, &access_token).unwrap_or_default();
                     let account = json!({"name": name, "address": address});
                     let _one = self.0.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -646,7 +646,7 @@ impl Manager {
                     let at = if former.as_ref().and_then(|t| t["connected_at"].as_str()) == Some(&at) {
                         keelson_core::iso(now + 1)
                     } else { at };
-                    let saved = json!({"refresh_token": refresh_token, "scopes": scopes, "account": account, "connected_at": at});
+                    let saved = json!({"refresh_token": refresh_token, "scopes": scopes, "account": account, "connected_at": at, "tid": tid});
                     if self.0.mail.save_sign_in(ent, &saved).is_err() {
                         return finish("failed", Some("Signed in, but the sign-in could not be saved on this server.".into()), None);
                     }
@@ -908,7 +908,7 @@ impl Manager {
 
     pub(crate) fn send_tick(&self, app: &App, clock: impl Fn() -> i64) -> Result<(), keelson_core::ApiErr> {
         let mut error = self.mail().personal.as_ref()
-            .and_then(|store| store.tick(app, clock().max(0) as u64).err());
+            .and_then(|store| store.tick(app, self.mail(), clock().max(0) as u64).err());
         let mut checked = HashMap::new();
         for (ent, def) in app.contract["entities"].as_object().into_iter().flatten() {
             if !send_only(def) || !self.signin_mode(ent) { continue; }
@@ -995,7 +995,8 @@ impl Manager {
         let token = self.mail().signed_in(ent).map_err(|e| (500, "state_unreadable", e, None))?;
         let choices = m365::can_send_from(&raw, token.as_ref());
         sending::connection_up(app, ent)?;
-        let personal = self.mail().personal.as_ref().map(|store| store.accounts()).transpose()
+        let tenant = self.mail().admin_tenant(&app.contract).map_err(|e| (500, "state_unreadable", e, None))?;
+        let personal = self.mail().personal.as_ref().map(|store| store.accounts(&app.db, tenant.as_deref())).transpose()
             .map_err(|e| (e.0, e.1, e.2, None))?.unwrap_or_default();
         let settings = sending::Settings { send_from: self.admin_send_from(ent), ..sending::Settings::default() };
         sending::resend_refused(app, ent, now, &settings, |mailbox|
@@ -1111,8 +1112,16 @@ impl Host for Manager {
         self.admin_send_from(entity)
     }
 
-    fn personal_from(&self, connector: &str, mailbox: &str) -> bool {
-        connector == m365::NAME && self.mail().personal_for(mailbox).is_ok_and(|id| id.is_some())
+    fn personal_from(&self, app: &App, connector: &str, mailbox: &str) -> bool {
+        connector == m365::NAME && self.mail().personal_for(app, mailbox).is_ok_and(|id| id.is_some())
+    }
+
+    fn user_removed(&self, db: &keelson_core::Connection, user: &str) {
+        if let Some(store) = &self.mail().personal {
+            if let Err((_, _, message)) = store.user_removed(db, user) {
+                eprintln!("{message}");
+            }
+        }
     }
 
     fn personal_sending(&self, app: &App, user: &str, admin: bool, method: &str, path: &[&str]) -> Result<Value, Refusal> {
@@ -1125,15 +1134,16 @@ impl Host for Manager {
         let own = m365::personal::account_id(user);
         match (method, path) {
             ("GET", []) => {
-                let connection = store.read(&own)?.map(|account| account.view(app));
+                let tenant = self.mail().admin_tenant(&app.contract).map_err(|e| (500, "state_unreadable", e))?;
+                let connection = store.connection(&app.db, &own, tenant.as_deref())?.map(|account| account.view(app));
                 let mut status = json!({"available": true, "connection": connection});
                 if admin {
-                    status["connections"] = json!(store.accounts()?.iter().map(|account| account.view(app)).collect::<Vec<_>>());
+                    status["connections"] = json!(store.accounts(&app.db, tenant.as_deref())?.iter().map(|account| account.view(app)).collect::<Vec<_>>());
                 }
                 Ok(status)
             }
-            ("POST", ["connect"]) => store.begin(user),
-            ("GET", ["connect"]) => store.poll(user),
+            ("POST", ["connect"]) => store.begin(app, self.mail(), user),
+            ("GET", ["connect"]) => store.poll(app, self.mail(), user),
             ("DELETE", [id]) if *id == own || admin => {
                 store.disconnect(id)?;
                 Ok(json!({"state": "disconnected"}))

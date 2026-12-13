@@ -1151,7 +1151,13 @@ fn user_cmd(rest: &[String]) -> i32 {
             0
         }
         Some("set-roles") => done(users::set_roles(&db, &name, &app_roles), "", false, "set roles for"),
-        Some("remove") => done(users::remove(&db, &name), "", false, "removed user"),
+        Some("remove") => {
+            let connector = connector_server::Manager::new(&opt(rest, "--contract", "contract.yaml"), &db_path);
+            keelson_core::connectors::service::set_host(Some(std::sync::Arc::new(connector)));
+            let result = users::remove(&db, &name);
+            keelson_core::connectors::service::set_host(None);
+            done(result, "", false, "removed user")
+        }
         _ => 2,
     }
 }
