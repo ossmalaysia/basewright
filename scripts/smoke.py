@@ -242,6 +242,8 @@ c, r = http("POST", "/api/v1/users", {"name": "aisha", "password": "aisha long p
 st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "aisha", "password": "aisha long password"}), {"Content-Type": "application/json"})
 aisha = hd["set-cookie"].split(";")[0]
 c, r = http("GET", "/api/v1/records/Company", session=aisha); check("staff can use records", c == 200)
+c, r = http("GET", "/api/v1/remote-access", session=aisha)
+check("staff can read limited remote access status", c == 200 and r["limited"] is True and r["can_change"] is False and "gate" not in r)
 c, r = http("GET", "/api/v1/users", session=aisha); check("staff cannot manage people", c == 403)
 c, r = http("GET", "/api/v1/contract", session=aisha); check("staff cannot read contract", c == 403)
 c, r = http("DELETE", "/api/v1/users/jazz"); check("last admin cannot be removed", c == 422)

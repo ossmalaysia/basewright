@@ -848,7 +848,7 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
    else if(x.items&&x.items.length)grp('m:'+(x.path||[x.group]).join('/'),x.title||x.group,b=>walk(x.items,b),p,holds(x.items))}};
  walk(tree,side);
  grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Tests','Automations','Assets','Connect','Audit'].includes(cur));
- grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(can('owner'))item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
+ grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
   item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;screenTiming.session(false);stopLive();
    // this device stops getting this person's notifications: the next person here must not see them
    try{const r='serviceWorker' in navigator&&await navigator.serviceWorker.getRegistration(),s=r&&r.pushManager&&await r.pushManager.getSubscription();if(s){await api('DELETE','/push/subscriptions',{endpoint:s.endpoint});await s.unsubscribe()}}catch(e){}
@@ -2413,20 +2413,24 @@ async function connectorsPage(){
  if(s.connectors.some(c=>c.running))tick()}
 
 async function remotePage(){const page=$('div'),bar=ui.pageHeader({title:'Remote access'}),er=ui.el('div','');
- page.append(bar,er,ui.el('p','field-hint','Reach this app from phones and other places through a Cloudflare Tunnel. Nothing is reachable from outside unless you turn it on.'));main.replaceChildren(page);
+ page.append(bar);main.replaceChildren(page);
  const active=()=>cur==='Remote'&&page.isConnected,link=(u,t)=>ui.link({href:u,label:t||u,external:true});
  const box=title=>{const card=ui.card({title});page.append(card);return card.querySelector('.card-body')};
  const field=(label,control)=>ui.field({label,control}).el;
  const refresh=()=>{if(active())return remotePage()};
  const run=async(b,f)=>{if(!active()||b.disabled)return;return ui.busy(b,async()=>{er.replaceChildren();try{await f()}catch(e){if(active())ui.formError(er).set(e.message)}})};
  const s=await api('GET','/remote-access');if(!active())return;
+ if(!s.limited)page.append(er,ui.el('p','field-hint','Reach this app from phones and other places through a Cloudflare Tunnel. Nothing is reachable from outside unless you turn it on.'));
  const status=box('Status'),paint=v=>{status.replaceChildren($('p',0,({off:'Off: only this computer (and your network, if allowed) can reach Keelson',quick:'Temporary link',named:'Your domain'})[v.mode]||v.mode));
-  if(v.public_url){const p=$('p'),m=$('p');p.append(link(v.public_url));m.append(link(v.public_url+'/mcp'));status.append(p,m)}
-  const state=v.healthy?'Connected':v.running&&!v.connected?'Connecting...':v.mode!=='off'&&!v.running?'Not running':'';
+  const mcp=v.limited?v.mcp_url:v.public_url&&v.public_url+'/mcp';
+  for(const u of [v.public_url,mcp])if(u){const p=$('p');p.append(link(u));status.append(p)}
+  const state=v.healthy?'Connected':v.limited?'':v.running&&!v.connected?'Connecting...':v.mode!=='off'&&!v.running?'Not running':'';
   if(state)status.append(ui.banner({tone:v.healthy?'success':v.running&&!v.connected?'info':'danger',text:state}));
+  if(v.limited){const p=$('p');p.append(ui.link({href:'#/Connect',label:'Connect an AI client'}));status.append(ui.el('p','field-hint',v.note),p);return}
   status.append(ui.el('p','field-hint',(v.last_restart?'Last restart: '+when(v.last_restart)+' · ':'')+'Restarts: '+(v.restarts||0)));
   for(const k of ['problem','last_error'])if(v[k])status.append(ui.banner({tone:'danger',text:v[k]}));
   if(v.source&& !['settings','none'].includes(v.source))status.append(ui.el('p','field-hint','Set by '+v.source+' when the server started.'))};paint(s);
+ if(s.limited)return;
  // A sign-in gate in front (Cloudflare Access): only what the server noticed; it is never trusted for sign-in.
  const g=s.gate||{},recent=v=>Date.now()-new Date(v)<60000?'just now':ago(v);{const gate=box('Sign-in gate');
   if(g.seen){gate.append($('p',0,'A sign-in gate is in front of this site ('+(({'cloudflare-access':'Cloudflare Access'})[g.kind]||'a sign-in service')+'). Last seen '+recent(g.last_seen_at)+'.'));
@@ -4634,7 +4638,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
   inp.setAttribute('aria-activedescendant',items.length?'pr'+sel:'');const c=ul.children[sel];if(c)c.scrollIntoView({block:'nearest'})}
  async function pickIt(){const x=items[sel];if(!x)return;const waited=dirty;close();if(await leaveOk()){dirty=false;go(x.h,waited)}}
  const menu=[];const walk=(a,p)=>{for(const x of a){if(x.entity)menu.push({t:x.title,k:p||'List',h:'#/'+x.entity});else walk(x.items||[],(p?p+' / ':'')+x.title)}};walk(meta.menu||menuEntities().map(([n])=>({entity:n,title:etitle(n)})),'');
- for(const p of(inbox.can?['Approvals']:[]).concat(['Notifications','Files','Settings','Assets','Connect'],can('owner')?['Remote','Performance']:[]).concat(can('build')?['Changes','Contract','Backups']:[],canSeeConnectors()?['Connectors']:[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
+ for(const p of(inbox.can?['Approvals']:[]).concat(['Notifications','Files','Settings','Assets','Connect','Remote'],can('owner')?['Performance']:[]).concat(can('build')?['Changes','Contract','Backups']:[],canSeeConnectors()?['Connectors']:[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
  for(const v of calendarViews)menu.push({t:v.label||v.name,k:'Calendar',h:calHref(v)});
  async function find(){const q=inp.value.trim().toLowerCase(),my=++seq;items=menu.filter(m=>!q||m.t.toLowerCase().includes(q)).slice(0,q?8:12);sel=0;draw();
   if(q.length<2)return;clearTimeout(tm);tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;

@@ -137,7 +137,7 @@ fn revalidate(req: &Request, out: &mut Response) {
 }
 
 impl Server {
-    /// `/api/v1/remote-access[/<action>]`: the status for admins anywhere;
+    /// `/api/v1/remote-access[/<action>]`: full status for admins, limited for other signed-in people;
     /// the sign-in and every change only when `can_change`.
     fn remote_access_route(&self, req: &Request, actor: &Actor, can_change: bool, text: &str) -> (u16, Value) {
         use crate::remote_access as ra;

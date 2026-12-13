@@ -3,10 +3,10 @@
 //! Cloudflare's API) is the host's: the native program registers a `Host`;
 //! a host without one (the Cloudflare Worker) answers that it has none.
 //!
-//! Reading the status is for admins, on every surface (REST, MCP). Changing
-//! it is only for an admin signed in to the UI on the computer running
-//! Keelson, over a direct connection: never through the tunnel or another
-//! proxy, never with an API key or an AI client's token, never over MCP and
+//! Admins see the full status, and other signed-in people see a limited view
+//! on both REST and MCP. Changes require an admin signed in to the UI on the
+//! computer running Keelson, over a direct connection: never through the
+//! tunnel or another proxy, never with an API key or an AI client's token, never over MCP and
 //! never in dev mode (see `http.rs`). Nothing here ever returns a token.
 use crate::auth::{Actor, Scope};
 use serde_json::{json, Value};
@@ -56,7 +56,8 @@ pub const LOCAL_ONLY: &str = "Remote access can only be changed on the computer 
 
 /// The status for `actor`, with `can_change` as the caller decided it.
 pub fn status(actor: &Actor, can_change: bool) -> Result<Value, Refusal> {
-    if !is_admin(actor) {
+    let admin = is_admin(actor);
+    if !admin && actor.key {
         return Err((403, "forbidden", "remote access is shown to admins only".into()));
     }
     let mut v = match host() {
@@ -70,6 +71,19 @@ pub fn status(actor: &Actor, can_change: bool) -> Result<Value, Refusal> {
         None => json!({"available": false, "mode": "off", "source": "none", "running": false, "connected": false, "healthy": false,
             "note": "This server is not run by the keelson program, so it has no tunnel of its own: how it is reached is set where it is hosted."}),
     };
+    if !admin {
+        let public_url = v["public_url"].as_str();
+        return Ok(json!({
+            "mode": v["mode"],
+            "public_url": public_url,
+            "mcp_url": public_url.map(|url| format!("{url}/mcp")),
+            "connected": v["connected"].as_bool().unwrap_or(false),
+            "healthy": v["healthy"].as_bool().unwrap_or(false),
+            "can_change": false,
+            "limited": true,
+            "note": "The public address is for connecting an AI client. Only the owner manages remote access.",
+        }));
+    }
     let overridden = v.get("overridden_by").map(|o| !o.is_null()).unwrap_or(false);
     let available = v.get("available").and_then(|a| a.as_bool()).unwrap_or(true);
     v["can_change"] = json!(can_change && available && !overridden);
