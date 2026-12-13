@@ -40,6 +40,10 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::RwLock;
 
+mod known_addresses;
+pub use known_addresses::KNOWN_REQUIRED;
+use known_addresses::KnownAddresses;
+
 pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _connector_items (entity TEXT NOT NULL, provider_id TEXT NOT NULL, record_id TEXT, removed INTEGER NOT NULL DEFAULT 0, error TEXT, reread INTEGER NOT NULL DEFAULT 0, match_key TEXT, place TEXT, alias INTEGER NOT NULL DEFAULT 0, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (entity, provider_id));\
 CREATE TABLE IF NOT EXISTS _connector_state (entity TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (entity, key));";
 
@@ -114,6 +118,11 @@ pub enum Change {
     /// left out leaves its field as it is (on a new record, empty); `null`
     /// empties it unless the fact is joined across copies.
     Upsert { id: String, facts: Map<String, Value> },
+    /// An upsert that may create a record only when an address is known. An
+    /// attachment error is relevant only if this copy needs its attachments.
+    KnownOnly { id: String, facts: Map<String, Value>, attachment_error: Option<String> },
+    /// An item outside the selected source streams. Clear any pending retry.
+    Skip { id: String },
     /// The item is gone at the source. Its record is flagged if all copies are gone.
     Remove { id: String },
     /// The source could not give this item now (an attachment could not be
@@ -125,7 +134,7 @@ impl Change {
     /// The provider id of the item it is about.
     pub fn id(&self) -> &str {
         match self {
-            Change::Upsert { id, .. } | Change::Remove { id } | Change::Failed { id, .. } => id,
+            Change::Upsert { id, .. } | Change::KnownOnly { id, .. } | Change::Skip { id } | Change::Remove { id } | Change::Failed { id, .. } => id,
         }
     }
 }
@@ -148,6 +157,8 @@ pub trait Connector: Send + Sync {
     fn name(&self) -> &'static str;
     /// The facts it gives about each item.
     fn facts(&self) -> &'static [Fact];
+    /// The facts that carry addresses, as single values or separated lists.
+    fn address_facts(&self) -> &'static [&'static str] { &[] }
     /// A key shared by copies of the same item at different places.
     fn same_item_key(&self, _facts: &Map<String, Value>) -> Option<String> { None }
     /// Facts accumulated as comma-separated lists across copies of an item.
@@ -367,6 +378,11 @@ pub fn check(c: &Value) -> Vec<String> {
         };
         let mut options = source.as_object().cloned().unwrap_or_default();
         options.remove("connector");
+        if let Some(known) = options.remove("known") {
+            if let Err(e) = known_addresses::check(c, conn, &known) {
+                errs.push(format!("{}.source.known{}", ename, e));
+            }
+        }
         errs.extend(conn.check_options(&options).into_iter().map(|e| format!("{}.source: {}", ename, e)));
         for (fname, fdef) in fields.into_iter().flatten() {
             let at = format!("{}.{}", ename, fname);
@@ -434,7 +450,7 @@ pub struct Report {
     pub unchanged: usize,
     /// Items newly flagged as removed.
     pub removed: usize,
-    /// Removals of items never seen: nothing to flag.
+    /// Filtered items and removals of items never seen.
     pub skipped: usize,
     /// (provider id, error) of the items that failed; recorded, tried again next time.
     pub failed: Vec<(String, String)>,
@@ -603,6 +619,11 @@ fn save_item(db: &Connection, ent: &str, id: &str, record: Option<&str>, removed
     Ok(())
 }
 
+fn delete_unfiled(db: &Connection, ent: &str, id: &str) -> Result<(), ApiErr> {
+    db.execute("DELETE FROM _connector_items WHERE entity = ?1 AND provider_id = ?2 AND record_id IS NULL", params![ent, id]).map_err(crate::dberr)?;
+    Ok(())
+}
+
 /// Is this refusal the item's own (bad facts, a rule), rather than the
 /// database or the file store failing? Only the item's own is recorded and
 /// passed over; anything else stops the batch, so its position is not saved
@@ -615,21 +636,28 @@ fn items_fault(e: &ApiErr) -> bool {
 /// Does not touch the saved position (see `apply_batch`). An `Err` is the
 /// database or the file store failing; the items done before it stay done.
 pub fn apply(app: &App, ent: &str, changes: &[Change]) -> Result<Report, ApiErr> {
+    apply_with_known(app, ent, changes, &mut None)
+}
+
+fn apply_with_known(app: &App, ent: &str, changes: &[Change], addresses: &mut Option<KnownAddresses>) -> Result<Report, ApiErr> {
     let (edef, conn) = target(app, ent)?;
     if !app.db.transactional() {
         return Err((501, "connector_needs_transactions", "this database cannot undo a failed write, so connectors do not run on it".into(), None));
     }
+    crate::set_clock(&app.contract);
+    if addresses.is_none() && changes.iter().any(|ch| matches!(ch, Change::KnownOnly { .. })) {
+        *addresses = Some(KnownAddresses::load(app, edef)?);
+    }
     let who = actor(conn.name());
     let saved = crate::ctx();
     crate::set_ctx(&who.name, "connector");
-    crate::set_clock(&app.contract);
     let mut report = Report::default();
     let mut result = Ok(());
     for ch in changes {
         let pid = ch.id().to_string();
         let pid = &pid;
         let mut uploaded: Vec<String> = vec![];
-        let done = app.db.transaction(|| apply_one(app, ent, edef, conn, &who, ch, &mut uploaded));
+        let done = app.db.transaction(|| apply_one(app, ent, edef, conn, &who, ch, addresses.as_ref(), &mut uploaded));
         if !matches!(done, Ok(Ok(_))) {
             // the file rows went with the rollback; the bytes go too
             if let Some(store) = &app.files {
@@ -702,7 +730,11 @@ pub fn fold(app: &App, ent: &str, keep: &str, drop: &str) -> Result<Value, ApiEr
 
 /// Applies a batch, then saves its position: only when every item is done.
 pub fn apply_batch(app: &App, ent: &str, batch: &Batch) -> Result<Report, ApiErr> {
-    let report = apply(app, ent, &batch.changes)?;
+    apply_batch_with_known(app, ent, batch, &mut None)
+}
+
+fn apply_batch_with_known(app: &App, ent: &str, batch: &Batch, addresses: &mut Option<KnownAddresses>) -> Result<Report, ApiErr> {
+    let report = apply_with_known(app, ent, &batch.changes, addresses)?;
     if !batch.position.is_empty() {
         app.db
             .transaction(|| -> Result<(), ApiErr> {
@@ -744,6 +776,28 @@ pub fn failed_ids(db: &Connection, ent: &str, limit: usize) -> Result<Vec<String
 /// most `RETRY_PER_PULL`); then the next batch from the saved position.
 /// The caller decides when to ask again (`more` in the result).
 pub fn pull_with(app: &App, ent: &str, p: &dyn Puller) -> Result<(Report, bool), ApiErr> {
+    PullRun::new(app, ent, p).pull()
+}
+
+/// A sync run keeps one snapshot of the known addresses across retries and pages.
+pub struct PullRun<'a> {
+    app: &'a App,
+    entity: &'a str,
+    puller: &'a dyn Puller,
+    addresses: Option<KnownAddresses>,
+}
+
+impl<'a> PullRun<'a> {
+    pub fn new(app: &'a App, entity: &'a str, puller: &'a dyn Puller) -> Self {
+        Self { app, entity, puller, addresses: None }
+    }
+
+    pub fn pull(&mut self) -> Result<(Report, bool), ApiErr> {
+        pull_page(self.app, self.entity, self.puller, &mut self.addresses)
+    }
+}
+
+fn pull_page(app: &App, ent: &str, p: &dyn Puller, addresses: &mut Option<KnownAddresses>) -> Result<(Report, bool), ApiErr> {
     let (edef, _) = target(app, ent)?;
     let mut options = edef.get("source").and_then(|s| s.as_object()).cloned().unwrap_or_default();
     options.remove("connector");
@@ -754,13 +808,13 @@ pub fn pull_with(app: &App, ent: &str, p: &dyn Puller) -> Result<(Report, bool),
     let retry = if run_going { vec![] } else { failed_ids(&app.db, ent, RETRY_PER_PULL)? };
     if !retry.is_empty() {
         let again = p.fetch(ent, &options, &retry, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
-        report.add(apply(app, ent, &again)?);
+        report.add(apply_with_known(app, ent, &again, addresses)?);
     }
     // items marked to be read again, the same way; counted as failed only if reading one fails
     let reread = if run_going { vec![] } else { reread_ids(&app.db, ent, REREAD_PER_RUN)? };
     if !reread.is_empty() {
         let again = p.fetch(ent, &options, &reread, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
-        report.add(apply(app, ent, &again)?);
+        report.add(apply_with_known(app, ent, &again, addresses)?);
         // one the source did not give back is not asked for again and again
         for id in &reread {
             app.db.execute("UPDATE _connector_items SET reread = 0 WHERE entity = ?1 AND provider_id = ?2", params![ent, id]).map_err(crate::dberr)?;
@@ -770,7 +824,7 @@ pub fn pull_with(app: &App, ent: &str, p: &dyn Puller) -> Result<(Report, bool),
     batch.position.retain(|k, _| k != MORE_KEY);
     let more = batch.more;
     batch.position.insert(MORE_KEY.into(), if more { "1" } else { "0" }.into());
-    report.add(apply_batch(app, ent, &batch)?);
+    report.add(apply_batch_with_known(app, ent, &batch, addresses)?);
     Ok((report, more))
 }
 
@@ -803,11 +857,21 @@ fn join_values(current: Option<&Value>, incoming: &Value) -> Value {
     json!(values.join(", "))
 }
 
-fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Actor, ch: &Change, uploaded: &mut Vec<String>) -> Result<Outcome, ApiErr> {
+fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Actor, ch: &Change, addresses: Option<&KnownAddresses>, uploaded: &mut Vec<String>) -> Result<Outcome, ApiErr> {
     let db = &app.db;
     let (pid, facts, removing) = match ch {
-        Change::Upsert { id, facts } => (id, Some(facts), false),
+        Change::Upsert { id, facts } | Change::KnownOnly { id, facts, .. } => (id, Some(facts), false),
         Change::Remove { id } => (id, None, true),
+        Change::Skip { id: pid } => {
+            if let Some(known) = item(db, ent, pid)? {
+                if known.record_id.is_some() {
+                    db.execute("UPDATE _connector_items SET error = NULL, reread = 0 WHERE entity = ?1 AND provider_id = ?2", params![ent, pid]).map_err(crate::dberr)?;
+                } else {
+                    delete_unfiled(db, ent, pid)?;
+                }
+            }
+            return Ok(Outcome::Skipped);
+        }
         // recorded as the item's failure by the caller; its record and flag stay as they are
         Change::Failed { error, .. } => return Err((422, "source_failed", error.clone(), None)),
     };
@@ -871,6 +935,18 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
         if let (Some(key), Some(place)) = (&matching.key, &matching.place) {
             current = matching_record(db, ent, pid, key, place)?;
             matching.alias = current.is_some();
+        }
+    }
+    if let Change::KnownOnly { attachment_error, .. } = ch {
+        if current.is_none() && !addresses.is_some_and(|a| a.matches(conn, facts)) {
+            // An earlier failed read may have left a retry row before the filter was enabled.
+            if known.as_ref().is_some_and(|i| i.record_id.is_none()) {
+                delete_unfiled(db, ent, pid)?;
+            }
+            return Ok(Outcome::Skipped);
+        }
+        if let Some(error) = attachment_error.as_ref().filter(|_| !matching.alias) {
+            return Err((422, "source_failed", error.clone(), None));
         }
     }
     let mut body = Map::new();

@@ -34,7 +34,7 @@
 //! - No secret, refresh or access token is ever put in an error, a position
 //!   or a log line.
 use keelson_core::connectors::microsoft365_mail::{self as mail, ATTACHMENT_MAX, TEXT_MAX};
-use keelson_core::connectors::{Batch, Change, Filed, Puller};
+use keelson_core::connectors::{Batch, Change, Filed, Puller, KNOWN_REQUIRED};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -106,16 +106,58 @@ pub struct Mailbox {
     pub group_id: Option<String>,
     /// Provider ids are Graph's own, unprefixed (the single mailbox of settings from before lists).
     pub bare_ids: bool,
+    pub folders: Option<Vec<String>>,
+    pub known_only: Option<bool>,
 }
 
 impl Mailbox {
-    pub fn value(&self) -> Value {
-        json!({"address": self.address, "kind": self.kind.as_str(), "group_id": self.group_id, "bare_ids": self.bare_ids})
+    fn new(address: String, kind: Kind, group_id: Option<String>, bare_ids: bool) -> Self {
+        Self { address, kind, group_id, bare_ids, folders: None, known_only: None }
     }
+
+    pub fn value(&self) -> Value {
+        let mut value = self.public_value();
+        value["group_id"] = json!(self.group_id);
+        value["bare_ids"] = json!(self.bare_ids);
+        // An absent switch in existing settings stays absent when saved again.
+        if self.known_only.is_none() {
+            value.as_object_mut().unwrap().remove("known_only");
+        }
+        value
+    }
+
+    pub fn public_value(&self) -> Value {
+        let mut value = json!({"address": self.address, "kind": self.kind.as_str(), "known_only": self.known_only()});
+        if let Some(folders) = self.folders.as_ref().filter(|_| self.kind == Kind::User) {
+            value["folders"] = json!(folders);
+        }
+        value
+    }
+
     fn parse(v: &Value) -> Option<Mailbox> {
         let address = v.get("address").and_then(|a| a.as_str()).map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty())?;
         let kind = if v.get("kind").and_then(|k| k.as_str()) == Some("group") { Kind::Group } else { Kind::User };
-        Some(Mailbox { address, kind, group_id: v.get("group_id").and_then(|g| g.as_str()).map(String::from), bare_ids: v.get("bare_ids").and_then(|b| b.as_bool()).unwrap_or(false) })
+        let mut mailbox = Self::new(address, kind, v["group_id"].as_str().map(String::from), v["bare_ids"].as_bool().unwrap_or(false));
+        if kind == Kind::User {
+            mailbox.folders = v["folders"].as_array().map(|folders| folders.iter().filter_map(Value::as_str).map(String::from).collect());
+        }
+        mailbox.known_only = v["known_only"].as_bool();
+        Some(mailbox)
+    }
+
+    pub fn known_only(&self) -> bool {
+        self.known_only.unwrap_or(false)
+    }
+
+    fn upsert(&self, id: String, facts: Map<String, Value>, attachment_error: Option<String>) -> Change {
+        if self.known_only() { Change::KnownOnly { id, facts, attachment_error } } else { Change::Upsert { id, facts } }
+    }
+
+    pub fn effective_folders(&self, options: &Map<String, Value>) -> Vec<&'static str> {
+        let allowed = mail::folders(options);
+        mail::FOLDERS.iter().filter(|(name, graph)| {
+            allowed.contains(graph) && self.folders.as_ref().is_none_or(|folders| folders.iter().any(|folder| folder == name))
+        }).map(|(name, _)| *name).collect()
     }
     /// The position key of one of its streams.
     fn key(&self, sub: &str) -> String {
@@ -140,7 +182,7 @@ pub fn mailboxes_of(v: &Value) -> Vec<Mailbox> {
     if let Some(list) = v.get("mailboxes").and_then(|m| m.as_array()) {
         return list.iter().filter_map(Mailbox::parse).collect();
     }
-    v.get("mailbox").and_then(|m| m.as_str()).map(|m| m.trim().to_lowercase()).filter(|m| !m.is_empty()).map(|address| vec![Mailbox { address, kind: Kind::User, group_id: None, bare_ids: true }]).unwrap_or_default()
+    v.get("mailbox").and_then(|m| m.as_str()).map(|m| m.trim().to_lowercase()).filter(|m| !m.is_empty()).map(|address| vec![Mailbox::new(address, Kind::User, None, true)]).unwrap_or_default()
 }
 
 /// How the connector gets its tokens.
@@ -714,7 +756,7 @@ impl MailPuller {
         let stop = |e: GErr| ("unreachable", format!("{} could not be checked: {}", address, e.words()));
         let mut denied = false;
         match self.get(entity, s, &format!("{}/mailFolders/inbox?$select=id", s.user_path(&address))) {
-            Ok(_) => return Ok(Mailbox { address, kind: Kind::User, group_id: None, bare_ids: false }),
+            Ok(_) => return Ok(Mailbox::new(address, Kind::User, None, false)),
             Err(GErr::Status(403, _)) => denied = true,
             Err(GErr::Status(400 | 404, _)) => {}
             Err(e) if e.stops_pull() => return Err(stop(e)),
@@ -736,7 +778,7 @@ impl MailPuller {
         };
         if let Some(id) = found {
             return match self.get(entity, s, &format!("{}/conversations?$top=1", s.group_path(&id))) {
-                Ok(_) => Ok(Mailbox { address, kind: Kind::Group, group_id: Some(id), bare_ids: false }),
+                Ok(_) => Ok(Mailbox::new(address, Kind::Group, Some(id), false)),
                 Err(GErr::Status(403, _)) => Err(needs_admin()),
                 Err(e) => Err(("unreadable", format!("{} is a group, but its conversations could not be read ({})", address, e.words()))),
             };
@@ -819,18 +861,32 @@ impl MailPuller {
         facts.insert("mailbox".into(), json!(mb.address));
         facts.insert("mailboxes".into(), json!(mb.address));
         if filed(&id) {
-            return Ok(Change::Upsert { id, facts });
+            return Ok(mb.upsert(id, facts, None));
         }
-        if m.get("hasAttachments").and_then(|h| h.as_bool()) == Some(true) {
+        let has_attachments = m["hasAttachments"].as_bool() == Some(true);
+        self.mail_change(mb, id, facts, has_attachments.then(|| {
             let base = format!("{}/messages/{}/attachments", s.user_path(&mb.address), keelson_core::path_encode(&raw));
-            let (files, names) = self.attachments(entity, s, &base, false)?;
-            facts.insert("attachments".into(), Value::Array(files));
-            facts.insert("attachment_names".into(), if names.is_empty() { Value::Null } else { json!(names.join(", ")) });
+            (entity, s, base, false)
+        }))
+    }
+
+    fn mail_change(&self, mb: &Mailbox, id: String, mut facts: Map<String, Value>, attachments: Option<(&str, &Settings, String, bool)>) -> Result<Change, GErr> {
+        let mut names = None;
+        let mut attachment_error = None;
+        if let Some((entity, settings, base, post)) = attachments {
+            match self.attachments(entity, settings, &base, post, &mut names) {
+                Ok(files) => { facts.insert("attachments".into(), Value::Array(files)); }
+                Err(e) if mb.known_only() && !e.stops_pull() => { attachment_error = Some(e.words()); }
+                Err(e) => return Err(e),
+            }
         } else {
             facts.insert("attachments".into(), Value::Null);
-            facts.insert("attachment_names".into(), Value::Null);
+            names = Some(vec![]);
         }
-        Ok(Change::Upsert { id, facts })
+        if let Some(names) = names {
+            facts.insert("attachment_names".into(), if names.is_empty() { Value::Null } else { json!(names.join(", ")) });
+        }
+        Ok(mb.upsert(id, facts, attachment_error))
     }
 
     /// The file attachments kept (up to 25 MB each, not inline), and the names of all.
@@ -841,7 +897,8 @@ impl MailPuller {
     /// its bytes are read there. A post's file that still cannot be read is
     /// named only: the mail is kept without it, since nothing a retry does
     /// would change the answer.
-    fn attachments(&self, entity: &str, s: &Settings, base: &str, post: bool) -> Result<(Vec<Value>, Vec<String>), GErr> {
+    fn attachments(&self, entity: &str, s: &Settings, base: &str, post: bool, names: &mut Option<Vec<String>>) -> Result<Vec<Value>, GErr> {
+        let name_of = |a: &Value| a.get("name").and_then(Value::as_str).unwrap_or("attachment").to_string();
         // A post's list is refused as a sub-resource (403) and served as an expansion of the
         // post, to the same caller (measured by the previous portal; seen again on 2026-12-04).
         // The inner $select keeps the bytes out of the list.
@@ -849,17 +906,20 @@ impl MailPuller {
             let post_url = base.trim_end_matches("/attachments");
             match self.get(entity, s, &format!("{}?$select=id&$expand=attachments($select=id,name,contentType,size,isInline)", post_url)) {
                 Ok(p) => json!({"value": p.get("attachments").cloned().unwrap_or(json!([]))}),
-                Err(GErr::Status(403, _)) => return Ok((vec![], vec![])),
+                Err(GErr::Status(403, _)) => {
+                    *names = Some(vec![]);
+                    return Ok(vec![]);
+                }
                 Err(e) => return Err(e),
             }
         } else {
             self.get(entity, s, &format!("{}?$select=id,name,contentType,size,isInline", base))?
         };
         let mut files = vec![];
-        let mut names = vec![];
-        for a in list.get("value").and_then(|v| v.as_array()).into_iter().flatten() {
-            let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("attachment").to_string();
-            names.push(name.clone());
+        let entries = list.get("value").and_then(Value::as_array).into_iter().flatten();
+        *names = Some(entries.clone().map(name_of).collect());
+        for a in entries {
+            let name = name_of(a);
             let kind = a.get("@odata.type").and_then(|t| t.as_str()).unwrap_or("");
             let inline = a.get("isInline").and_then(|i| i.as_bool()) == Some(true);
             let size = a.get("size").and_then(|n| n.as_u64()).unwrap_or(0);
@@ -882,7 +942,7 @@ impl MailPuller {
             let mime = a.get("contentType").and_then(|c| c.as_str()).filter(|c| !c.is_empty()).unwrap_or("application/octet-stream");
             files.push(json!({"name": name, "mime": mime, "data": data}));
         }
-        Ok((files, names))
+        Ok(files)
     }
 
     fn by_id_url(&self, s: &Settings, mb: &Mailbox, raw: &str) -> String {
@@ -892,7 +952,7 @@ impl MailPuller {
 
     /// A message looked up by its id (a retry, or `@removed` in a folder's
     /// delta): gone or in Deleted Items is a removal; anywhere else, its facts.
-    fn by_id(&self, entity: &str, s: &Settings, mb: &Mailbox, raw: &str, filed: Filed) -> Result<Change, GErr> {
+    fn by_id(&self, entity: &str, s: &Settings, mb: &Mailbox, raw: &str, selected: &[&str], filed: Filed) -> Result<Change, GErr> {
         let id = mb.pid(raw);
         let m = match self.get(entity, s, &self.by_id_url(s, mb, raw)) {
             Ok(m) => m,
@@ -912,17 +972,20 @@ impl MailPuller {
                 return Ok(Change::Remove { id });
             }
         }
-        let folder = if !sent.is_empty() && parent == sent { "sentitems" } else { "inbox" };
+        let (name, folder) = if !sent.is_empty() && parent == sent { ("sent", "sentitems") } else { ("inbox", "inbox") };
+        if mb.folders.is_some() && !selected.contains(&name) {
+            return Ok(Change::Skip { id });
+        }
         self.message(entity, s, mb, folder, &m, true, filed)
     }
 
     /// One page of one folder's delta.
-    fn user_page(&self, entity: &str, s: &Settings, mb: &Mailbox, folder: &str, url: &str, filed: Filed) -> Result<(Vec<Change>, String, bool), GErr> {
+    fn user_page(&self, entity: &str, s: &Settings, mb: &Mailbox, folder: &str, url: &str, selected: &[&str], filed: Filed) -> Result<(Vec<Change>, String, bool), GErr> {
         let page = self.get(entity, s, url)?;
         let mut changes = vec![];
         for m in page.get("value").and_then(|v| v.as_array()).into_iter().flatten() {
             let Some(raw) = m.get("id").and_then(|i| i.as_str()) else { continue };
-            let r = if m.get("@removed").is_some() { self.by_id(entity, s, mb, raw, filed) } else { self.message(entity, s, mb, folder, m, false, filed) };
+            let r = if m.get("@removed").is_some() { self.by_id(entity, s, mb, raw, selected, filed) } else { self.message(entity, s, mb, folder, m, false, filed) };
             changes.push(item_change(&mb.pid(raw), r)?);
         }
         match (page.get("@odata.nextLink").and_then(|l| l.as_str()), page.get("@odata.deltaLink").and_then(|l| l.as_str())) {
@@ -967,7 +1030,8 @@ impl MailPuller {
                 floor = threads.last().and_then(|t| t.get("lastDeliveredDateTime").and_then(|d| d.as_str()).and_then(keelson_expr::normalize_datetime));
             }
         }
-        // their posts at or after the watermark (inclusive: a re-read is harmless, a skip is not)
+        // Their posts at or after the watermark. A filtered mailbox can pass its
+        // last post without classifying it again. Failed reads still retry by id.
         let mut posts: Vec<(String, String, Value, Value)> = vec![];
         for t in &threads {
             let tid = t.get("id").and_then(|i| i.as_str()).unwrap_or_default();
@@ -977,7 +1041,9 @@ impl MailPuller {
                 for p in page.get("value").and_then(|v| v.as_array()).into_iter().flatten() {
                     let at = p.get("receivedDateTime").and_then(|d| d.as_str()).and_then(keelson_expr::normalize_datetime).unwrap_or_default();
                     let pid = p.get("id").and_then(|i| i.as_str()).unwrap_or_default().to_string();
-                    if (at.as_str(), pid.as_str()) >= (wm_at.as_str(), wm_id.as_str()) {
+                    let post_position = (at.as_str(), pid.as_str());
+                    let watermark = (wm_at.as_str(), wm_id.as_str());
+                    if post_position > watermark || (post_position == watermark && !mb.known_only()) {
                         posts.push((at, pid, p.clone(), t.clone()));
                     }
                 }
@@ -1021,20 +1087,15 @@ impl MailPuller {
         let ours = facts.get("from").and_then(|f| f.as_str()).is_some_and(|f| !domain(f).is_empty() && domain(f) == domain(&mb.address));
         facts.insert("direction".into(), json!(if ours { "OUT" } else { "IN" }));
         if filed(id) {
-            return Ok(Change::Upsert { id: id.to_string(), facts });
+            return Ok(mb.upsert(id.to_string(), facts, None));
         }
-        if p.get("hasAttachments").and_then(|h| h.as_bool()) == Some(true) {
+        let has_attachments = p["hasAttachments"].as_bool() == Some(true);
+        self.mail_change(mb, id.to_string(), facts, has_attachments.then(|| {
             let tid = t.get("id").and_then(|i| i.as_str()).unwrap_or_default();
             let pid = p.get("id").and_then(|i| i.as_str()).unwrap_or_default();
             let base = format!("{}/threads/{}/posts/{}/attachments", s.group_path(gid), keelson_core::path_encode(tid), keelson_core::path_encode(pid));
-            let (files, names) = self.attachments(entity, s, &base, true)?;
-            facts.insert("attachments".into(), Value::Array(files));
-            facts.insert("attachment_names".into(), if names.is_empty() { Value::Null } else { json!(names.join(", ")) });
-        } else {
-            facts.insert("attachments".into(), Value::Null);
-            facts.insert("attachment_names".into(), Value::Null);
-        }
-        Ok(Change::Upsert { id: id.to_string(), facts })
+            (entity, s, base, true)
+        }))
     }
 
     /// A group post asked for again by its id (`<thread>|<post>`).
@@ -1408,11 +1469,13 @@ pub(crate) fn post_facts(t: &Value, p: &Value) -> Map<String, Value> {
 
 /// The streams of an entity: each user mailbox's folders, each group.
 fn streams<'a>(s: &'a Settings, options: &Map<String, Value>) -> Vec<(&'a Mailbox, &'static str)> {
-    let folders = mail::folders(options);
     let mut out = vec![];
     for mb in &s.mailboxes {
         match mb.kind {
-            Kind::User => out.extend(folders.iter().map(|f| (mb, *f))),
+            Kind::User => {
+                let folders = mb.effective_folders(options);
+                out.extend(mail::FOLDERS.iter().filter(|(name, _)| folders.contains(name)).map(|(_, graph)| (mb, *graph)));
+            }
             Kind::Group => out.push((mb, "group")),
         }
     }
@@ -1431,9 +1494,15 @@ impl Puller for MailPuller {
     fn next(&self, entity: &str, options: &Map<String, Value>, position: &BTreeMap<String, String>, filed: Filed) -> Result<Batch, String> {
         let s = self.settings(entity)?;
         let start = s.start_date.as_deref().and_then(start_time).ok_or_else(|| format!("{} has no start date: no mail is read until one is set", entity))?;
-        let list = streams(&s, options);
-        if list.is_empty() {
+        if s.mailboxes.is_empty() {
             return Err(format!("{} has no mailbox chosen", entity));
+        }
+        let missing_known = |mb: &Mailbox| mb.known_only() && !options.contains_key("known");
+        let mut pos: BTreeMap<_, _> = s.mailboxes.iter().filter(|mb| missing_known(mb))
+            .map(|mb| (format!("{}.error", mb.address), KNOWN_REQUIRED.into())).collect();
+        let list: Vec<_> = streams(&s, options).into_iter().filter(|(mb, _)| !missing_known(mb)).collect();
+        if list.is_empty() {
+            return Ok(Batch { position: pos, ..Batch::default() });
         }
         let keys: Vec<String> = list.iter().map(|(mb, sub)| mb.key(sub)).collect();
         let state = |k: &str| position.get(&format!("{}.state", k)).map(String::as_str);
@@ -1459,11 +1528,10 @@ impl Puller for MailPuller {
                 if !url.starts_with(&format!("{}/", s.graph())) {
                     return Err(format!("the saved link for {} does not lead to Microsoft Graph; clear the position to start again", key));
                 }
-                self.user_page(entity, &s, mb, sub, &url, filed)
+                self.user_page(entity, &s, mb, sub, &url, &mb.effective_folders(options), filed)
             }
             Kind::Group => self.group_page(entity, &s, mb, &saved, filed),
         };
-        let mut pos = BTreeMap::new();
         let paging = match read {
             Ok((changes, link, paging)) => {
                 pos.insert(key.clone(), link);
@@ -1488,7 +1556,7 @@ impl Puller for MailPuller {
         Ok(Batch { changes: vec![], position: pos, more: unread || keys.last() != Some(key) })
     }
 
-    fn fetch(&self, entity: &str, _options: &Map<String, Value>, ids: &[String], filed: Filed) -> Result<Vec<Change>, String> {
+    fn fetch(&self, entity: &str, options: &Map<String, Value>, ids: &[String], filed: Filed) -> Result<Vec<Change>, String> {
         let s = self.settings(entity)?;
         let mut out = vec![];
         for id in ids {
@@ -1497,8 +1565,11 @@ impl Puller for MailPuller {
                 out.push(Change::Failed { id: id.clone(), error: "its mailbox is no longer chosen".into() });
                 continue;
             };
+            if mb.known_only() && !options.contains_key("known") {
+                continue;
+            }
             let r = match mb.kind {
-                Kind::User => self.by_id(entity, &s, mb, raw, filed),
+                Kind::User => self.by_id(entity, &s, mb, raw, &mb.effective_folders(options), filed),
                 Kind::Group => self.group_by_id(entity, &s, mb, raw, filed),
             };
             out.push(item_change(id, r).map_err(|e| e.words())?);

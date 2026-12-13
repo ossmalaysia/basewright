@@ -43,6 +43,32 @@ that the connector cannot always fill, and a connector entity that is numbered, 
 entity, or has a lifecycle that locks a `from:` field. An automation cannot create a connector
 entity's record or set a `from:` field.
 
+### Keep only mail with known customers
+
+The optional `source.known` block names the records that identify known customers. For example,
+the following source uses contact email addresses and a list of special domains.
+
+```yaml
+source:
+  connector: microsoft365.mail
+  folders: [inbox, sent]
+  known:
+    emails: { entity: Contact, field: email }
+    ignore_domains: { entity: MailDomain, field: domain, where: "kind == 'OURS'" }
+    exact_only_domains: { entity: MailDomain, field: domain, where: "kind == 'FREE_MAIL'" }
+```
+
+`emails` is required. The two domain lists are optional. Each list names an entity and a stored
+text or email field. An optional `where` expression selects that entity's rows. The contract
+validator checks the list definitions and expressions. Each sync run reads the lists once.
+
+When a mailbox has **Keep only mail with known customers** on, a new message needs a match in
+From, To or Cc. Addresses and domains are trimmed and lowercased. An ignored domain never counts,
+even for a listed address. An exact-only domain counts for a listed address. Other domains count
+if any listed email has that exact domain. A skipped message leaves no record, attachment or
+connector item, and the sync position advances past it. Existing mail still syncs normally, and a
+copy that matches an existing record still adds its mailbox to that record.
+
 ### The facts of `microsoft365.mail`
 
 | Fact | Field type | What it holds |
@@ -192,8 +218,23 @@ group's watermark, which hold no secret) is kept with the status.
 Settings > Connectors (build scope and up can read it; only an owner can change settings, check or
 sync) shows, for each connector entity: whether it syncs and, if not, why in plain words (not set
 up, settings incomplete, no start date, turned off, or the server cannot sync); the last sync and
-the next; the counts of the last run and the totals (new, updated, unchanged, removed, failed); the
+the next; the counts of the last run (including skipped items); the totals; the
 last error; the items that failed with their errors; and a banner while a run is in progress.
+
+Next to each reading mailbox the owner can set **Keep only mail with known customers**. User
+mailboxes also have a **Read** choice for Inbox, Sent Items, or both, limited to the folders the
+contract allows. Groups read one stream of posts. Existing mailboxes inherit the contract's folders
+and have the switch off when those settings are absent. Newly chosen user mailboxes default to
+on, and groups default to off. The switch requires `source.known`. Without it, the UI adds new
+mailboxes with the switch off. If the contract loses its known-customer list while the switch is
+on, sync pauses that mailbox and shows its error without advancing its position.
+
+The settings API accepts mailbox addresses or entries such as
+`{"address":"shared@example.test","folders":["sent"],"known_only":true}` in `mailboxes`. An
+address alone keeps settings for a mailbox that stays chosen. Leave out `folders` to preserve
+its current choice, or send `null` to inherit the contract's folders. An explicit list is
+intersected with the contract's list. An empty list reads no folders. For a new user mailbox on
+a contract without `source.known`, send `"known_only":false` explicitly.
 
 Admins get a notification, in the app and as a push on each device where they turned
 notifications on (linking to `#/Connectors`), when:

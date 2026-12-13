@@ -50,6 +50,25 @@ entities:
       customer: { type: ref, entity: Customer }
 "#;
 
+pub(crate) fn known_contract() -> String {
+    let mail = r#"    source:
+      connector: microsoft365.mail
+      folders: [inbox, sent]
+      known:
+        emails: { entity: Contact, field: email }
+        ignore_domains: { entity: MailDomain, field: domain, where: "kind == 'OURS'" }
+        exact_only_domains: { entity: MailDomain, field: domain, where: "kind == 'FREE_MAIL'" }"#;
+    CONTRACT.replace("    source: { connector: microsoft365.mail, folders: [inbox, sent] }", mail) + r#"
+  Contact:
+    fields:
+      email: { type: text }
+  MailDomain:
+    fields:
+      domain: { type: text }
+      kind: { type: enum, values: [OURS, FREE_MAIL, NOT_A_CUSTOMER, FORM_SERVICE] }
+"#
+}
+
 // ---- the stand-in for Microsoft
 
 /// One request the stand-in received.
@@ -451,7 +470,11 @@ pub(crate) fn removed_entry(id: &str) -> Value {
 }
 
 pub(crate) fn app() -> App {
-    let (db, contract) = open(CONTRACT);
+    app_with_contract(CONTRACT)
+}
+
+fn app_with_contract(source: &str) -> App {
+    let (db, contract) = open(source);
     #[derive(Default)]
     struct Mem(RefCell<HashMap<String, Vec<u8>>>);
     impl keelson_core::files::FileStore for Mem {
@@ -473,8 +496,9 @@ pub(crate) fn app() -> App {
 /// Pulls until the puller says nothing more is waiting.
 pub(crate) fn sync(app: &App, p: &MailPuller) -> Result<Report, String> {
     let mut all = Report::default();
+    let mut run = connectors::PullRun::new(app, "Mail", p);
     for _ in 0..20 {
-        let (r, more) = connectors::pull_with(app, "Mail", p).map_err(|e| e.2)?;
+        let (r, more) = run.pull().map_err(|e| e.2)?;
         all.add(r);
         if !more {
             return Ok(all);
@@ -507,6 +531,141 @@ pub(crate) fn mailbox(s: &Stub) {
 }
 
 // ---- syncing
+
+#[test]
+fn a_sent_only_mailbox_skips_inbox_even_when_delta_reports_a_move() {
+    let s = stub();
+    mailbox(&s);
+    let moved = s.message("moved", "inbox", "Moved from Sent Items");
+    s.page("sent-d1", vec![removed_entry(moved["id"].as_str().unwrap())], None, Some("sent-d2"));
+    let mut settings = s.settings();
+    settings["mailboxes"] = json!([{"address": MAILBOX, "folders": ["sent"], "bare_ids": true}]);
+    let p = MailPuller::with_settings(settings);
+    let app = app();
+    assert_eq!(sync(&app, &p).unwrap().created, 1);
+    assert_eq!(mail(&app, "m-3")["direction"], "OUT");
+    assert_eq!(sync(&app, &p).unwrap().skipped, 1);
+    assert_eq!(mails(&app), 1);
+    assert!(connectors::item(&app.db, "Mail", "moved").unwrap().is_none());
+    assert!(!s.seen().iter().any(|r| r.url.contains("/mailFolders/inbox/")));
+}
+
+fn create(app: &App, entity: &str, value: Value) {
+    handle(&app.db, &app.contract, &root(), "POST", &format!("/api/v1/records/{entity}"), &value.to_string()).unwrap();
+}
+
+#[test]
+fn known_only_uses_a_run_snapshot_and_keeps_no_record_item_or_file_for_skipped_mail() {
+    use connectors::{testing, Batch, Change};
+
+    let app = app_with_contract(&known_contract());
+    for email in ["  Ana.Buyer@Example.Test  ", "private@free.test", "employee@ours.test"] {
+        create(&app, "Contact", json!({"email": email}));
+    }
+    for (domain, kind) in [(" OURS.TEST ", "OURS"), ("Free.Test", "FREE_MAIL"), ("example.test", "NOT_A_CUSTOMER")] {
+        create(&app, "MailDomain", json!({"domain": domain, "kind": kind}));
+    }
+    let message = |id: &str, from: &str, cc: &str, files: Value| Change::KnownOnly {
+        id: id.into(),
+        facts: json!({"subject": id, "from": from, "to": "inbox@ours.test, unknown@other.test", "cc": cc,
+            "mailbox": MAILBOX, "at": "2026-11-30T01:00:00Z", "attachments": files}).as_object().unwrap().clone(),
+        attachment_error: None,
+    };
+    let changes = vec![
+        message("exact", "ANA.BUYER@example.test", "unknown@other.test", Value::Null),
+        message("domain", "new-person@example.test", "unknown@other.test", Value::Null),
+        message("free-exact", "unknown@other.test", "unknown@other.test; PRIVATE@FREE.TEST ", Value::Null),
+        message("free-other", "other@free.test", "unknown@other.test", Value::Null),
+        message("ours", "employee@ours.test", "unknown@other.test", Value::Null),
+        message("ours-other", "support@ours.test", "unknown@other.test", Value::Null),
+        message("unknown", "unknown@other.test", "unknown@other.test", json!([
+            {"name": "ignored.txt", "mime": "text/plain", "data": "aWdub3JlZA=="}
+        ])),
+    ];
+    connectors::apply(&app, "Mail", &[Change::Failed { id: "unknown".into(), error: "previous error".into() }]).unwrap();
+    testing::queue_fetch(vec![changes.last().unwrap().clone()]);
+    testing::queue(Ok(Batch { changes: changes.into_iter().take(6).collect(), more: true, ..Batch::default() }));
+    testing::queue(Ok(Batch {
+        changes: vec![message("late-contact", "late@late.test", "unknown@other.test", Value::Null)],
+        position: [("inbox".into(), "delta".into())].into(),
+        more: false,
+    }));
+    let mut run = connectors::PullRun::new(&app, "Mail", &testing::PULLER);
+    let (first, more) = run.pull().unwrap();
+    assert!(more);
+    assert_eq!((first.created, first.skipped, first.failed.len()), (3, 4, 0));
+    create(&app, "Contact", json!({"email": "late@late.test"}));
+    let (second, more) = run.pull().unwrap();
+    assert!(!more);
+    assert_eq!((second.created, second.skipped, second.failed.len()), (0, 1, 0));
+    assert_eq!(mails(&app), 3);
+    for id in ["exact", "domain", "free-exact"] {
+        assert_eq!(mail(&app, id)["subject"], id);
+    }
+    for id in ["free-other", "ours", "ours-other", "unknown", "late-contact"] {
+        assert!(connectors::item(&app.db, "Mail", id).unwrap().is_none(), "{id}");
+    }
+    assert_eq!(app.db.query_row("SELECT COUNT(*) FROM _files", params![], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(connectors::position(&app.db, "Mail").unwrap()["inbox"], "delta");
+    assert!(connectors::failed_ids(&app.db, "Mail", 20).unwrap().is_empty());
+}
+
+#[test]
+fn a_known_only_copy_joins_existing_mail_even_when_its_addresses_are_unknown() {
+    use connectors::Change;
+
+    let app = app_with_contract(&known_contract());
+    let other = "other@example.test";
+    let facts = |mailbox: &str, subject: &str| json!({
+        "from": "unknown@other.test", "at": "2026-11-30T01:00:00Z", "subject": subject,
+        "mailbox": mailbox, "mailboxes": mailbox, "attachment_names": null
+    }).as_object().unwrap().clone();
+    let id = format!("{other}|alias");
+    let report = connectors::apply(&app, "Mail", &[
+        Change::Upsert { id: "primary".into(), facts: facts(MAILBOX, "Original") },
+        Change::KnownOnly { id: id.clone(), facts: facts(other, "Original"), attachment_error: None },
+    ]).unwrap();
+    assert_eq!((report.created, report.updated, report.skipped), (1, 1, 0));
+    let saved = mail(&app, "primary");
+    assert!(connectors::item(&app.db, "Mail", &id).unwrap().unwrap().alias);
+    assert_eq!(mail(&app, &id)["id"], saved["id"]);
+    assert_eq!(saved["inboxes"], format!("{MAILBOX}, {other}"));
+
+    let report = connectors::apply(&app, "Mail", &[Change::KnownOnly {
+        id: "primary".into(), facts: facts(MAILBOX, "Changed at source"), attachment_error: None
+    }]).unwrap();
+    assert_eq!((report.created, report.updated, report.skipped), (0, 1, 0));
+    assert_eq!(mail(&app, "primary")["id"], saved["id"]);
+    assert_eq!(mail(&app, "primary")["subject"], "Changed at source");
+}
+
+#[test]
+fn missing_known_configuration_reports_a_mailbox_error_and_keeps_its_cursor() {
+    let app = app();
+    let settings = json!({"auth": "signin", "signin_client_id": "test-client", "start_date": "2026-11-01",
+        "mailboxes": [{"address": MAILBOX, "bare_ids": true, "known_only": true}]});
+    let report = sync(&app, &MailPuller::with_settings(settings)).unwrap();
+    assert_eq!(report.created, 0);
+    assert_eq!(mails(&app), 0);
+    let position = connectors::position(&app.db, "Mail").unwrap();
+    assert_eq!(position[&format!("{MAILBOX}.error")], connectors::KNOWN_REQUIRED);
+    assert!(!position.contains_key("inbox"));
+}
+
+#[test]
+fn known_contract_validates_list_entities_fields_and_conditions() {
+    let contract = known_contract();
+    assert!(keelson_core::changes::parse_and_check(&contract).is_ok());
+    for (before, after, error) in [
+        ("entity: Contact", "entity: Missing", "Mail.source.known.emails.entity: unknown entity `Missing`"),
+        ("field: email", "field: missing", "Mail.source.known.emails.field: unknown field `Contact.missing`"),
+        ("kind == 'OURS'", "kind == (", "Mail.source.known.ignore_domains.where:"),
+        ("kind == 'FREE_MAIL'", "typo == 'FREE_MAIL'", "Mail.source.known.exact_only_domains.where: unknown field `MailDomain.typo`"),
+    ] {
+        let err = keelson_core::changes::parse_and_check(&contract.replace(before, after)).unwrap_err().join("\n");
+        assert!(err.contains(error), "{err}");
+    }
+}
 
 #[test]
 fn a_first_sync_reads_both_folders_page_by_page_and_a_second_writes_nothing() {

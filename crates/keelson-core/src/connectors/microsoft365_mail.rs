@@ -58,6 +58,9 @@ impl Connector for Description {
     fn facts(&self) -> &'static [Fact] {
         &FACTS
     }
+    fn address_facts(&self) -> &'static [&'static str] {
+        &["from", "to", "cc"]
+    }
     fn same_item_key(&self, facts: &Map<String, Value>) -> Option<String> {
         let text = |name| facts.get(name).and_then(Value::as_str);
         let from = text("from")?.to_lowercase();

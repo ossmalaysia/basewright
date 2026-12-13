@@ -389,6 +389,23 @@ fields. On an entity with `send:`, `from:` can also map the send results `error`
 and `internet_message_id`. `to:` maps stored or computed fields to send inputs and requires
 `send:`. See [Connectors](connectors.md) for the fact types.
 
+`source.known` is an optional address filter for connectors that declare address facts. Its
+`emails` selector and optional `ignore_domains` and `exact_only_domains` selectors each name an
+`entity` and stored text or email `field`, with an optional row `where` expression. The contract
+validates these references and expressions. The sync run snapshots the lists. It compares
+trimmed, lowercased addresses from From, To and Cc for Microsoft 365 mail. Ignored domains never
+match. Exact-only domains require an exact email match. Other domains can match the exact domain
+of any listed email.
+
+Microsoft 365 mailboxes store optional `folders` and `known_only` settings. A user mailbox reads
+the intersection of its selection and `source.folders`, or inherits the contract when no choice
+is saved. A group reads one stream. An absent `known_only` is false. When a mailbox is newly
+chosen, the settings API defaults the switch to true for a user mailbox and false for a group.
+Saving true requires `source.known`. If it is missing at sync time, that mailbox reports an
+error and keeps its position. Filtering applies only to new records. A skipped item stores no
+record, file or connector item, and the position advances. Matching copies can still join an
+existing record as aliases.
+
 Microsoft 365 mail copies in different mailboxes share one record when their fingerprints
 match. A full read supplies the fingerprint from the lowercased sender address, `at` timestamp,
 trimmed lowercase subject, and sorted lowercase attachment names. The fingerprint is

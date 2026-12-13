@@ -943,6 +943,11 @@ fn ui_connectors_page_follows_the_backups_pattern() {
     assert!(page.contains("'Connected as '") && page.contains("label:'Disconnect'") && page.contains("kindLabel"));
     assert!(page.contains("An administrator must sign in once") && page.contains("signIn(true,adminBtn)"), "a group: the administrator sign-in, offered");
     assert!(page.contains("Shared mailboxes cannot be listed by Microsoft; type the address."));
+    for label in ["Inbox and Sent Items", "Sent Items only", "Inbox only", "Keep only mail with known customers", "Other mail is skipped and never stored."] {
+        assert!(page.contains(label), "missing mailbox control text: {label}");
+    }
+    assert!(page.contains("m.kind==='user'?ui.select") && page.contains("c0.mail_folders"));
+    assert!(page.contains("label:'Save mailbox settings'") && page.contains("{mailboxes:list}"));
     assert!(page.contains("Sign-in client ID") && page.contains("signin_client_id"), "the operator's own client id, under Advanced");
     assert!(UI.contains(".signin-code{"), "the code is large");
     // a saved secret is never shown, and a blank one is not sent (the server keeps the saved one)

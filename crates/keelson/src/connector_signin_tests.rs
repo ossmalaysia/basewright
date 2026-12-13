@@ -69,9 +69,13 @@ impl Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_contract(CONTRACT)
+}
+
+fn fixture_with_contract(contract: &str) -> Fixture {
     let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
     let contract_path = tmp.0.join("contract.yaml");
-    fs::write(&contract_path, CONTRACT).unwrap();
+    fs::write(&contract_path, contract).unwrap();
     let db = tmp.0.join("keelson.db");
     let app = crate::open_app(contract_path.to_str().unwrap(), db.to_str().unwrap()).unwrap();
     app.db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES ('admin', 'owner', '', '', 1, '2026-01-01')", keelson_core::params![]).unwrap();
@@ -345,7 +349,7 @@ fn the_server_verifies_each_chosen_mailbox_and_a_group_needs_an_administrator() 
         w.groups.push(json!({"id": "g-1", "mail": TEAM}));
         w.group_denied = true;
     }
-    let f = fixture();
+    let f = fixture_with_contract(&crate::connector_m365_tests::known_contract());
     f.write(&s, json!({}));
     s.w().device.push_back("ok".into());
     f.call("connect", json!({})).unwrap();
@@ -360,7 +364,10 @@ fn the_server_verifies_each_chosen_mailbox_and_a_group_needs_an_administrator() 
     let e = f.call("settings", json!({"mailboxes": [MAILBOX, TEAM]})).unwrap_err();
     assert_eq!((e.0, e.1), (422, "needs_admin"));
     assert!(f.file().get("mailboxes").is_none(), "nothing saved");
-    f.call("settings", json!({"mailboxes": [MAILBOX, {"address": OTHER}]})).unwrap();
+    let saved = f.call("settings", json!({"mailboxes": [MAILBOX, {"address": OTHER}]})).unwrap();
+    assert_eq!(saved["mailboxes"][0]["known_only"], true);
+    assert_eq!(saved["mailboxes"][1]["known_only"], true);
+    assert!(f.file()["mailboxes"][0].get("folders").is_none());
     assert_eq!(f.status()["mailboxes"].as_array().unwrap().len(), 2);
     // the administrator signs in with the group permissions
     s.w().group_denied = false;
@@ -373,6 +380,21 @@ fn the_server_verifies_each_chosen_mailbox_and_a_group_needs_an_administrator() 
     let saved = f.call("settings", json!({"mailboxes": [MAILBOX, OTHER, TEAM]})).unwrap();
     let kinds: Vec<&str> = saved["mailboxes"].as_array().unwrap().iter().map(|m| m["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["user", "user", "group"]);
+    assert_eq!(saved["mailboxes"][2]["known_only"], false);
+    assert!(saved["mailboxes"][2].get("effective_folders").is_none());
+    f.call("settings", json!({"mailboxes": [
+        {"address": MAILBOX, "folders": ["sent"], "known_only": false}, OTHER,
+        {"address": TEAM, "folders": ["inbox"], "known_only": true}
+    ]})).unwrap();
+    let saved = f.call("settings", json!({"mailboxes": [MAILBOX, OTHER, TEAM]})).unwrap();
+    let status = f.status();
+    assert_eq!(saved["mailboxes"], status["mailboxes"]);
+    assert_eq!(status["mailboxes"][0]["folders"], json!(["sent"]));
+    assert_eq!(status["mailboxes"][0]["effective_folders"], json!(["sent"]));
+    assert_eq!(status["mailboxes"][0]["known_only"], false);
+    assert_eq!(status["mailboxes"][1]["known_only"], true);
+    assert_eq!(status["mailboxes"][2]["known_only"], true);
+    assert!(f.file()["mailboxes"][2].get("folders").is_none());
     assert_eq!(f.m.connect_state("Mail")["group_access"], true);
     // a group chosen while the sign-in lacks group access: the state says an administrator is needed
     m365::write_token(&f.tmp.0, "Mail", &json!({"refresh_token": "rt-9", "scopes": m365::BASE_SCOPES, "account": {"name": "Ana Owner"}})).unwrap();
@@ -561,7 +583,7 @@ fn the_cli_signs_in_and_saves_the_mailboxes() {
     let s = stub();
     me(&s);
     s.w().other_users.push(OTHER.into());
-    let f = fixture();
+    let f = fixture_with_contract(&crate::connector_m365_tests::known_contract());
     f.write(&s, json!({}));
     s.w().device.extend(["pending".to_string(), "ok".to_string()]);
     let args: Vec<String> = ["connect", "Mail", "--mailbox", MAILBOX, "--mailbox", OTHER, "--contract", &f.contract_path(), "--db", &f.db_path()].iter().map(|x| x.to_string()).collect();

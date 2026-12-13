@@ -80,6 +80,38 @@ fn full_settings() -> Value {
     json!({"tenant_id": "tenant-1", "client_id": "client-1", "client_secret": SECRET, "mailbox": MAILBOX, "start_date": "2026-11-01", "enabled": true})
 }
 
+#[test]
+fn mailbox_settings_validate_and_leave_legacy_defaults_in_place() {
+    let f = fixture();
+    f.set(full_settings());
+    let status = f.status();
+    assert_eq!(status["mailboxes"][0]["known_only"], false);
+    assert_eq!(status["mailboxes"][0]["effective_folders"], json!(["inbox", "sent"]));
+    assert!(status["mailboxes"][0].get("folders").is_none());
+
+    f.set(json!({"mailboxes": [MAILBOX]}));
+    let legacy = f.file();
+    assert!(legacy["mailboxes"][0].get("known_only").is_none());
+    assert!(legacy["mailboxes"][0].get("folders").is_none());
+    assert_eq!(legacy["mailboxes"][0]["bare_ids"], true);
+    for (entry, words) in [
+        (json!({"address": MAILBOX, "folders": ["archive"]}), "The mailbox folders must be Inbox or Sent Items."),
+        (json!({"address": MAILBOX, "known_only": "yes"}), "Keep only mail with known customers must be true or false."),
+        (json!({"address": MAILBOX, "known_only": true}), keelson_core::connectors::KNOWN_REQUIRED),
+    ] {
+        let error = f.m.update("Mail", &json!({"mailboxes": [entry]})).unwrap_err();
+        assert_eq!((error.0, error.1, error.2.as_str()), (400, "invalid_settings", words));
+        assert_eq!(f.file(), legacy);
+    }
+
+    fs::write(f.contract_path(), CONTRACT.replace("folders: [inbox, sent]", "folders: [inbox]")).unwrap();
+    let status = f.set(json!({"mailboxes": [{"address": MAILBOX, "folders": ["inbox", "sent"], "known_only": false}]}));
+    assert_eq!(status["mail_folders"], json!(["inbox"]));
+    assert_eq!(status["mailboxes"][0]["effective_folders"], json!(["inbox"]));
+    assert_eq!(f.file()["mailboxes"][0]["folders"], json!(["inbox", "sent"]));
+    assert_eq!(f.file()["mailboxes"][0]["known_only"], false);
+}
+
 /// Resets the test clock when a test ends.
 struct Clock;
 impl Drop for Clock {

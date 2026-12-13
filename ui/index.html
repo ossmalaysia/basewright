@@ -2235,7 +2235,7 @@ async function connectorsPage(){
  if(!s.connectors.length){page.append(ui.empty({title:'No connectors here.'}));return}
  const painters={};let polling=false;
  const tick=async()=>{if(polling)return;polling=true;try{for(let i=0;i<150&&active();i++){await new Promise(r=>setTimeout(r,i?3000:1500));if(!active())break;const r=await api('GET','/connectors');let busy=false;for(const c of r.connectors){if(painters[c.entity])painters[c.entity](c);if(c.running)busy=true}if(!busy)break}}catch(e){}finally{polling=false}};
- const counts=o=>o?o.created+' new, '+o.updated+' updated, '+(o.unchanged!=null?o.unchanged+' unchanged, ':'')+o.removed+' removed, '+o.failed+' failed':'';
+ const counts=o=>o?o.created+' new, '+o.updated+' updated, '+(o.unchanged!=null?o.unchanged+' unchanged, ':'')+o.removed+' removed, '+(o.skipped?o.skipped+' skipped, ':'')+o.failed+' failed':'';
  const step=(n,text,detail)=>ui.el('div','',[ui.el('p','field-label',n+'. '+text),ui.el('p','field-hint',detail)]);
  for(const c0 of s.connectors){
   const E=meta.entities[c0.entity],sends=!!E?.sends,sendOnly=sends&&!E?.source,path='/connectors/'+encodeURIComponent(c0.entity);
@@ -2244,6 +2244,7 @@ async function connectorsPage(){
   const part=(title,...kids)=>ui.card({title,body:kids});
   const log=()=>{if(sends)page.append(emailLog(c0.entity,path,active))};
   const run=(button,fn)=>ui.busy(button,async()=>{er.replaceChildren();try{await fn()}catch(e){if(active())er.append(ui.banner({tone:'danger',text:say(e.message)}))}});
+  const readCells=new Map(),readText=m=>m.error?'Cannot be read: '+say(m.error):m.last_success?when(m.last_success):'Not read yet';
   const paint=c=>{
    if(sendOnly){
     const ready=c.send_status?c.send_status==='ready':c.connected&&!c.reason;
@@ -2251,6 +2252,7 @@ async function connectorsPage(){
     status.replaceChildren(ui.el('p','field-hint','Last sent '+(c.last_sent?when(c.last_sent):'Never yet')),
      ...(c.reason?[ui.banner({tone:c.reconnect_needed?'danger':'warning',text:say(c.reason)})]:[]));return;
    }
+   for(const m of c.mailboxes||[]){const cell=readCells.get(m.address);if(cell)cell.textContent=readText(m)}
    const ready=c.syncs&&!c.reason;chip.replaceChildren(ui.chip({label:c.running?'Syncing now':ready?'Syncing':'Not syncing',tone:c.running?'info':ready?'success':'neutral',dot:true}));
    const rows=[];
    if(c.running)rows.push(ui.banner({tone:'info',text:'A sync is running now.'}));
@@ -2306,19 +2308,37 @@ async function connectorsPage(){
      rows.push(row(ui.el('p','field-hint',sendOnly?'Use a Microsoft account that may send from your mailboxes.':'Sign in as an account that can open the mailbox. Nothing secret is typed here: Microsoft gives this server a sign-in it renews by itself.')),row(go))}}
    conn.replaceChildren(...rows)};
   // ---- the mailboxes: chosen after signing in; each is checked before it is saved
+  const mailboxChoice=address=>!sendOnly&&c0.known_available===false&&!(c0.mailboxes||[]).some(m=>m.address===address.toLowerCase())?{address,known_only:false}:address;
   const paintBoxes=()=>{const chosen=(c0.mailboxes||[]).map(m=>m.address),rows=sendOnly?[]:[ui.el('h4','read-heading','Mailboxes')];
    if(!(c0.mailboxes||[]).length)rows.push(row(ui.el('p','field-hint','No mailbox chosen yet.')));
    const save=async(list,b)=>run(b,async()=>{await api('PUT',path+'/settings',{mailboxes:list});ui.toast('Mailboxes saved.');await reload()});
+   const allowed=c0.mail_folders||['inbox','sent'],folderOptions=[['inbox,sent','Inbox and Sent Items'],['sent','Sent Items only'],['inbox','Inbox only']].filter(([f])=>f.split(',').every(k=>allowed.includes(k)));
+   const edits=[];
    const boxRows=(c0.mailboxes||[]).map(m=>{const rm=ui.button({label:'Remove',size:'sm',kind:'danger-secondary'});rm.onclick=()=>save(chosen.filter(x=>x!==m.address),rm);
-    return{address:m.address,kind:ui.chip({label:kindLabel(m.kind),tone:m.kind==='group'?'info':'neutral'}),read:m.error?'Cannot be read: '+m.error:m.last_success?when(m.last_success):'Not read yet',act:rm}});
-   if(boxRows.length)rows.push(ui.table({columns:[['address','Mailbox'],['kind','Kind'],...(!sendOnly?[['read','Last read']]:[]),['act','Actions']].map(([key,title])=>({key,title})),rows:boxRows,empty:$('span'),cell:(r,c)=>r[c.key],cardsOnPhone:true}).el);
+    const options=ui.el('div','');
+    if(!sendOnly){const effective=(m.effective_folders||allowed).join(',');
+     const folders=m.kind==='user'?ui.select({options:folderOptions,value:effective,blank:!effective,blankLabel:'No folders selected'}):null;
+     if(folders)options.append(ui.field({label:'Read',control:folders}).el);
+     const hintId='ui-mail-hint-'+(++uiId),known=ui.checkbox({label:'Keep only mail with known customers',checked:!!m.known_only,disabled:c0.known_available===false&&!m.known_only});
+     known.control.setAttribute('aria-describedby',hintId);
+     options.append(known,ui.el('p','field-hint','Other mail is skipped and never stored.',{id:hintId}));
+     if(c0.known_available===false)options.append(ui.el('p','field-hint','This option needs a known-customer list in the app contract.'));
+     edits.push(()=>{const entry={address:m.address};
+      if(folders&&folders.control.value!==effective)entry.folders=folders.control.value?folders.control.value.split(','):[];
+      if(known.control.checked!==!!m.known_only)entry.known_only=known.control.checked;
+      return entry});
+    }
+    const read=ui.el('span','',readText(m));readCells.set(m.address,read);
+    return{address:m.address,kind:ui.chip({label:kindLabel(m.kind),tone:m.kind==='group'?'info':'neutral'}),read,options,act:rm}});
+   if(boxRows.length)rows.push(ui.table({columns:[['address','Mailbox'],['kind','Kind'],...(!sendOnly?[['read','Last read'],['options','Mail settings']]:[]),['act','Actions']].map(([key,title])=>({key,title})),rows:boxRows,empty:$('span'),cell:(r,c)=>r[c.key],cardsOnPhone:true}).el);
+   if(edits.length){const keep=ui.button({label:'Save mailbox settings',kind:'primary'});keep.onclick=()=>save(edits.map(edit=>edit()),keep);rows.push(row(keep))}
    const pick=ui.el('div',''),open=ui.button({label:'Choose mailboxes'});rows.push(row(open),pick);
    open.onclick=()=>run(open,async()=>{const r=await api('GET',path+'/mailboxes');const picks=[];
     const items=(r.choices||[]).filter(c=>!sendOnly||c.kind!=='group').map(c=>{const box=ui.checkbox({label:c.address+(c.own?' (your own mailbox)':'')+(c.kind==='group'?' · group'+(c.needs_admin?': needs an administrator\'s sign-in':''):''),checked:chosen.includes(c.address)});picks.push([c.address,box.control]);return box});
     const typed=ui.input({type:'email',placeholder:'shared@example.com',autocomplete:'off'}),check=ui.button({label:'Check'}),said=ui.el('div','');
     check.onclick=()=>run(check,async()=>{said.replaceChildren();const v=typed.value.trim();if(!v)return;try{const k=await api('GET',path+'/mailboxes?verify='+encodeURIComponent(v));said.append(ui.banner({tone:'success',text:k.address+' can be read ('+kindLabel(k.kind).toLowerCase()+').'}));const box=ui.checkbox({label:k.address,checked:true});picks.push([k.address,box.control]);pick.insertBefore(box,typedRow)}catch(e){if(e.err&&e.err.code==='needs_admin'){const admin=ui.button({label:'Sign in as an administrator',size:'sm'});admin.onclick=()=>signIn(true,admin);said.append(ui.banner({tone:'warning',title:'This mailbox needs one more sign-in',text:say(e.message),action:admin}))}else said.append(ui.banner({tone:'danger',text:say(e.message)}))}});
     const typedRow=ui.el('div','',[row(ui.field({label:'Another mailbox',control:typed}).el,check),row(ui.el('p','field-hint',r.shared_hint||'Shared mailboxes cannot be listed by Microsoft; type the address.'))]),keep=ui.button({label:'Save mailboxes',kind:'primary'});
-    keep.onclick=()=>save([...new Set(picks.filter(([,c])=>c.checked).map(([a])=>a))],keep);
+    keep.onclick=()=>save([...new Set(picks.filter(([,c])=>c.checked).map(([a])=>a))].map(mailboxChoice),keep);
     pick.replaceChildren(...items,...(r.groups_note?[ui.el('p','field-hint',r.groups_note)]:[]),typedRow,said,row(keep))});
    boxes.replaceChildren(...rows)};
   const signinBox=ui.el('div','',[er,conn]);
@@ -2370,7 +2390,7 @@ async function connectorsPage(){
    row(field('Sign-in client ID','signin_client_id'),field('Sign-in tenant','signin_tenant',{placeholder:'organizations'})),row(ownSave));
   inputs.mailbox.value=appMailbox;
   appSave.onclick=()=>run(appSave,async()=>{const b={auth:'app',tenant_id:inputs.tenant_id.value,client_id:inputs.client_id.value};
-   if(inputs.client_secret.value)b.client_secret=inputs.client_secret.value;if(inputs.mailbox.value.trim())b.mailboxes=[inputs.mailbox.value.trim()];
+   if(inputs.client_secret.value)b.client_secret=inputs.client_secret.value;if(inputs.mailbox.value.trim())b.mailboxes=[mailboxChoice(inputs.mailbox.value.trim())];
    try{await api('PUT',path+'/settings',b)}finally{inputs.client_secret.value='';b.client_secret=''}ui.toast('Connected with the app registration.');await reload()});
   ownSave.onclick=()=>run(ownSave,async()=>{await api('PUT',path+'/settings',{signin_client_id:inputs.signin_client_id.value.trim(),signin_tenant:inputs.signin_tenant.value.trim()||'organizations'});ui.toast('Saved.');await reload()});
   const guide=$('details',{className:'read-section'});guide.append($('summary',0,'How to set up an app registration'),
