@@ -90,8 +90,11 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
     <section class="release" id="next">
       <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Merged and tested; included in the next release.</p>
+      <p class="summary">Edit and preview document layouts on records, lay out multi-page documents, and automate text and work across related records.</p>
       <ul>
+        <li><b>Record-backed layouts</b>: <code>layout_from</code> selects a saved layout with a contract fallback. Preview the saved layout on a record and compare it with the one in use. A document's <code>when</code> controls when a draft is available or a version is issued, while kept versions remain available to permitted readers.</li>
+        <li><b>Document layout options</b> include running headers and footers, filtered and shaded table rows, accounting money, subtotals after a group, bullet lists, justified and italic text, and individually styled box entries.</li>
+        <li><b>Create and automate</b>: <code>fill_from</code> fills blank text from a linked record on create, with an optional condition. Automation loops can reach peers that share a field value with the triggering record using <code>for_each.same</code>.</li>
         <li><b>Warehouse template</b>: confirming a transfer or a pick now posts its stock movements itself, in one step on the built-in screen too, and nobody can post them by hand. Before, someone could post only one side of a transfer and leave or cancel it, so stock appeared or disappeared. Stock can be received only after <b>Start receiving</b>. An app already made from the template keeps its own contract: propose the same changes there.</li>
       </ul>
     </section>
