@@ -838,6 +838,7 @@ dependencies = [
  "pdf-writer",
  "qrcodegen",
  "regex-lite",
+ "rusqlite",
  "serde_json",
  "serde_yaml",
  "sha2 0.10.9",

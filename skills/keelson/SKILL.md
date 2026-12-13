@@ -390,6 +390,25 @@ entities:
 - A record is created in the lifecycle's `initial` state; later the field may only move along a transition whose `guard` is true. Give a transition a `message`: it is what the person sees when the guard refuses.
 - Removing a field or entity hides it; stored data is kept.
 
+### Publishing records as MCP skills
+
+Add `skills: { name: slug, description: summary, body: steps, when: "status == 'PUBLISHED'" }`
+to one entity. The three field names point to stored text fields and the name
+field needs `unique: true`. Use names of 1–64 lowercase ASCII letters, digits
+and single hyphens between segments. Descriptions must have 1–1024 characters.
+The body is Markdown.
+
+`when` is optional and uses the same record and `user` bindings as access
+`where`. A skill is available only when the condition returns true, the caller
+can read the record, and all three fields are visible. This applies to direct
+URI reads too. The generated Markdown file must fit within 16 MiB including
+its frontmatter.
+
+Clients that support `io.modelcontextprotocol/skills` use `skills/list` to see
+available skills and `resources/read` to open one. Give the entity a `card`
+with the name and description for clients using `list_records` as a compact
+index and `get_record` to open a record.
+
 ### Choosing the shape of the data
 
 Decide each piece of data's shape by what it is, not by how the old system

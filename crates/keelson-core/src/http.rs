@@ -541,10 +541,13 @@ impl Server {
                         (405, "application/json", err_json("method_not_allowed", "this MCP endpoint is stateless: POST JSON-RPC messages only").into_bytes())
                     } else {
                         match serde_json::from_str::<Value>(text) {
-                            Ok(msg) if msg.is_object() => match mcp::handle(&mut self.app, &actor, &msg) {
-                                Some(resp) => json_out(200, resp),
-                                None => (202, "application/json", Vec::new()),
-                            },
+                            Ok(msg) if msg.is_object() => {
+                                let (status, response) = mcp::handle_message(&mut self.app, &actor, &msg, Some(&req.headers));
+                                match response {
+                                    Some(resp) => json_out(status, resp),
+                                    None => (status, "application/json", Vec::new()),
+                                }
+                            }
                             _ => json_out(400, json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "expected one JSON-RPC message object"}})),
                         }
                     }
