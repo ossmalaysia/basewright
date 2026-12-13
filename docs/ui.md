@@ -186,6 +186,20 @@ interactive verification remain separate from these source checks.
 
 Both lists reuse the Tests styling and show 10 rows at a time. Load more moves focus to the first new row. Actions use the existing REST calls, show errors in the affected card and refresh both cards while preserving the search, filter, open rows and number shown. `ui/fixtures/capture-automations.js` provides 31 made-up rules and 12 failed runs for captures of the empty, populated, after-retry, paused and action-error states.
 
+## Build > Workflows
+
+`#/Workflows/<Entity>` uses the same Build access as Contract. Its entity picker
+shows state and move counts. The cards read `GET /api/v1/workflows` for the live
+contract version, states, moves and automation effects. Select a state to
+highlight related moves, or select a move arrow or chip to open its row. The
+Other automations card lists additional triggers, child entity automations and
+links to related workflows.
+
+The `.workflow-*` styles arrange the picker, cards, diagram and detail rows.
+The SVG flows down below 700 px and across on wider screens. It scales to the
+card with a 70% floor and scrolls inside the diagram region when wider. The
+layout is tested with `node --test ui/workflows.test.cjs`.
+
 ## Summaries
 
 `#/Summaries` is available to every signed-in person beside Notifications when one

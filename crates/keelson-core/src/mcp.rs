@@ -105,6 +105,7 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         t.push(tool("get_change", "Read one change request and its full report. Set contract to true to include the proposed contract text and its test cases. Check updating, report.rebased, or a stale change's note before acting on it.",
             json!({"id": {"type": "string", "description": "Change id from list_changes"}, "contract": {"type": "boolean", "default": false}}), &["id"], true, false));
         t.push(tool("list_automations", "List the contract's automations (what fires each, the role it acts as), whether each is paused, and how many runs it has in each status.", json!({}), &[], true, false));
+        t.push(tool("describe_workflows", "Each lifecycle as a state machine: states, moves (who may make each, its condition and refusal message, approval), the automations each move fires, and linked workflows. Read only; built from the live contract.", json!({}), &[], true, false));
         t.push(tool("list_automation_runs", "List automation runs, newest first: what fired them, the step reached, for failures the error and how many times it happened, and for a for_each the linked records it changed or that were refused (children). Filter by status (queued, done, failed, cancelled, skipped) and automation.",
             json!({"status": {"type": "string", "enum": automations::STATUSES}, "automation": {"type": "string"}, "limit": {"type": "integer"}, "offset": {"type": "integer"}}), &[], true, false));
         t.push(tool("list_tests", "List the contract tests (cases) kept with the live contract: each has name, given (records loaded first), when (the actions) and expect (what must be true afterwards).", json!({}), &[], true, false));
@@ -573,6 +574,7 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, St
         }
         "check_access" => ("GET", "/api/v1/access".to_string(), String::new()),
         "list_automations" => ("GET", "/api/v1/automations".to_string(), String::new()),
+        "describe_workflows" => ("GET", "/api/v1/workflows".to_string(), String::new()),
         "list_automation_runs" => {
             let q: Vec<String> = ["status", "automation", "limit", "offset"]
                 .iter()
