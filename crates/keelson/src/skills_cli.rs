@@ -70,6 +70,11 @@ The rule that shapes everything: change the contract freely on the local dev
 server (`keelson dev`), but never apply a change to the real server. There you
 only propose (`keelson propose`), and a person approves it in the Keelson UI.
 
+When you add a field, give it the type and rules its value needs (enum, ref,
+money, number, date, email, phone, url, bool or computed; required, unique,
+read/write roles), not plain text by default. The build guide's section
+\"Choosing a new field's type and rules\" says how.
+
 The same guides: `keelson skills print keelson` or `keelson skills print port`,
 or the MCP resources `{}` and `{}` of a connected Keelson server.
 {}",

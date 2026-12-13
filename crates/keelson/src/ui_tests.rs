@@ -475,12 +475,12 @@ fn ui_live_checks_resume_quietly_and_keep_open_page_state() {
     assert!(!quiet.contains("await api(") && !quiet.contains("gateSignIn()"));
     assert!(UI.contains("await startLive();") && UI.contains("keepView(main,body)") &&
         UI.contains("This record was changed by someone else") && UI.contains("This record has new information"));
-    assert!(UI.contains("locked=true;ui.appBanner('live-signin',null)"));
+    assert!(UI.contains("locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove()"));
     assert!(UI.contains("if(locked)return;\n ui.appBanner('live-signin',"));
     let related = UI.split_once("function relatedSections(").unwrap().1
         .split_once("function queuedEmailNotice(").unwrap().0;
     assert!(related.contains("merge=j=>{for(const[e,m]of Object.entries(j._labels||{}))"));
-    assert!(related.contains("merge(j);\n  probes?.push({url:path,data:j,active:()=>el.isConnected});"));
+    assert!(related.contains("for(const sec of j.sections||[])merge(sec);\n  probes?.push({url:path,data:j,active:()=>el.isConnected});"));
     assert!(related.contains("probes?.push({url,data:j,active:()=>ul.isConnected});"));
     let test = include_str!("../../../ui/live.test.cjs");
     assert!(test.contains("// live-helpers:start") && test.contains("vm.runInContext"));
