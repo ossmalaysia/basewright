@@ -141,6 +141,8 @@ keelson user list
       what you will extend, what is new and why, and what happens to the
       records already there.
 
+   If the plan adds fields, follow [Choosing a new field's type and rules](#choosing-a-new-fields-type-and-rules).
+
 3. **Check it loaded.** After every edit:
 
    ```bash
@@ -395,6 +397,29 @@ AI has to guess its keys.
 | a technical value people rarely need (an outside system's id, a reference used by an integration) | a plain field in a `folded: true` section | mixed in with the business fields |
 | long or multi-line text (notes, terms) | `text`; the record view shows it full width with its line breaks | split into several fields |
 | a list of a few plain words (tags) | a child entity, one record per tag (an `enum` or a `ref`); or one comma-separated text field when nothing filters on them | a JSON array |
+
+### Choosing a new field's type and rules
+
+Never default a new field to `text`. Choose the type based on what the value represents.
+
+- Use `enum` with `values` and a `default` for a known set of choices such as status, stage, type, category, priority or source. Use a `ref` to a small entity for choices people add themselves.
+- Use `ref` with `entity` for a link to another record. Use `user` for a sign-in account.
+- Use `money` with `currency` for a price, cost, fee or total.
+- Use `number` with a range invariant for counts, quantities, percentages and rates. For example, `qty > 0` or `discount >= 0 && discount <= 100`.
+- Use `date` or `datetime` for a due date, start date, expiry or the moment something was sent. To stamp new records, use `default: today` on a `date` or `default: now` on a `datetime`.
+- Use `email`, `phone` or `url` for email addresses, phone numbers or web addresses.
+- Use `bool` with a `default` for yes/no values.
+- Define values worked out from other fields under `computed` and never store them as fields.
+
+For each new field, decide which rules apply.
+
+- Set `required: true` when a record makes no sense without the value. Give it a `default` if existing records need one.
+- Use `unique: true` for codes or numbers that must not repeat, or entity-level `unique: [a, b]` when a combination must be unique. Use `searchable: true` for fields people look up.
+- Set field `read:` and `write:` roles for costs, margins, internal information and personal data.
+- Use an invariant with a plain-language `message` for rules between fields.
+- Keep `text` for free words such as names, notes, descriptions and addresses. Say in the proposal why each new `text` field needs free text.
+
+`validate_change` and `propose_change` flag a new `text` field in `impact` when its name suggests another type.
 
 When a source payload is JSON (an import, a webhook, an AI's output), read
 its keys and decide per key with this table; check that every key has a

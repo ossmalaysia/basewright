@@ -56,15 +56,30 @@ fn uris(v: &Value, key: &str, field: &str) -> Vec<String> {
 
 #[test]
 fn initialize_advertises_resources_and_prompts_and_names_only_what_the_caller_may_read() {
+    let field_guidance = "For a new field choose the type and rules from what the value is (enum, ref, money, number, date, email, phone, url, bool, computed; required, unique, read/write roles) and keep text for free words; see the build guide.";
     let mut a = app();
     let r = rpc(&mut a, &builder(&[]), "initialize", json!({"protocolVersion": "2025-06-18"}));
     assert!(r["result"]["capabilities"]["resources"].is_object() && r["result"]["capabilities"]["prompts"].is_object(), "{}", r);
     let text = r["result"]["instructions"].as_str().unwrap();
     assert!(text.contains(guides::BUILD_URI) && text.contains(guides::PORT_URI) && text.contains("propose_change"), "{}", text);
+    assert!(text.contains(field_guidance), "{text}");
     let r = rpc(&mut a, &who("sam", &["staff"]), "initialize", json!({}));
     let text = r["result"]["instructions"].as_str().unwrap();
     assert!(text.contains(guides::APP_URI) && text.contains("describe_app"));
     assert!(!text.contains(guides::BUILD_URI) && !text.contains("propose_change") && !text.contains("port-an-app"), "{}", text);
+    assert!(!text.contains(field_guidance), "{text}");
+}
+
+#[test]
+fn change_tools_advertise_field_type_warnings() {
+    let mut a = app();
+    let list = rpc(&mut a, &builder(&[]), "tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    for name in ["validate_change", "propose_change"] {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.contains("Give new fields a proper type and rules, not text by default; a new text field whose name suggests another type is flagged in `impact`."), "{description}");
+    }
 }
 
 #[test]
@@ -86,6 +101,7 @@ fn resources_per_scope() {
     let r = rpc(&mut a, &builder(&[]), "resources/read", json!({"uri": guides::BUILD_URI}));
     let text = r["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(text.starts_with("# Building with Keelson") && text.contains("keelson propose"), "the guide without its front matter");
+    assert!(text.contains("### Choosing a new field's type and rules"));
     let r = rpc(&mut a, &builder(&[]), "resources/read", json!({"uri": guides::PORT_URI}));
     assert!(r["result"]["contents"][0]["text"].as_str().unwrap().starts_with("# Port an existing app onto Keelson"));
     let r = rpc(&mut a, &sam, "resources/templates/list", json!({}));
