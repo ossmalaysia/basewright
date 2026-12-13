@@ -51,7 +51,7 @@ pub struct ScreenTiming {
 #[serde(deny_unknown_fields)]
 struct ScreenBatch { screens: Vec<ScreenTiming> }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Window { Hour, Day, Week }
 
 impl Window {
@@ -60,8 +60,64 @@ impl Window {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Range {
+    #[default]
+    Kept,
+    Legacy(Window),
+    Rolling(Window),
+    Dates { from: Option<i64>, to: Option<i64> }, // inclusive UTC milliseconds
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    Name,
+    Count,
+    P50,
+    #[default]
+    P95,
+    Max,
+}
+
+impl Sort {
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Name => "name", Self::Count => "count", Self::P50 => "p50", Self::P95 => "p95", Self::Max => "max" }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Order {
+    Asc,
+    #[default]
+    Desc,
+}
+
+impl Order {
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Asc => "asc", Self::Desc => "desc" }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Query {
+    pub range: Range,
+    pub sort: Sort,
+    pub order: Order,
+}
+
+pub(crate) fn parameters() -> Value {
+    json!({
+        "from": {"type":"string", "format":"date", "description":"First app-local day (YYYY-MM-DD, inclusive). Omit for the start of retained history."},
+        "to": {"type":"string", "format":"date", "description":"Last app-local day (YYYY-MM-DD, inclusive). Omit to include today up to now."},
+        "period": {"type":"string", "enum":["last-hour","last-24-hours"], "description":"Rolling range ending now. Use by itself or choose from/to for calendar dates."},
+        "window": {"type":"string", "enum":["1h","24h","7d"], "description":"Legacy rolling range ending now. Cannot be combined with from, to or period."},
+        "sort": {"type":"string", "enum":["name","count","p50","p95","max"], "default":"p95", "description":"Rank both screens and calls before limiting each to 100 rows."},
+        "order": {"type":"string", "enum":["asc","desc"], "description":"Defaults to asc for name and desc for numeric sorts."}
+    })
+}
+
 pub trait Host: Send + Sync {
-    fn status(&self, window: Window) -> Value;
+    fn status(&self, query: Query) -> Value;
     fn record_screens(&self, _screens: Vec<ScreenTiming>) {}
 }
 
@@ -100,18 +156,59 @@ pub(crate) fn record_screens(body: &[u8], contract: &Value) -> Result<(), ApiErr
     Ok(())
 }
 
-pub fn status(actor: &Actor, window: Option<&Value>) -> Result<Value, ApiErr> {
-    crate::need(actor, Scope::Owner)?;
-    let window = match window {
-        None => Window::Day,
-        Some(v) => match v.as_str() {
-            Some("1h") => Window::Hour,
-            Some("24h") => Window::Day,
-            Some("7d") => Window::Week,
-            _ => return Err((400, "bad_request", "window must be 1h, 24h or 7d".into(), Some("window".into()))),
-        },
+fn bad(field: &str, message: impl Into<String>) -> ApiErr {
+    (400, "bad_request", message.into(), Some(field.into()))
+}
+
+fn parse(args: &Value, offset_min: i32) -> Result<Query, ApiErr> {
+    use keelson_expr::time::local_day_start;
+
+    let field = |key: &str| args.get(key).map(|v| v.as_str().ok_or_else(|| bad(key, format!("{key} must be a string")))).transpose();
+    let has_dates = args.get("from").is_some() || args.get("to").is_some();
+    let range = if let Some(window) = field("window")? {
+        if has_dates || args.get("period").is_some() {
+            return Err(bad("window", "window cannot be combined with from, to or period"));
+        }
+        Range::Legacy(match window {
+            "1h" => Window::Hour, "24h" => Window::Day, "7d" => Window::Week,
+            _ => return Err(bad("window", "window must be 1h, 24h or 7d")),
+        })
+    } else if let Some(period) = field("period")? {
+        if has_dates { return Err(bad("period", "period cannot be combined with from or to")); }
+        Range::Rolling(match period {
+            "last-hour" => Window::Hour, "last-24-hours" => Window::Day,
+            _ => return Err(bad("period", "period must be last-hour or last-24-hours")),
+        })
+    } else if has_dates {
+        let day = |key: &str| args.get(key).map(|v| crate::views::calendar_date(v, key)
+            .map_err(|(_, _, message, _)| bad(key, message))).transpose();
+        let from = day("from")?.map(|day| local_day_start(day, offset_min) * 1000);
+        let to = day("to")?.map(|day| local_day_start(day + 1, offset_min) * 1000 - 1);
+        if matches!((from, to), (Some(from), Some(to)) if from > to) {
+            return Err(bad("from", "from must be on or before to"));
+        }
+        Range::Dates { from, to }
+    } else {
+        Range::Kept
     };
-    Ok(HOST.with(|h| h.borrow().as_ref().map_or_else(unavailable, |host| host.status(window))))
+    let sort = match field("sort")? {
+        Some("name") => Sort::Name, Some("count") => Sort::Count, Some("p50") => Sort::P50,
+        None | Some("p95") => Sort::P95, Some("max") => Sort::Max,
+        _ => return Err(bad("sort", "sort must be name, count, p50, p95 or max")),
+    };
+    let order = match field("order")? {
+        Some("asc") => Order::Asc, Some("desc") => Order::Desc,
+        None if sort == Sort::Name => Order::Asc,
+        None => Order::Desc,
+        _ => return Err(bad("order", "order must be asc or desc")),
+    };
+    Ok(Query { range, sort, order })
+}
+
+pub(crate) fn status(actor: &Actor, args: &Value, contract: &Value) -> Result<Value, ApiErr> {
+    crate::need(actor, Scope::Owner)?;
+    let query = parse(args, crate::timezone_offset(contract).unwrap_or(0))?;
+    Ok(HOST.with(|h| h.borrow().as_ref().map_or_else(unavailable, |host| host.status(query))))
 }
 
 pub fn unavailable() -> Value { json!({"available": false}) }
@@ -249,6 +346,52 @@ mod tests {
     fn contract() -> Value { json!({"entities": {"Widget": {}}, "views": {"ByYear": {}}}) }
 
     #[test]
+    fn parses_ranges_and_sort_defaults() {
+        assert_eq!(parse(&json!({}), 0), Ok(Query::default()));
+        for (window, expected) in [("1h", Window::Hour), ("24h", Window::Day), ("7d", Window::Week)] {
+            assert_eq!(parse(&json!({"window":window}), 0).unwrap().range, Range::Legacy(expected));
+        }
+        for (period, expected) in [("last-hour", Window::Hour), ("last-24-hours", Window::Day)] {
+            assert_eq!(parse(&json!({"period":period}), 0).unwrap().range, Range::Rolling(expected));
+        }
+        let query = parse(&json!({"from":"1970-01-02", "to":"1970-01-02", "sort":"name"}), 480).unwrap();
+        assert_eq!(query, Query { range: Range::Dates { from: Some(57_600_000), to: Some(143_999_999) }, sort: Sort::Name, order: Order::Asc });
+        assert_eq!(parse(&json!({"from":"1970-01-01", "sort":"count", "order":"asc"}), -330).unwrap(),
+            Query { range: Range::Dates { from: Some(19_800_000), to: None }, sort: Sort::Count, order: Order::Asc });
+        for (sort, expected) in [("count", Sort::Count), ("p50", Sort::P50), ("p95", Sort::P95), ("max", Sort::Max)] {
+            assert_eq!(parse(&json!({"sort":sort}), 0).unwrap(), Query { sort: expected, ..Query::default() });
+        }
+    }
+
+    #[test]
+    fn refuses_invalid_performance_parameters_and_non_owners() {
+        let mut actor = Actor { via: crate::auth::Via::Mcp, owner: None, client: None,
+            name: "test".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: true };
+        for (args, field) in [
+            (json!({"from":"2026-2-01"}), "from"),
+            (json!({"to":"2026-02-29"}), "to"),
+            (json!({"from":20261201}), "from"),
+            (json!({"from":"2026-12-02", "to":"2026-12-01"}), "from"),
+            (json!({"period":"yesterday"}), "period"),
+            (json!({"sort":"avg"}), "sort"),
+            (json!({"order":"up"}), "order"),
+            (json!({"window":"90d"}), "window"),
+            (json!({"window":"1h", "from":"2026-12-01"}), "window"),
+            (json!({"window":"24h", "to":"2026-12-01"}), "window"),
+            (json!({"window":"7d", "period":"last-hour"}), "window"),
+            (json!({"period":"last-hour", "to":"2026-12-01"}), "period"),
+        ] {
+            let (code, kind, _, named) = status(&actor, &args, &contract()).unwrap_err();
+            assert_eq!((code, kind, named.as_deref()), (400, "bad_request", Some(field)), "{args}");
+        }
+        for scope in [Scope::Use, Scope::Build] {
+            actor.scope = scope;
+            let (code, kind, _, _) = status(&actor, &json!({"sort":"invalid"}), &contract()).unwrap_err();
+            assert_eq!((code, kind), (403, "forbidden"));
+        }
+    }
+
+    #[test]
     fn screen_page_allowlist_matches_the_ui() {
         let ui = include_str!("../../../ui/index.html");
         let pages = ui.split_once("const PAGES={").unwrap().1.split_once("};").unwrap().0;
@@ -334,7 +477,7 @@ mod tests {
     fn no_host_reports_unavailable_only_to_owner() {
         for scope in [Scope::Use, Scope::Build, Scope::Owner] {
             let actor = Actor { scope, name: "test".into(), via: crate::auth::Via::Mcp, client: None, owner: None, key: true, roles: vec![], all_data: false };
-            let answer = status(&actor, None);
+            let answer = status(&actor, &json!({}), &contract());
             if scope == Scope::Owner { assert_eq!(answer.unwrap(), json!({"available":false})); }
             else { assert_eq!(answer.unwrap_err().0, 403); }
         }

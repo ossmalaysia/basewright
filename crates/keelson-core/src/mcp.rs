@@ -135,8 +135,8 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
     if scope >= Scope::Owner {
         t.push(tool("connector_restart_jobs", "Ask the background worker to run a tick now, starting a replacement if the old thread has exited. If a tick is still running, the request waits for it to finish. Check connector_status to see progress.", json!({}), &[], false, false));
         t.push(tool("backup_now", "Run an encrypted backup using saved settings.", json!({}), &[], false, false));
-        t.push(tool("performance_status", "Read the slowest screens and server calls and the observed causes of slow moments. Owner scope.",
-            json!({"window": {"type": "string", "enum": ["1h", "24h", "7d"], "default": "24h"}}), &[], true, false));
+        t.push(tool("performance_status", "Read ranked screen and server timings and the observed causes of slow moments. Owner scope. Defaults to all retained history, up to 7 days. Use from/to for inclusive app-local dates, period for a rolling range, or the legacy window on its own. Returns the covered UTC bounds and the sort and order used for both rankings.",
+            crate::performance::parameters(), &[], true, false));
         t.push(tool("list_people", "List the accounts that can sign in (admin only, read only): each has name (the sign-in name a `user` field holds), role (its access: use, build or owner), created_at and roles (the app roles from the contract, which decide what records and fields the person can see and change). Roles are changed by an admin in Settings > People, not here and not on a record.", json!({}), &[], true, false));
         t.push(tool("connector_settings", "Update settings for a connector entity. Set send_from to the list of addresses it may send from.",
             json!({"entity": {"type": "string"}, "settings": {"type": "object", "properties": {"send_from": {"type": "array", "items": {"type": "string"}}}}}), &["entity", "settings"], false, false));
@@ -307,7 +307,7 @@ fn get_document(app: &App, actor: &Actor, a: &Value) -> Result<Vec<Value>, Strin
 
 fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, String> {
     if name == "performance_status" {
-        return crate::performance::status(actor, a.get("window")).map_err(api_err);
+        return crate::performance::status(actor, a, &app.contract).map_err(api_err);
     }
     if name == "upload_file" {
         return upload_file(app, actor, a);

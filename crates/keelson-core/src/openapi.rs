@@ -273,11 +273,18 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
     let screen = json!({"type":"string", "enum":["list","record","new","calendar","page"]});
     let text_or_null = json!({"type":["string","null"]});
     let time = json!({"type":"string", "format":"date-time"});
+    let performance_parameters = crate::performance::parameters();
+    let parameters: Vec<_> = performance_parameters.as_object().unwrap().iter().map(|(name, schema)| {
+        json!({"name":name, "in":"query", "description":schema["description"], "schema":schema})
+    }).collect();
     let performance_status = json!({
         "type":"object", "required":["available"], "properties":{
-            "available":{"type":"boolean"}, "window":{"type":"string"}, "since":time,
+            "available":{"type":"boolean"}, "window":performance_parameters["window"], "since":time,
+            "from":time, "to":time, "kept_days":{"type":"integer", "const":7},
+            "empty_range":{"type":"boolean", "description":"The requested dates fall outside retained history. Both bounds give the nearest edge."},
+            "sort":performance_parameters["sort"], "order":performance_parameters["order"],
             "cores":{"type":"integer"}, "threads":{"type":"integer"},
-            "screens":{"type":"array", "maxItems":100, "description":"Slowest p95 first", "items":{"type":"object", "properties":{
+            "screens":{"type":"array", "maxItems":100, "description":"Ranked by the requested sort and order", "items":{"type":"object", "properties":{
                 "screen":screen, "name":{"type":"string"}, "count":{"type":"integer"},
                 "p50":duration, "p95":duration, "max":duration,
                 "network":{"type":"number", "description":"Mean network time in milliseconds"},
@@ -299,8 +306,8 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
         }
     });
     paths.insert("/api/v1/performance".into(), json!({"get": {
-        "operationId":"performanceStatus", "description":"Owner scope. Read native screen and server timings without person names, record data, IDs or search terms. Returns only available=false on a host without timings.",
-        "parameters":[{"name":"window", "in":"query", "schema":{"type":"string", "enum":["1h","24h","7d"], "default":"24h"}}],
+        "operationId":"performanceStatus", "description":"Owner scope. Read native screen and server timings without person names, record data, IDs or search terms. Defaults to all retained history, up to 7 days. Returns inclusive UTC bounds and the sort and order used for both rankings. Returns only available=false on a host without timings.",
+        "parameters":parameters,
         "responses":{"200":ok_json(performance_status), "400":err.clone(), "401":err.clone(), "403":err.clone()}
     }}));
     let reported_duration = json!({"type":"number", "minimum":0, "description":"Milliseconds, clamped to 60000"});

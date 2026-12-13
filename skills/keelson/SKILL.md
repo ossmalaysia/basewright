@@ -1938,7 +1938,7 @@ navigations in the background, and offers Reload when new HTML is available.
 | `GET /api/v1/automations`, `GET /api/v1/automations/runs?status=` | automations and their runs (see Automations) |
 | `GET /api/v1/live?since=<cursor>` | check for changed entity types the caller may read, the caller's unread notifications, the contract version and build. Keep the returned cursor and reload on `reset: true`. Use scope. |
 | `GET /api/v1/live/stream` | native Server-Sent Events with the same payload and the cursor as event ID. Resume with `Last-Event-ID` or `since`. Fall back to the JSON check on 429 or on hosts that return 501. |
-| `GET /api/v1/performance?window=24h` | owner scope. Screen and server timings, slow calls and observed causes. Windows `1h`, `24h` (default) and `7d`. HTTP MCP: `performance_status`. |
+| `GET /api/v1/performance` | Owner scope. Ranked screen and server timings, slow calls and observed causes. Defaults to all retained history (up to seven days). Accepts inclusive app-local `from`/`to` dates, rolling `period=last-hour` or `last-24-hours`, or legacy `window=1h`, `24h` or `7d`. `sort=name\|count\|p50\|p95\|max` and `order=asc\|desc` apply to both rankings. HTTP MCP tool `performance_status` takes the same arguments. |
 | `POST /api/v1/performance/screens` | Report up to 20 screen openings per batch. Same-origin browser session at any scope. API keys and OAuth credentials receive 403. |
 
 Record ids may hold any character an old system used (`cat_adobe:MYR`,
@@ -3041,19 +3041,27 @@ one when it clears.
 ### The app feels slow
 
 Open **Account → Performance** as an owner, or have the AI agent call
-`performance_status` over HTTP MCP with owner scope. Use `1h` for a recent
-slowdown, `24h` for the last day, or `7d` to look for a pattern. Check
-`since` to see how much history exists. If `available` is false, check the
-native server that answers the app's requests.
+`performance_status` over HTTP MCP with owner scope. Pick **Last hour**
+(`period=last-hour`) for a recent slowdown, **Last 24 hours**
+(`period=last-24-hours`) for the past day, or **All time** to look across the
+seven days kept. For **Custom dates**, send `from` and `to` as inclusive
+`YYYY-MM-DD` dates in the app's timezone. Use one range form per call.
+The legacy `window` values `1h`, `24h` and `7d` still work. Read the returned
+`from`, `to` and `kept_days` for the covered range and `since` for when
+measurement began. If `available` is false, check the native server that
+answers the app's requests.
 
 Start with `screens` and find the slow opening. Compare its average `network`,
 `server` and `drawing` times. If most of the time is network, check the
 connection or tunnel. If most is server time, look at `calls` and `moments`.
 If most is drawing, check how much the screen shows on opening.
 
-Find the time in `moments`. Compare its labels with `calls` (usual time
-`p50`, slow-tail time `p95`, maximum and count) and `slow_calls` (individual
-times). Check the observed causes before changing anything.
+Find the time in `moments`. Compare its labels with `calls` (typical time
+`p50`, slow end `p95`, `max` and `count`) and `slow_calls` (individual times).
+The rankings default to descending `p95`. Sort by a column or use **Sort by**
+on a phone. Over MCP, use `sort=name`, `count`, `p50`, `p95` or `max` with
+`order=asc` or `desc`. For example, `sort=p95` with `order=asc` shows the fastest
+P95 first. Check the observed causes before changing anything.
 
 - `machine_busy` means load reached the number of cores. Check which
   processes were using the machine around that time.

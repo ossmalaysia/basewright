@@ -66,19 +66,37 @@ MCP, key rotation, the file format and recovery instructions.
 
 ## Performance
 
-Open **Account → Performance** or read `GET /api/v1/performance?window=24h`.
-The AI agent can call `performance_status` over HTTP MCP with the same optional
-`window` (`1h`, `24h`, or `7d`, default `24h`). Each surface requires owner
-scope. Callers choose the range to read. The response contains no person
-names, record contents, record IDs, search terms, query strings or SQL.
+Open **Account → Performance** and choose a **Period**. It defaults to **All time**,
+which shows the retained timings. Select a column header to sort both rankings,
+or use **Sort by** on a phone. The page address keeps the period and sort order.
+
+Use `GET /api/v1/performance` or the `performance_status` HTTP MCP tool with the
+same optional parameters. Both require owner scope. The response contains no
+person names, record contents, record IDs, search terms, query strings or SQL.
+
+- `from` and `to` are inclusive app-local days in `YYYY-MM-DD` form. Either
+  can be omitted to use the corresponding edge of retained history.
+- `period=last-hour` or `period=last-24-hours` selects a rolling range ending
+  now. The legacy `window=1h`, `window=24h` and `window=7d` still work. Use
+  only one range form (`from`/`to`, `period` or `window`).
+- `sort` accepts `name`, `count`, `p50`, `p95` (default) or `max`. `order`
+  accepts `asc` or `desc` and defaults to ascending for `name` and descending
+  for numbers. Name order uses the call label or the screen type and name.
+  Numeric ties use ascending label order. Both rankings are sorted before
+  each is limited to 100 rows. Invalid parameter values and conflicting
+  ranges return `400 bad_request` with the field named.
 
 - `available` is false on hosts without a timing store. `since` is the UTC
   time when measurement began. `cores` and `threads` describe the server's
   capacity.
-- `screens` lists up to 100 screens by descending p95. Each row has `screen`,
+- `from` and `to` give the inclusive UTC bounds after clipping to the last
+  `kept_days` (7). When the requested dates fall entirely outside those
+  bounds, `empty_range` is true and both timestamps give the nearest edge.
+  `sort` and `order` echo the ranking used.
+- `screens` lists up to 100 ranked screens. Each row has `screen`,
   `name`, `count`, approximate `p50` and `p95`, and `max`. The `network`,
   `server` and `drawing` fields are averages in milliseconds.
-- `calls` lists up to 100 calls by descending p95. Each row has a safe
+- `calls` lists up to 100 ranked calls. Each row has a safe
   `label`, `kind`, optional `entity`, `background` flag, `count`, HTTP 5xx
   `errors`, approximate `p50` and `p95`, and `max`. `wait`, `database`,
   `server_work`, `core` and `held` are averages in milliseconds. Server work
@@ -97,8 +115,9 @@ names, record contents, record IDs, search terms, query strings or SQL.
   call spent at least half its time there. `server_work` means a call had none
   of those observations.
 
-The server groups recent calls in five-minute slots and folds slots older
-than 25 hours into hourly totals. It keeps up to seven days and the latest
+The server groups recent timings in five-minute slots and folds slots older
+than 25 hours into hourly totals. The rankings include a whole slot when it
+overlaps the chosen range. It keeps up to seven days and the latest
 500 slow calls. Live refreshes stay out of the ranked calls. Body reads and
 response sending are outside the timings. If the collection buffer fills,
 the server drops measurements so it can keep answering requests.

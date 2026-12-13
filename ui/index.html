@@ -350,7 +350,7 @@ summary.property-heading{cursor:pointer}.property-row{position:relative;display:
 .changes-page>div>.pager{max-width:var(--measure-text)}
 /* Performance page */
 .performance-since{margin-bottom:var(--space-4)}
-@media (max-width:768px){.performance-page .page-header-row{flex-direction:column;align-items:flex-start}}
+@media (max-width:768px){.performance-page .sum-period>.field:nth-child(2){grid-column:1/-1}.performance-page .list-item-sub{white-space:normal;overflow-wrap:anywhere}}
 /* Files page phone rows: unlayered, because they reshape ui.link (a 44 px inline-flex box) into one ellipsised line */
 .fn>.fo[data-ui]{display:block;min-height:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;font-weight:600;font-size:var(--text-lg)}
 .fk>.link[data-ui]{position:relative;z-index:1;display:block;line-height:var(--tap);margin-block:calc(var(--space-2)*-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
@@ -583,7 +583,20 @@ const ui={
  empty({icon='file',title,text,action}){return ui.el('div','empty',[ui.icon(icon,'lg'),ui.el('h3','empty-title',title),text?ui.el('p','empty-text',text):null,action])},
  skeleton({lines=3,kind='rows'}={}){return ui.el('div','skeleton-group skeleton-'+kind,Array.from({length:lines},()=>ui.el('div','skeleton')),{'aria-busy':true,'aria-label':'Loading'})},
  listItem({title,subtitle,meta,amount,chip,href,onClick}){const e=ui.el(href?'a':'button','list-item',[ui.el('span','list-item-main',[ui.el('span','list-item-title',title,{title}),ui.el('span','list-item-sub',subtitle||''),meta?ui.el('span','list-item-meta',meta):null]),ui.el('span','list-item-side',[ui.el('span','list-item-amount',amount||''),chip?ui.chip(chip):null])],href?{href}:{type:'button'});if(onClick)e.onclick=onClick;return e},
- table({columns,rows=[],cell=(r,c)=>String(r[c.key]??''),onRowHref,sort,onSort,empty,cardsOnPhone=false,tall=false}){const table=ui.el('table','table'+(onRowHref?' table-clickable':'')+(cardsOnPhone?' cards':'')),head=ui.el('thead','table-head'),tr=ui.el('tr','table-row'),body=ui.el('tbody','table-body'),el=ui.el('div','table-wrap card-flush'+(tall?' tall':''),table);for(const c of columns){const th=ui.el('th',c.num?'num':'',[],{scope:'col'});if(c.sortable){th.setAttribute('aria-sort',sort?.c===c.key?(sort.d<0?'descending':'ascending'):'none');const b=ui.el('button','th-sort',[c.title,sort?.c===c.key?ui.icon(sort.d<0?'sort-desc':'sort-asc','sm'):null],{type:'button'});b.onclick=()=>onSort?.(c.key);th.append(b)}else th.append(c.title);tr.append(th)}head.append(tr);table.append(head,body);const setRows=rs=>{body.replaceChildren();if(!rs.length){const td=ui.el('td','table-empty',empty||ui.empty({title:'No records yet'}));td.colSpan=columns.length;body.append(ui.el('tr','table-row',td));return}for(const r of rs){const row=ui.el('tr','table-row');columns.forEach((c,i)=>{const content=cell(r,c),td=content?.tagName==='TD'?content:ui.el('td','',content);td.dataset.l=c.title;if(c.num)td.classList.add('num');if(onRowHref)for(const a of td.querySelectorAll('a'))a.tabIndex=-1;if(i===0&&onRowHref){const link=ui.link({href:onRowHref(r),label:'',quiet:true});row.dataset.focusItem=link.getAttribute('href');if(td.querySelector('a')){link.append(ui.icon('arrow-right'));link.setAttribute('aria-label',td.textContent||String(r.id));td.prepend(link)}else{link.append(...td.childNodes);if(!link.textContent)link.textContent=String(r.id);td.append(link)}}if(!td.title)td.title=td.textContent;row.append(td)});if(onRowHref)row.onclick=e=>{if(!e.target.closest('a,button,input,select'))row.querySelector('a').click()};body.append(row)}};setRows(rows);return{el,setRows}},
+ table({columns,rows=[],cell=(r,c)=>String(r[c.key]??''),onRowHref,onRowClick,sort,onSort,empty,cardsOnPhone=false,tall=false}){
+  const table=ui.el('table','table'+(onRowHref||onRowClick?' table-clickable':'')+(cardsOnPhone?' cards':'')),head=ui.el('thead','table-head'),tr=ui.el('tr','table-row'),body=ui.el('tbody','table-body'),el=ui.el('div','table-wrap card-flush'+(tall?' tall':''),table);
+  for(const c of columns){
+   const th=ui.el('th',c.num?'num':'',[],{scope:'col'});let header=th;
+   if(c.sortable){
+    th.setAttribute('aria-sort',sort?.c===c.key?(sort.d<0?'descending':'ascending'):'none');
+    header=ui.el('button','th-sort',[c.title,sort?.c===c.key?ui.icon(sort.d<0?'sort-desc':'sort-asc','sm'):null],{type:'button'});
+    header.onclick=()=>onSort?.(c.key,header);th.append(header);
+   }else th.append(c.title);
+   if(c.hint){th.title=c.hint;header.setAttribute('aria-description',c.hint)}
+   tr.append(th);
+  }
+  head.append(tr);table.append(head,body);const setRows=rs=>{body.replaceChildren();if(!rs.length){const td=ui.el('td','table-empty',empty||ui.empty({title:'No records yet'}));td.colSpan=columns.length;body.append(ui.el('tr','table-row',td));return}for(const r of rs){const row=ui.el('tr','table-row');columns.forEach((c,i)=>{const content=cell(r,c),td=content?.tagName==='TD'?content:ui.el('td','',content);td.dataset.l=c.title;if(c.num)td.classList.add('num');if(onRowHref)for(const a of td.querySelectorAll('a'))a.tabIndex=-1;if(i===0&&onRowHref){const link=ui.link({href:onRowHref(r),label:'',quiet:true});row.dataset.focusItem=link.getAttribute('href');if(td.querySelector('a')){link.append(ui.icon('arrow-right'));link.setAttribute('aria-label',td.textContent||String(r.id));td.prepend(link)}else{link.append(...td.childNodes);if(!link.textContent)link.textContent=String(r.id);td.append(link)}}if(!td.title)td.title=td.textContent;row.append(td)});if(onRowHref||onRowClick)row.onclick=e=>{if(!e.target.closest('a,button,input,select')){if(onRowClick)onRowClick(r);else row.querySelector('a').click()}};body.append(row)}};setRows(rows);return{el,setRows}
+ },
  pageHeader({crumbs=[],title,chip,actions=[]}){return ui.el('header','page-header',[crumbs.length?ui.el('nav','breadcrumbs',crumbs.flatMap((c,i)=>[i?ui.icon('chevron-right','sm'):null,c.href?ui.link(c):ui.el('span','breadcrumbs-current',c.label,{'aria-current':'page'})]),{'aria-label':'Breadcrumb'}):null,ui.el('div','page-header-row',[ui.el('h2','page-header-title',title),chip?ui.chip(chip):null,...actions])])},
  headerActions({primary,secondary=[],overflow=[]}){
   for(const b of secondary)b.classList.add('header-action-secondary');
@@ -1348,24 +1361,31 @@ function calendarBody(v,data,{at,show,phone,today,from,to,period}){
 
 // Summaries use the startup catalogue; visiting other pages never reruns a view.
 let sumPeriodFocus='';
+const summaryPeriods=[['','All time'],['last-7-days','Last 7 days'],['last-30-days','Last 30 days'],['this-month','This month'],['last-month','Last month'],['this-quarter','This quarter'],['this-year','This year'],['custom','Custom dates']];
+const periodField=(options,value)=>ui.field({label:'Period',control:ui.select({options,value})});
+function periodDateFields(from,to,onChange){
+ const start=ui.input({type:'date',value:from}),end=ui.input({type:'date',value:to});
+ start.onchange=end.onchange=()=>onChange(start.value,end.value);
+ return [ui.field({label:'From',control:start}).el,ui.field({label:'To',control:end}).el]
+}
+function periodQuery(period,from,to){
+ const q=new URLSearchParams();if(period)q.set('period',period);
+ if(period==='custom'){if(from)q.set('from',from);if(to)q.set('to',to)}
+ return q
+}
 async function summariesPage(){
  const page=ui.el('div',''),q=new URLSearchParams(location.hash.split('?')[1]||''),name=q.get('period'),range=sumRange(name,calToday(meta.app?.timezone||'UTC',Date.now()));
  let {from,to}=range||{from:q.get('from')||'',to:q.get('to')||''};
  const period=range?name:(name==='custom'||from||to?'custom':''),livePage=liveScreen(summaryViews.map(v=>v.on),30000,true);
  page.append(ui.pageHeader({title:'Summaries'}),ui.el('p','field-hint','Worked out now from the records you can see. Ask your AI client for charts.'));
- const query=(value,from,to)=>{const p=new URLSearchParams();if(value)p.set('period',value);if(value==='custom'){if(from)p.set('from',from);if(to)p.set('to',to)}return p.size?'?'+p:''};
+ const query=(value,from,to)=>{const p=periodQuery(value,from,to);return p.size?'?'+p:''};
  const restoreFocus=sumPeriodFocus===location.hash;sumPeriodFocus='';
  const hash='#/Summaries'+query(period,from,to);if(hash!==location.hash){history.replaceState(null,'',hash);lastHash=hash}
  const dated=summaryViews.filter(v=>v.date);let select,hint;
  if(dated.length){
-  const options=[['','All time'],['last-7-days','Last 7 days'],['last-30-days','Last 30 days'],['this-month','This month'],['last-month','Last month'],['this-quarter','This quarter'],['this-year','This year'],['custom','Custom dates']];
-  const field=ui.field({label:'Period',control:ui.select({options,value:period})}),fields=[field.el];select=field.control;
+  const field=periodField(summaryPeriods,period),fields=[field.el];select=field.control;
   select.onchange=()=>{const suffix=query(select.value,from,to);if(document.activeElement===select)sumPeriodFocus='#/Summaries'+suffix;go('#/Summaries'+suffix)};
-  if(period==='custom'){
-   const start=ui.input({type:'date',value:from}),end=ui.input({type:'date',value:to});
-   start.onchange=end.onchange=()=>go('#/Summaries'+query('custom',start.value,end.value));
-   fields.push(ui.field({label:'From',control:start}).el,ui.field({label:'To',control:end}).el)
-  }
+  if(period==='custom')fields.push(...periodDateFields(from,to,(start,end)=>go('#/Summaries'+query('custom',start,end))));
   hint=ui.el('p','field-hint');paintHint();
   page.append(ui.el('div','sum-period',fields),hint)
  }
@@ -1540,8 +1560,26 @@ async function performancePage(){
  const page=ui.el('div','performance-page'),body=ui.el('div','');
  main.replaceChildren(page);
  if(!can('owner')){page.append(ui.pageHeader({title:'Performance'}),ui.banner({tone:'info',text:'Only admins can see performance timings.'}));return false}
- const windows=[['1h','Last hour'],['24h','Last 24 hours'],['7d','Last 7 days']],hours={'1h':1,'24h':24,'7d':168};
- page.append(ui.pageHeader({title:'Performance',actions:[ui.segmented({label:'Time window',options:windows,value:'24h',onChange:load})]}),body);
+ const shortPeriods=new Map([['last-hour','Last hour'],['last-24-hours','Last 24 hours']]),options=[...shortPeriods,...summaryPeriods];
+ const q=new URLSearchParams(location.hash.split('?')[1]||''),zone=meta.app?.timezone||'UTC';
+ let period=options.some(([key])=>key===q.get('period'))?q.get('period'):'';
+ let from=period==='custom'?q.get('from')||'':'',to=period==='custom'?q.get('to')||'':'';
+ let sort=['name','count','p50','p95','max'].includes(q.get('sort'))?q.get('sort'):'p95';
+ let order=['asc','desc'].includes(q.get('order'))?q.get('order'):sort==='name'?'asc':'desc';
+ const periodPicker=periodField(options,period),hint=ui.el('p','field-hint',[],{role:'status'}),fields=ui.el('div','sum-period');
+ const phoneSorts=[['p95:desc','Slowest P95'],['p95:asc','Fastest P95'],['p50:desc','Slowest P50'],['count:desc','Most opens/calls'],
+  ['count:asc','Fewest'],['max:desc','Slowest single (max)'],['name:asc','Name A-Z']];
+ const sortValue=sort+':'+order,otherSorts={'p50:asc':'Fastest P50','max:asc':'Fastest single (max)','name:desc':'Name Z-A'};
+ const sortPicker=isPhone()?ui.field({label:'Sort by',control:ui.select({value:sortValue,
+  options:phoneSorts.some(([key])=>key===sortValue)?phoneSorts:[...phoneSorts,[sortValue,otherSorts[sortValue]]]})}):null;
+ if(sortPicker)sortPicker.control.onchange=()=>{[sort,order]=sortPicker.control.value.split(':');load()};
+ function paintFields(){
+  const dates=period==='custom'?periodDateFields(from,to,(start,end)=>{from=start;to=end;load()}):[];
+  fields.replaceChildren(periodPicker.el,...(sortPicker?[sortPicker.el]:[]),...dates);
+ }
+ periodPicker.control.onchange=()=>{period=periodPicker.control.value;paintFields();periodPicker.control.focus({preventScroll:true});load()};
+ paintFields();
+ page.append(ui.pageHeader({title:'Performance'}),fields,hint,body);
  const duration=n=>n>0&&n<1?'<1 ms':n<1000?Math.min(999,Math.round(n))+' ms':(n/1000).toFixed(1)+' s';
  const words=s=>{const t=s.replace(/[_-]/g,' ');return t.charAt(0).toUpperCase()+t.slice(1)};
  const verbs={GET:'Read',HEAD:'Check',POST:'Run',PUT:'Save',PATCH:'Update',DELETE:'Delete'};
@@ -1573,7 +1611,9 @@ async function performancePage(){
   const title=etitle(row.name);
   return row.screen==='new'?'New '+title:title+', '+row.screen;
  }
- function details(row,title,times,average,extra){
+ const countText=(n,noun)=>n.toLocaleString()+' '+noun+(n===1?'':'s');
+ const timingLine=(row,noun)=>countText(row.count,noun)+' · P50 '+duration(row.p50)+' · P95 '+duration(row.p95)+' · max '+duration(row.max);
+ function details(row,title,times,average,noun,extra){
   const total=times.reduce((sum,[,n])=>sum+n,0);
   const bars=times.map(([part,n])=>{
    const bar=ui.el('span','table-bar',[],{'aria-hidden':true});
@@ -1581,46 +1621,65 @@ async function performancePage(){
    return ui.el('p','',[part+' · '+duration(n),bar]);
   });
   ui.dialog({title,body:[
-   ui.el('p','field-hint','Usually '+duration(row.p50)+' · slow 5% '+duration(row.p95)+' · max '+duration(row.max)),
+   ui.el('p','field-hint',timingLine(row,noun)),
    ui.el('p','field-hint',average),...bars,extra]});
  }
  function callDetails(row){
   const queries=row.queries.toLocaleString(undefined,{maximumFractionDigits:1});
-  details(row,name(row.label),[['Waiting for the write queue',row.wait],['Database',row.database],['Other server work',row.server_work]],'Average time per call',
+  details(row,name(row.label),[['Waiting for the write queue',row.wait],['Database',row.database],['Other server work',row.server_work]],'Average time per call','call',
    ui.el('p','field-hint',queries+(row.queries===1?' database query':' database queries')+' per call on average. '+row.errors.toLocaleString()+(row.errors===1?' server error.':' server errors.')));
  }
- const screenDetails=row=>details(row,screenName(row),[['Network',row.network],['Server',row.server],['Drawing',row.drawing]],'Average time per opening');
+ const screenDetails=row=>details(row,screenName(row),[['Network',row.network],['Server',row.server],['Drawing',row.drawing]],'Average time per open','open');
  const causes={machine_busy:'The machine was busy with other work.',threads_busy:'Every request thread was in use.',database:'Most of the time went to the database.',server_work:'Most of the time went to other work in the server.'};
  const clock=at=>new Date(at).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
- const callCount=n=>n.toLocaleString()+(n===1?' call':' calls');
- const openCount=n=>n.toLocaleString()+(n===1?' time':' times');
- function rankedCard({title,rows,what,count,emptyText,rowName,countText,noun,openDetails}){
-  const columns=[{key:'label',title:what},{key:'count',title:count,num:true},{key:'p50',title:'Usual',num:true},{key:'p95',title:'Slow 5%',num:true},{key:'max',title:'Max',num:true}];
+ function rankedCard({title,rows,what,count,countHint,emptyText,rowName,noun,rowNoun,openDetails}){
+  const columns=[{key:'name',title:what},{key:'count',title:count,hint:countHint},
+   {key:'p50',title:'P50',hint:`Typical: half of ${rowNoun}s were faster than this (approximate)`},
+   {key:'p95',title:'P95',hint:`Slow end: 95% of ${rowNoun}s were faster than this (approximate)`},
+   {key:'max',title:'Max',hint:`Slowest single ${rowNoun} in this period`}]
+   .map(c=>({...c,sortable:true,num:c.key!=='name'}));
   const list=ui.el('div',''),empty=ui.el('p','field-hint',emptyText),limit=20;
-  const phoneRow=r=>ui.el('li','',ui.listItem({title:rowName(r),onClick:()=>openDetails(r),
-   subtitle:countText(r.count)+' · usually '+duration(r.p50)+' · slow 5% '+duration(r.p95)}));
-  const paint=shown=>list.replaceChildren(isPhone()?(shown.length?ui.el('ul','list card-flush sum-list',shown.map(phoneRow)):empty):ui.table({columns,rows:shown,empty,cell:(r,c)=>{
-   if(c.key==='label')return ui.link({href:location.hash,label:rowName(r),quiet:true,onClick:e=>{e.preventDefault();openDetails(r)}});
+  const phoneRow=r=>ui.el('li','',ui.listItem({title:rowName(r),onClick:()=>openDetails(r),subtitle:timingLine(r,rowNoun)}));
+  const tableSort={c:sort,d:order==='asc'?1:-1};
+  const paint=shown=>list.replaceChildren(isPhone()?(shown.length?ui.el('ul','list card-flush sum-list',shown.map(phoneRow)):empty):ui.table({
+   columns,rows:shown,empty,sort:tableSort,onRowClick:openDetails,onSort:(key,button)=>{
+    order=sort===key?(order==='asc'?'desc':'asc'):key==='name'?'asc':'desc';sort=key;
+    load({noun,button});
+   },cell:(r,c)=>{
+   if(c.key==='name')return ui.link({href:location.hash,label:rowName(r),quiet:true,onClick:e=>{e.preventDefault();openDetails(r)}});
    return c.key==='count'?r.count.toLocaleString():duration(r[c.key]);
   }}).el);
   paint(rows.slice(0,limit));
   const more=rows.length>limit?ui.button({label:'Show all '+rows.length.toLocaleString()+' '+noun,onClick:()=>{
-   paint(rows);more.remove();list.querySelectorAll('a,button')[limit]?.focus();
+   paint(rows);more.remove();list.querySelectorAll(isPhone()?'li button':'tbody a')[limit]?.focus();
   }}):null;
   return ui.card({title,body:[list,more]});
  }
  let seq=0;
- async function load(window){
+ async function load(header){
   const current=++seq,active=()=>cur==='Performance'&&page.isConnected&&current===seq;
-  body.replaceChildren(ui.skeleton({kind:'rows'}));
+  const address=periodQuery(period,from,to);address.set('sort',sort);address.set('order',order);
+  const hash='#/Performance?'+address;if(hash!==location.hash){history.replaceState(null,'',hash);lastHash=hash}
+  const p=new URLSearchParams({sort,order}),short=shortPeriods.get(period);
+  const range=period==='custom'?{from,to}:sumRange(period,calToday(zone,Date.now()));
+  if(short)p.set('period',period);
+  if(range?.from)p.set('from',range.from);
+  if(range?.to)p.set('to',range.to);
+  if(!header){hint.textContent='';body.replaceChildren(ui.skeleton({kind:'rows'}))}
+  body.setAttribute('aria-busy','true');
   let s;
-  try{s=await api('GET','/performance?window='+window)}catch(e){if(active()){body.replaceChildren();ui.formError(body).set(e.message)}return false}
+  try{s=await api('GET','/performance?'+p)}catch(e){if(active()){body.removeAttribute('aria-busy');body.replaceChildren();ui.formError(body).set(e.message)}return false}
   if(!active())return false;
+  body.removeAttribute('aria-busy');
   if(!s.available){body.replaceChildren(ui.banner({tone:'info',text:'Server timings are unavailable here.'}));return}
-  const screens=rankedCard({title:'Slowest screens',rows:s.screens||[],what:'Screen',count:'Opened',
-   emptyText:'No screens opened in this period yet.',rowName:screenName,countText:openCount,noun:'screens',openDetails:screenDetails});
-  const calls=rankedCard({title:'Slowest calls',rows:s.calls,what:'What',count:'Count',
-   emptyText:'No calls in this period yet.',rowName:r=>name(r.label),countText:callCount,noun:'calls',openDetails:callDetails});
+  const start=Date.parse(s.from),end=Date.parse(s.to);
+  const span=short||(s.empty_range?'no dates in the selected period':calDateSpan(calToday(zone,start),calToday(zone,end)));
+  const clipped=!short&&(!range?.from||calToday(zone,start-1)>=range.from);
+  hint.textContent=clipped?`Timings are kept for ${s.kept_days} days, so this shows ${span}.`:s.empty_range?'No timings are kept for these dates.':span;
+  const screens=rankedCard({title:'Slowest screens',rows:s.screens||[],what:'Screen',count:'Opens',countHint:'How many times the screen was opened in this period',
+   emptyText:'No screens opened in this period yet.',rowName:screenName,noun:'screens',rowNoun:'open',openDetails:screenDetails});
+  const calls=rankedCard({title:'Slowest calls',rows:s.calls,what:'What',count:'Calls',countHint:'How many times the call was made in this period',
+   emptyText:'No calls in this period yet.',rowName:r=>name(r.label),noun:'calls',rowNoun:'call',openDetails:callDetails});
   const moments=s.moments.map(m=>{
    const from=day(m.from),to=day(m.to);
    const time=from+', '+clock(m.from)+(m.from===m.to?'':' to '+(from===to?'':to+', ')+clock(m.to));
@@ -1629,10 +1688,12 @@ async function performancePage(){
    return ui.el('li','',[ui.el('p','',[ui.el('strong','',time),' · '+m.count.toLocaleString()+(m.count===1?' slow call':' slow calls')]),
     ui.el('p','field-hint',why.join(' ')),ui.el('p','field-hint','Affected: '+m.labels.map(name).join('; ')+'.')]);
   });
-  const since=Date.parse(s.since)>Date.now()-hours[window]*3600000?ui.el('p','field-hint performance-since','Measuring since '+when(s.since)+'.'):null;
+  const since=Date.parse(s.since)>start?ui.el('p','field-hint performance-since','Measuring since '+when(s.since)+'.'):null;
+  const restoreFocus=header&&document.activeElement===header.button;
   body.replaceChildren(...[since,screens,calls,ui.card({title:'Slow moments',body:moments.length?ui.el('ul','',moments):ui.el('p','field-hint','No calls took a second or longer in this period.')})].filter(Boolean));
+  if(restoreFocus)(header.noun==='screens'?screens:calls).querySelector('th[aria-sort]:not([aria-sort="none"]) button')?.focus({preventScroll:true});
  }
- return load('24h');
+ return load();
 }
 
 // Build > Tests keeps a case as text (YAML) that people may write by hand. The few shapes a case uses are
@@ -4488,7 +4549,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
 document.addEventListener('keydown',e=>{if(!meta||overlays.some(d=>d.el.id==='si'))return;const t=e.target,typing=t&&(/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)||t.isContentEditable);
  if((e.key==='k'||e.key==='K')&&(e.ctrlKey||e.metaKey)){e.preventDefault();palette()}else if(e.key==='/'&&!typing&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();palette()}
 });
-mq.addEventListener('change',()=>{if(meta&&cur&&!dirty&&!PAGES[cur]){overlays.find(d=>d.el.id==='dl')?.close();route()}});
+mq.addEventListener('change',()=>{if(meta&&cur&&!dirty&&(!PAGES[cur]||cur==='Performance')){overlays.find(d=>d.el.id==='dl')?.close();route()}});
 let installEvt=null;addEventListener("beforeinstallprompt",e=>{e.preventDefault();installEvt=e;ls.remove(appFlag);syncOpenAppBanner();if(meta)nav()});
 addEventListener("appinstalled",()=>{installEvt=null;if(meta)nav()});
 function installed(){return matchMedia('(display-mode: standalone)').matches||matchMedia('(display-mode: window-controls-overlay)').matches||navigator.standalone===true}

@@ -1,13 +1,15 @@
-use keelson_core::{iso, performance::{self, Host, Label, Screen, ScreenTiming, Window}, unix_millis};
+use keelson_core::{iso, performance::{self, Host, Label, Order, Query, Range, Screen, ScreenTiming, Sort, Window}, unix_millis};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::{cmp::Ordering, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, ops::RangeInclusive};
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 const SLOT: u64 = 5 * 60 * 1_000;
 const HOUR: u64 = 12 * SLOT;
-const WEEK: u64 = 7 * 24 * HOUR;
+const DAY: u64 = 24 * HOUR;
+const KEPT_DAYS: u64 = 7;
+const WEEK: u64 = KEPT_DAYS * DAY;
 const LABELS: usize = 400;
 const SLOW_CALLS: usize = 500;
 const SLOW_US: u64 = 1_000_000;
@@ -22,6 +24,7 @@ pub fn path(contract: &str, db: &str) -> PathBuf {
 pub fn micros(time: Duration) -> u64 { time.as_micros().min(u128::from(u64::MAX)) as u64 }
 fn ms(us: u64) -> f64 { us as f64 / 1_000.0 }
 fn slot(at: u64, width: u64) -> u64 { at / width * width }
+fn fine_cutoff(now: u64) -> u64 { slot(now.saturating_sub(25 * HOUR), SLOT) }
 
 // Four buckets per doubling, with each bucket represented by its upper bound.
 fn bucket(us: u64) -> usize {
@@ -125,20 +128,20 @@ impl Totals {
         self.max[0]
     }
 
-    fn answer(&self, label: &Label, p95: u64) -> Value {
+    fn answer(&self, label: &Label) -> Value {
         let average = |us| ms(us) / self.count as f64;
         let [total, wait, core, database, held] = self.sum;
         json!({"label": label.name, "kind": label.kind, "entity": label.entity, "background": label.background,
-            "count": self.count, "errors": self.errors, "p50": ms(self.percentile(50)), "p95": ms(p95), "max": ms(self.max[0]),
+            "count": self.count, "errors": self.errors, "p50": ms(self.percentile(50)), "p95": ms(self.percentile(95)), "max": ms(self.max[0]),
             "wait": average(wait), "database": average(database), "server_work": average(total.saturating_sub(wait).saturating_sub(database)),
             "core": average(core), "held": average(held), "queries": self.queries as f64 / self.count as f64})
     }
 
-    fn screen_answer(&self, (screen, name): &ScreenLabel, p95: u64) -> Value {
+    fn screen_answer(&self, (screen, name): &ScreenLabel) -> Value {
         let average = |us| ms(us) / self.count as f64;
         let [_, network, server, drawing, _] = self.sum;
         json!({"screen": screen.as_str(), "name": name, "count": self.count,
-            "p50": ms(self.percentile(50)), "p95": ms(p95), "max": ms(self.max[0]),
+            "p50": ms(self.percentile(50)), "p95": ms(self.percentile(95)), "max": ms(self.max[0]),
             "network": average(network), "server": average(server), "drawing": average(drawing)})
     }
 }
@@ -160,7 +163,7 @@ fn bounded_screen(labels: &Labels<ScreenLabel>, label: ScreenLabel) -> Option<Sc
 fn expire_slots<K: Clone + Ord + std::hash::Hash>(recent: &mut Slots<K>, hours: &mut Slots<K>, now: u64,
     bound: impl Fn(&Labels<K>, K) -> Option<K>) {
     let week_ago = now.saturating_sub(WEEK);
-    let fine_cutoff = slot(now.saturating_sub(25 * HOUR), SLOT);
+    let fine_cutoff = fine_cutoff(now);
     while let Some((&at, _)) = recent.first_key_value().filter(|(at, _)| **at < fine_cutoff) {
         let Some(old) = recent.remove(&at) else { break };
         if at.saturating_add(SLOT) <= week_ago { continue; }
@@ -176,19 +179,34 @@ fn expire_slots<K: Clone + Ord + std::hash::Hash>(recent: &mut Slots<K>, hours: 
     hours.retain(|&at, _| at.saturating_add(HOUR) > week_ago);
 }
 
-fn ranked<K: Clone + Ord + std::hash::Hash>(recent: &Slots<K>, hours: &Slots<K>, from: u64, now: u64, window: Window,
-    include: impl Fn(&K) -> bool, answer: impl Fn(&Totals, &K, u64) -> Value) -> Vec<Value> {
+fn ranked<K: Clone + Ord + std::hash::Hash>(slots: (&Slots<K>, &Slots<K>), range: &RangeInclusive<i64>, cutoff: u64, query: Query,
+    include: impl Fn(&K) -> bool, by_name: impl Fn(&K, &K) -> Ordering, answer: impl Fn(&Totals, &K) -> Value) -> Vec<Value> {
+    if range.is_empty() { return Vec::new(); }
     let mut totals: Labels<K> = HashMap::new();
-    let recent = recent.range(slot(from, SLOT)..=slot(now, SLOT));
-    let hours = hours.range(slot(from, HOUR)..=slot(now, HOUR));
-    for (_, labels) in recent.chain(hours.filter(|_| matches!(window, Window::Week))) {
+    let (recent, hours) = slots;
+    let (from, to) = (*range.start() as u64, *range.end() as u64);
+    let recent = recent.range(slot(from, SLOT)..=slot(to, SLOT));
+    // Include each overlapping hourly slot in full. The hour containing the cutoff only
+    // holds the samples already removed from recent, so its coverage ends at the cutoff.
+    let hours = (from < cutoff).then(|| hours.range(slot(from, HOUR)..=slot(to.min(cutoff - 1), HOUR)));
+    for (_, labels) in recent.chain(hours.into_iter().flatten()) {
         for (label, count) in labels.iter().filter(|(label, _)| include(label)) {
             totals.entry(label.clone()).or_default().merge(count);
         }
     }
-    let mut ranked: Vec<_> = totals.iter().map(|(label, total)| (total.percentile(95), label, total)).collect();
-    ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-    ranked.into_iter().take(100).map(|(p95, label, total)| answer(total, label, p95)).collect()
+    let mut ranked: Vec<_> = totals.iter().map(|(label, total)| {
+        let value = match query.sort {
+            Sort::Name => 0, Sort::Count => total.count, Sort::P50 => total.percentile(50),
+            Sort::P95 => total.percentile(95), Sort::Max => total.max[0],
+        };
+        (value, label, total)
+    }).collect();
+    ranked.sort_unstable_by(|a, b| {
+        let primary = if query.sort == Sort::Name { by_name(a.1, b.1) } else { a.0.cmp(&b.0) };
+        let directed = if query.order == Order::Asc { primary } else { primary.reverse() };
+        directed.then_with(|| by_name(a.1, b.1)).then_with(|| a.1.cmp(b.1))
+    });
+    ranked.into_iter().take(100).map(|(_, label, total)| answer(total, label)).collect()
 }
 
 #[derive(Clone, Default)]
@@ -251,14 +269,32 @@ impl History {
         labels.entry(label).or_default().add_times(times);
     }
 
-    fn answer(&self, now: u64, window: Window) -> Value {
-        let span = match window { Window::Hour => HOUR, Window::Day => 24 * HOUR, Window::Week => WEEK };
-        let from = now.saturating_sub(span);
-        let calls = ranked(&self.recent, &self.hours, from, now, window, |label| !label.background, Totals::answer);
-        let screens = ranked(&self.recent_screens, &self.screen_hours, from, now, window, |_| true, Totals::screen_answer);
-        let slow: Vec<_> = self.slow.iter().rev().filter(|c| (from..=now).contains(&c.at)).collect();
-        json!({"available": true, "window": window.as_str(), "since": iso(self.since), "cores": self.cores, "threads": self.threads,
-            "screens": screens, "calls": calls, "slow_calls": slow.iter().take(100).map(|call| call.answer()).collect::<Vec<_>>(), "moments": self.moments(&slow)})
+    fn answer(&self, now: u64, query: Query) -> Value {
+        let kept_from = now.saturating_sub(WEEK);
+        let (from, to) = match query.range {
+            Range::Kept => (kept_from as i64, now as i64),
+            Range::Legacy(window) | Range::Rolling(window) => {
+                let span = match window { Window::Hour => HOUR, Window::Day => DAY, Window::Week => WEEK };
+                (now.saturating_sub(span) as i64, now as i64)
+            }
+            Range::Dates { from, to } => (from.unwrap_or(kept_from as i64), to.unwrap_or(now as i64)),
+        };
+        let from = from.max(kept_from as i64);
+        let to = to.min(now as i64);
+        let range = from..=to;
+        let empty_range = from > to;
+        let cutoff = fine_cutoff(now);
+        let calls = ranked((&self.recent, &self.hours), &range, cutoff, query, |label| !label.background,
+            |a, b| a.name.cmp(&b.name), Totals::answer);
+        let screens = ranked((&self.recent_screens, &self.screen_hours), &range, cutoff, query, |_| true,
+            |a, b| (a.0.as_str(), &a.1).cmp(&(b.0.as_str(), &b.1)), Totals::screen_answer);
+        let slow: Vec<_> = self.slow.iter().rev().filter(|c| range.contains(&(c.at as i64))).collect();
+        let mut answer = json!({"available": true, "since": iso(self.since), "cores": self.cores, "threads": self.threads,
+            "from": iso(from.clamp(kept_from as i64, now as i64) as u64), "to": iso(to.clamp(kept_from as i64, now as i64) as u64),
+            "kept_days": KEPT_DAYS, "empty_range": empty_range, "sort": query.sort.as_str(), "order": query.order.as_str(),
+            "screens": screens, "calls": calls, "slow_calls": slow.iter().take(100).map(|call| call.answer()).collect::<Vec<_>>(), "moments": self.moments(&slow)});
+        if let Range::Legacy(window) = query.range { answer["window"] = json!(window.as_str()); }
+        answer
     }
 
     fn moments(&self, slow: &[&Call]) -> Vec<Value> {
@@ -475,7 +511,7 @@ impl Store {
                     store.save();
                     save_at = now + Duration::from_secs(SLOT / 1000);
                 } else {
-                    store.update(|_| ());
+                    store.update(|_, _| ());
                 }
             }
         }) { eprintln!("keelson: performance: could not start sampler: {e}"); }
@@ -494,10 +530,10 @@ impl Store {
     fn sample(&self) {
         let load = load_average();
         self.load.store(load.unwrap_or(f64::NAN).to_bits(), Relaxed);
-        self.update(|history| history.activity((self.now)(), self.active.load(Relaxed), load));
+        self.update(|history, now| history.activity(now, self.active.load(Relaxed), load));
     }
 
-    fn update<T>(&self, f: impl FnOnce(&mut History) -> T) -> Option<T> {
+    fn update<T>(&self, f: impl FnOnce(&mut History, u64) -> T) -> Option<T> {
         let mut state = self.state.lock().ok()?;
         let State { history, pending, screens } = &mut *state;
         for p in pending.try_iter().take(PENDING) {
@@ -507,21 +543,23 @@ impl Store {
         for (at, batch) in screens.try_iter().take(PENDING_SCREEN_BATCHES) {
             for timing in batch { history.record_screen(at, timing); }
         }
-        history.expire((self.now)());
-        Some(f(history))
+        let now = (self.now)();
+        history.expire(now);
+        Some(f(history, now))
     }
 
     fn save(&self) {
         let Ok(_save) = self.save_lock.lock() else { return; };
-        if let Some(snapshot) = self.update(|history| history.clone()) {
+        if let Some(snapshot) = self.update(|history, _| history.clone()) {
             if let Err(e) = snapshot.save(&self.path) { eprintln!("keelson: performance: {e}"); }
         }
     }
 }
 
 impl Host for Store {
-    fn status(&self, window: Window) -> Value {
-        self.update(|history| history.clone()).map_or_else(performance::unavailable, |history| history.answer((self.now)(), window))
+    fn status(&self, query: Query) -> Value {
+        self.update(|history, now| (history.clone(), now))
+            .map_or_else(performance::unavailable, |(history, now)| history.answer(now, query))
     }
 
     fn record_screens(&self, screens: Vec<ScreenTiming>) {
@@ -611,6 +649,7 @@ mod tests {
         Sample { label, status: 200, times: Times { total, ..Default::default() }, queries: 0, holder: None }
     }
     fn list() -> Label { performance::label("GET", "/api/v1/records/Widget", None, &json!({"entities":{"Widget":{}}})).unwrap() }
+    fn legacy(window: Window) -> Query { Query { range: Range::Legacy(window), ..Query::default() } }
 
     #[test]
     fn percentiles_merge_and_history_expires() {
@@ -626,7 +665,7 @@ mod tests {
             call.queries = 2;
             history.record(old + (i % 12) * SLOT, call, 1, Some(0.5));
         }
-        let before = history.answer(NOW, Window::Week);
+        let before = history.answer(NOW, legacy(Window::Week));
         assert_eq!(before["calls"][0]["count"], 20);
         assert_eq!(before["calls"][0]["errors"], 1);
         assert_eq!(before["calls"][0]["wait"], 1.0);
@@ -634,17 +673,17 @@ mod tests {
         assert_eq!(before["calls"][0]["held"], 2.5);
         assert_eq!(before["calls"][0]["queries"], 2.0);
         assert_eq!(before["calls"][0]["max"], 1900.0);
-        assert!((40.0..49.0).contains(&before["calls"][0]["p50"].as_f64().unwrap()));
-        assert!((420.0..460.0).contains(&before["calls"][0]["p95"].as_f64().unwrap()));
+        assert_eq!(before["calls"][0]["p50"], 40.959);
+        assert_eq!(before["calls"][0]["p95"], 458.751);
         history.expire(NOW);
         assert!(history.recent.is_empty());
         assert_eq!(history.hours.len(), 1);
-        assert_eq!(history.answer(NOW, Window::Week), before);
-        assert_eq!(history.answer(NOW, Window::Day)["calls"], json!([]));
+        assert_eq!(history.answer(NOW, legacy(Window::Week)), before);
+        assert_eq!(history.answer(NOW, legacy(Window::Day))["calls"], json!([]));
         let later = old + WEEK + HOUR;
         history.expire(later);
         assert!(history.hours.is_empty() && history.activity.is_empty() && history.slow.is_empty());
-        assert_eq!(history.answer(later, Window::Week)["calls"], json!([]));
+        assert_eq!(history.answer(later, legacy(Window::Week))["calls"], json!([]));
     }
 
     #[test]
@@ -662,7 +701,7 @@ mod tests {
         assert_eq!(history.recent[&(NOW - SLOT)][&Label::other()].count, (SLOW_CALLS + 17 - LABELS) as u64);
         assert_eq!(history.slow.len(), SLOW_CALLS);
         assert_eq!(history.slow[0].at, NOW - SLOT + 15);
-        let answer = history.answer(NOW, Window::Hour);
+        let answer = history.answer(NOW, legacy(Window::Hour));
         assert_eq!(answer["calls"].as_array().unwrap().len(), 100);
         assert_eq!(answer["slow_calls"].as_array().unwrap().len(), 100);
         assert_eq!(answer["moments"][0]["count"], SLOW_CALLS);
@@ -679,17 +718,105 @@ mod tests {
                 total: i as f64, network: i as f64, server: 0.0, drawing: 0.0 });
         }
         assert_eq!(history.recent_screens[&old].len(), LABELS);
-        let before = history.answer(NOW, Window::Week);
+        let before = history.answer(NOW, legacy(Window::Week));
         assert_eq!(before["screens"].as_array().unwrap().len(), 100);
         assert_eq!(before["screens"][0]["max"], (LABELS - 1) as f64);
+        let fastest = history.answer(NOW, Query { order: Order::Asc, ..Query::default() });
+        assert_eq!(fastest["screens"].as_array().unwrap().len(), 100);
+        assert_eq!(fastest["screens"][0]["max"], 0.0);
+        assert_eq!(fastest["screens"][99]["max"], 99.0);
         assert_eq!(before["calls"], json!([]));
         assert_eq!(before["moments"], json!([]));
         history.expire(NOW);
         assert!(history.recent_screens.is_empty());
-        assert_eq!(history.answer(NOW, Window::Week), before);
-        assert_eq!(history.answer(NOW, Window::Day)["screens"], json!([]));
+        assert_eq!(history.answer(NOW, legacy(Window::Week)), before);
+        assert_eq!(history.answer(NOW, legacy(Window::Day))["screens"], json!([]));
         history.expire(old + WEEK + HOUR);
         assert!(history.screen_hours.is_empty());
+    }
+
+    #[test]
+    fn ranges_use_fine_and_hourly_slots_once_at_the_merge_boundary() {
+        let mut history = History::new(NOW - WEEK, 2, 4);
+        let coarse = fine_cutoff(NOW) - SLOT;
+        let fine = fine_cutoff(NOW);
+        assert_eq!(slot(coarse, HOUR), slot(fine, HOUR));
+        let past_week = slot(NOW - WEEK, HOUR) - SLOT;
+        for at in [past_week, NOW - WEEK, coarse, fine, fine + SLOT] {
+            history.record(at, sample(list(), SLOW_US), 1, None);
+            history.record_screen(at, ScreenTiming { screen: Screen::List, name: "Widget".into(),
+                total: 100.0, network: 0.0, server: 0.0, drawing: 0.0 });
+        }
+        history.expire(NOW);
+        assert!(history.hours.contains_key(&slot(coarse, HOUR)) && history.recent.contains_key(&fine));
+        let answer = |from: u64, to: u64| history.answer(NOW, Query {
+            range: Range::Dates { from: Some(from as i64), to: Some(to as i64) }, ..Query::default()
+        });
+        for (from, to, count, slow_count) in [
+            (fine, fine + SLOT, 2, 2),
+            (coarse + 1, fine - 1, 1, 0), // include an overlapping hour at a partial edge
+            (coarse, fine, 2, 2),
+            (past_week, fine + SLOT, 4, 4),
+        ] {
+            let result = answer(from, to);
+            assert_eq!(result["calls"][0]["count"], count);
+            assert_eq!(result["screens"][0]["count"], count);
+            assert_eq!(result["slow_calls"].as_array().unwrap().len(), slow_count);
+            assert_eq!(result["from"], iso(from.max(NOW - WEEK)));
+            assert_eq!(result["to"], iso(to));
+            assert_eq!(result["kept_days"], 7);
+        }
+        for (from, to, edge) in [(past_week, past_week, NOW - WEEK), (NOW + SLOT, NOW + DAY, NOW)] {
+            let result = answer(from, to);
+            assert_eq!(result["empty_range"], true);
+            assert_eq!(result["from"], iso(edge));
+            assert_eq!(result["to"], iso(edge));
+            for key in ["calls", "screens", "slow_calls", "moments"] { assert_eq!(result[key], json!([])); }
+        }
+    }
+
+    #[test]
+    fn rankings_sort_both_cards_by_each_column_and_keep_label_ties() {
+        let mut history = History::new(NOW - SLOT, 2, 4);
+        for (name, screen, groups) in [
+            ("A", Screen::Record, [(19, 80), (1, 300), (0, 0)]),
+            ("B", Screen::List, [(18, 20), (2, 200), (1, 275)]),
+            ("C", Screen::List, [(17, 40), (2, 250), (0, 0)]),
+        ] {
+            for (count, time) in groups {
+                for _ in 0..count {
+                    let label = Label { name: name.into(), ..list() };
+                    history.record(NOW, sample(label, time * 1000), 1, None);
+                    history.record_screen(NOW, ScreenTiming { screen, name: name.into(), total: time as f64,
+                        network: 0.0, server: 0.0, drawing: 0.0 });
+                }
+            }
+        }
+        let names = |answer: &Value, card: &str, key: &str| answer[card].as_array().unwrap().iter()
+            .map(|row| row[key].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        for (sort, calls_asc, screens_asc) in [
+            (Sort::Name, ["A", "B", "C"], ["B", "C", "A"]),
+            (Sort::Count, ["C", "A", "B"], ["C", "A", "B"]),
+            (Sort::P50, ["B", "C", "A"], ["B", "C", "A"]),
+            (Sort::P95, ["A", "B", "C"], ["A", "B", "C"]),
+            (Sort::Max, ["C", "B", "A"], ["C", "B", "A"]),
+        ] {
+            for order in [Order::Asc, Order::Desc] {
+                let answer = history.answer(NOW, Query { sort, order, ..Query::default() });
+                assert_eq!(answer["sort"], sort.as_str());
+                assert_eq!(answer["order"], order.as_str());
+                for (card, key, mut expected) in [("calls", "label", calls_asc), ("screens", "name", screens_asc)] {
+                    if order == Order::Desc { expected.reverse(); }
+                    assert_eq!(names(&answer, card, key), expected, "{sort:?} {order:?} {card}");
+                }
+            }
+        }
+        let mut ties = History::new(NOW - SLOT, 2, 4);
+        for name in ["B", "A"] { ties.record(NOW, sample(Label { name: name.into(), ..list() }, 1000), 1, None); }
+        for order in [Order::Asc, Order::Desc] {
+            let answer = ties.answer(NOW, Query { sort: Sort::Count, order, ..Query::default() });
+            assert_eq!(names(&answer, "calls", "label"), ["A", "B"]);
+        }
     }
 
     #[test]
@@ -704,7 +831,7 @@ mod tests {
         history.record(NOW, reading, 2, None);
         let live = performance::label("GET", "/api/v1/live", None, &Value::Null).unwrap();
         history.record(NOW - 3 * SLOT, sample(live, SLOW_US), 1, None);
-        let answer = history.answer(NOW, Window::Hour);
+        let answer = history.answer(NOW, legacy(Window::Hour));
         assert_eq!(answer["calls"].as_array().unwrap().len(), 1);
         assert_eq!(answer["moments"][0], json!({"from":iso(NOW - SLOT),"to":iso(NOW),"count":2,"labels":[list().name],"causes":[
             {"kind":"database","holder":null},{"kind":"machine_busy","holder":null},
@@ -724,9 +851,9 @@ mod tests {
             assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         }
         let loaded = Store::new(file.clone(), 2, 4, now);
-        assert_eq!(loaded.status(Window::Day), store.status(Window::Day));
+        assert_eq!(loaded.status(legacy(Window::Day)), store.status(legacy(Window::Day)));
         std::fs::write(&file, b"{\"version\":1, \"broken\":true}").unwrap();
-        let empty = Store::new(file, 2, 4, now).status(Window::Day);
+        let empty = Store::new(file, 2, 4, now).status(legacy(Window::Day));
         assert_eq!(empty["since"], iso(NOW));
         assert_eq!(empty["calls"], json!([]));
         assert_eq!(empty["slow_calls"], json!([]));
@@ -736,7 +863,7 @@ mod tests {
 
     fn fixture(store: &Arc<Store>) -> Server {
         let yaml = r#"
-app: {name: example}
+app: {name: example, timezone: "+08:00"}
 entities:
   Widget:
     fields:
@@ -822,7 +949,7 @@ views:
             assert_eq!(out.status, 403);
             assert_eq!(body(&out)["error"]["code"], "cross_site");
         }
-        assert_eq!(store.status(Window::Day)["screens"], json!([]));
+        assert_eq!(store.status(legacy(Window::Day))["screens"], json!([]));
         let queue = WriteQueue::default();
         let req = screen_request(&cookie, report);
         assert!(!crate::needs_write_queue(&req, None));
@@ -838,7 +965,7 @@ views:
         server.performance = None;
         let out = server.handle(&req);
         assert_eq!(out.status, 204);
-        assert_eq!(store.status(Window::Day)["screens"][0]["count"], 1);
+        assert_eq!(store.status(legacy(Window::Day))["screens"][0]["count"], 1);
     }
 
     #[test]
@@ -874,7 +1001,7 @@ views:
         // A bounded transport read may end in the middle of a UTF-8 character.
         *req.body.last_mut().unwrap() = 0xc3;
         assert_eq!(run(&mut server, &req, &store, None).status, 413);
-        let status = store.status(Window::Day);
+        let status = store.status(legacy(Window::Day));
         assert_eq!(status["screens"], json!([]));
         assert_eq!(status["calls"], json!([]));
     }
@@ -911,7 +1038,7 @@ views:
         store.save();
         let saved = std::fs::read_to_string(&file).unwrap();
         let loaded = Store::new(file, 2, 4, now);
-        assert_eq!(loaded.status(Window::Day), answer);
+        assert_eq!(loaded.status(Query::default()), answer);
         for forbidden in unknown.into_iter().chain([person]) {
             assert!(!saved.contains(forbidden), "file kept {forbidden}");
             assert!(!answer.to_string().contains(forbidden), "answer exposed {forbidden}");
@@ -928,7 +1055,7 @@ views:
                 [call_us,0,call_us,0,0], [call_us,0,call_us,0,0], [[bucket(call_us),1]] ]]] ]});
         std::fs::write(&file, old.to_string()).unwrap();
         let store = Store::new(file, 2, 4, now);
-        let status = store.status(Window::Day);
+        let status = store.status(legacy(Window::Day));
         assert_eq!(status["since"], iso(NOW-SLOT));
         assert_eq!(status["calls"][0]["label"], list().name);
         assert_eq!(status["calls"][0]["count"], 1);
@@ -988,6 +1115,43 @@ views:
     }
 
     #[test]
+    fn rest_and_mcp_cover_the_same_inclusive_app_local_day() {
+        let dir = Dir::new("performance-local-day");
+        let store = Arc::new(Store::new(dir.0.join("performance.json"), 2, 4, now));
+        let mut server = fixture(&store);
+        let key = auth::create(&server.app.db, "owner", Scope::Owner, &[]).unwrap();
+        let start = NOW - DAY - SLOT;
+        let end = NOW - SLOT - 1;
+        store.update(|history, _| {
+            for (at, time) in [(start - 1, 4000), (start, 2000), (end, 1000), (end + 1, 3000)] {
+                history.record(at, sample(list(), time * 1000), 1, None);
+            }
+        });
+        let path = "/api/v1/performance?from=1971-02-21&to=1971-02-21&sort=max&order=asc";
+        let rest = run(&mut server, &request("GET", path, Value::Null, &key), &store, None);
+        assert_eq!(rest.status, 200);
+        let answer = body(&rest);
+        assert_eq!(answer["from"], "1971-02-20T16:00:00.000Z");
+        assert_eq!(answer["to"], "1971-02-21T15:59:59.999Z");
+        assert_eq!(answer["calls"][0]["count"], 2);
+        assert_eq!(answer["calls"][0]["max"], 2000.0);
+        assert_eq!(answer["slow_calls"].as_array().unwrap().len(), 2);
+        assert_eq!(answer["sort"], "max");
+        assert_eq!(answer["order"], "asc");
+        let mcp = body(&run(&mut server, &request("POST", "/mcp", json!({"id":1,"method":"tools/call","params":{
+            "name":"performance_status", "arguments":{"from":"1971-02-21","to":"1971-02-21","sort":"max","order":"asc"}
+        }}), &key), &store, None));
+        let tool: Value = serde_json::from_str(mcp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(tool, answer);
+        for (period, span) in [("last-hour", HOUR), ("last-24-hours", DAY)] {
+            let path = format!("/api/v1/performance?period={period}");
+            let result = body(&run(&mut server, &request("GET", &path, Value::Null, &key), &store, None));
+            assert_eq!(result["from"], iso(NOW - span));
+            assert_eq!(result["to"], iso(NOW));
+        }
+    }
+
+    #[test]
     fn records_and_search_never_leave_private_values_in_timings() {
         let dir = Dir::new("performance-requests");
         let file = dir.0.join("performance.json");
@@ -1012,7 +1176,7 @@ views:
         }
         assert_eq!(run(&mut server, &request("GET", "/api/v1/records/Widget", Value::Null, "invalid"), &store, None).status, 401);
         let answer = body(&run(&mut server, &request("GET", "/api/v1/performance", Value::Null, &key), &store, None));
-        assert_eq!(answer["window"], "24h");
+        assert_eq!(answer["from"], iso(NOW - WEEK));
         let rows = answer["calls"].as_array().unwrap();
         assert_eq!(rows.len(), cases.len());
         for (label, (queries, database)) in ["GET /api/v1/records/Widget/:id", "GET /api/v1/search", "MCP list_records Widget"].into_iter().zip(expected) {
@@ -1054,7 +1218,7 @@ views:
             assert_eq!(status, 201);
             assert!(timing >= 1000.0, "Server-Timing omitted queue wait: {timing}");
         });
-        let answer = store.status(Window::Hour);
+        let answer = store.status(legacy(Window::Hour));
         assert!(answer["calls"][0]["wait"].as_f64().unwrap() >= 1000.0);
         assert_eq!(answer["slow_calls"][0]["holder"], "Automation runner");
         assert_eq!(answer["moments"][0]["causes"], json!([{"kind":"waiting","holder":"Automation runner"}]));

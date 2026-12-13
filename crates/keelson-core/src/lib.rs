@@ -2173,10 +2173,12 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         ("POST", ["connectors", ent, action @ ("check" | "sync" | "reread")]) => Ok((200, connectors::service::call(actor, &app.contract, action, Some(ent), &Value::Object(parse_body(if body.trim().is_empty() { "{}" } else { body })?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("GET", ["backups"]) => Ok((200, backups::call(actor, "status", &Value::Null).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("GET", ["performance"]) => {
-            let window = full.split_once('?').into_iter().flat_map(|(_, q)| q.split('&'))
-                .map(|p| p.split_once('=').unwrap_or((p, ""))).find(|(k, _)| pct(k) == "window")
-                .map(|(_, v)| Value::String(pct(v)));
-            Ok((200, performance::status(actor, window.as_ref())?))
+            let mut args = Map::new();
+            let query = full.split_once('?').map(|(_, q)| q).unwrap_or_default();
+            for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+                args.entry(key.into_owned()).or_insert_with(|| Value::String(value.into_owned()));
+            }
+            Ok((200, performance::status(actor, &Value::Object(args), &app.contract)?))
         }
         ("PUT", ["backups", "settings"]) => Ok((200, backups::call(actor, "settings", &Value::Object(parse_body(body)?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("POST", ["backups", action @ ("run" | "check")]) => Ok((200, backups::call(actor, action, &Value::Object(parse_body(body)?)).map_err(|(c, code, m)| (c, code, m, None))?)),

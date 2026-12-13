@@ -310,6 +310,7 @@ fn ui_list_uses_components_and_keeps_typed_cells() {
     let table = UI.split_once(" table({columns,").unwrap().1.split_once(" pageHeader(").unwrap().0;
     assert!(table.contains("'aria-sort'"));
     assert!(table.contains("'button','th-sort'"));
+    assert!(table.contains("th.title=c.hint;header.setAttribute('aria-description',c.hint)"));
     assert!(table.contains("if(i===0&&onRowHref)"));
     assert!(table.contains("ui.link({href:onRowHref(r)"));
     assert!(table.contains("a.tabIndex=-1"));
@@ -554,11 +555,17 @@ fn ui_performance_leads_with_screen_openings_and_shares_the_ranked_list() {
     let page = UI.split_once("async function performancePage()").unwrap().1.split_once("// Build > Tests").unwrap().0;
     assert!(page.contains("body.replaceChildren(...[since,screens,calls,"));
     assert_eq!(page.matches("=rankedCard({").count(), 2);
-    for part in ["title:'Slowest screens'", "what:'Screen',count:'Opened'", "No screens opened in this period yet.",
-        "limit=20", "ui.listItem({", "ui.table({", " · usually ", " · slow 5% ",
+    for part in ["title:'Slowest screens'", "what:'Screen',count:'Opens'", "what:'What',count:'Calls'", "No screens opened in this period yet.",
+        "limit=20", "ui.listItem({", "ui.table({", " · P50 ", " · P95 ", " · max ", "onRowClick:openDetails",
+        "['last-hour','Last hour']", "['last-24-hours','Last 24 hours']", "periodField(options,period)", "periodDateFields(from,to,",
+        "sumRange(period,calToday(zone,Date.now()))", "calDateSpan(calToday(zone,start),calToday(zone,end))",
+        "Timings are kept for ${s.kept_days} days", "Date.parse(s.since)>start", "periodQuery(period,from,to)",
+        "address.set('sort',sort);address.set('order',order)", "history.replaceState(null,'',hash)", "api('GET','/performance?'+p)",
+        "label:'Sort by'", "['p95:asc','Fastest P95']", "sortable:true", "sort:tableSort,onRowClick:openDetails,onSort:",
         "['Network',row.network]", "['Server',row.server]", "['Drawing',row.drawing]"] {
         assert!(page.contains(part), "missing performance UI: {part}");
     }
+    assert!(!page.contains("ui.segmented"));
     let collection = UI.split_once("const screenTiming=").unwrap().1.split_once("const can=").unwrap().0;
     for part in ["requestAnimationFrame(()=>requestAnimationFrame(", "fetch(A+'/performance/screens'", "keepalive:true",
         "setTimeout(send,10000)", "'pagehide'", "'visibilitychange'", "Server-Timing"] {
@@ -1184,9 +1191,12 @@ fn ui_summaries_use_views_and_record_lists_only() {
     assert_eq!(UI.matches("api('GET','/views')").count(), 1);
     let page = UI.split_once("async function summariesPage(){").unwrap().1
         .split_once("async function backupsPage(){").unwrap().0;
-    for helper in ["pageHeader", "input", "field", "card", "table", "sheet", "skeleton", "banner"] {
+    for helper in ["pageHeader", "card", "table", "sheet", "skeleton", "banner"] {
         assert!(page.contains(&format!("ui.{helper}(")), "{helper}");
     }
+    let period = UI.split_once("const periodField=").unwrap().1.split_once("function periodQuery(").unwrap().0;
+    assert!(period.contains("ui.field({label:'Period',control:ui.select("));
+    assert_eq!(period.matches("ui.input({type:'date'").count(), 2);
     assert!(page.contains("cardsOnPhone:true"));
     assert!(page.contains("filter(m=>!m.hidden)"));
     assert!(page.contains("JSON.stringify(r[g]??null)"));
@@ -1212,7 +1222,7 @@ fn ui_summaries_use_views_and_record_lists_only() {
     assert!(!page.contains("'None'"));
     // the period bar shows only when a view has a date, and says which ones it bounds
     assert!(page.contains("summaryViews.filter(v=>v.date)"));
-    assert!(page.contains("ui.field({label:'Period',control:ui.select("));
+    assert!(page.contains("periodField(summaryPeriods,period)"));
     assert!(page.contains("sumRange(name,calToday(meta.app?.timezone||'UTC',Date.now()))"));
     assert!(page.contains("label:'From',control:start") && page.contains("label:'To',control:end"));
     assert!(page.contains("go('#/Summaries'"));
