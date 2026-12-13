@@ -60,16 +60,16 @@ impl Connector for Description {
     }
     fn same_item_key(&self, facts: &Map<String, Value>) -> Option<String> {
         let text = |name| facts.get(name).and_then(Value::as_str);
-        if let Some(mid) = text("internet_message_id").map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(format!("mid:{}", mid.to_lowercase()));
-        }
         let from = text("from")?.to_lowercase();
+        let subject = text("subject").unwrap_or_default().trim().to_lowercase();
+        if let Some(mid) = text("internet_message_id").map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(format!("mid:{}|{}|{}", mid.to_lowercase(), from, subject));
+        }
         let at = text("at")?;
         // A filed item leaves attachment_names out. Only a full read can supply the fingerprint.
         let names = facts.get("attachment_names")?.as_str().unwrap_or_default();
         let mut names: Vec<_> = names.split(',').map(str::trim).map(str::to_lowercase).collect();
         names.sort_unstable();
-        let subject = text("subject").unwrap_or_default().trim().to_lowercase();
         Some(format!("fp:{}|{}|{}|{}", from, at, subject, names.join(",")))
     }
     fn joined_facts(&self) -> &'static [&'static str] {

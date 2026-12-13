@@ -612,11 +612,34 @@ fn group_post_keys_use_full_facts_and_prefer_the_internet_message_id() {
     assert_eq!(desc.same_item_key(&a).as_deref(), Some("fp:buyer@example.test|2026-12-13T05:02:28Z|quote request|quote.pdf,specs.xlsx"));
     assert_eq!(desc.same_item_key(&a), desc.same_item_key(&b));
     a.insert("internet_message_id".into(), json!("  <ID@Example.test>  "));
-    assert_eq!(desc.same_item_key(&a).as_deref(), Some("mid:<id@example.test>"));
+    let expected = Some("mid:<id@example.test>|buyer@example.test|quote request");
+    assert_eq!(desc.same_item_key(&a).as_deref(), expected);
     a.remove("attachment_names");
-    assert_eq!(desc.same_item_key(&a).as_deref(), Some("mid:<id@example.test>"));
+    assert_eq!(desc.same_item_key(&a).as_deref(), expected);
     b.insert("attachment_names".into(), Value::Null);
     assert_eq!(desc.same_item_key(&b).as_deref(), Some("fp:buyer@example.test|2026-12-13T05:02:28Z|quote request|"));
+}
+
+#[test]
+fn a_message_id_match_requires_the_same_sender_and_subject() {
+    let desc = &connectors::microsoft365_mail::DESCRIPTION;
+    let original = json!({
+        "internet_message_id": "<id@example.test>",
+        "from": "Buyer@Example.test",
+        "subject": "Quote request",
+    });
+    let original = original.as_object().unwrap();
+    let key = desc.same_item_key(original).unwrap();
+    let mut other = original.clone();
+    other.insert("from".into(), json!("buyer@example.test"));
+    assert_eq!(desc.same_item_key(&other).as_deref(), Some(key.as_str()));
+    other.insert("from".into(), json!("other@example.test"));
+    assert_ne!(desc.same_item_key(&other).unwrap(), key);
+    other.insert("from".into(), json!("buyer@example.test"));
+    other.insert("subject".into(), json!("Order request"));
+    assert_ne!(desc.same_item_key(&other).unwrap(), key);
+    other.remove("from");
+    assert_eq!(desc.same_item_key(&other), None);
 }
 
 #[test]

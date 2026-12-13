@@ -317,9 +317,11 @@ Write contract test cases for each rule and run them with `keelson test` (guide:
 ## Limits
 
 - Several mailboxes per entity, read with one sign-in. Records of a mailbox that was there before
-  `mailboxes` existed keep Microsoft's own ids; every other mailbox's ids are `<address>|<id>`, so
-  the same mail in two mailboxes is two records. Taking a mailbox off the list stops reading it and
-  keeps its records.
+  `mailboxes` existed keep Microsoft's own ids. Every other mailbox's ids are `<address>|<id>`.
+  When a Message-ID is present, cross-mailbox matching requires the same Message-ID, sender
+  address and subject after lowercasing all three and trimming the Message-ID and subject.
+  A sender address is required to match. Taking a mailbox off the list stops reading it and keeps
+  its records.
 - Shared mailboxes cannot be listed by Microsoft Graph; they are typed.
 - A sign-in stops on a password change or reset, 90 days unused, or a revocation: sign in again.
   A tenant that blocks device sign-in must use an app registration.
