@@ -1294,8 +1294,8 @@ function sumRange(period,today){
   case 'last-30-days':return{from:calAdd(today,-29),to:today};
   case 'this-month':break;
   case 'last-month':start=-1;break;
-  case 'this-quarter':start=-(calDate(today).getUTCMonth()%3);months=3;break;
-  case 'this-year':start=-calDate(today).getUTCMonth();months=12;break;
+  case 'this-quarter':start=0-calDate(today).getUTCMonth()%3;months=3;break;
+  case 'this-year':start=0-calDate(today).getUTCMonth();months=12;break;
   default:return null
  }
  return{from:calMonth(today,start),to:calAdd(calMonth(today,start+months),-1)}
