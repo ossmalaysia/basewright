@@ -240,6 +240,31 @@ Field flags: `required`, `unique`, `immutable`, `searchable`, `indexed`, `pii`, 
 | `unique: true` | Stored fields and computed fields with `index: true` | Refuses a write with `not_unique` if another record has the same nonempty value. |
 | `fill_from: wording.message` | Writable stored `text` | Fills empty text at creation using `message` on the record linked by `wording`. |
 | `fill_from: { from: wording.message, when: "use_wording == true" }` | Writable stored `text` | Fills only when the expression is true. An object with just `from` has the same effect as the short form. |
+| `filter_by: { company: company }` | Stored `ref` | Narrows the picker to records whose `company` matches the current record's `company`, including unsaved edits. |
+| `filter_by: { active: true }` | Stored `ref` | Always narrows the picker to records whose `active` field is `true`. |
+| `filter_by: { stage: { value: "OPEN" } }` | Stored `ref` | Always narrows the picker to records whose `stage` field is `OPEN`. |
+
+`filter_by` maps one or more stored fields on the referenced entity to source
+fields or constants. Each target field must support exact-match list filters.
+A plain string names a stored or computed field on the current entity. Paired
+fields must have the same type, and paired refs must point to the same entity.
+For example, `person: { type: ref, entity: Person, filter_by: { company: company } }`
+on `Order` works when both entities have a `company` ref to `Company`.
+
+Use a YAML boolean or number directly, or wrap a string, boolean, or number
+in an object with exactly one key, `value`. For example,
+`assignee: { type: ref, entity: Employee, filter_by: { active: true } }` lists
+only active employees. Boolean constants fit `bool`, numbers fit `number` and
+`money`, and strings fit `text`, `enum`, `email`, `phone`, `url`, `date`, and
+`datetime`. An enum constant must be one of the field's `values`. Ref targets
+require a source field, and `null` is invalid as a constant.
+
+The picker combines all constant pairs with any field pairs whose sources have
+values. It lists all accessible records when no pair applies. The current
+selection and its label remain visible even when the selection falls outside
+the filtered results. The server applies its usual reference validation on
+writes. The option appears as written in `describe_app` and as `x-filter-by`
+in OpenAPI.
 
 `fill_from` follows exactly one `ref` to an existing stored `text` field. The
 destination cannot use `compute`, `computed`, `numbering` or `write: []`. The

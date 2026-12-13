@@ -460,6 +460,11 @@ pub(crate) fn matches_filter(edef: &Value, key: &str, v: &str, r: &Value) -> boo
         _ => match value {
             Value::String(s) => s == v,
             Value::Null => v.is_empty(),
+            Value::Number(n) if matches!(filter_type(edef, field), "number" | "money") => {
+                v.parse::<serde_json::Number>().is_ok_and(|v| {
+                    n == &v || (n.is_f64() || v.is_f64()) && n.as_f64() == v.as_f64()
+                })
+            }
             #[allow(clippy::cmp_owned)] // Compare with the JSON spelling of mixed stored kinds.
             other => other.to_string() == v,
         }

@@ -19,6 +19,7 @@ pub mod display;
 pub mod documents;
 pub mod files;
 mod fill_from;
+mod filter_by;
 pub mod filelist;
 pub mod guides;
 pub mod http;

@@ -45,6 +45,8 @@ mod template_tests;
 #[cfg(test)]
 mod fill_from_tests;
 #[cfg(test)]
+mod ref_filter_tests;
+#[cfg(test)]
 mod labels_tests;
 #[cfg(test)]
 mod layout_tests;

@@ -23,6 +23,9 @@ fn field_schema(f: &Value) -> Value {
     if let Some(d) = f.get("default") {
         s["default"] = d.clone();
     }
+    if let Some(filters) = f.get("filter_by") {
+        s["x-filter-by"] = filters.clone();
+    }
     s
 }
 
