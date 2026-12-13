@@ -198,6 +198,7 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
         errs.extend(crate::inbox::check(&c));
         errs.extend(crate::numbering::check(&c));
         errs.extend(crate::fill_from::check(&c));
+        errs.extend(crate::filter_by::check(&c));
         errs.extend(crate::codes::check(&c));
         errs.extend(crate::assets::check(&c));
         errs.extend(crate::documents::check(&c));
