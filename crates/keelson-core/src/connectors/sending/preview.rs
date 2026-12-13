@@ -38,12 +38,12 @@ fn send_owner(app: &App, actor: &Actor, entity: &str, edef: &Value, record: &Val
     let stage_field = text(&edef["lifecycle"], "field");
     if super::contract::on_move(edef).is_some_and(|on| record[stage_field] == on["to"]) {
         let queued = app.db.query_row(
-            "SELECT owner FROM _sends WHERE entity = ?1 AND record = ?2 ORDER BY record_version DESC, attempt DESC LIMIT 1",
+            "SELECT personal_approver FROM _sends WHERE entity = ?1 AND record = ?2 ORDER BY record_version DESC, attempt DESC LIMIT 1",
             params![entity, text(record, "id")], |row| row.get::<_, Option<String>>(0),
         ).optional().map_err(dberr)?;
         if let Some(owner) = queued { return Ok(owner); }
     }
-    Ok(actor.owner.clone())
+    Ok(super::queue::personal_approver(actor).map(str::to_owned))
 }
 
 fn status(app: &App, actor: &Actor, entity: &str, edef: &Value, record: &Value) -> Result<(Value, Value, Value), ApiErr> {

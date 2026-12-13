@@ -8,8 +8,8 @@ fn app() -> App {
     let contract = json!({"app":{"name":"test"},"roles":{"engineer":{"title":"Engineer"},"admin":{"title":"Administrator"}},"entities":{
         "Staff":{"fields":{"name":{"type":"text"},"login":{"type":"user"}},"access":[{"roles":["engineer"],"allow":["read"]},{"roles":["admin"],"allow":["all"]}]}}});
     keelson_core::ensure_tables(&db, &contract).unwrap();
-    users::create(&db, "ali", "Long-enough-pass-1", Scope::Use).unwrap();
-    users::set_roles(&db, "ali", &["engineer".to_string()]).unwrap();
+    users::create(&db, "test-member", "Long-enough-pass-1", Scope::Use).unwrap();
+    users::set_roles(&db, "test-member", &["engineer".to_string()]).unwrap();
     App { db, contract, contract_path: String::new(), throttle: users::Throttle::default(), files: None }
 }
 
@@ -32,7 +32,7 @@ fn list_people_is_for_admins_only_and_gives_roles() {
             let refused = reply.get("error").is_some() || reply["result"]["isError"] == json!(true);
             assert_eq!(refused, scope != Scope::Owner, "{scope:?} key={key}: {text}");
             if scope == Scope::Owner {
-                assert!(text.contains("ali") && text.contains("engineer"), "{text}");
+                assert!(text.contains("test-member") && text.contains("engineer"), "{text}");
             } else {
                 assert!(!text.contains("engineer"), "roles leaked to {scope:?}: {text}");
             }
@@ -52,14 +52,14 @@ fn people_writes_require_a_signed_in_owner() {
 
     let (status, body) = route(&mut app, &key, "GET", "/api/v1/users", "").unwrap();
     assert_eq!(status, 200);
-    assert!(body["items"].as_array().unwrap().iter().any(|u| u["name"] == "ali" && u["roles"] == json!(["engineer"])));
+    assert!(body["items"].as_array().unwrap().iter().any(|u| u["name"] == "test-member" && u["roles"] == json!(["engineer"])));
 
     for (method, path, body, status) in [
         ("POST", "/api/v1/users", r#"{"name":"bea","password":"a long bea password","role":"owner"}"#, 201),
-        ("POST", "/api/v1/users/ali/role", r#"{"role":"owner"}"#, 200),
-        ("POST", "/api/v1/users/ali/roles", r#"{"roles":["admin"]}"#, 200),
-        ("POST", "/api/v1/users/ali/password", r#"{"password":"a new long password"}"#, 200),
-        ("DELETE", "/api/v1/users/ali", "", 200),
+        ("POST", "/api/v1/users/test-member/role", r#"{"role":"owner"}"#, 200),
+        ("POST", "/api/v1/users/test-member/roles", r#"{"roles":["admin"]}"#, 200),
+        ("POST", "/api/v1/users/test-member/password", r#"{"password":"a new long password"}"#, 200),
+        ("DELETE", "/api/v1/users/test-member", "", 200),
     ] {
         let error = route(&mut app, &key, method, path, body).unwrap_err();
         assert_eq!((error.0, error.1, error.2.as_str(), error.3), (

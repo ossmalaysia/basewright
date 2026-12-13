@@ -566,7 +566,7 @@ fn settings_from_before_sign_in_still_work_as_an_app_registration() {
     crate::connector_m365_tests::mailbox(&s);
     let f = fixture_with_contract(&crate::connector_m365_tests::known_contract());
     let app = crate::open_app(&f.contract_path(), &f.db_path()).unwrap();
-    keelson_core::handle(&app.db, &app.contract, &crate::test_support::root(), "POST", "/api/v1/records/Contact", r#"{"email":"ana.buyer@example.test"}"#).unwrap();
+    keelson_core::handle(&app.db, &app.contract, &crate::test_support::root(), "POST", "/api/v1/records/Contact", r#"{"email":"example.buyer@example.test"}"#).unwrap();
     let mut v = s.settings();
     v["enabled"] = json!(true);
     crate::remote_access::ensure_dir(&f.tmp.0.join("connectors")).unwrap();

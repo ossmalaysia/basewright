@@ -131,15 +131,15 @@ entities:
 #[test]
 fn a_computed_key_must_be_unique_on_create_and_update() {
     let (db, c) = open(COMPUTED);
-    let first = call(&db, &c, "POST", "Alias", json!({"name": "Alder Supply"})).unwrap();
-    let second = call(&db, &c, "POST", "Alias", json!({"name": "Birch Supply"})).unwrap();
+    let first = call(&db, &c, "POST", "Alias", json!({"name": "Example Supply A"})).unwrap();
+    let second = call(&db, &c, "POST", "Alias", json!({"name": "Example Supply B"})).unwrap();
     let path = |r: &Value| format!("Alias/{}", r["id"].as_str().unwrap());
-    assert_eq!(first["folded_name"], "alder supply");
+    assert_eq!(first["folded_name"], "example supply a");
     for (method, path) in [("POST", "Alias".to_string()), ("PATCH", path(&second))] {
-        let e = call(&db, &c, method, &path, json!({"name": "ALDER SUPPLY"})).unwrap_err();
+        let e = call(&db, &c, method, &path, json!({"name": "EXAMPLE SUPPLY A"})).unwrap_err();
         assert_eq!((e.0, e.1.as_str()), (422, "not_unique"));
         assert!(e.2.contains("`folded_name` must be unique"), "{}", e.2);
-        assert!(!e.2.to_lowercase().contains("alder supply"), "{}", e.2);
+        assert!(!e.2.to_lowercase().contains("example supply a"), "{}", e.2);
     }
     call(&db, &c, "PATCH", &path(&first), json!({"note": "confirmed"})).unwrap();
     for (name, key) in [("", json!("")), ("no key", Value::Null)] {
@@ -156,17 +156,17 @@ fn an_import_checks_and_keeps_fresh_computed_keys() {
     let line = |id: &str, name: &str| json!({"entity": "Alias", "id": id, "data": {"name": name}}).to_string();
     let read = |_: &str| -> Result<Vec<u8>, String> { Err("no files".into()) };
     let run = |lines: &[String]| import::run(&db, &c, None, &read, &lines.join("\n"), &Options::default());
-    let e = run(&[line("a1", "Alder Supply"), line("a2", "ALDER SUPPLY")]).unwrap_err().join("\n");
-    assert!(e.contains("must be unique") && !e.to_lowercase().contains("alder supply"), "{e}");
+    let e = run(&[line("a1", "Example Supply A"), line("a2", "EXAMPLE SUPPLY A")]).unwrap_err().join("\n");
+    assert!(e.contains("must be unique") && !e.to_lowercase().contains("example supply a"), "{e}");
     let count: i64 = db.query_row("SELECT COUNT(*) FROM \"Alias\"", params![], |r| r.get(0)).unwrap();
     assert_eq!(count, 0);
 
-    run(&[line("a1", "Alder Supply"), line("a2", "Birch Supply")]).unwrap();
-    let update = json!({"entity": "Alias", "id": "a2", "merge": true, "data": {"name": "ALDER SUPPLY"}});
+    run(&[line("a1", "Example Supply A"), line("a2", "Example Supply B")]).unwrap();
+    let update = json!({"entity": "Alias", "id": "a2", "merge": true, "data": {"name": "EXAMPLE SUPPLY A"}});
     let e = run(&[update.to_string()]).unwrap_err().join("\n");
     assert!(e.contains("must be unique"), "{e}");
     let kept: String = db.query_row("SELECT json_extract(data, '$.folded_name') FROM \"Alias\" WHERE id = 'a2'", params![], |r| r.get(0)).unwrap();
-    assert_eq!(kept, "birch supply");
+    assert_eq!(kept, "example supply b");
 }
 
 #[test]
@@ -193,22 +193,22 @@ fn uniqueness_hides_a_computed_field_that_reads_a_hidden_input() {
         .replace("name: { type: text }", "name: { type: text, read: [boss] }")
         .replace("  Alias:\n", "  Alias:\n    merge: { roles: [staff], drop: delete }\n");
     let (db, old) = open(&contract.replace(", unique: true", ""));
-    let first = call(&db, &old, "POST", "Alias", json!({"name": "Alder Supply"})).unwrap();
-    let second = call(&db, &old, "POST", "Alias", json!({"name": "ALDER SUPPLY"})).unwrap();
+    let first = call(&db, &old, "POST", "Alias", json!({"name": "Example Supply A"})).unwrap();
+    let second = call(&db, &old, "POST", "Alias", json!({"name": "EXAMPLE SUPPLY A"})).unwrap();
     // A key kept by an earlier writer can be stale. Loading the new rule
     // refreshes the keys even when existing records already clash.
-    let stale = json!({"name": "ALDER SUPPLY", "folded_name": "stale"}).to_string();
+    let stale = json!({"name": "EXAMPLE SUPPLY A", "folded_name": "stale"}).to_string();
     db.execute("UPDATE \"Alias\" SET data = ?1 WHERE id = ?2", params![stale, second["id"].as_str().unwrap()]).unwrap();
     let c = changes::parse_and_check(&contract).unwrap();
     keelson_core::ensure_tables(&db, &c).unwrap();
-    let staff = who("sam", &["staff"]);
+    let staff = who("test-staff", &["staff"]);
     let path = format!("/api/v1/records/Alias/{}", first["id"].as_str().unwrap());
     let (_, shown) = handle(&db, &c, &staff, "GET", &path, "").unwrap();
     assert!(shown.get("name").is_none() && shown.get("folded_name").is_none());
     let e = handle(&db, &c, &staff, "PATCH", &path, r#"{"note": "checked"}"#).unwrap_err();
     assert_eq!(e, (422, "not_unique", "this change would break a uniqueness rule of Alias".into(), None));
 
-    let drop = call(&db, &c, "POST", "Alias", json!({"name": "Birch Supply"})).unwrap();
+    let drop = call(&db, &c, "POST", "Alias", json!({"name": "Example Supply B"})).unwrap();
     let merge = |body: Value| keelson_core::merge::run(&db, &c, &staff, "Alias", first["id"].as_str().unwrap(), &body.to_string());
     let (_, preview) = merge(json!({"drop": drop["id"]})).unwrap();
     let body = json!({"drop": drop["id"], "confirm_token": preview["confirm_token"]});

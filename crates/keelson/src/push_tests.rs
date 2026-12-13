@@ -215,13 +215,13 @@ fn subscriptions_are_checked_and_pushes_go_out_encrypted_with_retries() {
 
 fn queued_notices(ids: &[&str]) -> (T, String) {
     let mut t = workspace(APP);
-    let session = person(&mut t, "ali", &["tech"]);
+    let session = person(&mut t, "test-member", &["tech"]);
     let db = &t.s.app.db;
     push_send::ensure_keys(db).unwrap();
     assert_eq!(as_person(&mut t, &session, "POST", "/api/v1/push/subscriptions", subscription("https://fcm.googleapis.com/test")).0, 201);
     let db = &t.s.app.db;
     for id in ids {
-        db.execute("INSERT INTO _notifications (id, \"user\", title, created_at) VALUES (?1, 'ali', ?1, ?2)", keelson_core::params![id, keelson_core::now()]).unwrap();
+        db.execute("INSERT INTO _notifications (id, \"user\", title, created_at) VALUES (?1, 'test-member', ?1, ?2)", keelson_core::params![id, keelson_core::now()]).unwrap();
         db.execute("INSERT INTO _push_outbox (id, notification_id, subscription_id, due_at, status) SELECT ?1, ?1, id, 0, 'queued' FROM _push_subscriptions", keelson_core::params![id]).unwrap();
     }
     (t, session)

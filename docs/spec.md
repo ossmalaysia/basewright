@@ -389,7 +389,10 @@ fields. On an entity with `send:`, `from:` can also map the send results `error`
 and `internet_message_id`. `to:` maps stored or computed fields to send inputs and requires
 `send:`. See [Connectors](connectors.md) for the fact types.
 
-`source.known` is an optional address filter for connectors that declare address facts. Its
+`source.known` is an optional address filter for connectors that declare address facts.
+`source.known.label` is an optional non-blank text value, written as a plural noun phrase
+such as `known members`. The mailbox switch and messages use this phrase, which defaults to
+`known contacts`. Its
 `emails` selector and optional `ignore_domains` and `exact_only_domains` selectors each name an
 `entity` and stored text or email `field`, with an optional row `where` expression. The contract
 validates these references and expressions. The sync run snapshots the lists. It compares
@@ -427,8 +430,9 @@ automations. Any lifecycle transition that sets the field or creates a record wi
 field in its `data` is refused, regardless of its roles or assigned value. This includes
 transitions triggered by automation `move:` steps.
 The move's save creates a queue row in the same transaction. A mailbox with a personal
-sending connection can send only if its owner is the queued send's owner or the user
-named by `send.for`. This rule also applies during personal connection recovery. An
+sending connection can send only if its owner queued the send as a signed-in person or is
+the user named by `send.for`. An API key's creator is recorded for attribution. This rule
+also applies during personal connection recovery. An
 ownership refusal stops the send. Mailboxes without personal connections use the
 connector's admin sender choices. The native worker records the result through a normal
 lifecycle move. Each result needs a move from the queue move's target that allows `connector`.

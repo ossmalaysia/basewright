@@ -94,7 +94,7 @@ fn mailbox_settings_validate_and_save_effective_defaults() {
     let legacy = f.file();
     for (entry, words) in [
         (json!({"address": MAILBOX, "folders": ["archive"]}), "The mailbox folders must be Inbox or Sent Items."),
-        (json!({"address": MAILBOX, "known_only": "yes"}), "Keep only mail with known customers must be true or false."),
+        (json!({"address": MAILBOX, "known_only": "yes"}), "Keep only mail with known contacts must be true or false."),
         (json!({"address": MAILBOX, "known_only": true}), keelson_core::connectors::KNOWN_REQUIRED),
         (json!(MAILBOX), keelson_core::connectors::KNOWN_REQUIRED),
     ] {
@@ -130,6 +130,24 @@ fn mailbox_settings_validate_and_save_effective_defaults() {
     assert_eq!(status["mailboxes"][0]["known_only"], false);
     assert_eq!(f.file()["mailboxes"][0]["folders"], json!(["inbox", "sent"]));
     assert_eq!(f.file()["mailboxes"][0]["known_only"], false);
+}
+
+#[test]
+fn mailbox_known_label_reaches_status_and_settings_errors() {
+    let f = fixture();
+    f.set(full_settings());
+    for (label, expected) in [(None, "known contacts"), (Some("known members"), "known members")] {
+        let yaml = match label {
+            None => known_contract(),
+            Some(label) => known_contract().replace("      known:\n", &format!("      known:\n        label: {label}\n")),
+        };
+        let contract = keelson_core::changes::parse_and_check(&yaml).unwrap();
+        fs::write(f.contract_path(), yaml).unwrap();
+        let status = f.m.call(&contract, "status", None, &json!({})).unwrap();
+        assert_eq!(status["connectors"][0]["known_label"], expected);
+        let error = f.m.update("Mail", &json!({"mailboxes": [{"address": MAILBOX, "known_only": "yes"}]})).unwrap_err();
+        assert_eq!(error.2, format!("Keep only mail with {expected} must be true or false."));
+    }
 }
 
 /// Resets the test clock when a test ends.

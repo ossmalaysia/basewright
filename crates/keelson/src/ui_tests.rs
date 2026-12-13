@@ -943,7 +943,7 @@ fn ui_connectors_page_follows_the_backups_pattern() {
     assert!(page.contains("'Connected as '") && page.contains("label:'Disconnect'") && page.contains("kindLabel"));
     assert!(page.contains("An administrator must sign in once") && page.contains("signIn(true,adminBtn)"), "a group: the administrator sign-in, offered");
     assert!(page.contains("Shared mailboxes cannot be listed by Microsoft; type the address."));
-    for label in ["Inbox and Sent Items", "Sent Items only", "Inbox only", "Keep only mail with known customers", "Other mail is skipped and never stored."] {
+    for label in ["Inbox and Sent Items", "Sent Items only", "Inbox only", "Keep only mail with ${knownLabel}", "c0.known_label||'known contacts'", "Other mail is skipped and never stored."] {
         assert!(page.contains(label), "missing mailbox control text: {label}");
     }
     assert!(page.contains("m.kind==='user'?ui.select") && page.contains("c0.mail_folders"));
@@ -1230,7 +1230,7 @@ fn ui_summaries_use_views_and_record_lists_only() {
     assert!(page.contains("summaryViews.filter(v=>v.date)"));
     assert!(page.contains("periodField(summaryPeriods,period)"));
     assert!(page.contains("sumRange(name,calToday(meta.app?.timezone||'UTC',Date.now()))"));
-    assert!(page.contains("label:'From',control:start") && page.contains("label:'To',control:end"));
+    assert!(UI.contains("label:'From',control:start") && UI.contains("label:'To',control:end"));
     assert!(page.contains("go('#/Summaries'"));
     assert!(page.contains("if(v.date)"));
     assert!(page.contains("liveScreen(summaryViews.map(v=>v.on),30000,true)"));

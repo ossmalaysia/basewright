@@ -4,7 +4,7 @@ use crate::backup::Scratch;
 use crate::connector_m365::{self as m365, GErr, MailPuller, BASE_SCOPES, NAME, SIGN_IN_UNREACHABLE};
 use crate::connector_m365_tests::{stub, Seen, Stub, CONTRACT, MAILBOX};
 use crate::connector_server::Manager;
-use keelson_core::auth::Actor;
+use keelson_core::auth::{Actor, Scope};
 use keelson_core::assets::{base64, unbase64};
 use keelson_core::connectors::service::Host;
 use keelson_core::connectors::sending::{self, Attachment, Delivery, Lookup, Message, Recipients, Reply, SendAuthority, SendOutcome, Sender, Settings, TAG_HEADER};
@@ -622,6 +622,9 @@ fn send_refusals_mark_the_outage_and_signin_or_health_recovery_resends_once() {
     assert_eq!(admin["enabled"], true);
     assert_eq!(admin["last_sent"], last_admin);
     assert_eq!(admin["last_run"], last_admin);
+
+    // The sender registry keeps one instance per connector for the process.
+    assert_api_key_cannot_use_personal_connection(&s, &mgr, &mut app, &support);
 }
 
 const PERSONAL: &str = "/api/v1/connectors/personal-sending";
@@ -705,6 +708,31 @@ fn preview_checks_the_drafted_for_user_and_the_prospective_or_queued_owner() {
     assert_eq!(problems(&mut app, &staff, &other), refused);
     keelson_core::route(&mut app, &staff, "PATCH", &path(&approved), r#"{"stage":"Sending"}"#).unwrap();
     assert_eq!(problems(&mut app, &root, &approved), json!([]));
+}
+
+fn assert_api_key_cannot_use_personal_connection(s: &Stub, mgr: &Manager, app: &mut keelson_core::App, owner: &Actor) {
+    let id = draft_outgoing(app, "Queued by an API key", OWN, None);
+    let path = format!("/api/v1/records/{OUT}/{id}");
+    let secret = keelson_core::auth::create_for(&app.db, "integration", Scope::Use, &[], Some(&owner.name)).unwrap();
+    let key = keelson_core::auth::authenticate(&app.db, Some(&secret)).unwrap();
+
+    keelson_core::connectors::service::set_host(Some(std::sync::Arc::new(mgr.clone())));
+    let preview = keelson_core::route(app, &key, "GET", &format!("{path}/email"), "");
+    keelson_core::connectors::service::set_host(None);
+    let refused = format!("Only {OWN} can send from their own connection; it must be drafted for or approved by them");
+    assert_eq!(preview.unwrap().1["problems"], json!([refused]));
+
+    keelson_core::route(app, &key, "PATCH", &path, r#"{"stage":"Sending"}"#).unwrap();
+    let requests = s.seen().len();
+    sending::tick(app, &Delivery { production: true, redirect: None }, || keelson_core::unix_millis() as i64,
+        |_| Settings { send_from: vec![OWN.into()], ..Settings::default() }).unwrap();
+    let (_, record) = keelson_core::route(app, &key, "GET", &path, "").unwrap();
+    assert_eq!(record["stage"], "Failed");
+    let (attributed_to, error): (String, String) = app.db.query_row("SELECT owner, error FROM _sends WHERE record = ?1",
+        keelson_core::params![id], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    assert_eq!(attributed_to, owner.name);
+    assert_eq!(error, refused);
+    assert_eq!(s.seen().len(), requests);
 }
 
 #[test]

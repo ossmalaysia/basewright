@@ -2320,8 +2320,9 @@ async function connectorsPage(){
      const folders=m.kind==='user'?ui.select({options:folderOptions,value:effective,blank:!effective,blankLabel:'No folders selected'}):null;
      if(folders)options.append(ui.field({label:'Read',control:folders}).el);
      const hintId='ui-mail-hint-'+(++uiId),missingKnown=c0.known_available===false;
-     const known=ui.checkbox({label:'Keep only mail with known customers',checked:!!m.known_only,disabled:missingKnown&&!m.known_only});
-     const hint=missingKnown?(m.known_only?'Sync for this mailbox is paused because the app contract has no known-customer list. To resume, add the list or turn this option off and save.':'This option needs a known-customer list in the app contract.'):'Other mail is skipped and never stored.';
+     const knownLabel=c0.known_label||'known contacts';
+     const known=ui.checkbox({label:`Keep only mail with ${knownLabel}`,checked:!!m.known_only,disabled:missingKnown&&!m.known_only});
+     const hint=missingKnown?(m.known_only?`Sync for this mailbox is paused because the app contract has no list of ${knownLabel}. To resume, add the list or turn this option off and save.`:`This option needs a list of ${knownLabel} in the app contract.`):'Other mail is skipped and never stored.';
      known.control.setAttribute('aria-describedby',hintId);
      options.append(known,ui.el('p','field-hint',hint,{id:hintId}));
      edits.push(()=>{const entry={address:m.address};

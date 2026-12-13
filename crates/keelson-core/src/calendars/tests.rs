@@ -1044,7 +1044,7 @@ fn sending_from_preview_refuses_a_changed_event_or_an_event_already_on_the_calen
 }
 
 #[test]
-fn portal_training_bookings_push_only_active_training_days() {
+fn training_bookings_push_only_active_training_days() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../app/contract.yaml");
     let yaml = match fs::read_to_string(path) {
         Ok(yaml) => yaml,

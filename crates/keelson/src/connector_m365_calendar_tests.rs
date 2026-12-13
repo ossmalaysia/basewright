@@ -355,7 +355,7 @@ fn tagged_event(property_id: &str, tag: &str) -> Value {
 
 #[test]
 fn calendar_pages_and_quotes_tags_without_adopting_duplicates() {
-    const TAG: &str = "Session/Ma'la & +?/training";
+    const TAG: &str = "Session/owner's event & +?/training";
     let tagged = |value: &str| tagged_event(PROPERTY_ID, value);
     let mock = Mock::new(|base| {
         let base = base.to_owned();
@@ -422,9 +422,9 @@ fn calendar_pages_and_quotes_tags_without_adopting_duplicates() {
     assert_eq!(requests[1].url, "/v1.0/calendar-page?cursor=%2B");
     let (query, expand) = requests[2].url.split_once("$filter=").unwrap().1.split_once("&$expand=").unwrap();
     assert_eq!(keelson_core::pct(expand), format!("singleValueExtendedProperties($filter=id eq '{PROPERTY_ID}')"));
-    assert!(query.contains("Ma%27%27la%20%26%20%2B%3F"));
+    assert!(query.contains("owner%27%27s%20event%20%26%20%2B%3F"));
     assert_eq!(keelson_core::pct(query), format!(
-        "singleValueExtendedProperties/any(p:p/id eq '{PROPERTY_ID}' and p/value eq 'Session/Ma''la & +?/training')"
+        "singleValueExtendedProperties/any(p:p/id eq '{PROPERTY_ID}' and p/value eq 'Session/owner''s event & +?/training')"
     ));
     for request in &requests {
         check_headers(request, ACCESS);
