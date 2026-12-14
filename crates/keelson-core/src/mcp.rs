@@ -3,7 +3,7 @@
 //! Tools are only a thin skin over the same routes the REST API uses, so
 //! validation, rules, scopes and audit are identical on every surface.
 use crate::auth::{Actor, Scope};
-use crate::{automations, guides, App};
+use crate::{automations, guides, App, WriteGate};
 use serde_json::{json, Value};
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -306,7 +306,7 @@ fn get_document(app: &App, actor: &Actor, a: &Value) -> Result<Vec<Value>, Strin
     Ok(vec![json!({"type": "text", "text": meta.to_string()}), json!({"type": "resource", "resource": {"uri": uri, "mimeType": "application/pdf", "blob": crate::assets::base64(&bytes)}})])
 }
 
-fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, String> {
+fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<WriteGate<'_>>) -> Result<Value, String> {
     if name == "performance_status" {
         return crate::performance::status(actor, a, &app.contract).map_err(api_err);
     }
@@ -616,7 +616,7 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, St
         "pause_automation" => ("PUT", format!("/api/v1/automations/{}/paused", seg("name")?), json!({"paused": a.get("paused").cloned().unwrap_or(Value::Null)}).to_string()),
         _ => return Err(format!("unknown tool `{}`", name)),
     };
-    let mut out = match crate::route(app, actor, method, &path, &body) {
+    let mut out = match crate::route_with_write_gate(app, actor, method, &path, &body, write_gate) {
         // a failed batch answers with its error and the failing operation's index
         Ok((c, v)) if c >= 400 => return Err(v.get("error").cloned().unwrap_or(v).to_string()),
         Ok((_, v)) => v,
@@ -656,6 +656,10 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, St
 
 /// Handle one JSON-RPC message. `None` = notification, nothing to send back.
 pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
+    handle_with_write_gate(app, actor, msg, None)
+}
+
+pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, write_gate: Option<WriteGate<'_>>) -> Option<Value> {
     let actor = &Actor { via: crate::auth::Via::Mcp, ..actor.clone() };
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
@@ -693,7 +697,7 @@ pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
                     Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
                 };
             }
-            match call(app, actor, name, &args) {
+            match call(app, actor, name, &args, write_gate) {
                 Ok(v) => ok(json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }], "isError": false })),
                 Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
             }
