@@ -1287,7 +1287,7 @@ fn ui_summaries_use_views_and_record_lists_only() {
     assert!(UI.contains("if(summaryViews.length)item('Summaries',side)"));
     assert_eq!(UI.matches("api('GET','/views')").count(), 1);
     let page = UI.split_once("async function summariesPage(){").unwrap().1
-        .split_once("async function backupsPage(){").unwrap().0;
+        .split_once("async function backupsPage(").unwrap().0;
     for helper in ["pageHeader", "card", "table", "sheet", "skeleton", "banner"] {
         assert!(page.contains(&format!("ui.{helper}(")), "{helper}");
     }

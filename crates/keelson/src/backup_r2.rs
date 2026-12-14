@@ -1,10 +1,10 @@
 //! Cloudflare's user-token setup API, and R2 over the Cloudflare REST API for
 //! a signed-in owner. Only selected public fields leave here.
-use crate::backup::{error, hex, private_file, random, remap, Provider, Result};
+use crate::backup::{error, hex, matches_app, private_file, random, remap, Provider, Result};
 use crate::backup_s3::{encode, response_text, upload_timeout, Credentials, Http, Response, S3, REQUEST_TIMEOUT};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs::File, io::Read, path::Path, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, fs::File, io::Read, path::Path, time::Duration};
 
 pub fn token_url() -> String {
     let permissions = r#"[{"key":"workers_r2","type":"edit"},{"key":"account_settings","type":"read"}]"#;
@@ -112,13 +112,26 @@ fn cloudflare_json(response: Response, failed: &'static str) -> Result<Value> {
     Ok(value)
 }
 
-/// The largest object the Cloudflare REST API accepts in one upload (300 MB).
-pub const REST_MAX: u64 = 300 * 1000 * 1000;
+const REST_PART_SIZE: u64 = 100 * 1000 * 1000;
+struct Parts { count: u64, size: u64 }
+impl Parts {
+    fn parse(text: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        let (count, size, part_size) = (value["parts"].as_u64()?, value["size"].as_u64()?, value["part_size"].as_u64()?);
+        (count > 0 && part_size > 0 && size.div_ceil(part_size) == count).then_some(Self { count, size })
+    }
+}
+fn part_key(name: &str, part: u64) -> String { format!("{name}.part-{part:04}") }
+fn part_base(key: &str) -> Option<&str> {
+    let (name, part) = key.rsplit_once(".part-")?;
+    let number = part.parse::<u64>().ok()?;
+    (number > 0 && part == format!("{number:04}")).then_some(name)
+}
 /// Supplies a current access token, renewing (and saving) it when needed.
 pub type Token = Box<dyn Fn() -> Result<String> + Send + Sync>;
 /// R2 through `api.cloudflare.com` with a sign-in's access token: the S3 API
 /// only accepts keys derived from an API token, which a sign-in does not have.
-pub struct Rest { base: String, account: String, bucket: String, token: Token, http: Http }
+pub struct Rest { base: String, account: String, bucket: String, token: Token, http: Http, part_size: u64 }
 impl Rest {
     pub fn new(account: String, bucket: String, token: Token) -> Result<Self> {
         Self::with(String::from("https://api.cloudflare.com/client/v4"), account, bucket, token, Http::new())
@@ -128,21 +141,38 @@ impl Rest {
         if !(3..=63).contains(&bucket.len()) || !bucket.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
             return Err(error("invalid R2 bucket name"));
         }
-        Ok(Self { base, account, bucket, token, http })
+        Ok(Self { base, account, bucket, token, http, part_size: REST_PART_SIZE })
+    }
+    #[cfg(test)]
+    pub fn with_part_size(mut self, size: u64) -> Self {
+        assert!((1..=REST_PART_SIZE).contains(&size));
+        self.part_size = size;
+        self
     }
     fn url(&self, key: Option<&str>) -> String {
         let objects = format!("{}/accounts/{}/r2/buckets/{}/objects", self.base, self.account, self.bucket);
         match key { Some(k) => format!("{objects}/{}", encode(k)), None => objects }
     }
-    fn send(&self, method: &str, url: &str, content_type: Option<&str>, body: &[u8], step: &'static str, limit: Duration) -> Result<Response> {
+    fn request(&self, method: &str, url: &str, content_type: Option<&str>, body: &[u8], step: &'static str, limit: Duration) -> Result<Response> {
         let token = (self.token)()?;
         if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) { return Err(error("sign in to Cloudflare again")); }
         let auth = format!("Bearer {token}");
         let mut headers = vec![("Authorization", auth.as_str())];
         if let Some(t) = content_type { headers.push(("Content-Type", t)); }
-        let response = self.http.send(method, url, &headers, body, step, limit).map_err(|err| remap(err, "Cloudflare request failed"))?;
+        self.http.send(method, url, &headers, body, step, limit).map_err(|err| remap(err, "Cloudflare request failed"))
+    }
+    fn send(&self, method: &str, url: &str, content_type: Option<&str>, body: &[u8], step: &'static str, limit: Duration) -> Result<Response> {
+        let response = self.request(method, url, content_type, body, step, limit)?;
         if !(200..300).contains(&response.status()) { return Err(rejected(response, "Cloudflare request failed")); }
         Ok(response)
+    }
+    fn object(&self, method: &str, name: &str, step: &'static str) -> Result<Option<Response>> {
+        let response = self.request(method, &self.url(Some(name)), None, &[], step, REQUEST_TIMEOUT)?;
+        match response.status() {
+            200..=299 => Ok(Some(response)),
+            404 => Ok(None),
+            _ => Err(rejected(response, "Cloudflare request failed")),
+        }
     }
     fn upload(&self, name: &str, bytes: &[u8], step: &'static str) -> Result<()> {
         let response = self.send("PUT", &self.url(Some(name)), Some("application/octet-stream"), bytes, step, upload_timeout(bytes.len() as u64))?;
@@ -150,54 +180,144 @@ impl Rest {
         if value["result"]["key"].as_str().is_some_and(|k| k != name) { return Err(error("invalid Cloudflare upload response")); }
         Ok(())
     }
-}
-impl Provider for Rest {
-    fn put(&self, name: &str, source: &Path) -> Result<()> {
-        let mut file = File::open(source).map_err(|_| error("cannot read backup for upload"))?;
-        let size = file.metadata().map_err(|_| error("cannot read backup size"))?.len();
-        if size > REST_MAX { return Err(error("backup is over 300 MB, the most a Cloudflare sign-in can upload; connect with a Cloudflare API token instead")); }
-        let mut bytes = Vec::new();
-        Read::by_ref(&mut file).take(REST_MAX + 1).read_to_end(&mut bytes).map_err(|_| error("cannot read backup for upload"))?;
-        if bytes.len() as u64 != size { return Err(error("backup changed during upload")); }
-        self.upload(name, &bytes, "upload")
+    fn remove(&self, name: &str) -> Result<()> {
+        if let Some(response) = self.object("DELETE", name, "delete")? { cloudflare_json(response, "Cloudflare request failed")?; }
+        Ok(())
     }
-    fn list(&self) -> Result<Vec<(String, u64)>> {
-        let mut out = Vec::new();
+    fn marker(&self, key: &str) -> Result<Option<Parts>> {
+        let Some(response) = self.object("GET", key, "read parts marker")? else { return Ok(None); };
+        Ok(Parts::parse(&response_text(response)?))
+    }
+    fn objects(&self, prefix: &str) -> Result<BTreeMap<String, u64>> {
+        let mut out = BTreeMap::new();
         let mut cursor = String::new();
         let mut seen = BTreeSet::new();
+        let mut base = format!("{}?per_page=1000", self.url(None));
+        if !prefix.is_empty() { base.push_str(&format!("&prefix={}", encode(prefix))); }
         loop {
-            let mut url = format!("{}?per_page=1000", self.url(None));
+            let mut url = base.clone();
             if !cursor.is_empty() { url.push_str(&format!("&cursor={}", encode(&cursor))); }
             let value = cloudflare_json(self.send("GET", &url, None, &[], "list", REQUEST_TIMEOUT)?, "Cloudflare request failed")?;
             for item in value["result"].as_array().ok_or_else(|| error("invalid Cloudflare objects response"))? {
-                out.push((field(item, "key")?, item["size"].as_u64().ok_or_else(|| error("invalid Cloudflare objects response"))?));
+                out.insert(field(item, "key")?, item["size"].as_u64().ok_or_else(|| error("invalid Cloudflare objects response"))?);
             }
             if value["result_info"]["is_truncated"] != true { break; }
             cursor = value["result_info"]["cursor"].as_str().unwrap_or("").into();
             if cursor.is_empty() || !seen.insert(cursor.clone()) { return Err(error("invalid Cloudflare objects pagination")); }
         }
+        Ok(out)
+    }
+    fn put_parts(&self, name: &str, mut file: File, size: u64) -> Result<()> {
+        let part_size = self.part_size;
+        let parts = size.div_ceil(part_size);
+        let marker = json!({"parts":parts,"size":size,"part_size":part_size}).to_string();
+        let marker_key = format!("{name}.parts");
+        let mut uploaded = 0;
+        let mut result = (|| {
+            let mut bytes = vec![0; part_size as usize];
+            let mut remaining = size;
+            for part in 1..=parts {
+                let len = remaining.min(part_size) as usize;
+                file.read_exact(&mut bytes[..len]).map_err(|_| error("cannot read backup for upload"))?;
+                self.upload(&part_key(name, part), &bytes[..len], "upload part")?;
+                uploaded = part;
+                remaining -= len as u64;
+            }
+            if file.read(&mut [0]).map_err(|_| error("cannot read backup for upload"))? != 0 { return Err(error("backup changed during upload")); }
+            Ok(())
+        })();
+        if result.is_ok() {
+            result = self.upload(&marker_key, marker.as_bytes(), "upload parts marker");
+            // A failed response may follow a successful write. Keep the parts if the marker cannot be removed.
+            if result.is_err() && self.remove(&marker_key).is_err() { return result; }
+        }
+        if result.is_err() {
+            for part in 1..=uploaded { let _ = self.remove(&part_key(name, part)); }
+        }
+        result
+    }
+}
+impl Provider for Rest {
+    fn put(&self, name: &str, source: &Path) -> Result<()> {
+        let mut file = File::open(source).map_err(|_| error("cannot read backup for upload"))?;
+        let size = file.metadata().map_err(|_| error("cannot read backup size"))?.len();
+        let app = name.strip_prefix("keelson-")
+            .and_then(|suffix| suffix.rsplitn(3, '-').nth(2))
+            .filter(|app| !app.is_empty() && matches_app(name, app));
+        let objects = if let Some(app) = app {
+            let prefix = format!("keelson-{app}-");
+            let objects = self.objects(&prefix)?;
+            for key in objects.keys() {
+                if let Some(base) = part_base(key) {
+                    if base < name && matches_app(base, app) && !objects.contains_key(&format!("{base}.parts")) {
+                        let _ = self.remove(key);
+                    }
+                }
+            }
+            objects
+        } else {
+            self.objects(name)?
+        };
+        if objects.contains_key(&format!("{name}.parts")) || (size > self.part_size && objects.contains_key(name)) {
+            return Err(error("backup already exists"));
+        }
+        if size > self.part_size { return self.put_parts(name, file, size); }
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut file).take(self.part_size + 1).read_to_end(&mut bytes).map_err(|_| error("cannot read backup for upload"))?;
+        if bytes.len() as u64 != size { return Err(error("backup changed during upload")); }
+        self.upload(name, &bytes, "upload")
+    }
+    fn list(&self) -> Result<Vec<(String, u64)>> {
+        let objects = self.objects("")?;
+        let mut out = Vec::new();
+        for (key, size) in &objects {
+            if let Some(name) = key.strip_suffix(".parts") {
+                if objects.contains_key(name) { continue; }
+                let Some(m) = self.marker(key)? else { continue; };
+                let total = (1..=m.count).try_fold(0u64, |sum, part| sum.checked_add(*objects.get(&part_key(name, part))?));
+                if total == Some(m.size) { out.push((name.into(), m.size)); }
+            } else if part_base(key).is_none() {
+                out.push((key.clone(), *size));
+            }
+        }
         out.sort();
         Ok(out)
     }
     fn get(&self, name: &str, dest: &Path) -> Result<()> {
-        let response = self.send("GET", &self.url(Some(name)), None, &[], "read", REQUEST_TIMEOUT)?;
+        let response = self.object("GET", name, "read")?;
         let mut file = private_file(dest).map_err(|_| error("cannot create backup download"))?;
-        let result = response.download(&mut file);
+        let result = (|| {
+            if let Some(response) = response { return response.download(&mut file); }
+            let m = self.marker(&format!("{name}.parts"))?.ok_or_else(|| error("backup parts marker is missing or invalid"))?;
+            for part in 1..=m.count {
+                self.send("GET", &self.url(Some(&part_key(name, part))), None, &[], "read part", REQUEST_TIMEOUT)?.download(&mut file)?;
+            }
+            if file.metadata()?.len() != m.size { return Err(error("backup parts size does not match marker")); }
+            Ok(())
+        })();
+        drop(file);
         if result.is_err() { let _ = std::fs::remove_file(dest); }
         result
     }
     fn delete(&self, name: &str) -> Result<()> {
-        cloudflare_json(self.send("DELETE", &self.url(Some(name)), None, &[], "delete", REQUEST_TIMEOUT)?, "Cloudflare request failed")?;
+        let objects = self.objects(name)?;
+        if objects.contains_key(name) { return self.remove(name); }
+        let marker = format!("{name}.parts");
+        if objects.contains_key(&marker) {
+            for key in objects.keys().filter(|key| part_base(key) == Some(name)) { self.remove(key)?; }
+            self.remove(&marker)?;
+        }
         Ok(())
     }
     fn check(&self) -> Result<()> {
         let name = format!(".keelson-check-{}", hex(&random::<16>()?));
         self.upload(&name, b"Keelson backup check", "check upload").map_err(|err| remap(err, "cannot write to backup bucket"))?;
         let read = self.send("GET", &self.url(Some(&name)), None, &[], "check read", REQUEST_TIMEOUT).and_then(response_text);
-        let delete = self.delete(&name);
+        let delete = self.send("DELETE", &self.url(Some(&name)), None, &[], "delete", REQUEST_TIMEOUT)
+            .and_then(|response| cloudflare_json(response, "Cloudflare request failed"));
         if read.map_err(|err| remap(err, "cannot read from backup bucket"))? != "Keelson backup check" {
             return Err(error("cannot read from backup bucket"));
         }
-        delete.map_err(|err| remap(err, "cannot delete from backup bucket"))
+        delete.map(|_| ()).map_err(|err| remap(err, "cannot delete from backup bucket"))
     }
 }
