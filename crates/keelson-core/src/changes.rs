@@ -2,7 +2,7 @@
 //! contract, the engine validates and reports impact, an owner approves, and
 //! the contract is hot-swapped. Every applied contract is kept as a version.
 //! Data is never dropped: removed entities/fields are hidden, not deleted.
-use crate::{now, ApiErr};
+use crate::{now, ApiErr, WriteGate};
 use crate::auth::{Actor, Scope, Via};
 use crate::db::{Db as Connection, OptionalExtension};
 use crate::params;
@@ -1064,6 +1064,11 @@ pub fn get(db: &Connection, id: &str) -> Result<Value, ApiErr> {
 
 pub fn get_with_contract(db: &Connection, id: &str, with_contract: bool) -> Result<Value, ApiErr> {
     refresh_waiting_reports(db);
+    get_stored(db, id, with_contract)
+}
+
+// New proposals already have a complete report. Read their response without refreshing older reports.
+fn get_stored(db: &Connection, id: &str, with_contract: bool) -> Result<Value, ApiErr> {
     let extra = if with_contract { ", yaml, cases" } else { ", yaml" };
     let available = crate::cases::available();
     let live = if available { ", (SELECT MAX(version) FROM _contract_versions)" } else { "" };
@@ -1248,18 +1253,32 @@ pub fn propose(db: &Connection, cur: &Value, yaml: &str, summary: &str, actor: &
 
 /// `propose`, carrying contract tests (`cases`): they replace the kept ones when it is approved.
 pub fn propose_with_cases(db: &Connection, cur: &Value, yaml: &str, summary: &str, actor: &str, surface: &str, cases: Option<Vec<Value>>) -> Result<Value, ApiErr> {
-    store_proposal(db, cur, yaml, summary, actor, surface, cases, proposal_base(db)?, None)
+    let prepared = prepare_proposal(db, cur, yaml, cases, proposal_base(db)?, None)?;
+    let id = commit_proposal(db, yaml, summary, actor, surface, prepared)?;
+    Ok(change_for(get_stored(db, &id, true)?, true))
 }
 
-pub(crate) fn propose_request(db: &Connection, cur: &Value, body: &serde_json::Map<String, Value>, actor: &Actor, surface: &str) -> Result<Value, ApiErr> {
+pub(crate) fn propose_request(db: &Connection, cur: &Value, body: &serde_json::Map<String, Value>, actor: &Actor, surface: &str, write_gate: Option<WriteGate<'_>>) -> Result<Value, ApiErr> {
     let base = proposal_base(db)?;
     let yaml = edits_on(body, base.version, base.yaml.as_deref())?;
     let cases = crate::cases_in(body)?;
     let summary = body.get("summary").and_then(Value::as_str).unwrap_or("");
-    store_proposal(db, cur, &yaml, summary, &actor.name, surface, cases, base, Some(actor))
+    let prepared = prepare_proposal(db, cur, &yaml, cases, base, Some(actor))?;
+    let id = {
+        let _writing = write_gate.map(|lock| lock());
+        commit_proposal(db, &yaml, summary, &actor.name, surface, prepared)?
+    };
+    Ok(change_for(get_stored(db, &id, true)?, actor.all_data))
 }
 
-fn store_proposal(db: &Connection, cur: &Value, yaml: &str, summary: &str, actor: &str, surface: &str, cases: Option<Vec<Value>>, base: ProposalBase, viewer: Option<&Actor>) -> Result<Value, ApiErr> {
+struct PreparedProposal {
+    base_version: i64,
+    report: String,
+    cases: Option<String>,
+    base_cases: Option<String>,
+}
+
+fn prepare_proposal(db: &Connection, cur: &Value, yaml: &str, cases: Option<Vec<Value>>, base: ProposalBase, viewer: Option<&Actor>) -> Result<PreparedProposal, ApiErr> {
     let kept = read_cases(base.cases.as_deref())?;
     let new = parse_and_check(yaml).map_err(invalid)?;
     let live = base.contract()?;
@@ -1269,18 +1288,28 @@ fn store_proposal(db: &Connection, cur: &Value, yaml: &str, summary: &str, actor
     if rep["class"] == "none" && rep.get("cases_changed").is_none() {
         return Err((422, "no_change", "the proposed contract is identical to the live contract".to_string(), None));
     }
-    let id = format!("chg_{}", crate::new_id());
+    // Rebasing uses this snapshot to apply test changes by name.
     let base_cases = cases.as_ref().map(|_| Value::Array(kept).to_string());
+    Ok(PreparedProposal {
+        base_version: base.version,
+        report: rep.to_string(),
+        cases: cases.map(|c| Value::Array(c).to_string()),
+        base_cases,
+    })
+}
+
+fn commit_proposal(db: &Connection, yaml: &str, summary: &str, actor: &str, surface: &str, prepared: PreparedProposal) -> Result<String, ApiErr> {
+    let id = format!("chg_{}", crate::new_id());
     db.execute(
         "INSERT INTO _changes (id, status, summary, yaml, base_version, report, created_by, surface, created_at, cases, base_cases) VALUES (?1, 'proposed', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![id, summary, yaml, base.version, rep.to_string(), actor, surface, now(), cases.map(|c| Value::Array(c).to_string()), base_cases],
+        params![id, summary, yaml, prepared.base_version, prepared.report, actor, surface, now(), prepared.cases, prepared.base_cases],
     )
     .map_err(crate::dberr)?;
     crate::audit(db, "_change", &id, "propose");
     // Tell owners when a proposal is waiting for their decision.
     let what = if summary.trim().is_empty() { "No summary given." } else { summary.trim() };
     crate::push::notify_admins(db, &id, "Contract change to review", &format!("{} (proposed by {})", what, actor), "#/Changes");
-    Ok(change_for(get(db, &id)?, viewer.is_none_or(|actor| actor.all_data)))
+    Ok(id)
 }
 
 fn read_cases(text: Option<&str>) -> Result<Vec<Value>, ApiErr> {

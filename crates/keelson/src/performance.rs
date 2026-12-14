@@ -1254,6 +1254,211 @@ views:
     }
 
     #[test]
+    fn only_change_create_and_validate_skip_the_request_wide_queue() {
+        for (method, path, needs_queue) in [
+            ("POST", "/api/v1/changes", false),
+            ("POST", "/api/v1/changes/validate", false),
+            ("POST", "/api/v1/%63hanges/", false),
+            ("POST", "/api/v1/changes/%76alidate/", false),
+            ("POST", "/api/v1/changes/chg_test/approve", true),
+            ("POST", "/api/v1/changes/chg_test/reject", true),
+            ("POST", "/api/v1/changes/chg_test", true),
+            ("PUT", "/api/v1/changes", true),
+        ] {
+            let req = request(method, path, Value::Null, "");
+            assert_eq!(crate::needs_write_queue(&req, None), needs_queue, "{method} {path}");
+        }
+        for (name, needs_queue) in [("validate_change", false), ("propose_change", false), ("create_record", true)] {
+            let req = request("POST", "/mcp", json!({"id":1,"method":"tools/call","params":{"name":name}}), "");
+            assert_eq!(crate::needs_write_queue(&req, crate::parse_mcp(&req).as_ref()), needs_queue, "{name}");
+        }
+    }
+
+    const CHANGE_CONTRACT: &str = "app: {name: example}\nentities:\n  Widget:\n    fields:\n      name: {type: text}\n";
+
+    #[test]
+    fn change_tests_leave_the_write_queue_free_and_propose_queues_its_commit() {
+        use keelson_core::{cases, changes, params, users};
+
+        let revised = format!("{CHANGE_CONTRACT}      note: {{type: text}}\n");
+        let approved = CHANGE_CONTRACT.replace("name: example", "name: renamed");
+        let timeout = Duration::from_secs(5);
+        cases::set_scratch(crate::scratch_db);
+        for (mcp, propose) in [(true, false), (true, true), (false, false), (false, true)] {
+            let dir = Dir::new("change-queue");
+            let store = Store::new(dir.path("performance.json"), 2, 4, now);
+            let db_path = dir.s("keelson.db");
+            let contract_path = dir.s("contract.yaml");
+            let contract = changes::parse_and_check(CHANGE_CONTRACT).unwrap();
+            let db = crate::open_db(&db_path).unwrap();
+            keelson_core::ensure_tables(&db, &contract).unwrap();
+            users::create(&db, "owner", "test password", Scope::Owner).unwrap();
+            let key = auth::create(&db, "key", Scope::Owner, &[]).unwrap();
+            let base = changes::record_version(&db, CHANGE_CONTRACT, "owner", None, "first").unwrap();
+            let other = changes::propose(&db, &contract, &approved, "Rename", "owner", "api").unwrap();
+            let approve_path = format!("/api/v1/changes/{}/approve", other["id"].as_str().unwrap());
+            let server = || {
+                let app = keelson_core::App { db: crate::backends::open(&db_path).unwrap(), contract: contract.clone(),
+                    contract_path: contract_path.clone(), throttle: Default::default(), files: None };
+                Server::new(app, "", false, true)
+            };
+            let total_changes = |server: &Server| server.app.db.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0)).unwrap();
+            let mut input = json!({"contract": revised, "base_version": base, "summary":"Keep a note"});
+            let req = if mcp {
+                changes::set_cases(&db, &[json!({
+                    "name":"Create a widget", "when":{"create":{"entity":"Widget","data":{"name":"scratch"}}},
+                    "expect":{"Widget":{"name":"scratch"},"count":{"Widget":1}}
+                })]).unwrap();
+                let name = if propose { "propose_change" } else { "validate_change" };
+                request("POST", "/mcp", json!({"id":1,"method":"tools/call","params":{"name":name,"arguments":input}}), &key)
+            } else {
+                input["cases"] = json!([{
+                    "name":"Create a widget", "when":{"create":{"entity":"Widget","data":{"name":"scratch","note":"checked"}}},
+                    "expect":{"Widget":{"note":"checked"},"count":{"Widget":1}}
+                }]);
+                let path = if propose { "/api/v1/changes" } else { "/api/v1/changes/validate" };
+                request("POST", path, input, &key)
+            };
+            let queue = WriteQueue::default();
+            let out = std::thread::scope(|threads| {
+                let (testing, started) = mpsc::channel();
+                let (resume, paused) = mpsc::channel();
+                let (finished, reply) = mpsc::channel();
+                let (server, store, queue, req) = (&server, &store, &queue, &req);
+                threads.spawn(move || {
+                    let mut worker = server();
+                    crate::BEFORE_SCRATCH.set(Some(Box::new(move || {
+                        testing.send(()).unwrap();
+                        paused.recv_timeout(timeout).unwrap();
+                    })));
+                    let before = total_changes(&worker);
+                    let out = run(&mut worker, req, store, Some(queue));
+                    if !propose {
+                        assert_eq!(total_changes(&worker), before);
+                    }
+                    finished.send(out).unwrap();
+                });
+                started.recv_timeout(timeout).unwrap();
+                let (written, result) = mpsc::channel();
+                let approve = request("POST", &approve_path, json!({}), &key);
+                threads.spawn(move || {
+                    written.send(run(&mut server(), &approve, store, Some(queue))).unwrap();
+                });
+                let approval = result.recv_timeout(timeout).expect("approval finishes while the contract test is paused");
+                assert_eq!(approval.status, 200, "{}", body(&approval));
+
+                let held = queue.lock("Another writer");
+                resume.send(()).unwrap();
+                if propose {
+                    let deadline = Instant::now() + timeout;
+                    while queue.waiting() == 0 && Instant::now() < deadline {
+                        std::thread::yield_now();
+                    }
+                    assert_eq!(queue.waiting(), 1, "proposal commit waits for the writer");
+                    let pending: i64 = db.query_row("SELECT COUNT(*) FROM _changes WHERE status = 'proposed'", [], |r| r.get(0)).unwrap();
+                    assert_eq!(pending, 0);
+                    drop(held);
+                }
+                reply.recv_timeout(timeout).unwrap()
+            });
+            assert_eq!(out.status, if propose && !mcp { 201 } else { 200 }, "{}", body(&out));
+            assert_eq!(out.headers.iter().any(|(name, _)| name == "Server-Timing"), !mcp);
+            let value = body(&out);
+            let value = if mcp {
+                assert_eq!(value["result"]["isError"], false, "{value}");
+                serde_json::from_str(value["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+            } else {
+                value
+            };
+            let report = if propose { &value["report"] } else { &value };
+            assert_eq!(report["tests"]["passed"], 1, "{report}");
+            if propose {
+                let id = value["id"].as_str().unwrap();
+                assert_eq!(value["base_version"], base);
+                assert_eq!(value["updating"], true);
+                assert_eq!(changes::rebase_needed(&db).unwrap(), vec![(id.into(), base + 1)]);
+                let audit: (String, String) = db.query_row("SELECT actor, surface FROM _audit WHERE entity = '_change' AND record_id = ?1 AND action = 'propose'",
+                    params![id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+                assert_eq!(audit, ("key".into(), if mcp { "mcp" } else { "api" }.into()));
+                let notification: (String, String) = db.query_row("SELECT title, body FROM _notifications WHERE id = ?1",
+                    params![format!("{id}-owner")], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+                assert_eq!(notification, ("Contract change to review".into(), "Keep a note (proposed by key)".into()));
+
+                crate::run_change_updater(&db, Some(&queue), &mut crate::ChangeUpdates::new(), changes::prepare_rebase_at);
+                let rebased = changes::get(&db, id).unwrap();
+                assert_eq!(rebased["base_version"], base + 1);
+                assert_eq!(rebased["report"]["tests"]["passed"], 1);
+            }
+            let label = performance::label("POST", &req.path, crate::parse_mcp(&req).as_ref(), &contract).unwrap();
+            let history = store.status(legacy(Window::Hour));
+            let recorded = history["calls"].as_array().unwrap().iter().find(|call| call["label"] == label.name).unwrap();
+            assert_eq!(recorded["held"].as_f64().unwrap() > 0.0, propose);
+        }
+    }
+
+    #[test]
+    fn change_validation_queues_schema_refresh_before_running_contract_tests() {
+        use keelson_core::{cases, changes};
+
+        let dir = Dir::new("change-schema-queue");
+        let store = Store::new(dir.path("performance.json"), 2, 4, now);
+        let db_path = dir.s("keelson.db");
+        let db = crate::open_db(&db_path).unwrap();
+        let contract = changes::parse_and_check(CHANGE_CONTRACT).unwrap();
+        keelson_core::ensure_tables(&db, &contract).unwrap();
+        changes::record_version(&db, CHANGE_CONTRACT, "owner", None, "first").unwrap();
+        let key = auth::create(&db, "key", Scope::Owner, &[]).unwrap();
+        let revised = format!("{CHANGE_CONTRACT}  Gadget:\n    fields:\n      name: {{type: text}}\n");
+        let superseded = revised.replace("Gadget", "Superseded");
+        let req = request("POST", "/api/v1/changes/validate", json!({"contract": revised, "cases":[{
+            "name":"Create a gadget", "when":{"create":{"entity":"Gadget","data":{"name":"scratch"}}},
+            "expect":{"count":{"Gadget":1}}
+        }]}), &key);
+        let queue = WriteQueue::default();
+        let timeout = Duration::from_secs(5);
+        cases::set_scratch(crate::scratch_db);
+        std::thread::scope(|threads| {
+            let (opened, ready) = mpsc::channel();
+            let (start, wait) = mpsc::channel();
+            let (testing, started) = mpsc::channel();
+            let (resume, paused) = mpsc::channel();
+            let (db_path, queue, store) = (&db_path, &queue, &store);
+            threads.spawn(move || {
+                let app = keelson_core::App { db: crate::backends::open(db_path).unwrap(), contract,
+                    contract_path: String::new(), throttle: Default::default(), files: None };
+                let mut server = Server::new(app, "", false, true);
+                opened.send(()).unwrap();
+                wait.recv_timeout(timeout).unwrap();
+                crate::BEFORE_SCRATCH.set(Some(Box::new(move || {
+                    testing.send(()).unwrap();
+                    paused.recv_timeout(timeout).unwrap();
+                })));
+                let out = run(&mut server, &req, store, Some(queue));
+                assert_eq!(out.status, 200);
+                assert_eq!(body(&out)["tests"]["passed"], 1);
+            });
+            ready.recv_timeout(timeout).unwrap();
+            let held = queue.lock("Another writer");
+            changes::record_version(&db, &superseded, "owner", None, "second").unwrap();
+            start.send(()).unwrap();
+            let deadline = Instant::now() + timeout;
+            while queue.waiting() == 0 && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            assert_eq!(queue.waiting(), 1, "schema refresh waits for the writer");
+            let gadgets = || db.query_row("SELECT COUNT(*) FROM Gadget", [], |r| r.get::<_, i64>(0));
+            assert!(gadgets().is_err());
+            changes::record_version(&db, &revised, "owner", None, "third").unwrap();
+            drop(held);
+            started.recv_timeout(timeout).unwrap();
+            assert_eq!(gadgets().unwrap(), 0);
+            assert!(db.query_row("SELECT COUNT(*) FROM Superseded", [], |r| r.get::<_, i64>(0)).is_err());
+            assert!(queue.try_lock().is_some(), "schema refresh releases the queue before tests");
+            resume.send(()).unwrap();
+        });
+    }
+
+    #[test]
     fn a_waiting_write_request_gets_in_between_automation_slices() {
         use keelson_core::params;
 

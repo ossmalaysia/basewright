@@ -61,6 +61,12 @@ use std::rc::Rc;
 
 pub type ApiErr = (u16, &'static str, String, Option<String>);
 
+/// A host write lock that is released when its guard is dropped.
+pub trait WriteGuard {}
+
+/// Acquires the host's write lock for a section of a request.
+pub type WriteGate<'a> = &'a dyn Fn() -> Box<dyn WriteGuard + 'a>;
+
 /// One running workspace: database, live contract, and where the contract lives.
 pub struct App {
     pub db: Connection,
@@ -2140,6 +2146,10 @@ fn need_people_owner(actor: &Actor) -> Result<(), ApiErr> {
 
 /// Every surface (REST, MCP, UI) goes through here: one place for scopes.
 pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str) -> Result<(u16, Value), ApiErr> {
+    route_with_write_gate(app, actor, method, path, body, None)
+}
+
+fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str, write_gate: Option<WriteGate<'_>>) -> Result<(u16, Value), ApiErr> {
     let full = path;
     let path = path.split('?').next().unwrap_or(path);
     let segs: Vec<String> = path.trim_matches('/').split('/').map(path_decode).collect();
@@ -2528,7 +2538,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             }
             let b = parse_body(body)?;
             let surface = CTX.with(|c| c.borrow().1.clone());
-            let chg = changes::propose_request(&app.db, &app.contract, &b, actor, &surface)?;
+            let chg = changes::propose_request(&app.db, &app.contract, &b, actor, &surface, write_gate)?;
             Ok((201, chg))
         }
         ("GET", ["changes", id]) => {

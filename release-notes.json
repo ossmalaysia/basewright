@@ -18,7 +18,8 @@
       "**Mail**: one record per email reached through several mailboxes, matched on sender, time, subject and attachments. Each mailbox has its own folders and a **Keep only mail with known contacts** switch; the contract's `source.known` names the records to match and an optional `label` for the wording.",
       "**Sending as yourself**: `send.for` names a user field only the system can write, and each person can connect their own Microsoft 365 mailbox to send the emails they own. An API key never sends through its creator's personal connection.",
       "**Remote access** shows a read-only page to every signed-in person: the addresses and health, never tokens or secrets.",
-      "**Narrower record pickers**: a `ref` field's `filter_by` lists only matching records, by another field of the same record (`filter_by: { company: company }`, following unsaved edits) or by a fixed value (`filter_by: { active: true }`, `{ value: \"OPEN\" }` for text). A picked record that no longer matches stays shown. It is a picker aid, not a write check."
+      "**Narrower record pickers**: a `ref` field's `filter_by` lists only matching records, by another field of the same record (`filter_by: { company: company }`, following unsaved edits) or by a fixed value (`filter_by: { active: true }`, `{ value: \"OPEN\" }` for text). A picked record that no longer matches stays shown. It is a picker aid, not a write check.",
+      "**Contract change checks** now let other saves proceed while validations and proposals run impact reports and contract tests."
     ]
   },
   "releases": [
