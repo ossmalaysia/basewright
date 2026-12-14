@@ -866,7 +866,7 @@ fn manual_send_and_resolve_share_the_ticks_claim_without_holding_a_database_lock
 }
 
 fn actor(scope: Scope, via: Via, key: bool) -> Actor {
-    Actor { via, key, scope, name: "test".into(), owner: None, client: None, roles: vec![], all_data: scope == Scope::Owner }
+    Actor { external: None, via, key, scope, name: "test".into(), owner: None, client: None, roles: vec![], all_data: scope == Scope::Owner }
 }
 
 fn mcp_call(f: &mut Fixture, actor: &Actor, name: &str, arguments: Value) -> Result<Value, String> {
@@ -882,7 +882,7 @@ fn rest_screen_mcp_and_keys_enforce_the_calendar_permission_table() {
     let screen = actor(Scope::Owner, Via::Screen, false);
     let viewer = actor(Scope::Build, Via::Screen, false);
     let visitor = actor(Scope::Use, Via::Screen, false);
-    let admin_mcp = Actor { all_data: true, ..actor(Scope::Build, Via::Mcp, false) };
+    let admin_mcp = Actor { external: None, all_data: true, ..actor(Scope::Build, Via::Mcp, false) };
     let owner_token = crate::auth::create(&f.app.db, "owner-key", Scope::Owner, &[]).unwrap();
     let owner_key = crate::auth::authenticate(&f.app.db, Some(&owner_token)).unwrap();
     let builder_token = crate::auth::create(&f.app.db, "build-key", Scope::Build, &[]).unwrap();
@@ -901,7 +901,7 @@ fn rest_screen_mcp_and_keys_enforce_the_calendar_permission_table() {
     let shown = f.path(&screen,"GET","/training/preview",json!({})).unwrap();
     f.calls(&["find"]);
     let target = json!({"entity":"Session","record":"s","account":shown["account"],"calendar_id":shown["calendar_id"],"expected_event":shown["items"][0]["event"]});
-    for a in [&owner_key, &Actor { via: Via::Mcp, ..screen.clone() }, &Actor { via: Via::Screen, ..owner_key.clone() }] {
+    for a in [&owner_key, &Actor { external: None, via: Via::Mcp, ..screen.clone() }, &Actor { external: None, via: Via::Screen, ..owner_key.clone() }] {
         assert_eq!(f.path(a,"POST","/training/send",target.clone()).unwrap_err().1,"screen_only");
     }
     assert_eq!(f.path(&viewer,"POST","/training/send",target.clone()).unwrap_err().1,"forbidden");
@@ -923,7 +923,7 @@ fn rest_screen_mcp_and_keys_enforce_the_calendar_permission_table() {
     for (method,path) in [("POST","/accounts"),("POST","/accounts/account/connect"),("GET","/accounts/account/connect"),("DELETE","/accounts/account")] {
         assert_eq!(f.path(&viewer,method,path,json!({})).unwrap_err().1,"forbidden");
         assert_eq!(f.path(&owner_key,method,path,json!({})).unwrap_err().1,"screen_only");
-        assert_eq!(f.path(&Actor { via:Via::Mcp,..screen.clone() },method,path,json!({})).unwrap_err().1,"screen_only");
+        assert_eq!(f.path(&Actor { external: None, via:Via::Mcp,..screen.clone() },method,path,json!({})).unwrap_err().1,"screen_only");
     }
     let added = f.path(&screen,"POST","/accounts",json!({"provider":"fake"})).unwrap();
     let new_account = added["id"].as_str().unwrap();
@@ -1057,7 +1057,7 @@ fn training_bookings_push_only_active_training_days() {
     f.put("Quotation", "quote", json!({"customer":"customer","status":"ISSUED"}));
     f.put("Trainer", "trainer", json!({"name":"Example Trainer","email":OLD,"kind":"STAFF"}));
     f.put("TrainingSession", "leave", json!({"trainer":"trainer","kind":"LEAVE","status":"ACTIVE","day":"2027-01-09","morning":"BOOKED"}));
-    let admin = Actor { name: "admin".into(), roles: vec!["admin".into()], ..actor(Scope::Owner, Via::Screen, false) };
+    let admin = Actor { external: None, name: "admin".into(), roles: vec!["admin".into()], ..actor(Scope::Owner, Via::Screen, false) };
     for (id, day) in [("complete", "2027-01-10"), ("cancel", "2027-01-11"), ("release", "2027-01-12")] {
         f.put("TrainingBooking", id, json!({"title":TITLE,"customer":"customer","quotation":"quote","status":"HELD","mode":"VIRTUAL"}));
         f.put("TrainingSession", id, json!({"booking":id,"trainer":"trainer","kind":"TRAINING","status":"ACTIVE","day":day,"morning":"BOOKED"}));

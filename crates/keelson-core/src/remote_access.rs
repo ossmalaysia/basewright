@@ -108,7 +108,7 @@ pub const GATE_HEADERS: &[(&str, &str)] = &[("Cf-Access-Jwt-Assertion", "cloudfl
 /// through for AI clients to connect (the consent page `/oauth/authorize` is
 /// opened in the person's browser and can stay behind the gate).
 /// A path ending in `/` stands for everything under it (an upload link carries its token).
-pub const AI_PATHS: &[&str] = &["/mcp", "/oauth/token", "/oauth/register", "/api/v1/uploads/"];
+pub const AI_PATHS: &[&str] = &["/mcp", crate::channels::MCP_PATH, crate::channels::TOKEN_PATH, "/oauth/token", "/oauth/register", "/api/v1/uploads/"];
 
 /// Is this one of the AI paths?
 pub fn is_ai_path(path: &str) -> bool {
@@ -172,7 +172,7 @@ impl Gate {
 
 const GATE_NOTE: &str = "Informational only: what this server noticed since it started, kept in memory. `seen` means a signed-in request \
      arrived through the tunnel carrying a sign-in gate's header; Keelson does not check that header and never uses it to decide who someone is. \
-     `ai_paths_open_last_at` is the last request to /mcp, /oauth/token, /oauth/register or an upload link (/api/v1/uploads/...) through the tunnel without that header: AI clients get past the gate.";
+     `ai_paths_open_last_at` is the last request to /mcp, /mcp/external, /api/v1/external/tokens, /oauth/token, /oauth/register or an upload link (/api/v1/uploads/...) through the tunnel without that header: AI clients get past the gate.";
 
 thread_local! {
     static GATE: RefCell<Option<Arc<Gate>>> = const { RefCell::new(None) };

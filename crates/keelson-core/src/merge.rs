@@ -376,7 +376,7 @@ fn allowed(contract: &Value, edef: &Value, actor: &Actor) -> bool {
     if actor.all_data && !actor.key {
         return true;
     }
-    let mine = access::effective(contract, &actor.roles);
+    let mine = access::actor_roles(contract, actor);
     edef.pointer("/merge/roles").and_then(|r| r.as_array()).into_iter().flatten().filter_map(|r| r.as_str()).any(|r| mine.contains(r))
 }
 

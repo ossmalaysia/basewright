@@ -222,7 +222,7 @@ fn documents_template_kept_rollup_reaches_import_merge_and_case_givens() {
     assert!(errors.join("\n").contains(&bad), "{errors:?}");
     assert!(keelson_core::get_one(db, "Vote", "imported-vote").is_err());
 
-    let actor = keelson_core::auth::Actor { roles: vec!["editor".into()], ..crate::test_support::root() };
+    let actor = keelson_core::auth::Actor { external: None, roles: vec!["editor".into()], ..crate::test_support::root() };
     let (_, plan) = keelson_core::merge::run(db, contract, &actor, "Design", &bad, &json!({"drop": good}).to_string()).unwrap();
     let err = keelson_core::merge::run(
         db, contract, &actor, "Design", &bad, &json!({"drop": good, "confirm_token": plan["confirm_token"]}).to_string(),

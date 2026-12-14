@@ -30,7 +30,7 @@ pub struct ListQuery {
 pub fn parse(contract: &Value, edef: &Value, actor: &Actor, query: &str) -> Result<ListQuery, ApiErr> {
     let (query, labels) = labels_flag(edef, query);
     let (query, fields) = fields_param(&query);
-    let hide = access::hidden(contract, edef, actor);
+    let hide = access::hidden_paths(contract, edef, actor);
     if let Some(k) = query.split('&').filter_map(|p| p.split('=').next()).map(pct).find(|k| hide.contains(filter_key(k).0)) {
         return Err((400, "unknown_filter", format!("cannot filter on `{}`: it is not a field", k), Some(k)));
     }
@@ -56,12 +56,13 @@ pub fn parse(contract: &Value, edef: &Value, actor: &Actor, query: &str) -> Resu
 /// without one, the newest record made comes first (`-created_at`).
 /// Every path below reads the order from the request, so it is put there.
 fn with_starting_order(contract: &Value, actor: &Actor, edef: &Value, query: &str, seek: bool) -> String {
-    let hide = access::hidden(contract, edef, actor);
+    let hide = access::hidden_paths(contract, edef, actor);
     // a sort on a field the person may not see is dropped, so it counts as
     // none; keyset paging keeps it, to refuse a walk on a hidden field
     let asked = query.split('&').filter_map(|p| p.split_once('=').or(Some((p, "")))).any(|(k, v)| pct(k) == "sort" && (seek || { let v = pct(v); !hide.contains(v.strip_prefix('-').unwrap_or(&v)) }));
     let v = match edef.get("sort").and_then(|s| s.as_str()) {
         Some(v) if !hide.contains(v.strip_prefix('-').unwrap_or(v)) => v,
+        _ if actor.external.is_some() => "id",
         _ => "-created_at",
     };
     if asked { query.to_string() } else if query.is_empty() { format!("sort={}", v) } else { format!("{}&sort={}", query, v) }
@@ -100,6 +101,9 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
     #[cfg(feature = "test-hooks")]
     let access = if STRATEGY.with(|s| s.get()) == Strategy::CorruptAccess && !matches!(access, access::AccessSql::All) { access::AccessSql::Pred("1 = 1".into(), vec![]) } else { access };
     let verify_total = matches!(access, access::AccessSql::Pred(..));
+    // For channel rules, verify all SQL candidates before counting them.
+    // This keeps the reference check within the subject's SQL predicate.
+    exact &= actor.external.is_none() || !verify_total;
     match access {
         access::AccessSql::All => {},
         access::AccessSql::Pred(sql, params) => { wheres.push(format!("({sql})")); binds.extend(params); },
@@ -115,7 +119,7 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
     // keyset pages in SQL only on an indexed sort field; otherwise the rows are paged here
     exact &= q.seek.is_none() || sort_kind.is_some();
     let visible_computed = edef.get("computed").and_then(Value::as_object).is_some_and(|c| c.keys().any(|k| !hide.contains(k)));
-    if !visible_computed {
+    if !visible_computed && actor.external.is_none() {
         for n in &q.needles {
             if let Some(pattern) = search_pattern(n) {
                 let mark = bind(&mut binds, &pattern);
@@ -184,9 +188,9 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
     // returned, unless the list is searched, sorted or filtered on
     // something that needs them first. Hidden fields are removed
     // before any search or sort either way.
-    let (only, reads_links) = closure_for(edef, parsed);
+    let (only, reads_links) = closure_for(edef, parsed, actor.external.as_ref().map(|_| &hide));
     let computed = keelson_engine::Computed::compile_only(edef, &only);
-    let all_first = exact.is_none() && needs_computed_for(edef, query, &hide);
+    let all_first = exact.is_none() && (actor.external.is_some() || needs_computed_for(edef, query, &hide));
     // One loader for the returned page: shared links are read once.
     let loader = lookups::Loader::new(db, contract);
     // Exact execution has only the page. The reference re-reads raw page
@@ -214,7 +218,9 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
         if reads_links { loader.prefetch_links_for(ent, edef, &raw, Some(&only), &[]); }
         Ok(())
     };
+    let access_links = access::Links::new(db, contract);
     let finish = |loader: &lookups::Loader, rec: Value| -> Value {
+        let fields = actor.external.as_ref().map(|_| access::record_fields(&access_links, edef, actor, "read", &rec));
         let mut rec = rec;
         let id = rec.get("id").and_then(|i| i.as_str()).map(|s| s.to_string());
         rollups_at(loader, ent, edef, id.as_deref(), &mut rec, 0, 0, Some(&only));
@@ -222,12 +228,20 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
         computed.apply(edef, &mut rec);
         let mut r = visible(edef, rec);
         access::strip(&mut r, &hide);
+        if let Some(fields) = &fields {
+            access::retain_fields(&mut r, fields);
+        }
         r
     };
     // what access rules read through links is read for all rows at once
     // Exact pages were already checked inside their snapshot. Narrowed
     // rows always pass the full batched access check here.
-    let items = if exact.is_some() { items } else { access::readable(&access::Links::new(db, contract), edef, actor, items) };
+    let items = if exact.is_some() {
+        access_links.prefetch(edef, actor, "read", &items);
+        items
+    } else {
+        access::readable(&access_links, edef, actor, items)
+    };
     let items: Vec<Value> = if all_first {
         // Bound raw/computed caches even when search or sort needs every
         // record. Batching preserves shared-link/rollup reads within a chunk.
@@ -245,6 +259,8 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
             output.extend(batch.into_iter().map(|r| finish(&batch_loader, r)));
         }
         output
+    } else if actor.external.is_some() {
+        items
     } else {
         items.into_iter().map(|r| {
             let mut v = visible(edef, r);
@@ -306,15 +322,20 @@ pub fn get_one_shown(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: 
     let fields = check_fields(contract, edef, actor, names)?;
     let labels = labels_flag(edef, query).1;
     let q = ListQuery { filters: vec![], needles: vec![], sort: None, limit: None, offset: 0, fields, labels, seek: None };
-    let (only, reads_links) = closure_for(edef, &q);
+    let hide = access::hidden(contract, edef, actor);
+    let (only, reads_links) = closure_for(edef, &q, actor.external.as_ref().map(|_| &hide));
     let loader = lookups::Loader::new(db, contract);
+    let fields = actor.external.as_ref().map(|_| access::record_fields(&access::Links::new(db, contract), edef, actor, "read", &rec));
     let mut r = rec;
     let id = r.get("id").and_then(Value::as_str).map(String::from);
     rollups_at(&loader, ent, edef, id.as_deref(), &mut r, 0, 0, Some(&only));
     if reads_links { loader.attach_only(ent, edef, &mut r, 0, Some(&only), &[]); }
     keelson_engine::Computed::compile_only(edef, &only).apply(edef, &mut r);
     let mut r = visible(edef, r);
-    access::strip(&mut r, &access::hidden(contract, edef, actor));
+    access::strip(&mut r, &hide);
+    if let Some(fields) = &fields {
+        access::retain_fields(&mut r, fields);
+    }
     let names = labels.then(|| labels::for_items(db, contract, actor, ent, edef, std::slice::from_ref(&r), q.fields.as_ref()));
     project(&mut r, q.fields.as_ref());
     if let Some(names) = names { r["_labels"] = names; }
@@ -375,12 +396,15 @@ pub fn computed_closure(edef: &Value, seeds: &BTreeSet<String>) -> (BTreeSet<Str
     (only, links)
 }
 
-fn closure_for(edef: &Value, q: &ListQuery) -> (BTreeSet<String>, bool) {
+fn closure_for(edef: &Value, q: &ListQuery, hide: Option<&BTreeSet<String>>) -> (BTreeSet<String>, bool) {
     let mut seeds = q.fields.clone().unwrap_or_else(|| edef.get("computed").and_then(Value::as_object).into_iter().flat_map(|c| c.keys().cloned()).collect());
     if !q.needles.is_empty() { seeds.extend(edef.get("computed").and_then(Value::as_object).into_iter().flat_map(|c| c.keys().cloned())); }
     seeds.extend(q.filters.iter().map(|(k, _)| filter_key(k).0.to_string()));
     if let Some((f, _)) = &q.sort { seeds.insert(f.clone()); }
     if q.labels { if let Some(t) = labels::template(edef) { seeds.extend(labels::fields_of(&t)); } }
+    if let Some(hide) = hide {
+        seeds.retain(|f| !hide.contains(f));
+    }
     computed_closure(edef, &seeds)
 }
 

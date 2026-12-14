@@ -49,8 +49,11 @@ impl Diagnostic {
         let existing = crate::get_one(loader.db, &self.entity, &self.id).ok();
         let pending = loader.pending.as_ref().filter(|(entity, id, _)| *entity == self.entity && *id == self.id)
             .and_then(|(_, _, rec)| rec.as_ref());
-        existing.as_ref().or(pending)
-            .is_some_and(|rec| access::can(loader.db, loader.contract, edef, actor, "read", rec))
+        let links = access::Links::new(loader.db, loader.contract);
+        existing.as_ref().or(pending).is_some_and(|rec| {
+            access::can_with(&links, edef, actor, "read", rec)
+                && (actor.external.is_none() || access::field_visible(&links, edef, actor, rec, &self.source))
+        })
     }
 
     pub(super) fn answer(mut self, loader: &Loader, disclosure: &Disclosure) -> ApiErr {
@@ -363,7 +366,7 @@ impl Resolved<'_> {
     pub(super) fn source_readable(&self, loader: &Loader, actor: &Actor) -> bool {
         match (&self.template, self.source) {
             (Some(template), Some(source)) => readable(loader.contract, loader.db, actor, &template.entity, &template.id)
-                .is_ok_and(|(def, _)| !access::hidden(loader.contract, def, actor).contains(source)),
+                .is_ok_and(|(def, record)| access::field_visible(&access::Links::new(loader.db, loader.contract), def, actor, &record, source)),
             _ => true,
         }
     }
@@ -408,7 +411,7 @@ pub(super) fn resolve_definition<'a>(
     };
     let (record, suppress_assets) = if let Some((actor, id)) = preview {
         let (edef, record) = readable(loader.contract, loader.db, actor, selector.entity, id)?;
-        if access::hidden(loader.contract, edef, actor).contains(selector.source) {
+        if !access::field_visible(&access::Links::new(loader.db, loader.contract), edef, actor, &record, selector.source) {
             return Err(not_found(format!("{} `{id}` not found", selector.entity)));
         }
         // An unfinished or broken winner still counts as the selected record.

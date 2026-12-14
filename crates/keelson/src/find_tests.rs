@@ -74,7 +74,7 @@ fn world(app: &App) -> World {
 }
 
 fn bot(role: &str) -> Actor {
-    Actor { via: keelson_core::auth::Via::System, client: Some(role.to_string()), owner: None, name: format!("automation:{}", role), scope: keelson_core::auth::Scope::Use, roles: vec![role.to_string()], all_data: false, key: true }
+    Actor { external: None, via: keelson_core::auth::Via::System, client: Some(role.to_string()), owner: None, name: format!("automation:{}", role), scope: keelson_core::auth::Scope::Use, roles: vec![role.to_string()], all_data: false, key: true }
 }
 
 /// Works `src` out as `role` would in a run, on a record holding `rec`.

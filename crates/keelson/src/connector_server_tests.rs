@@ -370,7 +370,7 @@ fn rest_and_mcp_check_scopes_and_never_show_the_secret() {
             let text = String::from_utf8(r.body).unwrap();
             assert!(!text.contains(SECRET), "{}", text);
         }
-        let actor = Actor { via: keelson_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
+        let actor = Actor { external: None, via: keelson_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
         service::set_host(server.connectors.clone());
         let tools = keelson_core::mcp::handle(&mut server.app, &actor, &json!({"id": 1, "method": "tools/list"})).unwrap();
         let names: Vec<String> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|v| v["name"].as_str().map(String::from)).collect();
@@ -403,7 +403,7 @@ fn background_jobs_status_and_restart_require_admin_in_rest_and_mcp() {
     let mut server = Server::new(app, "", false, false);
     server.connectors = Some(std::sync::Arc::new(f.m.clone()));
     let admin = crate::test_support::root();
-    let actor_for = |scope| Actor { scope, key: true, all_data: false, ..admin.clone() };
+    let actor_for = |scope| Actor { external: None, scope, key: true, all_data: false, ..admin.clone() };
 
     for scope in [Scope::Use, Scope::Build, Scope::Owner] {
         let is_admin = scope == Scope::Owner;
@@ -444,7 +444,7 @@ fn background_jobs_status_and_restart_require_admin_in_rest_and_mcp() {
     }
 
     // A signed-in admin's Build grant can read worker health. Restart needs owner scope.
-    let admin = Actor { scope: Scope::Build, via: keelson_core::auth::Via::Mcp, ..admin };
+    let admin = Actor { external: None, scope: Scope::Build, via: keelson_core::auth::Via::Mcp, ..admin };
     service::set_host(server.connectors.clone());
     let status = keelson_core::mcp::handle(&mut server.app, &admin, &json!({
         "id": 1, "method": "tools/call", "params": {"name": "connector_status"}
@@ -455,7 +455,7 @@ fn background_jobs_status_and_restart_require_admin_in_rest_and_mcp() {
     })).unwrap();
     let denied = keelson_core::route(&mut server.app, &admin, "POST", "/api/v1/connectors/jobs/restart", "").unwrap_err();
     assert_eq!(denied.0, 403);
-    let admin_use = Actor { scope: Scope::Use, ..admin };
+    let admin_use = Actor { external: None, scope: Scope::Use, ..admin };
     let denied = keelson_core::route(&mut server.app, &admin_use, "GET", "/api/v1/connectors/jobs", "").unwrap_err();
     assert_eq!(denied.0, 403);
     service::set_host(None);
@@ -471,7 +471,7 @@ fn background_jobs_status_and_restart_require_admin_in_rest_and_mcp() {
 fn without_the_native_host_the_status_says_so() {
     let f = fixture();
     service::set_host(None);
-    let owner = Actor { via: keelson_core::auth::Via::Api, client: Some("o".into()), owner: None, name: "o".into(), scope: Scope::Owner, all_data: true, key: true, roles: vec![] };
+    let owner = Actor { external: None, via: keelson_core::auth::Via::Api, client: Some("o".into()), owner: None, name: "o".into(), scope: Scope::Owner, all_data: true, key: true, roles: vec![] };
     let st = service::call(&owner, &f.contract, "status", None, &json!({})).unwrap();
     assert_eq!((st["available"].as_bool(), st["connectors"][0]["entity"].as_str(), st["connectors"][0]["syncs"].as_bool()), (Some(false), Some("Mail"), Some(false)));
     assert_eq!(service::call(&owner, &f.contract, "sync", Some("Mail"), &json!({})).unwrap_err().0, 409);
@@ -616,7 +616,7 @@ fn read_again_refreshes_items_without_counting_them_as_failed_or_alerting() {
     assert_eq!(f.notices().iter().filter(|n| n.contains("could not be synced")).count(), 1);
     // MCP: owner only, and the same call
     for scope in [Scope::Build, Scope::Owner] {
-        let actor = Actor { via: keelson_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
+        let actor = Actor { external: None, via: keelson_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
         service::set_host(server.connectors.clone());
         let tools = keelson_core::mcp::handle(&mut server.app, &actor, &json!({"id": 1, "method": "tools/list"})).unwrap();
         let has = tools["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "connector_reread");

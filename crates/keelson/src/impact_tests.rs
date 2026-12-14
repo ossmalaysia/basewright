@@ -163,7 +163,7 @@ fn change_reports_keep_invariant_impact_private_through_rebase() {
     changes::ensure(&db).unwrap();
     changes::record_version(&db, CONTRACT, "root", None, "first").unwrap();
     let mut app = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
-    let builder = Actor { scope: Scope::Build, ..who("builder", &[]) };
+    let builder = Actor { external: None, scope: Scope::Build, ..who("builder", &[]) };
     let mut proposals = Vec::new();
     for expr in ["qty == 2", "qty == 1"] {
         let yaml = CONTRACT.replace("status == 'DRAFT'", expr);

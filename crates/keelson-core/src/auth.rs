@@ -70,6 +70,180 @@ pub struct Actor {
     /// Acting through an API key, not as a signed-in person. A key may share a
     /// name with an account, so the name alone does not tell.
     pub key: bool,
+    pub external: Option<ExternalActor>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExternalActor {
+    pub channel: String,
+    pub subject: String,
+    pub subject_id: Option<String>,
+}
+
+/// An identity's short form uses an exact match.
+pub(crate) fn identity_field(def: &serde_json::Value) -> Option<&str> {
+    def.as_str().or_else(|| def.get("field")?.as_str())
+}
+
+pub(crate) fn identity_rule(def: &serde_json::Value) -> Option<&str> {
+    if def.is_string() {
+        return Some("exact");
+    }
+    def.get("match")?.as_str().filter(|rule| matches!(*rule, "exact" | "lower" | "phone" | "lid"))
+}
+
+/// Shared by the resolver and the native SQLite expression index.
+pub fn normalize_identity(rule: &str, value: &str) -> Option<String> {
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    let normalized = match rule {
+        "exact" => value.to_string(),
+        "lower" => value.to_lowercase(),
+        "phone" => format!("+{}", digits(value)),
+        "lid" => format!("{}@lid", digits(value.split(':').next().unwrap_or(""))),
+        _ => return None,
+    };
+    let has_value = match rule {
+        "phone" => normalized != "+",
+        "lid" => normalized != "@lid",
+        _ => !normalized.is_empty(),
+    };
+    has_value.then_some(normalized)
+}
+
+pub(crate) fn subject_parts<'a>(contract: &serde_json::Value, subject: &'a str) -> Option<(&'a str, String)> {
+    let (kind, value) = subject.split_once(':')?;
+    let rule = identity_rule(contract.get("external")?.get("identities")?.get(kind)?)?;
+    Some((kind, normalize_identity(rule, value)?))
+}
+
+/// The indexed expression where supported. The hosted SQLite backend uses
+/// the standard SQLite functions to select legacy spellings as well.
+pub(crate) fn identity_sql(db: &Connection, field: &str, rule: &str) -> String {
+    let field = db.data_field(field);
+    if rule == "exact" {
+        return field;
+    }
+    if db.has_identity_normalizer() {
+        return format!("keelson_identity('{rule}', {field})");
+    }
+    if rule == "lower" {
+        // Compare ASCII case independently of the server's locale.
+        let collation = if db.is_postgres() { " COLLATE \"C\"" } else { "" };
+        return format!("LOWER({field}{collation})");
+    }
+    if db.is_postgres() {
+        return if rule == "phone" {
+            format!("'+' || regexp_replace({field}, '[^0-9]', '', 'g')")
+        } else {
+            format!("regexp_replace(split_part({field}, ':', 1), '[^0-9]', '', 'g') || '@lid'")
+        };
+    }
+    let input = if rule == "phone" { field } else { format!("substr({field}, 1, instr({field} || ':', ':') - 1)") };
+    let digits = format!("(WITH RECURSIVE chars(rest, digits) AS (
+        SELECT {input}, '' UNION ALL
+        SELECT substr(rest, 2), digits || CASE WHEN substr(rest, 1, 1) GLOB '[0-9]' THEN substr(rest, 1, 1) ELSE '' END
+        FROM chars WHERE length(rest) > 0
+    ) SELECT digits FROM chars WHERE rest = '')");
+    if rule == "phone" { format!("'+' || {digits}") } else { format!("{digits} || '@lid'") }
+}
+
+/// Rows that require the portable fallback. A partial index keeps the fallback
+/// off canonically stored rows. Database lowercasing varies by Unicode locale,
+/// so include non-ASCII text for comparison in Rust on those backends.
+pub(crate) fn identity_legacy_sql(db: &Connection, field: &str, rule: &str) -> Option<String> {
+    if db.has_identity_normalizer() {
+        return None;
+    }
+    let field = db.data_field(field);
+    match rule {
+        "lower" => {
+            let bytes = if db.is_postgres() { format!("octet_length({field})") } else { format!("length(CAST({field} AS BLOB))") };
+            Some(format!("{bytes} <> length({field})"))
+        }
+        "phone" if !db.is_postgres() => Some(format!("(substr({field}, 1, 1) <> '+' OR substr({field}, 2) GLOB '*[^0-9]*')")),
+        "lid" if !db.is_postgres() => Some(format!("(substr({field}, -4) <> '@lid' OR substr({field}, 1, length({field}) - 4) GLOB '*[^0-9]*')")),
+        _ => None,
+    }
+}
+
+/// Resolves the identity anew for each call using the current subject records.
+pub fn resolve_subject(contract: &serde_json::Value, db: &Connection, subject: &str) -> Option<String> {
+    let (kind, value) = subject_parts(contract, subject)?;
+    let external = contract.get("external")?;
+    let entity = external.get("subject_entity")?.as_str()?;
+    let def = contract.get("entities")?.get(entity)?;
+    let identity = external.get("identities")?.get(kind)?;
+    let field = identity_field(identity)?;
+    let rule = identity_rule(identity)?;
+    let flag = external.get("access_flag")?.as_str()?;
+    if !entity.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        return None;
+    }
+    let exclusion = match external.get("exclude_where") {
+        Some(src) => Some((src.as_str()?, keelson_expr::parse(src.as_str()?).ok()?)),
+        None => None,
+    };
+    let flag_kind = db.data_kind(flag);
+    let flag_field = db.data_field(flag);
+    let enabled = if db.is_postgres() {
+        format!("{flag_kind} = 'boolean' AND {flag_field} = 'true'")
+    } else {
+        format!("{flag_kind} = 'true'")
+    };
+    let kind = if db.is_postgres() { "string" } else { "text" };
+    let select = format!(r#"SELECT id, version, created_at, updated_at, data FROM "{entity}"
+        WHERE {enabled} AND {} = '{kind}'"#, db.data_kind(field));
+    let matched = identity_sql(db, field, rule);
+    let candidates = match identity_legacy_sql(db, field, rule) {
+        Some(legacy) if rule == "lower" => format!(
+            "{select} AND {matched} = ?1 UNION ALL {select} AND {legacy} AND {matched} <> ?1"
+        ),
+        Some(legacy) => {
+            let stored = db.data_field(field);
+            format!("{select} AND {stored} = ?1 UNION ALL {select} AND {legacy} AND ({matched}) = ?1")
+        }
+        None => format!("{select} AND ({matched}) = ?1"),
+    };
+    let sql = format!("{candidates} ORDER BY id LIMIT 3 OFFSET ?2");
+    // Excluded rows may fill a batch. Keep looking in the same snapshot
+    // until a second valid match is found or all candidates are exhausted.
+    let resolve = || {
+        let mut stmt = db.prepare(&sql).ok()?;
+        let loader = crate::lookups::Loader::new(db, contract);
+        let mut found = None;
+        let mut offset = 0;
+        loop {
+            let rows = stmt.query_map(params![value, offset], |r| Ok(crate::record(
+                &r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?,
+                &r.get::<_, String>(3)?, &r.get::<_, String>(4)?,
+            ))).ok()?;
+            let count = rows.len();
+            for row in rows {
+                let mut row = row.ok()?;
+                if row.get(flag).and_then(|v| v.as_bool()) != Some(true)
+                    || row.get(field).and_then(|v| normalize_identity(rule, v.as_str()?)).as_deref() != Some(value.as_str())
+                {
+                    continue;
+                }
+                let id = row.get("id")?.as_str()?.to_string();
+                if let Some((src, expr)) = &exclusion {
+                    crate::work_out(&loader, entity, def, Some(&id), &mut row);
+                    loader.attach_for(entity, def, &mut row, 0, Some(src));
+                    if keelson_expr::eval(expr, &keelson_engine::bindings(def, &row)).ok()?.as_bool() == Some(true) {
+                        continue;
+                    }
+                }
+                if found.replace(id).is_some() {
+                    return None;
+                }
+            }
+            if count < 3 {
+                return found;
+            }
+            offset += count;
+        }
+    };
+    db.read_snapshot(|| Ok::<_, ()>(resolve())).ok()?.ok()?
 }
 
 pub fn parse_roles(stored: Option<String>) -> Vec<String> {
@@ -82,15 +256,21 @@ pub fn ensure(db: &Connection) -> Result<(), String> {
     let _ = db.execute("ALTER TABLE _keys ADD COLUMN roles TEXT", params![]); // databases from before roles
     let add_owner = if db.is_postgres() { "ALTER TABLE _keys ADD COLUMN IF NOT EXISTS created_by TEXT" } else { "ALTER TABLE _keys ADD COLUMN created_by TEXT" };
     let _ = db.execute(add_owner, params![]);
-    Ok(())
+    crate::channels::ensure(db)
 }
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-fn hash(key: &str) -> String {
+pub(crate) fn hash(key: &str) -> String {
     hex(&Sha256::digest(key.as_bytes()))
+}
+
+pub(crate) fn secret(prefix: &str) -> Result<String, String> {
+    let mut buf = [0u8; 24];
+    getrandom::getrandom(&mut buf).map_err(|e| format!("no secure random source: {e}"))?;
+    Ok(format!("{prefix}{}", hex(&buf)))
 }
 
 /// Creates a key and returns the secret. Only its SHA-256 hash is stored.
@@ -102,9 +282,7 @@ pub fn create_for(db: &Connection, name: &str, scope: Scope, roles: &[String], o
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
         return Err("key name must be letters, digits, '-', '_' or '.'".into());
     }
-    let mut buf = [0u8; 24];
-    getrandom::getrandom(&mut buf).map_err(|e| format!("no secure random source: {}", e))?;
-    let key = format!("kl_{}", hex(&buf));
+    let key = secret("kl_")?;
     db.execute(
         "INSERT INTO _keys (name, scope, hash, created_at, roles, created_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![name, scope.as_str(), hash(&key), crate::now(), serde_json::to_string(roles).unwrap_or_default(), owner],
@@ -138,7 +316,7 @@ pub(crate) fn authenticate_hash(db: &Connection, digest: &str) -> Result<Actor, 
         .query_row("SELECT name, scope, roles, created_by FROM _keys WHERE hash = ?1", params![digest], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .map_err(|_| ())?;
     let scope = Scope::parse(&scope).ok_or(())?;
-    Ok(Actor { via: Via::Api, owner, client: Some(name.clone()), name, scope, roles: parse_roles(roles), all_data: scope == Scope::Owner, key: true })
+    Ok(Actor { external: None, via: Via::Api, owner, client: Some(name.clone()), name, scope, roles: parse_roles(roles), all_data: scope == Scope::Owner, key: true })
 }
 
 pub(crate) fn bearer_actor(db: &Connection, bearer: &str) -> Option<Actor> {
@@ -146,5 +324,5 @@ pub(crate) fn bearer_actor(db: &Connection, bearer: &str) -> Option<Actor> {
 }
 
 pub(crate) fn dev_actor() -> Actor {
-    Actor { via: Via::Api, client: None, owner: None, key: false, name: "dev".into(), scope: Scope::Owner, roles: vec![], all_data: true }
+    Actor { external: None, via: Via::Api, client: None, owner: None, key: false, name: "dev".into(), scope: Scope::Owner, roles: vec![], all_data: true }
 }

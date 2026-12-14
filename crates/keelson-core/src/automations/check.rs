@@ -152,6 +152,7 @@ fn check_run_as(c: &Value, at: &str, run_as: Option<&Value>, errs: &mut Vec<Stri
     match run_as.and_then(|r| r.as_str()) {
         None => errs.push(format!("{}.run_as: name the role the automation acts as (one declared under `roles`); it is required", at)),
         Some(r) if c.pointer(&format!("/roles/{}", r)).is_none() => errs.push(format!("{}.run_as: `{}` is not a role declared under `roles`", at, r)),
+        Some(r) if crate::access::external_role(c, r) => errs.push(format!("{at}.run_as: external role `{r}` can only be assigned to a channel")),
         _ => {}
     }
 }

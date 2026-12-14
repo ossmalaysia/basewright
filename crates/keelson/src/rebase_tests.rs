@@ -64,6 +64,7 @@ impl Drop for Fixture {
 
 fn builder() -> Actor {
     Actor {
+        external: None,
         scope: Scope::Build,
         ..who("builder", &[])
     }
@@ -585,6 +586,7 @@ fn rebase_approval_checks_the_seen_version_and_owner() {
         403
     );
     let key = Actor {
+        external: None,
         key: true,
         ..builder()
     };

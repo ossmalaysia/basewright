@@ -916,7 +916,7 @@ mod tests {
         for action in [mark_read_many, clear_many] {
             let err = action(&db, &actor, &missing).unwrap_err();
             assert_eq!((err.0, err.1), (404, "not_found"));
-            assert_eq!(action(&db, &Actor { key: true, ..actor.clone() }, &read).unwrap_err().0, 403);
+            assert_eq!(action(&db, &Actor { external: None, key: true, ..actor.clone() }, &read).unwrap_err().0, 403);
         }
     }
 

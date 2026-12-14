@@ -8,6 +8,10 @@ use serde_json::{json, Value};
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
+pub(crate) const EXTERNAL_TOOLS: [&str; 6] = [
+    "describe_app", "list_records", "get_record", "search_records", "create_record", "update_record",
+];
+
 fn tool(name: &str, desc: &str, props: Value, required: &[&str], read_only: bool, destructive: bool) -> Value {
     json!({
         "name": name,
@@ -306,7 +310,60 @@ fn get_document(app: &App, actor: &Actor, a: &Value) -> Result<Vec<Value>, Strin
     Ok(vec![json!({"type": "text", "text": meta.to_string()}), json!({"type": "resource", "resource": {"uri": uri, "mimeType": "application/pdf", "blob": crate::assets::base64(&bytes)}})])
 }
 
+fn external_description(contract: &Value, actor: &Actor) -> Value {
+    let shown = crate::access::contract_for(contract, actor);
+    let entities: serde_json::Map<_, _> = shown["entities"].as_object().into_iter().flatten().map(|(name, entity)| {
+        let fields: serde_json::Map<_, _> = ["fields", "computed"].into_iter().flat_map(|part| entity[part].as_object().into_iter().flatten())
+            .map(|(field, def)| {
+                let mut info = json!({"type": def["type"], "readonly": def["readonly"].as_bool().unwrap_or(false) || entity["computed"].get(field).is_some()});
+                if let Some(target) = def["entity"].as_str().filter(|target| shown["entities"].get(*target).is_some()) {
+                    info["entity"] = json!(target);
+                }
+                (field.clone(), info)
+            }).collect();
+        (name.clone(), json!({"fields": fields, "can": {"read": true, "create": entity["can"]["create"], "update": entity["can"]["update"]}}))
+    }).collect();
+    json!({"entities": entities})
+}
+
+fn available_tools(actor: &Actor, contract: &Value, allowed: Option<&[String]>) -> Vec<Value> {
+    let mut listed = tools(actor, contract);
+    if actor.external.is_some() {
+        listed.retain_mut(|tool| {
+            let name = tool["name"].as_str().unwrap_or("");
+            if !EXTERNAL_TOOLS.contains(&name) || !allowed.is_some_and(|list| list.iter().any(|item| item == name)) {
+                return false;
+            }
+            let description = match name {
+                "describe_app" => "List the entities and fields available to this subject.",
+                "list_records" => "List readable records with optional filters, pagination, field selection and labels.",
+                "get_record" => "Get one readable record by id, with optional labels and a first page of related records.",
+                "search_records" => "Search readable fields and record labels.",
+                "create_record" => "Create a record with fields allowed by the channel role.",
+                _ => "Update a readable record with fields allowed by the channel role.",
+            };
+            let can_include_related = name == "get_record";
+            tool["description"] = json!(description);
+            let properties = &mut tool["inputSchema"]["properties"];
+            if properties.get("entity").is_some() {
+                properties["entity"]["description"] = json!("Entity name from describe_app");
+            }
+            if properties.get("fields").is_some() {
+                properties["fields"]["description"] = json!("Return these readable fields and id.");
+            }
+            if can_include_related {
+                properties["related"] = json!({"type": "boolean", "description": "Include the first page of each readable related section under _related."});
+            }
+            true
+        });
+    }
+    listed
+}
+
 fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, String> {
+    if actor.external.is_some() && name == "describe_app" {
+        return Ok(external_description(&app.contract, actor));
+    }
     if name == "performance_status" {
         return crate::performance::status(actor, a, &app.contract).map_err(api_err);
     }
@@ -622,6 +679,10 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, St
         Ok((_, v)) => v,
         Err((_, code, msg, field)) => return Err(json!({"code": code, "message": msg, "field": field}).to_string()),
     };
+    if actor.external.is_some() && name == "get_record" && a["related"].as_bool() == Some(true) {
+        let related = crate::related::run_all(&app.db, &app.contract, actor, &s("entity"), &s("id"), "").map_err(api_err)?;
+        out["_related"] = related["sections"].clone();
+    }
     if name == "list_records" && pushed { out["returned"] = json!(out["items"].as_array().map_or(0, Vec::len)); }
     if name == "list_records" && !pushed {
         let mut items = out["items"].as_array().cloned().unwrap_or_default();
@@ -656,6 +717,10 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, St
 
 /// Handle one JSON-RPC message. `None` = notification, nothing to send back.
 pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
+    handle_message(app, actor, msg, None)
+}
+
+pub(crate) fn handle_message(app: &mut App, actor: &Actor, msg: &Value, external_tools: Option<&[String]>) -> Option<Value> {
     let actor = &Actor { via: crate::auth::Via::Mcp, ..actor.clone() };
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
@@ -675,14 +740,18 @@ pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false, "subscribe": false }, "prompts": { "listChanged": false } },
                 "serverInfo": { "name": "keelson", "title": format!("Keelson - {}", title), "version": env!("CARGO_PKG_VERSION") },
-                "instructions": guides::instructions(actor),
+                "instructions": if actor.external.is_some() {
+                    "Use the listed tools to work with readable records.".into()
+                } else {
+                    guides::instructions(actor)
+                },
             }))
         }
         "ping" => ok(json!({})),
-        "tools/list" => ok(json!({ "tools": tools(actor, &app.contract) })),
+        "tools/list" => ok(json!({ "tools": available_tools(actor, &app.contract, external_tools) })),
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            if !tools(actor, &app.contract).iter().any(|t| t["name"] == name) {
+            if !available_tools(actor, &app.contract, external_tools).iter().any(|t| t["name"] == name) {
                 return err(-32602, &format!("unknown tool `{}`", name));
             }
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -698,6 +767,10 @@ pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
                 Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
             }
         }
+        "resources/list" | "resources/templates/list" if actor.external.is_some() =>
+            ok(json!({(if method == "resources/list" { "resources" } else { "resourceTemplates" }): []})),
+        "prompts/list" if actor.external.is_some() => ok(json!({"prompts": []})),
+        _ if actor.external.is_some() => err(-32601, &format!("method `{method}` not found")),
         // the guides, for any MCP client (guides.rs)
         "resources/list" => ok(guides::resources(actor)),
         "resources/templates/list" => ok(json!({ "resourceTemplates": [] })),
@@ -747,7 +820,7 @@ automations:
 "#).unwrap();
 
         for scope in [Scope::Use, Scope::Build, Scope::Owner] {
-            let actor = Actor { via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
+            let actor = Actor { external: None, via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
                 name: "admin".into(), scope, roles: vec![], all_data: true, key: false };
             for tool in tools(&actor, &contract) {
                 let name = tool["name"].as_str().unwrap();

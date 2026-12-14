@@ -861,7 +861,7 @@ fn personal_device_signin_is_bound_to_the_screen_user_and_the_graph_identity() {
     assert_eq!(personal_route(&mgr, &mut app, &admin, "POST", &format!("{protected}/connect"), "{}").unwrap_err().0, 404);
     assert_eq!(personal_route(&mgr, &mut app, &second, "POST", "/connect", r#"{"address":"spoof@example.test"}"#).unwrap_err().0, 400);
     assert_eq!(personal_route(&mgr, &mut app, &second, "DELETE", &protected, "").unwrap_err().0, 403);
-    let key = Actor { key: true, ..admin.clone() };
+    let key = Actor { external: None, key: true, ..admin.clone() };
     for (method, path) in [("POST", "/connect"), ("GET", "/connect"), ("DELETE", protected.as_str())] {
         assert_eq!(personal_route(&mgr, &mut app, &key, method, path, "").unwrap_err().1, "screen_only");
     }
@@ -997,7 +997,7 @@ fn a_saved_personal_address_without_a_refresh_token_still_owns_its_route() {
 
     let path = format!("/{id}");
     assert_eq!(personal_route(&mgr, &mut app, &other, "DELETE", &path, "").unwrap_err().0, 403);
-    let key = Actor { key: true, ..owner.clone() };
+    let key = Actor { external: None, key: true, ..owner.clone() };
     assert_eq!(personal_route(&mgr, &mut app, &key, "POST", "/connect", "{}").unwrap_err().1, "screen_only");
     assert_eq!(personal_route(&mgr, &mut app, &key, "DELETE", &path, "").unwrap_err().1, "screen_only");
     let status = personal_route(&mgr, &mut app, &owner, "GET", "", "").unwrap();

@@ -237,6 +237,13 @@ pub fn mcp_tool(message: &Value) -> Option<&str> {
 pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value) -> Option<Label> {
     let path = path.split('?').next().unwrap_or(path);
     let entity = |name: &str| contract["entities"].get(name).is_some();
+    if path == crate::channels::MCP_PATH && method == "POST" {
+        let tool = message.and_then(mcp_tool).filter(|tool| crate::mcp::EXTERNAL_TOOLS.contains(tool)).unwrap_or("other");
+        return Some(Label::new(format!("MCP external {tool}"), "mcp", None));
+    }
+    if path == crate::channels::TOKEN_PATH && method == "POST" {
+        return Some(Label::new("POST /api/v1/external/tokens", "rest", None));
+    }
     if path == "/mcp" && method == "POST" {
         let name = message.and_then(mcp_tool).unwrap_or("");
         let args = message.and_then(|m| m.pointer("/params/arguments"));
@@ -365,7 +372,7 @@ mod tests {
 
     #[test]
     fn refuses_invalid_performance_parameters_and_non_owners() {
-        let mut actor = Actor { via: crate::auth::Via::Mcp, owner: None, client: None,
+        let mut actor = Actor { external: None, via: crate::auth::Via::Mcp, owner: None, client: None,
             name: "test".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: true };
         for (args, field) in [
             (json!({"from":"2026-2-01"}), "from"),
@@ -476,7 +483,7 @@ mod tests {
     #[test]
     fn no_host_reports_unavailable_only_to_owner() {
         for scope in [Scope::Use, Scope::Build, Scope::Owner] {
-            let actor = Actor { scope, name: "test".into(), via: crate::auth::Via::Mcp, client: None, owner: None, key: true, roles: vec![], all_data: false };
+            let actor = Actor { external: None, scope, name: "test".into(), via: crate::auth::Via::Mcp, client: None, owner: None, key: true, roles: vec![], all_data: false };
             let answer = status(&actor, &json!({}), &contract());
             if scope == Scope::Owner { assert_eq!(answer.unwrap(), json!({"available":false})); }
             else { assert_eq!(answer.unwrap_err().0, 403); }

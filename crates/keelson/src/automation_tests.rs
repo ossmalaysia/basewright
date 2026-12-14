@@ -438,7 +438,7 @@ fn runs_are_read_by_builders_with_errors_for_admins_only_and_run_again_by_admins
 "#);
     post(&app, "Deal", json!({"name": "ERP"}));
     run(&app);
-    let builder = keelson_core::auth::Actor { scope: keelson_core::auth::Scope::Build, ..who("bea", &[]) };
+    let builder = keelson_core::auth::Actor { external: None, scope: keelson_core::auth::Scope::Build, ..who("bea", &[]) };
     let (_, out) = route(&mut app, &builder, "GET", "/api/v1/automations/runs?status=failed", "").unwrap();
     assert_eq!(out["total"], 1);
     assert_eq!(out["items"][0]["error"], "(the message is shown to admins only)");

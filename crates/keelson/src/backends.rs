@@ -151,11 +151,24 @@ fn open_target(target: &str, read_only: bool) -> Result<Db, DbErr> {
     } else {
         rusqlite::Connection::open(target)
     }.or_else(fail)?;
+    register_identity_normalizer(&c)?;
     let _ = c.busy_timeout(std::time::Duration::from_secs(5));
     if !read_only {
         let _ = c.pragma_update(None, "journal_mode", "WAL");
     }
     Ok(Db::new(Box::new(Sqlite(c))))
+}
+
+fn register_identity_normalizer(db: &rusqlite::Connection) -> Result<(), DbErr> {
+    use rusqlite::functions::FunctionFlags;
+    db.create_scalar_function("keelson_identity", 2, FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS, |ctx| {
+        let rule = ctx.get::<String>(0)?;
+        Ok(match ctx.get_raw(1) {
+            rusqlite::types::ValueRef::Text(text) => std::str::from_utf8(text).ok()
+                .and_then(|value| keelson_core::auth::normalize_identity(&rule, value)),
+            _ => None,
+        })
+    }).or_else(fail)
 }
 
 struct Sqlite(rusqlite::Connection);
@@ -167,6 +180,7 @@ struct Sqlite(rusqlite::Connection);
 pub fn open_without_transactions(target: &str) -> Result<Db, DbErr> {
     struct NoTx(Sqlite);
     impl Backend for NoTx {
+        fn has_identity_normalizer(&self) -> bool { true }
         fn dialect(&self) -> Dialect {
             self.0.dialect()
         }
@@ -181,10 +195,12 @@ pub fn open_without_transactions(target: &str) -> Result<Db, DbErr> {
         }
     }
     let c = rusqlite::Connection::open(target).or_else(fail)?;
+    register_identity_normalizer(&c)?;
     Ok(Db::new(Box::new(NoTx(Sqlite(c)))))
 }
 
 impl Backend for Sqlite {
+    fn has_identity_normalizer(&self) -> bool { true }
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
     }

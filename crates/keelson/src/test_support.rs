@@ -17,12 +17,12 @@ pub fn open(contract: &str) -> (Db, Value) {
 
 /// An admin: sees and may do everything.
 pub fn root() -> Actor {
-    Actor { via: keelson_core::auth::Via::Screen, client: None, owner: Some("root".into()), name: "root".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false }
+    Actor { external: None, via: keelson_core::auth::Via::Screen, client: None, owner: Some("root".into()), name: "root".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false }
 }
 
 /// A signed-in person with these contract roles.
 pub fn who(name: &str, roles: &[&str]) -> Actor {
-    Actor { via: keelson_core::auth::Via::Screen, client: None, owner: Some(name.into()), name: name.into(), scope: Scope::Use, roles: roles.iter().map(ToString::to_string).collect(), all_data: false, key: false }
+    Actor { external: None, via: keelson_core::auth::Via::Screen, client: None, owner: Some(name.into()), name: name.into(), scope: Scope::Use, roles: roles.iter().map(ToString::to_string).collect(), all_data: false, key: false }
 }
 
 /// Deterministic test generator; no dependency or global random state.

@@ -8,6 +8,8 @@ mod ui_tests;
 #[cfg(test)]
 mod people_tests;
 #[cfg(test)]
+mod external_channels_tests;
+#[cfg(test)]
 mod list_tests;
 #[cfg(test)]
 mod view_tests;
@@ -633,7 +635,7 @@ fn spawn_change_updater(contract_path: &str, db_path: &str, lock: std::sync::Arc
 }
 
 fn parse_mcp(request: &keelson_core::http::Request) -> Option<Value> {
-    (request.method == "POST" && request.path == "/mcp")
+    (request.method == "POST" && matches!(request.path.as_str(), "/mcp" | keelson_core::channels::MCP_PATH))
         .then(|| serde_json::from_slice(&request.body).unwrap_or(Value::Null))
 }
 
@@ -817,7 +819,7 @@ fn mcp_stdio(contract_path: &str, db_path: &str, scope: Scope) -> i32 {
         }
     };
     // a local tool on the server machine is trusted with the data, but still cannot approve
-    let actor = Actor { via: keelson_core::auth::Via::Mcp, client: None, owner: None, key: false, name: "stdio".to_string(), scope, roles: vec![], all_data: true };
+    let actor = Actor { external: None, via: keelson_core::auth::Via::Mcp, client: None, owner: None, key: false, name: "stdio".to_string(), scope, roles: vec![], all_data: true };
     set_ctx("stdio", "mcp-stdio");
     // no request body limit here, but upload_file keeps to the same cap as the server
     let max_upload_mb: f64 = std::env::var("KEELSON_MAX_UPLOAD_MB").ok().and_then(|v| v.trim().parse().ok()).filter(|n: &f64| *n > 0.0).unwrap_or(10.0);
@@ -1033,7 +1035,7 @@ fn automation_cmd(rest: &[String]) -> i32 {
         }
     };
     let batch: i64 = opt(rest, "--batch", "200").parse().unwrap_or(200);
-    let actor = Actor { via: keelson_core::auth::Via::Api, client: None, owner: None, name: "local operator (cli)".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false };
+    let actor = Actor { external: None, via: keelson_core::auth::Via::Api, client: None, owner: None, name: "local operator (cli)".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false };
     set_ctx(&actor.name, "cli");
     let mut after = String::new();
     loop {
@@ -1073,6 +1075,9 @@ fn user_cmd(rest: &[String]) -> i32 {
         return 2;
     }
     let app_roles: Vec<String> = opt(rest, "--roles", "").split(',').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
+    if matches!(sub, "add" | "set-roles") && !allow_internal_roles(rest, &app_roles) {
+        return 2;
+    }
     let role_arg = opt(rest, "--role", "use");
     let scope = Scope::parse(&role_arg);
     if sub == "add" && scope.is_none() {
@@ -1167,9 +1172,22 @@ fn user_cmd(rest: &[String]) -> i32 {
 /// Role names declared in the contract (`--contract`, default contract.yaml):
 /// None when the file cannot be read, an empty list when it has no roles.
 fn contract_role_names(rest: &[String]) -> Option<Vec<String>> {
-    let path = opt(rest, "--contract", "contract.yaml");
-    let c = std::fs::read_to_string(&path).ok().and_then(|t| serde_yaml::from_str::<Value>(&t).ok())?;
+    let c = contract_for_roles(rest)?;
     Some(c["roles"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default())
+}
+
+fn contract_for_roles(rest: &[String]) -> Option<Value> {
+    let path = opt(rest, "--contract", "contract.yaml");
+    std::fs::read_to_string(&path).ok().and_then(|t| serde_yaml::from_str(&t).ok())
+}
+
+fn allow_internal_roles(rest: &[String], roles: &[String]) -> bool {
+    let Some(contract) = contract_for_roles(rest) else { return true };
+    if let Some(role) = roles.iter().find(|role| keelson_core::access::external_role(&contract, role)) {
+        eprintln!("error: external role `{role}` can only be assigned to a channel");
+        return false;
+    }
+    true
 }
 
 /// `keelson diff` / `keelson propose`: check a locally tested contract against
@@ -1280,6 +1298,9 @@ fn key_cmd(rest: &[String]) -> i32 {
                 }
             };
             let roles: Vec<String> = opt(rest, "--roles", "").split(',').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
+            if !allow_internal_roles(rest, &roles) {
+                return 2;
+            }
             match auth::create(&db, &name, scope, &roles) {
                 Ok(key) => {
                     println!("{}", key);

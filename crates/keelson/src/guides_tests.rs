@@ -43,7 +43,7 @@ fn app() -> App {
 }
 
 fn builder(roles: &[&str]) -> Actor {
-    Actor { scope: Scope::Build, ..who("bea", roles) }
+    Actor { external: None, scope: Scope::Build, ..who("bea", roles) }
 }
 
 fn rpc(app: &mut App, actor: &Actor, method: &str, params: Value) -> Value {

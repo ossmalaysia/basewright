@@ -1180,6 +1180,7 @@ What Keelson builds on top (the crate does not provide these):
 | fields of the current record (bare names), `self` | computed, invariants, guards, preconditions, effects |
 | `input` | commands |
 | `user.name`, `user.roles`, `user.via` | move guards and access conditions |
+| `user.subject`, `user.subject.<path>` | external subject identity and linked values in access conditions (§8.3) |
 | `principal` (`user_id`, `roles`, `team_ids`, `managed_team_member_ids`) | everywhere except stored computed |
 | `now`, `today` | everywhere except stored computed; fixed once per request |
 | `event`, `item` | automations |
@@ -1438,6 +1439,73 @@ Semantics: **default deny**. A principal may perform an action on a record if an
   ties); runtime access evaluation is unchanged. An optional link is written
   `quotation == null || customer == quotation.customer` (the null test names
   the link the longer way starts with).
+
+#### External subjects
+
+```yaml
+external:
+  subject_entity: Member
+  identities:
+    phone: { field: phone, match: phone }
+    email: { field: email, match: lower }
+  access_flag: external_access
+  exclude_where: "status == 'ARCHIVED'"
+roles:
+  member_agent: { external: true }
+entities:
+  Member:
+    fields:
+      phone: { type: phone }
+      email: { type: email }
+      external_access: { type: bool }
+      status: { type: text }
+  Order:
+    fields:
+      number: { type: text }
+      member: { type: ref, entity: Member }
+      status: { type: text }
+      total: { type: number }
+    access:
+      - roles: [member_agent]
+        allow: [read]
+        where: "member == user.subject"
+        fields: [number, status, total]
+```
+
+A subject such as `phone:+12025550101` resolves only when exactly one
+enabled subject record matches the configured identity and passes the optional
+exclusion. The contract defines the kind names. The short form `kind: field`
+uses `exact` matching. The other match rules are `lower` (lowercase), `phone`
+(ASCII digits prefixed with `+`), and `lid` (ASCII digits before the first
+colon, followed by `@lid`). The same rule applies to presented and stored
+values. Identity fields should store normalized values for indexed matching.
+The access flag must be a stored boolean.
+
+An external access rule uses external roles only and declares its field
+allowlist. `user.subject` is the resolved record ID, and a path such as
+`user.subject.account` reads a value through the subject record's fields and
+refs. Equality with a missing subject never matches. Only `public: true` rules
+can grant access without a resolved subject. External actors need an explicit
+access rule on each entity. They get the record ID and the union of fields
+from the rules that grant the action on that record. External writes require
+readable refs and cannot set the access flag.
+
+An admin can create, disable or delete channels in Settings. A channel has
+one external role, allowed subject kinds and an explicit tool allowlist. Its
+secret is shown once. Send it as a bearer credential to
+`POST /api/v1/external/tokens` with `{"subject":"kind:value"}` to obtain an
+opaque token valid for 900 seconds. A channel should only submit identifiers
+its upstream service has verified. Exchange limits are 10 requests per
+normalized subject and 120 per channel per minute.
+
+Send the subject token as a bearer credential to `POST /mcp/external`. The
+available tools are the channel's subset of `describe_app`, `list_records`,
+`get_record`, `search_records`, `create_record` and `update_record`.
+`get_record` accepts `related: true` for the first page of each readable
+related section. The engine resolves the subject on every request. Disabling
+or deleting the channel invalidates its tokens. Channel credentials only work
+at their respective endpoints. The audit log includes the channel name and
+subject string for record reads and writes.
 
 ### 8.4 Enforcement design
 

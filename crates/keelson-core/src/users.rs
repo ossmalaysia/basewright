@@ -168,7 +168,7 @@ pub fn actor_for(db: &Connection, name: &str) -> Option<Actor> {
 }
 
 fn actor(db: &Connection, name: &str, scope: Scope) -> Actor {
-    Actor { via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.to_string(), scope, roles: roles_of(db, name), all_data: scope == Scope::Owner }
+    Actor { external: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.to_string(), scope, roles: roles_of(db, name), all_data: scope == Scope::Owner }
 }
 
 pub fn remove(db: &Connection, name: &str) -> Result<(), String> {

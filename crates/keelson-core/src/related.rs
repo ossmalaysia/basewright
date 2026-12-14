@@ -43,6 +43,10 @@ fn sort_field(sec: &Value) -> &str {
     s.strip_prefix('-').unwrap_or(s)
 }
 
+fn list_order<'a>(sec: &'a Value, actor: &Actor) -> &'a str {
+    sec["sort"].as_str().unwrap_or(if actor.external.is_some() { "id" } else { "-created_at" })
+}
+
 /// The sections of an entity, in contract order.
 pub fn sections(edef: &Value) -> impl Iterator<Item = (&String, &Value)> {
     edef.get("related").and_then(Value::as_object).into_iter().flatten()
@@ -256,7 +260,7 @@ fn visible_sources(c: &Value, actor: &Actor, sec: &Value) -> Vec<usize> {
 pub(crate) fn visible(c: &Value, actor: &Actor, sec: &Value) -> bool {
     match kind(sec) {
         "timeline" => !visible_sources(c, actor, sec).is_empty(),
-        _ => source_visible(c, actor, sec, Some(sort_field(sec))),
+        _ => source_visible(c, actor, sec, Some(list_order(sec, actor).trim_start_matches('-'))),
     }
 }
 
@@ -323,6 +327,7 @@ fn parent<'a>(db: &Connection, c: &'a Value, actor: &Actor, ent: &str, id: &str)
 /// `GET /api/v1/records/{Entity}/{id}/related`: the first page of every
 /// section this person may see, in contract order.
 pub fn run_all(db: &Connection, c: &Value, actor: &Actor, ent: &str, id: &str, query: &str) -> Result<Value, ApiErr> {
+    crate::audit_external(db, actor, ent, Some(id), "related")?;
     if let Some(k) = query.split('&').filter(|p| !p.is_empty()).map(|p| pct(p.split('=').next().unwrap_or(""))).next() {
         return Err(bad(format!("unknown argument `{k}`: ask for one section to page it"), &k));
     }
@@ -345,6 +350,7 @@ pub fn run_all(db: &Connection, c: &Value, actor: &Actor, ent: &str, id: &str, q
 
 /// `GET /api/v1/records/{Entity}/{id}/related/{section}?limit=&offset=`.
 pub fn run_one(db: &Connection, c: &Value, actor: &Actor, ent: &str, id: &str, name: &str, query: &str) -> Result<Value, ApiErr> {
+    crate::audit_external(db, actor, ent, Some(id), "related")?;
     let mut limit = PAGE;
     let mut offset = None;
     let mut cursor = None;
@@ -391,7 +397,7 @@ fn run_section(db: &Connection, c: &Value, actor: &Actor, id: &str, name: &str, 
     }
     let offset = match page { Page::Offset(n) => n, _ => 0 };
     let body = plain(db, c, actor, id, sec, limit, offset)?;
-    let mut out = json!({"name": name, "title": title, "kind": "list", "entity": sec["entity"], "via": sec["via"], "sort": sec.get("sort").unwrap_or(&json!("-created_at"))});
+    let mut out = json!({"name": name, "title": title, "kind": "list", "entity": sec["entity"], "via": sec["via"], "sort": list_order(sec, actor)});
     for (k, v) in body.as_object().into_iter().flatten() {
         out[k] = v.clone();
     }
@@ -467,7 +473,7 @@ fn plain(db: &Connection, c: &Value, actor: &Actor, id: &str, sec: &Value, limit
     let cname = sec["entity"].as_str().unwrap_or("");
     let child = &c["entities"][cname];
     let (mut q, slow) = base_query(id, sec, child);
-    q.append_pair("sort", sec["sort"].as_str().unwrap_or("-created_at"));
+    q.append_pair("sort", list_order(sec, actor));
     let Some(x) = slow else {
         q.append_pair("limit", &limit.to_string());
         q.append_pair("offset", &offset.to_string());
@@ -669,7 +675,7 @@ pub fn review(old: &Value, new: &Value, roles: &[String]) -> Vec<Value> {
             let (change, verb) = if was.is_some() { ("related_changed", "Change") } else { ("related_added", "Add") };
             lines.push(line(change, format!("{verb} related section {name} on {ename} ({})", what(sec))));
             for role in roles {
-                let actor = Actor { via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
+                let actor = Actor { external: None, via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
                 let all = sources(sec);
                 let shown = visible_sources(new, &actor, sec);
                 let gets = if !visible(new, &actor, sec) {

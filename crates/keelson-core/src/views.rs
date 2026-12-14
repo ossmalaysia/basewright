@@ -722,6 +722,10 @@ fn calendar_link_rows<'a>(
         found.extend(access::readable(&access_links, t, actor, rows));
     }
     for row in &mut found {
+        if actor.external.is_some() {
+            let allowed = access::record_fields(&access_links, t, actor, "read", row);
+            access::retain_fields(row, &allowed);
+        }
         row.as_object_mut().unwrap().retain(|field, _| field == "id" || fields.contains(field));
     }
     if let Some(template) = template {

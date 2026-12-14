@@ -109,7 +109,7 @@ pub fn may_move(contract: &Value, actor: &Actor, t: &Value) -> bool {
     if t.get("roles").is_none() || actor.all_data {
         return true;
     }
-    let mine = access::effective(contract, &actor.roles);
+    let mine = access::actor_roles(contract, actor);
     names(t.get("roles")).iter().any(|r| mine.contains(*r))
 }
 
@@ -121,7 +121,7 @@ pub(crate) fn may_move_for(contract: &Value, edef: &Value, actor: &Actor, t: &Va
     if crate::connectors::is_connector(actor) {
         return actor.name == format!("connector:{}", connector);
     }
-    let mine = access::effective(contract, &actor.roles);
+    let mine = access::actor_roles(contract, actor);
     (actor.all_data && roles != ["connector"]) || roles.iter().any(|r| *r != "connector" && mine.contains(*r))
 }
 
@@ -509,7 +509,7 @@ mod tests {
     }
 
     fn who(name: &str, roles: &[&str]) -> Actor {
-        Actor { via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
+        Actor { external: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
     }
 
     fn approve(c: &Value) -> &Value {
@@ -523,7 +523,7 @@ mod tests {
         assert!(may_move(&c, &who("dan", &["director"]), approve(&c)), "director inherits manager");
         assert!(!may_move(&c, &who("sam", &["staff"]), approve(&c)));
         assert!(!may_move(&c, &who("fin", &[]), approve(&c)));
-        assert!(may_move(&c, &Actor { all_data: true, ..who("root", &[]) }, approve(&c)));
+        assert!(may_move(&c, &Actor { external: None, all_data: true, ..who("root", &[]) }, approve(&c)));
         assert!(may_move(&c, &who("fin", &[]), &c["entities"]["PurchaseRequest"]["lifecycle"]["transitions"][0]), "no roles: open");
         assert_eq!(refusal(&c, &c["entities"]["PurchaseRequest"], approve(&c)), "Only Sales manager may approve");
         let mut two = approve(&c).clone();

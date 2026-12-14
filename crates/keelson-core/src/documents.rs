@@ -148,7 +148,7 @@ fn audience(ddef: &Value) -> &str {
 
 /// Someone with no role at all: what a customer or supplier document may show.
 fn outsider() -> Actor {
-    Actor { via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: Scope::Use, roles: vec![], all_data: false }
+    Actor { external: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: Scope::Use, roles: vec![], all_data: false }
 }
 
 /// The fields of `ent` a customer or supplier document leaves out whoever
@@ -879,7 +879,12 @@ struct DataObject {
 /// exactly as it is being written.
 #[allow(clippy::too_many_arguments)]
 fn data_object(db: &Connection, contract: &Value, ent: &str, edef: &Value, ddef: &Value, rec: Value, viewer: &Actor, doc: Value, pending: bool) -> DataObject {
-    let (hide, lhide) = hidden_for(contract, ent, edef, ddef, viewer);
+    let (mut hide, lhide) = hidden_for(contract, ent, edef, ddef, viewer);
+    let links = access::Links::new(db, contract);
+    let fields = viewer.external.as_ref().map(|_| access::record_fields(&links, edef, viewer, "read", &rec));
+    if let Some(fields) = &fields {
+        hide.extend(rec.as_object().into_iter().flat_map(|r| r.keys()).filter(|f| *f != "id" && !fields.contains(*f)).cloned());
+    }
     let id = rec.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
     let loader = if pending { lookups::Loader::with_pending(db, contract, ent, &id, Some(rec.clone())) } else { lookups::Loader::new(db, contract) };
     let mut lines_left_out = 0;
@@ -893,6 +898,9 @@ fn data_object(db: &Connection, contract: &Value, ent: &str, edef: &Value, ddef:
         .collect();
     let mut record = crate::fresh_with(&loader, ent, edef, rec);
     access::strip(&mut record, &hide);
+    if let Some(fields) = &fields {
+        access::retain_fields(&mut record, fields);
+    }
     if let Some(o) = record.as_object_mut() {
         o.extend(linked);
     }
@@ -908,7 +916,6 @@ fn data_object(db: &Connection, contract: &Value, ent: &str, edef: &Value, ddef:
             if let Ok(rows) = st.query_map(params![id], |r| Ok(crate::record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))) {
                 let rows: Vec<Value> = rows.flatten().collect();
                 // what the lines' access rules read through links, for all of them at once
-                let links = access::Links::new(db, contract);
                 links.prefetch(ldef, viewer, "read", &rows);
                 for l in rows {
                     // every document shows the viewer only the lines they may read
@@ -916,8 +923,12 @@ fn data_object(db: &Connection, contract: &Value, ent: &str, edef: &Value, ddef:
                         lines_left_out += 1;
                         continue;
                     }
+                    let fields = viewer.external.as_ref().map(|_| access::record_fields(&links, ldef, viewer, "read", &l));
                     let mut l = crate::fresh_with(&loader, lent, ldef, l);
                     access::strip(&mut l, &lhide);
+                    if let Some(fields) = &fields {
+                        access::retain_fields(&mut l, fields);
+                    }
                     lines.push(l);
                 }
             }
@@ -1052,6 +1063,16 @@ fn after_freeze(edef: &Value, ddef: &Value, rec: &Value) -> bool {
 
 fn current_is_draft(edef: &Value, ddef: &Value, rec: &Value) -> bool {
     before_freeze(edef, ddef, rec) && !after_freeze(edef, ddef, rec)
+}
+
+fn shows_current_draft(loader: &lookups::Loader, edef: &Value, ddef: &Value, rec: &Value, actor: &Actor) -> bool {
+    if actor.external.is_some() {
+        let links = access::Links::new(loader.db, loader.contract);
+        if !edef["lifecycle"]["field"].as_str().is_some_and(|field| access::field_visible(&links, edef, actor, rec, field)) {
+            return false;
+        }
+    }
+    current_is_draft(edef, ddef, rec)
 }
 
 /// A customer or supplier document is kept with the rights of whoever makes
@@ -1394,7 +1415,7 @@ pub fn keep_import(db: &Connection, contract: &Value, store: Option<&dyn FileSto
     let rec = get_one(db, ent, id).map_err(|e| e.2)?;
     let existing = frozen(db, ent, id, &k.doc, None);
     let next = existing.iter().map(|f| f.version).max().unwrap_or(0) + 1;
-    let issuer = Actor { via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: k.kept_by.clone(), scope: Scope::Owner, roles: vec![], all_data: true };
+    let issuer = Actor { external: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: k.kept_by.clone(), scope: Scope::Owner, roles: vec![], all_data: true };
     let given = k.html.is_some() || k.pdf.is_some();
     if !given {
         if let Some(f) = existing.last() {
@@ -1705,7 +1726,7 @@ fn visible_template<'a>(db: &Connection, contract: &Value, actor: &Actor, templa
 /// needs a value the copy does not hold is refused (it cannot be shown to be
 /// readable).
 fn may_open(db: &Connection, contract: &Value, ent: &str, name: &str, edef: &Value, ddef: &Value, actor: &Actor, f: &Frozen) -> bool {
-    if actor.all_data {
+    if actor.all_data && actor.external.is_none() {
         return true;
     }
     let shown_hidden = |k: &str| -> BTreeSet<String> { f.hidden.get(k).and_then(|h| h.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect() };
@@ -1714,6 +1735,31 @@ fn may_open(db: &Connection, contract: &Value, ent: &str, name: &str, edef: &Val
     let resolved = resolve_definition(&loader, ent, name, ddef, None, &Disclosure::Full).ok();
     let def = resolved.as_ref().map(|r| r.definition.as_ref()).unwrap_or(ddef);
     let (mut mine, my_lines) = hidden_for(contract, ent, edef, def, actor);
+    if actor.external.is_some() {
+        if let Some(template) = &f.template {
+            let Some(source) = ddef.pointer("/layout_from/source").and_then(Value::as_str) else { return false };
+            let Ok((tdef, record)) = readable(contract, db, actor, &template.entity, &template.id) else { return false };
+            let links = access::Links::new(db, contract);
+            if record["version"].as_i64() != Some(template.version) || !access::field_visible(&links, tdef, actor, &record, source) {
+                return false;
+            }
+        }
+        let Ok(current) = get_one(db, ent, f.data["record"]["id"].as_str().unwrap_or("")) else { return false };
+        let links = access::Links::new(db, contract);
+        let fields = access::record_fields(&links, edef, actor, "read", &current);
+        let Some(record) = f.data["record"].as_object() else { return false };
+        if !access::can_with(&links, edef, actor, "read", &f.data["record"])
+            || record.keys().any(|key| key != "id" && !fields.contains(key) && !key.contains('.'))
+        {
+            return false;
+        }
+        if record.keys().filter(|key| key.contains('.')).any(|key| {
+            let path = key.split('.').map(String::from).collect::<Vec<_>>();
+            access::lookup_hidden(contract, edef, actor, &path)
+        }) {
+            return false;
+        }
+    }
     if f.template.is_some() || ddef.get("layout_from").is_some() {
         for (key, _) in f.data["record"].as_object().into_iter().flatten().filter(|(k, _)| k.contains('.')) {
             let path = key.split('.').map(String::from).collect::<Vec<_>>();
@@ -1733,8 +1779,14 @@ fn may_open(db: &Connection, contract: &Value, ent: &str, name: &str, edef: &Val
         for l in f.data.get("lines").and_then(|l| l.as_array()).into_iter().flatten() {
             let lid = l.get("id").and_then(|i| i.as_str()).unwrap_or("");
             let readable = match get_one(db, lent, lid) {
+                Ok(cur) if actor.external.is_some() => {
+                    let fields = access::record_fields(&links, ldef, actor, "read", &cur);
+                    access::can_with(&links, ldef, actor, "read", &cur)
+                        && access::can_with(&links, ldef, actor, "read", l)
+                        && l.as_object().is_some_and(|line| line.keys().all(|key| key == "id" || fields.contains(key)))
+                }
                 Ok(cur) => access::can_with(&links, ldef, actor, "read", &cur),
-                Err((404, ..)) => access::can_with(&links, ldef, actor, "read", l),
+                Err((404, ..)) if actor.external.is_none() => access::can_with(&links, ldef, actor, "read", l),
                 Err(_) => false,
             };
             if !readable {
@@ -1797,7 +1849,7 @@ pub fn list(db: &Connection, contract: &Value, actor: &Actor, ent: &str, id: &st
             if !available && versions.is_empty() {
                 return None;
             }
-            let draft_current = available && !versions.is_empty() && current_is_draft(edef, ddef, &rec);
+            let draft_current = available && !versions.is_empty() && shows_current_draft(&loader, edef, ddef, &rec, actor);
             let mut item = json!({"name": name, "title": ddef.get("title").and_then(|t| t.as_str()).unwrap_or(name), "audience": audience(ddef),
                 "freeze_on": ddef.get("freeze_on"), "url": format!("/api/v1/documents/{}/{}/{}", ent, id, name), "pdf": is_layout(ddef),
                 "versions": versions});
@@ -1862,7 +1914,7 @@ pub fn serve(db: &Connection, contract: &Value, files: Option<&dyn FileStore>, a
     let loader = lookups::Loader::new(db, contract);
     // A request for a kept version does not evaluate today's condition.
     let available = version.is_none() && applies(&loader, ent, edef, ddef, &rec, actor) == Some(true);
-    let kept = if version.is_none() && (preview || (available && current_is_draft(edef, ddef, &rec))) { None } else { frozen(db, ent, id, doc, version).pop() };
+    let kept = if version.is_none() && (preview || (available && shows_current_draft(&loader, edef, ddef, &rec, actor))) { None } else { frozen(db, ent, id, doc, version).pop() };
     if version.is_some() && kept.is_none() {
         return Err(not_found(format!("{} `{}` has no version {} of `{}`", ent, id, version.unwrap_or(0), doc)));
     }
@@ -1922,6 +1974,9 @@ pub fn serve(db: &Connection, contract: &Value, files: Option<&dyn FileStore>, a
     }
     let disclosure = Disclosure::Draw(actor);
     let resolved = resolve_definition(&loader, ent, doc, ddef, template.map(|id| (actor, id.as_str())), &disclosure)?;
+    if actor.external.is_some() && !resolved.source_readable(&loader, actor) {
+        return Err(not_found(format!("{ent} `{id}` does not use document `{doc}`")));
+    }
     let ddef = &resolved.definition;
     let mut warnings = preview_warnings(contract, &resolved);
     let mut meta = doc_meta(doc, ddef, false, None, None);

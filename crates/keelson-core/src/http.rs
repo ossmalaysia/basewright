@@ -2,7 +2,7 @@
 //! its socket loop and the Cloudflare Worker feeds it from a fetch event, so
 //! sign-in, the API, MCP and the built-in screens are the same code on both.
 use crate::auth::{self, Actor, Scope};
-use crate::{access, asset, assets, documents, files, params, audit, changes, ensure_tables, err_json, live, mcp, oauth, openapi, pct, route, set_ctx, users, ApiErr, App};
+use crate::{access, asset, assets, documents, files, params, audit, changes, channels, ensure_tables, err_json, live, mcp, oauth, openapi, pct, route, set_ctx, users, ApiErr, App};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -331,7 +331,10 @@ impl Server {
 
     fn answer(&mut self, req: &Request, accept: Option<AcceptStream<'_>>, message: Option<&Value>) -> Response {
         crate::set_clock(&self.app.contract);
-        let bearer = req.header("Authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).map(|s| s.trim().to_string()));
+        let bearer = req.header("Authorization").and_then(|value| {
+            let (scheme, secret) = value.split_once(' ')?;
+            scheme.eq_ignore_ascii_case("Bearer").then(|| secret.trim().to_string())
+        });
         let host_hdr = req.header("Host").unwrap_or_default();
         let origin = req.header("Origin");
         let cookie = users::cookie_from(req.header("Cookie").as_deref());
@@ -355,7 +358,12 @@ impl Server {
 
         let mut headers: Vec<(String, String)> = vec![];
         let json_out = |c: u16, v: Value| (c, "application/json", v.to_string().into_bytes());
-        let protected = req.path == "/mcp" || req.path.starts_with("/api/") || req.path.starts_with("/oauth/");
+        let external_mcp = req.path == channels::MCP_PATH;
+        let exchange = req.path == channels::TOKEN_PATH;
+        let channel_admin = req.path.strip_prefix(channels::ADMIN_PATH)
+            .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'));
+        let external_post = req.method == "POST" && (external_mcp || exchange);
+        let protected = external_mcp || req.path == "/mcp" || req.path.starts_with("/api/") || req.path.starts_with("/oauth/");
         // A browser on another site must not drive this server (CSRF / DNS rebinding).
         // `Origin: null` is what a sandboxed iframe or a data: page on any site
         // sends, so it counts as another site. Sec-Fetch-Site covers browsers
@@ -371,7 +379,13 @@ impl Server {
         let is_upload = (req.method == "POST" && req.path == "/api/v1/files") || is_asset_upload || is_link_upload;
         let mut dyn_ctype: Option<String> = None;
         let mut serve_file: Option<String> = None;
-        let (code, ctype, out): (u16, &str, Vec<u8>) = if utf8.is_none() && !is_upload && !screen_report {
+        let api_result = |result: Result<(u16, Value), ApiErr>| match result {
+            Ok((c, v)) => json_out(c, v),
+            Err((c, code, message, field)) => json_out(c, json!({"error": {"code": code, "message": message, "field": field}})),
+        };
+        let (code, ctype, out): (u16, &str, Vec<u8>) = if bearer.as_deref().is_some_and(channels::credential) && !external_post {
+            json_out(401, json!({"error": {"code": "unauthorized", "message": "credential is restricted to its external endpoint"}}))
+        } else if utf8.is_none() && !is_upload && !screen_report {
             json_out(400, json!({"error": {"code": "bad_request", "message": "the request body must be UTF-8 text (JSON or a form)", "field": null}}))
         } else if req.method == "GET" && (req.path == "/" || req.path == "/index.html" || req.path == "/connect/callback") {
             // May be stored, but must be revalidated before reuse by the HTTP cache.
@@ -404,6 +418,18 @@ impl Server {
             json_out(if ok { 200 } else { 503 }, json!({"ok": ok, "version": env!("CARGO_PKG_VERSION")}))
         } else if protected && cross_site && req.method != "GET" {
             json_out(403, json!({"error": {"code": "cross_site", "message": "requests from other web origins are refused", "field": null}}))
+        } else if exchange && req.method == "POST" {
+            api_result(channels::exchange(&self.app, bearer.as_deref(), text))
+        } else if let Some(path) = channel_admin {
+            let result = (|| {
+                let actor = session_actor.as_ref().filter(|_| bearer.is_none())
+                    .ok_or((403, "forbidden", "channel management requires an admin browser session".into(), None))?;
+                set_ctx(&actor.name, "ui");
+                let names: Vec<_> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).map(crate::path_decode).collect();
+                let names: Vec<_> = names.iter().map(String::as_str).collect();
+                channels::manage(&self.app, actor, &req.method, &names, text)
+            })();
+            api_result(result)
         } else if req.method == "GET" && req.path == "/api/v1/auth/state" {
             json_out(200, json!({"claimed": users::count(&self.app.db) > 0, "setup_code_required": !local, "signed_in": session_actor.is_some(), "dev": self.dev && local}))
         } else if req.method == "GET" && req.path == "/api/v1/dev/status" {
@@ -494,15 +520,28 @@ impl Server {
                     Err((c, code, msg, field)) => json_out(c, json!({"error": {"code": code, "message": msg, "field": field}})),
                 }
             }
-        } else if req.path == "/mcp" || req.path.starts_with("/api/") {
+        } else if external_mcp || req.path == "/mcp" || req.path.starts_with("/api/") {
+            let mut external_tools = None;
             // A bearer credential (OAuth token or API key) wins; otherwise the browser session.
-            let actor = match bearer.as_deref() {
-                Some(b) => auth::bearer_actor(&self.app.db, b).ok_or(()),
-                None if self.dev && local && session_actor.is_none() && !screen_report => Ok(auth::dev_actor()),
-                None => session_actor.clone().ok_or(()),
+            let actor = if external_mcp {
+                headers.push(("Cache-Control".into(), "no-store".into()));
+                channels::authenticate(&self.app, bearer.as_deref()).map(|(actor, tools)| {
+                    external_tools = Some(tools);
+                    actor
+                }).map_err(|_| ())
+            } else {
+                match bearer.as_deref() {
+                    Some(b) => auth::bearer_actor(&self.app.db, b).ok_or(()),
+                    None if self.dev && local && session_actor.is_none() && !screen_report => Ok(auth::dev_actor()),
+                    None => session_actor.clone().ok_or(()),
+                }
             };
             match actor {
                 _ if cross_site => json_out(403, json!({"error": {"code": "cross_site", "message": "requests from other web origins are refused", "field": null}})),
+                Err(()) if external_mcp => {
+                    headers.push(("WWW-Authenticate".into(), "Bearer realm=\"keelson-external\"".into()));
+                    (401, "application/json", err_json("unauthorized", "an active subject token is required").into_bytes())
+                }
                 Err(()) => {
                     // RFC 9728: tell MCP clients where to start the OAuth flow
                     headers.push(("WWW-Authenticate".into(), format!("Bearer realm=\"keelson\", resource_metadata=\"{}/.well-known/oauth-protected-resource\"", base)));
@@ -564,7 +603,7 @@ impl Server {
                         result.unwrap_or_else(|(c, code, message, field)| json_out(c, json!({"error": {"code": code, "message": message, "field": field}})))
                     }
                 }
-                Ok(actor) if req.path == "/mcp" => {
+                Ok(actor) if external_mcp || req.path == "/mcp" => {
                     set_ctx(&actor.name, "mcp");
                     if req.method != "POST" {
                         headers.push(("Allow".into(), "POST".into()));
@@ -576,7 +615,7 @@ impl Server {
                             None => { parsed = serde_json::from_str::<Value>(text).ok(); parsed.as_ref() }
                         };
                         match message {
-                            Some(msg) if msg.is_object() => match mcp::handle(&mut self.app, &actor, msg) {
+                            Some(msg) if msg.is_object() => match mcp::handle_message(&mut self.app, &actor, msg, external_tools.as_deref()) {
                                 Some(resp) => json_out(200, resp),
                                 None => (202, "application/json", Vec::new()),
                             },

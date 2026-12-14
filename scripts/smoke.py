@@ -1186,4 +1186,55 @@ r = cli("import", "--verify", "--from", legacy, "--contract", mig_contract, *csv
 check("verify against data that differs: FAIL, exit code 1", r.returncode == 1 and r.stdout.startswith("# Verify: FAIL"), r.stdout)
 
 srv.terminate()
+srv.wait(timeout=10)
+
+# --- external channels: exchange a credential and read only the matching record
+external_dir = tempfile.mkdtemp(prefix="keelson-external-")
+external_contract = os.path.join(external_dir, "external.yaml")
+external_db = os.path.join(external_dir, "external.db")
+with open(external_contract, "w") as contract_file:
+    contract_file.write("""app: { name: membership }
+external:
+  subject_entity: Member
+  identities:
+    email: { field: email, match: lower }
+  access_flag: external_access
+roles:
+  member_agent: { external: true }
+entities:
+  Member:
+    fields:
+      name: { type: text }
+      email: { type: email }
+      external_access: { type: bool }
+    access:
+      - { roles: [member_agent], allow: [read], where: "id == user.subject", fields: [name] }
+""")
+srv = start(["serve", "--contract", external_contract, *dbargs("external", external_db), "--port", str(PORT)])
+st, hd, _ = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "owner", "password": ADMIN_PW}), {"Content-Type": "application/json"})
+check("external: owner signs in", st == 201 and "set-cookie" in hd, st)
+owner_session = hd["set-cookie"].split(";", 1)[0]
+for name, email in [("First", "first@example.com"), ("Second", "second@example.com")]:
+    c, r = http("POST", "/api/v1/records/Member", {"name": name, "email": email, "external_access": True}, session=owner_session)
+    check(f"external: create member {name}", c == 201, r)
+    if name == "First":
+        first_id = r["id"]
+c, r = http("POST", "/api/v1/external/channels", {
+    "name": "chat", "role": "member_agent", "subject_kinds": ["email"], "tools": ["list_records"],
+}, session=owner_session)
+check("external: create channel", c == 201, r)
+c, r = http("POST", "/api/v1/external/tokens", {"subject": "email:FIRST@example.com"}, key=r["secret"])
+check("external: exchange channel secret", c == 200 and r["expires_in"] == 900, c)
+subject_token = r["token"]
+c, r = http("POST", "/mcp/external", {
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {"name": "list_records", "arguments": {"entity": "Member"}},
+}, key=subject_token)
+check("external: list records over MCP", c == 200 and r.get("result", {}).get("isError") is False, r)
+items = json.loads(r["result"]["content"][0]["text"])["items"]
+check("external: list returns only the subject and allowed fields", items == [{"id": first_id, "name": "First"}], items)
+c, _ = mcp("tools/list", key=subject_token)
+check("external: subject token is refused on internal MCP", c == 401)
+
+srv.terminate()
 print(f"\nall {passed} checks passed" + (" on PostgreSQL" if PG else ""))

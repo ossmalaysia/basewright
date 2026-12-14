@@ -548,7 +548,7 @@ fn the_sign_in_routes_are_the_owners_and_never_show_a_token() {
             assert_eq!(r.status == 403, !allowed, "{scope:?} {method} {path}: {}", r.status);
             clean(&String::from_utf8(r.body).unwrap());
         }
-        let actor = Actor { via: keelson_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
+        let actor = Actor { external: None, via: keelson_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
         let tools = keelson_core::mcp::handle(&mut server.app, &actor, &json!({"id": 1, "method": "tools/list"})).unwrap();
         assert!(!tools.to_string().contains("connect_") && !tools.to_string().contains("sign_in"), "no MCP tool starts a sign-in");
     }

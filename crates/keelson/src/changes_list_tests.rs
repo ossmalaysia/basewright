@@ -28,7 +28,7 @@ fn fixture() -> App {
 }
 
 fn builder() -> Actor {
-    Actor { scope: Scope::Build, ..who("builder", &[]) }
+    Actor { external: None, scope: Scope::Build, ..who("builder", &[]) }
 }
 
 fn get(app: &mut App, actor: &Actor, suffix: &str) -> Value {

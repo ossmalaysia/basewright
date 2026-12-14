@@ -18,8 +18,8 @@
 //! - Searched: an entity with `search: true`, or, without `search`, one shown
 //!   in the menu; in either case only if it has a label or a `searchable`
 //!   field. Its fields searched are those of its label and its `searchable`
-//!   fields (not `ref`, `file` or `bool`), minus any the person may not read:
-//!   a match on a hidden field would give its value away.
+//!   fields (excluding `ref`, `file` and `bool`). Search excludes hidden fields
+//!   and, for external actors, fields with rule-dependent visibility.
 //! - A match is a value containing the text, ignoring case. Records the
 //!   person may not read are left out. Entities come in menu order; within
 //!   one, records whose name starts with the text first, then the most
@@ -28,7 +28,8 @@
 //!   reads at most `SCAN` rows, at most `per_entity` (default 5, at most 20)
 //!   come back from each, `limit` (default 20, at most 50) in all, and once
 //!   `BUDGET_MS` have passed no further entity is read. Any of these cutting
-//!   the answer short sets `truncated: true`.
+//!   the answer short sets `truncated: true`. For an external actor, searching
+//!   an entity without a SQL read predicate also sets `truncated: true`.
 //! - Each item is `{ entity, id, label, match: { field, value } }`: `label` is
 //!   the record's name (`null` when it has none, or the person may not read
 //!   a field it is made from) and `match` the field that matched and its value.
@@ -76,6 +77,12 @@ pub fn fields_for(contract: &Value, edef: &Value, actor: &Actor) -> Vec<String> 
             add(f);
         }
     }
+    if actor.external.is_some() {
+        let allowed = access::read_rule_fields(contract, edef, actor);
+        // Matches count toward the scan cap before per-record field projection.
+        let conditional = access::conditional_fields(contract, edef, actor);
+        out.retain(|f| allowed.contains(f.as_str()) && !conditional.contains(f));
+    }
     out
 }
 
@@ -89,6 +96,7 @@ fn text_of(v: &Value) -> Option<String> {
 
 /// `GET /api/v1/search?q=&limit=&per_entity=&entity=` (entity repeatable: only those).
 pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
+    crate::audit_external(db, actor, "", None, "search")?;
     let mut q = String::new();
     let mut limit = 20usize;
     let mut per = 5usize;
@@ -142,21 +150,38 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
             truncated = true;
             break;
         }
-        let ors: Vec<String> = fields.iter().map(|f| format!("LOWER(CAST({} AS TEXT)) LIKE ?1 ESCAPE '\\'", db.data_field(f))).collect();
-        let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{}\" WHERE {} ORDER BY updated_at DESC LIMIT {}", ent, ors.join(" OR "), SCAN);
+        let (access_predicate, mut binds) = match actor.external.as_ref().map(|_| access::read_sql(db, contract, edef, actor)) {
+            Some(access::AccessSql::Pred(sql, params)) => (format!(" AND ({sql})"), params),
+            Some(_) => {
+                // A capped scan without a SQL read predicate can include unreadable rows.
+                truncated = true;
+                (String::new(), vec![])
+            }
+            None => (String::new(), vec![]),
+        };
+        let mark = binds.len() + 1;
+        binds.push(db::ToParam::to_param(&like));
+        let ors: Vec<String> = fields.iter().map(|f| format!("LOWER(CAST({} AS TEXT)) LIKE ?{mark} ESCAPE '\\'", db.data_field(f))).collect();
+        let predicate = format!("({}){access_predicate}", ors.join(" OR "));
+        let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {predicate} ORDER BY updated_at DESC LIMIT {SCAN}");
         let Ok(mut st) = db.prepare(&sql) else { continue };
-        let rows: Vec<Value> = match st.query_map(vec![db::ToParam::to_param(&like)], |r| Ok(record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))) {
+        let rows: Vec<Value> = match st.query_map(binds, |r| Ok(record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))) {
             Ok(rows) => rows.flatten().collect(),
             Err(_) => continue,
         };
-        if rows.len() >= SCAN {
+        if !truncated && rows.len() >= SCAN {
             truncated = true;
         }
-        let label = labels::template_for(contract, edef, actor);
+        let label = labels::item_template(contract, edef, actor);
         let mut found: Vec<(bool, Value)> = vec![];
-        for r in access::readable(&access::Links::new(db, contract), edef, actor, rows) {
+        let links = access::Links::new(db, contract);
+        for mut r in access::readable(&links, edef, actor, rows) {
+            if actor.external.is_some() {
+                let fields = access::record_fields(&links, edef, actor, "read", &r);
+                access::retain_fields(&mut r, &fields);
+            }
             let Some((field, value)) = fields.iter().find_map(|f| r.get(f).and_then(text_of).filter(|s| s.to_lowercase().contains(&needle)).map(|s| (f.clone(), s))) else { continue };
-            let name = label.as_deref().and_then(|t| labels::name(db, edef, t, &r));
+            let name = label.as_deref().and_then(|t| labels::item_name(db, contract, edef, actor, t, &r));
             let starts = name.as_deref().unwrap_or(&value).to_lowercase().starts_with(&needle);
             let value: String = if value.chars().count() > 120 { value.chars().take(120).collect::<String>() + "…" } else { value };
             found.push((starts, json!({"entity": ent, "id": r["id"], "label": name, "match": {"field": field, "value": value}})));

@@ -283,7 +283,7 @@ pub fn from_fields(edef: &Value) -> Vec<(&String, &Value, &str)> {
 /// The app itself, acting for a connector. Key and user names cannot hold
 /// ':', so no person or key can be this actor.
 pub fn actor(connector: &str) -> Actor {
-    Actor { via: crate::auth::Via::System, client: Some(connector.to_string()), owner: None, name: format!("connector:{}", connector), scope: Scope::Use, roles: vec![], all_data: true, key: true }
+    Actor { external: None, via: crate::auth::Via::System, client: Some(connector.to_string()), owner: None, name: format!("connector:{}", connector), scope: Scope::Use, roles: vec![], all_data: true, key: true }
 }
 
 /// Is this the connector that fills the entity?

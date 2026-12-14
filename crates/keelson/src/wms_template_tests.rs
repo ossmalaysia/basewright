@@ -496,7 +496,7 @@ fn warehouse_approval_is_the_only_way_to_post_an_adjustment_or_count() {
     let picker = who("tavi", &["picker"]);
     let supervisor = who("vesa", &["supervisor"]);
     let manager = who("luro", &["manager"]);
-    let admin = Actor { name: "sovin".into(), owner: Some("sovin".into()), ..test_support::root() };
+    let admin = Actor { external: None, name: "sovin".into(), owner: Some("sovin".into()), ..test_support::root() };
     users::create(&app.db, &manager.name, "a long password 1", Scope::Use).unwrap();
     users::create(&app.db, &admin.name, "a long password 1", Scope::Owner).unwrap();
     let make = |app: &keelson_core::App, a: &Actor, ent: &str, body| post(&app.db, &app.contract, a, ent, body);
@@ -613,7 +613,7 @@ fn warehouse_approval_is_the_only_way_to_post_an_adjustment_or_count() {
     let own = format!("records/Adjustment/{own}");
     assert_eq!(change(&app, &supervisor, &own, json!({"status": "SUBMITTED", "requested_by": "nemi"})).unwrap()["requested_by"], "vesa");
     assert_eq!(change(&app, &supervisor, &own, json!({"status": "POSTED"})).unwrap_err().1, "guard_failed");
-    let key = Actor { via: keelson_core::auth::Via::Api, name: "workbench".into(), key: true, ..supervisor.clone() };
+    let key = Actor { external: None, via: keelson_core::auth::Via::Api, name: "workbench".into(), key: true, ..supervisor.clone() };
     assert_eq!(change(&app, &key, &own, json!({"status": "POSTED"})).unwrap_err().1, "guard_failed");
 
     let own_count = make(&app, &supervisor, "CycleCount", json!({"zone": zone}));

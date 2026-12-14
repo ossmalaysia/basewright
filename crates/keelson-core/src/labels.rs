@@ -152,10 +152,14 @@ fn links_of(template: &str) -> BTreeMap<String, BTreeSet<String>> {
 /// Puts the values `template` reads through links onto `recs` (records of
 /// `edef`), as `"bin.code"`, so `of` can fill them in: one read per link.
 pub fn attach(db: &Connection, edef: &Value, template: &str, recs: &mut [Value]) {
+    attach_using(edef, template, recs, |target, ids| read_ids(db, target, ids));
+}
+
+fn attach_using(edef: &Value, template: &str, recs: &mut [Value], read: impl Fn(&str, &[String]) -> Vec<Value>) {
     for (link, fields) in links_of(template) {
         let Some(target) = crate::lookups::ref_target(edef, &link) else { continue };
         let ids: BTreeSet<String> = recs.iter().filter_map(|r| r.get(&link).and_then(Value::as_str)).filter(|s| !s.is_empty()).map(String::from).collect();
-        let found: BTreeMap<String, Value> = read_ids(db, target, &ids.into_iter().collect::<Vec<_>>()).into_iter().filter_map(|t| Some((t.get("id")?.as_str()?.to_string(), t))).collect();
+        let found: BTreeMap<String, Value> = read(target, &ids.into_iter().collect::<Vec<_>>()).into_iter().filter_map(|t| Some((t.get("id")?.as_str()?.to_string(), t))).collect();
         for r in recs.iter_mut() {
             let linked = r.get(&link).and_then(Value::as_str).and_then(|id| found.get(id)).cloned();
             for f in &fields {
@@ -166,6 +170,33 @@ pub fn attach(db: &Connection, edef: &Value, template: &str, recs: &mut [Value])
             }
         }
     }
+}
+
+fn attach_for(db: &Connection, contract: &Value, edef: &Value, actor: &Actor, template: &str, recs: &mut [Value]) {
+    if actor.external.is_none() {
+        return attach(db, edef, template, recs);
+    }
+    let links = access::Links::new(db, contract);
+    attach_using(edef, template, recs, |target, ids| {
+        let Some(def) = contract["entities"].get(target) else { return vec![] };
+        let hide = access::hidden(contract, def, actor);
+        let mut rows = access::readable(&links, def, actor, read_ids(db, target, ids));
+        for row in &mut rows {
+            let fields = access::record_fields(&links, def, actor, "read", row);
+            access::retain_fields(row, &fields);
+            access::strip(row, &hide);
+        }
+        rows
+    });
+}
+
+pub(crate) fn item_name(db: &Connection, contract: &Value, edef: &Value, actor: &Actor, template: &str, rec: &Value) -> Option<String> {
+    if actor.external.is_none() || !template.contains('.') {
+        return name(db, edef, template, rec);
+    }
+    let mut item = [rec.clone()];
+    attach_for(db, contract, edef, actor, template, &mut item);
+    of(template, &item[0])
 }
 
 /// The label of one record of `edef` by `template`, reading through its
@@ -192,13 +223,24 @@ pub fn of(template: &str, rec: &Value) -> Option<String> {
 /// The template this person may be given for an entity: `None` when the
 /// entity has no label or they may not read a field it is made from.
 pub fn template_for(contract: &Value, edef: &Value, actor: &Actor) -> Option<String> {
+    template_visible(contract, edef, actor, true)
+}
+
+fn template_visible(contract: &Value, edef: &Value, actor: &Actor, every_record: bool) -> Option<String> {
     let t = template(edef)?;
-    let hide = access::hidden(contract, edef, actor);
+    let hide = if every_record && actor.external.is_some() { access::hidden_paths(contract, edef, actor) } else { access::hidden(contract, edef, actor) };
     let readable = |f: &String| match f.split_once('.') {
         None => !hide.contains(f),
-        Some((link, field)) => !hide.contains(link) && !access::lookup_hidden(contract, edef, actor, &[link.to_string(), field.to_string()]),
+        Some((link, field)) => !hide.contains(link) && (
+            (!every_record && actor.external.is_some())
+                || !access::lookup_hidden(contract, edef, actor, &[link.to_string(), field.to_string()])
+        ),
     };
     fields_of(&t).iter().all(readable).then_some(t)
+}
+
+pub(crate) fn item_template(contract: &Value, edef: &Value, actor: &Actor) -> Option<String> {
+    template_visible(contract, edef, actor, false)
 }
 
 /// Records of `ent` by id, read in chunks: only the ids asked for.
@@ -222,10 +264,10 @@ fn read_ids(db: &Connection, ent: &str, ids: &[String]) -> Vec<Value> {
 /// they may all read.
 pub fn for_items(db: &Connection, contract: &Value, actor: &Actor, ent: &str, edef: &Value, items: &[Value], only_refs: Option<&BTreeSet<String>>) -> Value {
     let mut out: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
-    if let Some(t) = template_for(contract, edef, actor) {
+    if let Some(t) = item_template(contract, edef, actor) {
         let own = out.entry(ent.to_string()).or_default();
         let mut items = items.to_vec();
-        attach(db, edef, &t, &mut items);
+        attach_for(db, contract, edef, actor, &t, &mut items);
         for r in &items {
             if let (Some(id), Some(l)) = (r.get("id").and_then(|i| i.as_str()), of(&t, r)) {
                 own.insert(id.to_string(), json!(l));
@@ -248,7 +290,7 @@ pub fn for_items(db: &Connection, contract: &Value, actor: &Actor, ent: &str, ed
     }
     for (target, ids) in wanted {
         let Some(tdef) = contract.get("entities").and_then(|e| e.get(&target)) else { continue };
-        let Some(t) = template_for(contract, tdef, actor) else { continue };
+        let Some(t) = item_template(contract, tdef, actor) else { continue };
         if !access::may_ever(contract, tdef, actor, "read") {
             continue;
         }
@@ -257,7 +299,13 @@ pub fn for_items(db: &Connection, contract: &Value, actor: &Actor, ent: &str, ed
         // a record is named only if this person may read it, links its access rules read included
         let links = access::Links::new(db, contract);
         let mut found = access::readable(&links, tdef, actor, read_ids(db, &target, &ids));
-        attach(db, tdef, &t, &mut found);
+        if actor.external.is_some() {
+            for record in &mut found {
+                let fields = access::record_fields(&links, tdef, actor, "read", record);
+                access::retain_fields(record, &fields);
+            }
+        }
+        attach_for(db, contract, tdef, actor, &t, &mut found);
         for r in found {
             if let (Some(id), Some(l)) = (r.get("id").and_then(|i| i.as_str()), of(&t, &r)) {
                 known.insert(id.to_string(), json!(l));

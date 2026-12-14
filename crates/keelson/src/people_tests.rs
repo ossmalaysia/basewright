@@ -14,7 +14,7 @@ fn app() -> App {
 }
 
 fn actor(scope: Scope, key: bool, roles: &[&str]) -> Actor {
-    Actor { via: Via::Mcp, client: Some("test".into()), owner: None, name: "caller".into(), scope, all_data: false, key, roles: roles.iter().map(|r| r.to_string()).collect() }
+    Actor { external: None, via: Via::Mcp, client: Some("test".into()), owner: None, name: "caller".into(), scope, all_data: false, key, roles: roles.iter().map(|r| r.to_string()).collect() }
 }
 
 #[test]

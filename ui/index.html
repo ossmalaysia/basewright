@@ -3606,7 +3606,7 @@ async function settingsPage(){const bar=ui.pageHeader({title:'Settings'});const 
  if(me.is_user)main.append(pwCard);
  if(!can('owner')){main.append(ui.el('p','field-hint','People and API keys are managed by an admin.'));return}
  const us=await api('GET','/users'),ks=await api('GET','/keys');
- const croles=Object.keys(meta.roles||{});
+ const croles=Object.keys(meta.roles||{}).filter(role=>!meta.roles[role].external);
  const ubCard=ui.card({title:'People'}),ub=ubCard.querySelector('.card-body');ub.append(ui.el('p','field-hint','Everyone signs in with their own account. The same sign-in is used when they connect Claude or another AI client.'));
  const peopleRows=[];
  for(const u of us.items){const tr=$('tr');const rs=sel(roles.map(([k])=>[k,ROLE[k]]),u.role);rs.control.onchange=()=>ui.busy(rs.control,()=>run(()=>api('POST','/users/'+encodeURIComponent(u.name)+'/role',{role:rs.control.value})));
@@ -3640,7 +3640,57 @@ async function settingsPage(){const bar=ui.pageHeader({title:'Settings'});const 
   tr.append($('td',0,k.name),$('td',0,(ROLE[k.scope]||k.scope)+((k.roles||[]).length?' · '+k.roles.join(', '):'')),td);keyRows.push([...tr.children])}
  const r2=ui.el('div','form-row'),kn=ui.input({placeholder:'Key name, e.g. erp-sync'}),ksc=sel(roles.slice(0,2),'use'),kr=ui.input({placeholder:croles.length?'Contract roles, e.g. '+croles[0]:'',hidden:!croles.length}),ka=ui.button({label:'Create key'}),shown=$('div');
  ka.onclick=()=>ui.busy(ka,async()=>{er.replaceChildren();try{const k=await api('POST','/keys',{name:kn.value.trim(),scope:ksc.control.value,roles:kr.value.split(',').map(x=>x.trim()).filter(Boolean)});kn.value='';const banner=ui.banner({tone:'warning',title:'Copy this key now',text:'It is not shown again.'}),copy=ui.button({label:'Copy',onClick:()=>ui.busy(copy,async()=>{try{await navigator.clipboard.writeText(k.key)}catch(e){ui.formError(er).set(e.message)}})});banner.querySelector('.banner-content').append($('pre',0,k.key),copy);shown.replaceChildren(banner)}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}});
- r2.append(ui.field({label:'Key name',control:kn}).el,ui.field({label:'Access',control:ksc}).el);if(croles.length)r2.append(ui.field({label:'Contract roles',control:kr}).el);r2.append(ka);kb.append(ui.table({columns:['Name','Access','Actions'].map((title,key)=>({title,key})),rows:keyRows,cell:(r,c)=>r[c.key],cardsOnPhone:true,empty:ui.empty({title:'No API keys'})}).el,r2,shown);main.append(kbCard)}
+ r2.append(ui.field({label:'Key name',control:kn}).el,ui.field({label:'Access',control:ksc}).el);if(croles.length)r2.append(ui.field({label:'Contract roles',control:kr}).el);r2.append(ka);kb.append(ui.table({columns:['Name','Access','Actions'].map((title,key)=>({title,key})),rows:keyRows,cell:(r,c)=>r[c.key],cardsOnPhone:true,empty:ui.empty({title:'No API keys'})}).el,r2,shown);main.append(kbCard);
+ if(me.is_user)await externalChannels(main,er);
+}
+async function externalChannels(parent,er){
+ const path='/external/channels',card=ui.card({title:'External channels'}),body=card.querySelector('.card-body');
+ const shown=$('div');
+ const choices=(label,values)=>{
+  const group=$('fieldset'),options=values.map(value=>[value,ui.checkbox({label:value})]);
+  group.append($('legend',0,label),...options.map(([,control])=>control));
+  return {group,selected:()=>options.filter(([,control])=>control.control.checked).map(([value])=>value)};
+ };
+ const rowsFor=items=>ui.table({columns:['Name','External role','Subject kinds','Tools','Status','Actions'].map((title,key)=>({title,key})),
+  rows:items.map(item=>{
+   const actions=$('div'),url=path+'/'+encodeURIComponent(item.name);
+   for(const [label,method,suffix] of (item.enabled?[['Disable','POST','/disable'],['Delete','DELETE','']]:[['Delete','DELETE','']])){
+    const button=ui.button({label,kind:'danger-secondary',size:'md'});
+    button.onclick=()=>ui.busy(button,async()=>{
+     if(!await ui.confirm({title:label+' channel '+item.name+'?',message:'Any active subject tokens for this channel will stop working.',tone:'danger'}))return;
+     try{await api(method,url+suffix);await refresh()}catch(e){ui.formError(er).set(e.message)}
+    });
+    actions.append(button);
+   }
+   return [item.name,item.role,item.subject_kinds.join(', '),item.tools.join(', '),item.enabled?'Enabled':'Disabled',actions];
+  }),cell:(row,col)=>row[col.key],cardsOnPhone:true,empty:ui.empty({title:'No external channels'})}).el;
+ const rows=$('div');
+ const refresh=async()=>rows.replaceChildren(rowsFor((await api('GET',path)).items));
+ try{
+  const config=await api('GET',path);
+  if(!config.roles.length&&!config.items.length)return;
+  rows.append(rowsFor(config.items));body.append(rows,shown);
+  if(config.roles.length&&config.subject_kinds.length){
+   const name=ui.input({placeholder:'Channel name'}),role=ui.select({options:config.roles.map(value=>[value,value]),value:config.roles[0]});
+   const kinds=choices('Subject kinds',config.subject_kinds),tools=choices('Allowed tools',config.tools);
+   const add=ui.button({label:'Create channel'});
+   add.onclick=()=>ui.busy(add,async()=>{
+    er.replaceChildren();
+    try{
+     const result=await api('POST',path,{name:name.value.trim(),role:role.control.value,subject_kinds:kinds.selected(),tools:tools.selected()});
+     const banner=ui.banner({tone:'warning',title:'Copy this channel secret now',text:'It is shown only once.'});
+     const copy=ui.button({label:'Copy',onClick:()=>ui.busy(copy,async()=>{try{await navigator.clipboard.writeText(result.secret)}catch(e){ui.formError(er).set(e.message)}})});
+     banner.querySelector('.banner-content').append($('pre',0,result.secret),copy);
+     shown.replaceChildren(banner);name.value='';await refresh();
+    }catch(e){ui.formError(er).set(e.message)}
+   });
+   const form=ui.el('div','form-row');
+   form.append(ui.field({label:'Channel name',control:name}).el,ui.field({label:'External role',control:role}).el,kinds.group,tools.group,add);
+   body.append(form);
+  }
+ }catch(e){body.append(ui.banner({tone:'danger',text:e.message}))}
+ parent.append(card);
+}
 function connectPage(){const u=location.origin+'/mcp';const bar=ui.pageHeader({title:'Connect an AI client'});
  main.replaceChildren(bar,ui.el('p','field-hint','Keelson speaks MCP. An AI client connected here works with your data through the same rules, permissions and audit log as this screen, and acts as the person who connected it.'),
   ui.card({title:'MCP endpoint',body:$('pre',0,u)}),
