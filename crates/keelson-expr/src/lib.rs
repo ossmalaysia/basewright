@@ -1123,7 +1123,7 @@ mod tests {
         // quotes and backslashes still escape
         assert_eq!(r(r"'it\'s' + '\\'").unwrap(), json!("it's\\"));
         // a line break and a tab
-        assert_eq!(r(r"'Hi\n\nBest regards,\tJoey'").unwrap(), json!("Hi\n\nBest regards,\tJoey"));
+        assert_eq!(r(r"'Hi\n\nBest regards,\tBob'").unwrap(), json!("Hi\n\nBest regards,\tBob"));
     }
 
     #[test]

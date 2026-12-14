@@ -1,7 +1,7 @@
 # Keelson — Technical Specification v0
 
 > Working name **Keelson** (placeholder). Open source, proposed licence Apache-2.0.
-> Status: v0.1 draft (post-review, see Appendix A) · Owner: Jazz Tong · Anchor Sprint · 28 Nov 2026
+> Status: v0.1 draft (post-review, see Appendix A) · Owner: Keelson project · 28 Nov 2026
 > Read with `intents.md` (I-xx references). Normative words: MUST, SHOULD, MAY.
 > Items marked **[DECISION]** are proposed choices open for review. Items marked **[VERIFY]** need a spike to confirm.
 
@@ -1977,7 +1977,7 @@ Rules:
   "env": "production",
   "base_hash": "sha256:9f2c…",
   "title": "Add deal probability and stale big-deal follow-up",
-  "author": { "principal": "ai_client:claude", "acting_for": "user:jazz" },
+  "author": { "principal": "ai_client:claude", "acting_for": "user:alice" },
   "diff": { "...": "JSON Patch on normalised effective contract (layer-scoped)" },
   "layer": "acme",
   "class": "additive",
