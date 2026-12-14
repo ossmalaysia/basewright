@@ -229,7 +229,7 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .read-item{min-width:0}.read-item-full{grid-column:1/-1}.read-label{margin-bottom:var(--space-1);color:var(--color-text-muted);font-size:var(--text-sm)}.read-value{margin:0;min-width:0;overflow-wrap:anywhere}.read-item-full .read-value{white-space:pre-wrap}
 .email-message{position:relative}
 .email-quote-toggle{margin-block:var(--space-2)}
-.html-view,.html-editor{display:grid;gap:var(--space-2);min-width:0}.html-view>.btn{justify-self:start}.html-view .email-message,.html-editor .email-message{width:100%}.html-editor .textarea-code{height:auto;max-width:none}
+.html-view,.html-editor{display:grid;gap:var(--space-2);min-width:0}.html-view>.segmented{justify-self:start}.html-view .email-message,.html-editor .email-message{width:100%}.html-editor .textarea-code{height:auto;max-width:none}
 .html-source{margin:0;padding:var(--space-2);max-height:24rem;overflow:auto;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm);background:var(--color-surface-sunken);font:var(--text-sm)/var(--leading-relaxed) var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .html-preview-label{color:var(--color-text-muted);font-size:var(--text-sm)}.field-grid>.field:has(.html-editor){grid-column:1/-1}
 .md-view,.md-editor{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0}.md-view>.segmented,.md-editor>.segmented{justify-self:start}
@@ -332,7 +332,7 @@ summary.property-heading{cursor:pointer}.property-row{position:relative;display:
 .md .md-table{max-width:100%;overflow:auto}.md .md-table:focus-visible{outline:var(--focus-w) solid var(--color-focus);outline-offset:calc(-1*var(--focus-offset))}
 .md table{border-collapse:collapse;width:auto;max-width:none}.md :where(th,td){position:static;min-width:calc(2 * var(--space-8));max-width:none;white-space:normal;overflow:visible;border:var(--border-w) solid var(--color-border);user-select:auto}
 .md th{color:var(--color-text);font-weight:var(--weight-semibold)}.md [data-align=left]{text-align:left}.md [data-align=center]{text-align:center}.md [data-align=right]{text-align:right}
-.email-frame{display:block;width:100%;height:var(--email-height);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm);background:var(--color-paper);color-scheme:only light}
+.email-frame{display:block;width:100%;height:var(--email-height,auto);min-height:4rem;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm);background:var(--color-paper);color-scheme:only light}
 .email-measure{display:flow-root;position:absolute;inset:var(--border-w) var(--border-w) auto;padding:var(--space-2);opacity:0;contain:paint;font:initial}
 .code-view{margin:0 0 var(--space-3);max-width:none}.code-line{display:block}.code-view mark{background:var(--color-warning-subtle);color:inherit}
 .tok-ln{display:inline-block;min-width:var(--space-7);margin-right:var(--space-3);color:var(--color-text-disabled);text-align:right;user-select:none}
@@ -3969,13 +3969,13 @@ function readVal(ent,k,f,v,live=false,inLabel=false){const s=fmt(k,v,ent);
 // `ent`: the entity (the open list's by default); `fixed`: values the form keeps (a line's link to its header);
 // `back`: what to open after a save or delete (the header, for one of its lines)
 // Saved records open on the live page, including old `opts.edit` links. `opts.ro` shows a locked line in its dialog.
-// A `format: html` value: rendered first, with a button that swaps to the markup as written
+// A `format: html` value: rendered first, with a switch to the markup as written
 function htmlView(html,title){
  const frame=emailFrame(html,title),source=ui.el('pre','html-source',html,{hidden:''});
- const toggle=ui.button({label:'Source',size:'sm',onClick:()=>{const show=source.hidden;source.hidden=!show;frame.hidden=show;
-  toggle.querySelector('.btn-label').textContent=show?'Preview':'Source';toggle.setAttribute('aria-pressed',String(show))}});
- toggle.setAttribute('aria-pressed','false');
- return ui.el('div','html-view',[frame,source,toggle])}
+ const mode=ui.segmented({label:'How to show the HTML',options:[['preview','Preview'],['source','Source']],value:'preview',onChange:v=>{
+  const show=v==='source';source.hidden=!show;frame.hidden=show;
+ }});
+ return ui.el('div','html-view',[mode,frame,source])}
 // The form's box for a `format: html` value: the markup in a text box, its rendering underneath as it is typed
 function htmlInput(f,val){
  const ta=ui.textarea({value:val,rows:5,code:true}),label=ui.el('div','html-preview-label','Preview');
@@ -4221,8 +4221,10 @@ function emailFrame(html,title='Email message'){
  }
  for(const child of template.content.childNodes){const item=copy(child);if(item)shadow.append(item)}
  const sheet=new CSSStyleSheet();sheet.replaceSync(rules.join('\n'));shadow.adoptedStyleSheets=[sheet];
+ let seen=false;
  const observer=new ResizeObserver(()=>{
-  if(!measure.isConnected){observer.disconnect();return}
+  if(!measure.isConnected){if(seen)observer.disconnect();return}
+  seen=true;
   frame.style.setProperty('--email-height',Math.ceil(measure.getBoundingClientRect().height+frame.offsetHeight-frame.clientHeight)+'px');
  });
  observer.observe(measure);
