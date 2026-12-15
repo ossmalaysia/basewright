@@ -148,6 +148,7 @@ fn role_of(db: &Connection, name: &str) -> Option<Scope> {
 // Downloads and their private notices belong to the permissions with
 // which they were produced. The user CLI can run before app tables exist.
 fn forget_downloads(db: &Connection, name: &str) -> Result<(), String> {
+    if !db.transactional() { return Ok(()); } // No download jobs or notices on Workers.
     crate::jobs::forget_user(db, name)?;
     let sql = if db.is_postgres() {
         "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = '_notifications'"
@@ -181,7 +182,7 @@ pub fn set_role(db: &Connection, name: &str, role: Scope) -> Result<(), String> 
         }
         let n = db.execute("UPDATE _users SET role = ?2 WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?1)",
             params![name, role.as_str()]).map_err(|e| e.to_string())?;
-        if n != 1 { return Err("account is unavailable".into()); }
+        if n == 0 { return Err("account is unavailable".into()); }
         if role != cur { forget_downloads(db, name)?; }
         Ok(())
     }).map_err(|e| e.to_string())?
@@ -197,7 +198,7 @@ pub fn set_roles(db: &Connection, name: &str, roles: &[String]) -> Result<(), St
         let (_, cur) = account_for_update(db, name)?;
         let n = db.execute("UPDATE _users SET roles = ?2 WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?1)",
             params![name, serde_json::to_string(roles).unwrap_or_default()]).map_err(|e| e.to_string())?;
-        if n != 1 { return Err("account is unavailable".into()); }
+        if n == 0 { return Err("account is unavailable".into()); }
         if roles != cur.as_slice() { forget_downloads(db, name)?; }
         Ok(())
     }).map_err(|e| e.to_string())?
@@ -389,7 +390,9 @@ pub fn start_session(db: &Connection, user: &str) -> Result<String, String> {
     let _ = db.execute("DELETE FROM _sessions WHERE expires < ?1", params![epoch()]);
     let inserted = db.execute("INSERT INTO _sessions (hash, \"user\", expires) SELECT ?1, name, ?3 FROM _users WHERE name = ?2 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?2)",
         params![hex(&Sha256::digest(token.as_bytes())), user, epoch() + SESSION_TTL]).map_err(|e| e.to_string())?;
-    if inserted != 1 { return Err("account is unavailable".into()); }
+    // A unique account can yield at most one session. Durable Object SQLite
+    // also counts index writes, so only zero means the account was unavailable.
+    if inserted == 0 { return Err("account is unavailable".into()); }
     Ok(token)
 }
 
