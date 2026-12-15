@@ -1,0 +1,51 @@
+
+exports:
+  employee_directory:
+    title: Employee directory
+    entity: Employee
+    format: xlsx
+    filename: employee-directory.xlsx
+    roles: [hr]
+    execution: background
+    retention: 7d
+    filters: [department, status]
+    columns: [{field: number, label: Staff ID}, {field: name, label: Name}, {field: job_title, label: Job title}, {field: work_email, label: Work email}]
+  expenses:
+    title: Expense claims
+    entity: ExpenseClaim
+    format: csv
+    filename: expense-claims.csv
+    roles: [hr]
+    execution: background
+    retention: 24h
+    filters: [status, category]
+    columns: [{field: number, label: Claim}, {field: purpose, label: Purpose}, {field: spent_on, label: Date}, {field: status, label: Status}]
+  leave_balances:
+    title: Annual leave balances
+    entity: LeaveBalance
+    format: xlsx
+    filename: leave-balances.xlsx
+    roles: [hr]
+    execution: background
+    retention: 7d
+    where: "kind == 'Annual'"
+    filters: [year]
+    columns: [{field: employee.name, label: Employee}, {field: year, label: Year}, {field: allowance, label: Allowance}, {field: remaining, label: Remaining}]
+  leave_requests:
+    title: Leave requests
+    entity: LeaveRequest
+    format: csv
+    filename: leave-requests.csv
+    roles: [hr]
+    execution: auto
+    filters: [status]
+    columns: [{field: number, label: Request}, {field: starts_on, label: From}, {field: ends_on, label: To}, {field: status, label: Status}]
+  tasks:
+    title: Onboarding checklist
+    entity: StaffTask
+    format: csv
+    filename: onboarding.csv
+    roles: [hr]
+    execution: immediate
+    where: "stage == 'Onboarding'"
+    columns: [{field: task, label: Task}, {field: due_on, label: Due}, {field: status, label: Status}]

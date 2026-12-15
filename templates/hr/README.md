@@ -69,3 +69,18 @@ balance unchanged when rolling over into the next year. Create a new balance.
 This starter does not calculate payroll, statutory benefits or automatic accruals.
 
 See the [token comparison](cost.md) for the size of this template.
+
+## Example exports
+
+The [optional export definitions](exports.example.yaml) work with the starter
+contract. Append them to a copy of the contract and validate it before creating
+a workspace. In an existing workspace, propose the definitions as a contract
+change. They give the HR role access to the five example reports.
+
+On a native server, sign in as an HR officer and open
+[Downloads → Available exports](screenshots/13-available-exports.png).
+[Choose filters](screenshots/14-export-filters.png) and run an export.
+Background jobs appear in [My downloads](screenshots/15-my-downloads.png).
+Select the [in-app notice](screenshots/16-export-notification.png) to return
+to the file, including on [mobile](screenshots/17-mobile-downloads.png).
+See [Downloads](../../docs/downloads.md) for retention and access checks.
