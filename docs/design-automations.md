@@ -44,7 +44,7 @@ automations:
 
   sla_escalate:
     run_as: ops_bot
-    every: hourly                 # hourly | daily at HH:MM | weekly on <day> at HH:MM
+    every: hourly                 # hourly | daily at HH:MM | weekly on <day> at HH:MM | monthly on <1-31|last> at HH:MM
     for: { entity: Job, where: "status == 'Open' and hours_between(opened_at, now()) > 24" }
     do:
       - move: escalate
@@ -337,6 +337,11 @@ Part 2, date triggers and schedules (`automations/clock.rs`):
   offset changes; its due time is moved instead.
 - While a date automation is paused its rows are still armed; they wait,
   and run once each on resume.
+- `every: monthly on 1 at 09:00` runs at 09:00 on the first local day.
+  Use `last` for the final calendar day. Monthly schedules use days 1–31
+  and fall back to the last date when a month is shorter. The day originally
+  requested applies again next month. For example, the 30th runs on the last
+  day of February and then on 30 March.
 - A schedule's `where` is checked when the slot's pass reaches the record,
   `if` (optional) when the run starts.
 - Date and schedule runs have `fired_by: clock` and start their own chain.

@@ -369,7 +369,7 @@ fn issue(db: &Connection, client_id: &str, actor: &str, scope: &str) -> (u16, Va
 
 /// Is the person behind a grant still allowed in?
 fn still_valid(db: &Connection, actor: &str) -> bool {
-    users::exists(db, actor)
+    users::active(db, actor)
 }
 
 /// POST /oauth/token

@@ -32,6 +32,9 @@
 //!   an address someone typed in. All pushes share one topic, so a newer
 //!   push replaces one still waiting for the device. The service worker
 //!   checks the unread list and groups pop-ups when more than three are pending.
+//! - A finished export puts a generic in-app notice in the requesting person's
+//!   list. The link opens Downloads, where access is checked again. No file
+//!   details enter a notice, and no device push is queued for an export.
 //! - The Cloudflare Worker keeps the notification list but sends no pushes
 //!   (it has no key: `GET /api/v1/push/key` gives `null`).
 use crate::auth::Actor;
@@ -665,14 +668,29 @@ pub fn admins_told(db: &Connection, id: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Store an in-app notification and queue it for each of the user's devices.
-pub(crate) fn enqueue(db: &Connection, user: &str, id: &str, (title, body, url): (&str, Option<&str>, Option<&str>), record: Option<(&str, &str)>, automation: Option<&str>) -> Result<(), ApiErr> {
+/// Store the list entry once, including when its source operation is retried.
+fn insert_notice(db: &Connection, user: &str, id: &str, (title, body, url): (&str, Option<&str>, Option<&str>),
+                 record: Option<(&str, &str)>, automation: Option<&str>, now: &str) -> Result<usize, ApiErr> {
     let (ent, rid) = record.unzip();
-    let now = crate::now();
-    let inserted = db.execute(
+    db.execute(
         "INSERT INTO _notifications (id, \"user\", title, body, url, entity, record_id, automation, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (id) DO NOTHING",
         params![id, user, title, body, url, ent, rid, automation, now],
-    ).map_err(dberr)?;
+    ).map_err(dberr)
+}
+
+/// Called in the job's completion transaction. The job owner and server-generated
+/// ID come from the job row. A retry requested by the user creates a new job.
+pub(crate) fn download_notice(db: &Connection, user: &str, id: &str, ready: bool) -> Result<(), ApiErr> {
+    let title = if ready { "Export ready" } else { "Export failed" };
+    let url = format!("#/Downloads/{id}");
+    insert_notice(db, user, &format!("download-{id}"), (title, None, Some(&url)), Some(("_download", id)), None, &crate::now())?;
+    Ok(())
+}
+
+/// Store an in-app notification and queue it for each of the user's devices.
+pub(crate) fn enqueue(db: &Connection, user: &str, id: &str, message: (&str, Option<&str>, Option<&str>), record: Option<(&str, &str)>, automation: Option<&str>) -> Result<(), ApiErr> {
+    let now = crate::now();
+    let inserted = insert_notice(db, user, id, message, record, automation, &now)?;
     if inserted == 0 { return Ok(()); }
     let mut st = db.prepare("SELECT id FROM _push_subscriptions WHERE \"user\" = ?1").map_err(dberr)?;
     for s in st.query_map(params![user], |r| r.get::<_, String>(0)).map_err(dberr)? {
@@ -876,6 +894,58 @@ mod tests {
         let db = Connection::new(Box::new(crate::db::test_sqlite::Sqlite(rusqlite::Connection::open_in_memory().unwrap())));
         ensure(&db).unwrap();
         db
+    }
+
+    #[test]
+    fn download_notices_are_private_idempotent_and_in_app_only() {
+        let mut app = App { db: batch_db(), contract: json!({}), contract_path: String::new(), throttle: Default::default(), files: None };
+        let owner = Actor { name: "maya".into(), scope: crate::auth::Scope::Use, all_data: false, ..crate::auth::dev_actor() };
+        let admin = crate::auth::dev_actor();
+        let key = Actor { key: true, ..owner.clone() };
+        app.db.execute("INSERT INTO _push_subscriptions (id, \"user\", endpoint, p256dh, auth) VALUES ('browser', 'maya', 'test', 'test', 'test')", params![]).unwrap();
+        download_notice(&app.db, "maya", "abc", true).unwrap();
+        download_notice(&app.db, "maya", "abc", true).unwrap();
+        download_notice(&app.db, "maya", "def", false).unwrap();
+        let inbox = "/api/v1/notifications?group=1&unread=1";
+        let (_, page) = crate::route(&mut app, &owner, "GET", inbox, "").unwrap();
+        assert_eq!(page["unread"], 2);
+        let rows = page["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (job, title) in [("abc", "Export ready"), ("def", "Export failed")] {
+            let row = rows.iter().find(|r| r["record_id"] == job).unwrap();
+            assert_eq!(row["title"], title);
+            assert!(row["body"].is_null());
+            assert_eq!(row["url"], format!("#/Downloads/{job}"));
+            assert_eq!(row["entity"], "_download");
+            assert_eq!(row["count"], 1);
+        }
+        for actor in [&admin, &key] {
+            let (_, other) = crate::route(&mut app, actor, "GET", inbox, "").unwrap();
+            assert_eq!(other["items"], json!([]));
+            assert_eq!(other["unread"], 0);
+        }
+        let read = "/api/v1/notifications/download-abc/read";
+        assert_eq!(crate::route(&mut app, &admin, "POST", read, "").unwrap_err().0, 404);
+        assert_eq!(crate::route(&mut app, &key, "POST", read, "").unwrap_err().0, 403);
+        assert_eq!(crate::route(&mut app, &owner, "POST", read, "").unwrap().1["unread"], 1);
+        download_notice(&app.db, "maya", "abc", true).unwrap();
+        assert_eq!(unread_count(&app.db, &owner).unwrap(), 1, "duplicate delivery preserves read status");
+        assert_eq!(app.db.query_row("SELECT COUNT(*) FROM _push_outbox", params![], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        on_delete(&app.db, "_download", "def").unwrap();
+        assert_eq!(unread_count(&app.db, &owner).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_rolled_back_download_has_no_notice() {
+        let db = batch_db();
+        let actor = crate::auth::dev_actor();
+        let result = db.transaction(|| -> Result<(), ApiErr> {
+            download_notice(&db, &actor.name, "abc", true)?;
+            assert_eq!(unread_count(&db, &actor).unwrap(), 1);
+            Err((409, "cancelled", "Cancelled".into(), None))
+        }).unwrap();
+        assert_eq!(result.unwrap_err().0, 409);
+        assert_eq!(unread_count(&db, &actor).unwrap(), 0);
     }
 
     #[test]

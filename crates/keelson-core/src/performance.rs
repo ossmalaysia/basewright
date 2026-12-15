@@ -8,7 +8,7 @@ pub const SCREEN_BODY_LIMIT: usize = 16 * 1024;
 pub const SCREEN_BATCH_LIMIT: usize = 20;
 const PAGES: &[&str] = &[
     "Summaries", "Changes", "Contract", "Workflows", "Tests", "Automations", "Assets", "Connect",
-    "Settings", "Backups", "Performance", "Connectors", "Calendars", "Remote", "Notifications", "Approvals", "Files", "Audit",
+    "Settings", "Backups", "Performance", "Connectors", "Calendars", "Remote", "Notifications", "Downloads", "Approvals", "Files", "Audit",
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -250,7 +250,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
                 Some(ent) => Label::new(format!("MCP {name} {ent}"), "mcp", Some(ent)),
                 None => Label::new(format!("MCP {name}"), "mcp", None),
             }),
-            "list_views" | "run_view" | "describe_app" | "describe_workflows" | "search_records" | "list_notifications"
+            "list_exports" | "run_export" | "list_views" | "run_view" | "describe_app" | "describe_workflows" | "search_records" | "list_notifications"
             | "mark_notifications_read" | "clear_notifications" | "send_test_notification" | "batch_records" | "upload_file"
             | "create_upload_link" | "read_file" | "list_assets" | "backup_status" | "connector_status"
             | "get_contract" | "validate_change" | "propose_change" | "check_access" | "list_changes" | "get_change"
@@ -292,6 +292,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
         ("GET", ["records", ent, _, part @ ("related" | "create_from" | "email")])
         | ("POST", ["records", ent, _, part @ "merge"]) if entity(ent) => (format!("records/{ent}/:id/{part}"), "rest", Some(*ent)),
         ("GET", ["records", ent, _, part @ ("related" | "create_from"), _]) if entity(ent) => (format!("records/{ent}/:id/{part}/:id"), "rest", Some(*ent)),
+        ("POST", ["exports", name]) if contract["exports"].get(name).is_some() => (format!("exports/{name}"), "export", None),
         ("GET", ["views", name]) if contract["views"].get(name).is_some() => (format!("views/{name}"), "view", None),
         ("GET", [route @ ("explain" | "documents"), ent, _]) if entity(ent) => (format!("{route}/{ent}/:id"), "rest", Some(*ent)),
         ("GET", ["documents", ent, _, _]) if entity(ent) => (format!("documents/{ent}/:id/:id"), "rest", Some(*ent)),
@@ -311,7 +312,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
         ("POST", ["calendars", "events", _, "resolve"]) => ("calendars/events/:id/resolve".into(), "rest", None),
         ("GET", [route @ ("whoami" | "templates" | "remote-access" | "connectors" | "backups" | "notifications"
             | "files" | "search" | "inbox" | "sequences" | "users" | "people" | "automations" | "tests" | "access" | "keys"
-            | "meta" | "openapi.json" | "assets" | "documents" | "contract" | "changes" | "versions" | "views" | "audit")])
+            | "meta" | "openapi.json" | "assets" | "documents" | "contract" | "changes" | "versions" | "downloads" | "exports" | "views" | "audit")])
         | ("POST", [route @ ("uploads" | "files" | "batch" | "users" | "keys" | "workspace" | "changes" | "summarize")]) => ((*route).into(), "rest", None),
         ("GET", [route @ "auth", action @ "state"] | [route @ "dev", action @ "status"] | [route @ "connectors", action @ "jobs"]
             | [route @ "push", action @ "key"] | [route @ "automations", action @ "runs"] | [route @ "remote-access", action @ "login"])
@@ -320,10 +321,11 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
             | [route @ "tests", action @ "run"] | [route @ "account", action @ "password"] | [route @ "changes", action @ "validate"]
             | [route @ "remote-access", action @ ("login" | "named" | "quick" | "off" | "token")])
         | ("DELETE", [route @ "push", action @ "subscriptions"]) | ("PUT", [route @ "backups", action @ "settings"]) => (format!("{route}/{action}"), "rest", None),
-        ("GET", [route @ ("assets" | "files" | "changes" | "tests"), _]) | ("PUT", [route @ ("assets" | "tests"), _])
+        ("GET", [route @ ("assets" | "files" | "changes" | "tests" | "downloads"), _]) | ("PUT", [route @ ("assets" | "tests"), _])
         | ("PUT" | "POST", [route @ "uploads", _])
         | ("DELETE", [route @ ("users" | "keys" | "tests"), _]) => (format!("{route}/:id"), "rest", None),
-        ("POST", [route @ "users", _, action @ ("role" | "roles" | "password")]
+        ("POST", [route @ "users", _, action @ ("role" | "roles" | "password" | "reactivate")]
+            | [route @ "downloads", _, action @ ("cancel" | "retry")]
             | [route @ "automations", _, action @ ("try" | "existing")]
             | [route @ "notifications", _, action @ ("read" | "clear")]
             | [route @ "assets", _, action @ "restore"] | [route @ "tests", _, action @ "run"]

@@ -64,6 +64,11 @@ c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for 
 c, r = http("POST", "/api/v1/workspace", {"template": "crm"}); check("workspace created from the CRM template", c == 201, str(r)[:200])
 c, r = http("POST", "/api/v1/workspace", {"template": "empty"}); check("workspace not overwritten", c == 409)
 
+c, r = http("GET", "/api/v1/meta")
+check("first admin session reads the workspace with background exports off", c == 200 and r.get("background_exports") is False)
+c, r = http("GET", "/api/v1/downloads")
+check("the native download queue is unavailable on Workers", c == 404)
+
 # records and rules
 c, co = http("POST", "/api/v1/records/Company", {"name": "Acme Sdn Bhd"}); check("create a record", c == 201 and co["id"], str(co))
 c, deal = http("POST", "/api/v1/records/Deal", {"title": "Server refresh", "company": co["id"], "amount": 60000, "probability": 40})

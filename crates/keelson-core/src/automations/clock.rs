@@ -8,7 +8,7 @@
 //!   do: [ { move: expire } ]
 //! sla_escalate:
 //!   run_as: ops_bot
-//!   every: hourly                   # hourly | daily at HH:MM | weekly on <day> at HH:MM
+//!   every: hourly                   # hourly | daily at HH:MM | weekly on <day> at HH:MM | monthly on <1-31|last> at HH:MM
 //!   for: { entity: Job, where: "status == 'Open' and hours_between(opened_at, now()) > 24" }
 //!   do: [ { move: escalate } ]
 //! ```
@@ -88,45 +88,85 @@ pub fn moment(v: &Value, tz_min: i32) -> Option<i64> {
     Some(day(&utc)? * DAY + n(11..13)? * HOUR + n(14..16)? * MINUTE + n(17..19)? * 1000)
 }
 
-/// A schedule: slots every `period` ms, at `anchor` ms past the local epoch.
+/// Schedules are in workspace-local time. A month has a variable length,
+/// unlike the fixed periods for hourly, daily and weekly schedules.
 #[derive(Debug, PartialEq)]
-pub struct Every {
-    pub period: i64,
-    pub anchor: i64,
+pub enum Every {
+    Fixed { period: i64, anchor: i64 },
+    Monthly { day: i64, at: i64 },
 }
 
 const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 
 fn clock_time(s: &str) -> Option<i64> {
     let (h, m) = s.trim().split_once(':')?;
+    if h.len() != 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|c| c.is_ascii_digit()) {
+        return None;
+    }
     let (h, m) = (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?);
-    ((0..24).contains(&h) && (0..60).contains(&m) && s.trim().len() == 5).then_some(h * HOUR + m * MINUTE)
+    (h < 24 && m < 60).then_some(h * HOUR + m * MINUTE)
 }
 
-/// `hourly`, `daily at 09:00`, `weekly on monday at 08:30`.
+/// `hourly`, `daily at 09:00`, `weekly on monday at 08:30`,
+/// `monthly on 1 at 09:00` or `monthly on last at 09:00`.
 pub fn parse_every(s: &str) -> Option<Every> {
     let s = s.trim().to_lowercase();
     if s == "hourly" {
-        return Some(Every { period: HOUR, anchor: 0 });
+        return Some(Every::Fixed { period: HOUR, anchor: 0 });
     }
     if let Some(t) = s.strip_prefix("daily at ") {
-        return Some(Every { period: DAY, anchor: clock_time(t)? });
+        return Some(Every::Fixed { period: DAY, anchor: clock_time(t)? });
+    }
+    if let Some(rest) = s.strip_prefix("monthly on ") {
+        let (day, t) = rest.split_once(" at ")?;
+        let day = match day.trim() {
+            "last" => 31,
+            n if n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()) => n.parse::<i64>().ok().filter(|n| (1..=31).contains(n))?,
+            _ => return None,
+        };
+        return Some(Every::Monthly { day, at: clock_time(t)? });
     }
     let rest = s.strip_prefix("weekly on ")?;
     let (day, t) = rest.split_once(" at ")?;
     let d = DAYS.iter().position(|x| *x == day.trim() || x[..3] == *day.trim())? as i64;
     // 1970-01-01 was a Thursday: the first Monday is day 4
-    Some(Every { period: 7 * DAY, anchor: ((4 + d) % 7) * DAY + clock_time(t)? })
+    Some(Every::Fixed { period: 7 * DAY, anchor: ((4 + d) % 7) * DAY + clock_time(t)? })
+}
+
+/// Slot at or before now and the one strictly after it. Clamp to the last
+/// day for a short month, always starting again from the requested day.
+fn monthly_slots(local_now: i64, day: i64, at: i64) -> (i64, i64) {
+    use keelson_expr::time::{civil_from_days, days_from_civil, month_days};
+    let (year, month, _) = civil_from_days(local_now.div_euclid(DAY));
+    let current = year * 12 + month - 1;
+    let slot = |index: i64| {
+        let y = index.div_euclid(12);
+        let m = index.rem_euclid(12) + 1;
+        days_from_civil(y, m, day.min(month_days(y, m))) * DAY + at
+    };
+    let this = slot(current);
+    if local_now < this {
+        (slot(current - 1), this)
+    } else {
+        (this, slot(current + 1))
+    }
 }
 
 impl Every {
     /// The latest slot at or before `now`, in ms since 1970.
     pub fn latest(&self, now: i64, tz_min: i32) -> i64 {
         let off = tz_min as i64 * MINUTE;
-        (now + off - self.anchor).div_euclid(self.period) * self.period + self.anchor - off
+        match *self {
+            Every::Fixed { period, anchor } => (now + off - anchor).div_euclid(period) * period + anchor - off,
+            Every::Monthly { day, at } => monthly_slots(now + off, day, at).0 - off,
+        }
     }
     pub fn next(&self, now: i64, tz_min: i32) -> i64 {
-        self.latest(now, tz_min) + self.period
+        let off = tz_min as i64 * MINUTE;
+        match *self {
+            Every::Fixed { period, .. } => self.latest(now, tz_min) + period,
+            Every::Monthly { day, at } => monthly_slots(now + off, day, at).1 - off,
+        }
     }
 }
 

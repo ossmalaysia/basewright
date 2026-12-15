@@ -191,8 +191,36 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
     }
     let obj = json!({"type": "object"});
     paths.insert("/api/v1/summarize".into(), json!({"post": {"operationId":"summarize", "tags":["views"], "description":"Ad-hoc summary of readable records (use scope). Prefer a named view. Never mix currencies; report _empty. Each row includes list_filter. The 20,000 record cap applies.", "requestBody":{"required":true,"content":{"application/json":{"schema":crate::views::summarize_schema()}}}, "responses":{"200":ok_json(obj.clone()),"400":err.clone(),"404":err.clone(),"422":err.clone()}}}));
+    paths.insert("/api/v1/exports".into(), json!({"get": {
+        "operationId":"listExports", "tags":["exports"], "description":"List available named exports and their accepted exact filters.",
+        "responses":{"200":ok_json(json!({"type":"object","properties":{"items":{"type":"array","items":obj.clone()}}}))}
+    }}));
+    paths.insert("/api/v1/exports/{name}".into(), json!({"post": {
+        "operationId":"runExport", "tags":["exports"], "description":"Export readable rows as UTF-8 text or base64 XLSX. Send only declared exact filters in the request body. A queued export returns 202 with a job id. Successful exports are audited.",
+        "parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],
+        "requestBody":{"content":{"application/json":{"schema":obj.clone()}}},
+        "responses":{"200":ok_json(json!({"type":"object","properties":{
+            "filename":{"type":"string"},"mime":{"type":"string"},"rows":{"type":"integer"},
+            "content":{"type":"string"},"encoding":{"enum":["utf-8","base64"]},"sha256":{"type":"string"}
+        }})),"202":ok_json(obj.clone()),"400":err.clone(),"404":err.clone(),"409":err.clone(),"422":err.clone(),"429":err.clone()}
+    }}));
+    paths.insert("/api/v1/downloads".into(), json!({"get":{
+        "operationId":"listDownloads", "tags":["exports"], "description":"List the signed-in account's recent jobs and available exports.",
+        "responses":{"200":ok_json(obj.clone()),"404":err.clone()}
+    }}));
+    let job_id = json!([{"name":"id","in":"path","required":true,"schema":{"type":"string"}}]);
+    paths.insert("/api/v1/downloads/{id}".into(), json!({"get":{
+        "operationId":"getDownload", "tags":["exports"], "description":"Retrieve a ready file after checking ownership, access and expiry.",
+        "parameters":job_id,"responses":{"200":ok_json(obj.clone()),"404":err.clone(),"409":err.clone()}
+    }}));
+    for (action, operation, code) in [("cancel","cancelDownload","200"), ("retry","retryDownload","202")] {
+        paths.insert(format!("/api/v1/downloads/{{id}}/{action}"), json!({"post":{
+            "operationId":operation, "tags":["exports"], "parameters":job_id,
+            "responses":{(code):ok_json(obj.clone()),"404":err.clone(),"409":err.clone(),"429":err.clone()}
+        }}));
+    }
     paths.insert("/api/v1/views".into(), json!({"get": {"operationId": "listViews", "tags": ["views"], "description": "Readable named summaries and calendars (use scope). Prefer a view when one fits; state its description/where and never add different currencies.", "responses": {"200": ok_json(json!({"type": "object", "properties": {"items": {"type": "array", "items": obj.clone()}}}))}}}));
-    paths.insert("/api/v1/views/{name}".into(), json!({"get": {"operationId": "runView", "tags": ["views"], "description": "Run a named summary or calendar over readable records. Exact query filters must be declared by the view. Calendars take both from and to as inclusive YYYY-MM-DD dates and default to the current local month when omitted. For summaries, group.<entry> for every group_by entry returns up to 500 matching record ids; JSON scalar values preserve null, bool and number types. _empty counts records without a value. More than 20,000 source records is refused: narrow with from/to.", "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "from", "in": "query", "schema": {"type": "string"}}, {"name": "to", "in": "query", "schema": {"type": "string"}}], "responses": {"200": ok_json(obj.clone()), "400": err.clone(), "404": err.clone(), "422": err.clone()}}}));
+    paths.insert("/api/v1/views/{name}".into(), json!({"get": {"operationId": "runView", "tags": ["views"], "description": "Run a named summary or calendar over readable records. Exact query filters must be declared by the view. Calendars take both from and to as inclusive YYYY-MM-DD dates and default to the current local month when omitted. Calendars return records (total matches), offset and next_offset if further rows exist. Repeat the same query with offset set to next_offset. For summaries, group.<entry> for every group_by entry returns up to 500 matching record ids; JSON scalar values preserve null, bool and number types. _empty counts records without a value. More than 20,000 source records is refused: narrow with from/to.", "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "from", "in": "query", "schema": {"type": "string"}}, {"name": "to", "in": "query", "schema": {"type": "string"}}, {"name": "offset", "in": "query", "description": "Calendar rows to skip", "schema": {"type": "integer", "minimum": 0, "maximum": crate::views::RECORD_CAP, "default": 0}}], "responses": {"200": ok_json(obj.clone()), "400": err.clone(), "404": err.clone(), "422": err.clone()}}}));
     let rel_params = json!([{"name": "entity", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}]);
     paths.insert("/api/v1/records/{entity}/{id}/related".into(), json!({"get": {"operationId": "relatedSections", "tags": ["related"], "description": "The first rows of every related section of this record that the caller may see (the entity's `related`), each with name, title, kind, items and total. 404 when the caller may not read the record.", "parameters": rel_params, "responses": {"200": ok_json(json!({"type": "object", "properties": {"entity": {"type": "string"}, "id": {"type": "string"}, "sections": {"type": "array", "items": obj.clone()}}})), "404": err.clone()}}}));
     let mut one = rel_params.as_array().cloned().unwrap_or_default();
@@ -225,9 +253,10 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
         "inputs": {"type": "array", "items": input}, "needs_input": {"type": "boolean"}}});
     paths.insert("/api/v1/inbox".into(), json!({
         "get": {"operationId": "inbox", "tags": ["approvals"],
-            "description": "The caller's approval inbox: every record, of every entity, in a state an approval move (`approval: true` on a transition) leaves, on which the caller may make at least one such move right now (read and update access, the move's roles, guard, invariants and locks, checked as the save would). A guard that reads the move's inputs is not evaluated; that decision has needs_input: true. Newest waiting first (waiting_since: the record's last change). Bounded: only entities with approval moves the caller's roles allow, at most 200 records read per entity; truncated is true when more may exist. Make a decision with PATCH /api/v1/records/{Entity}/{id}: { <field>: <to>, ...inputs, version }.",
+            "description": "The caller's approval inbox: every record, of every entity, in a state an approval move (`approval: true` on a transition) leaves, on which the caller may make at least one such move right now (read and update access, the move's roles, guard, invariants and locks, checked as the save would). A guard that reads the move's inputs is not evaluated; that decision has needs_input: true. Newest waiting first (waiting_since: the record's last change). Bounded: only entities with approval moves the caller's roles allow, up to 200 candidates checked across entities. count covers the scanned window. Pass next_cursor as cursor to continue, even when items is empty. Make a decision with PATCH /api/v1/records/{Entity}/{id}: { <field>: <to>, ...inputs, version }.",
             "parameters": [
                 {"name": "limit", "in": "query", "required": false, "description": "default 50, at most 200", "schema": {"type": "integer"}},
+                {"name": "cursor", "in": "query", "required": false, "description": "next_cursor from the previous page with the same filters", "schema": {"type": "string"}},
                 {"name": "entity", "in": "query", "required": false, "description": "only this entity (repeatable)", "schema": {"type": "string"}}],
             "responses": {"200": ok_json(json!({"type": "object", "properties": {
                 "items": {"type": "array", "items": {"type": "object", "properties": {
@@ -235,7 +264,7 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
                     "subject": {"type": ["string", "null"], "description": "Visible email subject on sending entities"},
                     "state": {"type": "string"}, "waiting_since": {"type": "string"}, "summary": {"type": "object"},
                     "decisions": {"type": "array", "items": decision}}}},
-                "count": {"type": "integer"}, "truncated": {"type": "boolean"}, "can_approve": {"type": "boolean"},
+                "count": {"type": "integer"}, "truncated": {"type": "boolean"}, "next_cursor": {"type": "string"}, "can_approve": {"type": "boolean"},
                 "_labels": {"type": "object", "description": "{ Entity: { id: name } }"}}})), "400": err.clone(), "404": err.clone()}},
     }));
     let obj = json!({"type": "object"});

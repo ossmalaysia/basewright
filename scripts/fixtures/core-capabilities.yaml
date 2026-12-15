@@ -1,0 +1,69 @@
+keelson: 1
+app: { name: checks, title: Core checks }
+roles:
+  operator: { title: Operator }
+entities:
+  Window:
+    label: resource
+    fields:
+      resource: { type: text, required: true }
+      begins: { type: date, required: true }
+      ends: { type: date, required: true }
+      status: { type: enum, values: [Open, Closed], default: Open }
+    computed:
+      days: { type: number, expr: "working_days(begins, ends, ['mon','tue','wed','thu','fri'], ['2026-01-05'])" }
+      units: { type: number, expr: "round_ratio(days, step_value(begins, [['2025-01-01', 10], ['2026-01-01', 15]]), 2, 'half_even')" }
+    no_overlap:
+      - { start: begins, end: ends, group_by: [resource], states: [Open] }
+    lifecycle:
+      field: status
+      initial: Open
+      states: [Open, Closed]
+      transitions:
+        - { name: close, from: [Open], to: Closed, roles: [operator], approval: true }
+    access:
+      - { roles: [operator], allow: [read, create, update] }
+  Membership:
+    fields:
+      account: { type: user, required: true, unique: true }
+      status: { type: enum, values: [Active, Inactive], default: Active }
+    lifecycle:
+      field: status
+      initial: Active
+      states: [Active, Inactive]
+      transitions:
+        - { name: deactivate, from: [Active], to: Inactive, roles: [operator], suspend_user: account }
+    access:
+      - { roles: [operator], allow: [read, update] }
+views:
+  timeline:
+    on: Window
+    layout: calendar
+    limit: 1
+    calendar: { date: begins, end: ends, label: [resource] }
+exports:
+  intervals:
+    title: Open windows
+    entity: Window
+    format: csv
+    filters: [resource]
+    where: "status == 'Open'"
+    roles: [operator]
+    columns: [{field: resource, label: Resource}, {field: days, label: Days}, {field: units, label: Units}]
+  workbook:
+    title: Windows
+    entity: Window
+    format: xlsx
+    roles: [operator]
+    columns: [{field: resource, label: Resource}, {field: days, label: Days}]
+  background_windows:
+    title: Window history
+    entity: Window
+    format: csv
+    roles: [operator]
+    execution: background
+    placement: [downloads]
+    retention: 1h
+    notify: true
+    filters: [resource]
+    columns: [{field: resource, label: Resource}, {field: days, label: Days}]

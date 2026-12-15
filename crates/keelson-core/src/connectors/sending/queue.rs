@@ -637,6 +637,7 @@ fn resend_one(app: &App, entity: &str, edef: &Value, connector: &str, on: &Value
     crate::lookups::detach(&mut worked);
     let loader = crate::lookups::Loader::new(db, &app.contract);
     let _access = crate::documents::scope_template_write_access(&loader, owner)?;
+    crate::overlaps::enforce(db, entity, edef, worked.as_object().unwrap(), Some(&row.record))?;
     let before = crate::documents::templates_before_write(&loader, Some(owner))?;
     let n = db.execute(&format!("UPDATE \"{}\" SET data = ?1, version = version + 1, updated_at = ?2 WHERE id = ?3 AND version = ?4", entity),
         params![worked.to_string(), at, row.record, row.version + 1]).map_err(dberr)?;

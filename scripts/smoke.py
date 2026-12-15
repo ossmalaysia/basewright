@@ -106,7 +106,9 @@ check("login gives a session", st == 200 and "keelson_session=" in hd.get("set-c
 
 # --- setup mode: gallery, start from EMPTY workspace
 c, r = http("GET", "/api/v1/meta"); check("setup mode", c == 200 and r.get("setup") is True)
-c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"accounting", "crm", "empty", "wms"})
+c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"accounting", "crm", "empty", "hr", "wms"})
+check("the HR template is offered", any(t["id"] == "hr" and t["title"] == "Human Resources" and len(t["entities"]) == 6 for t in r["items"]), str(r))
+c, picture = http("GET", "/assets/template-hr.jpg"); check("HR gallery image served", c == 200 and picture[:2] == bytes([255, 216]))
 check("the warehouse template is offered", any(t["id"] == "wms" and t["title"] == "Warehouse" and len(t["entities"]) == 17 for t in r["items"]), str(r))
 check("the accounting template is offered", any(t["id"] == "accounting" and t["title"] == "Accounting" and len(t["entities"]) == 21 for t in r["items"]), str(r))
 c, r = http("GET", "/assets/icon.png"); check("icon served", c == 200 and r[1:4] == b"PNG")
@@ -1185,5 +1187,82 @@ check("a folder of CSV files imports and verifies with the same map", r.returnco
 r = cli("import", "--verify", "--from", legacy, "--contract", mig_contract, *csv_db, "--map", mig_map)
 check("verify against data that differs: FAIL, exit code 1", r.returncode == 1 and r.stdout.startswith("# Verify: FAIL"), r.stdout)
 
+# Reusable contract capabilities on a fresh authenticated server.
 srv.terminate()
+srv.wait(timeout=10)
+with tempfile.TemporaryDirectory(prefix="keelson-core-") as scratch:
+    import base64, hashlib, io, shutil, zipfile
+    from urllib.parse import quote
+    fixture = os.path.join(scratch, "contract.yaml")
+    shutil.copyfile(os.path.join(os.path.dirname(__file__), "fixtures", "core-capabilities.yaml"), fixture)
+    srv = start(["serve", "--contract", fixture, *dbargs("capabilities", os.path.join(scratch, "core.db")), "--port", str(PORT)], cwd=scratch)
+    check("core fixture launches", srv.poll() is None)
+    st, hd, _ = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "admin", "password": ADMIN_PW}), {"Content-Type": "application/json"})
+    check("core fixture admin", st in (200, 201), str(st))
+    cookie = hd["set-cookie"].split(";")[0]
+    operator, guest = person("operator", ["operator"]), person("guest", [])
+    window = "/api/v1/records/Window"
+    fields = {"resource": "A", "begins": "2026-01-02", "ends": "2026-01-05"}
+    c, a = http("POST", window, fields, session=operator)
+    check("custom working days and a dated integer ratio", c == 201 and a["days"] == 1 and a["units"] == 8, str(a))
+    c, r = http("POST", window, dict(fields, begins="2026-01-05", ends="2026-01-06"), session=operator)
+    check("partial overlap is rejected", c == 422 and r["error"]["code"] == "overlap", str(r))
+    c, b = http("POST", window, dict(fields, resource="B"), session=operator)
+    check("same dates in a different group", c == 201, str(b))
+    for path, cursor, param in [("/api/v1/views/timeline?from=2026-01-01&to=2026-01-31", "next_offset", "offset"),
+                                ("/api/v1/inbox?limit=1", "next_cursor", "cursor")]:
+        c, one = http("GET", path, session=operator)
+        check("page has continuation for " + path, c == 200 and cursor in one, str(one))
+        c, two = http("GET", path + "&" + param + "=" + quote(str(one[cursor]), safe=""), session=operator)
+        key = "rows" if param == "offset" else "items"
+        check("pages include each authorized record once for " + path, c == 200 and len(one[key]) == len(two[key]) == 1 and
+              {one[key][0]["id"], two[key][0]["id"]} == {a["id"], b["id"]} and not two.get(cursor), str(two))
+    c, r = http("GET", "/api/v1/meta", session=guest)
+    check("no export metadata without read access", c == 200 and not r.get("exports"))
+    c, r = http("POST", "/api/v1/exports/intervals", {}, session=guest)
+    check("direct export also checks permissions", c in (403, 404), str(r))
+    c, r = http("POST", "/api/v1/exports/intervals", {"resource": "A"}, session=operator)
+    check("filtered CSV uses declared columns and digest", c == 200 and r["rows"] == 1 and
+          r["content"] == '"Resource","Days","Units"\r\n"A","1","8"\r\n' and
+          hashlib.sha256(r["content"].encode()).hexdigest() == r["sha256"], str(r))
+    c, r = http("POST", "/api/v1/exports/workbook", {}, session=operator)
+    check("workbook uses binary encoding", c == 200 and r["encoding"] == "base64" and r["rows"] == 2, str(c))
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(r["content"], validate=True))) as book:
+        check("workbook contains a valid worksheet archive", book.testzip() is None and b"Resource" in book.read("xl/worksheets/sheet1.xml"))
+    downloads = "/api/v1/downloads"
+    c, history = http("GET", downloads, session=operator)
+    check("background exports are available to authorized users", c == 200 and not history["items"] and
+          any(item["name"] == "background_windows" for item in history["available"]), str(history))
+    c, queued = http("POST", "/api/v1/exports/background_windows", {"resource": "B"}, session=operator)
+    check("background request queues without returning bytes", c == 202 and queued["status"] == "queued" and "content" not in queued, str(queued))
+    file_path = downloads + "/" + queued["id"]
+    for _ in range(150):
+        c, history = http("GET", downloads, session=operator)
+        if c != 200 or not history["items"] or history["items"][0]["status"] not in ("queued", "running"):
+            break
+        time.sleep(.1)
+    check("background worker publishes only metadata in history", c == 200 and len(history["items"]) == 1 and
+          history["items"][0]["status"] == "ready" and "content" not in history["items"][0], str(history))
+    c, file = http("GET", file_path, session=operator)
+    check("owner retrieves the filtered background export", c == 200 and file["content"] == '"Resource","Days"\r\n"B","1"\r\n' and
+          hashlib.sha256(file["content"].encode()).hexdigest() == file["sha256"], str(file))
+    check("background files stay private even from other admins", http("GET", file_path)[0] == 404 and
+          http("GET", file_path, session=guest)[0] == 404 and not http("GET", downloads)[1]["items"])
+    c, notices = http("GET", "/api/v1/notifications", session=operator)
+    check("completion notice links to the job exactly once", c == 200 and
+          sum(n.get("entity") == "_download" and n.get("record_id") == queued["id"] for n in notices["items"]) == 1, str(notices))
+    c, membership = http("POST", "/api/v1/records/Membership", {"account": "guest"})
+    check("admin links an account", c == 201, str(membership))
+    c, r = http("PATCH", "/api/v1/records/Membership/" + membership["id"], {"status": "Inactive"}, session=operator)
+    check("authorized transition suspends a linked account", c == 200, str(r))
+    check("old session is invalidated", http("GET", "/api/v1/whoami", session=guest)[0] == 401)
+    creds = {"name": "guest", "password": "guest long password"}
+    check("fresh login denied until reactivation", http("POST", "/api/v1/auth/login", creds, anon=True)[0] in (401, 403))
+    check("operator cannot reactivate", http("POST", "/api/v1/users/guest/reactivate", {}, session=operator)[0] == 403)
+    check("admin can reactivate", http("POST", "/api/v1/users/guest/reactivate", {})[0] == 200)
+    check("reactivation requires a new sign-in", http("GET", "/api/v1/whoami", session=guest)[0] == 401 and
+          http("POST", "/api/v1/auth/login", creds, anon=True)[0] == 200)
+    srv.terminate()
+    srv.wait(timeout=10)
+
 print(f"\nall {passed} checks passed" + (" on PostgreSQL" if PG else ""))

@@ -752,7 +752,7 @@ fn adding_a_date_automation_arms_only_what_is_still_to_come() {
 
 #[test]
 fn schedule_slots_are_worked_out_in_app_time() {
-    assert_eq!(parse_every("hourly"), Some(Every { period: 3_600_000, anchor: 0 }));
+    assert_eq!(parse_every("hourly"), Some(Every::Fixed { period: 3_600_000, anchor: 0 }));
     assert!(parse_every("weekly on Mon at 08:30").is_some());
     for bad in ["daily at 9:00", "daily at 24:00", "every day", "weekly on funday at 08:00", "weekly at 08:00"] {
         assert!(parse_every(bad).is_none(), "{bad}");
@@ -766,6 +766,48 @@ fn schedule_slots_are_worked_out_in_app_time() {
     assert_eq!(slot("weekly on tuesday at 08:30"), "2026-12-01T00:30:00.000Z");
     assert_eq!(slot("weekly on wednesday at 08:30"), "2026-11-25T00:30:00.000Z");
     assert_eq!(keelson_core::iso(parse_every("daily at 09:00").unwrap().next(now, 480) as u64), "2026-12-01T01:00:00.000Z");
+}
+
+#[test]
+fn monthly_slots_clamp_in_short_months_and_recover_in_march() {
+    for bad in ["monthly on 0 at 09:00", "monthly on 32 at 09:00", "monthly on first at 09:00", "monthly on last at 9:00",
+                "monthly on last at 24:00", "monthly on +1 at 09:00", "monthly on 1 at 01:+2", "monthly on 1 at 000:1"] {
+        assert!(parse_every(bad).is_none(), "{bad}");
+    }
+    let last = parse_every("monthly on last at 09:00").unwrap();
+    assert_eq!(last, parse_every("monthly on 31 at 09:00").unwrap());
+    let feb = at("2024-02-29T01:00:00Z") as i64;
+    assert_eq!(last.latest(feb - 1, 480), at("2024-01-31T01:00:00Z") as i64);
+    assert_eq!(last.next(feb - 1, 480), feb);
+    assert_eq!(last.latest(feb, 480), feb);
+    assert_eq!(last.next(feb, 480), at("2024-03-31T01:00:00Z") as i64);
+    let thirtieth = parse_every("monthly on 30 at 22:00").unwrap();
+    let feb = at("2025-03-01T03:00:00Z") as i64; // 28 February at UTC-05:00
+    assert_eq!(thirtieth.latest(feb, -300), feb);
+    assert_eq!(thirtieth.next(feb, -300), at("2025-03-31T03:00:00Z") as i64);
+    let first = parse_every("monthly on 1 at 00:00").unwrap();
+    let jan = at("2025-12-31T16:00:00Z") as i64;
+    assert_eq!(first.latest(jan - 1, 480), at("2025-11-30T16:00:00Z") as i64);
+    assert_eq!(first.next(jan - 1, 480), jan);
+    assert_eq!(first.latest(jan, 480), jan);
+}
+
+#[test]
+fn a_monthly_schedule_queues_once_and_catches_up_only_the_latest_slot() {
+    let app = app_at("2026-12-15T10:00:00+08:00", &SLA_HOURLY.replace("hourly", "monthly on last at 09:00"));
+    let job = id(&post(&app, "Job", json!({"title": "Inspection", "status": "Open"})));
+    assert_eq!(run(&app), 0);
+    assert_eq!(automations::next_due(&app.db, &app.contract), Some(at("2026-12-31T09:00:00+08:00")));
+    set_time(Some(at("2026-12-31T09:00:00+08:00")));
+    assert_eq!(run(&app), 1);
+    assert_eq!(run(&app), 0);
+    assert_eq!(automations::next_due(&app.db, &app.contract), Some(at("2027-01-31T09:00:00+08:00")));
+    set_time(Some(at("2027-03-01T11:00:00+08:00")));
+    assert_eq!(run(&app), 1);
+    assert_eq!(run(&app), 0);
+    assert_eq!(get(&app, "Job", &job)["escalations"], 2);
+    assert_eq!(automations::next_due(&app.db, &app.contract), Some(at("2027-03-31T09:00:00+08:00")));
+    set_time(None);
 }
 
 const SLA_HOURLY: &str = r#"

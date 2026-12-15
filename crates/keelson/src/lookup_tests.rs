@@ -354,3 +354,36 @@ entities:
     let errs = changes::parse_and_check(yaml).err().unwrap_or_default().join("\n");
     assert!(errs.contains("`shout` is worked out through a link"), "{}", errs);
 }
+
+#[test]
+fn working_days_reads_a_linked_calendar_and_allows_empty_exception_fields() {
+    let (db, c) = setup(r#"
+app: { name: booking, timezone: "+08:00" }
+entities:
+  WorkCalendar:
+    fields:
+      weekdays: { type: text, required: true, default: "mon,tue,wed,thu,fri" }
+      holidays: { type: text }
+      extra_dates: { type: text }
+    invariants:
+      - { id: valid_schedule, expr: "working_days('2000-01-01', '2000-01-01', weekdays, holidays, extra_dates) != null", message: "Invalid schedule" }
+  Booking:
+    fields:
+      calendar: { type: ref, entity: WorkCalendar, required: true }
+      starts_on: { type: date, required: true }
+      ends_on: { type: date, required: true }
+    computed:
+      days: { type: number, expr: "working_days(starts_on, ends_on, calendar.weekdays, calendar.holidays, calendar.extra_dates)" }
+    invariants:
+      - { id: valid_dates, expr: "starts_on <= ends_on && days != null && days > 0", message: "Include a working day" }
+"#);
+    let calendar = call(&db, &c, "POST", "records/WorkCalendar", json!({})).unwrap();
+    let path = format!("records/WorkCalendar/{}", id(&calendar));
+    let book = |a: &str, b: &str| call(&db, &c, "POST", "records/Booking", json!({"calendar": id(&calendar), "starts_on":a, "ends_on":b}));
+    assert_eq!(book("2026-04-10", "2026-04-13").unwrap()["days"], 2);
+    assert_eq!(book("2026-04-11", "2026-04-11").unwrap_err().0, 422);
+    call(&db, &c, "PATCH", &path, json!({"holidays":"2026-04-13", "extra_dates":"2026-04-11"})).unwrap();
+    assert_eq!(book("2026-04-11", "2026-04-11").unwrap()["days"], 1);
+    assert_eq!(book("2026-04-13", "2026-04-13").unwrap_err().0, 422);
+    assert_eq!(call(&db, &c, "PATCH", &path, json!({"holidays":"bad date"})).unwrap_err().0, 422);
+}

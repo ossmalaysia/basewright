@@ -129,7 +129,7 @@ fn types(contract: &Value, edef: &Value, expr: &Expr) -> Vec<&'static str> {
             "now" => "datetime",
             "starts_with" | "contains" | "matches" | "is_email" => "bool",
             "trim" | "lower" | "upper" | "domain" | "labelled" => "text",
-            "abs" | "round" | "len" | "days_between" | "hours_between" | "addresses" => "other",
+            "abs" | "round" | "len" | "days_between" | "working_days" | "hours_between" | "addresses" => "other",
             _ => "unknown",
         },
         Kind::Bin(..) => "unknown",

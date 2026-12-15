@@ -670,6 +670,42 @@ a `ref` to its parent, then:
   Moves from an existing record only; not on the
   Cloudflare Worker (`409 creates_unavailable`: use a batch there).
 
+### Named file exports
+
+Top-level `exports` defines audited downloads on entity lists and in Downloads. Each export
+needs an `entity`, a `format` (`csv`, `tsv`, `xlsx`, `fixed`, `json` or `xml`)
+and ordered `columns`. A column can name an own scalar field, a computed
+field, or a stored field one link away. Fixed text requires a byte `width`
+per column. Set `required: true` to reject blank values. Use optional
+`roles`, `where`, `sort` and exact `filters` to narrow the selection.
+Record and field access remain in force.
+
+```yaml
+exports:
+  active_items:
+    entity: Item
+    format: csv
+    filters: [group]
+    where: "enabled == true"
+    columns: [{ field: code, label: Code }, { field: group.title }]
+```
+
+Use `placement: [entity_list, downloads]` or either location alone. On native
+servers, direct sessions can queue files with `execution: background`.
+The default `auto` queues above 500 readable source rows where available.
+Use `immediate` to return the file directly. Queued files default to
+`retention: 7d` and `notify: true` for private in-app notices. HTTP 202
+returns a job ID. List the caller's jobs at `GET /api/v1/downloads` and
+retrieve a ready file at `GET /api/v1/downloads/{id}`. For a recurring
+export, add `schedule: {every: "daily at 09:00", run_as: reporter}` with
+an authorized account on a native production server.
+
+MCP provides `list_exports` and `run_export` with `name` and optional `filters`.
+REST provides `GET /api/v1/exports` and `POST /api/v1/exports/{name}` with
+exact filters in the JSON body. Decode `content` using `encoding` (`utf-8`
+or `base64` for XLSX) and check `sha256` against those bytes. Requests
+over 20,000 source rows or 16 MiB of output fail without a partial file.
+
 ### Views
 
 #### Summaries
@@ -1555,8 +1591,11 @@ tool:
   checked then. Runs the clock fires start at most 100 a minute per
   automation, so a backlog (or a schedule over thousands of records) drains
   over the following minutes.
-- **Schedules**: `every: hourly | daily at HH:MM | weekly on monday at
-  HH:MM` (app time) with `for: { entity, where }` instead of `when`. At each
+- **Schedules** use app time. Choose `every: hourly`, `daily at HH:MM`,
+  `weekly on monday at HH:MM`, `monthly on 1 at HH:MM` or `monthly on last at HH:MM`.
+  Monthly day numbers 1–31 use the month's last calendar day when shorter.
+  A schedule for day 30 returns to the 30th in March after February.
+  Supply `for: { entity, where }` instead of `when`. At each
   slot a run is queued for every record `where` holds for, and each runs on
   its own. A new schedule starts at its next slot; after downtime or a pause
   it runs once for the latest slot, not once per missed slot.
@@ -1834,8 +1873,8 @@ tool:
 Field names, numbers, strings in single quotes (`\n` is a line break, `\t` a tab, `\'` a
 quote), `null`, `+ - * / %`,
 `== != < <= > >=`, `&& || !`, `in [..]`, and these functions only:
-`abs round min max len coalesce trim lower upper starts_with contains matches`
-`if today now days_between hours_between add_days add_hours date`.
+`abs round round_ratio step_value min max len coalesce trim lower upper starts_with contains matches`
+`if today now days_between working_days hours_between add_days add_hours date`.
 A misspelt field, an unknown function or a wrong number of arguments to
 `if`, `matches` or a date function is rejected when the contract loads.
 
@@ -1895,6 +1934,19 @@ A misspelt field, an unknown function or a wrong number of arguments to
 - `days_between(a, b)`: whole days from `a` to `b` (negative if `b` is
   earlier); a datetime counts by its date in the workspace time zone.
   `days_between(due, today()) > 30`.
+- `round_ratio(units, multiplier, divisor, 'half_even')` takes safe integers
+  and rounds once after an exact product and division. Use a positive
+  divisor. Other modes are `half_away`, `floor`, `ceil` and `truncate`.
+- `step_value(key, [[0,100],[10,125]])` picks the value for the greatest
+  threshold at or below the key. Use strictly increasing numbers or
+  YYYY-MM-DD dates. A key below the first threshold gives null.
+- `working_days(a, b)` counts Monday to Friday including both local dates.
+  A reversed range gives zero. Override weekdays, closures and extra days
+  with `working_days(a, b, ['sun','mon','tue','wed','thu'], ['2026-04-13'], ['2026-04-11'])`.
+  Each option accepts a list or comma- or newline-separated text, including
+  linked fields such as `calendar.holidays`. Use three-letter weekday names
+  and local YYYY-MM-DD dates. A date in both exception sets is invalid.
+  Keep a calendar version per policy when past counts must stay fixed.
 - `hours_between(a, b)`: hours from `a` to `b`, may be fractional; a date
   counts as its midnight in the workspace time zone. SLA:
   `hours_between(opened_at, now()) > 8`.

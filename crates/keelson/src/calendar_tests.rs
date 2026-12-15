@@ -201,6 +201,7 @@ fn calendar_validation_and_summary_compatibility() {
             Some(json!("project.missing")),
             "calendar.label",
         ),
+        ("/filters", Some(json!(["offset"])), "offset is reserved"),
         ("/limit", Some(json!(0)), "limit must be 1..1000"),
         ("/limit", Some(json!(1001)), "limit must be 1..1000"),
         ("/limit", Some(json!(1.5)), "limit must be 1..1000"),
@@ -409,6 +410,86 @@ fn calendar_sorts_date_end_lane_label_and_id_before_limiting() {
     assert_eq!(out["records"], 5);
     assert_eq!(out["limit"], 2);
     assert_eq!(out["truncated"], true);
+    assert_eq!(out["offset"], 0);
+    assert_eq!(out["next_offset"], 2);
+
+    let second = run(&db, &c, &root(), json!({"offset": out["next_offset"]}));
+    assert_eq!(row_ids(&second), ["c-lane", "b-end"]);
+    assert_eq!(second["next_offset"], 4);
+
+    let last = run(&db, &c, &root(), json!({"offset": second["next_offset"]}));
+    assert_eq!(row_ids(&last), ["a-day"]);
+    assert_eq!(last["records"], 5);
+    assert_eq!(last["truncated"], false);
+    assert!(last.get("next_offset").is_none());
+}
+
+#[test]
+fn calendar_pages_past_one_thousand_on_one_day() {
+    let _reset = Reset;
+    let (db, mut c) = open(CONTRACT);
+    keelson_core::set_time(Some(CLOCK));
+    c["views"]["schedule"]["limit"] = json!(1000);
+    for i in (0..1080).rev() {
+        entry(&db, &format!("e{i:04}"), json!({}));
+    }
+    let first = run(&db, &c, &root(), json!({}));
+    assert_eq!(first["records"], 1080);
+    assert_eq!(first["next_offset"], 1000);
+    let last = run(&db, &c, &root(), json!({"offset": first["next_offset"]}));
+    assert_eq!(last["records"], 1080);
+    assert_eq!(last["offset"], 1000);
+    assert!(last.get("next_offset").is_none());
+    let mut ids = row_ids(&first);
+    ids.extend(row_ids(&last));
+    assert_eq!(ids, (0..1080).map(|i| format!("e{i:04}")).collect::<Vec<_>>());
+}
+
+#[test]
+fn calendar_pages_after_access_filters_where_and_overlap() {
+    let _reset = Reset;
+    let (db, mut c) = open(CONTRACT);
+    keelson_core::set_time(Some(CLOCK));
+    c["views"]["schedule"]["limit"] = json!(1);
+    entry(&db, "overlap", json!({"starts_at": "2026-11-29T08:00:00Z", "ends_at": STAMP}));
+    entry(&db, "hidden", json!({"owner": "b"}));
+    entry(&db, "filtered", json!({"kind": "VISIT"}));
+    entry(&db, "excluded", json!({"state": "CLOSED"}));
+    put(&db, "Job", "j", json!({"title": "Secret", "owner": "b"}));
+    entry(&db, "visible", json!({"project": "j"}));
+    let actor = who("a", &["staff"]);
+    let mut app = app(db, c);
+
+    let first = get(&mut app, &actor, "/api/v1/views/schedule?kind=CALL");
+    assert_eq!(first["records"], 2);
+    assert_eq!(row_ids(&first), ["overlap"]);
+    assert_eq!(first["next_offset"], 1);
+    let last = get(&mut app, &actor, "/api/v1/views/schedule?kind=CALL&offset=1");
+    let tool = mcp(&mut app, &actor, "run_view", json!({
+        "name": "schedule", "filters": {"kind": "CALL"}, "offset": 1
+    }));
+    assert_eq!(last, tool);
+    assert_eq!(last["filters_applied"], json!({"kind": "CALL"}));
+    assert_eq!(last["records"], 2);
+    assert_eq!(row_ids(&last), ["visible"]);
+    assert_eq!(last["rows"][0]["label"], "CALL");
+    assert!(last.get("next_offset").is_none());
+
+    let past = get(&mut app, &actor, "/api/v1/views/schedule?kind=CALL&offset=2");
+    assert_eq!(past["rows"], json!([]));
+    assert_eq!(past["records"], 2);
+    assert_eq!(past["truncated"], false);
+    assert!(past.get("next_offset").is_none());
+
+    for path in [
+        "/api/v1/views/schedule?offset=",
+        "/api/v1/views/schedule?offset=-1",
+        "/api/v1/views/schedule?offset=20001",
+        "/api/v1/views/totals?offset=1",
+    ] {
+        let err = keelson_core::route(&mut app, &actor, "GET", path, "").unwrap_err();
+        assert_eq!((err.0, err.1), (400, "bad_request"), "{path}");
+    }
 }
 
 #[test]
@@ -685,12 +766,23 @@ fn calendar_rest_mcp_and_contract_case() {
     assert!(cases::check(&app.contract, &case).is_empty());
     let result = cases::run(&app.contract, &case);
     assert_eq!(result["passed"], true, "{result}");
+
+    let mut paged = case;
+    paged["when"]["view"]["offset"] = json!(1);
+    paged["expect"]["view"]["rows"] = json!([]);
+    assert!(cases::check(&app.contract, &paged).is_empty());
+    let result = cases::run(&app.contract, &paged);
+    assert_eq!(result["passed"], true, "{result}");
 }
 
 #[test]
 fn calendar_contract_cases_check_the_same_bounds_and_group_as_the_view() {
     let (db, c) = open(CONTRACT);
     for args in [
+        json!({"offset": 0.5}),
+        json!({"offset": -1}),
+        json!({"offset": null}),
+        json!({"offset": true}),
         json!({"from": STAMP, "to": "2026-12-01"}),
         json!({"from": "2026-12-01"}),
         json!({"from": "2026-12-02", "to": "2026-12-01"}),

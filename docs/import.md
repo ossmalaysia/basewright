@@ -53,10 +53,9 @@ before and may have been worked on since (a top-up before a switch-over).
 
 A merge line needs an `id` and refuses `created_at` and `version`. It needs
 no `--replace`, and it fails (with nothing written) when there is no record
-with that id. As on every line, no rules run (no lifecycle check, no
-invariants, no automations); the value types, `unique` fields and numbers
-are checked against the whole record, and a number it sets raises its
-series. The audit log records `import merge: <fields>`.
+with that id. A merge skips lifecycle checks, invariants and automations.
+Keelson still checks types, `unique`, `no_overlap` and numbering against the
+whole record. A number it sets raises its series. The audit log records `import merge: <fields>`.
 
 ## What is kept, what is checked
 
@@ -64,11 +63,13 @@ Kept exactly as given: the id, timestamps and version, the lifecycle field (any
 state of the lifecycle), numbered fields, and `ref` values (they may point at
 records later in the file, or at none; see `--check-refs`).
 
-Checked: the entity exists; every field in `data` exists in the contract; each
+Keelson checks that the entity and each field in `data` exist. Each
 value has its field's type (text, number, `true`/`false`, a `YYYY-MM-DD` date,
 a datetime with a time zone, one of an enum's values, a valid email, phone or
-web address); fields marked `unique` (numbered fields included) do not repeat.
-`null` is accepted for any field.
+web address). Fields marked `unique`, including numbered fields, cannot repeat.
+After loading all lines Keelson checks each imported record against the
+entity's `no_overlap` rules. Active ranges require endpoints and grouping
+values, even if these fields accept `null` in other states.
 
 Not run: lifecycle guards, a move's `set:`, automations, invariants, `required`
 and `default` (except that a record with no lifecycle state gets the
