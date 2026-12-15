@@ -1,0 +1,293 @@
+keelson: 1
+app:
+  name: hr
+  title: Human Resources
+  version: "0.1.0"
+  description: "Employee records, onboarding, leave balances, time off and expense approvals"
+  timezone: "+08:00"
+settings:
+  currency_default: MYR
+
+roles:
+  employee: { title: Employee }
+  manager: { title: Line manager, inherits: [employee] }
+  hr: { title: HR officer, inherits: [employee] }
+
+menu_groups:
+  People: { order: 10 }
+  Leave: { order: 20 }
+  Expenses: { order: 30 }
+
+entities:
+  Employee:
+    description: Staff records with a sign-in account and a reporting manager.
+    menu: { group: People, order: 10 }
+    label: name
+    fields:
+      number: { type: text, label: Staff ID, numbering: { pattern: "EMP-{seq:4}" } }
+      name: { type: text, required: true, searchable: true, label: Full name, max: 120 }
+      job_title: { type: text, required: true, searchable: true }
+      department: { type: ref, entity: Department, required: true }
+      work_email: { type: email, required: true, unique: true }
+      login: { type: user, required: true, unique: true, label: Employee account }
+      manager: { type: user, label: Line manager }
+      joined_on: { type: date, required: true, label: Start date }
+      employment: { type: enum, values: [Permanent, Contract, Internship], default: Permanent, required: true }
+      status: { type: enum, values: [Onboarding, Active, Exited], default: Onboarding }
+      left_on: { type: date, label: Last working day }
+      hr_note: { type: text, read: [hr], write: [hr], label: Private HR note, max: 500 }
+    invariants:
+      - { id: no_self_reporting, expr: "manager == null || manager != login", message: "Choose a different person as line manager" }
+      - { id: employment_dates, expr: "left_on == null || left_on >= joined_on", message: "Last working day must be on or after the start date" }
+    lifecycle:
+      field: status
+      states: [Onboarding, Active, Exited]
+      initial: Onboarding
+      terminal: [Exited]
+      lock_terminal: true
+      transitions:
+        - { name: activate, from: [Onboarding], to: Active, roles: [hr] }
+        - { name: offboard, from: [Onboarding, Active], to: Exited, roles: [hr], inputs: [left_on], guard: "left_on != null", message: "Enter the last working day" }
+    list: [number, name, job_title, department, manager, joined_on, status]
+    card: { title: name, subtitle: [job_title, department], badge: status }
+    sort: name
+    sections:
+      - { title: Employment, fields: [joined_on, employment, status, left_on] }
+      - { title: HR only, fields: [hr_note], folded: true }
+    related:
+      tasks: { title: Checklist, entity: StaffTask, via: employee, sort: due_on }
+      balances: { title: Leave balances, entity: LeaveBalance, via: employee }
+      claims: { title: Expenses, entity: ExpenseClaim, via: employee, sort: -spent_on }
+    access:
+      - { roles: [employee], allow: [read], where: "login == user.name" }
+      - { roles: [manager], allow: [read], where: "manager == user.name" }
+      - { roles: [hr], allow: [read, create, update] }
+
+  Department:
+    menu: { group: People, order: 30 }
+    label: name
+    fields:
+      name: { type: text, required: true, unique: true, searchable: true }
+      location: { type: text }
+    related:
+      team: { title: Staff, entity: Employee, via: department, sort: name }
+    access:
+      - { roles: [employee], allow: [read] }
+      - { roles: [hr], allow: [create, update] }
+
+  StaffTask:
+    title: Staff task
+    description: HR assigns a checklist item to a staff member for completion.
+    menu: { group: People, order: 20 }
+    label: task
+    fields:
+      task: { type: text, required: true, searchable: true, write: [hr] }
+      employee: { type: ref, entity: Employee, required: true, write: [hr] }
+      stage: { type: enum, values: [Onboarding, Training, Offboarding], default: Onboarding, required: true, write: [hr] }
+      due_on: { type: date, required: true, write: [hr] }
+      status: { type: enum, values: [Open, Done], default: Open }
+      completed_by: { type: user }
+      completed_on: { type: date }
+    lifecycle:
+      field: status
+      initial: Open
+      states: [Open, Done]
+      terminal: [Done]
+      lock_terminal: true
+      transitions:
+        - { name: complete, from: [Open], to: Done, set: { completed_by: current_user, completed_on: today } }
+    list: [task, employee, stage, due_on, status, completed_on]
+    sort: due_on
+    access:
+      - { roles: [employee], allow: [read, update], where: "employee.login == user.name" }
+      - { roles: [manager], allow: [read], where: "employee.manager == user.name" }
+      - { roles: [hr], allow: [read, create, update] }
+
+  LeaveBalance:
+    title: Leave balance
+    description: One allowance per employee, leave type and calendar year.
+    menu: { group: Leave, order: 50 }
+    label: "{employee.name} · {kind} {year}"
+    unique: [employee, kind, year]
+    fields:
+      employee: { type: ref, entity: Employee, required: true }
+      kind: { type: enum, values: [Annual, Medical, Family, Unpaid], default: Annual, required: true }
+      year: { type: text, required: true, max: 4 }
+      allowance: { type: number, required: true, label: Days granted }
+    computed:
+      used: { type: number, label: Approved, rollup: { entity: LeaveRequest, via: balance, op: sum, field: days, where: "status == 'Approved'" } }
+      pending: { type: number, label: Pending, rollup: { entity: LeaveRequest, via: balance, op: sum, field: days, where: "status == 'Pending'" } }
+      remaining: { type: number, expr: "allowance - coalesce(used, 0)" }
+    invariants:
+      - { id: valid_year, expr: "matches(year, '^[0-9]{4}$')", message: "Enter a four-digit year" }
+      - { id: enough_days, expr: "remaining >= 0", message: "Approved days cannot exceed the allowance" }
+    list: [employee, kind, year, allowance, used, pending, remaining]
+    related:
+      requests: { title: Requests, entity: LeaveRequest, via: balance, sort: -starts_on }
+    access:
+      - { roles: [employee], allow: [read], where: "employee.login == user.name" }
+      - { roles: [manager], allow: [read], where: "employee.manager == user.name" }
+      - { roles: [hr], allow: [read, create, update] }
+
+  LeaveRequest:
+    title: Leave request
+    description: Choose a balance and inclusive calendar dates. Submit the draft for approval.
+    menu: { group: Leave, order: 40 }
+    label: number
+    fields:
+      number: { type: text, numbering: { pattern: "LV-{yyyy}-{seq:4}" } }
+      balance: { type: ref, entity: LeaveBalance, required: true, part_of: true }
+      starts_on: { type: date, required: true }
+      ends_on: { type: date, required: true }
+      handover: { type: text, max: 500, label: Handover note }
+      status: { type: enum, values: [Draft, Pending, Approved, Declined, Withdrawn], default: Draft }
+      requester: { type: user }
+      reviewer: { type: user }
+      reviewed_on: { type: date }
+      feedback: { type: text, label: Decision note, write: [manager, hr], max: 300 }
+    computed:
+      days: { type: number, label: Calendar days, expr: "days_between(starts_on, ends_on) + 1" }
+    invariants:
+      - { id: date_order, expr: "days > 0", message: "End date must be on or after start date" }
+      - { id: same_year, expr: "date(starts_on, 'YYYY') == balance.year && date(ends_on, 'YYYY') == balance.year", message: "Use dates within the selected balance year" }
+    lifecycle:
+      field: status
+      initial: Draft
+      states: [Draft, Pending, Approved, Declined, Withdrawn]
+      terminal: [Approved, Declined, Withdrawn]
+      lock_terminal: true
+      lock_states: [Pending]
+      transitions:
+        - name: submit
+          from: [Draft]
+          to: Pending
+          set: { requester: current_user }
+          guard: "requester == balance.employee.login && balance.employee.status == 'Active' && starts_on >= balance.employee.joined_on"
+          message: "Only active employees can submit their own leave for dates after joining"
+        - { name: withdraw, from: [Pending], to: Withdrawn, guard: "requester == user.name", message: "Only the requester can withdraw" }
+        - name: approve
+          from: [Pending]
+          to: Approved
+          roles: [manager, hr]
+          approval: true
+          guard: "reviewer != requester && reviewer != balance.employee.login && balance.employee.status == 'Active'"
+          message: "A different person must approve leave for an active employee"
+          set: { reviewer: current_owner, reviewed_on: today }
+        - name: decline
+          from: [Pending]
+          to: Declined
+          roles: [manager, hr]
+          approval: { title: Decline }
+          inputs: [feedback]
+          guard: "reviewer != requester && reviewer != balance.employee.login && trim(feedback) != ''"
+          message: "Another reviewer must give a reason"
+          set: { reviewer: current_owner, reviewed_on: today }
+    list: [number, balance, starts_on, ends_on, days, status, reviewer]
+    card: { title: number, subtitle: [balance, starts_on], amount: days, badge: status }
+    sort: -number
+    access:
+      - { roles: [employee], allow: [read, create, update], where: "balance.employee.login == user.name" }
+      - { roles: [manager], allow: [read], where: "balance.employee.manager == user.name" }
+      - { roles: [manager], allow: [update], where: "balance.employee.manager == user.name && status != 'Draft'" }
+      - { roles: [hr], allow: [read] }
+      - { roles: [hr], allow: [update], where: "status != 'Draft'" }
+
+  ExpenseClaim:
+    title: Expense claim
+    description: Submit a receipt to a manager. HR records reimbursement after approval.
+    menu: { group: Expenses, order: 60 }
+    label: "{number} · {purpose}"
+    fields:
+      number: { type: text, numbering: { pattern: "EXP-{yyyy}-{seq:4}" } }
+      employee: { type: ref, entity: Employee, required: true }
+      purpose: { type: text, required: true, max: 160, searchable: true }
+      category: { type: enum, values: [Travel, Meals, Equipment, Training, Other], required: true }
+      spent_on: { type: date, required: true }
+      amount: { type: money, required: true, currency: MYR }
+      receipt: { type: file, accept: [application/pdf, image/jpeg, image/png], max_mb: 5 }
+      status: { type: enum, values: [Draft, Pending, Approved, Declined, Paid], default: Draft }
+      requester: { type: user }
+      reviewer: { type: user }
+      reviewed_on: { type: date }
+      feedback: { type: text, label: Decision note, write: [manager, hr] }
+      payment_ref: { type: text, label: Payment reference, write: [hr] }
+      paid_on: { type: date }
+      paid_by: { type: user }
+    invariants:
+      - { id: positive_amount, expr: "amount > 0", message: "Enter an amount above zero" }
+    lifecycle:
+      field: status
+      initial: Draft
+      states: [Draft, Pending, Approved, Declined, Paid]
+      terminal: [Paid, Declined]
+      lock_terminal: true
+      lock_states: [Pending, Approved]
+      transitions:
+        - name: submit
+          from: [Draft]
+          to: Pending
+          set: { requester: current_user }
+          guard: "requester == employee.login && employee.status == 'Active' && spent_on <= today()"
+          message: "Submit your own expense as an active employee, dated today or earlier"
+        - name: approve
+          from: [Pending]
+          to: Approved
+          roles: [manager, hr]
+          approval: true
+          guard: "reviewer != requester && reviewer != employee.login"
+          message: "Another person must approve this claim"
+          set: { reviewer: current_owner, reviewed_on: today }
+        - name: decline
+          from: [Pending]
+          to: Declined
+          roles: [manager, hr]
+          approval: { title: Decline }
+          inputs: [feedback]
+          guard: "reviewer != requester && reviewer != employee.login && trim(feedback) != ''"
+          message: "Another reviewer must give a reason"
+          set: { reviewer: current_owner, reviewed_on: today }
+        - name: pay
+          title: Record payment
+          from: [Approved]
+          to: Paid
+          roles: [hr]
+          inputs: [payment_ref]
+          guard: "paid_by != requester && paid_by != employee.login && trim(payment_ref) != ''"
+          message: "Another HR officer must enter the payment reference"
+          set: { paid_by: current_owner, paid_on: today }
+    list: [number, employee, purpose, category, spent_on, amount, status]
+    sort: -number
+    card: { title: purpose, subtitle: [employee, spent_on], amount: amount, badge: status }
+    access:
+      - { roles: [employee], allow: [read, create, update], where: "employee.login == user.name" }
+      - { roles: [manager], allow: [read], where: "employee.manager == user.name" }
+      - { roles: [manager], allow: [update], where: "employee.manager == user.name && status != 'Draft'" }
+      - { roles: [hr], allow: [read] }
+      - { roles: [hr], allow: [update], where: "status != 'Draft'" }
+
+views:
+  headcount:
+    label: Active staff by department
+    on: Employee
+    where: "status == 'Active'"
+    group_by: [department]
+    measures: { people: "count()" }
+    sort: -people
+  leave_calendar:
+    label: Approved leave
+    on: LeaveRequest
+    where: "status == 'Approved'"
+    layout: calendar
+    calendar: { date: starts_on, end: ends_on, lane: requester, label: [balance], colour_by: [balance.kind] }
+  outstanding:
+    label: Open tasks by stage
+    on: StaffTask
+    where: "status == 'Open'"
+    group_by: [stage]
+    measures: { tasks: "count()" }
+  reimbursements:
+    label: Claims by category and status
+    on: ExpenseClaim
+    date: spent_on
+    group_by: [category, status]
+    measures: { claims: "count()", total: "sum(amount)" }

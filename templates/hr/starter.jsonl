@@ -1,0 +1,4 @@
+{"entity":"Department","id":"dept-ops","data":{"name":"Operations","location":"Kuala Lumpur"}}
+{"entity":"Department","id":"dept-product","data":{"name":"Product","location":"Penang"}}
+{"entity":"Department","id":"dept-people","data":{"name":"People","location":"Kuala Lumpur"}}
+{"entity":"Department","id":"dept-sales","data":{"name":"Sales","location":"Johor Bahru"}}
