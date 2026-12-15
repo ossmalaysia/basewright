@@ -2,11 +2,48 @@
 
 The admin screen is the web page you get at `/` when you open a Keelson server: sign in, browse and edit records, review changes, read the contract, connect an AI client, manage people and keys.
 
-It is one file, `ui/index.html`, with its styles and script inline. The server embeds it in the program (`include_str!`) and serves it as is, so the same file runs in the binary, the container and the Cloudflare Worker. There is no framework, no build step and nothing fetched from the internet (no CDN, no web fonts), so it works offline and inside a Worker. Keep it that way: Keelson is a backend, and this screen is the built-in way to look after it, not a product front-end.
+It is one file, `ui/index.html`, with its styles and script inline. The server embeds it in the program (`include_str!`) and inserts the interface dictionaries and build tag, so the same file runs in the binary, the container and the Cloudflare Worker. There is no framework, no build step and nothing fetched from the internet (no CDN, no web fonts), so it works offline and inside a Worker. Keep it that way: Keelson is a backend, and this screen is the built-in way to look after it, not a product front-end.
+
+## Workspace appearance
+
+An admin signed in through the screen can choose **Classic** or **Modern Workspace** under **Settings → Workspace appearance**. Classic is the default. The shared choice is stored in the workspace database independently of the contract. The change takes effect immediately in the current tab. Other users pick it up on their next page load. Personal colour and language preferences remain local to each browser.
+
+`GET /api/v1/meta` includes `appearance.design`. The screen saves it with `POST /api/v1/appearance` and a body of `{"design":"classic"}` or `{"design":"modern"}`. This route requires a signed-in admin session. It rejects API keys and extra fields. The change is audited.
+
+Modern Workspace uses the same permissions, workflow and record editor as Classic. It derives its presentation from the visible contract.
+
+- **Overview** at `#/Summaries/overview` links to the first visible menu entity and, where available, its initial lifecycle state. It shows the current user's approval queue and a week of the first visible calendar. All totals come from the authorized endpoints.
+- **Record lists** use the existing list and card settings. On wide screens, opening a row shows a preview with previous, next and full-record controls. View columns changes the current session's column selection. The filter tabs use the existing enum values. A visible single-image file in the list can supply a portrait (JPEG, PNG or WebP up to 1 MiB). Other records use initials. All files still go through the authenticated file route.
+- **Small screens** open the preview as a page. The full editor stays at the existing record URL. The preview shows visible properties, record activity timestamps and accessible file fields. On tablets the sidebar starts collapsed unless the browser already has a menu preference.
+
+## Language and translation files
+
+Choose English, Bahasa Melayu or Simplified Chinese at sign-in, in the sidebar or under **Settings → Language**. Switching languages reloads the same address after the normal unsaved-change check. The initial language is English. The browser stores the selection in `keelson.language`. Users on a shared browser inherit its last selection.
+
+Interface strings use the original English wording as keys in `ui/i18n/ms.json` and `ui/i18n/zh-CN.json`. The server embeds these files in the page. Their contents contribute to the installed app's cache version. Use `uiText` for UI copy and retain named placeholders. Record contents, input values, IDs and expressions must stay untouched.
+
+Template labels live under `templates/<app.name>/i18n/`. For a native deployment, add an `i18n` directory beside `contract.yaml` to supply workspace-specific overrides. For example, a custom workspace can provide `i18n/ms.json` containing the following labels.
+
+```json
+{
+  "app.title": "Pengurusan pelanggan",
+  "group.Sales": "Jualan",
+  "entity.Deal": "Peluang jualan",
+  "field.Deal.title": "Tajuk",
+  "action.Deal.win": "Tandakan berjaya",
+  "section.Deal.Details": "Butiran",
+  "enum.Won": "Berjaya",
+  "view.pipeline": "Saluran jualan"
+}
+```
+
+The screen requests `GET /api/v1/meta?lang=ms` or `?lang=zh-CN`. The server applies labels after access filtering and display defaults. Only matching keys are used. Enum captions are supplied as `enum_labels`, while the stored values, URLs and transition identifiers remain stable. A missing translation keeps the source label. The default metadata response and the contract file keep their original language. Include the optional override files when moving a workspace.
+
+Run `node --test ui/*.test.cjs` for UI tests and dictionary checks. After building the native binary, run `python3 scripts/appearance-smoke.py` with Python Playwright and Chromium to exercise sign-in, all three languages and responsive layouts on a disposable CRM database. The embedded outline icons use Tabler Icons under the [MIT licence](../ui/tabler-icons-LICENSE).
 
 ## Design tokens
 
-Every colour, size and gap comes from a CSS custom property declared at the top of the `<style>`. There are two colour sets: light in `:root`, dark in `:root[data-theme=dark]` and, repeated, inside `@media (prefers-color-scheme:dark){:root:not([data-theme=light])...}` so that with no stored choice the page follows the operating system.
+Every colour, size and gap comes from a CSS custom property declared at the top of the `<style>`. Each design has light and dark variants. The base light colours are in `:root`, dark in `:root[data-theme=dark]` and, repeated, inside `@media (prefers-color-scheme:dark){:root:not([data-theme=light])...}` so that with no stored choice the page follows the operating system.
 
 | Token family | Used for |
 |---|---|
@@ -71,6 +108,7 @@ Saved in the browser's `localStorage`. Every access is wrapped in `try/catch`, s
 
 | Key | Values | Meaning |
 |---|---|---|
+| `keelson.language` | `en`, `ms`, `zh-CN` | Browser display language |
 | `keelson.theme` | `system`, `light`, `dark` | Theme. `system` (or nothing) follows the operating system |
 | `keelson.menu` | `rail`, `full` | Desktop menu collapsed to a narrow rail, or full |
 | `keelson.fold` | JSON, for example `{"build":1}` | Which menu groups are folded |

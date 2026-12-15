@@ -51,6 +51,7 @@ function screen(scope, options = {}) {
   };
   const can = target => ({use: 1, build: 2, owner: 3}[scope] >= {use: 1, build: 2, owner: 3}[target]);
   const context = vm.createContext({
+    uiText: key => key,
     ui, can, meta: {has_calendar_push: options.hasCalendar ?? true, entities: options.entities ?? {}}, api: options.api,
     URLSearchParams, setTimeout: fn => fn(),
     microsoftDeviceCode: response => { displayedCodes.push(response.user_code); return [response.user_code]; },

@@ -2,6 +2,16 @@
   "$comment": "The one source of Keelson's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "releases": [
     {
+      "version": "0.0.15",
+      "date": "2026-12-16",
+      "summary": "Choose a workspace design and use the built-in screen in English, Bahasa Melayu or Simplified Chinese.",
+      "changes": [
+        "**Workspace appearance** in Settings lets an admin switch everyone between Classic and Modern Workspace. Classic remains the default. Personal light and dark preferences still work in both designs.",
+        "**Modern Workspace** adds a desktop record preview, a focused mobile record page, and an overview with counts, pending approvals and a weekly calendar where available.",
+        "**Language** in Settings or on the sign-in screen changes the browser’s interface language. Template label files can translate fields, actions and menu names independently of the contract. Untranslated labels keep their original wording."
+      ]
+    },
+    {
       "version": "0.0.14",
       "date": "2026-12-16",
       "summary": "Run exports in the background, start with the Human Resources template, preview document layouts on records, and post warehouse movements as part of a transfer or pick.",

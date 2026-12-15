@@ -1,0 +1,170 @@
+//! Presentation only. Start with the permission-filtered metadata, and visit
+//! existing names instead of sending a whole template dictionary to the client.
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, path::Path};
+
+type Labels = BTreeMap<String, String>;
+
+fn bundled(template: &str, lang: &str) -> Option<&'static str> {
+    macro_rules! catalog {
+        ($id:literal) => {
+            match lang {
+                "ms" => Some(include_str!(concat!(
+                    "../../../templates/",
+                    $id,
+                    "/i18n/ms.json"
+                ))),
+                "zh-CN" => Some(include_str!(concat!(
+                    "../../../templates/",
+                    $id,
+                    "/i18n/zh-CN.json"
+                ))),
+                _ => None,
+            }
+        };
+    }
+    match template {
+        "hr" => catalog!("hr"),
+        "crm" => catalog!("crm"),
+        "accounting" => catalog!("accounting"),
+        "wms" => catalog!("wms"),
+        _ => None,
+    }
+}
+
+pub fn localize(meta: &mut Value, path: &str, lang: &str) {
+    if !matches!(lang, "ms" | "zh-CN") {
+        return;
+    }
+    let template = meta["app"]["name"].as_str().unwrap_or_default();
+    let mut labels: Labels = bundled(template, lang)
+        .and_then(|src| serde_json::from_str(src).ok())
+        .unwrap_or_default();
+    // Optional workspace overrides beside contract.yaml. Both path segments are fixed.
+    if let Some(dir) = Path::new(path).parent() {
+        let file = dir.join("i18n").join(format!("{lang}.json"));
+        if let Some(extra) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|src| serde_json::from_str::<Labels>(&src).ok())
+        {
+            labels.extend(extra);
+        }
+    }
+    apply(meta, &labels);
+}
+
+fn apply(meta: &mut Value, labels: &Labels) {
+    let set = |obj: &mut Value, key: &str, prop: &str| {
+        if let Some(s) = labels.get(key).filter(|s| !s.trim().is_empty()) {
+            obj[prop] = json!(s);
+        }
+    };
+    fn menu(items: &mut Value, labels: &Labels) {
+        for item in items.as_array_mut().into_iter().flatten() {
+            for kind in ["group", "entity"] {
+                if let Some(name) = item[kind].as_str() {
+                    if let Some(s) = labels
+                        .get(&format!("{kind}.{name}"))
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        item["title"] = json!(s);
+                    }
+                }
+            }
+            if let Some(children) = item.get_mut("items") {
+                menu(children, labels);
+            }
+        }
+    }
+    if let Some(app) = meta.get_mut("app") {
+        set(app, "app.title", "title");
+    }
+    if let Some(items) = meta.get_mut("menu") {
+        menu(items, labels);
+    }
+    for (name, view) in meta
+        .get_mut("views")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+    {
+        set(view, &format!("view.{name}"), "label");
+    }
+    let mut enums = json!({});
+    for (entity, def) in meta["entities"].as_object_mut().into_iter().flatten() {
+        set(def, &format!("entity.{entity}"), "title");
+        for source in ["fields", "computed"] {
+            for (name, field) in def
+                .get_mut(source)
+                .and_then(Value::as_object_mut)
+                .into_iter()
+                .flatten()
+            {
+                set(field, &format!("field.{entity}.{name}"), "title");
+                for name in field["values"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    set(&mut enums, &format!("enum.{name}"), name);
+                }
+            }
+        }
+        for t in def
+            .pointer_mut("/lifecycle/transitions")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = t["name"].as_str() {
+                let key = format!("action.{entity}.{name}");
+                set(t, &key, "title");
+            }
+        }
+        for section in def
+            .get_mut("sections")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = section["title"].as_str() {
+                let key = format!("section.{entity}.{name}");
+                set(section, &key, "title");
+            }
+        }
+    }
+    meta["enum_labels"] = enums;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn localized_metadata_keeps_keys_and_omits_hidden_labels() {
+        for lang in ["ms", "zh-CN"] {
+            for name in ["hr", "crm", "wms", "accounting"] {
+                let _: Labels = serde_json::from_str(bundled(name, lang).unwrap()).unwrap();
+            }
+        }
+        let mut m = json!({"app":{"name":"hr"},"entities":{"Employee":{"fields":{
+            "name":{"title":"Full name"},"status":{"values":["Active"]},"custom":{"title":"Local field"}
+        }}},"menu":[{"group":"People","items":[{"entity":"Employee"}]}]});
+        let copy = m.clone();
+        localize(&mut m, "", "../ms");
+        assert_eq!(copy, m);
+        localize(&mut m, "", "zh-CN");
+        assert_eq!(
+            m["entities"]["Employee"]["fields"]["custom"]["title"],
+            "Local field"
+        );
+        assert_eq!(
+            m["entities"]["Employee"]["fields"]["status"]["values"],
+            json!(["Active"])
+        );
+        assert_eq!(m["menu"][0]["items"][0]["title"], "员工");
+        assert_eq!(m["enum_labels"], json!({"Active":"在职"}));
+        assert!(!m.to_string().contains("hr_note"));
+    }
+}

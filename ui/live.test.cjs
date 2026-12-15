@@ -12,6 +12,7 @@ function harness(globals={}){
   let now = 0, id = 0;
   const timers = new Map();
   const ctx = vm.createContext({
+    uiText:key=>key,
     AbortController,
     Date: {now: () => now},
     Math: Object.assign(Object.create(Math), {random: () => .5}),
@@ -138,7 +139,7 @@ function appHarness(record={id:'mail-1',stage:'SENDING',version:1}){
   };
 }
 
-function listPageHarness(page){
+function listPageHarness(page,language='en',transitions=[]){
   const document={};
   function el(tag,cls,content=[],attrs={}){
     const node={
@@ -180,7 +181,7 @@ function listPageHarness(page){
   const button=({label,onClick})=>Object.assign(el('button','',label),{click:onClick});
   const h=harness({
     document,main,window:{scrollX:0,scrollY:0},$:tag=>el(tag),
-    screen:{active:()=>true},meta:{entities:{Deal:{fields:{reason:{}}}}},labs:{},
+    screen:{active:()=>true},language,meta:{entities:{Deal:{fields:{reason:{}},lifecycle:{transitions}}}},labs:{},
     NEG:/reject/i,etitle:n=>n,humanEnum:s=>s,ago:()=>'',when:()=>'',
     liveVisible:()=>true,liveInteraction:()=>false,livePageReady:(p,fn)=>{refresh=fn},
     approvals,api:async(method,url)=>{assert.equal(method,'GET');return page==='Approvals'?approvals():notices(url)},
@@ -255,6 +256,17 @@ test('an approval input dialog names the record',async()=>{
   assert.equal(h.dialogs[0].title,'Approve: Deal A');
 });
 
+test('the localized decision keeps the original record label and transition ID',async()=>{
+  const h=listPageHarness('Approvals','zh-CN',[{name:'approve',to:'Accepted',title:'批准'}]);
+  const item=deal('Save',[{field:'reason'}]);
+  Object.assign(item.decisions[0],{name:'approve',to:'Accepted'});
+  await h.open([item]);
+  await h.buttons('批准…')[0].click();
+  assert.equal(h.dialogs[0].title,'批准: Deal Save');
+  assert.equal(item.decisions[0].title,'Approve');
+  assert.equal(item.decisions[0].to,'Accepted');
+});
+
 test('the minute check reopens a queued email in place when its stage changes',async()=>{
   const h=appHarness();
   await h.open();
@@ -320,6 +332,7 @@ test('session sign-in clears and suppresses the live sign-in banner until update
     let dialog,requests=0,stops=0,resumes=0;
     const h=harness({
       A:'/api/v1',meta:{},me:{actor:'Alex'},offlineBanner:{},$:node,
+      languagePicker:node,language:'en',
       document:{getElementById:id=>banners.has(id)},window:{launchQueue:{}},navigator:{userAgent:''},
       location:{href:'https://example.test/#/Mail/mail-1'},ls:{get:()=>'1'},
       matchMedia:()=>({matches:false}),sessionStorage:{getItem:()=>null},
