@@ -90,8 +90,13 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
     <section class="release" id="v0.0.14">
       <h2><a href="#v0.0.14">0.0.14</a> <span class="meta">16 Dec 2026</span> <span class="tag">Latest</span></h2>
-      <p class="summary">Edit and preview document layouts on records, richer multi-page documents, warehouse transfers and picks that post their own stock movements, and updated libraries.</p>
+      <p class="summary">Run exports in the background, start with the Human Resources template, preview document layouts on records, and post warehouse movements as part of a transfer or pick.</p>
       <ul>
+        <li><b>Named exports</b> let contract authors choose the fields, filters, roles and delivery method for CSV, TSV, XLSX, fixed-width text, JSON and XML files. Record and field permissions apply to each export.</li>
+        <li><b>Downloads</b> lets signed-in users on native servers keep working while a file is prepared. An in-app notice opens the job. Users can cancel work, retry failed or cancelled jobs and retrieve their own files until expiry. Production servers can also schedule exports.</li>
+        <li>The new <b>Human Resources</b> starter covers employees, onboarding tasks, leave balances, leave requests and expense approvals. The template folder includes optional export examples and desktop and mobile screenshots.</li>
+        <li><b>Approvals and calendars</b> now support paging. Use <code>no_overlap</code> to prevent conflicting reservations, <code>working_days</code> to count scheduled days, <code>step_value</code> to look up a rate and <code>round_ratio</code> to round integer calculations.</li>
+        <li><b>Account suspension</b> can be triggered by a protected lifecycle transition. It invalidates access and lets an administrator reactivate the account later.</li>
         <li><b>Record-backed layouts</b>: <code>layout_from</code> selects a saved layout with a contract fallback. Preview the saved layout on a record and compare it with the one in use. A document's <code>when</code> controls when a draft is available or a version is issued, while kept versions remain available to permitted readers.</li>
         <li><b>Document layout options</b> include running headers and footers, filtered and shaded table rows, accounting money, subtotals after a group, bullet lists, justified and italic text, and individually styled box entries.</li>
         <li><b>Create and automate</b>: <code>fill_from</code> fills blank text from a linked record on create, with an optional condition. Automation loops can reach peers that share a field value with the triggering record using <code>for_each.same</code>.</li>

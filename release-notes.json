@@ -4,8 +4,13 @@
     {
       "version": "0.0.14",
       "date": "2026-12-16",
-      "summary": "Edit and preview document layouts on records, richer multi-page documents, warehouse transfers and picks that post their own stock movements, and updated libraries.",
+      "summary": "Run exports in the background, start with the Human Resources template, preview document layouts on records, and post warehouse movements as part of a transfer or pick.",
       "changes": [
+        "**Named exports** let contract authors choose the fields, filters, roles and delivery method for CSV, TSV, XLSX, fixed-width text, JSON and XML files. Record and field permissions apply to each export.",
+        "**Downloads** lets signed-in users on native servers keep working while a file is prepared. An in-app notice opens the job. Users can cancel work, retry failed or cancelled jobs and retrieve their own files until expiry. Production servers can also schedule exports.",
+        "The new **Human Resources** starter covers employees, onboarding tasks, leave balances, leave requests and expense approvals. The template folder includes optional export examples and desktop and mobile screenshots.",
+        "**Approvals and calendars** now support paging. Use `no_overlap` to prevent conflicting reservations, `working_days` to count scheduled days, `step_value` to look up a rate and `round_ratio` to round integer calculations.",
+        "**Account suspension** can be triggered by a protected lifecycle transition. It invalidates access and lets an administrator reactivate the account later.",
         "**Record-backed layouts**: `layout_from` selects a saved layout with a contract fallback. Preview the saved layout on a record and compare it with the one in use. A document's `when` controls when a draft is available or a version is issued, while kept versions remain available to permitted readers.",
         "**Document layout options** include running headers and footers, filtered and shaded table rows, accounting money, subtotals after a group, bullet lists, justified and italic text, and individually styled box entries.",
         "**Create and automate**: `fill_from` fills blank text from a linked record on create, with an optional condition. Automation loops can reach peers that share a field value with the triggering record using `for_each.same`.",
