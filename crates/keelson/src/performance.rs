@@ -329,7 +329,7 @@ fn save_label(label: &Label) -> Value { json!([label.name, label.kind, label.ent
 
 fn read_label(value: &Value) -> Option<Label> {
     let kind = match value[1].as_str()? {
-        "other" => "other", "rest" => "rest", "mcp" => "mcp", "view" => "view", "list" => "list",
+        "other" => "other", "rest" => "rest", "mcp" => "mcp", "view" => "view", "export" => "export", "list" => "list",
         "read" => "read", "create" => "create", "update" => "update", "delete" => "delete", _ => return None,
     };
     let name = value[0].as_str()?;
@@ -713,6 +713,21 @@ mod tests {
         history.expire(later);
         assert!(history.hours.is_empty() && history.activity.is_empty() && history.slow.is_empty());
         assert_eq!(history.answer(later, legacy(Window::Week))["calls"], json!([]));
+    }
+
+    #[test]
+    fn export_labels_survive_restart_and_hide_download_ids() {
+        let c = json!({"exports":{"orders":{}}});
+        for (method, path, expected) in [
+            ("POST", "/api/v1/exports/orders", "POST /api/v1/exports/orders"),
+            ("GET", "/api/v1/downloads/private", "GET /api/v1/downloads/:id"),
+            ("POST", "/api/v1/downloads/private/cancel", "POST /api/v1/downloads/:id/cancel"),
+            ("POST", "/api/v1/downloads/private/retry", "POST /api/v1/downloads/:id/retry"),
+        ] {
+            let label = performance::label(method, path, None, &c).unwrap();
+            assert_eq!(label.name, expected);
+            assert_eq!(read_label(&save_label(&label)), Some(label));
+        }
     }
 
     #[test]

@@ -143,6 +143,23 @@ test('first run only announces the pushed item, then two fresh items show oldest
   assert.equal(next.shown.at(-1).tag, 'n2', 'an older unread push still counts on its own');
 });
 
+test('a push never includes an in-app download in a pop-up or summary', async () => {
+  const w = worker();
+  w.answer(unread(1));
+  await w.push(1);
+  const answer = unread(5, 4, 3, 2, 1);
+  answer.items[1].entity = '_download';
+  w.answer(answer);
+  await w.push(5);
+  const summary = w.open.get('keelson-summary');
+  assert.equal(summary.title, '4 new notifications');
+  assert.deepEqual(summary.data.ids, ['n5', 'n3', 'n2', 'n1']);
+  assert.equal(summary.body, 'Notice 5\nNotice 3\nNotice 2');
+  w.answer({items: [notice(7), {...notice(6), entity: '_download'}], more: false});
+  await w.push(7);
+  assert.deepEqual([...w.open.keys()], ['n7']);
+});
+
 test('five unread items form one summary with newest titles first', async () => {
   const w = worker();
   w.answer(unread(1));

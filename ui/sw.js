@@ -78,7 +78,8 @@ async function unreadNotices() {
     });
     if (!r.ok || r.type === 'opaqueredirect') return null;
     const { items, more } = await r.json();
-    if (Array.isArray(items)) return { items: new Map(items.map(n => [n.id, n])), more: more === true };
+    // A push for a different record must not announce private in-app download notices.
+    if (Array.isArray(items)) return { items: new Map(items.filter(n => n.entity !== '_download').map(n => [n.id, n])), more: more === true };
   } catch (e) {} finally { clearTimeout(timer); }
   return null;
 }

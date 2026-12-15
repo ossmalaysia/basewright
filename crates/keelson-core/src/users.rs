@@ -1,6 +1,8 @@
 //! User accounts and browser sessions. The first account created on a server
 //! is its admin (owner role). Passwords are stored as salted
 //! PBKDF2-HMAC-SHA256 hashes; sessions as SHA-256 hashes of random tokens.
+pub(crate) mod suspension;
+
 use crate::auth::{Actor, Scope};
 use crate::db::Db as Connection;
 use crate::params;
@@ -18,6 +20,7 @@ pub fn ensure(db: &Connection) -> Result<(), String> {
          CREATE TABLE IF NOT EXISTS _sessions (hash TEXT PRIMARY KEY, \"user\" TEXT NOT NULL, expires INTEGER NOT NULL);",
     )
     .map_err(|e| e.to_string())?;
+    db.execute_batch(suspension::DDL).map_err(|e| e.to_string())?;
     let _ = db.execute("ALTER TABLE _users ADD COLUMN roles TEXT", params![]); // databases from before roles
     Ok(())
 }
@@ -134,17 +137,54 @@ fn owners(db: &Connection) -> i64 {
     db.query_row("SELECT COUNT(*) FROM _users WHERE role = 'owner'", params![], |r| r.get(0)).unwrap_or(0)
 }
 
+pub(crate) fn active(db: &Connection, name: &str) -> bool {
+    role_of(db, name).is_some()
+}
+
 fn role_of(db: &Connection, name: &str) -> Option<Scope> {
-    db.query_row("SELECT role FROM _users WHERE name = ?1", params![name], |r| r.get::<_, String>(0)).ok().and_then(|r| Scope::parse(&r))
+    db.query_row("SELECT role FROM _users WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?1)", params![name], |r| r.get::<_, String>(0)).ok().and_then(|r| Scope::parse(&r))
+}
+
+// Downloads and their private notices belong to the permissions with
+// which they were produced. The user CLI can run before app tables exist.
+fn forget_downloads(db: &Connection, name: &str) -> Result<(), String> {
+    crate::jobs::forget_user(db, name)?;
+    let sql = if db.is_postgres() {
+        "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = '_notifications'"
+    } else {
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '_notifications'"
+    };
+    let notices: i64 = db.query_row(sql, [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if notices != 0 {
+        db.execute("DELETE FROM _notifications WHERE \"user\" = ?1 AND entity = '_download'",
+            params![name]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+// Serialize all access changes on the same account row as suspension.
+// SQLite already holds its write lock when this runs.
+fn account_for_update(db: &Connection, name: &str) -> Result<(Scope, Vec<String>), String> {
+    let lock = if db.is_postgres() { " FOR UPDATE" } else { "" };
+    let (role, roles) = db.query_row(&format!("SELECT role, roles FROM _users WHERE name = ?1{lock}"),
+        params![name], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
+        .map_err(|_| format!("no user named `{}`", name))?;
+    let scope = Scope::parse(&role).ok_or_else(|| "unknown account scope".to_string())?;
+    Ok((scope, crate::auth::parse_roles(roles)))
 }
 
 pub fn set_role(db: &Connection, name: &str, role: Scope) -> Result<(), String> {
-    let cur = role_of(db, name).ok_or(format!("no user named `{}`", name))?;
-    if cur == Scope::Owner && role != Scope::Owner && owners(db) <= 1 {
-        return Err("this is the only admin; make someone else an admin first".into());
-    }
-    db.execute("UPDATE _users SET role = ?2 WHERE name = ?1", params![name, role.as_str()]).map_err(|e| e.to_string())?;
-    Ok(())
+    db.transaction(|| -> Result<(), String> {
+        let (cur, _) = account_for_update(db, name)?;
+        if cur == Scope::Owner && role != Scope::Owner && owners(db) <= 1 {
+            return Err("this is the only admin; make someone else an admin first".into());
+        }
+        let n = db.execute("UPDATE _users SET role = ?2 WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?1)",
+            params![name, role.as_str()]).map_err(|e| e.to_string())?;
+        if n != 1 { return Err("account is unavailable".into()); }
+        if role != cur { forget_downloads(db, name)?; }
+        Ok(())
+    }).map_err(|e| e.to_string())?
 }
 
 /// Contract roles assigned to a person.
@@ -153,13 +193,14 @@ pub fn roles_of(db: &Connection, name: &str) -> Vec<String> {
 }
 
 pub fn set_roles(db: &Connection, name: &str, roles: &[String]) -> Result<(), String> {
-    let n = db
-        .execute("UPDATE _users SET roles = ?2 WHERE name = ?1", params![name, serde_json::to_string(roles).unwrap_or_default()])
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err(format!("no user named `{}`", name));
-    }
-    Ok(())
+    db.transaction(|| -> Result<(), String> {
+        let (_, cur) = account_for_update(db, name)?;
+        let n = db.execute("UPDATE _users SET roles = ?2 WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?1)",
+            params![name, serde_json::to_string(roles).unwrap_or_default()]).map_err(|e| e.to_string())?;
+        if n != 1 { return Err("account is unavailable".into()); }
+        if roles != cur.as_slice() { forget_downloads(db, name)?; }
+        Ok(())
+    }).map_err(|e| e.to_string())?
 }
 
 /// The person `name` as they act (their access, roles and contract roles), if they have an account.
@@ -172,11 +213,19 @@ fn actor(db: &Connection, name: &str, scope: Scope) -> Actor {
 }
 
 pub fn remove(db: &Connection, name: &str) -> Result<(), String> {
-    let cur = role_of(db, name).ok_or(format!("no user named `{}`", name))?;
-    if cur == Scope::Owner && owners(db) <= 1 {
-        return Err("this is the only admin and cannot be removed".into());
-    }
-    db.execute("DELETE FROM _users WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
+    // Active and suspended accounts can both be removed. Never reactivate
+    // one to remove it, or carry over a suspension link to a reused name.
+    db.transaction(|| -> Result<(), String> {
+        let (role, _) = account_for_update(db, name)?;
+        if role == Scope::Owner && owners(db) <= 1 {
+            return Err("this is the only admin and cannot be removed".into());
+        }
+        forget_downloads(db, name)?;
+        db.execute("DELETE FROM _users WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
+        db.execute("DELETE FROM _suspended_users WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
+        db.execute("DELETE FROM _suspension_links WHERE account = ?1", params![name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }).map_err(|e| e.to_string())??;
     sign_out_everywhere(db, name);
     // their devices get no more notifications (the table may not exist on an old database)
     let _ = db.execute("DELETE FROM _push_subscriptions WHERE \"user\" = ?1", params![name]);
@@ -312,10 +361,11 @@ pub fn verify(db: &Connection, throttle: &mut Throttle, name: &str, password: &s
         return Login::Locked(secs);
     }
     // the slow password check runs without holding the brake's lock
-    let row: Option<(String, String, String, u32)> =
-        db.query_row("SELECT role, salt, hash, rounds FROM _users WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).ok();
+    let row: Option<(String, String, u32)> =
+        db.query_row("SELECT salt, hash, rounds FROM _users WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?1)",
+            params![name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok();
     let ok = match &row {
-        Some((_, salt, hash, rounds)) => same(&derive(password, salt, *rounds), hash),
+        Some((salt, hash, rounds)) => same(&derive(password, salt, *rounds), hash),
         None => {
             // spend the same time for unknown names
             let _ = derive(password, "0000000000000000", ROUNDS);
@@ -323,9 +373,11 @@ pub fn verify(db: &Connection, throttle: &mut Throttle, name: &str, password: &s
         }
     };
     if ok {
-        throttle.record_success(name, ip);
-        let role = row.and_then(|r| Scope::parse(&r.0)).unwrap_or(Scope::Use);
-        return Login::Ok(actor(db, name, role));
+        // Re-check access after the expensive password calculation.
+        if let Some(person) = actor_for(db, name) {
+            throttle.record_success(name, ip);
+            return Login::Ok(person);
+        }
     }
     throttle.record_failure(name, ip, now);
     Login::Wrong
@@ -335,8 +387,9 @@ pub fn verify(db: &Connection, throttle: &mut Throttle, name: &str, password: &s
 pub fn start_session(db: &Connection, user: &str) -> Result<String, String> {
     let token = random_hex(32)?;
     let _ = db.execute("DELETE FROM _sessions WHERE expires < ?1", params![epoch()]);
-    db.execute("INSERT INTO _sessions (hash, \"user\", expires) VALUES (?1, ?2, ?3)", params![hex(&Sha256::digest(token.as_bytes())), user, epoch() + SESSION_TTL])
-        .map_err(|e| e.to_string())?;
+    let inserted = db.execute("INSERT INTO _sessions (hash, \"user\", expires) SELECT ?1, name, ?3 FROM _users WHERE name = ?2 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?2)",
+        params![hex(&Sha256::digest(token.as_bytes())), user, epoch() + SESSION_TTL]).map_err(|e| e.to_string())?;
+    if inserted != 1 { return Err("account is unavailable".into()); }
     Ok(token)
 }
 

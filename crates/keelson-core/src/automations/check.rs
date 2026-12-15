@@ -126,7 +126,7 @@ fn check_schedule<'a>(c: &'a Value, at: &str, d: &'a Map<String, Value>, errs: &
     }
     match d.get("every").and_then(|e| e.as_str()) {
         Some(e) if clock::parse_every(e).is_some() => {}
-        other => errs.push(format!("{}.every: `{}` is not a schedule; write hourly, daily at HH:MM or weekly on <day> at HH:MM (app time)", at, other.unwrap_or("?"))),
+        other => errs.push(format!("{}.every: `{}` is not a schedule; write hourly, daily at HH:MM, weekly on <day> at HH:MM or monthly on <1-31|last> at HH:MM (app time)", at, other.unwrap_or("?"))),
     }
     let Some(f) = d.get("for").and_then(|f| f.as_object()) else {
         errs.push(format!("{}.for: give the records to go through, e.g. {{ entity: Job, where: \"status == 'Open'\" }}", at));

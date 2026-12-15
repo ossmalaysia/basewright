@@ -541,12 +541,13 @@ fn ui_navigation_topbar_focus_and_counters() {
 
 #[test]
 fn ui_inbox_labels_money_and_decisions() {
-    let inbox = UI.split_once("async function approvalsPage(again,quiet)").unwrap().1
+    let inbox = UI.split_once("async function approvalsPage(").unwrap().1
         .split_once("// Search and go to").unwrap().0;
     // an item of a kind the open screen does not know: read the contract again, never leave the page blank
     assert!(inbox.contains("if(!again&&j.items.some(it=>!meta.entities[it.entity])){await reloadMeta();"));
     assert!(!inbox.contains("if(!E)continue;"), "an unknown kind is shown with a Refresh, not skipped");
-    for required in ["ui.card(", "ui.counter(j.count)", "ui.el('dl','meta-list')",
+    for required in ["encodeURIComponent(cursor)", "move(j.next_cursor)", "Newest approvals", "Earlier approvals",
+        "ui.card(", "ui.counter(j.count)", "ui.el('dl','meta-list')",
         "ui.el('dt','',ftitle(it.entity,k))", "ui.el('dd','',value)",
         "fmt(k,v,it.entity)", "humanEnum(String(it.state))", "ui.toneFor(it.entity,E.lifecycle?.field,it.state)",
         "\n  for(const[k,v]of Object.entries(it.summary||{})){if(E.sends&&k==='created_at')continue;",

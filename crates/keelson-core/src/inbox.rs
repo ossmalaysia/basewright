@@ -41,23 +41,25 @@
 //!   `_labels` names the records and the records their links point at.
 //! - Newest waiting first, at most `limit` (default 50, at most 200);
 //!   `count` is how many were found and `truncated` is true when there may
-//!   be more. `can_approve` is false when no entity has a decision the
+//!   be more. Pass `next_cursor` as `cursor` with the same entity filters,
+//!   even after an empty page. `count` is local to the bounded scan.
+//!   `can_approve` is false when no entity has a decision the
 //!   caller's roles allow (a front-end hides its inbox then).
 //! - The cost is bounded: only entities with approval moves the caller's
 //!   roles allow are read, each with one query on the (indexed) lifecycle
-//!   field for at most `SCAN` records, and after `BUDGET_MS` no further
-//!   entity is read.
+//!   field. The merged scan checks at most `SCAN` candidates and yields
+//!   a continuation when the time budget runs out.
 //! - A decision is made with the ordinary record update (`PATCH
 //!   /api/v1/records/{Entity}/{id}` with the lifecycle field set to `to` and
 //!   the inputs; MCP `update_record`), so every rule applies there again.
 use crate::auth::Actor;
 use crate::{access, approvals, display, labels, parts, pct, record, ApiErr, Connection};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// Records in waiting states one entity's query reads at most.
+/// Maximum candidates checked per request, plus one lookahead row.
 pub const SCAN: usize = 200;
-/// After this long no further entity is read.
+/// Yield between decision checks after this many milliseconds.
 pub const BUDGET_MS: u64 = 600;
 
 fn strs(v: Option<&Value>) -> Vec<&str> {
@@ -145,11 +147,25 @@ fn may_decide(contract: &Value, edef: &Value, actor: &Actor) -> bool {
         && transitions(edef).iter().any(|t| approval_from(t).is_some() && approvals::may_move_for(contract, edef, actor, t))
 }
 
+/// Access plans, rule lookups and rollups are shared for one read only.
+struct Scan<'a> {
+    links: access::Links<'a>,
+    loader: crate::lookups::Loader<'a>,
+    actor: &'a Actor,
+}
+
+struct Columns {
+    hide: BTreeSet<String>,
+    no_write: BTreeSet<String>,
+    summary: Vec<String>,
+}
+
 /// The decisions `actor` may make on `cur` (a stored record of `ent`) right now.
-fn decisions(db: &Connection, contract: &Value, ent: &str, edef: &Value, actor: &Actor, cur: &Value, no_write: &BTreeSet<String>) -> Vec<Value> {
+fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns) -> Vec<Value> {
+    let (db, contract, actor) = (scan.loader.db, scan.loader.contract, scan.actor);
     let Some(field) = edef.pointer("/lifecycle/field").and_then(|f| f.as_str()) else { return vec![] };
     let state = cur.get(field).and_then(|s| s.as_str()).unwrap_or("");
-    if no_write.contains(field) || !access::can(db, contract, edef, actor, "update", cur) {
+    if cols.no_write.contains(field) || !access::can_with(&scan.links, edef, actor, "update", cur) {
         return vec![];
     }
     // a part of a locked header cannot move (as a save would be refused)
@@ -159,7 +175,6 @@ fn decisions(db: &Connection, contract: &Value, ent: &str, edef: &Value, actor: 
     let fields = edef.get("fields").and_then(|f| f.as_object());
     let base: Map<String, Value> = cur.as_object().into_iter().flatten().filter(|(k, _)| fields.map(|f| f.contains_key(*k)).unwrap_or(false)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let old = Value::Object(base.clone());
-    let hide = access::hidden(contract, edef, actor);
     let mut out = vec![];
     for t in transitions(edef) {
         let Some(from) = approval_from(t) else { continue };
@@ -169,7 +184,7 @@ fn decisions(db: &Connection, contract: &Value, ent: &str, edef: &Value, actor: 
         }
         let inputs = strs(t.get("inputs"));
         // an input the caller may not write or see would refuse the save
-        if inputs.iter().any(|k| no_write.contains(*k) || hide.contains(*k)) {
+        if inputs.iter().any(|k| cols.no_write.contains(*k) || cols.hide.contains(*k)) {
             continue;
         }
         // a guard that reads what the person types in is only known then
@@ -192,9 +207,9 @@ fn decisions(db: &Connection, contract: &Value, ent: &str, edef: &Value, actor: 
                     }
                 }
             }
-            dry_run(db, contract, ent, &e2, cur, &old, validated, actor)
+            dry_run(scan, ent, &e2, cur, &old, validated)
         } else {
-            dry_run(db, contract, ent, edef, cur, &old, validated, actor)
+            dry_run(scan, ent, edef, cur, &old, validated)
         };
         if !ok {
             continue;
@@ -212,31 +227,98 @@ fn decisions(db: &Connection, contract: &Value, ent: &str, edef: &Value, actor: 
 }
 
 /// Would the save that makes this move pass the engine's rules? Nothing is written.
-#[allow(clippy::too_many_arguments)]
-fn dry_run(db: &Connection, contract: &Value, ent: &str, edef: &Value, cur: &Value, old: &Value, validated: Map<String, Value>, actor: &Actor) -> bool {
+fn dry_run(scan: &Scan, ent: &str, edef: &Value, cur: &Value, old: &Value, validated: Map<String, Value>) -> bool {
     let id = cur.get("id").and_then(|i| i.as_str());
     if crate::check_lock_moves(ent, edef, old, &validated).is_err() {
         return false;
     }
-    match crate::rules(db, contract, ent, id, edef, Some(old), validated, actor) {
-        Ok(data) => access::can(db, contract, edef, actor, "update", &Value::Object(data)),
+    match crate::rules_with_loader(&scan.loader, ent, id, edef, Some(old), validated, scan.actor) {
+        Ok(data) => {
+            // If a decision asks for inputs affecting a reservation, the
+            // actual dates and group are known only at the final write.
+            if edef.get("no_overlap").is_some() {
+                let proposed = Value::Object(data.clone());
+                let inputs = strs(keelson_engine::find_move(edef, Some(old), &proposed).and_then(|t| t.get("inputs")));
+                let deferred = edef["no_overlap"].as_array().into_iter().flatten().any(|rule| {
+                    let group = strs(rule.get("group_by"));
+                    inputs.iter().any(|k| group.contains(k) || rule["start"] == *k || rule["end"] == *k || rule["slot"]["field"] == *k)
+                });
+                if !deferred && crate::overlaps::preview(scan.loader.db, ent, edef, &data, id).is_err() {
+                    return false;
+                }
+            }
+            access::can_with(&scan.links, &scan.loader.contract["entities"][ent], scan.actor, "update", &Value::Object(data))
+        }
         Err(_) => false,
     }
 }
 
-/// `GET /api/v1/inbox?limit=&entity=` (entity repeatable: only those).
+/// A keyset boundary always refers to an item the caller has received.
+/// If a whole window fails the access/decision checks, continue by the number
+/// examined per source instead of including a hidden id or timestamp.
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct Cursor(Option<(String, String, String)>, BTreeMap<String, i64>);
+
+fn candidates(
+    scan: &Scan, ent: &str, edef: &Value, field: &str, waiting: BTreeSet<String>, cursor: &Cursor,
+) -> Result<Vec<Value>, ApiErr> {
+    use crate::db::ToParam;
+    let db = scan.loader.db;
+    // Only the predicates the ordinary list can push down safely. A final
+    // access check still runs on each record, including untranslatable rules.
+    let (predicate, mut binds) = match access::read_sql(db, scan.loader.contract, edef, scan.actor) {
+        access::AccessSql::Pred(sql, params) => (sql, params),
+        _ => ("1 = 1".into(), vec![]),
+    };
+    let mut bind = |v: &str| {
+        binds.push(v.to_param());
+        format!("?{}", binds.len())
+    };
+    let marks = waiting.iter().map(|v| bind(v)).collect::<Vec<_>>().join(",");
+    let (at, id) = if db.is_postgres() { ("updated_at COLLATE \"C\"", "id COLLATE \"C\"") } else { ("updated_at", "id") };
+    let mut condition = format!("({predicate}) AND {} IN ({marks})", db.data_field(field));
+    if let Some((since, name, last)) = &cursor.0 {
+        let mark = bind(since);
+        // Merge order is (updated_at, entity name, id), all descending.
+        match ent.cmp(name.as_str()) {
+            std::cmp::Ordering::Less => condition.push_str(&format!(" AND {at} <= {mark}")),
+            std::cmp::Ordering::Greater => condition.push_str(&format!(" AND {at} < {mark}")),
+            std::cmp::Ordering::Equal => condition.push_str(&format!(" AND ({at} < {mark} OR ({at} = {mark} AND {id} < {}))", bind(last))),
+        }
+    }
+    let offset = cursor.1.get(ent).copied().unwrap_or_default();
+    let sql = format!(
+        "SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {condition} ORDER BY {at} DESC, {id} DESC LIMIT {} OFFSET {offset}",
+        SCAN + 1
+    );
+    let mut st = db.prepare(&sql).map_err(crate::dberr)?;
+    let rows = st.query_map(binds, |r| Ok(record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))).map_err(crate::dberr)?;
+    rows.collect::<Result<_, _>>().map_err(crate::dberr)
+}
+
+fn key<'a>(ent: &'a str, row: &'a Value) -> (&'a str, &'a str, &'a str) {
+    (row["updated_at"].as_str().unwrap_or(""), ent, row["id"].as_str().unwrap_or(""))
+}
+
+/// `GET /api/v1/inbox?limit=&entity=&cursor=` (entity repeatable: only those).
 pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
     let mut limit = 50usize;
-    let mut only: BTreeSet<String> = BTreeSet::new();
+    let mut only = BTreeSet::new();
+    let mut cursor = Cursor::default();
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         let v = pct(v);
         match pct(k).as_str() {
-            "limit" => limit = v.parse::<usize>().map_err(|_| (400, "bad_request", "limit must be a number".to_string(), Some("limit".to_string())))?.clamp(1, 200),
-            "entity" => {
-                only.insert(v);
+            "limit" => limit = v.parse::<usize>().map_err(|_| (400, "bad_request", "limit must be a number".to_string(), Some("limit".to_string())))?.clamp(1, SCAN),
+            "entity" => { only.insert(v); }
+            "cursor" => {
+                let bad = || (400, "bad_request", "pass next_cursor as it came".into(), Some("cursor".into()));
+                cursor = serde_json::from_str(&v).map_err(|_| bad())?;
+                if cursor.1.values().any(|n| !(0..=i64::MAX - SCAN as i64).contains(n)) {
+                    return Err(bad());
+                }
             }
-            other => return Err((400, "unknown_filter", format!("the inbox takes limit and entity, not `{}`", other), Some(other.to_string()))),
+            other => return Err((400, "unknown_filter", format!("the inbox takes limit, entity and cursor, not `{}`", other), Some(other.to_string()))),
         }
     }
     let empty = Map::new();
@@ -246,89 +328,99 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
             return Err((404, "unknown_entity", format!("unknown entity `{}`", e), Some("entity".to_string())));
         }
     }
-    let all: Vec<String> = ents.keys().cloned().collect();
-    let mut found: Vec<(Value, Value)> = vec![];
-    let mut names: Map<String, Value> = Map::new();
-    let mut truncated = false;
-    let mut can_approve = false;
     let started = crate::unix_millis();
-    // menu order first, then any entity that is not in the menu
-    let mut order = display::menu_sequence(contract, &all);
-    for n in &all {
-        if !order.contains(n) {
-            order.push(n.clone());
-        }
-    }
-    for ent in order {
-        let edef = &ents[&ent];
-        let waiting = waiting_states(edef);
-        if waiting.is_empty() || (!only.is_empty() && !only.contains(&ent)) || !may_decide(contract, edef, actor) {
+    let scan = Scan { links: access::Links::new(db, contract), loader: crate::lookups::Loader::new(db, contract), actor };
+    let mut can_approve = false;
+    let mut merged: Vec<(&str, Value)> = vec![];
+    for (ent, edef) in ents {
+        if (!only.is_empty() && !only.contains(ent)) || !may_decide(contract, edef, actor) {
             continue;
         }
+        let Some(field) = edef.pointer("/lifecycle/field").and_then(Value::as_str) else { continue };
+        let waiting: BTreeSet<_> = transitions(edef).iter()
+            .filter(|t| approvals::may_move_for(contract, edef, actor, t))
+            .filter_map(approval_from).flatten().collect();
+        if waiting.is_empty() { continue; }
         can_approve = true;
-        if crate::unix_millis().saturating_sub(started) > BUDGET_MS {
-            truncated = true;
-            continue;
-        }
-        let Some(field) = edef.pointer("/lifecycle/field").and_then(|f| f.as_str()) else { continue };
-        let marks: Vec<String> = (1..=waiting.len()).map(|i| format!("?{}", i)).collect();
-        let sql = format!(
-            "SELECT id, version, created_at, updated_at, data FROM \"{}\" WHERE {} IN ({}) ORDER BY updated_at DESC LIMIT {}",
-            ent,
-            db.data_field(field),
-            marks.join(", "),
-            SCAN
-        );
-        let Ok(mut st) = db.prepare(&sql) else { continue };
-        let binds: Vec<crate::db::Param> = waiting.iter().map(crate::db::ToParam::to_param).collect();
-        let rows: Vec<Value> = match st.query_map(binds, |r| Ok(record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))) {
-            Ok(rows) => rows.flatten().collect(),
-            Err(_) => continue,
-        };
-        if rows.len() >= SCAN {
-            truncated = true;
-        }
+        let rows = candidates(&scan, ent, edef, field, waiting, &cursor)?;
+        if rows.is_empty() { continue; }
+        merged.extend(rows.into_iter().map(|r| (ent.as_str(), r)));
+        merged.sort_unstable_by(|(a, x), (b, y)| key(b, y).cmp(&key(a, x)));
+        merged.truncate(SCAN + 1);
+    }
+    let mut truncated = merged.len() > SCAN;
+    merged.truncate(SCAN);
+    // Materialize linked values and field permissions once per entity, not
+    // once per possible decision. Load the full guard paths before any dry
+    // run that omits the guard because its inputs are still being collected.
+    let mut grouped: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    for (ent, r) in &merged {
+        grouped.entry(ent).or_default().push(r.clone());
+    }
+    let mut columns = BTreeMap::new();
+    for (ent, rows) in grouped {
+        let edef = &ents[ent];
+        // Keep rollup and label queries away from rows this user cannot read.
+        let rows = access::readable(&scan.links, edef, actor, rows);
+        scan.links.prefetch(edef, actor, "update", &rows);
+        scan.loader.prefetch_links(ent, edef, &rows);
+        let ids: Vec<String> = rows.iter().filter_map(|r| r["id"].as_str().map(String::from)).collect();
+        scan.loader.prefetch_rollups(ent, edef, &ids, None, 0);
         let hide = access::hidden(contract, edef, actor);
         let no_write = access::unwritable(contract, edef, actor);
-        let label = labels::template_for(contract, edef, actor);
-        let cols: Vec<String> = match edef.get("list").and_then(|l| l.as_array()) {
+        let in_label = labels::template_for(contract, edef, actor).as_deref().map(labels::fields_of).unwrap_or_default();
+        let mut summary: Vec<String> = match edef.get("list").and_then(|l| l.as_array()) {
             Some(l) => l.iter().filter_map(|c| c.as_str()).map(String::from).collect(),
             None => edef.get("fields").and_then(|f| f.as_object()).map(|f| f.keys().take(6).cloned().collect()).unwrap_or_default(),
         };
-        // the label's own fields are not repeated in the summary
-        let in_label: BTreeSet<String> = label.as_deref().map(labels::fields_of).unwrap_or_default();
-        for cur in rows.into_iter().filter(|r| access::can(db, contract, edef, actor, "read", r)) {
-            let ds = decisions(db, contract, &ent, edef, actor, &cur, &no_write);
-            if ds.is_empty() {
-                continue;
-            }
-            let mut r = crate::fresh(db, contract, &ent, edef, cur);
-            access::strip(&mut r, &hide);
-            let summary: Map<String, Value> = cols.iter().filter(|c| !hide.contains(*c) && c.as_str() != field && !in_label.contains(*c)).filter_map(|c| r.get(c).map(|v| (c.clone(), v.clone()))).collect();
-            let mut item = json!({
-                "entity": ent, "id": r["id"], "version": r["version"],
-                "label": label.as_deref().and_then(|t| labels::name(db, edef, t, &r)),
-                "state": r.get(field), "waiting_since": r["updated_at"],
-                "summary": summary, "decisions": ds,
-            });
-            if crate::connectors::sending::connector_of(edef).is_some() {
-                item["subject"] = json!(crate::connectors::sending::preview::subject(db, contract, actor, edef, &r));
-            }
-            found.push((r, item));
+        summary.retain(|c| !hide.contains(c) && c.as_str() != edef["lifecycle"]["field"] && !in_label.contains(c));
+        columns.insert(ent, Columns { hide, no_write, summary });
+    }
+    let mut count = 0;
+    let mut items = vec![];
+    let mut returned: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    for (i, (ent, cur)) in merged.into_iter().enumerate() {
+        // Always make progress even when a single expensive check takes the budget.
+        if i > 0 && crate::unix_millis().saturating_sub(started) > BUDGET_MS {
+            truncated = true;
+            break;
         }
+        let edef = &ents[ent];
+        let cols = &columns[ent];
+        let ds = if access::can_with(&scan.links, edef, actor, "read", &cur) {
+            decisions(&scan, ent, edef, &cur, cols)
+        } else { vec![] };
+        if ds.is_empty() {
+            if items.is_empty() { *cursor.1.entry(ent.into()).or_default() += 1; }
+            continue;
+        }
+        count += 1;
+        if count > limit {
+            truncated = true;
+            continue;
+        }
+        let (at, _, id) = key(ent, &cur);
+        cursor = Cursor(Some((at.into(), ent.into(), id.into())), BTreeMap::new());
+        let mut r = crate::fresh_with(&scan.loader, ent, edef, cur);
+        access::strip(&mut r, &cols.hide);
+        let summary: Map<String, Value> = cols.summary.iter().filter_map(|c| r.get(c).map(|v| (c.clone(), v.clone()))).collect();
+        let field = edef["lifecycle"]["field"].as_str().unwrap_or("");
+        let mut item = json!({
+            "entity": ent, "id": r["id"], "version": r["version"],
+            "state": r.get(field), "waiting_since": r["updated_at"],
+            "summary": summary, "decisions": ds,
+        });
+        if crate::connectors::sending::connector_of(edef).is_some() {
+            item["subject"] = json!(crate::connectors::sending::preview::subject(db, contract, actor, edef, &r));
+        }
+        returned.entry(ent).or_default().push(r);
+        items.push(item);
     }
-    // newest waiting first, across entities
-    found.sort_by(|a, b| b.1["waiting_since"].as_str().unwrap_or("").cmp(a.1["waiting_since"].as_str().unwrap_or("")));
-    let count = found.len();
-    if count > limit {
-        truncated = true;
-        found.truncate(limit);
-    }
-    // the names of the records returned and of the records they link to
-    for (rec, it) in &found {
-        let ent = it["entity"].as_str().unwrap_or("");
-        let Some(edef) = ents.get(ent) else { continue };
-        if let Value::Object(m) = labels::for_items(db, contract, actor, ent, edef, std::slice::from_ref(rec), None) {
+    // Only fetch labels for items actually returned. for_items batches each
+    // entity's ref reads and checks access to the linked records.
+    let mut names: Map<String, Value> = Map::new();
+    for (ent, rows) in returned {
+        if let Value::Object(m) = labels::for_items(db, contract, actor, ent, &ents[ent], &rows, None) {
             for (e, ids) in m {
                 let slot = names.entry(e).or_insert_with(|| json!({}));
                 for (id, l) in ids.as_object().into_iter().flatten() {
@@ -337,6 +429,13 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
             }
         }
     }
-    let items: Vec<Value> = found.into_iter().map(|(_, it)| it).collect();
-    Ok(json!({"items": items, "count": count, "truncated": truncated, "can_approve": can_approve, "_labels": names}))
+    for item in &mut items {
+        let name = item["entity"].as_str().and_then(|e| names.get(e)).and_then(|m| item["id"].as_str().and_then(|id| m.get(id)));
+        item["label"] = name.cloned().unwrap_or(Value::Null);
+    }
+    let mut result = json!({"items": items, "count": count, "truncated": truncated, "can_approve": can_approve, "_labels": names});
+    if truncated {
+        result["next_cursor"] = json!(json!(cursor).to_string());
+    }
+    Ok(result)
 }

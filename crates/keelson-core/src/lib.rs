@@ -17,6 +17,9 @@ pub mod connectors;
 pub mod db;
 pub mod display;
 pub mod documents;
+pub mod exports;
+pub mod export_schedule;
+pub mod jobs;
 pub mod files;
 mod fill_from;
 mod filter_by;
@@ -37,6 +40,7 @@ pub mod merge3;
 pub mod numbering;
 pub mod oauth;
 pub mod openapi;
+mod overlaps;
 pub mod parts;
 pub mod pdf;
 pub mod push;
@@ -283,6 +287,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(documents::DDL);
     ddl.push_str(automations::DDL);
     ddl.push_str(push::DDL);
+    if db.transactional() { ddl.push_str(jobs::DDL); }
     ddl.push_str(stored_rollups::DDL);
     ddl.push_str(merge::DDL);
     if let Some(ents) = contract.get("entities").and_then(|e| e.as_object()) {
@@ -294,6 +299,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
         }
     }
     db.execute_batch(&ddl).map_err(|e| format!("schema: {}", e))?;
+    if db.transactional() { export_schedule::ensure(db)?; }
     // audit logs from before the client address was recorded
     let _ = db.execute(if db.is_postgres() { "ALTER TABLE _audit ADD COLUMN IF NOT EXISTS ip TEXT" } else { "ALTER TABLE _audit ADD COLUMN ip TEXT" }, params![]);
     documents::migrate(db);
@@ -485,9 +491,9 @@ pub fn ensure_indexes(db: &Connection, contract: &Value) {
     // name would be dropped and made again on every start
     let fit = |n: String| if db.is_postgres() && n.len() > 63 { n[..63].to_string() } else { n };
     for (ent, edef) in ents {
-        // one field each, then the fields that are unique together (`unique: [a, b]`)
+        // Individual fields, composite unique keys and range lookups.
         let mut want: Vec<(String, Vec<String>)> = indexed_fields(edef).into_iter().map(|f| (index_name(ent, &f), vec![f])).collect();
-        want.extend(unique_keys(edef).into_iter().map(|k| (index_name(ent, &k.join("+")), k)));
+        want.extend(unique_keys(edef).into_iter().chain(overlaps::indexes(edef)).map(|k| (index_name(ent, &k.join("+")), k)));
         for (name, cols) in &want {
             let exprs: Vec<String> = cols.iter().map(|f| db.data_field(f)).collect();
             let sql = format!("CREATE INDEX IF NOT EXISTS \"{}\" ON \"{}\" ({})", name, ent, exprs.join(", "));
@@ -570,6 +576,7 @@ pub fn create_workspace(db: &Connection, contract_path: &str, body: &str) -> Res
 
 pub fn check_contract(c: &Value) -> Vec<String> {
     let mut errs = views::check(c);
+    errs.extend(exports::check(c));
     errs.extend(related::check(c));
     errs.extend(create_from::check(c));
     if let Err(e) = timezone_offset(c) {
@@ -648,11 +655,13 @@ pub fn check_contract(c: &Value) -> Vec<String> {
                     }
                 }
                 errs.extend(check_unique_keys(name, def));
+                errs.extend(overlaps::check(name, def));
             }
         }
     }
     errs.extend(parts::check(c));
     errs.extend(check_locks(c));
+    errs.extend(users::suspension::check(c));
     errs.extend(merge::check(c));
     errs
 }
@@ -729,8 +738,9 @@ fn refresh_unique_computed(edef: &Value, data: &mut Map<String, Value>) -> std::
     only
 }
 
-/// Fields marked `unique: true` must not repeat across records of the entity.
+/// Final cross-record exclusions for saves, imports and merges in their write transaction.
 pub fn check_unique(db: &Connection, ent: &str, edef: &Value, data: &mut Map<String, Value>, own_id: Option<&str>) -> Result<(), ApiErr> {
+    overlaps::enforce(db, ent, edef, data, own_id)?;
     check_stored_unique(db, ent, edef, data, own_id)?;
     for name in refresh_unique_computed(edef, data) {
         if data.get(&name).is_some_and(|v| unique_clash(db, ent, &name, v, own_id)) {
@@ -1334,12 +1344,18 @@ pub fn check_locks(contract: &Value) -> Vec<String> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn rules(db: &Connection, contract: &Value, ent: &str, id: Option<&str>, edef: &Value, old: Option<&Value>, data: Map<String, Value>, actor: &Actor) -> Result<Map<String, Value>, ApiErr> {
+    rules_with_loader(&lookups::Loader::new(db, contract), ent, id, edef, old, data, actor)
+}
+
+/// The inbox checks several possible moves against a single read-only page.
+/// Writes always call `rules` with a fresh loader.
+fn rules_with_loader(loader: &lookups::Loader, ent: &str, id: Option<&str>, edef: &Value, old: Option<&Value>, data: Map<String, Value>, actor: &Actor) -> Result<Map<String, Value>, ApiErr> {
+    let (db, contract) = (loader.db, loader.contract);
     let mut rec = Value::Object(data);
-    let loader = lookups::Loader::new(db, contract);
     // who may make this move, and what it fills in (before anything reads those fields)
     let mv = keelson_engine::find_move(edef, old, &rec);
     if let Some(t) = mv {
-        approvals::apply(&loader, ent, edef, id, old, t, actor, &mut rec)?;
+        approvals::apply(loader, ent, edef, id, old, t, actor, &mut rec)?;
     }
     approvals::protect_set_fields(edef, mv, old, &rec, actor)?;
     numbering::protect(edef, old, &rec)?;
@@ -1354,7 +1370,7 @@ pub fn rules(db: &Connection, contract: &Value, ent: &str, id: Option<&str>, ede
         connectors::sending::check_refs(db, contract, edef, actor, &rec)?;
     }
     // totals and the records read through links first, so guards and invariants can use them
-    work_out(&loader, ent, edef, id, &mut rec);
+    work_out(loader, ent, edef, id, &mut rec);
     let mut v = keelson_engine::check_transition_as(edef, old, &rec, Some(&access::user_binding(contract, actor)));
     // in a batch, a record's own invariants are checked here too, but a failure
     // is not final: the record is checked again at the end of the batch
@@ -1739,6 +1755,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         // the checks that can refuse come before the number is taken: where a
         // failed write cannot be undone (Cloudflare Worker), a refusal uses none
         check_users(db, edef, &data)?;
+        users::suspension::on_write(db, ent, &id, contract, actor, old_rec.as_ref(), &data, mv.as_ref())?;
         check_refs(db, edef, &data)?;
         let own_id = target.map(|t| t.0);
         let check_final_unique = |data: &mut Map<String, Value>| {
@@ -1811,7 +1828,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                 }
                 let mut sql = format!("UPDATE \"{}\" SET data = ?1, version = version + 1, updated_at = ?2 WHERE id = ?3", ent);
                 let mut args = params![Value::Object(data).to_string(), at, id];
-                let check_version = template_writes || edef.get("send").is_some();
+                let check_version = template_writes || edef.get("send").is_some() || edef.get("no_overlap").is_some() || users::suspension::enabled(edef);
                 if check_version {
                     sql.push_str(" AND version = ?4");
                     args.extend(params![cur["version"].as_i64()]);
@@ -1891,6 +1908,18 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
     }
     match (method, parts[2], parts.len()) {
         ("POST", "summarize", 3) => { need(actor, Scope::Use)?; return Ok((200, views::summarize(db, contract, actor, &Value::Object(parse_body(body)?))?)) },
+        (_, "downloads", _) => {
+            need(actor, Scope::Use)?;
+            if !query.is_empty() { return Err((400, "bad_request", "downloads take no query parameters".into(), None)); }
+            return jobs::route(db, contract, actor, method, &parts[3..], body);
+        },
+        ("GET", "exports", 3) => { need(actor, Scope::Use)?; return Ok((200, json!({"items": exports::list(contract, actor)}))) },
+        ("POST", "exports", 4) => {
+            need(actor, Scope::Use)?;
+            if !query.is_empty() { return Err((400, "bad_request", "send export filters in the JSON body".into(), None)); }
+            let args = parse_body(if body.trim().is_empty() { "{}" } else { body })?;
+            return jobs::request(db, contract, actor, parts[3], &args)
+        },
         ("GET", "views", 3) => { need(actor, Scope::Use)?; return Ok((200, json!({"items": views::list(contract, actor)}))) },
         ("GET", "views", 4) => { need(actor, Scope::Use)?; return Ok((200, views::run(db, contract, actor, parts[3], &views::query_args(query)?)?)) },
         ("GET", "audit", 3) => {
@@ -2103,6 +2132,9 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                         let loader = lookups::Loader::new(db, contract);
                         documents::check_template_write(&loader, before, Some(actor), |_, _| false)?;
                     }
+                    if users::suspension::enabled(edef) {
+                        db.execute("DELETE FROM _suspension_links WHERE entity = ?1 AND record_id = ?2", params![ent, id]).map_err(dberr)?;
+                    }
                     audit(db, ent, id, "delete");
                     automations::clock::on_delete(db, ent, id);
                     files::detach_record(db, ent, id);
@@ -2239,7 +2271,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         // ---- admin: people and API keys
         ("GET", ["users"]) => {
             need(actor, Scope::Owner)?;
-            let items: Vec<Value> = users::list(&app.db).into_iter().map(|(n, r, c, roles)| json!({"name": n, "role": r, "created_at": c, "roles": roles})).collect();
+            let suspended = users::suspension::names(&app.db)?;
+            let items: Vec<Value> = users::list(&app.db).into_iter().map(|(n, r, c, roles)| json!({"name": n, "role": r, "created_at": c, "roles": roles, "suspended": suspended.contains(&n)})).collect();
             Ok((200, json!({ "items": items })))
         }
         ("POST", ["users"]) => {
@@ -2250,6 +2283,11 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             users::create(&app.db, name, b.get("password").and_then(|v| v.as_str()).unwrap_or(""), role).map_err(|e| (422, "invalid_user", e, None))?;
             audit(&app.db, "_user", name, &format!("create with role {}", role.as_str()));
             Ok((201, json!({"name": name, "role": role.as_str()})))
+        }
+        ("POST", ["users", name, "reactivate"]) => {
+            need_people_owner(actor)?;
+            users::suspension::reactivate(&app.db, actor, name)?;
+            Ok((200, json!({"name": name, "suspended": false})))
         }
         ("DELETE", ["users", name]) => {
             need_people_owner(actor)?;
@@ -2439,6 +2477,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("GET", ["documents", rest @ ..]) => Ok((200, documents::route(app, actor, rest, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
         ("GET", ["meta"]) => {
             let mut m = access::contract_for(&app.contract, actor);
+            m["background_exports"] = json!(jobs::supported(&app.db, actor));
             if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
                 entities.values().any(|e| e.get("calendar_push").is_some())) {
                 m["has_calendar_push"] = json!(true);

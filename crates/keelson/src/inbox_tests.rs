@@ -235,3 +235,139 @@ fn contract_checks() {
     assert!(errs("approval: { who: [manager] }").contains("unknown option `who`"));
     assert!(errs("approval: { title: 3 }").contains("title: must be text"));
 }
+
+fn seed_at(t: &T, entity: &str, id: &str, at: &str, data: Value) {
+    t.s.app.db.execute(
+        &format!("INSERT INTO \"{entity}\" (id, version, created_at, updated_at, data) VALUES (?1, 1, ?2, ?2, ?3)"),
+        keelson_core::params![id, at, data.to_string()],
+    ).unwrap();
+}
+
+#[test]
+fn paging_across_equal_timestamps_survives_a_decision_and_a_new_submission() {
+    let mut t = workspace(APP);
+    let manager = t.manager.clone();
+    let stamp = "2026-01-02T00:00:00Z";
+    for i in 0..203 {
+        let id = format!("r{i:03}");
+        seed_at(&t, "Leave", &id, stamp, json!({"who":id,"status":"Asked"}));
+    }
+    seed_at(&t, "Expense", "r000", stamp, json!({"title":"Supplies","amount":5,"dept":"ops","status":"Pending"}));
+    let mut page = inbox(&mut t, &manager, "?limit=200");
+    assert!(page["truncated"].as_bool().unwrap());
+    assert_eq!(page["items"][0]["id"], "r202");
+    assert_eq!(mv(&mut t, "Leave", "r202", json!({"status":"Granted"})).0, 200);
+    seed_at(&t, "Leave", "new", "2026-01-03T00:00:00Z", json!({"who":"new","status":"Asked"}));
+    let mut ids = vec![];
+    loop {
+        for row in page["items"].as_array().unwrap() {
+            ids.push(format!("{}/{}", row["entity"].as_str().unwrap(), row["id"].as_str().unwrap()));
+        }
+        let Some(cursor) = page["next_cursor"].as_str() else { break };
+        assert!(ids.len() <= 204);
+        page = inbox(&mut t, &manager, &format!("?limit=200&cursor={}", keelson_core::path_encode(cursor)));
+    }
+    let mut expected: Vec<String> = (0..203).rev().map(|i| format!("Leave/r{i:03}")).collect();
+    expected.push("Expense/r000".to_string());
+    assert_eq!(ids, expected);
+    assert_eq!(page["truncated"], false);
+}
+
+#[test]
+fn empty_filtered_window_continues_without_leaking_hidden_record_keys() {
+    let mut t = workspace(APP);
+    let manager = t.manager.clone();
+    for i in 0..200 {
+        seed_at(&t, "Expense", &format!("private{i:03}"), "2026-01-02T00:00:00Z",
+            json!({"title":"Private request","amount":5,"dept":"board","status":"Pending"}));
+    }
+    seed_at(&t, "Expense", "target", "2026-01-01T00:00:00Z", json!({"title":"Supplies","amount":5,"dept":"ops","status":"Pending"}));
+    let page = inbox(&mut t, &manager, "?entity=Expense");
+    assert_eq!(page["items"], json!([]));
+    assert_eq!(page["truncated"], true);
+    let text = page.to_string();
+    assert!(!text.contains("private") && !text.contains("Private request") && !text.contains("2026-01-02"));
+    let (_, out) = t.json(&manager, "POST", "/mcp", json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"my_pending_approvals","arguments":{"entity":"Expense","cursor":page["next_cursor"]}}}));
+    assert_eq!(out["result"]["isError"], false, "{out}");
+    let next: Value = serde_json::from_str(out["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(next["items"][0]["id"], "target");
+    assert_eq!(next["truncated"], false);
+    for cursor in ["oops", "[null,{\"Expense\":-1}]"] {
+        let (status, _) = t.json(&manager, "GET", &format!("/api/v1/inbox?cursor={}", keelson_core::path_encode(cursor)), Value::Null);
+        assert_eq!(status, 400);
+    }
+}
+
+#[test]
+fn translatable_access_is_filtered_before_the_inbox_scan() {
+    let mut t = workspace(&APP.replace("dept != 'board'", "dept == 'ops'"));
+    let manager = t.manager.clone();
+    for i in 0..201 {
+        seed_at(&t, "Expense", &format!("hidden{i:03}"), "2026-01-02T00:00:00Z",
+            json!({"title":"Private request","amount":5,"dept":"board","status":"Pending"}));
+    }
+    seed_at(&t, "Expense", "target", "2026-01-01T00:00:00Z", json!({"title":"Supplies","amount":5,"dept":"ops","status":"Pending"}));
+    let page = inbox(&mut t, &manager, "?entity=Expense");
+    assert_eq!(page["items"][0]["id"], "target");
+    assert_eq!(page["truncated"], false);
+}
+
+#[test]
+fn read_links_guards_and_labels_are_batched_for_a_page() {
+    let t = workspace(r#"
+keelson: 1
+app: { name: review, title: Review }
+roles:
+  manager: { title: Manager }
+entities:
+  Group:
+    label: name
+    fields:
+      name: { type: text }
+      reviewer: { type: text }
+  Request:
+    label: title
+    fields:
+      title: { type: text }
+      team: { type: ref, entity: Group }
+      state: { type: enum, values: [Open, Done], default: Open }
+    access:
+      - { roles: [manager], allow: [read, update], where: "team.reviewer == user.name" }
+    lifecycle:
+      field: state
+      initial: Open
+      states: [Open, Done]
+      transitions:
+        - { name: accept, from: [Open], to: Done, guard: "team.name != ''", approval: true }
+"#);
+    for i in 0..40 {
+        let id = format!("g{i}");
+        seed_at(&t, "Group", &id, "2026-01-01T00:00:00Z", json!({"name":id,"reviewer":"reviewer"}));
+        seed_at(&t, "Request", &id, "2026-01-01T00:00:00Z", json!({"title":id,"team":id,"state":"Open"}));
+    }
+    let db = &t.s.app.db;
+    let before = db.reads().queries;
+    let page = keelson_core::inbox::run(db, &t.s.app.contract, &crate::test_support::who("reviewer", &["manager"]), "").unwrap();
+    let queries = db.reads().queries - before;
+    assert_eq!(page["count"], 40);
+    assert_eq!(page["_labels"]["Group"].as_object().unwrap().len(), 40);
+    assert!(queries <= 6, "expected batched link reads, got {queries} queries");
+}
+
+#[test]
+fn a_conflicting_reservation_cannot_be_approved_from_the_inbox() {
+    let yaml = APP.replace("    label: who", "    label: who\n    no_overlap: [{ start: begins, end: ends, states: [Granted] }]")
+        .replace("      days: { type: number }", "      begins: { type: date }\n      ends: { type: date }");
+    let mut t = workspace(&yaml);
+    let manager = t.manager.clone();
+    for (id, state, day) in [("reserved", "Granted", "01"), ("conflict", "Asked", "02"), ("free", "Asked", "03")] {
+        let first = format!("2026-01-{day}");
+        let last = if id == "reserved" { "2026-01-02" } else { first.as_str() };
+        seed_at(&t, "Leave", id, "2026-01-01T00:00:00Z", json!({"who":id, "status":state, "begins":first, "ends":last}));
+    }
+    let page = inbox(&mut t, &manager, "?entity=Leave");
+    assert_eq!(page["count"], 1);
+    assert_eq!(page["items"][0]["id"], "free");
+    assert_eq!(mv(&mut t, "Leave", "conflict", json!({"status":"Granted"})).0, 422);
+}

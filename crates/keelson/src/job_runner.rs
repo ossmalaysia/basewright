@@ -1,0 +1,176 @@
+//! Native background work. A dedicated connection reads the database's
+//! current contract and drains ready jobs without occupying an HTTP thread.
+//! Core owns job claims, version checks, result publication and expiry.
+use crate::backends;
+use keelson_core::changes;
+use keelson_core::db::{Db, OptionalExtension};
+use serde_json::Value;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+pub(super) const POLL: Duration = Duration::from_secs(1);
+
+/// A second connection to a private SQLite database would see an empty app.
+pub(super) fn private_db(target: &str) -> bool {
+    target.is_empty()
+        || target == ":memory:"
+        || target.strip_prefix("file:").is_some_and(|uri| {
+            let (file, query) = uri.split_once('?').unwrap_or((uri, ""));
+            file.is_empty() || file == ":memory:" || query.split('&').any(|p| p == "mode=memory")
+        })
+}
+
+/// Schedules are opt-in. Their cadence survives reconnects and failed ticks.
+pub(super) struct Schedule(Option<Instant>);
+
+impl Schedule {
+    pub(super) fn new(production: bool) -> Self {
+        Self(production.then(Instant::now))
+    }
+
+    fn due(&mut self, now: Instant) -> bool {
+        if self.0.is_some_and(|at| now >= at) {
+            self.0 = Some(now + Duration::from_secs(30));
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Active(Option<(i64, Value)>);
+
+impl Active {
+    /// Read the version and its YAML in one statement, keeping large
+    /// unchanged contracts off the wire. Never fall back to stale rules
+    /// when the read or contract validation fails.
+    fn refresh(&mut self, db: &Db) -> Result<Option<&(i64, Value)>, &'static str> {
+        let known = self.0.as_ref().map(|(v, _)| *v);
+        let latest = db
+            .query_row(
+                "SELECT version, CASE WHEN version = ?1 THEN NULL ELSE yaml END
+             FROM _contract_versions ORDER BY version DESC LIMIT 1",
+                keelson_core::params![known],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()
+            .map_err(|_| "contract_read")?;
+        match latest {
+            None => self.0 = None, // workspace setup
+            Some((version, Some(text))) => {
+                let contract = changes::parse_and_check(&text).map_err(|_| "invalid_contract")?;
+                self.0 = Some((version, contract));
+            }
+            Some((version, None)) if Some(version) == known => {}
+            _ => return Err("contract_read"),
+        }
+        Ok(self.0.as_ref())
+    }
+
+    pub(super) fn tick(&mut self, db: &Db, schedule: &mut Schedule) -> Result<bool, &'static str> {
+        let Some((version, contract)) = self.refresh(db)? else {
+            return Ok(false);
+        };
+        if schedule.due(Instant::now()) {
+            keelson_core::set_clock(contract);
+            if let Err(e) = keelson_core::export_schedule::tick(db, contract, *version) {
+                eprintln!("keelson: export schedule check failed ({})", e.1);
+            }
+        }
+        keelson_core::set_clock(contract);
+        keelson_core::jobs::tick(db, contract, *version).map_err(|e| e.1)
+    }
+}
+
+/// Dropping the sender ends the loop after the current job. Always poll on
+/// startup and after idle periods, including on servers that receive no HTTP
+/// requests of their own. No process-local write lock spans the job.
+pub(super) fn start(target: &str, production: bool) -> std::io::Result<mpsc::Sender<()>> {
+    let target = target.to_owned();
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("keelson-jobs".into())
+        .spawn(move || {
+            let mut schedule = Schedule::new(production);
+            let mut connection = None;
+            let mut delay = Duration::ZERO;
+            let mut last_error = None;
+            while !matches!(rx.recv_timeout(delay), Err(mpsc::RecvTimeoutError::Disconnected)) {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if connection.is_none() {
+                        connection = Some((
+                            backends::open(&target).map_err(|_| "connection")?,
+                            Active::default(),
+                        ));
+                    }
+                    let (db, active) = connection.as_mut().unwrap();
+                    active.tick(db, &mut schedule)
+                }))
+                .unwrap_or(Err("worker_panic"));
+                match outcome {
+                    Ok(processed) => {
+                        last_error = None;
+                        delay = if processed { Duration::ZERO } else { POLL };
+                    }
+                    Err(code) => {
+                        // A failed transaction or connection must not affect
+                        // the next attempt. Keep credentials and job data out of logs.
+                        connection = None;
+                        if last_error != Some(code) {
+                            eprintln!("keelson: background job runner failed ({code}), retrying");
+                            last_error = Some(code);
+                        }
+                        delay = Duration::from_secs(3);
+                    }
+                }
+            }
+        })?;
+    Ok(tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_follows_contract_changes_from_another_connection_and_fails_closed() {
+        let first = "app: { name: demo }\nentities: { Item: { fields: { title: { type: text } } } }";
+        let t = crate::documents_tests::workspace(first);
+        let db = backends::open(t.dir.join("k.db").to_str().unwrap()).unwrap();
+        let mut active = Active::default();
+        assert_eq!(active.refresh(&db).unwrap().unwrap().1["app"]["name"], "demo");
+        let writer = &t.s.app.db;
+        let second =
+            changes::record_version(writer, &first.replace("demo", "updated"), "test", None, "test").unwrap();
+        for _ in 0..2 {
+            let (v, c) = active.refresh(&db).unwrap().unwrap();
+            assert_eq!(*v, second);
+            assert_eq!(c["app"]["name"], "updated");
+        }
+        changes::record_version(writer, "bad: [", "test", None, "test").unwrap();
+        assert_eq!(active.refresh(&db).unwrap_err(), "invalid_contract");
+        let restored = changes::record_version(writer, first, "test", None, "test").unwrap();
+        assert_eq!(active.refresh(&db).unwrap().unwrap().0, restored);
+    }
+
+    #[test]
+    fn schedules_require_production_and_only_run_every_thirty_seconds() {
+        let mut enabled = Schedule::new(true);
+        let mut disabled = Schedule::new(false);
+        let now = Instant::now();
+        assert!(enabled.due(now));
+        assert!(!enabled.due(now + Duration::from_secs(29)));
+        assert!(enabled.due(now + Duration::from_secs(30)));
+        assert!(!enabled.due(now + Duration::from_secs(31)));
+        assert!(!disabled.due(now));
+        assert!(!disabled.due(now + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn private_sqlite_runs_inline() {
+        assert!(private_db(":memory:"));
+        assert!(private_db("file:scratch?mode=memory"));
+        assert!(!private_db("app.db"));
+        assert!(!private_db("postgresql://localhost/app"));
+    }
+}

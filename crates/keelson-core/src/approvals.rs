@@ -244,7 +244,7 @@ pub fn apply(loader: &Loader, ent: &str, edef: &Value, id: Option<&str>, old: Op
             continue;
         }
         // like `default: current_user`, this needs a person with an account
-        if keyword == "current_user" && (actor.key || !users::exists(db, &actor.name)) {
+        if keyword == "current_user" && (actor.key || !users::active(db, &actor.name)) {
             let fdef = edef.pointer(&format!("/fields/{}", name)).cloned().unwrap_or(Value::Null);
             return Err((
                 422,
@@ -253,7 +253,7 @@ pub fn apply(loader: &Loader, ent: &str, edef: &Value, id: Option<&str>, old: Op
                 Some(name.clone()),
             ));
         }
-        if keyword == "current_owner" && !actor.owner.as_deref().is_some_and(|owner| users::exists(db, owner)) {
+        if keyword == "current_owner" && !actor.owner.as_deref().is_some_and(|owner| users::active(db, owner)) {
             return Err((422, "invalid_user", "this call has no account to fill current_owner".into(), Some(name.clone())));
         }
         let value = set_value(keyword, actor, &now).ok_or((500, "rule_error", format!("{}: `{}` is not a value a move can set", move_name(edef, t), keyword), Some(name.clone())))?;

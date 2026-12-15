@@ -913,6 +913,7 @@ pub fn strip(rec: &mut Value, hidden: &BTreeSet<String>) {
 /// cannot set marked read-only, entities they can never read removed.
 pub fn contract_for(contract: &Value, actor: &Actor) -> Value {
     let mut c = contract_for_unmarked(contract, actor);
+    crate::exports::filter_contract(contract, actor, &mut c);
     // a connector entity's records are made and removed by its connector, and
     // its `from:` fields written by it alone, whoever is asking (admins too)
     for (_, e) in c.get_mut("entities").and_then(|e| e.as_object_mut()).into_iter().flatten() {
@@ -974,6 +975,7 @@ fn contract_for_unmarked(contract: &Value, actor: &Actor) -> Value {
         crate::related::filter_entity(contract, actor, e);
         // create_from buttons they may not use (create_from.rs)
         crate::create_from::filter_entity(contract, actor, &name, e);
+        crate::overlaps::redact(e, &hide);
         // fields unique together, without any set that names a hidden field
         if e.get("unique").is_some() {
             let keys: Vec<Vec<String>> = crate::unique_keys(&edef).into_iter().filter(|k| !k.iter().any(|f| hide.contains(f))).collect();

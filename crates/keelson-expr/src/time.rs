@@ -1,5 +1,5 @@
 //! Dates and times for the expression language: `today()`, `now()`,
-//! `days_between`, `hours_between`, `add_days`, `add_hours` and `date`.
+//! `days_between`, `working_days`, `hours_between`, `add_days`, `add_hours` and `date`.
 //!
 //! The language has no clock of its own. The engine puts the current time
 //! and the workspace's UTC offset into the bindings under `$clock`, a name no
@@ -12,6 +12,7 @@
 //! and daylight saving are not supported.
 use super::{err, f, num, ExprError};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 /// The reserved binding that carries the clock.
 pub const CLOCK_KEY: &str = "$clock";
@@ -84,7 +85,8 @@ pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
 }
 
-fn month_days(y: i64, m: i64) -> i64 {
+/// Days in the given Gregorian month, or zero for an invalid month.
+pub fn month_days(y: i64, m: i64) -> i64 {
     match m {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -108,6 +110,10 @@ fn digits(s: &str) -> Option<i64> {
         return None;
     }
     s.parse().ok()
+}
+
+pub(super) fn plain_day(s: &str) -> Option<i64> {
+    parse(s).filter(|p| p.secs.is_none()).map(|p| p.days)
 }
 
 fn parse(s: &str) -> Option<Parsed> {
@@ -315,10 +321,115 @@ fn format(t: T, off: i64, pattern: &str) -> String {
     out
 }
 
+/// A weekly pattern and whole-day exceptions, all in workspace-local dates.
+/// A contract can provide lists directly or read the same data from text
+/// fields on a linked calendar. Parse both representations identically.
+struct WorkWeek {
+    open: [bool; 7],
+    closed: BTreeSet<i64>,
+    extra: BTreeSet<i64>,
+}
+
+impl WorkWeek {
+    fn read(options: &[Value]) -> Result<Self, ExprError> {
+        let mut week = Self {
+            // Same Sunday-first ordering as WEEKDAYS.
+            open: [false, true, true, true, true, true, false],
+            closed: BTreeSet::new(),
+            extra: BTreeSet::new(),
+        };
+        for (i, value) in options.iter().enumerate() {
+            if value.is_null() {
+                continue;
+            }
+            if i == 0 {
+                week.open.fill(false);
+            }
+            let mut add = |item: &str| -> Result<(), ExprError> {
+                if i == 0 {
+                    let Some(index) = WEEKDAYS.iter().position(|day| day[..3].eq_ignore_ascii_case(item)) else {
+                        return err("working_days(): use mon, tue, wed, thu, fri, sat or sun for weekdays");
+                    };
+                    week.open[index] = true;
+                } else {
+                    let Some(day) = parse(item).filter(|p| p.secs.is_none()) else {
+                        return err(format!("working_days(): argument {} needs dates in YYYY-MM-DD form", i + 3));
+                    };
+                    if i == 1 {
+                        week.closed.insert(day.days);
+                    } else if week.closed.contains(&day.days) {
+                        return err("working_days(): a date cannot be both a holiday and an extra working day");
+                    } else {
+                        week.extra.insert(day.days);
+                    }
+                }
+                Ok(())
+            };
+            match value {
+                Value::Array(items) => {
+                    for item in items {
+                        let Some(s) = item.as_str() else {
+                            return err(format!("working_days(): argument {} needs a list of strings", i + 3));
+                        };
+                        add(s.trim())?;
+                    }
+                }
+                Value::String(s) => {
+                    for item in s.split([',', '\n']).map(str::trim).filter(|s| !s.is_empty()) {
+                        add(item)?;
+                    }
+                }
+                _ => return err(format!("working_days(): argument {} needs a list or comma-separated text", i + 3)),
+            }
+            if i == 0 && !week.open.contains(&true) {
+                return err("working_days(): choose at least one working weekday");
+            }
+        }
+        Ok(week)
+    }
+
+    fn count(&self, start: i64, end: i64) -> i64 {
+        if end < start {
+            return 0;
+        }
+        // Whole weeks plus at most six remaining dates, even across centuries.
+        let scheduled = |day: i64| self.open[(day + 4).rem_euclid(7) as usize];
+        let length = end - start + 1;
+        let full = length / 7 * self.open.iter().filter(|&&day| day).count() as i64;
+        let tail = (0..length % 7).filter(|d| scheduled(start + d)).count() as i64;
+        let closed = self.closed.range(start..=end).filter(|&&d| scheduled(d)).count() as i64;
+        let extra = self.extra.range(start..=end).filter(|&&d| !scheduled(d)).count() as i64;
+        full + tail - closed + extra
+    }
+}
+
+/// Refuse malformed static schedules when loading the contract. Field-derived
+/// values are validated when the expression runs.
+pub(super) fn check_working_days(args: &[super::Expr]) -> Result<(), ExprError> {
+    use super::Kind;
+    if !(2..=5).contains(&args.len()) {
+        return err("working_days() takes 2 to 5 arguments");
+    }
+    if args.len() > 2 {
+        let options: Vec<_> = args[2..].iter().map(|arg| match &arg.kind {
+            Kind::Lit(v) => v.clone(),
+            Kind::List(items) => items.iter().map(|e| match &e.kind {
+                Kind::Lit(v) => Some(v.clone()),
+                _ => None,
+            }).collect::<Option<Vec<_>>>().map(Value::Array).unwrap_or(Value::Null),
+            _ => Value::Null,
+        }).collect();
+        WorkWeek::read(&options)?;
+    }
+    Ok(())
+}
+
 /// The date and time functions. `None` when `name` is not one of them.
 pub(crate) fn call(name: &str, a: &[Value], b: &Value) -> Option<Result<Value, ExprError>> {
     let n = match name {
         "today" | "now" => 0,
+        "working_days" if (2..=5).contains(&a.len()) => a.len(),
+        "working_days" => return Some(err("working_days() takes 2 to 5 arguments")),
         "days_between" | "hours_between" | "add_days" | "add_hours" | "date" => 2,
         _ => return None,
     };
@@ -341,6 +452,10 @@ fn time_call(name: &str, n: usize, a: &[Value], b: &Value) -> Result<Value, Expr
     }
     let x = arg(name, 0, &a[0], off)?;
     Ok(match name {
+        "working_days" => {
+            let end = arg(name, 1, &a[1], off)?.local_day(off);
+            json!(WorkWeek::read(&a[2..])?.count(x.local_day(off), end))
+        }
         "days_between" => json!(arg(name, 1, &a[1], off)?.local_day(off) - x.local_day(off)),
         "hours_between" => num((arg(name, 1, &a[1], off)?.instant(off) - x.instant(off)) as f64 / 3600.0),
         "add_days" => {
@@ -433,6 +548,80 @@ mod tests {
         assert_eq!(run_in(480, "days_between('2026-11-29', '2026-11-29T16:30:00Z')"), json!(1));
         assert_eq!(run_in(0, "days_between('2026-11-29', '2026-11-29T16:30:00Z')"), json!(0));
         assert_eq!(run_in(480, "days_between(today(), '2026-12-25')"), json!(25));
+    }
+
+    #[test]
+    fn working_days_includes_both_local_dates_and_uses_the_workspace_clock() {
+        assert_eq!(run("working_days('2026-04-10', '2026-04-13')"), json!(2));
+        assert_eq!(run("working_days('2026-04-11', '2026-04-12')"), json!(0));
+        assert_eq!(run("working_days('2026-04-13', '2026-04-10')"), json!(0));
+        assert_eq!(run("working_days('2024-02-29', '2024-02-29')"), json!(1));
+        assert_eq!(run("working_days('2025-12-31', '2026-01-01')"), json!(2));
+        assert_eq!(run("working_days('1969-12-29', '1970-01-04')"), json!(5));
+        assert_eq!(run("working_days(now(), today())"), json!(1));
+        assert_eq!(run_in(0, "working_days(now(), today())"), json!(0));
+        assert_eq!(run("working_days(d, today())"), Value::Null);
+        assert_eq!(run("working_days(today(), today(), d)"), Value::Null);
+        assert_eq!(run("working_days('0001-01-01', '9999-12-31')"), json!(2_608_615));
+    }
+
+    #[test]
+    fn working_days_uses_regional_schedules_and_counts_exceptions_once() {
+        // 10–13 April are Friday through Monday. Sunday and Monday are
+        // scheduled. Monday closes, Saturday opens. Friday is closed anyway.
+        let expr = parse_expr("working_days(begin, end, if(region == 'north', ['Sun','Mon','Tue','Wed','Thu'], ['fri']), holidays, extra)").unwrap();
+        let mut fields = json!({
+            "begin":"2026-04-10", "end":"2026-04-13", "region":"north",
+            "holidays":["2026-04-10","2026-04-13","2026-04-13","2026-04-14"],
+            "extra":["2026-04-09","2026-04-11","2026-04-11","2026-04-12"]
+        });
+        assert_eq!(eval(&expr, &fields).unwrap(), json!(2));
+        fields["region"] = json!("south");
+        fields["extra"] = json!([]);
+        assert_eq!(eval(&expr, &fields).unwrap(), json!(0));
+        let expr = parse_expr("working_days(begin, end, week, holidays, extra)").unwrap();
+        fields["week"] = json!("MON, Tue, Wed, Thu, Fri");
+        fields["holidays"] = json!("2026-04-12\r\n2026-04-10, 2026-04-10\n");
+        fields["extra"] = json!("");
+        assert_eq!(eval(&expr, &fields).unwrap(), json!(1));
+        fields["holidays"] = json!("2026-02-29");
+        assert!(eval(&expr, &fields).unwrap_err().0.contains("YYYY-MM-DD"));
+        assert_eq!(run("working_days('2026-04-10', '2026-04-13', ['sun','mon','fri'], ['2026-04-13'])"), json!(2));
+    }
+
+    #[test]
+    fn working_days_calendar_math_matches_a_day_at_a_time() {
+        let start = days_from_civil(1969, 12, 22); // Monday
+        for pattern in 1..128 {
+            let weekdays: Vec<_> = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].iter().enumerate()
+                .filter_map(|(i, day)| (pattern & (1 << i) != 0).then_some(day)).collect();
+            let week = WorkWeek::read(&[json!(weekdays)]).unwrap();
+            for offset in 0..7 {
+                let mut total = 0;
+                for delta in 0..40 {
+                    if pattern & (1 << ((offset + delta) % 7)) != 0 {
+                        total += 1;
+                    }
+                    assert_eq!(week.count(start + offset, start + offset + delta), total);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn working_days_refuses_bad_schedule_literals_before_the_contract_runs() {
+        for src in [
+            "working_days(today())",
+            "working_days(today(), today(), ['mon'], [], [], [])",
+            "working_days(today(), today(), [])",
+            "working_days(today(), today(), 'mon, tuz')",
+            "working_days(today(), today(), ['mon', 3])",
+            "working_days(today(), today(), ['fri'], ['2025-02-29'])",
+            "working_days(today(), today(), ['fri'], [], ['2026-01-01T00:00:00Z'])",
+            "working_days(today(), today(), ['fri'], ['2026-01-01'], ['2026-01-01'])",
+        ] {
+            assert!(parse_expr(src).unwrap_err().0.contains("working_days()"), "{src}");
+        }
     }
 
     #[test]

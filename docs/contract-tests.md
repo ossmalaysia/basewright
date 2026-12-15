@@ -44,7 +44,7 @@ with the record (`index: true`) are worked out after loading.
 | update | `update: { entity: Deal, id: d1, data: { note: call back } }` |
 | delete | `delete: { entity: Deal, id: d1 }` |
 | a lifecycle move, by name | `move: { entity: Deal, id: d1, name: win }` (optional `data` for the move's inputs) |
-| run a named view | `view: { name: pipeline_by_stage, as: { user: sam, roles: [sales] }, filters: { owner: sam } }` (optional `from`, `to`, `group`) |
+| run a named view | `view: { name: pipeline_by_stage, as: { user: sam, roles: [sales] }, filters: { owner: sam } }` (optional `from`, `to`, `group`, calendar `offset`) |
 | merge a duplicate | `merge: { entity: Customer, id: c1, drop: c2 }` (`id`: the record kept; runs the preview and its confirmation as the actor) |
 | run an automation on a record | `run: { automation: big_note, id: d2 }` (any automation, whatever its trigger) |
 
@@ -105,10 +105,12 @@ are alike; ids may be written as the case's names. An action refused without
 ```
 
 Use the view and field names declared by your contract. Optional `from` and
-`to` apply to its date field; `filters` contains its declared exact filters;
-`group` names every group entry to drill into that group. A view withheld
-from the actor returns 404: assert `expect: {refused: not_found}`. Invalid
-view names, arguments and actor roles are rejected when the case is checked.
+`to` apply to its date field. Use `filters` for declared exact filters.
+For a summary, `group` names every group entry to drill into that group.
+For a calendar, use `offset` to skip a number of sorted, readable matches.
+If the actor cannot read a view, assert `expect: {refused: not_found}`
+for the HTTP 404 response. Case validation rejects invalid view names,
+arguments and actor roles.
 When several actions run views, `expect.view` checks the last view action.
 
 ## Running them

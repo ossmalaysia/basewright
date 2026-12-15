@@ -231,6 +231,13 @@ entities:
 The full reference is in [the skill](skills/keelson/SKILL.md); the complete
 CRM is [`templates/crm/contract.yaml`](templates/crm/contract.yaml).
 
+### Reusable contract features
+
+- Declare [named file exports](docs/exports.md) with columns, filters and optional roles. Choose **Export** on a list or browse **Downloads → Available exports**. Native servers can [prepare files in the background](docs/downloads.md), send a private in-app notice and run scheduled exports. The server applies access checks and records the output digest.
+- Use [working days, threshold tables and integer ratios](docs/spec.md#5-expression-language) to calculate quantities from configurable schedules or date ranges. An entity's `no_overlap` rules can prevent conflicting reservations in each group.
+- Calendar views and [approval inboxes](docs/approvals.md) can continue to the next page. [Scheduled automations](docs/design-automations.md) support a day of the month or the last day.
+- On transactional servers an authorized transition can [suspend a linked account](docs/account-suspension.md). An administrator can reactivate it in **Settings → People**.
+
 ### Attachments
 
 A `file` field holds a file, or several with `multiple: true`.

@@ -265,6 +265,9 @@ fn calendar_path_field<'a>(c: &'a Value, e: &'a Value, path: &str) -> Option<&'a
 }
 
 fn check_calendar(c: &Value, e: &Value, v: &Value, error: &mut impl FnMut(String)) {
+    if strings(v, "filters").contains(&"offset") {
+        error("filters: offset is reserved for calendar paging".into());
+    }
     for k in ["group_by", "measures", "sort"] {
         if v.get(k).is_some() {
             error(format!("{k} is not allowed for a calendar"));
@@ -647,6 +650,17 @@ pub(crate) fn calendar_date(value: &Value, key: &str) -> Result<i64, ApiErr> {
     ))
 }
 
+// REST query arguments arrive as text. MCP and contract cases use integers.
+pub(crate) fn calendar_offset(value: &Value) -> Result<usize, ApiErr> {
+    let n = match value {
+        Value::String(s) if s.bytes().all(|b| b.is_ascii_digit()) => s.parse::<u64>().ok(),
+        _ => value.as_u64(),
+    };
+    n.filter(|&n| n <= RECORD_CAP as u64)
+        .map(|n| n as usize)
+        .ok_or_else(|| bad(format!("offset must be an integer from 0 to {RECORD_CAP}")))
+}
+
 pub(crate) fn calendar_bounds(args: &Map<String, Value>) -> Result<Option<(i64, i64)>, ApiErr> {
     match (args.get("from"), args.get("to")) {
         (Some(from), Some(to)) => {
@@ -767,9 +781,11 @@ fn run_calendar(
     base.append_pair("sort", "id");
     let filters = strings(v, "filters");
     let mut applied = Map::new();
+    let mut page_offset = 0;
     for (k, val) in args {
         match k.as_str() {
             "from" | "to" => {}
+            "offset" => page_offset = calendar_offset(val)?,
             "group" => return Err(bad("group is not allowed for a calendar")),
             _ if filters.contains(&k.as_str()) => {
                 base.append_pair(k, &scalar(val)?);
@@ -853,8 +869,10 @@ fn run_calendar(
         }).collect();
         rows.sort_by(|(_, a), (_, b)| ["date", "end", "lane_label", "id"].iter()
             .map(|k| cmp(&a[*k], &b[*k], false)).find(|o| !o.is_eq()).unwrap_or(std::cmp::Ordering::Equal));
+        // Page the combined, visible result, never the individual start/overlap queries.
         let records = rows.len();
-        rows.truncate(limit);
+        let rows: Vec<_> = rows.into_iter().skip(page_offset).take(limit).collect();
+        let next = page_offset + rows.len();
 
         let links: BTreeSet<_> = paths().filter_map(|p| {
             p.split_once('.').map(|(r, _)| r).or_else(|| lookups::ref_target(e, p).map(|_| p))
@@ -898,10 +916,15 @@ fn run_calendar(
             out["label_field"] = label_field;
             out
         }).collect();
-        Ok(json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"],
+        let mut page = json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"],
             "on": ent, "where": v["where"], "layout": "calendar", "date": {"field": date, "from": from, "to": to},
             "calendar": cal, "filters_applied": applied, "timezone": c["app"]["timezone"].as_str().unwrap_or("+00:00"),
-            "as_of": iso(millis), "rows": rows, "colours": colours, "records": records, "limit": limit, "truncated": records > limit}))
+            "as_of": iso(millis), "rows": rows, "colours": colours, "records": records, "limit": limit,
+            "offset": page_offset, "truncated": next < records});
+        if next < records {
+            page["next_offset"] = json!(next);
+        }
+        Ok(page)
     }).map_err(|_| (500, "db_error", "the view could not be read".to_string(), None))?
 }
 
@@ -1191,7 +1214,7 @@ pub fn action_args(a: &Value) -> Result<Value, ApiErr> {
         .ok_or_else(|| bad("view action must be an object"))?;
     if let Some(k) = o
         .keys()
-        .find(|k| !["name", "as", "from", "to", "filters", "group"].contains(&k.as_str()))
+        .find(|k| !["name", "as", "from", "to", "filters", "group", "offset"].contains(&k.as_str()))
     {
         return Err(bad(format!("unknown argument `{k}`")));
     }
@@ -1200,11 +1223,11 @@ pub fn action_args(a: &Value) -> Result<Value, ApiErr> {
         .as_object_mut()
         .ok_or_else(|| bad("filters must be an object"))?;
     if o.keys()
-        .any(|k| matches!(k.as_str(), "from" | "to" | "group"))
+        .any(|k| matches!(k.as_str(), "from" | "to" | "group" | "offset"))
     {
         return Err(bad("filters must contain only declared filter fields"));
     }
-    for k in ["from", "to", "group"] {
+    for k in ["from", "to", "group", "offset"] {
         if let Some(v) = a.get(k) {
             o.insert(k.into(), v.clone());
         }

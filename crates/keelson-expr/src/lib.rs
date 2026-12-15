@@ -305,7 +305,10 @@ impl<'a> P<'a> {
                             return err(format!("{id}() takes {n} argument{}, not {}", if n == 1 { "" } else { "s" }, args.len()));
                         }
                     }
-                    // a pattern written in the rule is checked now, so a bad one is refused when the contract loads
+                    // Check literal calendars and patterns while the contract loads.
+                    if id == "working_days" {
+                        time::check_working_days(&args)?;
+                    }
                     if id == "matches" {
                         if let Kind::Lit(Value::String(p)) = &args[1].kind {
                             pattern::check(p)?;
@@ -346,9 +349,9 @@ impl<'a> P<'a> {
 }
 
 /// Every function the language provides everywhere.
-pub const FUNCTIONS: [&str; 24] = [
-    "abs", "round", "min", "max", "len", "coalesce", "trim", "lower", "upper", "starts_with", "contains", "matches",
-    "if", "today", "now", "days_between", "hours_between", "add_days", "add_hours", "date", "domain", "addresses",
+pub const FUNCTIONS: [&str; 27] = [
+    "round_ratio", "step_value", "abs", "round", "min", "max", "len", "coalesce", "trim", "lower", "upper", "starts_with", "contains", "matches",
+    "if", "today", "now", "days_between", "working_days", "hours_between", "add_days", "add_hours", "date", "domain", "addresses",
     "is_email", "labelled",
 ];
 
@@ -461,6 +464,8 @@ pub trait Finder {
 /// so a contract with a wrong count is refused when it loads.
 fn fixed_arity(name: &str) -> Option<usize> {
     match name {
+        "round_ratio" => Some(4),
+        "step_value" => Some(2),
         "today" | "now" => Some(0),
         "domain" | "addresses" => Some(1),
         "days_between" | "hours_between" | "add_days" | "add_hours" | "date" | "matches" => Some(2),
@@ -860,6 +865,8 @@ fn call(name: &str, a: &[Value]) -> Result<Value, ExprError> {
     let need = |n: usize| if a.len() == n { Ok(()) } else { err(format!("{name}() takes {n} argument(s)")) };
     let s = |i: usize| a[i].as_str().ok_or_else(|| ExprError(format!("{name}(): argument {} must be string", i + 1)));
     match name {
+        "round_ratio" => quantities::round_ratio(a),
+        "step_value" => quantities::step_value(a),
         "abs" => { need(1)?; Ok(num(f(&a[0])?.abs())) }
         "round" => {
             let d = if a.len() == 2 { f(&a[1])? } else { 0.0 };
@@ -1002,6 +1009,7 @@ pub mod pattern {
     }
 }
 
+mod quantities;
 pub mod time;
 pub use time::{normalize_datetime, parse_offset, Clock, CLOCK_KEY};
 

@@ -97,6 +97,7 @@ mod pwa_tests;
 #[cfg(test)]
 mod caching_tests;
 mod live_stream;
+mod job_runner;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
@@ -282,6 +283,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             return 1;
         }
     };
+    let production = delivery.production && !dev;
     // Read and send with the same token store as Settings → Connectors.
     let connector_mgr = Box::leak(Box::new(connector_server::Manager::for_server_mode(contract_path, db_path, delivery, dev)));
     keelson_core::connectors::register_puller(connector_mgr.mail());
@@ -312,7 +314,8 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     // version in the database, so a change approved on one thread is live on
     // all of them at their next request. Dev mode keeps one thread: it reloads
     // the contract file between requests.
-    let workers = if dev { 1 } else { worker_count() };
+    let private_db = job_runner::private_db(db_path);
+    let workers = if dev || private_db { 1 } else { worker_count() };
     let timings = performance::Store::start(performance::path(contract_path, db_path), workers);
     tunnel::install_signals();
     let mut core = keelson_core::http::Server::new(app, public_url, dev, postgres || workers > 1);
@@ -427,6 +430,18 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     if workers > 1 {
         println!("keelson: answering on {} threads (set KEELSON_WORKERS to change)", workers);
     }
+    // A private in-memory workspace must use its original connection.
+    let _job_worker = if private_db {
+        None
+    } else {
+        match job_runner::start(db_path, production) {
+            Ok(worker) => Some(worker),
+            Err(e) => {
+                eprintln!("keelson: cannot start background job runner: {e}");
+                return 1;
+            }
+        }
+    };
     // the tunnel starts only once the server is listening and its threads are up
     let _ = cloudflared;
     remote_mgr.start();
@@ -443,10 +458,19 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     let tick = std::time::Duration::from_secs(30);
     let mut last_tick = std::time::Instant::now();
     let mut change_updates = ChangeUpdates::new();
+    let mut inline_jobs = job_runner::Active::default();
+    let mut inline_schedule = job_runner::Schedule::new(production);
+    let mut last_job = std::time::Instant::now();
     loop {
-        let next = if dev { server.recv_timeout(tick) } else { server.recv().map(Some) };
+        let next = if private_db { server.recv_timeout(job_runner::POLL) } else if dev { server.recv_timeout(tick) } else { server.recv().map(Some) };
         let Ok(next) = next else { break };
-        if dev && (next.is_none() || last_tick.elapsed() >= tick) {
+        if private_db && last_job.elapsed() >= job_runner::POLL {
+            if let Err(code) = inline_jobs.tick(&core.app.db, &mut inline_schedule) {
+                eprintln!("keelson: background job runner failed ({code})");
+            }
+            last_job = std::time::Instant::now();
+        }
+        if dev && last_tick.elapsed() >= tick {
             run_automations(&mut core, None);
             run_change_updater(&core.app.db, None, &mut change_updates, changes::prepare_rebase_at);
             last_tick = std::time::Instant::now();

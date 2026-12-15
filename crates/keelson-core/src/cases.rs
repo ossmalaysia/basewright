@@ -169,6 +169,11 @@ pub fn check(contract: &Value, case: &Value) -> Vec<String> {
                     }
                     for (k, value) in args {
                         match k.as_str() {
+                            "offset" if calendar => {
+                                if let Err(e) = crate::views::calendar_offset(value) {
+                                    errs.push(format!("{at}.view: {}", e.2));
+                                }
+                            }
                             "from" | "to" if calendar => {}
                             "from" | "to" => {
                                 if let Some(f) = v["date"].as_str() {
@@ -391,6 +396,13 @@ impl<'a> Case<'a> {
     fn new(db: Db, contract: &Value, case: &'a Value) -> Result<Case<'a>, String> {
         crate::auth::ensure(&db)?;
         crate::users::ensure(&db)?;
+        if contract["entities"].as_object().is_some_and(|e| e.values().any(crate::users::suspension::enabled)) {
+            // Suspension re-checks the signed-in account and clears grants
+            // in this scratch database, just as on the native server.
+            crate::oauth::ensure(&db)?;
+            db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES ('test-admin', 'owner', '', '', 1, ?1)",
+                params![crate::now()]).map_err(|e| e.message)?;
+        }
         crate::changes::ensure(&db)?;
         crate::ensure_tables(&db, contract)?;
         crate::documents::set_store(None);

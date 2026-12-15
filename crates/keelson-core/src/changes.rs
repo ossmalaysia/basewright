@@ -148,7 +148,7 @@ pub fn parse_and_check(yaml: &str) -> Result<Value, Vec<String>> {
     let answer = parse_and_check_text(yaml);
     let mut list = kept.lock().unwrap_or_else(|e| e.into_inner());
     if !list.iter().any(|(t, _)| t == yaml) {
-        if list.len() >= KEEP { list.remove(0); }
+        if list.len() >= KEEP { let _ = list.remove(0); }
         list.push((yaml.to_string(), answer.clone()));
     }
     answer
@@ -182,10 +182,14 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
     // JSON's map deserializer silently keeps the last occurrence of a key.
     let has_section = |section| c["entities"].as_object().is_some_and(|e| e.values().any(|d| d.get(section).is_some()));
     let (related, calendar) = (has_section("related"), has_section("calendar_push"));
-    if related || calendar {
+    let exports = c.get("exports").is_some();
+    if related || calendar || exports {
         if let Err(e) = serde_yaml::from_str::<serde_yaml::Value>(yaml) {
             let message = e.to_string();
             if related { errs.extend(crate::related::named_twice(&c, &message)); }
+            if exports {
+                errs.push(format!("YAML parse error: {message}"));
+            }
             if calendar && (message.contains(".calendar_push") || message.contains("duplicate entry with key \"calendar_push\"")) {
                 errs.push(format!("YAML parse error: {message}"));
             }
@@ -513,7 +517,7 @@ pub fn report(db: &Connection, old: &Value, new: &Value) -> Value {
                         push("display_changed", format!("Change how {} is shown ({})", name, part), &mut lines);
                     }
                 }
-                for part in ["computed", "invariants", "lifecycle"] {
+                for part in ["computed", "invariants", "lifecycle", "no_overlap"] {
                     if odef.get(part).unwrap_or(&Value::Null) != def.get(part).unwrap_or(&Value::Null) {
                         push("rules_changed", format!("Change {} rules of {}", part, name), &mut lines);
                     }
@@ -539,6 +543,19 @@ pub fn report(db: &Connection, old: &Value, new: &Value) -> Value {
                     if def.get("access").is_none() {
                         impact.push(format!("{} becomes open to everyone who can sign in", name));
                     }
+                }
+            }
+        }
+        // Surface changes in account authority to the owner before approval,
+        // including when an entirely new entity defines the move.
+        if existing.and_then(|d| d.get("lifecycle")) != def.get("lifecycle")
+            || existing.and_then(|d| d.get("access")) != def.get("access")
+            || old.get("roles") != new.get("roles") {
+            for t in def.pointer("/lifecycle/transitions").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(field) = t["suspend_user"].as_str() {
+                    let action = t["name"].as_str().unwrap_or("");
+                    let roles = t["roles"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                    push("account_suspension", format!("{name}.{action} suspends the account linked by {field} and ends its sessions. Review who can use this move through roles {roles}."), &mut lines);
                 }
             }
         }
@@ -588,6 +605,17 @@ pub fn report(db: &Connection, old: &Value, new: &Value) -> Value {
     }
     if old.get("menu_groups") != new.get("menu_groups") && !old.is_null() {
         push("display_changed", "Change the menu's groups (menu_groups)".to_string(), &mut lines);
+    }
+    let before = old["exports"].as_object().unwrap_or(&empty);
+    let after = new["exports"].as_object().unwrap_or(&empty);
+    for (name, d) in after {
+        if before.get(name) == Some(d) { continue; }
+        let (kind, verb) = if before.contains_key(name) { ("export_changed", "Change") } else { ("export_added", "Add") };
+        let audience = d["roles"].as_array().map(|roles| roles.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_else(|| "all readers".into());
+        push(kind, format!("{verb} {} export {name} on {} for {audience}, subject to record and field access", d["format"].as_str().unwrap_or(""), d["entity"].as_str().unwrap_or("")), &mut lines);
+    }
+    for name in before.keys().filter(|name| !after.contains_key(*name)) {
+        push("export_removed", format!("Remove export {name}"), &mut lines);
     }
     let ov = old["views"].as_object().unwrap_or(&empty);
     let nv = new["views"].as_object().unwrap_or(&empty);

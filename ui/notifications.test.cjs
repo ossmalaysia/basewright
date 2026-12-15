@@ -7,9 +7,9 @@ const html = fs.readFileSync(`${__dirname}/index.html`, 'utf8');
 const source = html.slice(html.indexOf('const NOTICE_PAGE='), html.indexOf('\n// The Files page'));
 const openUrl = html.match(/^async function openUrl.*$/m)[0];
 
-async function notifications(ids) {
+async function notifications(ids, extra = {}) {
   const location = {hash: '#/Notifications'};
-  const notice = {ids, id: ids[0], count: ids.length, title: 'Notice', url: '#/Record/1', read_at: null};
+  const notice = {ids, id: ids[0], count: ids.length, title: 'Notice', url: '#/Record/1', read_at: null,...extra};
   const posts = [], badges = [], errors = [];
   let finishRead, failRead, refreshes = 0, syncs = 0;
   const read = new Promise((resolve, reject) => { finishRead = resolve; failRead = reject; });
@@ -61,4 +61,12 @@ test('a single notification still navigates when marking it read fails', async (
   assert.equal(page.location.hash, '#/Record/1');
   assert.deepEqual(page.posts, [{method: 'POST', path: '/notifications/n%2F1/read', body: undefined}]);
   assert.deepEqual(page.errors, []);
+});
+
+test('download notices navigate to the specific job even without a URL',async()=>{
+  const page=await notifications(['d1'],{url:null,entity:'_download',record_id:'a/b'});
+  page.click();
+  await new Promise(setImmediate);
+  assert.equal(page.location.hash,'#/Downloads/a%2Fb');
+  page.finishRead({unread:0,read:1});
 });

@@ -316,6 +316,32 @@ System columns added by the compiler (not declared): `id uuid v7`, `created_at`,
 
 `ref(Entity)` declares many-to-one. One-to-many is the inverse and is exposed automatically (`Company.deals`). Many-to-many requires an explicit join entity (keeps the model explicit and migration-safe).
 
+#### Non-overlapping ranges
+
+Use `no_overlap` alongside an entity's `fields` to reserve a date or time range. This example allows different rooms to be booked at the same time.
+
+```yaml
+entities:
+  Booking:
+    fields:
+      room: { type: text, required: true }
+      begins: { type: datetime, required: true }
+      ends: { type: datetime, required: true }
+    no_overlap:
+      - group_by: [room]
+        start: begins
+        end: ends
+        message: This room is already booked for part of that time.
+```
+
+- Each rule applies independently. Omit `group_by` for a single shared schedule. Otherwise supply one or more stored `ref`, `user`, `text`, `enum`, `email`, `phone` or `url` fields. All group values must match exactly for two records to clash.
+- Both endpoints must use the same type. A `date` range includes its end date. A `datetime` range uses UTC and excludes its end instant, so adjacent reservations can share a boundary. Active reservations require both endpoints and nonempty group values. An invalid range returns `422 invalid_range`.
+- By default all records reserve ranges. To reserve only in selected lifecycle states, add `states: [Held, Booked]` to the rule. Entering either state checks against both states. Leaving those states frees the range.
+- A date rule can divide a single day into distinct slots. For an enum field `segment` with values `[Whole, First, Second]`, add `slot: { field: segment, all: Whole }`. First and Second may coexist on the same date. Whole or a missing value covers every slot. A range spanning several dates must cover all slots.
+- A conflict returns `422 overlap` with the optional static message. The check includes records hidden by access rules. The response omits the other record's details. An update excludes the record being updated.
+
+The native server checks reservations inside the write transaction. SQLite obtains the write lock before checking. PostgreSQL serializes range checks per entity with a transaction advisory lock. Imports check the resulting records before committing. Adding a rule to an existing entity leaves historical rows untouched. Review missing fields and existing conflicts before enabling a rule. Connector-managed source entities do not support this option.
+
 ### 4.5 Computed fields
 
 ```yaml
@@ -388,6 +414,11 @@ people only, never readable by a guard, because an OAuth client chooses its own 
 record values. `current_owner` follows the account behind a session or OAuth token
 and the creator of an API key. The move is refused if the account is absent. API keys from
 before this change and CLI-created keys have a null `created_by`.
+An account used for `current_user` or `current_owner` must be active.
+An explicit `suspend_user` on a role-restricted transition can suspend a
+verified linked account on a transactional server. See
+[Account suspension](account-suspension.md) for binding, sign-in and recovery rules.
+
 When a move sets a field with `default: current_user`, a person can create the
 draft with themselves as the default. Only the move can change the value.
 
@@ -693,7 +724,7 @@ automations:
 ```
 
 - **Triggers** (`when`): `entity` plus exactly one of `created: true`, `changed: [fields]` (stored fields of an update; `true` for any), `moves: <name>` or `moves: { to: <state> }`. Or `date: <date|datetime field>` with `before`/`after: Nd|Nh|Nm`: due at the field's moment (a date is 00:00 in `app.timezone`) plus or minus the offset, once per record per date value.
-- **Schedules**: `every: hourly | daily at HH:MM | weekly on <day> at HH:MM` (app time) with `for: { entity, where }` in place of `when`; each slot queues a run per record `where` holds for.
+- **Schedules**: `every: hourly | daily at HH:MM | weekly on <day> at HH:MM | monthly on <day-number> at HH:MM | monthly on last at HH:MM` in app time. Use `for: { entity, where }` in place of `when`. Each slot queues one run per matching record. Monthly day numbers run from 1 to 31. Shorter months use their final day. For example, `every: monthly on 30 at 09:00` runs on 28 February 2027 and 30 March 2027. `every: monthly on last at 09:00` runs on each month's last calendar day, including weekends.
 - **`if`**: checked when the run starts, against the record as it is then; not true → `skipped`.
 - **Actions** (`do`, in order): `update: { set }` on the record, `update: { record: <part_of ref>, set }` on its parent, `move: <name>` (optional sibling `record: <part_of ref>`), `create: { entity, data }`. Every value is an expression (§5) worked out on the record that fired, lookups included. Each action sees the record as the actions before it left it.
 - **A step's own `if`** (a sibling of the action, not inside a `for_each`): worked out on the record as the earlier steps left it; not true → the step is passed over (it still counts as made) and the run goes on.
@@ -726,6 +757,10 @@ automations:
 - **Through the kernel.** Each action is an internal request through `route`/`handle`: defaults, blocked writes, read checks, field and entity access, guards, `roles:` on moves, invariants, `part_of`, numbering, document freezes and locks all apply. A refused action fails the run; it is never forced (C4).
 - **Checks when proposed**: unknown entity/field/move/state, expressions that do not parse, `run_as` not declared, `record:` not a `part_of` field, the `current_user` cases, and a value copied to a field some of whose readers could not read it at its source (`access::copy_leak`, the same rule as `lookup_leak`). Change review lists each automation added, changed or removed, and flags a new or changed `run_as` as an access change.
 - Runtime: §6.4 (queue), §6.5 (runner). Automations can make a send move under the ordinary move checks. Writes can reach the firing record, its `part_of` parent, records selected by a `for_each` or a new record. The automation runtime does not provide direct webhooks, calls to other systems or `deleted` triggers.
+
+### Named file exports
+
+See [Named file exports](exports.md) for contract syntax, format limits, permissions, audit and API details.
 
 ### 4.12 Views
 
@@ -871,16 +906,29 @@ views:
   use the value itself. `colour` and `label` hold the chosen values.
   `colour_field` and `label_field` give their paths. Missing values and
   paths are null.
-- Rows sort by date, end, lane label and id before the limit of 1–1000 rows
-  (default 500). `records` gives the full match count and `truncated`
-  flags omitted rows. The 20,000-record cap applies to the combined date and
-  overlap reads before `where`. The `colours` legend lists
+- Rows sort by date, end, lane label and id before paging. `limit` in the
+  view definition sets the page size to 1–1000 rows (default 500).
+  `records` counts all readable matches after applying filters and `where`.
+  The optional request argument `offset` skips that many sorted matches
+  (0–20,000, default 0). This name is reserved for paging on calendars.
+  Each page reports its `offset`. When more rows follow, `truncated` is
+  true and `next_offset` gives the next starting position. A page at or
+  beyond the end is empty and reports the same total for unchanged data.
+- To continue a REST request, repeat it with the returned `next_offset`
+  as `offset`, such as `GET /api/v1/views/schedule?from=2026-12-01&to=2026-12-31&offset=500`.
+  In MCP `run_view` and contract cases, supply `offset` beside `name`.
+  Preserve the dates and exact filters across requests. Each request takes
+  its own read snapshot and checks permissions again. Restart from the first
+  page if the underlying records or permissions change during pagination.
+- The 20,000-record cap applies to the combined date and overlap reads
+  before `where` on every page. The `colours` legend lists
   `{field, value, index}` for readable enum paths in path and declared value
   order, starting at index 0 and staying stable even when there are no rows.
 
 For a calendar request, the AI agent should choose a calendar from
 `list_views`, then call `run_view` with `from`, `to` and any declared
-filters. State the returned period and say when `truncated` is true. A null
+filters. Follow `next_offset` until it is absent for a complete result.
+State the returned period and disclose any remaining truncation. A null
 label means the label is unavailable to this person. The linked record may
 exist and be unreadable.
 
@@ -1190,6 +1238,74 @@ What Keelson builds on top (the crate does not provide these):
 `date(x)`, `days_between(a,b)`, `days_since(x)`, `add_days(d,n)`, `round(x,n)`, `min`, `max`, `abs`, `coalesce`, `contains`, `starts_with`, `lower`, `upper`, `len`, `money(amount,'MYR')`, `decide(name, map)`, `count()/sum()/avg()/min()/max()` (views only), `start_of_month(d)`, `end_of_month(d)`, `start_of_week(d)`. Cross-record values such as `last_activity_at` are **rollups** (§4.5.1), not expressions.
 
 Implemented so far (see skills/keelson/SKILL.md, "Expressions"): `if(c,a,b)` (lazy), `today()`, `now()`, `days_between(a,b)`, `hours_between(a,b)`, `add_days(d,n)`, `add_hours(dt,n)` and `date(value, format)`, which formats rather than converts. `today()` uses `app.timezone`, a fixed UTC offset; time zone names are not supported yet. Text: `domain(address)` (the domain of a mail address, lower-cased, `''` for anything that is not one; `Name <a@b.com>` is read as `a@b.com`) and `addresses(text)` (the addresses in a list written with commas or semicolons, lower-cased, each once, others dropped). `is_email(x)` (one plain address). `labelled(text, label, labels)`: in text where each label is on a line of its own and its value on the next (an empty value has no line), the next non-empty line after the first line equal to `label` (ignoring case and surrounding spaces), null when that line is one of `labels` (the form's labels: the value was empty), the text ends, or the label is absent. In automations only: `find(Entity, field, value)`, `find(...).field`, `count(Entity, field, value)` and `unique_code(name, Entity.field, max)` (§4.11).
+
+**Integer quantities and threshold tables**
+
+`round_ratio(units, multiplier, divisor, mode)` multiplies two integers exactly,
+then divides once and rounds the result to integer units. Each input number
+and the output must be a safe integer from −(2^53−1) through 2^53−1. The
+divisor must be positive. A missing numeric input gives null. Choose
+`'half_even'` for nearest with ties to even, `'half_away'` for nearest with
+ties away from zero, `'floor'`, `'ceil'`, or `'truncate'` towards zero.
+For example, `round_ratio(5, 3, 2, 'half_even')` returns 8. The product
+uses a wider integer internally. Ordinary expression operators and field
+storage are unchanged. Pass integer fields directly to avoid rounding
+earlier in a calculation.
+
+`step_value(key, [[lower_bound, value], ...])` returns the value for the
+greatest lower bound less than or equal to the key. The table must be
+nonempty and strictly increasing, using either numeric keys or YYYY-MM-DD
+dates throughout. A null key or one below the first bound gives null.
+The whole table is evaluated on each call. These definitions live in
+the contract and follow its version history. Changing a definition can
+recompute values for existing records.
+
+```yaml
+computed:
+  factor:
+    type: number
+    expr: "step_value(begins, [['2026-01-01', 100], ['2026-07-01', 125]])"
+  capacity:
+    type: number
+    expr: "round_ratio(units, factor, 100, 'floor')"
+```
+
+**Working days**
+
+`working_days(start, end[, weekdays[, holidays[, extra_dates]]])` counts scheduled working dates **including both endpoints**. The default week is Monday to Friday. A date and time uses its date in `app.timezone`. A reversed range gives zero. A null argument gives null. Use a separate invariant to require an ordered interval.
+
+- `weekdays` selects at least one of `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun` (case insensitive).
+- `holidays` removes scheduled days. `extra_dates` opens dates such as a replacement Saturday. Both take local dates in `YYYY-MM-DD` format. Duplicates count once. Listing a date in both sets is an error.
+- Each option accepts an expression list or comma- or newline-separated text, so linked records can supply a location's calendar. Empty text means no exceptions. Invalid literal schedules fail contract validation. Dynamic values are checked during evaluation.
+
+```yaml
+entities:
+  WorkCalendar:
+    fields:
+      name: { type: text, required: true, unique: true }
+      weekdays: { type: text, required: true, default: "mon,tue,wed,thu,fri" }
+      holidays: { type: text }
+      extra_dates: { type: text }
+    invariants:
+      - id: valid_schedule
+        expr: "working_days('2000-01-01', '2000-01-01', weekdays, holidays, extra_dates) != null"
+        message: Check the working week and exception dates
+  Booking:
+    fields:
+      calendar: { type: ref, entity: WorkCalendar, required: true }
+      starts_on: { type: date, required: true }
+      ends_on: { type: date, required: true }
+    computed:
+      days:
+        type: number
+        expr: "working_days(starts_on, ends_on, calendar.weekdays, calendar.holidays, calendar.extra_dates)"
+    invariants:
+      - id: valid_dates
+        expr: "starts_on <= ends_on && days != null && days > 0"
+        message: Choose an ordered range with a working date
+```
+
+Friday 10 April through Monday 13 April 2026 gives two working days by default. With `working_days(starts_on, ends_on, ['mon','tue','wed','thu','fri'], ['2026-04-13'])` the result is one. Provide regional closures explicitly, including observed days. For reproducible historical counts, use a new calendar record when policy changes and restrict edits to previous versions. Calculations read linked values afresh. External calendar push is independent of these rules.
 
 Money arithmetic uses decimal semantics; mixing currencies is a type error.
 
@@ -1965,7 +2081,7 @@ Rules:
 - Field visibility always follows policies (a field the user can't read never renders, whatever `ui.yaml` says).
 - **Personal saved views** are stored per user in `keelson_user_views (id, user_id, entity, name, filter, columns, sort)` and managed via `GET/POST/PATCH/DELETE /api/v1/me/views`. Filters are validated against the SQL-translatable subset. No approval needed.
 - **Bulk import** (CSV/XLSX) runs `create_<entity>` per row in batches with a per-row error report; nothing bypasses the kernel.
-- **Export** (CSV/XLSX) streams the current grid query through the list API, so row filters and field masks apply; exports are audited.
+- **Export** opens the authorized [named exports](exports.md) for this entity. The dialog shows the exact filters for the selected export. Grid search, pagination and unrelated filters have no effect. The server enforces access checks and audits each file.
 
 ## 11. Change management and hot reload
 
