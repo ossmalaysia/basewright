@@ -37,8 +37,8 @@ Wrangler's login on its own. Keelson asks again after five minutes.
 - `CLOUDFLARE_API_TOKEN` in the service's environment also works: Wrangler
   returns it instead of its login. A global API key (`CLOUDFLARE_API_KEY`) is
   refused, since R2 needs a bearer token.
-- Uploads use a single PUT through Cloudflare's REST API, with the same 300 MB
-  cap and size-based timeout as the sign-in below.
+- Uploads use the same Cloudflare REST API, 100 MB parts and size-based
+  timeout as the sign-in below.
 - To stop, run `wrangler logout` on the server, or switch the setting.
 
 ### Sign in with Cloudflare
@@ -55,12 +55,13 @@ A sign-in has no S3 keys (R2's S3 API only accepts keys derived from an API
 token), so signed-in backups use the Cloudflare REST API for R2 objects
 (`/accounts/{account}/r2/buckets/{bucket}/objects`). Each run renews the
 short-lived access token with the refresh token and saves the renewal before
-using it, since Cloudflare may rotate refresh tokens. The REST API takes at
-most 300 MB in a single PUT. A larger archive fails with a message to connect
-with an API token instead. Uploads get 60 seconds plus one second per 256 KiB,
-with a minimum of two minutes and a maximum of 30 minutes. S3 uploads use the
-same rule for the object or each multipart part, and for multipart completion
-based on the full object size. Other requests keep a two-minute timeout, and
+using it, since Cloudflare may rotate refresh tokens. Archives up to 100 MB
+upload as a single object. Larger archives upload in numbered parts of at most
+100 MB, followed by a completion marker. The provider lists a complete set
+under its original archive name. Uploads get 60 seconds plus one second per
+256 KiB, with a minimum of two minutes and a maximum of 30 minutes. S3 uploads
+use the same rule for the object or each multipart part, and for multipart
+completion based on the full object size. Other requests keep a two-minute timeout, and
 connections have a 15-second timeout. If Cloudflare stops renewing access,
 the first failed run notifies owners. **Disconnect Cloudflare** revokes the refresh token
 (best effort) and deletes the saved tokens.
@@ -127,9 +128,10 @@ at a time, including local CLI runs.
 
 Status records attempt, success, error, size in bytes, duration in milliseconds,
 next run and the newest N run results. A crash leaves an interrupted-attempt
-error visible. Provider-list failures are shown separately. The first failure
-in an outage adds an in-app notification for owners, and the first success
-adds a recovery notification. Pending notifications are retried on the next
+error visible. The Status card shows a provider-list failure when there is no
+run error to display. The first failure in an outage adds an in-app notification
+for owners, and the first success adds a recovery notification. Pending
+notifications are retried on the next
 scheduler tick. Each new entry in `status.runs` includes `detail`, a redacted
 provider diagnostic or fixed local error message on failure and `null` on
 success. The server logs the same diagnostic with the elapsed run time.
@@ -202,10 +204,12 @@ provider options. `KEELSON_DATA_DIR`, `--db` and `--contract` locate the app.
 Direct S3 uses `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; direct R2 uses
 `CLOUDFLARE_API_TOKEN`. See `keelson backup --help` for provider flags.
 
-Decrypt and restore both authenticate, decompress and verify the archive into
-a new or empty folder. They refuse a non-empty destination and never replace
-the running app. After inspecting restored files, stop the old server and
-start `keelson serve --db /scratch/restored/keelson.db --contract
+When restoring a split R2 backup by name with saved settings, Keelson downloads
+the numbered parts in order and checks their combined size before opening the
+archive. Decrypt and restore both authenticate, decompress and verify the
+archive into a new or empty folder. They refuse a non-empty destination and
+never replace the running app. After inspecting restored files, stop the old
+server and start `keelson serve --db /scratch/restored/keelson.db --contract
 /scratch/restored/contract.yaml`. The restored `files/` stays beside that
 database. Set up scheduling separately. Keep keys out of shell history.
 

@@ -1,7 +1,7 @@
 //! Provider sign-in (OAuth + PKCE) and R2 over the Cloudflare REST API.
 //! Requests are answered in process; tests never reach Cloudflare.
 use crate::backup::{Provider, Scratch};
-use crate::backup_r2::{Rest, REST_MAX};
+use crate::backup_r2::Rest;
 use crate::signin::{self, Client, Grant, Signins};
 use std::{collections::VecDeque, fs, sync::{Arc, Mutex}};
 
@@ -147,10 +147,12 @@ fn rest(stub: &Stub) -> Rest {
 fn r2_rest_put_get_list_delete() {
     let base = format!("http://127.0.0.1/accounts/{ACCOUNT}/r2/buckets/backups/objects");
     let stub = Stub::new(vec![
+        (200, r#"{"success":true,"result":[]}"#),
         (200, r#"{"success":true,"errors":[],"messages":[],"result":{"key":"keelson-app-20261208-020000.kbak","size":"9"}}"#),
         (200, "encrypted"),
         (200, r#"{"success":true,"result":[{"key":"a.kbak","size":9}],"result_info":{"is_truncated":true,"cursor":"c+/="}}"#),
         (200, r#"{"success":true,"result":[{"key":"b.kbak","size":12}],"result_info":{"is_truncated":false}}"#),
+        (200, r#"{"success":true,"result":[{"key":"a.kbak","size":9}]}"#),
         (200, r#"{"success":true,"result":{}}"#),
     ]);
     let p = rest(&stub);
@@ -164,28 +166,27 @@ fn r2_rest_put_get_list_delete() {
     let seen = stub.finish();
     let calls: Vec<_> = seen.iter().map(|s| (s.method.as_str(), s.url.as_str())).collect();
     assert_eq!(calls, vec![
+        ("GET", format!("{base}?per_page=1000&prefix=keelson-app-").as_str()),
         ("PUT", format!("{base}/keelson-app-20261208-020000.kbak").as_str()),
         ("GET", format!("{base}/keelson-app-20261208-020000.kbak").as_str()),
         ("GET", format!("{base}?per_page=1000").as_str()),
         ("GET", format!("{base}?per_page=1000&cursor=c%2B%2F%3D").as_str()),
+        ("GET", format!("{base}?per_page=1000&prefix=a.kbak").as_str()),
         ("DELETE", format!("{base}/a.kbak").as_str()),
     ]);
     assert!(seen.iter().all(|s| s.header("Authorization") == "Bearer cfoat_access"));
-    assert_eq!(seen[0].body, b"encrypted");
-    assert_eq!(seen[0].header("Content-Type"), "application/octet-stream");
+    assert_eq!(seen[1].body, b"encrypted");
+    assert_eq!(seen[1].header("Content-Type"), "application/octet-stream");
 }
 #[test]
-fn r2_rest_refuses_failures_and_oversized_uploads() {
-    let stub = Stub::new(vec![(403, r#"{"success":false}"#), (200, r#"{"success":false}"#)]);
+fn r2_rest_refuses_failures() {
+    let stub = Stub::new(vec![(200, r#"{"success":true,"result":[]}"#), (403, r#"{"success":false}"#), (200, r#"{"success":false}"#)]);
     let p = rest(&stub);
     let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
     let source = tmp.0.join("source"); fs::write(&source, b"x").unwrap();
     assert!(p.put("a.kbak", &source).is_err());
     assert!(p.list().is_err());
     stub.finish();
-    let big = tmp.0.join("big"); fs::File::create(&big).unwrap().set_len(REST_MAX + 1).unwrap();
-    let e = rest(&Stub::new(vec![])).put("big.kbak", &big).err().unwrap();
-    assert!(e.to_string().contains("over 300 MB"));
     // no token, no request
     let none = Rest::with("http://127.0.0.1".into(), ACCOUNT.into(), "backups".into(), Box::new(|| Err(crate::backup_s3::error("sign in to Cloudflare again"))), Stub::new(vec![]).http()).unwrap();
     assert_eq!(none.list().err().unwrap().to_string(), "sign in to Cloudflare again");
@@ -243,7 +244,10 @@ fn r2_rest_uses_the_wrangler_token_and_asks_again_only_after_a_while() {
     let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
     let count = tmp.0.join("count");
     let program = fake_wrangler(&tmp.0, "w", &format!(r#"echo x >> '{}'; echo '{{"type":"oauth","token":"cf-wrangler"}}'"#, count.display()));
-    let stub = Stub::new(vec![(200, r#"{"success":true,"result":{}}"#), (200, r#"{"success":true,"result":{}}"#)]);
+    let stub = Stub::new(vec![
+        (200, r#"{"success":true,"result":[{"key":"a.kbak","size":9}]}"#), (200, r#"{"success":true,"result":{}}"#),
+        (200, r#"{"success":true,"result":[{"key":"b.kbak","size":9}]}"#), (200, r#"{"success":true,"result":{}}"#),
+    ]);
     let p = Rest::with("http://127.0.0.1".into(), ACCOUNT.into(), "backups".into(), crate::backup_server::wrangler_token(program), stub.http()).unwrap();
     p.delete("a.kbak").unwrap();
     p.delete("b.kbak").unwrap();
