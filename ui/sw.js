@@ -1,7 +1,7 @@
 // Keelson's service worker (served at /sw.js, see crates/keelson-core/src/pwa.rs).
-// It keeps the app shell only, so the installed app opens and can say it is
-// offline. Business data, sign-in, documents and files are never kept or
-// answered from here: those requests go straight to the server.
+// It keeps the app shell so the installed app can open offline. It also
+// remembers which notifications this device announced. Business data, sign-in,
+// documents and files go straight to the server.
 const SHELL = 'keelson-shell-__VERSION__-swr1';
 const FILES = ['/', '/manifest.webmanifest', '/assets/icon.png?v=2', '/assets/icon-512.png', '/assets/icon-maskable-512.png', '/assets/badge.png'];
 const NETWORK_ONLY = ['/api/', '/mcp', '/oauth/', '/sw.js', '/app-icon.png', '/documents', '/files'];
@@ -62,14 +62,149 @@ const appIcon = () => caches.match('/manifest.webmanifest').then(r => r ? r.json
   return i && i.src.startsWith('/') && !i.src.startsWith('//') ? i.src : '/assets/icon.png?v=2';
 }).catch(() => '/assets/icon.png?v=2');
 
-// Web Push (keelson-core push.rs): the payload is only { id, title, body, url }.
-// The badge is the small status-bar icon: Android draws it from transparency only.
-self.addEventListener('push', e => {
-  let d = {};
-  try { d = e.data ? e.data.json() : {} } catch (x) { d = { title: e.data ? e.data.text() : '' } }
-  e.waitUntil(appIcon().then(icon => self.registration.showNotification(d.title || 'New notification', {
-    body: d.body || '', icon, badge: '/assets/badge.png', tag: d.id || undefined, data: { url: d.url || '', id: d.id || '' }
-  })).then(() => self.clients.matchAll({ type: 'window' })).then(cs => cs.forEach(c => c.postMessage({ type: 'notification' }))));
+// Pushes share a topic. The payload is { id, title, body, url }. The unread
+// list tells us what to announce and which open pop-ups to close.
+const NOTICES = 'keelson-notices', SUMMARY = 'keelson-summary';
+let noticeWork = Promise.resolve();
+function queueNotice(e, work) {
+  e.waitUntil(noticeWork = noticeWork.then(work).catch(() => {}));
+}
+
+async function unreadNotices() {
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const r = await fetch('/api/v1/notifications?unread=1&limit=200', {
+      credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: controller.signal
+    });
+    if (!r.ok || r.type === 'opaqueredirect') return null;
+    const { items, more } = await r.json();
+    if (Array.isArray(items)) return { items: new Map(items.map(n => [n.id, n])), more: more === true };
+  } catch (e) {} finally { clearTimeout(timer); }
+  return null;
+}
+
+async function rememberedNotices() {
+  try {
+    const cache = await caches.open(NOTICES), saved = await cache.match('/' + NOTICES);
+    const state = saved && await saved.json();
+    if (Array.isArray(state?.ids)) return state;
+  } catch (e) {}
+  return { at: '', ids: [] };
+}
+
+async function rememberNotices({ at, ids }, announced) {
+  const seen = new Set(ids);
+  for (const n of announced) {
+    if (!n.id) continue;
+    seen.delete(n.id);
+    seen.add(n.id);
+    if (n.created_at > at) at = n.created_at;
+  }
+  try {
+    const cache = await caches.open(NOTICES);
+    await cache.put('/' + NOTICES, new Response(JSON.stringify({ at, ids: [...seen].slice(-200) })));
+  } catch (e) {}
+}
+
+async function showingNotices() {
+  const open = await self.registration.getNotifications();
+  return {
+    singles: open.filter(n => n.data?.id),
+    summary: open.find(n => n.tag === SUMMARY && Array.isArray(n.data?.ids))
+  };
+}
+
+// Android draws the small status-bar badge from transparency only.
+async function showNotice(title, options) {
+  await self.registration.showNotification(title, { icon: await appIcon(), badge: '/assets/badge.png', ...options });
+}
+
+function showSingle(n, silent = false) {
+  return showNotice(n.title || 'New notification', {
+    body: n.body || '', tag: n.id || undefined, data: { url: n.url || '', id: n.id || '' }, silent
+  });
+}
+
+async function reconcileNotices({ singles, summary }, { items, more }, fresh, announced) {
+  const covered = (summary?.data.ids || []).filter(id => items.has(id) || more);
+  const visible = new Map();
+  for (const n of singles) {
+    if (items.has(n.data.id)) visible.set(n.data.id, n);
+    else if (!more) n.close();
+  }
+  const freshIds = new Set(fresh?.map(n => n.id));
+  const pending = new Set([...covered, ...freshIds]);
+  if (fresh) for (const id of visible.keys()) pending.add(id);
+  // A truncated list may omit a summary member. Keep it grouped until we know its details.
+  if (pending.size > 3 || covered.some(id => !items.has(id))) {
+    if (!summary || freshIds.size || covered.length !== summary.data.ids.length || pending.size !== covered.length) {
+      const ids = [...items.keys()].filter(id => pending.has(id)).concat([...pending].filter(id => !items.has(id)));
+      await showNotice(`${ids.length} new notifications`, {
+        body: ids.slice(0, 3).map(id => items.get(id)?.title).filter(Boolean).join('\n'),
+        tag: SUMMARY, data: { url: '#/Notifications', ids }, renotify: freshIds.size > 0, silent: freshIds.size === 0
+      });
+      if (freshIds.size) announced.push(...fresh.slice().reverse());
+    }
+    for (const [id, n] of visible) if (pending.has(id)) n.close();
+    return;
+  }
+  for (const n of [...items.values()].reverse()) {
+    if (freshIds.has(n.id)) {
+      await showSingle(n);
+      announced.push(n);
+    } else if (covered.includes(n.id) && !visible.has(n.id)) await showSingle(n, true);
+  }
+  summary?.close();
+}
+
+async function applePush() {
+  try {
+    const sub = await self.registration.pushManager.getSubscription();
+    return sub && /(^|\.)push\.apple\.com$/.test(new URL(sub.endpoint).hostname);
+  } catch (e) { return false; }
+}
+
+async function receivePush(d) {
+  const inbox = await unreadNotices(), state = await rememberedNotices(), announced = [];
+  try {
+    if (!inbox || !d.id) {
+      await showSingle(d);
+      announced.push(d);
+      return;
+    }
+    const open = await showingNotices();
+    const seen = new Set([...state.ids, ...open.singles.map(n => n.data.id), ...(open.summary?.data.ids || [])]);
+    const fresh = [...inbox.items.values()].filter(n => !seen.has(n.id) && (n.id === d.id || (state.at && n.created_at >= state.at)));
+    await reconcileNotices(open, inbox, fresh, announced);
+    if (inbox.more && !inbox.items.has(d.id)) {
+      await showSingle(d);
+      announced.push(d);
+    // Apple cancels subscriptions whose pushes show nothing. The topic leaves just one push waiting offline.
+    } else if (!fresh.length && await applePush()) await showSingle(d, true);
+  } finally {
+    if (announced.length) await rememberNotices(state, announced);
+  }
+}
+
+self.addEventListener('push', e => queueNotice(e, async () => {
+  try {
+    let d;
+    try { d = e.data?.json() || {}; } catch (x) { d = { title: e.data?.text() }; }
+    await receivePush(d);
+  } finally {
+    const clients = await self.clients.matchAll({ type: 'window' });
+    clients.forEach(c => c.postMessage({ type: 'notification' }));
+  }
+}));
+
+self.addEventListener('message', e => {
+  if (e.origin !== self.location.origin || e.data?.type !== 'notices') return;
+  queueNotice(e, async () => {
+    const open = await showingNotices();
+    if (!open.singles.length && !open.summary?.data.ids.length) return;
+    const inbox = await unreadNotices();
+    if (inbox) await reconcileNotices(open, inbox);
+  });
 });
 
 // A click opens the record the notification is about (in an open window if there is one) and marks it read.
@@ -78,9 +213,10 @@ self.addEventListener('notificationclick', e => {
   const d = e.notification.data || {}, u = d.url || '';
   const target = u.startsWith('#') ? '/' + u : u.startsWith('/') && !u.startsWith('//') ? u : '/';
   const read = d.id ? fetch('/api/v1/notifications/' + encodeURIComponent(d.id) + '/read', { method: 'POST', credentials: 'same-origin' }).catch(() => {}) : Promise.resolve();
-  e.waitUntil(read.then(() => self.clients.matchAll({ type: 'window', includeUncontrolled: true })).then(cs => {
+  const open = self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => {
     const c = cs.find(x => new URL(x.url).origin === location.origin);
     if (c) return c.focus().then(w => (w || c).postMessage({ type: 'open', url: target }));
     return self.clients.openWindow(target);
-  }));
+  });
+  e.waitUntil(Promise.all([read, open]));
 });

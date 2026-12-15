@@ -28,7 +28,7 @@
 //!   up once, with the latest slot, never once per missed slot. A new or
 //!   changed schedule starts at the next slot.
 //! - All times are in `app.timezone`, a fixed offset from UTC.
-use super::{def_hash, insert_run, NewRun};
+use super::{def_hash, insert_run, Chain, NewRun};
 use crate::db::Db as Connection;
 use crate::{params, unix_millis, ApiErr, App};
 use serde_json::Value;
@@ -216,24 +216,26 @@ fn forget_gone(db: &Connection, contract: &Value) {
 // ---- date rows
 
 /// After a write: a created record, or one whose date changed, is armed again.
-pub fn on_write(db: &Connection, contract: &Value, name: &str, def: &Value, ev: &super::Event) -> Result<(), ApiErr> {
+pub(super) fn on_write(db: &Connection, contract: &Value, name: &str, def: &Value, ev: &super::Event, chain: Option<&Chain>) -> Result<(), ApiErr> {
     let Some(dt) = date_trigger(def) else { return Ok(()) };
     let new = ev.new.get(dt.field).cloned().unwrap_or(Value::Null);
     if ev.old.as_ref().map(|o| o.get(dt.field).cloned().unwrap_or(Value::Null) == new).unwrap_or(false) {
         return Ok(());
     }
-    arm(db, contract, name, def, &ev.entity, &ev.id, &new)
+    arm(db, contract, name, def, (&ev.entity, &ev.id), &new, chain.map_or("", |c| &c.run_id))
 }
 
 /// Queues the run for a record's date (`value`), replacing a row queued for
 /// another date. A run already made for this date is not made again; a due
 /// time before the automation was armed is history and is not queued.
-pub fn arm(db: &Connection, contract: &Value, name: &str, def: &Value, ent: &str, id: &str, value: &Value) -> Result<(), ApiErr> {
+fn arm(db: &Connection, contract: &Value, name: &str, def: &Value, (ent, id): (&str, &str), value: &Value, active_run: &str) -> Result<(), ApiErr> {
     let Some(dt) = date_trigger(def) else { return Ok(()) };
     let key = format!("{}/{}/{}/date:{}", name, ent, id, value.as_str().unwrap_or(""));
+    // A run may change or clear the date that fired it in its first step.
+    // Keep its row so that same transaction can record the completed step.
     db.execute(
-        "DELETE FROM _automation_runs WHERE automation = ?1 AND entity = ?2 AND record_id = ?3 AND status = 'queued' AND step = 0 AND \"key\" != ?4",
-        params![name, ent, id, key],
+        "DELETE FROM _automation_runs WHERE automation = ?1 AND entity = ?2 AND record_id = ?3 AND status = 'queued' AND step = 0 AND \"key\" != ?4 AND id <> ?5",
+        params![name, ent, id, key, active_run],
     )
     .map_err(crate::dberr)?;
     let Some(due) = moment(value, tz(contract)).map(|m| m + dt.offset) else { return Ok(()) };
@@ -295,7 +297,7 @@ fn backfill(app: &App, name: &str, def: &Value, cursor: &str) {
     let (Some(dt), ent) = (date_trigger(def), super::entity_of(def)) else { return };
     let recs = page(&app.db, ent, cursor);
     for r in &recs {
-        let _ = arm(&app.db, &app.contract, name, def, ent, r["id"].as_str().unwrap_or(""), r.get(dt.field).unwrap_or(&Value::Null));
+        let _ = arm(&app.db, &app.contract, name, def, (ent, r["id"].as_str().unwrap_or("")), r.get(dt.field).unwrap_or(&Value::Null), "");
     }
     advance(&app.db, name, &recs);
 }

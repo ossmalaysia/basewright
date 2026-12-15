@@ -8,19 +8,23 @@ pub(crate) fn get(app: &App, actor: &Actor, entity: &str, id: &str) -> Result<Va
     crate::need(actor, Scope::Use)?;
     let missing = || (404, "not_found", "Email not found".into(), None);
     let edef = &app.contract["entities"][entity];
-    super::connector_of(edef).ok_or_else(missing)?;
+    let connector = super::connector_of(edef).ok_or_else(missing)?;
     app.db.read_snapshot(|| {
         let record = get_one(&app.db, entity, id).map_err(|e| if e.0 == 404 { missing() } else { e })?;
         if !access::can(&app.db, &app.contract, edef, actor, "read", &record) {
             return Err(missing());
         }
         let (stage, error, sent_at) = status(app, actor, entity, edef, &record)?;
+        let owner = send_owner(app, actor, entity, edef, &record)?;
         let failed = |_| (500, "server_error", "The email preview could not be built".into(), None);
-        let draft = Draft::load(app, entity, edef, id, "", record, Some(actor)).map_err(failed)?;
+        let mut draft = Draft::load(app, entity, edef, id, "", record, Some(actor)).map_err(failed)?;
+        draft.message.authority.owner = owner;
         let mut problems = vec![];
         let settings = Settings { send_from: crate::connectors::service::send_from(entity), ..Settings::default() };
-        if !settings.allows(&draft.message.from) {
-            problems.push(super::MAILBOX_NOT_ALLOWED.into());
+        match crate::connectors::service::personal_from(app, connector, &draft.message.from, &draft.message.authority) {
+            Err(error) => problems.push(error),
+            Ok(false) if !settings.allows(&draft.message.from) => problems.push(super::MAILBOX_NOT_ALLOWED.into()),
+            Ok(_) => {}
         }
         let msg = draft.preview(app, actor, &mut problems).map_err(failed)?;
         let attachments: Vec<_> = msg.attachments.iter().map(|a| json!({"name": a.name, "mime": a.mime, "size": a.bytes.len(), "url": a.url, "from": a.from})).collect();
@@ -28,6 +32,18 @@ pub(crate) fn get(app: &App, actor: &Actor, entity: &str, id: &str) -> Result<Va
             "subject": msg.subject, "text": msg.text, "html": msg.html, "attachments": attachments, "reply": msg.reply_to.is_some(),
             "problems": problems, "stage": stage, "error": error, "sent_at": sent_at}))
     }).map_err(dberr)?
+}
+
+fn send_owner(app: &App, actor: &Actor, entity: &str, edef: &Value, record: &Value) -> Result<Option<String>, ApiErr> {
+    let stage_field = text(&edef["lifecycle"], "field");
+    if super::contract::on_move(edef).is_some_and(|on| record[stage_field] == on["to"]) {
+        let queued = app.db.query_row(
+            "SELECT personal_approver FROM _sends WHERE entity = ?1 AND record = ?2 ORDER BY record_version DESC, attempt DESC LIMIT 1",
+            params![entity, text(record, "id")], |row| row.get::<_, Option<String>>(0),
+        ).optional().map_err(dberr)?;
+        if let Some(owner) = queued { return Ok(owner); }
+    }
+    Ok(super::queue::personal_approver(actor).map(str::to_owned))
 }
 
 fn status(app: &App, actor: &Actor, entity: &str, edef: &Value, record: &Value) -> Result<(Value, Value, Value), ApiErr> {

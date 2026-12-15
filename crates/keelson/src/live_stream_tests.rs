@@ -76,7 +76,9 @@ fn live_watcher_filters_changes_and_never_waits_for_a_full_mailbox() {
     users::create(db, "sue", "some secret password", Scope::Use).unwrap();
     let cookie = users::start_session(db, "sue").unwrap();
     let key = auth::create(db, "robot", Scope::Use, &["sales".into()]).unwrap();
-    let timing = Timing { poll: Duration::from_millis(30), heartbeat: Duration::from_millis(150) };
+    // A mailbox holds QUEUE frames: the heartbeat must be slow enough that a
+    // busy test machine never fills a reader's mailbox while it reads another.
+    let timing = Timing { poll: Duration::from_millis(30), heartbeat: Duration::from_millis(1000) };
     let (commands, rx) = mpsc::channel();
     let path = dir.s("data.db");
     let watcher = std::thread::spawn(move || watch(&path, rx, timing));

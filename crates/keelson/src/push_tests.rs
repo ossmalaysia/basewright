@@ -187,6 +187,8 @@ fn subscriptions_are_checked_and_pushes_go_out_encrypted_with_retries() {
     assert_eq!(url, "https://web.push.apple.com/laptop");
     let h = |k: &str| headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
     assert_eq!(h("Content-Encoding"), "aes128gcm");
+    assert_eq!(h("Topic"), "keelson-notice");
+    assert_eq!(h("TTL"), "86400");
     assert!(h("Authorization").starts_with("vapid t=") && h("Authorization").ends_with(&format!("k={}", key)));
     assert!(len > 86 + 16, "salt, record size, key and the sealed payload");
     assert_eq!(as_person(&mut t, &ali, "GET", "/api/v1/push/key", Value::Null).1["devices"], json!(1), "the gone phone was removed");
@@ -209,6 +211,57 @@ fn subscriptions_are_checked_and_pushes_go_out_encrypted_with_retries() {
     users::remove(&t.s.app.db, "ali").unwrap();
     let n: i64 = t.s.app.db.query_row("SELECT COUNT(*) FROM _push_subscriptions", keelson_core::params![], |r| r.get(0)).unwrap();
     assert_eq!(n, 0);
+}
+
+fn queued_notices(ids: &[&str]) -> (T, String) {
+    let mut t = workspace(APP);
+    let session = person(&mut t, "test-member", &["tech"]);
+    let db = &t.s.app.db;
+    push_send::ensure_keys(db).unwrap();
+    assert_eq!(as_person(&mut t, &session, "POST", "/api/v1/push/subscriptions", subscription("https://fcm.googleapis.com/test")).0, 201);
+    let db = &t.s.app.db;
+    for id in ids {
+        db.execute("INSERT INTO _notifications (id, \"user\", title, created_at) VALUES (?1, 'test-member', ?1, ?2)", keelson_core::params![id, keelson_core::now()]).unwrap();
+        db.execute("INSERT INTO _push_outbox (id, notification_id, subscription_id, due_at, status) SELECT ?1, ?1, id, 0, 'queued' FROM _push_subscriptions", keelson_core::params![id]).unwrap();
+    }
+    (t, session)
+}
+
+#[test]
+fn push_drops_read_and_cleared_notices_and_sends_unread_ones() {
+    let (mut t, session) = queued_notices(&["read", "cleared", "unread"]);
+    for (id, action) in [("read", "read"), ("cleared", "clear")] {
+        assert_eq!(as_person(&mut t, &session, "POST", &format!("/api/v1/notifications/{id}/{action}"), Value::Null).0, 200);
+    }
+    let db = &t.s.app.db;
+    db.execute("UPDATE _push_outbox SET status = 'sending' WHERE id = 'read'", keelson_core::params![]).unwrap();
+    let fake = Fake { sent: RefCell::new(vec![]), answer: 201 };
+    assert_eq!(push_send::deliver(db, &fake, None), 1);
+    assert_eq!(fake.sent.borrow().len(), 1);
+    for (id, expected) in [("read", "dropped"), ("cleared", "dropped"), ("unread", "sent")] {
+        let status: String = db.query_row("SELECT status FROM _push_outbox WHERE id = ?1", keelson_core::params![id], |r| r.get(0)).unwrap();
+        assert_eq!(status, expected);
+    }
+}
+
+#[test]
+fn push_claim_checks_read_state_without_disturbing_a_live_claim() {
+    use keelson_core::push::{claim, due};
+    let (mut t, session) = queued_notices(&["claimed", "queued", "archived"]);
+    let rows = due(&t.s.app.db, 10);
+    assert_eq!(rows.len(), 3);
+    assert!(claim(&t.s.app.db, rows.iter().find(|d| d.id == "claimed").unwrap()));
+    assert_eq!(as_person(&mut t, &session, "POST", "/api/v1/notifications/read-all", Value::Null).0, 200);
+    let db = &t.s.app.db;
+    db.execute("UPDATE _notifications SET archived_at = read_at, read_at = NULL WHERE id = 'archived'", keelson_core::params![]).unwrap();
+    for d in &rows {
+        assert!(!claim(db, d), "{}", d.id);
+    }
+    let claimed = || db.query_row("SELECT status, due_at, updated_at FROM _push_outbox WHERE id = 'claimed'", keelson_core::params![], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))).unwrap();
+    let before = claimed();
+    assert_eq!(before.0, "sending");
+    assert!(due(db, 10).is_empty());
+    assert_eq!(claimed(), before);
 }
 
 #[test]

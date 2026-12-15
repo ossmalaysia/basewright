@@ -69,9 +69,13 @@ impl Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_contract(CONTRACT)
+}
+
+fn fixture_with_contract(contract: &str) -> Fixture {
     let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
     let contract_path = tmp.0.join("contract.yaml");
-    fs::write(&contract_path, CONTRACT).unwrap();
+    fs::write(&contract_path, contract).unwrap();
     let db = tmp.0.join("keelson.db");
     let app = crate::open_app(contract_path.to_str().unwrap(), db.to_str().unwrap()).unwrap();
     app.db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES ('admin', 'owner', '', '', 1, '2026-01-01')", keelson_core::params![]).unwrap();
@@ -193,7 +197,7 @@ fn a_rotated_refresh_token_is_saved_before_its_access_token_is_used() {
     me(&s);
     crate::connector_m365_tests::mailbox(&s);
     let f = fixture();
-    f.write(&s, json!({"auth": "signin", "mailboxes": [{"address": MAILBOX, "kind": "user", "bare_ids": true}], "start_date": "2026-11-01", "enabled": true}));
+    f.write(&s, json!({"auth": "signin", "mailboxes": [{"address": MAILBOX, "kind": "user", "bare_ids": true, "known_only": false}], "start_date": "2026-11-01", "enabled": true}));
     m365::write_token(&f.tmp.0, "Mail", &json!({"refresh_token": "rt-1", "scopes": m365::BASE_SCOPES})).unwrap();
     s.w().token_file = Some(f.token_file());
     f.m.run("Mail").unwrap();
@@ -213,7 +217,7 @@ fn a_refused_refresh_stops_the_sync_and_asks_to_sign_in_again() {
     let f = fixture();
     f.write(&s, json!({"auth": "signin", "mailboxes": [MAILBOX], "start_date": "2026-11-01", "enabled": true}));
     // (a list of plain addresses in the file is read as user mailboxes)
-    f.write(&s, json!({"auth": "signin", "mailboxes": [{"address": MAILBOX, "kind": "user"}], "start_date": "2026-11-01", "enabled": true}));
+    f.write(&s, json!({"auth": "signin", "mailboxes": [{"address": MAILBOX, "kind": "user", "known_only": false}], "start_date": "2026-11-01", "enabled": true}));
     m365::write_token(&f.tmp.0, "Mail", &json!({"refresh_token": "rt-1", "scopes": m365::BASE_SCOPES})).unwrap();
     s.w().refresh_reject = Some(json!({"error": "invalid_grant", "error_codes": [50173], "error_description": "AADSTS50173: made-up text rt-1"}));
     let e = f.m.run("Mail").unwrap_err();
@@ -345,7 +349,7 @@ fn the_server_verifies_each_chosen_mailbox_and_a_group_needs_an_administrator() 
         w.groups.push(json!({"id": "g-1", "mail": TEAM}));
         w.group_denied = true;
     }
-    let f = fixture();
+    let f = fixture_with_contract(&crate::connector_m365_tests::known_contract());
     f.write(&s, json!({}));
     s.w().device.push_back("ok".into());
     f.call("connect", json!({})).unwrap();
@@ -360,7 +364,10 @@ fn the_server_verifies_each_chosen_mailbox_and_a_group_needs_an_administrator() 
     let e = f.call("settings", json!({"mailboxes": [MAILBOX, TEAM]})).unwrap_err();
     assert_eq!((e.0, e.1), (422, "needs_admin"));
     assert!(f.file().get("mailboxes").is_none(), "nothing saved");
-    f.call("settings", json!({"mailboxes": [MAILBOX, {"address": OTHER}]})).unwrap();
+    let saved = f.call("settings", json!({"mailboxes": [MAILBOX, {"address": OTHER}]})).unwrap();
+    assert_eq!(saved["mailboxes"][0]["known_only"], true);
+    assert_eq!(saved["mailboxes"][1]["known_only"], true);
+    assert!(f.file()["mailboxes"][0].get("folders").is_none());
     assert_eq!(f.status()["mailboxes"].as_array().unwrap().len(), 2);
     // the administrator signs in with the group permissions
     s.w().group_denied = false;
@@ -373,6 +380,21 @@ fn the_server_verifies_each_chosen_mailbox_and_a_group_needs_an_administrator() 
     let saved = f.call("settings", json!({"mailboxes": [MAILBOX, OTHER, TEAM]})).unwrap();
     let kinds: Vec<&str> = saved["mailboxes"].as_array().unwrap().iter().map(|m| m["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["user", "user", "group"]);
+    assert_eq!(saved["mailboxes"][2]["known_only"], false);
+    assert!(saved["mailboxes"][2].get("effective_folders").is_none());
+    f.call("settings", json!({"mailboxes": [
+        {"address": MAILBOX, "folders": ["sent"], "known_only": false}, OTHER,
+        {"address": TEAM, "folders": ["inbox"], "known_only": true}
+    ]})).unwrap();
+    let saved = f.call("settings", json!({"mailboxes": [MAILBOX, OTHER, TEAM]})).unwrap();
+    let status = f.status();
+    assert_eq!(saved["mailboxes"], status["mailboxes"]);
+    assert_eq!(status["mailboxes"][0]["folders"], json!(["sent"]));
+    assert_eq!(status["mailboxes"][0]["effective_folders"], json!(["sent"]));
+    assert_eq!(status["mailboxes"][0]["known_only"], false);
+    assert_eq!(status["mailboxes"][1]["known_only"], true);
+    assert_eq!(status["mailboxes"][2]["known_only"], true);
+    assert!(f.file()["mailboxes"][2].get("folders").is_none());
     assert_eq!(f.m.connect_state("Mail")["group_access"], true);
     // a group chosen while the sign-in lacks group access: the state says an administrator is needed
     m365::write_token(&f.tmp.0, "Mail", &json!({"refresh_token": "rt-9", "scopes": m365::BASE_SCOPES, "account": {"name": "Ana Owner"}})).unwrap();
@@ -466,7 +488,7 @@ fn two_mailboxes_keep_their_own_positions_and_ids_and_one_removed_keeps_its_reco
     s.w().pages.insert(format!("{}:inbox:initial", OTHER), json!({"value": [b], "@odata.deltaLink": s.link("b-inbox-d1").0}));
     s.w().pages.insert(format!("{}:sentitems:initial", OTHER), json!({"value": [], "@odata.deltaLink": s.link("b-sent-d1").0}));
     let app = app();
-    let both = json!([{"address": MAILBOX, "kind": "user"}, {"address": OTHER, "kind": "user"}]);
+    let both = json!([{"address": MAILBOX, "kind": "user", "known_only": false}, {"address": OTHER, "kind": "user", "known_only": false}]);
     let r = sync(&app, &signed_in(&s, both, false)).unwrap();
     assert_eq!(r.created, 2, "{:?}", r);
     assert_eq!(mail(&app, &format!("{}|m-1", MAILBOX))["subject"], "To the first");
@@ -479,7 +501,7 @@ fn two_mailboxes_keep_their_own_positions_and_ids_and_one_removed_keeps_its_reco
     s.page("a-inbox-d1", vec![], None, Some("a-inbox-d2"));
     s.page("a-sent-d1", vec![], None, Some("a-sent-d2"));
     let asked = s.seen().len();
-    sync(&app, &signed_in(&s, json!([{"address": MAILBOX, "kind": "user"}]), false)).unwrap();
+    sync(&app, &signed_in(&s, json!([{"address": MAILBOX, "kind": "user", "known_only": false}]), false)).unwrap();
     assert!(!s.seen()[asked..].iter().any(|r| r.url.contains("sales2")), "not read any more");
     assert_eq!(mails(&app), 2);
 }
@@ -492,7 +514,8 @@ fn a_mailbox_that_cannot_be_read_is_noted_and_the_others_go_on() {
     s.page("sentitems:initial", vec![], None, Some("a-sent-d1"));
     s.w().denied_users.push(OTHER.into());
     let app = app();
-    let r = sync(&app, &signed_in(&s, json!([{"address": OTHER, "kind": "user"}, {"address": MAILBOX, "kind": "user"}]), false)).unwrap();
+    let chosen = json!([{"address": OTHER, "kind": "user", "known_only": false}, {"address": MAILBOX, "kind": "user", "known_only": false}]);
+    let r = sync(&app, &signed_in(&s, chosen, false)).unwrap();
     assert_eq!(r.created, 1);
     let pos = connectors::position(&app.db, "Mail").unwrap();
     assert!(pos[&format!("{}.error", OTHER)].contains("403"), "{:?}", pos);
@@ -541,7 +564,9 @@ fn the_sign_in_routes_are_the_owners_and_never_show_a_token() {
 fn settings_from_before_sign_in_still_work_as_an_app_registration() {
     let s = stub();
     crate::connector_m365_tests::mailbox(&s);
-    let f = fixture();
+    let f = fixture_with_contract(&crate::connector_m365_tests::known_contract());
+    let app = crate::open_app(&f.contract_path(), &f.db_path()).unwrap();
+    keelson_core::handle(&app.db, &app.contract, &crate::test_support::root(), "POST", "/api/v1/records/Contact", r#"{"email":"example.buyer@example.test"}"#).unwrap();
     let mut v = s.settings();
     v["enabled"] = json!(true);
     crate::remote_access::ensure_dir(&f.tmp.0.join("connectors")).unwrap();
@@ -561,7 +586,7 @@ fn the_cli_signs_in_and_saves_the_mailboxes() {
     let s = stub();
     me(&s);
     s.w().other_users.push(OTHER.into());
-    let f = fixture();
+    let f = fixture_with_contract(&crate::connector_m365_tests::known_contract());
     f.write(&s, json!({}));
     s.w().device.extend(["pending".to_string(), "ok".to_string()]);
     let args: Vec<String> = ["connect", "Mail", "--mailbox", MAILBOX, "--mailbox", OTHER, "--contract", &f.contract_path(), "--db", &f.db_path()].iter().map(|x| x.to_string()).collect();

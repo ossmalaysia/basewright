@@ -112,7 +112,7 @@ impl Transport for Http {
 /// Sends what is due, a slice at a time. `lock`: the process's write lock,
 /// held only while the database is read and written, never during a send.
 #[cfg(test)]
-pub fn deliver(db: &Connection, transport: &dyn Transport, lock: Option<&std::sync::Mutex<()>>) -> usize {
+pub fn deliver(db: &Connection, transport: &dyn Transport, lock: Option<&crate::performance::WriteQueue>) -> usize {
     deliver_for(db, transport, lock, BUDGET_MS)
 }
 
@@ -122,9 +122,9 @@ pub const BUDGET_MS: u64 = 5_000;
 /// `deliver`, sending only while `budget_ms` has not passed. Each push is
 /// claimed (`push::claim`) just before it is sent, so another runner on the
 /// same database never sends it too, and nothing waits on a pass's sends.
-pub fn deliver_for(db: &Connection, transport: &dyn Transport, lock: Option<&std::sync::Mutex<()>>, budget_ms: u64) -> usize {
+pub fn deliver_for(db: &Connection, transport: &dyn Transport, lock: Option<&crate::performance::WriteQueue>, budget_ms: u64) -> usize {
     let started = keelson_core::unix_millis();
-    let guard = || lock.map(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let guard = || lock.map(|l| l.lock("Push delivery"));
     let (due, key, public) = {
         let _w = guard();
         let due = push::due(db, push::SEND_SLICE);
@@ -165,7 +165,9 @@ fn send_one(transport: &dyn Transport, d: &Due, key: &[u8], public: &str, sub: &
         Ok(a) => a,
         Err(e) => return Outcome::Failed(e),
     };
-    let headers = [("Authorization", auth), ("Content-Encoding", "aes128gcm".to_string()), ("Content-Type", "application/octet-stream".to_string()), ("TTL", "86400".to_string()), ("Urgency", "normal".to_string())];
+    // Keep one push waiting for up to a day so an offline device can catch up.
+    // All pushes share a topic. The service worker fetches the whole unread list.
+    let headers = [("Authorization", auth), ("Content-Encoding", "aes128gcm".to_string()), ("Content-Type", "application/octet-stream".to_string()), ("TTL", "86400".to_string()), ("Topic", "keelson-notice".to_string()), ("Urgency", "normal".to_string())];
     match transport.post(&d.endpoint, &headers, &body) {
         Ok((status, text)) => push::outcome_of(status, &text),
         Err(e) => Outcome::Retry(e),

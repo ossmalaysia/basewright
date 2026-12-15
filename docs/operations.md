@@ -9,6 +9,7 @@ One folder holds everything for a workspace:
 | `contract.yaml` | The live contract |
 | `keelson.db` (+ `-wal`, `-shm`) | All records, accounts, keys, audit log, contract versions |
 | `keelson-setup-code.txt` | Present only until the admin account exists |
+| `performance.json` | Private recent server timings |
 
 ## Run as a service
 
@@ -62,6 +63,96 @@ copy. `keelson backup --to settings` runs the saved encrypted backup settings.
 Restore with `keelson restore <file> --key <recovery key> --out <new folder>`.
 Never restore over the running app. See [Backups](backups.md) for setup, REST,
 MCP, key rotation, the file format and recovery instructions.
+
+## Performance
+
+Open **Account → Performance** and choose a **Period**. It defaults to **All time**,
+which shows the retained timings. Select a column header to sort both rankings,
+or use **Sort by** on a phone. The page address keeps the period and sort order.
+
+Use `GET /api/v1/performance` or the `performance_status` HTTP MCP tool with the
+same optional parameters. Both require owner scope. The response contains no
+person names, record contents, record IDs, search terms, query strings or SQL.
+
+- `from` and `to` are inclusive app-local days in `YYYY-MM-DD` form. Either
+  can be omitted to use the corresponding edge of retained history.
+- `period=last-hour` or `period=last-24-hours` selects a rolling range ending
+  now. The legacy `window=1h`, `window=24h` and `window=7d` still work. Use
+  only one range form (`from`/`to`, `period` or `window`).
+- `sort` accepts `name`, `count`, `p50`, `p95` (default) or `max`. `order`
+  accepts `asc` or `desc` and defaults to ascending for `name` and descending
+  for numbers. Name order uses the call label or the screen type and name.
+  Numeric ties use ascending label order. Both rankings are sorted before
+  each is limited to 100 rows. Invalid parameter values and conflicting
+  ranges return `400 bad_request` with the field named.
+
+- `available` is false on hosts without a timing store. `since` is the UTC
+  time when measurement began. `cores` and `threads` describe the server's
+  capacity.
+- `from` and `to` give the inclusive UTC bounds after clipping to the last
+  `kept_days` (7). When the requested dates fall entirely outside those
+  bounds, `empty_range` is true and both timestamps give the nearest edge.
+  `sort` and `order` echo the ranking used.
+- `screens` lists up to 100 ranked screens. Each row has `screen`,
+  `name`, `count`, approximate `p50` and `p95`, and `max`. The `network`,
+  `server` and `drawing` fields are averages in milliseconds.
+- `calls` lists up to 100 ranked calls. Each row has a safe
+  `label`, `kind`, optional `entity`, `background` flag, `count`, HTTP 5xx
+  `errors`, approximate `p50` and `p95`, and `max`. `wait`, `database`,
+  `server_work`, `core` and `held` are averages in milliseconds. Server work
+  is total time minus queue wait and database time. Core time includes
+  database time. Held time is the time the call held the write queue.
+  `queries` is the average number of successful read queries per call.
+- `slow_calls` lists the newest 100 calls that took at least a second. Each
+  has `at`, `label`, HTTP `status`, times in milliseconds (`total`, `wait`,
+  `core`, `database`, `held`), `queries`, the queue `holder` if observed, and
+  the latest sampled one-minute `load`. Load is null where unavailable.
+- `moments` lists up to 20 runs of neighbouring five-minute slots with slow
+  calls. Each has the first and last call times (`from`, `to`), `count`,
+  `labels` and `causes`. A cause is a `kind` with an optional `holder`.
+  `machine_busy` means the slot's load reached the core count. `threads_busy`
+  means all request threads were answering. `waiting` and `database` mean a
+  call spent at least half its time there. `server_work` means a call had none
+  of those observations.
+
+The server groups recent timings in five-minute slots and folds slots older
+than 25 hours into hourly totals. The rankings include a whole slot when it
+overlaps the chosen range. It keeps up to seven days and the latest
+500 slow calls. Live refreshes stay out of the ranked calls. Body reads and
+response sending are outside the timings. If the collection buffer fills,
+the server drops measurements so it can keep answering requests.
+
+`performance.json` is saved atomically every five minutes and on orderly
+stop, beside the SQLite database or beside the contract for PostgreSQL. A
+missing or damaged file starts a new history.
+
+The screen sends openings to `POST /api/v1/performance/screens` as an object
+with a `screens` array. Each entry has `screen`, `name`, `total`, `network`,
+`server` and `drawing`. Any signed-in person can send it with a same-origin
+browser session. API keys and OAuth credentials receive 403, including those
+used by the AI agent over MCP. Requests without sign-in receive 401. The body
+may contain up to 20 entries and be at most 16 KB. Times must be finite and
+non-negative and are clamped to 60,000 ms. `list`, `record` and `new` use a
+contract entity name, `calendar` uses a contract calendar view name, and
+`page` uses a built-in page name. Unknown names are silently dropped with
+the same 204 response as accepted entries.
+
+Screen timings use their own slots and the same retention and percentiles as
+calls. Each slot keeps up to 400 screen labels. The store keeps aggregate
+counts and times, with no person names, record IDs or URLs. Reporting opens
+no records, writes nothing to the database, skips the write queue, and stays
+out of `calls`. A host without a store accepts valid reports and discards them.
+
+Native API answers carry `Server-Timing: app;dur=<milliseconds>` with one
+decimal, including the time spent waiting for the write queue. The live stream
+and 401 answers omit the header. For a screen, total starts at navigation (at
+page load for the first screen) and ends two animation frames after the page
+function completes. Waiting is the union of the API call spans contained in
+that opening, with live checks excluded. The server share is the sum of the
+reported server durations, each capped at its call's length, divided by the
+sum of all those call lengths. Multiply waiting by that share for server time.
+The rest of waiting is network time, and total minus waiting is drawing time.
+A call with no timing header contributes its length and zero server time.
 
 ## Connectors
 

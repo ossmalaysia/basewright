@@ -13,6 +13,7 @@ keelson-core = { path = "../keelson-core" }
 keelson-expr = { path = "../keelson-expr" }
 keelson-engine = { path = "../keelson-engine" }
 ureq = { version = "2", features = ["json"] }
+httpdate = "1"
 ring = "0.17"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 sha2 = "0.11"

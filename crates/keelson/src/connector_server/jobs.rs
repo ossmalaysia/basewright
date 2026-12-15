@@ -1,4 +1,5 @@
 use super::{App, Manager, Refusal};
+use keelson_core::calendars::service::Host as _;
 use keelson_core::{connectors, iso, new_id, push, unix_millis};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -27,6 +28,7 @@ pub(super) struct State {
     pub(super) stalled_since: Option<u64>,
     restarts: u64,
     pub(super) send_last_run: Option<u64>,
+    calendar_last_run: Option<u64>,
     next_tick: Option<u64>,
     next_delay: u64,
     requested: bool,
@@ -45,6 +47,9 @@ struct Alert {
     id: String,
     stalled: bool,
 }
+
+#[derive(Clone, Copy)]
+enum Work { Mail, Calendar }
 
 impl State {
     fn observe(&mut self, now: u64) {
@@ -154,10 +159,19 @@ impl Manager {
         }
         state.started_at = Some(unix_millis());
         let watchdog = self.ensure_watchdog(&mut state);
-        let worker = self.ensure_worker(&mut state);
+        let worker = self.ensure_worker(&mut state, Work::Mail);
         drop(state);
         if let Err(e) = watchdog.and(worker) {
             jobs.error(e.2, unix_millis());
+        }
+        if !self.postgres() {
+            let mut calendar = self.0.calendar_jobs.lock();
+            calendar.started_at = Some(unix_millis());
+            let result = self.ensure_worker(&mut calendar, Work::Calendar);
+            drop(calendar);
+            if let Err(e) = result {
+                self.0.calendar_jobs.error(e.2, unix_millis());
+            }
         }
     }
 
@@ -187,7 +201,7 @@ impl Manager {
         Ok(())
     }
 
-    fn ensure_worker(&self, state: &mut State) -> Result<bool, Refusal> {
+    fn ensure_worker(&self, state: &mut State, work: Work) -> Result<bool, Refusal> {
         if state
             .worker
             .as_ref()
@@ -196,12 +210,16 @@ impl Manager {
             return Ok(false);
         }
         let me = self.clone();
+        let name = match work { Work::Mail => "keelson-jobs", Work::Calendar => "keelson-calendar-jobs" };
         let worker = thread::Builder::new()
-            .name("keelson-jobs".into())
+            .name(name.into())
             .spawn(move || {
-                let jobs = &me.0.jobs;
+                let jobs = me.jobs_for(work);
                 loop {
-                    let delay = jobs.run_tick(unix_millis, || me.tick());
+                    let delay = jobs.run_tick(unix_millis, || match work {
+                        Work::Mail => me.tick(),
+                        Work::Calendar => { me.tick_calendars(); false }
+                    });
                     drop(
                         jobs.wake
                             .wait_timeout_while(jobs.lock(), delay, |state| !state.requested)
@@ -224,26 +242,54 @@ impl Manager {
         Ok(true)
     }
 
-    fn watch_jobs(&self, now: u64) {
-        let jobs = &self.0.jobs;
-        let result = {
-            let mut state = jobs.lock();
-            state.observe(now);
-            self.ensure_worker(&mut state)
-        };
-        if let Err(e) = result {
-            jobs.error(e.2, now);
-        }
-        self.notify_job_alerts();
+    fn jobs_for(&self, work: Work) -> &Jobs {
+        match work { Work::Mail => &self.0.jobs, Work::Calendar => &self.0.calendar_jobs }
     }
 
+    pub(crate) fn tick_calendars(&self) {
+        let result = (|| {
+            if !self.0.calendars.settings().enabled()? { return Ok(()); }
+            self.0.calendar_jobs.lock().calendar_last_run = Some(unix_millis());
+            self.0.calendars.tick(&self.0.db)
+        })();
+        if let Err(error) = result {
+            let message = match error.1 {
+                "calendar_database" | "calendar_contract" | "calendar_settings" => error.2,
+                _ => "The calendar comparison could not finish".into(),
+            };
+            self.0.calendar_jobs.error(format!("Calendar push: {message}"), unix_millis());
+        }
+    }
+
+    fn watch_jobs(&self, now: u64) {
+        for work in [Work::Mail, Work::Calendar] {
+            let jobs = self.jobs_for(work);
+            let result = {
+                let mut state = jobs.lock();
+                if state.started_at.is_none() { continue; }
+                state.observe(now);
+                self.ensure_worker(&mut state, work)
+            };
+            if let Err(e) = result {
+                jobs.error(e.2, now);
+            }
+            self.notify_work_alerts(work);
+        }
+    }
+
+    #[cfg(test)]
     fn notify_job_alerts(&self) {
-        self.0.jobs.deliver_alerts(|alert| {
+        self.notify_work_alerts(Work::Mail);
+    }
+
+    fn notify_work_alerts(&self, work: Work) {
+        self.jobs_for(work).deliver_alerts(|alert| {
             let Ok(db) = crate::backends::open(&self.0.db) else { return false };
-            let (title, body) = if alert.stalled {
-                ("Sending and mail sync stopped", "Open Background jobs in Settings → Connectors to check the worker and send queue.")
-            } else {
-                ("Sending and mail sync running again", "The background worker is processing jobs again.")
+            let (title, body) = match (work, alert.stalled) {
+                (Work::Mail, true) => ("Sending and mail sync stopped", "Open Background jobs in Settings → Connectors to check the worker and send queue."),
+                (Work::Mail, false) => ("Sending and mail sync running again", "The background worker is processing jobs again."),
+                (Work::Calendar, true) => ("Calendar push stopped", "Check Background jobs in Settings → Connectors."),
+                (Work::Calendar, false) => ("Calendar push running again", "The background worker is checking calendar records again."),
             };
             push::notify_admins_checked(&db, &format!("background-jobs-{}", alert.id), title, body, "#/Connectors?section=background-jobs").is_ok()
         });
@@ -260,9 +306,16 @@ impl Manager {
             ));
         }
         self.ensure_watchdog(&mut state)?;
-        let respawned = self.ensure_worker(&mut state)?;
+        let mut respawned = self.ensure_worker(&mut state, Work::Mail)?;
         state.requested = true;
         jobs.wake.notify_one();
+        drop(state);
+        let mut calendar = self.0.calendar_jobs.lock();
+        if calendar.started_at.is_some() {
+            respawned |= self.ensure_worker(&mut calendar, Work::Calendar)?;
+            calendar.requested = true;
+            self.0.calendar_jobs.wake.notify_one();
+        }
         Ok(json!({"requested": true, "respawned": respawned}))
     }
 
@@ -298,6 +351,26 @@ impl Manager {
         let queue = connectors::sending::waiting(&app.db).ok();
         let mut rows = Vec::new();
         let now = unix_millis();
+        if !self.postgres() {
+            let enabled = self.0.calendars.settings().enabled().unwrap_or(false);
+            let state = self.0.calendar_jobs.lock();
+            if let Some(since) = state.stalled_since {
+                out["state"] = json!("stalled");
+                out["stalled_since"] = json!(out["stalled_since"].as_u64().map_or(since, |mail| mail.min(since)));
+            }
+            if let Some(error) = &state.last_error {
+                if out["last_error"]["at"].as_u64().is_none_or(|at| at <= error.at) {
+                    out["last_error"] = json!({"message":error.message,"at":error.at});
+                }
+            }
+            if enabled || state.calendar_last_run.is_some() {
+                let status = if state.stalled_since.is_some() { "stalled" } else { "ok" };
+                rows.push(json!({"kind":"calendar","entity":"Calendars","last_run":state.calendar_last_run.map(iso),
+                    "next_run":enabled.then_some(state.next_tick).flatten().map(iso),
+                    "status":status,"enabled":enabled,"stalled_since":state.stalled_since,
+                    "last_error":state.last_error.as_ref().map(|e| json!({"message":e.message,"at":e.at}))}));
+            }
+        }
         for (entity, def) in app.contract["entities"].as_object().into_iter().flatten() {
             if connectors::sending::connector_of(def).is_some() {
                 let queued = queue
@@ -511,6 +584,52 @@ mod tests {
             state.last_error.as_ref().unwrap().message,
             "Mail sync: the database could not be opened"
         );
+    }
+
+    #[test]
+    fn calendar_schedule_and_watchdog_are_independent_of_mail_failures() {
+        use keelson_core::connectors::sending::Delivery;
+
+        let scratch = crate::backup::Scratch::new(&std::env::temp_dir()).unwrap();
+        let contract = scratch.0.join("contract.yaml");
+        let database = scratch.0.join("keelson.db");
+        let yaml = "app: {name: jobs}\nentities:\n  Booking:\n    fields:\n      title: {type: text}\n";
+        std::fs::write(&contract, yaml).unwrap();
+        let contract = contract.to_str().unwrap();
+        let database = database.to_str().unwrap();
+        let manager = Manager::for_server(contract, database, Delivery { production: true, redirect: None });
+        let app = crate::open_app(contract, database).unwrap();
+        let settings = scratch.0.join("connectors/calendars.settings.json");
+        crate::remote_access::write_private(&settings, &json!({"accounts":{}, "calendars":{
+            "training":{"account":"not-signed-in","calendar_id":"calendar","enabled":true}
+        }}).to_string()).unwrap();
+
+        // A broken disk contract stops mail. Calendar push uses the live database version.
+        std::fs::write(contract, "invalid contract").unwrap();
+        let mail = manager.jobs_for(Work::Mail);
+        mail.run_tick(|| 1_000, || manager.tick());
+        assert_eq!(mail.run_tick(|| 31_000, || manager.tick()).as_secs(), 60);
+        let calendar = manager.jobs_for(Work::Calendar);
+        assert_eq!(calendar.run_tick(|| 31_000, || { manager.tick_calendars(); false }).as_secs(), 30);
+        assert!(calendar.lock().last_error.is_none());
+
+        // A failure in calendar settings is visible and leaves the mail schedule intact.
+        std::fs::write(&settings, "malformed settings with a private marker").unwrap();
+        manager.tick_calendars();
+        std::fs::write(contract, yaml).unwrap();
+        assert_eq!(mail.run_tick(|| 91_000, || manager.tick()).as_secs(), 30);
+        assert_eq!(calendar.lock().last_error.as_ref().unwrap().message,
+            "Calendar push: Calendar settings could not be read or saved");
+
+        let mut state = calendar.lock();
+        state.observe(181_001);
+        assert_eq!(state.stalled_since, Some(31_000));
+        drop(state);
+        let shown = manager.background_jobs(&app);
+        assert_eq!(shown["state"], "stalled");
+        assert_eq!(shown["rows"][0]["status"], "stalled");
+        assert!(!shown.to_string().contains("private marker"));
+        assert!(mail.lock().stalled_since.is_none());
     }
 
     #[test]

@@ -7,8 +7,7 @@ use std::{fs, io::{self, Read}, path::{Path, PathBuf}, sync::{Arc, Condvar, Mute
 const CACHE_TTL: Duration = Duration::from_secs(300);
 const LIST_ERROR: &str = "Cannot list backups. Check the provider connection.";
 
-fn refusal(err: io::Error) -> Refusal {
-    let message = err.to_string();
+fn safe_message(err: &io::Error) -> Option<&'static str> {
     // Only our fixed messages may reach a client, never a transport or filesystem error.
     let safe = ["cannot write backup folder", "cannot read backup folder", "cannot delete from backup folder",
         "cannot write to backup bucket", "cannot read from backup bucket", "cannot delete from backup bucket",
@@ -19,11 +18,11 @@ fn refusal(err: io::Error) -> Refusal {
         "this sign-in has expired; start again", "sign-in was not completed", "the provider refused the sign-in",
         "sign in again: the provider refused to renew access", "sign in again: no refresh token was granted",
         "invalid sign-in address", "Wrangler is not installed on this server", "Wrangler did not answer",
-        "run wrangler login on this server first", "Wrangler uses a global API key; run wrangler login or set an API token", "too many sign-ins in progress; try again in a few minutes",
-        "backup is over 300 MB, the most a Cloudflare sign-in can upload; connect with a Cloudflare API token instead"];
-    (400, "backup_failed", if safe.contains(&message.as_str()) { message } else {
-        "Backup operation failed. Check the saved provider settings and local file permissions.".into()
-    })
+        "run wrangler login on this server first", "Wrangler uses a global API key; run wrangler login or set an API token", "too many sign-ins in progress; try again in a few minutes"];
+    fixed_message(err).filter(|message| safe.contains(message))
+}
+fn refusal(err: io::Error) -> Refusal {
+    (400, "backup_failed", safe_message(&err).unwrap_or("Backup operation failed. Check the saved provider settings and local file permissions.").into())
 }
 fn read(path: &Path) -> io::Result<Option<Value>> {
     let m = match fs::symlink_metadata(path) {
@@ -467,7 +466,7 @@ impl Manager {
             }
             Err(err) => {
                 if let Some((delay, slot)) = retry { status.retry_at = Some((finished + delay).min(slot)); }
-                status.fail("Backup failed. Check the provider connection and local file permissions.");
+                status.fail(safe_message(err).unwrap_or("Backup failed. Check the provider connection and local file permissions."));
                 let detail = detail(err).or_else(|| fixed_message(err)).unwrap_or("backup failed; see backup status");
                 eprintln!("keelson: backups: run failed after {} s: {detail}", status.duration_ms / 1000);
                 Some(detail)
@@ -486,7 +485,7 @@ impl Manager {
             return Err(err);
         }
         Ok(Some(result.map(|(name, size, _)| json!({"name": name, "size": size}))
-            .map_err(|err| remap(err, "backup failed; see backup status"))))
+            .map_err(|err| if safe_message(&err).is_some() { err } else { remap(err, "backup failed; see backup status") })))
     }
     pub fn start(self: &Arc<Self>) {
         if crate::backends::is_postgres_url(&self.db) { return; }

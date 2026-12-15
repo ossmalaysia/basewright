@@ -34,7 +34,7 @@
 //! - No secret, refresh or access token is ever put in an error, a position
 //!   or a log line.
 use keelson_core::connectors::microsoft365_mail::{self as mail, ATTACHMENT_MAX, TEXT_MAX};
-use keelson_core::connectors::{Batch, Change, Filed, Puller};
+use keelson_core::connectors::{Batch, Change, Filed, Puller, KNOWN_REQUIRED};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -44,6 +44,8 @@ use std::time::{Duration, Instant};
 
 #[path = "connector_m365_send.rs"]
 mod send;
+#[path = "connector_m365_personal.rs"]
+pub(crate) mod personal;
 pub use send::{can_send_from, SEND_SCOPE};
 pub use mail::NAME;
 
@@ -104,16 +106,54 @@ pub struct Mailbox {
     pub group_id: Option<String>,
     /// Provider ids are Graph's own, unprefixed (the single mailbox of settings from before lists).
     pub bare_ids: bool,
+    pub folders: Option<Vec<String>>,
+    pub known_only: Option<bool>,
 }
 
 impl Mailbox {
-    pub fn value(&self) -> Value {
-        json!({"address": self.address, "kind": self.kind.as_str(), "group_id": self.group_id, "bare_ids": self.bare_ids})
+    fn new(address: String, kind: Kind, group_id: Option<String>, bare_ids: bool) -> Self {
+        Self { address, kind, group_id, bare_ids, folders: None, known_only: None }
     }
+
+    pub fn value(&self) -> Value {
+        let mut value = self.public_value();
+        value["group_id"] = json!(self.group_id);
+        value["bare_ids"] = json!(self.bare_ids);
+        value
+    }
+
+    pub fn public_value(&self) -> Value {
+        let mut value = json!({"address": self.address, "kind": self.kind.as_str(), "known_only": self.known_only()});
+        if let Some(folders) = self.folders.as_ref().filter(|_| self.kind == Kind::User) {
+            value["folders"] = json!(folders);
+        }
+        value
+    }
+
     fn parse(v: &Value) -> Option<Mailbox> {
         let address = v.get("address").and_then(|a| a.as_str()).map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty())?;
         let kind = if v.get("kind").and_then(|k| k.as_str()) == Some("group") { Kind::Group } else { Kind::User };
-        Some(Mailbox { address, kind, group_id: v.get("group_id").and_then(|g| g.as_str()).map(String::from), bare_ids: v.get("bare_ids").and_then(|b| b.as_bool()).unwrap_or(false) })
+        let mut mailbox = Self::new(address, kind, v["group_id"].as_str().map(String::from), v["bare_ids"].as_bool().unwrap_or(false));
+        if kind == Kind::User {
+            mailbox.folders = v["folders"].as_array().map(|folders| folders.iter().filter_map(Value::as_str).map(String::from).collect());
+        }
+        mailbox.known_only = v["known_only"].as_bool();
+        Some(mailbox)
+    }
+
+    pub fn known_only(&self) -> bool {
+        self.known_only.unwrap_or(self.kind == Kind::User)
+    }
+
+    fn upsert(&self, id: String, facts: Map<String, Value>, attachment_error: Option<String>) -> Change {
+        if self.known_only() { Change::KnownOnly { id, facts, attachment_error } } else { Change::Upsert { id, facts } }
+    }
+
+    pub fn effective_folders(&self, options: &Map<String, Value>) -> Vec<&'static str> {
+        let allowed = mail::folders(options);
+        mail::FOLDERS.iter().filter(|(name, graph)| {
+            allowed.contains(graph) && self.folders.as_ref().is_none_or(|folders| folders.iter().any(|folder| folder == name))
+        }).map(|(name, _)| *name).collect()
     }
     /// The position key of one of its streams.
     fn key(&self, sub: &str) -> String {
@@ -138,7 +178,7 @@ pub fn mailboxes_of(v: &Value) -> Vec<Mailbox> {
     if let Some(list) = v.get("mailboxes").and_then(|m| m.as_array()) {
         return list.iter().filter_map(Mailbox::parse).collect();
     }
-    v.get("mailbox").and_then(|m| m.as_str()).map(|m| m.trim().to_lowercase()).filter(|m| !m.is_empty()).map(|address| vec![Mailbox { address, kind: Kind::User, group_id: None, bare_ids: true }]).unwrap_or_default()
+    v.get("mailbox").and_then(|m| m.as_str()).map(|m| m.trim().to_lowercase()).filter(|m| !m.is_empty()).map(|address| vec![Mailbox::new(address, Kind::User, None, true)]).unwrap_or_default()
 }
 
 /// How the connector gets its tokens.
@@ -302,7 +342,7 @@ fn check_entity(entity: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_private(path: &Path, entity: &str, what: &str) -> Result<Option<Value>, String> {
+pub(crate) fn read_private(path: &Path, entity: &str, what: &str) -> Result<Option<Value>, String> {
     check_entity(entity)?;
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -402,7 +442,7 @@ pub enum Poll {
     SlowDown,
     Declined,
     Expired,
-    Done { refresh_token: String, access_token: String, scopes: String },
+    Done { refresh_token: String, access_token: String, scopes: String, tid: Option<String> },
     Failed(String),
 }
 
@@ -419,6 +459,7 @@ enum Source {
 /// The Microsoft 365 mail puller.
 pub struct MailPuller {
     source: Source,
+    pub(crate) personal: Option<personal::PersonalSending>,
     agent: ureq::Agent,
     /// For POSTs (sign-in, sending): keeps no idle connection, so each opens
     /// its own. ureq repeats a request on a pooled connection that has
@@ -445,8 +486,9 @@ impl MailPuller {
     fn new(source: Source) -> MailPuller {
         MailPuller {
             source,
-            agent: ureq::AgentBuilder::new().redirects(0).timeout_connect(Duration::from_secs(20)).timeout(Duration::from_secs(120)).build(),
-            poster: ureq::AgentBuilder::new().redirects(0).max_idle_connections(0).max_idle_connections_per_host(0).timeout_connect(Duration::from_secs(20)).timeout(Duration::from_secs(120)).build(),
+            personal: None,
+            agent: agent(true),
+            poster: agent(false),
             tokens: Mutex::default(),
             refreshing: Mutex::default(),
             sign_in_write: Mutex::default(),
@@ -458,7 +500,10 @@ impl MailPuller {
     }
     /// Reads each entity's settings from `<data_dir>/connectors/<Entity>.json`.
     pub fn from_dir(data_dir: PathBuf) -> MailPuller {
-        MailPuller::new(Source::Dir(data_dir))
+        let personal = personal::PersonalSending::new(&data_dir);
+        let mut puller = MailPuller::new(Source::Dir(data_dir));
+        puller.personal = Some(personal);
+        puller
     }
     /// The same settings (a settings file's JSON) for every entity, with the
     /// sign-in kept in memory (tests).
@@ -492,6 +537,27 @@ impl MailPuller {
             Source::Fixed { token, .. } => Ok(token.lock().unwrap_or_else(|e| e.into_inner()).clone()),
             Source::Dir(d) => read_token(d, entity),
         }
+    }
+
+    /// Personal senders belong to the tenant of the signed-in admin sending
+    /// connector. A workspace with conflicting admin tenants has no single tenant.
+    pub(crate) fn admin_tenant(&self, contract: &Value) -> Result<Option<String>, String> {
+        let mut tenant = None;
+        for (entity, def) in contract["entities"].as_object().into_iter().flatten() {
+            if keelson_core::connectors::sending::connector_of(def) != Some(NAME) {
+                continue;
+            }
+            let Some(saved) = self.signed_in(entity)? else { continue };
+            let Some(tid) = saved["tid"].as_str().filter(|s| !s.is_empty()) else { continue };
+            if auth_mode(&self.raw(entity)?) != "signin" {
+                continue;
+            }
+            if tenant.as_deref().is_some_and(|current| current != tid) {
+                return Ok(None);
+            }
+            tenant = Some(tid.to_owned());
+        }
+        Ok(tenant)
     }
 
     /// Saves a new sign-in and forgets the previous access tokens.
@@ -569,10 +635,13 @@ impl MailPuller {
                 let changed = || GErr::SignIn("the saved sign-in changed during the refresh".into());
                 if checked.is_some_and(|t| t.get("connected_at") != saved.get("connected_at")) { return Err(changed()); }
                 let refresh = saved.get("refresh_token").and_then(|r| r.as_str()).filter(|r| !r.is_empty()).ok_or(GErr::NotConnected)?.to_string();
-                let scopes = saved.get("scopes").and_then(|r| r.as_str()).unwrap_or(BASE_SCOPES).to_string();
+                let mut scopes = saved["scopes"].as_str().unwrap_or(BASE_SCOPES).to_string();
+                if saved["tid"].is_null() && send::scope_allows_send(&saved)
+                    && !scopes.split_whitespace().any(|s| s == "openid") {
+                    scopes.push_str(" openid");
+                }
                 let url = format!("{}/{}/oauth2/v2.0/token", s.login(), keelson_core::path_encode(tenant));
-                let form = [("client_id", client_id.as_str()), ("grant_type", "refresh_token"), ("refresh_token", refresh.as_str()), ("scope", scopes.as_str())];
-                let answer = self.token_request(&url, &form);
+                let answer = refresh_request(&self.poster, &url, client_id, &refresh, &scopes, None);
                 let _write = self.sign_in_write.lock().unwrap_or_else(|e| e.into_inner());
                 if self.signed_in(entity).map_err(GErr::SignIn)?.as_ref() != Some(&saved) { return Err(changed()); }
                 let v = match answer {
@@ -585,12 +654,11 @@ impl MailPuller {
                 };
                 // the new refresh token is saved before its access token is used:
                 // a crash between the two must never lose the only valid token
-                let mut next = saved.clone();
-                if let Some(rotated) = v.get("refresh_token").and_then(|r| r.as_str()).filter(|r| !r.is_empty()) {
-                    next["refresh_token"] = json!(rotated);
-                }
-                if let Some(sc) = v.get("scope").and_then(|x| x.as_str()) {
-                    next["scopes"] = json!(scope_with_offline(sc));
+                let mut next = rotated_sign_in(&saved, &v);
+                if saved["tid"].is_null() {
+                    if let Some(tid) = response_tenant(&v) {
+                        next["tid"] = json!(tid);
+                    }
                 }
                 if next != saved {
                     self.store_sign_in(entity, &next).map_err(|_| GErr::SignIn("the new sign-in could not be saved".into()))?;
@@ -602,41 +670,13 @@ impl MailPuller {
     }
 
     fn cache_token(&self, key: String, v: &Value) -> Result<String, GErr> {
-        let token = v.get("access_token").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).ok_or_else(|| GErr::SignIn("the sign-in service gave no token".into()))?;
-        // used until five minutes before it expires (or half its life, if shorter)
-        let life = expires_in(v);
-        let until = Instant::now() + Duration::from_secs(life.saturating_sub(300).max(life / 2));
-        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (token.to_string(), until));
-        Ok(token.to_string())
+        let (token, until) = access_token(v).ok_or_else(|| GErr::SignIn("the sign-in service gave no token".into()))?;
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (token.clone(), until));
+        Ok(token)
     }
 
-    /// A form POST to the sign-in service. `Err(body)`: refused; `Err(String)`:
-    /// no usable answer, saying why (a network fault, or an answer that was
-    /// not a sign-in result), safe to show and to log.
-    /// A network fault is tried once more on a new connection: asking for a
-    /// token twice is harmless.
     pub(crate) fn token_request(&self, url: &str, form: &[(&str, &str)]) -> Result<Value, Value> {
-        let answer = match self.poster.post(url).send_form(form) {
-            Err(ureq::Error::Transport(_)) => self.poster.post(url).send_form(form),
-            other => other,
-        };
-        match answer {
-            Ok(r) => {
-                let status = r.status();
-                read_body(r).ok().and_then(|b| serde_json::from_slice(&b).ok())
-                    .ok_or_else(|| json!(format!("it answered {} without a sign-in result", status)))
-            }
-            Err(ureq::Error::Status(status, r)) => {
-                if (400..500).contains(&status) && status != 429 {
-                    if let Some(body) = read_body(r).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                        .filter(|b| b["error"].as_str().is_some()) {
-                        return Err(body);
-                    }
-                }
-                Err(json!(format!("it answered {} without a sign-in result", status)))
-            }
-            Err(ureq::Error::Transport(t)) => Err(json!(t.kind().to_string())),
-        }
+        token_request(&self.poster, url, form, None)
     }
 
     fn drop_token(&self, entity: &str, s: &Settings) {
@@ -666,7 +706,7 @@ impl MailPuller {
                     if sent >= self.tries {
                         return Err(GErr::Throttled);
                     }
-                    let wait = r.header("Retry-After").and_then(|h| h.trim().parse::<u64>().ok()).map(Duration::from_secs).unwrap_or_else(|| Duration::from_secs(1 << sent.min(5)));
+                    let wait = retry_after_seconds(&r).unwrap_or_else(|| Duration::from_secs(1 << sent.min(5)));
                     std::thread::sleep(wait.min(self.max_wait));
                 }
                 Err(ureq::Error::Status(c, r)) => {
@@ -680,45 +720,12 @@ impl MailPuller {
 
     // ---- signing in (device authorization grant)
 
-    /// Asks Microsoft for a code for a person to type at `verification_uri`.
     pub fn device_start(&self, t: &Target, scopes: &str) -> Result<DeviceCode, String> {
-        let url = format!("{}/{}/oauth2/v2.0/devicecode", t.login, keelson_core::path_encode(&t.tenant));
-        let v = self.token_request(&url, &[("client_id", t.client_id.as_str()), ("scope", scopes)]).map_err(|b| match b {
-            Value::String(why) => unreachable_words(&why),
-            b => format!("Microsoft refused to start the sign-in: {}", sign_in_words(&b)),
-        })?;
-        let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from).filter(|x| !x.is_empty());
-        let num = |k: &str, d: u64| v.get(k).and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok()))).unwrap_or(d);
-        Ok(DeviceCode {
-            device_code: text("device_code").ok_or("Microsoft gave no sign-in code")?,
-            user_code: text("user_code").ok_or("Microsoft gave no sign-in code")?,
-            verification_uri: text("verification_uri").unwrap_or_else(|| "https://microsoft.com/devicelogin".into()),
-            expires_in: num("expires_in", 900),
-            interval: num("interval", 5),
-        })
+        device_start(&self.poster, t, scopes)
     }
 
-    /// Asks once whether the person has signed in.
     pub fn device_poll(&self, t: &Target, device_code: &str) -> Poll {
-        let url = format!("{}/{}/oauth2/v2.0/token", t.login, keelson_core::path_encode(&t.tenant));
-        let form = [("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), ("client_id", t.client_id.as_str()), ("device_code", device_code)];
-        match self.token_request(&url, &form) {
-            Ok(v) => {
-                let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
-                if text("refresh_token").is_empty() || text("access_token").is_empty() {
-                    return Poll::Failed("Microsoft gave no lasting sign-in (offline_access was not granted)".into());
-                }
-                Poll::Done { refresh_token: text("refresh_token"), access_token: text("access_token"), scopes: scope_with_offline(&text("scope")) }
-            }
-            Err(Value::String(_)) => Poll::Pending,
-            Err(b) => match b.get("error").and_then(|e| e.as_str()).unwrap_or("") {
-                "authorization_pending" => Poll::Pending,
-                "slow_down" => Poll::SlowDown,
-                "authorization_declined" => Poll::Declined,
-                "expired_token" | "bad_verification_code" => Poll::Expired,
-                _ => Poll::Failed(sign_in_words(&b)),
-            },
-        }
+        device_poll(&self.poster, t, device_code)
     }
 
     /// The signed-in account: its name and address (`/me`).
@@ -745,7 +752,7 @@ impl MailPuller {
         let stop = |e: GErr| ("unreachable", format!("{} could not be checked: {}", address, e.words()));
         let mut denied = false;
         match self.get(entity, s, &format!("{}/mailFolders/inbox?$select=id", s.user_path(&address))) {
-            Ok(_) => return Ok(Mailbox { address, kind: Kind::User, group_id: None, bare_ids: false }),
+            Ok(_) => return Ok(Mailbox::new(address, Kind::User, None, false)),
             Err(GErr::Status(403, _)) => denied = true,
             Err(GErr::Status(400 | 404, _)) => {}
             Err(e) if e.stops_pull() => return Err(stop(e)),
@@ -767,7 +774,7 @@ impl MailPuller {
         };
         if let Some(id) = found {
             return match self.get(entity, s, &format!("{}/conversations?$top=1", s.group_path(&id))) {
-                Ok(_) => Ok(Mailbox { address, kind: Kind::Group, group_id: Some(id), bare_ids: false }),
+                Ok(_) => Ok(Mailbox::new(address, Kind::Group, Some(id), false)),
                 Err(GErr::Status(403, _)) => Err(needs_admin()),
                 Err(e) => Err(("unreadable", format!("{} is a group, but its conversations could not be read ({})", address, e.words()))),
             };
@@ -848,48 +855,66 @@ impl MailPuller {
         };
         let mut facts = facts_of(folder, &m);
         facts.insert("mailbox".into(), json!(mb.address));
+        facts.insert("mailboxes".into(), json!(mb.address));
         if filed(&id) {
-            return Ok(Change::Upsert { id, facts });
+            return Ok(mb.upsert(id, facts, None));
         }
-        if m.get("hasAttachments").and_then(|h| h.as_bool()) == Some(true) {
+        let has_attachments = m["hasAttachments"].as_bool() == Some(true);
+        self.mail_change(mb, id, facts, has_attachments.then(|| {
             let base = format!("{}/messages/{}/attachments", s.user_path(&mb.address), keelson_core::path_encode(&raw));
-            let (files, names) = self.attachments(entity, s, &base, false)?;
-            facts.insert("attachments".into(), Value::Array(files));
-            facts.insert("attachment_names".into(), if names.is_empty() { Value::Null } else { json!(names.join(", ")) });
+            (entity, s, base, false)
+        }))
+    }
+
+    fn mail_change(&self, mb: &Mailbox, id: String, mut facts: Map<String, Value>, attachments: Option<(&str, &Settings, String, bool)>) -> Result<Change, GErr> {
+        let mut names = None;
+        let mut attachment_error = None;
+        if let Some((entity, settings, base, post)) = attachments {
+            match self.attachments(entity, settings, &base, post, &mut names) {
+                Ok(files) => { facts.insert("attachments".into(), Value::Array(files)); }
+                Err(e) if mb.known_only() && !e.stops_pull() => { attachment_error = Some(e.words()); }
+                Err(e) => return Err(e),
+            }
         } else {
             facts.insert("attachments".into(), Value::Null);
-            facts.insert("attachment_names".into(), Value::Null);
+            names = Some(vec![]);
         }
-        Ok(Change::Upsert { id, facts })
+        if let Some(names) = names {
+            facts.insert("attachment_names".into(), if names.is_empty() { Value::Null } else { json!(names.join(", ")) });
+        }
+        Ok(mb.upsert(id, facts, attachment_error))
     }
 
     /// The file attachments kept (up to 25 MB each, not inline), and the names of all.
     ///
     /// `post`: a group post's. Microsoft refuses a post's attachment as a
-    /// resource (403) and serves its content at `/$value` (measured against a
-    /// live tenant by the previous portal, and seen again on 2026-12-04), so
+    /// resource (403) and serves its content at `/$value`, so
     /// its bytes are read there. A post's file that still cannot be read is
     /// named only: the mail is kept without it, since nothing a retry does
     /// would change the answer.
-    fn attachments(&self, entity: &str, s: &Settings, base: &str, post: bool) -> Result<(Vec<Value>, Vec<String>), GErr> {
+    fn attachments(&self, entity: &str, s: &Settings, base: &str, post: bool, names: &mut Option<Vec<String>>) -> Result<Vec<Value>, GErr> {
+        let name_of = |a: &Value| a.get("name").and_then(Value::as_str).unwrap_or("attachment").to_string();
         // A post's list is refused as a sub-resource (403) and served as an expansion of the
-        // post, to the same caller (measured by the previous portal; seen again on 2026-12-04).
+        // post, to the same caller.
         // The inner $select keeps the bytes out of the list.
         let list = if post {
             let post_url = base.trim_end_matches("/attachments");
             match self.get(entity, s, &format!("{}?$select=id&$expand=attachments($select=id,name,contentType,size,isInline)", post_url)) {
                 Ok(p) => json!({"value": p.get("attachments").cloned().unwrap_or(json!([]))}),
-                Err(GErr::Status(403, _)) => return Ok((vec![], vec![])),
+                Err(GErr::Status(403, _)) => {
+                    *names = Some(vec![]);
+                    return Ok(vec![]);
+                }
                 Err(e) => return Err(e),
             }
         } else {
             self.get(entity, s, &format!("{}?$select=id,name,contentType,size,isInline", base))?
         };
         let mut files = vec![];
-        let mut names = vec![];
-        for a in list.get("value").and_then(|v| v.as_array()).into_iter().flatten() {
-            let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("attachment").to_string();
-            names.push(name.clone());
+        let entries = list.get("value").and_then(Value::as_array).into_iter().flatten();
+        *names = Some(entries.clone().map(name_of).collect());
+        for a in entries {
+            let name = name_of(a);
             let kind = a.get("@odata.type").and_then(|t| t.as_str()).unwrap_or("");
             let inline = a.get("isInline").and_then(|i| i.as_bool()) == Some(true);
             let size = a.get("size").and_then(|n| n.as_u64()).unwrap_or(0);
@@ -912,7 +937,7 @@ impl MailPuller {
             let mime = a.get("contentType").and_then(|c| c.as_str()).filter(|c| !c.is_empty()).unwrap_or("application/octet-stream");
             files.push(json!({"name": name, "mime": mime, "data": data}));
         }
-        Ok((files, names))
+        Ok(files)
     }
 
     fn by_id_url(&self, s: &Settings, mb: &Mailbox, raw: &str) -> String {
@@ -922,7 +947,7 @@ impl MailPuller {
 
     /// A message looked up by its id (a retry, or `@removed` in a folder's
     /// delta): gone or in Deleted Items is a removal; anywhere else, its facts.
-    fn by_id(&self, entity: &str, s: &Settings, mb: &Mailbox, raw: &str, filed: Filed) -> Result<Change, GErr> {
+    fn by_id(&self, entity: &str, s: &Settings, mb: &Mailbox, raw: &str, selected: &[&str], filed: Filed) -> Result<Change, GErr> {
         let id = mb.pid(raw);
         let m = match self.get(entity, s, &self.by_id_url(s, mb, raw)) {
             Ok(m) => m,
@@ -942,17 +967,20 @@ impl MailPuller {
                 return Ok(Change::Remove { id });
             }
         }
-        let folder = if !sent.is_empty() && parent == sent { "sentitems" } else { "inbox" };
+        let (name, folder) = if !sent.is_empty() && parent == sent { ("sent", "sentitems") } else { ("inbox", "inbox") };
+        if mb.folders.is_some() && !selected.contains(&name) {
+            return Ok(Change::Skip { id });
+        }
         self.message(entity, s, mb, folder, &m, true, filed)
     }
 
     /// One page of one folder's delta.
-    fn user_page(&self, entity: &str, s: &Settings, mb: &Mailbox, folder: &str, url: &str, filed: Filed) -> Result<(Vec<Change>, String, bool), GErr> {
+    fn user_page(&self, entity: &str, s: &Settings, mb: &Mailbox, folder: &str, url: &str, selected: &[&str], filed: Filed) -> Result<(Vec<Change>, String, bool), GErr> {
         let page = self.get(entity, s, url)?;
         let mut changes = vec![];
         for m in page.get("value").and_then(|v| v.as_array()).into_iter().flatten() {
             let Some(raw) = m.get("id").and_then(|i| i.as_str()) else { continue };
-            let r = if m.get("@removed").is_some() { self.by_id(entity, s, mb, raw, filed) } else { self.message(entity, s, mb, folder, m, false, filed) };
+            let r = if m.get("@removed").is_some() { self.by_id(entity, s, mb, raw, selected, filed) } else { self.message(entity, s, mb, folder, m, false, filed) };
             changes.push(item_change(&mb.pid(raw), r)?);
         }
         match (page.get("@odata.nextLink").and_then(|l| l.as_str()), page.get("@odata.deltaLink").and_then(|l| l.as_str())) {
@@ -997,7 +1025,8 @@ impl MailPuller {
                 floor = threads.last().and_then(|t| t.get("lastDeliveredDateTime").and_then(|d| d.as_str()).and_then(keelson_expr::normalize_datetime));
             }
         }
-        // their posts at or after the watermark (inclusive: a re-read is harmless, a skip is not)
+        // Their posts at or after the watermark. A filtered mailbox can pass its
+        // last post without classifying it again. Failed reads still retry by id.
         let mut posts: Vec<(String, String, Value, Value)> = vec![];
         for t in &threads {
             let tid = t.get("id").and_then(|i| i.as_str()).unwrap_or_default();
@@ -1007,7 +1036,9 @@ impl MailPuller {
                 for p in page.get("value").and_then(|v| v.as_array()).into_iter().flatten() {
                     let at = p.get("receivedDateTime").and_then(|d| d.as_str()).and_then(keelson_expr::normalize_datetime).unwrap_or_default();
                     let pid = p.get("id").and_then(|i| i.as_str()).unwrap_or_default().to_string();
-                    if (at.as_str(), pid.as_str()) >= (wm_at.as_str(), wm_id.as_str()) {
+                    let post_position = (at.as_str(), pid.as_str());
+                    let watermark = (wm_at.as_str(), wm_id.as_str());
+                    if post_position > watermark || (post_position == watermark && !mb.known_only()) {
                         posts.push((at, pid, p.clone(), t.clone()));
                     }
                 }
@@ -1044,26 +1075,22 @@ impl MailPuller {
     fn post(&self, entity: &str, s: &Settings, mb: &Mailbox, gid: &str, t: &Value, p: &Value, id: &str, filed: Filed) -> Result<Change, GErr> {
         let mut facts = post_facts(t, p);
         facts.insert("mailbox".into(), json!(mb.address));
+        facts.insert("mailboxes".into(), json!(mb.address));
         // A group has no Sent Items: a post written from the group's own domain is the business's
         // own mail (OUT), anything else came in. Exact domain, never a suffix.
         let domain = |a: &str| a.rsplit_once('@').map(|(_, d)| d.trim().to_lowercase()).unwrap_or_default();
         let ours = facts.get("from").and_then(|f| f.as_str()).is_some_and(|f| !domain(f).is_empty() && domain(f) == domain(&mb.address));
         facts.insert("direction".into(), json!(if ours { "OUT" } else { "IN" }));
         if filed(id) {
-            return Ok(Change::Upsert { id: id.to_string(), facts });
+            return Ok(mb.upsert(id.to_string(), facts, None));
         }
-        if p.get("hasAttachments").and_then(|h| h.as_bool()) == Some(true) {
+        let has_attachments = p["hasAttachments"].as_bool() == Some(true);
+        self.mail_change(mb, id.to_string(), facts, has_attachments.then(|| {
             let tid = t.get("id").and_then(|i| i.as_str()).unwrap_or_default();
             let pid = p.get("id").and_then(|i| i.as_str()).unwrap_or_default();
             let base = format!("{}/threads/{}/posts/{}/attachments", s.group_path(gid), keelson_core::path_encode(tid), keelson_core::path_encode(pid));
-            let (files, names) = self.attachments(entity, s, &base, true)?;
-            facts.insert("attachments".into(), Value::Array(files));
-            facts.insert("attachment_names".into(), if names.is_empty() { Value::Null } else { json!(names.join(", ")) });
-        } else {
-            facts.insert("attachments".into(), Value::Null);
-            facts.insert("attachment_names".into(), Value::Null);
-        }
-        Ok(Change::Upsert { id: id.to_string(), facts })
+            (entity, s, base, true)
+        }))
     }
 
     /// A group post asked for again by its id (`<thread>|<post>`).
@@ -1129,6 +1156,142 @@ impl MailPuller {
 fn capitalised(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// A form POST to the sign-in service. `Err(body)`: refused; `Err(String)`:
+/// no usable answer, saying why (a network fault, or an answer that was
+/// not a sign-in result), safe to show and to log.
+/// A network fault is tried once more on a new connection: asking for a
+/// token twice is harmless.
+pub(crate) fn token_request(agent: &ureq::Agent, url: &str, form: &[(&str, &str)], allow: Option<&dyn Fn() -> bool>) -> Result<Value, Value> {
+    let send = || {
+        if allow.is_some_and(|allow| !allow()) { return Err(json!("the calendar request was deferred")); }
+        Ok(agent.post(url).send_form(form))
+    };
+    let answer = match send()? {
+        Err(ureq::Error::Transport(_)) => send()?,
+        other => other,
+    };
+    match answer {
+        Ok(r) => {
+            let status = r.status();
+            read_body(r).ok().and_then(|b| serde_json::from_slice(&b).ok())
+                .ok_or_else(|| json!(format!("it answered {} without a sign-in result", status)))
+        }
+        Err(ureq::Error::Status(status, r)) => {
+            if (400..500).contains(&status) && status != 429 {
+                if let Some(body) = read_body(r).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                    .filter(|b| b["error"].as_str().is_some()) {
+                    return Err(body);
+                }
+            }
+            Err(json!(format!("it answered {} without a sign-in result", status)))
+        }
+        Err(ureq::Error::Transport(t)) => Err(json!(t.kind().to_string())),
+    }
+}
+
+/// Asks Microsoft for a code for a person to type at `verification_uri`.
+pub(crate) fn device_start(agent: &ureq::Agent, t: &Target, scopes: &str) -> Result<DeviceCode, String> {
+    let url = format!("{}/{}/oauth2/v2.0/devicecode", t.login, keelson_core::path_encode(&t.tenant));
+    let v = token_request(agent, &url, &[("client_id", t.client_id.as_str()), ("scope", scopes)], None).map_err(|b| match b {
+        Value::String(why) => unreachable_words(&why),
+        b => format!("Microsoft refused to start the sign-in: {}", sign_in_words(&b)),
+    })?;
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from).filter(|x| !x.is_empty());
+    let num = |k: &str, d: u64| v.get(k).and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok()))).unwrap_or(d);
+    Ok(DeviceCode {
+        device_code: text("device_code").ok_or("Microsoft gave no sign-in code")?,
+        user_code: text("user_code").ok_or("Microsoft gave no sign-in code")?,
+        verification_uri: text("verification_uri").unwrap_or_else(|| "https://microsoft.com/devicelogin".into()),
+        expires_in: num("expires_in", 900),
+        interval: num("interval", 5),
+    })
+}
+
+/// Asks once whether the person has signed in.
+pub(crate) fn device_poll(agent: &ureq::Agent, t: &Target, device_code: &str) -> Poll {
+    let url = format!("{}/{}/oauth2/v2.0/token", t.login, keelson_core::path_encode(&t.tenant));
+    let form = [("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), ("client_id", t.client_id.as_str()), ("device_code", device_code)];
+    match token_request(agent, &url, &form, None) {
+        Ok(v) => {
+            let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+            if text("refresh_token").is_empty() || text("access_token").is_empty() {
+                return Poll::Failed("Microsoft gave no lasting sign-in (offline_access was not granted)".into());
+            }
+            Poll::Done {
+                refresh_token: text("refresh_token"), access_token: text("access_token"),
+                scopes: scope_with_offline(&text("scope")), tid: response_tenant(&v),
+            }
+        }
+        Err(Value::String(_)) => Poll::Pending,
+        Err(b) => match b.get("error").and_then(|e| e.as_str()).unwrap_or("") {
+            "authorization_pending" => Poll::Pending,
+            "slow_down" => Poll::SlowDown,
+            "authorization_declined" => Poll::Declined,
+            "expired_token" | "bad_verification_code" => Poll::Expired,
+            _ => Poll::Failed(sign_in_words(&b)),
+        },
+    }
+}
+
+
+pub(crate) fn agent(reuse_connections: bool) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new().redirects(0)
+        .timeout_connect(Duration::from_secs(20)).timeout(Duration::from_secs(120));
+    if !reuse_connections {
+        builder = builder.max_idle_connections(0).max_idle_connections_per_host(0);
+    }
+    builder.build()
+}
+
+// Read claims only from tokens received directly from the configured OAuth
+// server in response to our token request. Graph access tokens can be opaque.
+fn response_tenant(response: &Value) -> Option<String> {
+    ["id_token", "access_token"].into_iter().find_map(|key| {
+        let mut parts = response[key].as_str()?.split('.');
+        let (header, payload, signature) = (parts.next()?, parts.next()?, parts.next()?);
+        if header.is_empty() || signature.is_empty() || parts.next().is_some() {
+            return None;
+        }
+        let claims: Value = serde_json::from_slice(&keelson_core::push::b64url_decode(payload)?).ok()?;
+        let tid = claims["tid"].as_str()?;
+        let mut groups = tid.split('-');
+        if [8, 4, 4, 4, 12].into_iter().all(|len| {
+            groups.next().is_some_and(|s| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        }) && groups.next().is_none() {
+            Some(tid.to_ascii_lowercase())
+        } else {
+            None
+        }
+    })
+}
+
+pub(crate) fn refresh_request(agent: &ureq::Agent, url: &str, client_id: &str, refresh: &str, scopes: &str, allow: Option<&dyn Fn() -> bool>) -> Result<Value, Value> {
+    token_request(agent, url, &[("client_id", client_id), ("grant_type", "refresh_token"), ("refresh_token", refresh), ("scope", scopes)], allow)
+}
+
+pub(crate) fn rotated_sign_in(saved: &Value, response: &Value) -> Value {
+    let mut next = saved.clone();
+    if let Some(rotated) = response["refresh_token"].as_str().filter(|r| !r.is_empty()) {
+        next["refresh_token"] = json!(rotated);
+    }
+    if let Some(scopes) = response["scope"].as_str() {
+        next["scopes"] = json!(scope_with_offline(scopes));
+    }
+    next
+}
+
+pub(crate) fn access_token(v: &Value) -> Option<(String, Instant)> {
+    let token = v["access_token"].as_str().filter(|t| !t.is_empty())?;
+    let life = expires_in(v);
+    // Use the token until five minutes before it expires, or half its life if shorter.
+    let until = Instant::now().checked_add(Duration::from_secs(life.saturating_sub(300).max(life / 2)))?;
+    Some((token.into(), until))
+}
+
+pub(crate) fn retry_after_seconds(r: &ureq::Response) -> Option<Duration> {
+    r.header("Retry-After")?.trim().parse().ok().map(Duration::from_secs)
 }
 
 fn expires_in(v: &Value) -> u64 {
@@ -1208,7 +1371,7 @@ fn refresh_words(body: &Value) -> String {
 }
 
 /// The body of a response, refusing one too large.
-fn read_body(r: ureq::Response) -> Result<Vec<u8>, GErr> {
+pub(crate) fn read_body(r: ureq::Response) -> Result<Vec<u8>, GErr> {
     let mut out = vec![];
     r.into_reader().take(BODY_MAX + 1).read_to_end(&mut out).map_err(|e| GErr::Network(e.kind().to_string()))?;
     if out.len() as u64 > BODY_MAX {
@@ -1301,11 +1464,13 @@ pub(crate) fn post_facts(t: &Value, p: &Value) -> Map<String, Value> {
 
 /// The streams of an entity: each user mailbox's folders, each group.
 fn streams<'a>(s: &'a Settings, options: &Map<String, Value>) -> Vec<(&'a Mailbox, &'static str)> {
-    let folders = mail::folders(options);
     let mut out = vec![];
     for mb in &s.mailboxes {
         match mb.kind {
-            Kind::User => out.extend(folders.iter().map(|f| (mb, *f))),
+            Kind::User => {
+                let folders = mb.effective_folders(options);
+                out.extend(mail::FOLDERS.iter().filter(|(name, _)| folders.contains(name)).map(|(_, graph)| (mb, *graph)));
+            }
             Kind::Group => out.push((mb, "group")),
         }
     }
@@ -1324,9 +1489,15 @@ impl Puller for MailPuller {
     fn next(&self, entity: &str, options: &Map<String, Value>, position: &BTreeMap<String, String>, filed: Filed) -> Result<Batch, String> {
         let s = self.settings(entity)?;
         let start = s.start_date.as_deref().and_then(start_time).ok_or_else(|| format!("{} has no start date: no mail is read until one is set", entity))?;
-        let list = streams(&s, options);
-        if list.is_empty() {
+        if s.mailboxes.is_empty() {
             return Err(format!("{} has no mailbox chosen", entity));
+        }
+        let missing_known = |mb: &Mailbox| mb.known_only() && !options.contains_key("known");
+        let mut pos: BTreeMap<_, _> = s.mailboxes.iter().filter(|mb| missing_known(mb))
+            .map(|mb| (format!("{}.error", mb.address), KNOWN_REQUIRED.into())).collect();
+        let list: Vec<_> = streams(&s, options).into_iter().filter(|(mb, _)| !missing_known(mb)).collect();
+        if list.is_empty() {
+            return Ok(Batch { position: pos, ..Batch::default() });
         }
         let keys: Vec<String> = list.iter().map(|(mb, sub)| mb.key(sub)).collect();
         let state = |k: &str| position.get(&format!("{}.state", k)).map(String::as_str);
@@ -1352,11 +1523,10 @@ impl Puller for MailPuller {
                 if !url.starts_with(&format!("{}/", s.graph())) {
                     return Err(format!("the saved link for {} does not lead to Microsoft Graph; clear the position to start again", key));
                 }
-                self.user_page(entity, &s, mb, sub, &url, filed)
+                self.user_page(entity, &s, mb, sub, &url, &mb.effective_folders(options), filed)
             }
             Kind::Group => self.group_page(entity, &s, mb, &saved, filed),
         };
-        let mut pos = BTreeMap::new();
         let paging = match read {
             Ok((changes, link, paging)) => {
                 pos.insert(key.clone(), link);
@@ -1381,7 +1551,7 @@ impl Puller for MailPuller {
         Ok(Batch { changes: vec![], position: pos, more: unread || keys.last() != Some(key) })
     }
 
-    fn fetch(&self, entity: &str, _options: &Map<String, Value>, ids: &[String], filed: Filed) -> Result<Vec<Change>, String> {
+    fn fetch(&self, entity: &str, options: &Map<String, Value>, ids: &[String], filed: Filed) -> Result<Vec<Change>, String> {
         let s = self.settings(entity)?;
         let mut out = vec![];
         for id in ids {
@@ -1390,8 +1560,11 @@ impl Puller for MailPuller {
                 out.push(Change::Failed { id: id.clone(), error: "its mailbox is no longer chosen".into() });
                 continue;
             };
+            if mb.known_only() && !options.contains_key("known") {
+                continue;
+            }
             let r = match mb.kind {
-                Kind::User => self.by_id(entity, &s, mb, raw, filed),
+                Kind::User => self.by_id(entity, &s, mb, raw, &mb.effective_folders(options), filed),
                 Kind::Group => self.group_by_id(entity, &s, mb, raw, filed),
             };
             out.push(item_change(id, r).map_err(|e| e.words())?);

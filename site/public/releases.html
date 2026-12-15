@@ -89,13 +89,27 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
     <section class="release" id="v0.0.14">
-      <h2><a href="#v0.0.14">0.0.14</a> <span class="meta">13 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.14">0.0.14</a> <span class="meta">16 Dec 2026</span> <span class="tag">Latest</span></h2>
       <p class="summary">Edit and preview document layouts on records, richer multi-page documents, warehouse transfers and picks that post their own stock movements, and updated libraries.</p>
       <ul>
-        <li><b>Warehouse template</b>: confirming a transfer or a pick now posts its stock movements itself, in one step on the built-in screen too, and nobody can post them by hand. Before, someone could post only one side of a transfer and leave or cancel it, so stock appeared or disappeared. Stock can be received only after <b>Start receiving</b>. An app already made from the template keeps its own contract: propose the same changes there.</li>
         <li><b>Record-backed layouts</b>: <code>layout_from</code> selects a saved layout with a contract fallback. Preview the saved layout on a record and compare it with the one in use. A document's <code>when</code> controls when a draft is available or a version is issued, while kept versions remain available to permitted readers.</li>
         <li><b>Document layout options</b> include running headers and footers, filtered and shaded table rows, accounting money, subtotals after a group, bullet lists, justified and italic text, and individually styled box entries.</li>
         <li><b>Create and automate</b>: <code>fill_from</code> fills blank text from a linked record on create, with an optional condition. Automation loops can reach peers that share a field value with the triggering record using <code>for_each.same</code>.</li>
+        <li><b>Warehouse template</b>: confirming a transfer or a pick now posts its stock movements itself, in one step on the built-in screen too, and nobody can post them by hand. Before, someone could post only one side of a transfer and leave or cancel it, so stock appeared or disappeared. Stock can be received only after <b>Start receiving</b>. An app already made from the template keeps its own contract: propose the same changes there.</li>
+        <li><b>Calendar push</b>: an entity's <code>calendar_push</code> sends its records to an outside calendar as events, Microsoft 365 first, with invitations for an <code>attendee</code>, times in the app's time zone, and a review screen for events changed by hand. See <code>docs/calendars.md</code>.</li>
+        <li><b>Performance page</b> for admins: the slowest calls and screens, split into network, server and drawing time, with P50, P95 and Max, sortable columns and the same period choice as Summaries.</li>
+        <li><b>Summaries period presets</b>: Last 7 days, Last 30 days, This month, Last month, This quarter, This year or custom dates.</li>
+        <li><b>Record page</b>: view and edit on one live page; on a phone a field opens in a pop-up editor, and wide screens lay out Details in columns.</li>
+        <li><b>Notifications</b>: a group opens at once and is marked read in one call; a device that was off no longer shows again what was read elsewhere.</li>
+        <li><b>Automations</b>: failed runs come first and rules are a short searchable list; a run that moves its own date no longer loops, and saves are let in while the runner works.</li>
+        <li><code>unique: true</code> works on an indexed computed field. Lists work out only the line fields a total needs.</li>
+        <li><b>API keys cannot create or change people.</b> Adding, removing or resetting a person and changing their access is done on the screen.</li>
+        <li><b>Mail</b>: one record per email reached through several mailboxes, matched on sender, time, subject and attachments. Each mailbox has its own folders and a <b>Keep only mail with known contacts</b> switch; the contract's <code>source.known</code> names the records to match and an optional <code>label</code> for the wording.</li>
+        <li><b>Sending as yourself</b>: <code>send.for</code> names a user field only the system can write, and each person can connect their own Microsoft 365 mailbox to send the emails they own. An API key never sends through its creator's personal connection.</li>
+        <li><b>Remote access</b> shows a read-only page to every signed-in person: the addresses and health, never tokens or secrets.</li>
+        <li><b>Narrower record pickers</b>: a <code>ref</code> field's <code>filter_by</code> lists only matching records, by another field of the same record (<code>filter_by: { company: company }</code>, following unsaved edits) or by a fixed value (<code>filter_by: { active: true }</code>, <code>{ value: &quot;OPEN&quot; }</code> for text). A picked record that no longer matches stays shown. It is a picker aid, not a write check.</li>
+        <li><b>Contract change checks</b> now let other saves proceed while validations and proposals run impact reports and contract tests.</li>
+        <li><b>Backups over 300 MB with a Cloudflare sign-in</b>: the Cloudflare REST API takes at most 300 MB per object, so bigger backups failed. Archives over 100 MB now upload as numbered parts with a marker written last; listing, restore, retention and delete treat a complete set as one backup, and incomplete uploads are hidden and cleaned up. The Backups page shows one alert in the Status card with the fixed reason, instead of two.</li>
         <li>Updated libraries: SQLite access (<code>rusqlite</code> 0.43), password and token hashing (<code>sha2</code> 0.11, <code>pbkdf2</code> 0.13) and the Windows service (<code>windows-service</code> 0.8.1). Stored passwords, sessions and API keys keep working.</li>
       </ul>
       <p class="links-row"><a href="https://github.com/ossmalaysia/keelson/releases/tag/v0.0.14">Downloads and checksums</a></p>
@@ -103,7 +117,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
 
     <section class="release" id="v0.0.13">
       <h2><a href="#v0.0.13">0.0.13</a> <span class="meta">13 Dec 2026</span></h2>
-      <p class="summary">Screens that update by themselves, links that open in the installed app, and AI agents that give new fields a proper type.</p>
+      <p class="summary">Screens that update by themselves, links that open in the installed app, an accounting template, and AI agents that give new fields a proper type.</p>
       <ul>
         <li><b>Open screens update by themselves.</b> A change made by anyone, on the screen or over the API or MCP, shows on an open list, Approvals, Summaries or Notifications without a refresh. An open record shows &quot;This record has new information&quot; with a <b>Load latest</b> button, and a form being edited keeps what was typed. New endpoints: <code>GET /api/v1/live</code> and <code>GET /api/v1/live/stream</code> (server-sent events). If the stream is blocked, and on the Cloudflare Worker, pages check every few seconds instead.</li>
         <li>API keys can no longer mark or clear a person's notifications.</li>
@@ -112,6 +126,8 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>A record page leaves out related sections with no records, and one loading card stands for the whole block, so empty sections no longer flash and vanish.</li>
         <li><b>AI agents give new fields a proper type.</b> The build guide has a new section, &quot;Choosing a new field's type and rules&quot;: <code>enum</code> for a set of choices, <code>ref</code> for a link, <code>money</code>, <code>number</code> with a range, <code>date</code>/<code>datetime</code>, <code>email</code>/<code>phone</code>/<code>url</code>, <code>bool</code> or a computed value, plus <code>required</code>, <code>unique</code>, <code>searchable</code>, <code>read</code>/<code>write</code> roles and invariants. <code>text</code> is kept for free words. The MCP instructions point agents to it.</li>
         <li><code>validate_change</code> and <code>propose_change</code> list a new <code>text</code> field under <code>impact</code> when its name suggests another type, such as &quot;Deal.status is text, but its name suggests a fixed set of choices: use enum&quot;. It is a warning only and never blocks a proposal; text fields already in the live contract show under <code>already_true</code>.</li>
+        <li><b>Accounting template</b> (<code>templates/accounting</code>): double-entry accounting for a Malaysian SME, with a chart of accounts, SST tax codes, invoices, credit and debit notes, bills, receipts, payments with approval, bank reconciliation, journals and monthly periods. Its summaries give the trial balance, P&amp;L, balance sheet, ageing and SST, and it makes tax invoices, official receipts and payment vouchers as PDFs.</li>
+        <li>Checking a contract whose moves make records (<code>creates:</code>) is much faster: about 0.2 seconds instead of 10 for the accounting template, measured on a release build.</li>
       </ul>
       <p class="links-row"><a href="https://github.com/ossmalaysia/keelson/releases/tag/v0.0.13">Downloads and checksums</a></p>
     </section>

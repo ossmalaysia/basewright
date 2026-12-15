@@ -3,7 +3,7 @@
 //! Tools are only a thin skin over the same routes the REST API uses, so
 //! validation, rules, scopes and audit are identical on every surface.
 use crate::auth::{Actor, Scope};
-use crate::{automations, guides, App};
+use crate::{automations, guides, App, WriteGate};
 use serde_json::{json, Value};
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -30,7 +30,7 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         tool("summarize", "Use a named view when one fits; summarize is for questions no view answers. Structured filters only. Never add currencies together; report _empty counts. Each row has list_filter to show its records.", crate::views::summarize_schema()["properties"].clone(), &["entity", "group_by", "measures"], true, false),
         tool("list_views", "List readable named summaries and calendars. Prefer a view when one fits. State its description/where when answering; never add up different currencies. _empty counts records without a value. Draw charts yourself.", json!({}), &[], true, false),
         tool("run_view", "Run a named summary or calendar, or drill into a summary group. Calendars take both from and to as inclusive YYYY-MM-DD dates and default to the current local month when omitted. State the view's description/where and period, report truncation and _empty counts, and keep currencies separate.", json!({"name": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"}, "filters": {"type": "object"}, "group": {"type": "object"}}), &["name"], true, false),
-        tool("describe_app", "Describe this app: entities, fields with types, computed fields, invariants and lifecycle states/transitions. Call this first.", json!({}), &[], true, false),
+        tool("describe_app", "Describe this app: entities, fields with types, computed fields, invariants, lifecycle states/transitions and named calendar pushes. Call this first.", json!({}), &[], true, false),
         tool("list_records", "List records of an entity. Optional exact-match filters, inclusive field.from/field.to ranges on date, datetime, number and money (plain datetime dates use app.timezone), and field.in comma-separated lists of 1 to 50 text, enum, ref, user or email values, a limit (default 50, max 500) and an offset. When more records follow, the result has next_offset: call again with offset=next_offset to read the rest. With labels=true the result also has _labels: {Entity: {id: name}} for the records returned and the records their ref fields point at, so you can say \"Happy Client\" instead of an id.",
             json!({"entity": ent, "fields": fields, "filter": {"type": "object", "description": "Field filters support field.from, field.to and field.in as well as exact matches, e.g. {\"stage\": \"Proposal\"}"}, "limit": {"type": "integer"}, "offset": {"type": "integer", "description": "Records to skip; use next_offset from the previous call"}, "labels": {"type": "boolean", "description": "Also return the names (labels) of these records and of the records they link to"}, "all_fields": {"type": "boolean", "description": "Return every field you may read. Without it (and without fields), an entity with a `card` in describe_app lists only the card's fields, and the result says which under summary"}}), &["entity"], true, false),
         tool("related", "A record's related records, as its page shows them: the sections its entity declares under `related` (e.g. a customer's contacts, deals and unpaid invoices), only those you may see, each with total. Without section: the first rows of every section. A timeline section merges several entities newest first by date (items: entity, id, at, title, text, direction; total and left_out, records with no date, come with its first page only; a section that cannot be read has error instead of items). With section: one page of it; pass offset=next_offset (a list) or cursor=next_cursor (a timeline) for the next page (limit default 20, max 100).",
@@ -105,6 +105,7 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         t.push(tool("get_change", "Read one change request and its full report. Set contract to true to include the proposed contract text and its test cases. Check updating, report.rebased, or a stale change's note before acting on it.",
             json!({"id": {"type": "string", "description": "Change id from list_changes"}, "contract": {"type": "boolean", "default": false}}), &["id"], true, false));
         t.push(tool("list_automations", "List the contract's automations (what fires each, the role it acts as), whether each is paused, and how many runs it has in each status.", json!({}), &[], true, false));
+        t.push(tool("describe_workflows", "Each lifecycle as a state machine: states, moves (who may make each, its condition and refusal message, approval), the automations each move fires, and linked workflows. Read only; built from the live contract.", json!({}), &[], true, false));
         t.push(tool("list_automation_runs", "List automation runs, newest first: what fired them, the step reached, for failures the error and how many times it happened, and for a for_each the linked records it changed or that were refused (children). Filter by status (queued, done, failed, cancelled, skipped) and automation.",
             json!({"status": {"type": "string", "enum": automations::STATUSES}, "automation": {"type": "string"}, "limit": {"type": "integer"}, "offset": {"type": "integer"}}), &[], true, false));
         t.push(tool("list_tests", "List the contract tests (cases) kept with the live contract: each has name, given (records loaded first), when (the actions) and expect (what must be true afterwards).", json!({}), &[], true, false));
@@ -112,12 +113,31 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         t.push(tool("run_tests", "Run contract tests, each in an empty scratch database of its own (never the app's data): all kept tests, those named, or one case given here. With `contract` (YAML) they run against that proposed contract instead of the live one. Returns passed, failed and, per case, failures in words.",
             json!({"names": {"type": "array", "items": {"type": "string"}}, "case": {"type": "object", "description": "An unsaved case to run"}, "contract": {"type": "string", "description": "A proposed contract (YAML) to run them against"}}), &[], true, false));
     }
-    if crate::remote_access::is_admin(actor) {
-        t.push(tool("remote_access_status", "How this server is reached from outside (read only): whether a Cloudflare tunnel is on (quick, named or off), its public address, whether cloudflared is connected, when it last restarted, what set it up (the --tunnel flag, KEELSON_TUNNEL or the saved settings), and `gate`: whether a sign-in gate in front of the site (Cloudflare Access) was seen and when AI clients last got past it. `gate` is informational, noticed in memory since the server started; Keelson never trusts the gate for sign-in. Remote access cannot be changed over MCP: an admin changes it in Settings > Remote access, or with `keelson remote-access`, on the computer running Keelson.", json!({}), &[], true, false));
+    if scope >= Scope::Build {
+        t.push(tool("calendar_status", "See calendar accounts, named destinations, states, counts and which contract names are unset.", json!({}), &[], true, false));
+        if crate::remote_access::is_admin(actor) {
+            t.push(tool("calendar_events", "See tracked calendar events, including titles, invitees and events needing attention. Use Settings > Calendars to decide what to do.",
+                json!({"calendar":{"type":"string"}, "state":{"type":"string"}, "limit":{"type":"integer"}, "offset":{"type":"integer"}}), &[], true, false));
+            t.push(tool("calendar_preview", "See proposed event changes and who would be emailed. Works with the calendar switched off and saves nothing.",
+                json!({"name":{"type":"string"}}), &["name"], true, false));
+        }
+    }
+    if scope >= Scope::Owner {
+        t.push(tool("calendar_choices", "List the calendars a signed-in account owns and can edit.",
+            json!({"account":{"type":"string"}}), &["account"], true, false));
+        t.push(tool("calendar_set", "Name, repoint, or switch off a calendar. Find destination IDs with calendar_choices. To switch on, use Settings > Calendars on the Keelson screen.",
+            json!({"name":{"type":"string"}, "account":{"type":"string"}, "calendar_id":{"type":"string"}, "enabled":{"type":"boolean"}}), &["name"], false, false));
+        t.push(tool("calendar_remove", "Remove a named calendar. If upcoming events would be kept, show the count to the person and get confirmation before calling with confirm=true.",
+            json!({"name":{"type":"string"}, "confirm":{"type":"boolean"}}), &["name"], false, true));
+    }
+    if !actor.key || crate::remote_access::is_admin(actor) {
+        t.push(tool("remote_access_status", "How this server is reached from outside (read only). Signed-in non-admins get a limited view: the tunnel mode (quick, named or off), public and MCP addresses, and connection and health status. Admins get the full status, including when cloudflared last restarted, what set it up (the --tunnel flag, KEELSON_TUNNEL or the saved settings), and `gate`: whether a sign-in gate in front of the site (Cloudflare Access) was seen and when AI clients last got past it. `gate` is informational, noticed in memory since the server started. An admin manages remote access in Settings > Remote access or with `keelson remote-access` on the computer running Keelson.", json!({}), &[], true, false));
     }
     if scope >= Scope::Owner {
         t.push(tool("connector_restart_jobs", "Ask the background worker to run a tick now, starting a replacement if the old thread has exited. If a tick is still running, the request waits for it to finish. Check connector_status to see progress.", json!({}), &[], false, false));
         t.push(tool("backup_now", "Run an encrypted backup using saved settings.", json!({}), &[], false, false));
+        t.push(tool("performance_status", "Read ranked screen and server timings and the observed causes of slow moments. Owner scope. Defaults to all retained history, up to 7 days. Use from/to for inclusive app-local dates, period for a rolling range, or the legacy window on its own. Returns the covered UTC bounds and the sort and order used for both rankings.",
+            crate::performance::parameters(), &[], true, false));
         t.push(tool("list_people", "List the accounts that can sign in (admin only, read only): each has name (the sign-in name a `user` field holds), role (its access: use, build or owner), created_at and roles (the app roles from the contract, which decide what records and fields the person can see and change). Roles are changed by an admin in Settings > People, not here and not on a record.", json!({}), &[], true, false));
         t.push(tool("connector_settings", "Update settings for a connector entity. Set send_from to the list of addresses it may send from.",
             json!({"entity": {"type": "string"}, "settings": {"type": "object", "properties": {"send_from": {"type": "array", "items": {"type": "string"}}}}}), &["entity", "settings"], false, false));
@@ -286,7 +306,10 @@ fn get_document(app: &App, actor: &Actor, a: &Value) -> Result<Vec<Value>, Strin
     Ok(vec![json!({"type": "text", "text": meta.to_string()}), json!({"type": "resource", "resource": {"uri": uri, "mimeType": "application/pdf", "blob": crate::assets::base64(&bytes)}})])
 }
 
-fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, String> {
+fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<WriteGate<'_>>) -> Result<Value, String> {
+    if name == "performance_status" {
+        return crate::performance::status(actor, a, &app.contract).map_err(api_err);
+    }
     if name == "upload_file" {
         return upload_file(app, actor, a);
     }
@@ -490,6 +513,21 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, St
         "backup_status" => ("GET", "/api/v1/backups".into(), String::new()),
         "backup_now" => ("POST", "/api/v1/backups/run".into(), "{}".into()),
         "list_people" => ("GET", "/api/v1/users".into(), String::new()),
+        "calendar_status" => ("GET", "/api/v1/calendars".into(), String::new()),
+        "calendar_events" => {
+            let q = ["calendar", "state", "limit", "offset"].into_iter().filter_map(|k| {
+                a.get(k).map(|v| format!("{}={}", k, enc(&v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))))
+            }).collect::<Vec<_>>().join("&");
+            ("GET", format!("/api/v1/calendars/events?{q}"), String::new())
+        }
+        "calendar_preview" => ("GET", format!("/api/v1/calendars/{}/preview", seg("name")?), String::new()),
+        "calendar_choices" => ("GET", format!("/api/v1/calendars/accounts/{}/choices", seg("account")?), String::new()),
+        "calendar_set" | "calendar_remove" => {
+            let mut options = a.as_object().cloned().unwrap_or_default();
+            options.remove("name");
+            let method = if name == "calendar_set" { "PUT" } else { "DELETE" };
+            (method, format!("/api/v1/calendars/{}", seg("name")?), Value::Object(options).to_string())
+        }
         "connector_status" => ("GET", "/api/v1/connectors".into(), String::new()),
         "connector_sends" => {
             let q = ["limit", "offset"].into_iter().filter_map(|k| a.get(k).map(|v| format!("{}={}", k, crate::path_encode(&v.to_string())))).collect::<Vec<_>>().join("&");
@@ -536,6 +574,7 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, St
         }
         "check_access" => ("GET", "/api/v1/access".to_string(), String::new()),
         "list_automations" => ("GET", "/api/v1/automations".to_string(), String::new()),
+        "describe_workflows" => ("GET", "/api/v1/workflows".to_string(), String::new()),
         "list_automation_runs" => {
             let q: Vec<String> = ["status", "automation", "limit", "offset"]
                 .iter()
@@ -577,7 +616,7 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, St
         "pause_automation" => ("PUT", format!("/api/v1/automations/{}/paused", seg("name")?), json!({"paused": a.get("paused").cloned().unwrap_or(Value::Null)}).to_string()),
         _ => return Err(format!("unknown tool `{}`", name)),
     };
-    let mut out = match crate::route(app, actor, method, &path, &body) {
+    let mut out = match crate::route_with_write_gate(app, actor, method, &path, &body, write_gate) {
         // a failed batch answers with its error and the failing operation's index
         Ok((c, v)) if c >= 400 => return Err(v.get("error").cloned().unwrap_or(v).to_string()),
         Ok((_, v)) => v,
@@ -617,6 +656,10 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value) -> Result<Value, St
 
 /// Handle one JSON-RPC message. `None` = notification, nothing to send back.
 pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
+    handle_with_write_gate(app, actor, msg, None)
+}
+
+pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, write_gate: Option<WriteGate<'_>>) -> Option<Value> {
     let actor = &Actor { via: crate::auth::Via::Mcp, ..actor.clone() };
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
@@ -654,7 +697,7 @@ pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
                     Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
                 };
             }
-            match call(app, actor, name, &args) {
+            match call(app, actor, name, &args, write_gate) {
                 Ok(v) => ok(json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }], "isError": false })),
                 Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
             }
@@ -666,5 +709,69 @@ pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
         "prompts/list" => ok(guides::prompts(actor)),
         "prompts/get" => guides::get_prompt(app, actor, &params).map_or_else(|(c, m)| err(c, &m), ok),
         _ => err(-32601, &format!("method `{}` not found", method)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn performance_labels_cover_all_listed_mcp_tools() {
+        let contract = crate::changes::parse_and_check(r#"
+app: { title: Performance }
+roles:
+  ops: { title: Operations }
+entities:
+  Widget:
+    fields:
+      name: { type: text }
+    documents:
+      summary:
+        template: "<p>{{ record.name }}</p>"
+  Task:
+    fields:
+      title: { type: text }
+    access:
+      - { roles: [ops], allow: [all] }
+  Mail:
+    source: { connector: microsoft365.mail }
+    fields:
+      message_id: { type: text, from: internet_message_id }
+views:
+  widgets:
+    on: Widget
+    measures: { count: "count()" }
+automations:
+  follow_up:
+    run_as: ops
+    when: { entity: Widget, created: true }
+    do:
+      - create: { entity: Task, data: { title: "'Follow up'" } }
+"#).unwrap();
+
+        for scope in [Scope::Use, Scope::Build, Scope::Owner] {
+            let actor = Actor { via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
+                name: "admin".into(), scope, roles: vec![], all_data: true, key: false };
+            for tool in tools(&actor, &contract) {
+                let name = tool["name"].as_str().unwrap();
+                let label = |arguments| crate::performance::label("POST", "/mcp", Some(&json!({
+                    "method": "tools/call", "params": { "name": name, "arguments": arguments }
+                })), &contract);
+                if name == "performance_status" {
+                    assert_eq!(label(json!({})), None);
+                    continue;
+                }
+                let without_entity = label(json!({})).unwrap_or_else(|| panic!("{scope:?}: missing label for {name}"));
+                assert_eq!(without_entity.name, format!("MCP {name}"), "{scope:?}: {name}");
+                assert_eq!(without_entity.entity, None, "{scope:?}: {name}");
+
+                if tool.pointer("/inputSchema/properties/entity").is_some() {
+                    let with_entity = label(json!({"entity": "Widget"})).unwrap();
+                    assert_eq!(with_entity.name, format!("MCP {name} Widget"), "{scope:?}: {name}");
+                    assert_eq!(with_entity.entity.as_deref(), Some("Widget"), "{scope:?}: {name}");
+                }
+            }
+        }
     }
 }

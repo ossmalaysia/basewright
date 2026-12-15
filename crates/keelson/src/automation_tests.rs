@@ -45,7 +45,7 @@ fn run(app: &App) -> usize {
     loop {
         let s = run_due(app, 100, 60_000);
         n += s.ran;
-        if s.ran == 0 || !s.more {
+        if s.progressed == 0 || !s.more {
             return n;
         }
     }
@@ -416,7 +416,7 @@ fn a_paused_automation_queues_nothing_and_its_queued_runs_wait() {
     let pause = |app: &mut App, on: bool| route(app, &root(), "PUT", "/api/v1/automations/kickoff/paused", &json!({"paused": on}).to_string()).unwrap();
     pause(&mut app, true);
     post(&app, "Deal", json!({"name": "while paused"}));
-    assert_eq!(run_due(&app, 100, 60_000), Slice { ran: 0, more: false, fetch: false });
+    assert_eq!(run_due(&app, 100, 60_000), Slice::default());
     assert_eq!(statuses(&app), ["kickoff:queued"]);
     assert_eq!(automations::list(&app.db, &app.contract)["items"][0]["paused"], true);
     pause(&mut app, false);
@@ -634,6 +634,98 @@ fn a_changed_date_rearms_and_a_deleted_record_takes_its_rows_with_it() {
     handle(&app.db, &app.contract, &root(), "DELETE", &format!("/api/v1/records/Quotation/{}", q), "").unwrap();
     assert_eq!(runs(&app).len(), 0);
     set_time(None);
+}
+
+const REARM_OWN_DATE: &str = r#"
+  rearm:
+    run_as: ops_bot
+    when: { entity: Job, date: opened_at }
+    do:
+      - update:
+          set:
+            escalations: "coalesce(escalations, 0) + 1"
+            opened_at: "if(status == 'repeat', add_hours(now(), 48), null)"
+"#;
+
+#[test]
+fn a_first_step_can_rearm_or_clear_its_own_date() {
+    let mut app = app_at("2026-11-20T00:00:00Z", REARM_OWN_DATE);
+    let due = "2026-11-21T00:00:00Z";
+    let next = "2026-11-23T00:00:00Z";
+    let repeat = id(&post(&app, "Job", json!({"status": "repeat", "opened_at": due})));
+    let once = id(&post(&app, "Job", json!({"opened_at": due})));
+    let original = queued(&app);
+    set_time(Some(at(due)));
+    keelson_engine::set_clock(None);
+    let trial = automations::run::try_run(&mut app, "rearm", &repeat, None).unwrap();
+    assert_eq!(trial["status"], "done", "{trial}");
+    assert_eq!(trial["steps"][1]["fields"]["opened_at"], next);
+    assert_eq!(queued(&app), original);
+    assert_eq!(get(&app, "Job", &repeat)["opened_at"], due);
+    assert!(keelson_engine::clock().is_none(), "the trial restores the caller's clock");
+
+    let slice = run_due(&app, 100, 60_000);
+    assert_eq!(slice, Slice { ran: 2, progressed: 2, ..Slice::default() });
+    for r in runs(&app).iter().filter(|r| r["status"] == "done") {
+        assert_eq!(r["step"], 1);
+        assert!(original.iter().any(|o| o["id"] == r["id"]));
+    }
+    assert_eq!(statuses(&app), ["rearm:done", "rearm:done", "rearm:queued"]);
+    assert_eq!(get(&app, "Job", &repeat)["escalations"], 1);
+    assert_eq!(get(&app, "Job", &repeat)["opened_at"], next);
+    assert_eq!(get(&app, "Job", &once)["escalations"], 1);
+    assert_eq!(get(&app, "Job", &once)["opened_at"], Value::Null);
+    let future = queued(&app);
+    assert_eq!(future.len(), 1);
+    assert_eq!(future[0]["record_id"], repeat);
+    assert_eq!(future[0]["due_at"], "2026-11-23T00:00:00.000Z");
+    set_time(None);
+}
+
+const IGNORE_STEP: &str = "CREATE TRIGGER ignore_step BEFORE UPDATE OF step ON _automation_runs BEGIN SELECT RAISE(IGNORE); END";
+
+#[test]
+fn an_unrecorded_step_rolls_back_and_the_runner_records_a_retry() {
+    let app = app_at("2026-11-20T00:00:00Z", REARM_OWN_DATE);
+    let due = "2026-11-21T00:00:00Z";
+    let id = id(&post(&app, "Job", json!({"status": "repeat", "opened_at": due})));
+    set_time(Some(at(due)));
+    app.db.execute_batch(IGNORE_STEP).unwrap();
+    let slice = run_due(&app, 100, 60_000);
+    assert_eq!(slice, Slice { ran: 1, progressed: 1, ..Slice::default() });
+    let rows = runs(&app);
+    assert_eq!(rows.len(), 1, "the write's replacement date row rolled back");
+    assert_eq!(rows[0]["status"], "queued");
+    assert_eq!(rows[0]["error"], "the automation step could not be recorded (db_error)");
+    assert_eq!(rows[0]["attempts"], 1);
+    assert_eq!(rows[0]["step"], 0);
+    assert_eq!(rows[0]["due_at"], "2026-11-21T00:01:00.000Z");
+    assert_eq!(get(&app, "Job", &id)["opened_at"], due);
+    assert_eq!(get(&app, "Job", &id)["escalations"], Value::Null);
+    assert_eq!(run_due(&app, 100, 60_000), Slice::default());
+    set_time(None);
+}
+
+#[test]
+fn the_runner_stops_after_a_slice_that_cannot_record_progress() {
+    let app = app(KICKOFF);
+    post(&app, "Deal", json!({"name": "ERP"}));
+    app.db.execute_batch(IGNORE_STEP).unwrap();
+    app.db.execute_batch(
+        "CREATE TABLE attempted_failure (id TEXT);
+         CREATE TRIGGER ignore_failure BEFORE UPDATE OF status ON _automation_runs BEGIN
+           INSERT INTO attempted_failure VALUES (OLD.id);
+           SELECT RAISE(IGNORE);
+         END",
+    ).unwrap();
+    assert_eq!(run_due(&app, 100, 60_000), Slice { ran: 1, more: true, ..Slice::default() });
+    let mut server = keelson_core::http::Server::new(app, "", false, false);
+    crate::run_automations(&mut server, Some(&crate::performance::WriteQueue::default()));
+    let app = &server.app;
+    let attempts: i64 = app.db.query_row("SELECT COUNT(*) FROM attempted_failure", params![], |r| r.get(0)).unwrap();
+    assert_eq!(attempts, 2, "one attempt in run_due and one in the native pass");
+    assert_eq!(statuses(app), ["kickoff:queued"]);
+    assert!(all(app, "Task").is_empty());
 }
 
 #[test]

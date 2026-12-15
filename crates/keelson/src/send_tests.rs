@@ -1,13 +1,14 @@
 use crate::{connector_server::Manager, open_app, test_support::{root, who}};
 use keelson_core::auth::{self, Scope};
 use keelson_core::connectors::{self, service, Connector, Fact};
-use keelson_core::connectors::sending::{self, Delivery, Lookup, Message, SendOutcome};
+use keelson_core::connectors::sending::{self, Delivery, Lookup, Message, SendAuthority, SendOutcome};
 use keelson_core::http::{Request, Server};
 use keelson_core::{changes, get_one, params, route, users};
 use serde_json::{json, Map, Value};
 use std::{cell::RefCell, collections::VecDeque, fs, path::PathBuf, sync::Arc, time::Duration};
 
 const CONTRACT: &str = include_str!("send_contract.yaml");
+const SEND_FOR_OWNER: &str = "on: send\n      for: owner";
 const FROM: &str = "sales@example.com";
 const TO: &str = "customer@example.net";
 const CC: &str = "copy@example.net";
@@ -40,6 +41,7 @@ struct Mailbox {
     lookups: VecDeque<Lookup>,
     messages: Vec<Message>,
     searched: Vec<(String, String)>,
+    personal: Option<(&'static str, &'static str)>,
 }
 
 thread_local! {
@@ -51,6 +53,10 @@ impl sending::Sender for TestMail {
     fn signin_error(&self) -> Option<&'static str> { Some(SIGNIN) }
     fn ready(&self, _: &str, _: &Map<String, Value>) -> Result<(), String> {
         MAIL.with_borrow(|m| m.blocked.clone().map_or(Ok(()), Err))
+    }
+    fn personal_connection(&self, _: &keelson_core::App, _: &str, mailbox: &str, _: &SendAuthority) -> Result<Option<String>, String> {
+        Ok(MAIL.with_borrow(|m| m.personal.filter(|(address, _)| address.eq_ignore_ascii_case(mailbox))
+            .map(|(_, id)| id.to_string())))
     }
     fn send(&self, _: &str, _: &Map<String, Value>, message: &Message) -> SendOutcome {
         MAIL.with_borrow_mut(|m| {
@@ -573,10 +579,53 @@ fn send_resend_keeps_the_approval_and_owner_and_tells_each_owner_once() {
 }
 
 #[test]
+fn personal_send_recovery_resumes_only_its_own_failed_attempts() {
+    let yaml = CONTRACT.replace("on: send", SEND_FOR_OWNER);
+    let mut f = Fixture::with_contract(Delivery { production: true, redirect: None }, &yaml);
+    users::create(&f.server.app.db, "staff", "staff long password", Scope::Use).unwrap();
+    users::set_roles(&f.server.app.db, "staff", &["clerk".into()]).unwrap();
+    let staff = users::actor_for(&f.server.app.db, "staff").unwrap();
+    let address = "personal@example.test";
+    let drafted_for_owner = f.queue(json!({"mailbox": address, "owner": "staff"}));
+    let personal = f.draft(json!({"mailbox": address}));
+    route(&mut f.server.app, &staff, "PATCH", &path(&personal), r#"{"stage":"Sending"}"#).unwrap();
+    // The test sender also records failures made before the ownership check existed.
+    let legacy = f.queue(json!({"mailbox": address, "owner": "root"}));
+    MAIL.with_borrow_mut(|m| {
+        m.personal = Some((address, "personal"));
+        m.blocked = Some(SIGNIN.into());
+        m.sends.extend((0..3).map(|_| SendOutcome::Failed { error: SIGNIN.into(), code: None, retry_after: None }));
+    });
+    f.tick(0);
+    assert_eq!(f.record(&personal)["error"], SIGNIN);
+    assert!(admin_told(&f, "Email sending stopped").is_empty());
+
+    let shared = f.queue(json!({}));
+    f.tick(0);
+    assert_eq!(f.record(&shared)["error"], SIGNIN);
+    assert_eq!(admin_told(&f, "Email sending stopped").len(), 1);
+    keelson_core::set_time(Some(AT + MINUTE));
+    let app = &f.server.app;
+    sending::resend_personal(app, "OutgoingMail", (AT + MINUTE) as i64, "personal", address, "staff").unwrap();
+    assert_eq!(f.record(&personal)["stage"], "Sending");
+    assert_eq!(f.record(&drafted_for_owner)["stage"], "Sending");
+    assert_eq!(f.record(&legacy)["stage"], "Failed");
+    assert_eq!(f.record(&shared)["stage"], "Failed");
+
+    MAIL.with_borrow_mut(|m| m.sends.extend([sent(), sent()]));
+    f.tick(MINUTE);
+    assert_eq!(f.record(&personal)["stage"], "Sent");
+    assert_eq!(f.record(&drafted_for_owner)["stage"], "Sent");
+    assert!(sending::last_sent(&app.db, None, Some("personal"), Some(address)).is_some());
+    assert!(sending::last_sent(&app.db, Some("OutgoingMail"), None, None).is_none());
+    assert!(admin_told(&f, "Email sending working again").is_empty());
+}
+
+#[test]
 fn send_failure_and_resend_notices_name_the_email_through_a_link() {
     let contract = CONTRACT
         .replace("label: \"{stage} email\"", "label: \"{subject}: {topic.name}\"")
-        .replace("      owner: { type: user }\n      approved_by:", "      topic: { type: ref, entity: Topic }\n      owner: { type: user }\n      approved_by:")
+        .replace("      owner: { type: user, write: [system] }\n      approved_by:", "      topic: { type: ref, entity: Topic }\n      owner: { type: user, write: [system] }\n      approved_by:")
         .replace("  Recipient:\n", "  Topic:\n    fields:\n      name: { type: text }\n  Recipient:\n");
     let mut f = Fixture::with_contract(Delivery { production: true, redirect: None }, &contract);
     let topic_name = format!("Observatory {}", "é".repeat(125));
@@ -599,7 +648,7 @@ fn send_failure_and_resend_notices_name_the_email_through_a_link() {
 #[test]
 fn send_resend_updates_stored_values_and_keeps_the_approval_records() {
     let contract = CONTRACT
-        .replace("      owner: { type: user }\n      approved_by:", "      box: { type: ref, entity: Outbox }\n      owner: { type: user }\n      approved_by:")
+        .replace("      owner: { type: user, write: [system] }\n      approved_by:", "      box: { type: ref, entity: Outbox }\n      owner: { type: user, write: [system] }\n      approved_by:")
         .replace("      copied_email:", "      send_stage: { type: text, expr: stage, index: true }\n      copied_email:")
         .replace("approved_at: now } }", "approved_at: now }, creates: [{ entity: ApprovalEntry, data: { mail: id } }] }")
         + r#"
@@ -1416,10 +1465,34 @@ invalid_contract!(recipient_address_missing, "address: email", "address: missing
 invalid_contract!(recipient_kind_missing, "kind: kind", "kind: missing", "needs an enum field named");
 invalid_contract!(recipient_kind_lacks_cc, "values: [TO, CC]", "values: [TO]", "with TO and CC values");
 invalid_contract!(invalid_cc_field, "cc_fields: [copied_email]", "cc_fields: [draft]", "is not an email field");
+invalid_contract!(send_for_missing_field, "on: send", "on: send\n      for: missing", "OutgoingMail.send.for: missing must be a user field only the system can write");
+invalid_contract!(send_for_wrong_shape, "on: send", "on: send\n      for: [owner]", "OutgoingMail.send.for: must name a user field only the system can write");
 invalid_contract!(input_without_send, "    send:", "    ignored:", "has no `send`");
 invalid_contract!(missing_from, ", to: from }", " }", "needs a field with `to: from`");
 invalid_contract!(missing_subject, ", to: subject }", " }", "needs a field with `to: subject`");
 invalid_contract!(missing_text, ", to: text, compute: \"draft + '!' \"", "", "needs a field with `to: text`");
+
+#[test]
+fn send_for_requires_a_system_only_stored_user_field() {
+    register();
+    let yaml = CONTRACT.replace("on: send", SEND_FOR_OWNER);
+    changes::parse_and_check(&yaml).unwrap();
+
+    let field = "owner: { type: user, write: [system] }";
+    let variants = [
+        ("no write list", yaml.replacen(field, "owner: { type: user }", 1)),
+        ("clerk can write", yaml.replacen(field, "owner: { type: user, write: [system, clerk] }", 1)),
+        ("computed user", yaml.replacen("      owner: { type: user, write: [system] }\n", "", 1)
+            .replace("    computed:\n", "    computed:\n      owner: { type: user, write: [system], expr: approved_by }\n")),
+        ("non-user field", yaml.replacen(field, "owner: { type: text, write: [system] }", 1)),
+        ("current user default", yaml.replacen(field, "owner: { type: user, write: [system], default: current_user }", 1)),
+        ("clerk inherits system", yaml.replace("clerk: { title: Clerk }", "clerk: { title: Clerk, inherits: [system] }")),
+    ];
+    for (case, invalid) in variants {
+        let errors = changes::parse_and_check(&invalid).expect_err(case);
+        assert_eq!(errors, ["OutgoingMail.send.for: owner must be a user field only the system can write"], "{case}");
+    }
+}
 
 #[test]
 fn two_workers_claim_a_queued_send_only_once() {

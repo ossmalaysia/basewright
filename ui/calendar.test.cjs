@@ -7,7 +7,7 @@ const html = fs.readFileSync(`${__dirname}/index.html`, 'utf8');
 const source = html.split('// calendar-helpers:start\n')[1].split('\n// calendar-helpers:end')[0];
 const context = vm.createContext({});
 vm.runInContext(source, context);
-const {calAdd, calValid, calRange, calDays, calByDay, calColourKey, calTone, calToday, calPeriod} = context;
+const {calAdd, calValid, calRange, calDays, calByDay, calColourKey, calTone, calToday, calPeriod, sumRange} = context;
 const range = (...args) => ({...calRange(...args)});
 
 test('month ranges over year end start on Monday and use at most six weeks', () => {
@@ -81,6 +81,40 @@ test('today uses the workspace offset or time zone at the given instant', () => 
   assert.equal(calToday('Asia/Kuala_Lumpur', late), '2027-01-01');
   assert.equal(calToday('-05:00', Date.parse('2027-01-01T02:00:00Z')), '2026-12-31');
   assert.equal(calToday('UTC', late), '2026-12-31');
+});
+
+test('summary presets give inclusive dates on an ordinary day', () => {
+  for (const [period, from, to] of [
+    ['last-7-days', '2026-05-05', '2026-05-11'],
+    ['last-30-days', '2026-04-12', '2026-05-11'],
+    ['this-month', '2026-05-01', '2026-05-31'],
+    ['last-month', '2026-04-01', '2026-04-30'],
+    ['this-quarter', '2026-04-01', '2026-06-30'],
+    ['this-year', '2026-01-01', '2026-12-31'],
+  ]) assert.deepEqual({...sumRange(period, '2026-05-11')}, {from, to}, period);
+});
+
+test('summary presets cross year ends and include leap day', () => {
+  for (const [period, today, from, to] of [
+    ['last-month', '2027-01-11', '2026-12-01', '2026-12-31'],
+    ['last-30-days', '2027-01-11', '2026-12-13', '2027-01-11'],
+    ['this-month', '2028-02-15', '2028-02-01', '2028-02-29'],
+    ['this-month', '2026-12-31', '2026-12-01', '2026-12-31'],
+    ['this-year', '2026-12-31', '2026-01-01', '2026-12-31'],
+  ]) assert.deepEqual({...sumRange(period, today)}, {from, to}, period);
+});
+
+test('summary quarters include their first and last days', () => {
+  for (const [from, to] of [
+    ['2026-01-01', '2026-03-31'],
+    ['2026-04-01', '2026-06-30'],
+    ['2026-07-01', '2026-09-30'],
+    ['2026-10-01', '2026-12-31'],
+  ]) for (const today of [from, to]) assert.deepEqual({...sumRange('this-quarter', today)}, {from, to}, today);
+});
+
+test('summary dates are unresolved for non-presets', () => {
+  for (const period of ['', 'custom', 'unknown', 'constructor']) assert.equal(sumRange(period, '2026-05-11'), null, period);
 });
 
 test('a date field defaults to the same workspace day as the calendar', () => {

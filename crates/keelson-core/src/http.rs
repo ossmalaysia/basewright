@@ -2,7 +2,7 @@
 //! its socket loop and the Cloudflare Worker feeds it from a fetch event, so
 //! sign-in, the API, MCP and the built-in screens are the same code on both.
 use crate::auth::{self, Actor, Scope};
-use crate::{access, asset, assets, documents, files, params, audit, changes, ensure_tables, err_json, live, mcp, oauth, openapi, pct, route, set_ctx, users, ApiErr, App};
+use crate::{access, asset, assets, documents, files, params, audit, changes, ensure_tables, err_json, live, mcp, oauth, openapi, pct, route_with_write_gate, set_ctx, users, ApiErr, App, WriteGate};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -137,7 +137,7 @@ fn revalidate(req: &Request, out: &mut Response) {
 }
 
 impl Server {
-    /// `/api/v1/remote-access[/<action>]`: the status for admins anywhere;
+    /// `/api/v1/remote-access[/<action>]`: full status for admins, limited for other signed-in people;
     /// the sign-in and every change only when `can_change`.
     fn remote_access_route(&self, req: &Request, actor: &Actor, can_change: bool, text: &str) -> (u16, Value) {
         use crate::remote_access as ra;
@@ -213,6 +213,9 @@ pub struct Server {
     pub trust_proxy: bool,
     /// Backups stored and scheduled by the native host.
     pub backups: Option<std::sync::Arc<dyn crate::backups::Host>>,
+    /// Calendar push settings, sign-in and provider calls on the native host.
+    pub calendars: Option<std::sync::Arc<dyn crate::calendars::service::Host>>,
+    pub performance: Option<std::sync::Arc<dyn crate::performance::Host>>,
     /// Connector settings, status and sync, kept and run by the native host.
     pub connectors: Option<std::sync::Arc<dyn crate::connectors::service::Host>>,
     /// Remote access (a tunnel run beside the server), when the host has it.
@@ -229,7 +232,7 @@ type AcceptStream<'a> = &'a mut dyn FnMut(live::Subscription) -> Result<(), ApiE
 impl Server {
     pub fn new(app: App, public_url: &str, dev: bool, follow_database: bool) -> Server {
         let loaded_version = changes::current_version(&app.db);
-        Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, connectors: None, loaded_version, live_contract: Default::default() }
+        Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, loaded_version, live_contract: Default::default() }
     }
 
     /// The server's public base URL: explicit --public-url, else what the proxy/tunnel reports.
@@ -243,22 +246,34 @@ impl Server {
     }
 
     pub fn handle(&mut self, req: &Request) -> Response {
-        self.handle_request(req, None)
+        self.handle_request(req, None, None, None)
+    }
+
+    /// A native host has already parsed this MCP message for the write queue.
+    pub fn handle_with_mcp(&mut self, req: &Request, message: &Value) -> Response {
+        self.handle_request(req, None, Some(message), None)
+    }
+
+    /// A host can serialize the schema refresh and proposal writes within a change request.
+    pub fn handle_with_write_gate(&mut self, req: &Request, message: Option<&Value>, write_gate: WriteGate<'_>) -> Response {
+        self.handle_request(req, None, message, Some(write_gate))
     }
 
     /// A native host can accept the authenticated stream and supply the transport.
     pub fn handle_with_live(&mut self, req: &Request, accept: AcceptStream<'_>) -> Response {
-        self.handle_request(req, Some(accept))
+        self.handle_request(req, Some(accept), None, None)
     }
 
-    fn handle_request(&mut self, req: &Request, accept: Option<AcceptStream<'_>>) -> Response {
+    fn handle_request(&mut self, req: &Request, accept: Option<AcceptStream<'_>>, message: Option<&Value>, write_gate: Option<WriteGate<'_>>) -> Response {
         let (ip, reliable) = client_ip(req, self.trust_proxy);
         crate::set_client_ip(ip, reliable);
         crate::remote_access::set_host(self.remote_access.clone());
         crate::remote_access::set_gate(Some(self.gate.clone()));
         crate::backups::set_host(self.backups.clone());
+        crate::performance::set_host(self.performance.clone());
         crate::connectors::service::set_host(self.connectors.clone());
-        let mut out = self.answer(req, accept);
+        crate::calendars::service::set_host(self.calendars.clone());
+        let mut out = self.answer(req, accept, message, write_gate);
         let meta = req.path == "/api/v1/meta";
         if req.path.starts_with("/api/v1/") {
             // Also covers errors and early authentication responses.
@@ -288,21 +303,38 @@ impl Server {
         crate::remote_access::set_host(None);
         crate::remote_access::set_gate(None);
         crate::backups::set_host(None);
+        crate::performance::set_host(None);
         crate::connectors::service::set_host(None);
+        crate::calendars::service::set_host(None);
         add_security_headers(&mut out.headers, self.base_url(req).starts_with("https://"));
         out
     }
 
     /// Loads the contract the database says is live, if it is not the one loaded.
     pub fn follow_contract(&mut self) {
-        let live = changes::current_version(&self.app.db);
-        if live != self.loaded_version {
-            if let Some(c) = changes::current_yaml(&self.app.db).and_then(|y| changes::parse_and_check(&y).ok().map(|c| (c, y))) {
-                let _ = ensure_tables(&self.app.db, &c.0);
-                if !self.app.contract_path.is_empty() {
-                    let _ = std::fs::write(&self.app.contract_path, &c.1);
+        self.follow_contract_with_write_gate(None);
+    }
+
+    fn follow_contract_with_write_gate(&mut self, write_gate: Option<WriteGate<'_>>) {
+        let mut live = changes::current_version(&self.app.db);
+        while live != self.loaded_version {
+            if let Some((contract, yaml)) = changes::current_yaml(&self.app.db).and_then(|yaml| {
+                changes::parse_and_check(&yaml).ok().map(|contract| (contract, yaml))
+            }) {
+                let _writing = write_gate.map(|lock| lock());
+                if write_gate.is_some() {
+                    // An approval may have changed the live version while this worker waited.
+                    let current = changes::current_version(&self.app.db);
+                    if current != live {
+                        live = current;
+                        continue;
+                    }
                 }
-                self.app.contract = c.0;
+                let _ = ensure_tables(&self.app.db, &contract);
+                if !self.app.contract_path.is_empty() {
+                    let _ = std::fs::write(&self.app.contract_path, &yaml);
+                }
+                self.app.contract = contract;
             }
             self.loaded_version = live;
         }
@@ -317,7 +349,7 @@ impl Server {
         crate::automations::run_due(&self.app, max_runs, budget_ms)
     }
 
-    fn answer(&mut self, req: &Request, accept: Option<AcceptStream<'_>>) -> Response {
+    fn answer(&mut self, req: &Request, accept: Option<AcceptStream<'_>>, message: Option<&Value>, write_gate: Option<WriteGate<'_>>) -> Response {
         crate::set_clock(&self.app.contract);
         let bearer = req.header("Authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).map(|s| s.trim().to_string()));
         let host_hdr = req.header("Host").unwrap_or_default();
@@ -329,10 +361,11 @@ impl Server {
         let local = req.peer_loopback && !req.is_forwarded() && oauth::is_loopback_host(&host_hdr);
         let base = self.base_url(req);
         crate::uploadlink::set_base(&base);
+        let screen_report = req.method == "POST" && req.path == crate::performance::SCREENS_PATH;
         // PostgreSQL may be shared by several instances, or changed by another
         // process: follow the contract the database says is live.
-        if self.follow_database && !self.dev && !matches!(req.path.as_str(), "/api/v1/live" | live::STREAM_PATH) {
-            self.follow_contract();
+        if self.follow_database && !self.dev && !screen_report && !matches!(req.path.as_str(), "/api/v1/live" | live::STREAM_PATH) {
+            self.follow_contract_with_write_gate(write_gate);
         }
         let secure = base.starts_with("https://");
         let session_actor = cookie.as_deref().and_then(|c| users::session(&self.app.db, c));
@@ -358,7 +391,7 @@ impl Server {
         let is_upload = (req.method == "POST" && req.path == "/api/v1/files") || is_asset_upload || is_link_upload;
         let mut dyn_ctype: Option<String> = None;
         let mut serve_file: Option<String> = None;
-        let (code, ctype, out): (u16, &str, Vec<u8>) = if utf8.is_none() && !is_upload {
+        let (code, ctype, out): (u16, &str, Vec<u8>) = if utf8.is_none() && !is_upload && !screen_report {
             json_out(400, json!({"error": {"code": "bad_request", "message": "the request body must be UTF-8 text (JSON or a form)", "field": null}}))
         } else if req.method == "GET" && (req.path == "/" || req.path == "/index.html" || req.path == "/connect/callback") {
             // May be stored, but must be revalidated before reuse by the HTTP cache.
@@ -485,7 +518,7 @@ impl Server {
             // A bearer credential (OAuth token or API key) wins; otherwise the browser session.
             let actor = match bearer.as_deref() {
                 Some(b) => auth::bearer_actor(&self.app.db, b).ok_or(()),
-                None if self.dev && local && session_actor.is_none() => Ok(auth::dev_actor()),
+                None if self.dev && local && session_actor.is_none() && !screen_report => Ok(auth::dev_actor()),
                 None => session_actor.clone().ok_or(()),
             };
             match actor {
@@ -494,6 +527,23 @@ impl Server {
                     // RFC 9728: tell MCP clients where to start the OAuth flow
                     headers.push(("WWW-Authenticate".into(), format!("Bearer realm=\"keelson\", resource_metadata=\"{}/.well-known/oauth-protected-resource\"", base)));
                     (401, "application/json", err_json("unauthorized", "sign in, or send `Authorization: Bearer <key or token>`").into_bytes())
+                }
+                Ok(_) if screen_report => {
+                    let result: Result<(), ApiErr> = (|| {
+                        if bearer.is_some() {
+                            return Err((403, "forbidden", "screen timings require a browser session".into(), None));
+                        }
+                        let contract = if self.follow_database && !self.dev {
+                            self.live_contract.get(&self.app.db).map_err(crate::dberr)?.1
+                        } else {
+                            &self.app.contract
+                        };
+                        crate::performance::record_screens(&req.body, contract)
+                    })();
+                    match result {
+                        Ok(()) => (204, "application/json", Vec::new()),
+                        Err((c, code, msg, field)) => json_out(c, json!({"error": {"code": code, "message": msg, "field": field}})),
+                    }
                 }
                 Ok(actor) if matches!(req.path.as_str(), "/api/v1/live" | live::STREAM_PATH) => {
                     let stream = req.path == live::STREAM_PATH;
@@ -540,8 +590,13 @@ impl Server {
                         headers.push(("Allow".into(), "POST".into()));
                         (405, "application/json", err_json("method_not_allowed", "this MCP endpoint is stateless: POST JSON-RPC messages only").into_bytes())
                     } else {
-                        match serde_json::from_str::<Value>(text) {
-                            Ok(msg) if msg.is_object() => match mcp::handle(&mut self.app, &actor, &msg) {
+                        let parsed;
+                        let message = match message {
+                            Some(message) => Some(message),
+                            None => { parsed = serde_json::from_str::<Value>(text).ok(); parsed.as_ref() }
+                        };
+                        match message {
+                            Some(msg) if msg.is_object() => match mcp::handle_with_write_gate(&mut self.app, &actor, msg, write_gate) {
                                 Some(resp) => json_out(200, resp),
                                 None => (202, "application/json", Vec::new()),
                             },
@@ -646,7 +701,7 @@ impl Server {
                 Ok(actor) => {
                     set_ctx(&actor.name, if bearer.is_some() { "api" } else { "ui" });
                     let target = if req.query.is_empty() { req.path.clone() } else { format!("{}?{}", req.path, req.query) };
-                    match route(&mut self.app, &actor, &req.method, &target, text) {
+                    match route_with_write_gate(&mut self.app, &actor, &req.method, &target, text, write_gate) {
                         Ok((c, v)) => {
                             let result = json_out(c, v);
                             if req.method == "GET" && req.path == "/api/v1/meta" && c == 200 {

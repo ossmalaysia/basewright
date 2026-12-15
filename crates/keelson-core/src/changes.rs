@@ -2,7 +2,7 @@
 //! contract, the engine validates and reports impact, an owner approves, and
 //! the contract is hot-swapped. Every applied contract is kept as a version.
 //! Data is never dropped: removed entities/fields are hidden, not deleted.
-use crate::{now, ApiErr};
+use crate::{now, ApiErr, WriteGate};
 use crate::auth::{Actor, Scope, Via};
 use crate::db::{Db as Connection, OptionalExtension};
 use crate::params;
@@ -70,7 +70,11 @@ pub fn current_version(db: &Connection) -> i64 {
 }
 
 pub fn current_yaml(db: &Connection) -> Option<String> {
-    db.query_row("SELECT yaml FROM _contract_versions ORDER BY version DESC LIMIT 1", params![], |r| r.get(0)).ok()
+    read_current_yaml(db).ok().flatten()
+}
+
+pub fn read_current_yaml(db: &Connection) -> Result<Option<String>, crate::db::DbErr> {
+    db.query_row("SELECT yaml FROM _contract_versions ORDER BY version DESC LIMIT 1", params![], |r| r.get(0)).optional()
 }
 
 // Serialise version writers across native servers sharing PostgreSQL.
@@ -175,10 +179,16 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
         }
     }
     let mut errs = crate::check_contract(&c);
-    // a section named twice under `related:` would quietly keep only the last one
-    if c["entities"].as_object().is_some_and(|e| e.values().any(|d| d.get("related").is_some())) {
+    // JSON's map deserializer silently keeps the last occurrence of a key.
+    let has_section = |section| c["entities"].as_object().is_some_and(|e| e.values().any(|d| d.get(section).is_some()));
+    let (related, calendar) = (has_section("related"), has_section("calendar_push"));
+    if related || calendar {
         if let Err(e) = serde_yaml::from_str::<serde_yaml::Value>(yaml) {
-            errs.extend(crate::related::named_twice(&c, &e.to_string()));
+            let message = e.to_string();
+            if related { errs.extend(crate::related::named_twice(&c, &message)); }
+            if calendar && (message.contains(".calendar_push") || message.contains("duplicate entry with key \"calendar_push\"")) {
+                errs.push(format!("YAML parse error: {message}"));
+            }
         }
     }
     // these only read `c`: the access walks they repeat are worked out once
@@ -188,6 +198,7 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
         errs.extend(crate::inbox::check(&c));
         errs.extend(crate::numbering::check(&c));
         errs.extend(crate::fill_from::check(&c));
+        errs.extend(crate::filter_by::check(&c));
         errs.extend(crate::codes::check(&c));
         errs.extend(crate::assets::check(&c));
         errs.extend(crate::documents::check(&c));
@@ -195,8 +206,17 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
         errs.extend(crate::filelist::check(&c));
         errs.extend(crate::display::check(&c));
         errs.extend(crate::connectors::check(&c));
+        errs.extend(crate::calendars::check(&c));
         errs.extend(crate::pwa::check(&c));
         errs.extend(crate::automations::check(&c));
+        // the records a move makes: each copied value is checked against every
+        // role, the same walks as above, so they share the answers too
+        for (name, def) in c.get("entities").and_then(|e| e.as_object()).into_iter().flatten() {
+            for t in def.pointer("/lifecycle/transitions").and_then(|x| x.as_array()).into_iter().flatten() {
+                let at = format!("{}.lifecycle.{}", name, t.get("name").and_then(|x| x.as_str()).unwrap_or("?"));
+                errs.extend(crate::move_creates::check(&c, &at, name, def, t));
+            }
+        }
     });
     if let Some(ents) = c.get("entities").and_then(|e| e.as_object()) {
         for (name, def) in ents {
@@ -265,7 +285,6 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
                 }
                 if let Some(ts) = lc.get("transitions").and_then(|x| x.as_array()) {
                     for t in ts {
-                        errs.extend(crate::move_creates::check(&c, &format!("{}.lifecycle.{}", name, t.get("name").and_then(|x| x.as_str()).unwrap_or("?")), name, def, t));
                         if let Some(g) = t.get("guard").and_then(|g| g.as_str()) {
                             let n = t.get("name").and_then(|x| x.as_str()).unwrap_or("?");
                             exprs.push((format!("{}.lifecycle.{}.guard", name, n), g.to_string()));
@@ -386,6 +405,49 @@ fn ftype(f: &Value) -> String {
     }
 }
 
+fn calendar_push_change(name: &str, old: Option<&Value>, new: Option<&Value>) -> Option<String> {
+    if old == new {
+        return None;
+    }
+    let Some(new) = new else {
+        let calendar = old?["calendar"].as_str().unwrap_or("?");
+        return Some(format!("Existing calendar events for {name} records stay on the calendar {calendar} and are no longer managed"));
+    };
+
+    let calendar = new["calendar"].as_str().unwrap_or("?");
+    let attendee = new["event"]["attendee"].as_str();
+    let invitations = match attendee {
+        Some(expr) => format!("and invite people (attendee: {expr})"),
+        None => "without inviting anyone".into(),
+    };
+    let mut text = format!("Push {name} records to the calendar {calendar} {invitations}");
+    if let Some(old) = old {
+        let old_calendar = old["calendar"].as_str().unwrap_or("?");
+        if old_calendar != calendar {
+            text.push_str(&format!(". Calendar name changed from {old_calendar} to {calendar}"));
+        }
+        match (old["event"]["attendee"].as_str(), attendee) {
+            (Some(before), Some(after)) if before != after => {
+                text.push_str(&format!(". Attendee changed from {before} to {after}"));
+            }
+            (None, Some(_)) => text.push_str(". Attendee added"),
+            (Some(before), None) => text.push_str(&format!(". Attendee removed (was {before})")),
+            _ => {}
+        }
+        let settings_changed = |old: &Value, new: &Value, ignored: &[&str]| {
+            old.as_object().into_iter().flat_map(|map| map.keys())
+                .chain(new.as_object().into_iter().flat_map(|map| map.keys()))
+                .any(|key| !ignored.contains(&key.as_str()) && old.get(key) != new.get(key))
+        };
+        if settings_changed(old, new, &["calendar", "event"])
+            || settings_changed(&old["event"], &new["event"], &["attendee"])
+        {
+            text.push_str(". Other calendar push settings changed");
+        }
+    }
+    Some(text)
+}
+
 /// Structural diff + data impact, in plain language. Reads data, changes nothing.
 pub fn report(db: &Connection, old: &Value, new: &Value) -> Value {
     let empty = serde_json::Map::new();
@@ -480,11 +542,17 @@ pub fn report(db: &Connection, old: &Value, new: &Value) -> Value {
                 }
             }
         }
+        if let Some(text) = calendar_push_change(name, existing.and_then(|def| def.get("calendar_push")), def.get("calendar_push")) {
+            push("calendar_push_changed", text, &mut lines);
+        }
     }
-    for name in oe.keys() {
+    for (name, def) in oe {
         if !ne.contains_key(name) {
             breaking = true;
             push("entity_removed", format!("Remove entity {}", name), &mut lines);
+            if let Some(text) = calendar_push_change(name, def.get("calendar_push"), None) {
+                push("calendar_push_changed", text, &mut lines);
+            }
             let rows = count_rows(db, name);
             if rows > 0 {
                 impact.push(format!("{} {} records are hidden from the app; the data is kept and returns if the entity is restored", rows, name));
@@ -651,7 +719,7 @@ fn field_type_warnings(c: &Value) -> Vec<String> {
             if name == "number"
                 || ["_text", "_raw", "_number", "_no"].iter().any(|&suffix| name.ends_with(suffix))
                 || has(&["ref", "reference"])
-                || ["zoho", "external", "note", "description", "reason", "name",
+                || ["legacy", "external", "note", "description", "reason", "name",
                     "address", "remark", "comment", "subject", "body", "title"].iter().any(|&part| name.contains(part))
             {
                 continue;
@@ -996,6 +1064,11 @@ pub fn get(db: &Connection, id: &str) -> Result<Value, ApiErr> {
 
 pub fn get_with_contract(db: &Connection, id: &str, with_contract: bool) -> Result<Value, ApiErr> {
     refresh_waiting_reports(db);
+    get_stored(db, id, with_contract)
+}
+
+// New proposals already have a complete report. Read their response without refreshing older reports.
+fn get_stored(db: &Connection, id: &str, with_contract: bool) -> Result<Value, ApiErr> {
     let extra = if with_contract { ", yaml, cases" } else { ", yaml" };
     let available = crate::cases::available();
     let live = if available { ", (SELECT MAX(version) FROM _contract_versions)" } else { "" };
@@ -1180,18 +1253,32 @@ pub fn propose(db: &Connection, cur: &Value, yaml: &str, summary: &str, actor: &
 
 /// `propose`, carrying contract tests (`cases`): they replace the kept ones when it is approved.
 pub fn propose_with_cases(db: &Connection, cur: &Value, yaml: &str, summary: &str, actor: &str, surface: &str, cases: Option<Vec<Value>>) -> Result<Value, ApiErr> {
-    store_proposal(db, cur, yaml, summary, actor, surface, cases, proposal_base(db)?, None)
+    let prepared = prepare_proposal(db, cur, yaml, cases, proposal_base(db)?, None)?;
+    let id = commit_proposal(db, yaml, summary, actor, surface, prepared)?;
+    Ok(change_for(get_stored(db, &id, true)?, true))
 }
 
-pub(crate) fn propose_request(db: &Connection, cur: &Value, body: &serde_json::Map<String, Value>, actor: &Actor, surface: &str) -> Result<Value, ApiErr> {
+pub(crate) fn propose_request(db: &Connection, cur: &Value, body: &serde_json::Map<String, Value>, actor: &Actor, surface: &str, write_gate: Option<WriteGate<'_>>) -> Result<Value, ApiErr> {
     let base = proposal_base(db)?;
     let yaml = edits_on(body, base.version, base.yaml.as_deref())?;
     let cases = crate::cases_in(body)?;
     let summary = body.get("summary").and_then(Value::as_str).unwrap_or("");
-    store_proposal(db, cur, &yaml, summary, &actor.name, surface, cases, base, Some(actor))
+    let prepared = prepare_proposal(db, cur, &yaml, cases, base, Some(actor))?;
+    let id = {
+        let _writing = write_gate.map(|lock| lock());
+        commit_proposal(db, &yaml, summary, &actor.name, surface, prepared)?
+    };
+    Ok(change_for(get_stored(db, &id, true)?, actor.all_data))
 }
 
-fn store_proposal(db: &Connection, cur: &Value, yaml: &str, summary: &str, actor: &str, surface: &str, cases: Option<Vec<Value>>, base: ProposalBase, viewer: Option<&Actor>) -> Result<Value, ApiErr> {
+struct PreparedProposal {
+    base_version: i64,
+    report: String,
+    cases: Option<String>,
+    base_cases: Option<String>,
+}
+
+fn prepare_proposal(db: &Connection, cur: &Value, yaml: &str, cases: Option<Vec<Value>>, base: ProposalBase, viewer: Option<&Actor>) -> Result<PreparedProposal, ApiErr> {
     let kept = read_cases(base.cases.as_deref())?;
     let new = parse_and_check(yaml).map_err(invalid)?;
     let live = base.contract()?;
@@ -1201,18 +1288,28 @@ fn store_proposal(db: &Connection, cur: &Value, yaml: &str, summary: &str, actor
     if rep["class"] == "none" && rep.get("cases_changed").is_none() {
         return Err((422, "no_change", "the proposed contract is identical to the live contract".to_string(), None));
     }
-    let id = format!("chg_{}", crate::new_id());
+    // Rebasing uses this snapshot to apply test changes by name.
     let base_cases = cases.as_ref().map(|_| Value::Array(kept).to_string());
+    Ok(PreparedProposal {
+        base_version: base.version,
+        report: rep.to_string(),
+        cases: cases.map(|c| Value::Array(c).to_string()),
+        base_cases,
+    })
+}
+
+fn commit_proposal(db: &Connection, yaml: &str, summary: &str, actor: &str, surface: &str, prepared: PreparedProposal) -> Result<String, ApiErr> {
+    let id = format!("chg_{}", crate::new_id());
     db.execute(
         "INSERT INTO _changes (id, status, summary, yaml, base_version, report, created_by, surface, created_at, cases, base_cases) VALUES (?1, 'proposed', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![id, summary, yaml, base.version, rep.to_string(), actor, surface, now(), cases.map(|c| Value::Array(c).to_string()), base_cases],
+        params![id, summary, yaml, prepared.base_version, prepared.report, actor, surface, now(), prepared.cases, prepared.base_cases],
     )
     .map_err(crate::dberr)?;
     crate::audit(db, "_change", &id, "propose");
     // Tell owners when a proposal is waiting for their decision.
     let what = if summary.trim().is_empty() { "No summary given." } else { summary.trim() };
     crate::push::notify_admins(db, &id, "Contract change to review", &format!("{} (proposed by {})", what, actor), "#/Changes");
-    Ok(change_for(get(db, &id)?, viewer.is_none_or(|actor| actor.all_data)))
+    Ok(id)
 }
 
 fn read_cases(text: Option<&str>) -> Result<Vec<Value>, ApiErr> {
@@ -1582,7 +1679,7 @@ mod field_type_tests {
                 "email_mobile": {"type": "text"},
                 "workemail": {"type": "text"},
                 "billing_mobile": {"type": "text"},
-                "portal_homepage": {"type": "text"},
+                "app_homepage": {"type": "text"},
                 "start_date_at": {"type": "text"},
                 "paid_on": {"type": "text"},
                 "date_received": {"type": "text"},
@@ -1597,7 +1694,7 @@ mod field_type_tests {
                 "tier": {"type": "text", "code": {"from": "title", "length": 3}},
                 "contact_phone_notes": {"type": "text"},
                 "external_crm_account": {"type": "text"},
-                "zoho_status": {"type": "text"},
+                "legacy_status": {"type": "text"},
                 "referral_source": {"type": "text"},
                 "customer_ref": {"type": "text"},
                 "price_text": {"type": "text"},
@@ -1615,7 +1712,7 @@ mod field_type_tests {
             "PurchaseOrder.email_mobile is text, but its name suggests an email address: use email",
             "PurchaseOrder.workemail is text, but its name suggests an email address: use email",
             "PurchaseOrder.billing_mobile is text, but its name suggests a phone number: use phone",
-            "PurchaseOrder.portal_homepage is text, but its name suggests a web address: use url",
+            "PurchaseOrder.app_homepage is text, but its name suggests a web address: use url",
             "PurchaseOrder.start_date_at is text, but its name suggests a moment: use datetime",
             "PurchaseOrder.paid_on is text, but its name suggests a date: use date",
             "PurchaseOrder.date_received is text, but its name suggests a date: use date",

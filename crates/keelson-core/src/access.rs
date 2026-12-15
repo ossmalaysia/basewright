@@ -863,7 +863,7 @@ fn hidden_with_paths_uncached(contract: &Value, edef: &Value, actor: &Actor, dep
     }
     // values read through a link that this person could not read where they are
     let mut blocked = out.clone();
-    for p in crate::lookups::paths(edef) {
+    for p in crate::lookups::access_paths(edef) {
         if lookup_hidden_at(contract, edef, actor, &p, depth, memo) {
             blocked.insert(p.join("."));
         }
@@ -921,7 +921,20 @@ pub fn contract_for(contract: &Value, actor: &Actor) -> Value {
                 d["readonly"] = json!(true);
             }
         }
-        if e.get("source").is_some() {
+        if !crate::remote_access::is_admin(actor) || actor.scope < crate::auth::Scope::Build {
+            if let Some(push) = e.get_mut("calendar_push").and_then(Value::as_object_mut) {
+                push.retain(|key, _| key == "calendar");
+            }
+        }
+        if e["send"]["for"].as_str().is_some_and(|field| e["fields"].get(field).is_none()) {
+            if let Some(send) = e["send"].as_object_mut() {
+                send.remove("for");
+            }
+        }
+        if let Some(source) = e.get_mut("source").and_then(Value::as_object_mut) {
+            if actor.scope < crate::auth::Scope::Build {
+                source.remove("known");
+            }
             let update = e.pointer("/can/update").cloned().unwrap_or(json!(true));
             let merge = e.pointer("/can/merge").cloned().unwrap_or(json!(false));
             e["can"] = json!({"create": false, "update": update, "delete": false, "merge": merge});
@@ -1241,6 +1254,34 @@ pub fn summary(contract: &Value) -> Value {
 mod tests {
     use super::*;
     use crate::auth::Scope;
+
+    #[test]
+    fn mail_metadata_keeps_private_source_selectors_and_sending_fields_out_of_use_scope() {
+        let contract = json!({"entities": {
+            "Mail": {"source": {"connector": "microsoft365.mail", "known": {
+                "label": "known members", "emails": {"entity": "Contact", "field": "private_email"}
+            }}},
+            "Contact": {"fields": {"private_email": {"type": "email", "read": ["system"]}}},
+            "OutgoingMail": {
+                "send": {"connector": "microsoft365.mail", "for": "private_owner"},
+                "fields": {"private_owner": {"type": "user", "read": ["system"], "write": ["system"]}}
+            }
+        }});
+        let person = Actor { via: crate::auth::Via::Mcp, owner: Some("member".into()), client: None,
+            name: "member".into(), scope: Scope::Use, roles: vec![], all_data: false, key: false };
+        let source = "/entities/Mail/source";
+        let send = "/entities/OutgoingMail/send";
+        for actor in [person.clone(), Actor { key: true, via: crate::auth::Via::Api, ..person.clone() }] {
+            let meta = contract_for(&contract, &actor);
+            assert_eq!(meta.pointer(source), Some(&json!({"connector": "microsoft365.mail"})));
+            assert_eq!(meta.pointer(send), Some(&json!({"connector": "microsoft365.mail"})));
+            assert!(meta["entities"]["Contact"]["fields"].get("private_email").is_none());
+        }
+        let owner = Actor { scope: Scope::Owner, all_data: true, ..person };
+        let meta = contract_for(&contract, &owner);
+        assert_eq!(meta.pointer(source), contract.pointer(source));
+        assert_eq!(meta.pointer(send), contract.pointer(send));
+    }
 
     fn contract() -> Value {
         json!({

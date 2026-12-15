@@ -16,10 +16,12 @@
 //! refs, automations and the audit log all apply.
 //!
 //! Each outside item is one record, found again by its provider id in
-//! `_connector_items`. A known item updates only the `from:` fields whose value
-//! changed, and writes nothing when none did. An item removed at the source is
-//! kept and flagged (the `removed` fact, if mapped, and the items table). One
-//! transaction per item: an item that fails is recorded with its error and the
+//! `_connector_items`. Copies with the same match key from different places
+//! share a record. Later copies are aliases and contribute only joined facts,
+//! which accumulate values across copies. A known item writes only changed
+//! `from:` fields. A record is kept and flagged (`removed`, if mapped) when
+//! every copy has been removed at the source. Each item has its own
+//! transaction: an item that fails is recorded with its error and the
 //! batch goes on; it is tried again the next time the item comes. The saved
 //! position (`_connector_state`) is written only after every item of the batch
 //! is done, so a crash repeats the batch, which the provider id makes harmless.
@@ -35,10 +37,14 @@ use crate::auth::{Actor, Scope};
 use crate::{label, params, ApiErr, App, Connection};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::RwLock;
 
-pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _connector_items (entity TEXT NOT NULL, provider_id TEXT NOT NULL, record_id TEXT, removed INTEGER NOT NULL DEFAULT 0, error TEXT, reread INTEGER NOT NULL DEFAULT 0, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (entity, provider_id));\
+mod known_addresses;
+pub use known_addresses::{known_label, KNOWN_REQUIRED};
+use known_addresses::KnownAddresses;
+
+pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _connector_items (entity TEXT NOT NULL, provider_id TEXT NOT NULL, record_id TEXT, removed INTEGER NOT NULL DEFAULT 0, error TEXT, reread INTEGER NOT NULL DEFAULT 0, match_key TEXT, place TEXT, alias INTEGER NOT NULL DEFAULT 0, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (entity, provider_id));\
 CREATE TABLE IF NOT EXISTS _connector_state (entity TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (entity, key));";
 
 /// The fact every connector may declare: the item was removed at the source.
@@ -110,9 +116,14 @@ pub struct Fact {
 pub enum Change {
     /// An item that is new or changed: its provider id and its facts. A fact
     /// left out leaves its field as it is (on a new record, empty); `null`
-    /// empties it.
+    /// empties it unless the fact is joined across copies.
     Upsert { id: String, facts: Map<String, Value> },
-    /// The item is gone at the source. Its record is kept and flagged.
+    /// An upsert that may create a record only when an address is known. An
+    /// attachment error is relevant only if this copy needs its attachments.
+    KnownOnly { id: String, facts: Map<String, Value>, attachment_error: Option<String> },
+    /// An item outside the selected source streams. Clear any pending retry.
+    Skip { id: String },
+    /// The item is gone at the source. Its record is flagged if all copies are gone.
     Remove { id: String },
     /// The source could not give this item now (an attachment could not be
     /// read): recorded as failed, so the next pull asks for it again.
@@ -123,7 +134,7 @@ impl Change {
     /// The provider id of the item it is about.
     pub fn id(&self) -> &str {
         match self {
-            Change::Upsert { id, .. } | Change::Remove { id } | Change::Failed { id, .. } => id,
+            Change::Upsert { id, .. } | Change::KnownOnly { id, .. } | Change::Skip { id } | Change::Remove { id } | Change::Failed { id, .. } => id,
         }
     }
 }
@@ -146,6 +157,14 @@ pub trait Connector: Send + Sync {
     fn name(&self) -> &'static str;
     /// The facts it gives about each item.
     fn facts(&self) -> &'static [Fact];
+    /// The facts that carry addresses, as single values or separated lists.
+    fn address_facts(&self) -> &'static [&'static str] { &[] }
+    /// A key shared by copies of the same item at different places.
+    fn same_item_key(&self, _facts: &Map<String, Value>) -> Option<String> { None }
+    /// Facts accumulated as comma-separated lists across copies of an item.
+    fn joined_facts(&self) -> &'static [&'static str] { &[] }
+    /// Where this copy was found. Two items from the same place stay distinct.
+    fn place_of(&self, _facts: &Map<String, Value>) -> Option<String> { None }
     fn can_send(&self) -> bool { false }
     fn is_mail(&self) -> bool { self.can_send() }
     fn send_facts(&self) -> &'static [Fact] {
@@ -297,9 +316,9 @@ pub fn check_create(ent: &str, edef: &Value, actor: &Actor) -> Result<(), ApiErr
     Ok(())
 }
 
-/// Refuses a delete of a connector entity's record: one removed at the source is kept and flagged.
-pub fn check_delete(ent: &str, edef: &Value) -> Result<(), ApiErr> {
-    if edef.get("source").is_some() {
+/// Only the entity's own connector may delete one of its records (for a fold).
+pub fn check_delete(ent: &str, edef: &Value, actor: &Actor) -> Result<(), ApiErr> {
+    if edef.get("source").is_some() && !is_own(actor, edef) {
         return Err((403, "connector_records", format!("{} records come from {} and cannot be deleted; one removed at the source is kept and flagged", ent, connector_word(edef)), None));
     }
     Ok(())
@@ -359,6 +378,11 @@ pub fn check(c: &Value) -> Vec<String> {
         };
         let mut options = source.as_object().cloned().unwrap_or_default();
         options.remove("connector");
+        if let Some(known) = options.remove("known") {
+            if let Err(e) = known_addresses::check(c, conn, &known) {
+                errs.push(format!("{}.source.known{}", ename, e));
+            }
+        }
         errs.extend(conn.check_options(&options).into_iter().map(|e| format!("{}.source: {}", ename, e)));
         for (fname, fdef) in fields.into_iter().flatten() {
             let at = format!("{}.{}", ename, fname);
@@ -426,7 +450,7 @@ pub struct Report {
     pub unchanged: usize,
     /// Items newly flagged as removed.
     pub removed: usize,
-    /// Removals of items never seen: nothing to flag.
+    /// Filtered items and removals of items never seen.
     pub skipped: usize,
     /// (provider id, error) of the items that failed; recorded, tried again next time.
     pub failed: Vec<(String, String)>,
@@ -501,12 +525,15 @@ pub struct Item {
     pub error: Option<String>,
     pub first_seen: String,
     pub last_seen: String,
+    pub match_key: Option<String>,
+    pub place: Option<String>,
+    pub alias: bool,
 }
 
 /// The item kept for a provider id, if any.
 pub fn item(db: &Connection, ent: &str, provider_id: &str) -> Result<Option<Item>, ApiErr> {
     let r = db.query_row(
-        "SELECT record_id, removed, error, first_seen, last_seen FROM _connector_items WHERE entity = ?1 AND provider_id = ?2",
+        "SELECT record_id, removed, error, first_seen, last_seen, match_key, place, alias FROM _connector_items WHERE entity = ?1 AND provider_id = ?2",
         params![ent, provider_id],
         |r| {
             Ok(Item {
@@ -516,6 +543,9 @@ pub fn item(db: &Connection, ent: &str, provider_id: &str) -> Result<Option<Item
                 error: r.get(2)?,
                 first_seen: r.get(3)?,
                 last_seen: r.get(4)?,
+                match_key: r.get(5)?,
+                place: r.get(6)?,
+                alias: r.get::<_, i64>(7)? != 0,
             })
         },
     );
@@ -526,12 +556,17 @@ pub fn item(db: &Connection, ent: &str, provider_id: &str) -> Result<Option<Item
     }
 }
 
-/// Adds the `reread` column to databases made before it (SQLite and PostgreSQL).
-pub fn migrate(db: &Connection) {
-    let _ = db.execute(
-        if db.is_postgres() { "ALTER TABLE _connector_items ADD COLUMN IF NOT EXISTS reread INTEGER NOT NULL DEFAULT 0" } else { "ALTER TABLE _connector_items ADD COLUMN reread INTEGER NOT NULL DEFAULT 0" },
-        params![],
-    );
+/// Adds columns to older databases (SQLite and PostgreSQL).
+pub fn migrate(db: &Connection) -> Result<(), crate::db::DbErr> {
+    let if_missing = if db.is_postgres() { "IF NOT EXISTS " } else { "" };
+    for column in ["reread INTEGER NOT NULL DEFAULT 0", "match_key TEXT", "place TEXT", "alias INTEGER NOT NULL DEFAULT 0"] {
+        let _ = db.execute(&format!("ALTER TABLE _connector_items ADD COLUMN {}{}", if_missing, column), params![]);
+    }
+    // An older database needs the match key before the index can be created.
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS _connector_items_match ON _connector_items (entity, match_key);\
+         CREATE INDEX IF NOT EXISTS _connector_items_record ON _connector_items (entity, record_id);",
+    )
 }
 
 /// Marks an entity's items to be read again from the source on the next
@@ -563,16 +598,29 @@ pub fn reread_ids(db: &Connection, ent: &str, limit: usize) -> Result<Vec<String
         .map_err(crate::dberr)
 }
 
+struct ItemMatch {
+    key: Option<String>,
+    place: Option<String>,
+    alias: bool,
+}
+
 /// Every write of an item clears its mark to be read again: it was read
 /// (or it failed, and is then an ordinary failure).
-fn save_item(db: &Connection, ent: &str, id: &str, record: Option<&str>, removed: bool, error: Option<&str>) -> Result<(), ApiErr> {
+fn save_item(db: &Connection, ent: &str, id: &str, record: Option<&str>, removed: bool, error: Option<&str>, matching: Option<&ItemMatch>) -> Result<(), ApiErr> {
     let t = crate::now();
     db.execute(
-        "INSERT INTO _connector_items (entity, provider_id, record_id, removed, error, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6) \
-         ON CONFLICT (entity, provider_id) DO UPDATE SET record_id = COALESCE(?3, _connector_items.record_id), removed = ?4, error = ?5, last_seen = ?6, reread = 0",
-        params![ent, id, record, removed as i64, error, t],
+        "INSERT INTO _connector_items (entity, provider_id, record_id, removed, error, first_seen, last_seen, match_key, place, alias) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, COALESCE(?9, CAST(0 AS BIGINT))) \
+         ON CONFLICT (entity, provider_id) DO UPDATE SET record_id = COALESCE(?3, _connector_items.record_id), removed = ?4, error = ?5, last_seen = ?6, reread = 0, \
+         match_key = COALESCE(_connector_items.match_key, ?7), place = COALESCE(_connector_items.place, ?8), alias = COALESCE(?9, _connector_items.alias)",
+        params![ent, id, record, removed as i64, error, t, matching.and_then(|m| m.key.as_deref()), matching.and_then(|m| m.place.as_deref()), matching.map(|m| m.alias as i64)],
     )
     .map_err(crate::dberr)?;
+    Ok(())
+}
+
+fn delete_unfiled(db: &Connection, ent: &str, id: &str) -> Result<(), ApiErr> {
+    db.execute("DELETE FROM _connector_items WHERE entity = ?1 AND provider_id = ?2 AND record_id IS NULL", params![ent, id]).map_err(crate::dberr)?;
     Ok(())
 }
 
@@ -588,21 +636,28 @@ fn items_fault(e: &ApiErr) -> bool {
 /// Does not touch the saved position (see `apply_batch`). An `Err` is the
 /// database or the file store failing; the items done before it stay done.
 pub fn apply(app: &App, ent: &str, changes: &[Change]) -> Result<Report, ApiErr> {
+    apply_with_known(app, ent, changes, &mut None)
+}
+
+fn apply_with_known(app: &App, ent: &str, changes: &[Change], addresses: &mut Option<KnownAddresses>) -> Result<Report, ApiErr> {
     let (edef, conn) = target(app, ent)?;
     if !app.db.transactional() {
         return Err((501, "connector_needs_transactions", "this database cannot undo a failed write, so connectors do not run on it".into(), None));
     }
+    crate::set_clock(&app.contract);
+    if addresses.is_none() && changes.iter().any(|ch| matches!(ch, Change::KnownOnly { .. })) {
+        *addresses = Some(KnownAddresses::load(app, edef)?);
+    }
     let who = actor(conn.name());
     let saved = crate::ctx();
     crate::set_ctx(&who.name, "connector");
-    crate::set_clock(&app.contract);
     let mut report = Report::default();
     let mut result = Ok(());
     for ch in changes {
         let pid = ch.id().to_string();
         let pid = &pid;
         let mut uploaded: Vec<String> = vec![];
-        let done = app.db.transaction(|| apply_one(app, ent, edef, conn, &who, ch, &mut uploaded));
+        let done = app.db.transaction(|| apply_one(app, ent, edef, conn, &who, ch, addresses.as_ref(), &mut uploaded));
         if !matches!(done, Ok(Ok(_))) {
             // the file rows went with the rollback; the bytes go too
             if let Some(store) = &app.files {
@@ -626,7 +681,7 @@ pub fn apply(app: &App, ent: &str, changes: &[Change]) -> Result<Report, ApiErr>
             Ok(Err(e)) => {
                 // the item's writes were undone; note the failure, keep its record and flag as they were
                 let removed = item(&app.db, ent, pid).ok().flatten().map(|i| i.removed).unwrap_or(false);
-                if let Err(e) = save_item(&app.db, ent, pid, None, removed, Some(&e.2)) {
+                if let Err(e) = save_item(&app.db, ent, pid, None, removed, Some(&e.2), None) {
                     result = Err(e);
                     break;
                 }
@@ -642,9 +697,44 @@ pub fn apply(app: &App, ent: &str, changes: &[Change]) -> Result<Report, ApiErr>
     result.map(|_| report)
 }
 
+/// Folds an existing duplicate into the record to keep. The caller holds the
+/// entity's sync lock. The next sync reads all of the copies again.
+pub fn fold(app: &App, ent: &str, keep: &str, drop: &str) -> Result<Value, ApiErr> {
+    let (_, conn) = target(app, ent)?;
+    if keep == drop {
+        return Err((422, "invalid_fold", "choose two different record ids to fold".into(), None));
+    }
+    let db = &app.db;
+    if !db.transactional() {
+        return Err((501, "connector_needs_transactions", "this database cannot undo a failed write, so connectors do not run on it".into(), None));
+    }
+    let who = actor(conn.name());
+    let saved = crate::ctx();
+    crate::set_ctx(&who.name, "connector");
+    crate::set_clock(&app.contract);
+    let result = db.transaction(|| {
+        crate::get_one(db, ent, keep)?;
+        crate::get_one(db, ent, drop)?;
+        let moved = db.execute(
+            "UPDATE _connector_items SET record_id = ?1, alias = 1 WHERE entity = ?2 AND record_id = ?3",
+            params![keep, ent, drop],
+        ).map_err(crate::dberr)?;
+        db.execute("UPDATE _connector_items SET reread = 1 WHERE entity = ?1 AND record_id = ?2", params![ent, keep]).map_err(crate::dberr)?;
+        let path = format!("/api/v1/records/{}/{}", ent, crate::path_encode(drop));
+        crate::handle(db, &app.contract, &who, "DELETE", &path, "")?;
+        Ok(json!({"kept": keep, "dropped": drop, "items_moved": moved}))
+    });
+    crate::set_ctx(&saved.0, &saved.1);
+    result.map_err(crate::dberr)?
+}
+
 /// Applies a batch, then saves its position: only when every item is done.
 pub fn apply_batch(app: &App, ent: &str, batch: &Batch) -> Result<Report, ApiErr> {
-    let report = apply(app, ent, &batch.changes)?;
+    apply_batch_with_known(app, ent, batch, &mut None)
+}
+
+fn apply_batch_with_known(app: &App, ent: &str, batch: &Batch, addresses: &mut Option<KnownAddresses>) -> Result<Report, ApiErr> {
+    let report = apply_with_known(app, ent, &batch.changes, addresses)?;
     if !batch.position.is_empty() {
         app.db
             .transaction(|| -> Result<(), ApiErr> {
@@ -686,6 +776,28 @@ pub fn failed_ids(db: &Connection, ent: &str, limit: usize) -> Result<Vec<String
 /// most `RETRY_PER_PULL`); then the next batch from the saved position.
 /// The caller decides when to ask again (`more` in the result).
 pub fn pull_with(app: &App, ent: &str, p: &dyn Puller) -> Result<(Report, bool), ApiErr> {
+    PullRun::new(app, ent, p).pull()
+}
+
+/// A sync run keeps one snapshot of the known addresses across retries and pages.
+pub struct PullRun<'a> {
+    app: &'a App,
+    entity: &'a str,
+    puller: &'a dyn Puller,
+    addresses: Option<KnownAddresses>,
+}
+
+impl<'a> PullRun<'a> {
+    pub fn new(app: &'a App, entity: &'a str, puller: &'a dyn Puller) -> Self {
+        Self { app, entity, puller, addresses: None }
+    }
+
+    pub fn pull(&mut self) -> Result<(Report, bool), ApiErr> {
+        pull_page(self.app, self.entity, self.puller, &mut self.addresses)
+    }
+}
+
+fn pull_page(app: &App, ent: &str, p: &dyn Puller, addresses: &mut Option<KnownAddresses>) -> Result<(Report, bool), ApiErr> {
     let (edef, _) = target(app, ent)?;
     let mut options = edef.get("source").and_then(|s| s.as_object()).cloned().unwrap_or_default();
     options.remove("connector");
@@ -696,13 +808,13 @@ pub fn pull_with(app: &App, ent: &str, p: &dyn Puller) -> Result<(Report, bool),
     let retry = if run_going { vec![] } else { failed_ids(&app.db, ent, RETRY_PER_PULL)? };
     if !retry.is_empty() {
         let again = p.fetch(ent, &options, &retry, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
-        report.add(apply(app, ent, &again)?);
+        report.add(apply_with_known(app, ent, &again, addresses)?);
     }
     // items marked to be read again, the same way; counted as failed only if reading one fails
     let reread = if run_going { vec![] } else { reread_ids(&app.db, ent, REREAD_PER_RUN)? };
     if !reread.is_empty() {
         let again = p.fetch(ent, &options, &reread, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
-        report.add(apply(app, ent, &again)?);
+        report.add(apply_with_known(app, ent, &again, addresses)?);
         // one the source did not give back is not asked for again and again
         for id in &reread {
             app.db.execute("UPDATE _connector_items SET reread = 0 WHERE entity = ?1 AND provider_id = ?2", params![ent, id]).map_err(crate::dberr)?;
@@ -712,15 +824,54 @@ pub fn pull_with(app: &App, ent: &str, p: &dyn Puller) -> Result<(Report, bool),
     batch.position.retain(|k, _| k != MORE_KEY);
     let more = batch.more;
     batch.position.insert(MORE_KEY.into(), if more { "1" } else { "0" }.into());
-    report.add(apply_batch(app, ent, &batch)?);
+    report.add(apply_batch_with_known(app, ent, &batch, addresses)?);
     Ok((report, more))
 }
 
-fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Actor, ch: &Change, uploaded: &mut Vec<String>) -> Result<Outcome, ApiErr> {
+/// Finds a live record with a matching copy from another place. Each record
+/// can take at most one copy from a given place, even across several batches.
+fn matching_record(db: &Connection, ent: &str, pid: &str, key: &str, place: &str) -> Result<Option<Value>, ApiErr> {
+    let result = db.query_row(
+        &format!(
+            "SELECT candidate.record_id FROM _connector_items AS candidate JOIN \"{}\" AS records ON records.id = candidate.record_id \
+             WHERE candidate.entity = ?1 AND candidate.provider_id <> ?2 AND candidate.match_key = ?3 AND candidate.place <> ?4 \
+             AND NOT EXISTS (SELECT 1 FROM _connector_items AS sibling WHERE sibling.entity = candidate.entity \
+                             AND sibling.record_id = candidate.record_id AND sibling.place = ?4) \
+             ORDER BY candidate.first_seen, candidate.provider_id LIMIT 1", ent
+        ),
+        params![ent, pid, key, place],
+        |r| r.get::<_, String>(0),
+    );
+    match result {
+        Ok(rid) => crate::get_one(db, ent, &rid).map(Some),
+        Err(e) if e.no_rows => Ok(None),
+        Err(e) => Err(crate::dberr(e)),
+    }
+}
+
+fn join_values(current: Option<&Value>, incoming: &Value) -> Value {
+    let mut seen = HashSet::new();
+    let values: Vec<&str> = [current.and_then(Value::as_str), incoming.as_str()]
+        .into_iter().flatten().flat_map(|s| s.split(',')).map(str::trim)
+        .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase())).collect();
+    json!(values.join(", "))
+}
+
+fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Actor, ch: &Change, addresses: Option<&KnownAddresses>, uploaded: &mut Vec<String>) -> Result<Outcome, ApiErr> {
     let db = &app.db;
     let (pid, facts, removing) = match ch {
-        Change::Upsert { id, facts } => (id, Some(facts), false),
+        Change::Upsert { id, facts } | Change::KnownOnly { id, facts, .. } => (id, Some(facts), false),
         Change::Remove { id } => (id, None, true),
+        Change::Skip { id: pid } => {
+            if let Some(known) = item(db, ent, pid)? {
+                if known.record_id.is_some() {
+                    db.execute("UPDATE _connector_items SET error = NULL, reread = 0 WHERE entity = ?1 AND provider_id = ?2", params![ent, pid]).map_err(crate::dberr)?;
+                } else {
+                    delete_unfiled(db, ent, pid)?;
+                }
+            }
+            return Ok(Outcome::Skipped);
+        }
         // recorded as the item's failure by the caller; its record and flag stay as they are
         Change::Failed { error, .. } => return Err((422, "source_failed", error.clone(), None)),
     };
@@ -729,7 +880,7 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
     }
     let known = item(db, ent, pid)?;
     // the record it made, if it is still there
-    let current = match known.as_ref().and_then(|i| i.record_id.as_deref()) {
+    let mut current = match known.as_ref().and_then(|i| i.record_id.as_deref()) {
         Some(rid) => crate::get_one(db, ent, rid).ok(),
         None => None,
     };
@@ -739,13 +890,22 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
         let Some(cur) = current else {
             // an item that failed before it ever made a record: nothing to keep, nothing to retry
             if known.is_some() {
-                save_item(db, ent, pid, None, true, None)?;
+                save_item(db, ent, pid, None, true, None, None)?;
             }
             return Ok(Outcome::Skipped);
         };
         let rid = cur["id"].as_str().unwrap_or_default().to_string();
         if known.as_ref().map(|i| i.removed).unwrap_or(false) {
-            save_item(db, ent, pid, Some(&rid), true, None)?;
+            save_item(db, ent, pid, Some(&rid), true, None, None)?;
+            return Ok(Outcome::Unchanged);
+        }
+        let another = db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM _connector_items WHERE entity = ?1 AND record_id = ?2 AND provider_id <> ?3 AND removed = 0)",
+            params![ent, rid, pid],
+            |r| r.get::<_, i64>(0),
+        ).map_err(crate::dberr)?;
+        if another != 0 {
+            save_item(db, ent, pid, Some(&rid), true, None, None)?;
             return Ok(Outcome::Unchanged);
         }
         let mut body = Map::new();
@@ -757,7 +917,7 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
         if !body.is_empty() {
             crate::handle(db, &app.contract, who, "PATCH", &path(&rid), &Value::Object(body).to_string())?;
         }
-        save_item(db, ent, pid, Some(&rid), true, None)?;
+        save_item(db, ent, pid, Some(&rid), true, None, None)?;
         return Ok(Outcome::Removed);
     }
     let facts = facts.expect("an upsert has facts");
@@ -766,17 +926,50 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
             return Err((422, "unknown_fact", format!("`{}` is not a fact of `{}`", k, conn.name()), None));
         }
     }
+    let mut matching = ItemMatch {
+        key: known.as_ref().and_then(|i| i.match_key.clone()).or_else(|| conn.same_item_key(facts)),
+        place: known.as_ref().and_then(|i| i.place.clone()).or_else(|| conn.place_of(facts)),
+        alias: current.is_some() && known.as_ref().is_some_and(|i| i.alias),
+    };
+    if current.is_none() {
+        if let (Some(key), Some(place)) = (&matching.key, &matching.place) {
+            current = matching_record(db, ent, pid, key, place)?;
+            matching.alias = current.is_some();
+        }
+    }
+    if let Change::KnownOnly { attachment_error, .. } = ch {
+        if current.is_none() && !addresses.is_some_and(|a| a.matches(conn, facts)) {
+            // An earlier failed read may have left a retry row before the filter was enabled.
+            if known.as_ref().is_some_and(|i| i.record_id.is_none()) {
+                delete_unfiled(db, ent, pid)?;
+            }
+            return Ok(Outcome::Skipped);
+        }
+        if let Some(error) = attachment_error.as_ref().filter(|_| !matching.alias) {
+            return Err((422, "source_failed", error.clone(), None));
+        }
+    }
     let mut body = Map::new();
     for (fname, fdef, fact) in &mapped {
+        let field_type = fdef.get("type").and_then(Value::as_str);
+        let joined = matches!(field_type, Some("text" | "email")) && conn.joined_facts().contains(fact);
+        let old = current.as_ref().and_then(|c| c.get(*fname));
         let value = if *fact == REMOVED {
+            if matching.alias && old.and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
             json!(false)
         } else {
+            if matching.alias && !joined {
+                continue;
+            }
             match facts.get(*fact) {
+                Some(v) if joined && (v.is_string() || v.is_null()) => join_values(old, v),
                 Some(v) => v.clone(),
                 None => continue,
             }
         };
-        if fdef.get("type").and_then(|t| t.as_str()) == Some("file") {
+        if field_type == Some("file") {
             let multiple = fdef.get("multiple").and_then(|m| m.as_bool()) == Some(true);
             let wanted = file_facts(fname, &value)?;
             let have = current.as_ref().map(|c| attached(db, c.get(*fname))).unwrap_or_default();
@@ -797,10 +990,8 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
             body.insert((*fname).clone(), v);
             continue;
         }
-        if let Some(cur) = &current {
-            if same(fdef, Some(&value), cur.get(*fname)) {
-                continue;
-            }
+        if current.is_some() && same(fdef, Some(&value), old) {
+            continue;
         }
         body.insert((*fname).clone(), value);
     }
@@ -808,17 +999,17 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
         None => {
             let (_, rec) = crate::handle(db, &app.contract, who, "POST", &format!("/api/v1/records/{}", ent), &Value::Object(body).to_string())?;
             let rid = rec["id"].as_str().unwrap_or_default().to_string();
-            save_item(db, ent, pid, Some(&rid), false, None)?;
+            save_item(db, ent, pid, Some(&rid), false, None, Some(&matching))?;
             Ok(Outcome::Created)
         }
         Some(cur) => {
             let rid = cur["id"].as_str().unwrap_or_default().to_string();
-            let was_removed = known.as_ref().map(|i| i.removed).unwrap_or(false);
+            let was_removed = !matching.alias && known.as_ref().is_some_and(|i| i.removed);
             let changed = !body.is_empty();
             if changed {
                 crate::handle(db, &app.contract, who, "PATCH", &path(&rid), &Value::Object(body).to_string())?;
             }
-            save_item(db, ent, pid, Some(&rid), false, None)?;
+            save_item(db, ent, pid, Some(&rid), false, None, Some(&matching))?;
             Ok(if changed || was_removed { Outcome::Updated } else { Outcome::Unchanged })
         }
     }
@@ -896,7 +1087,7 @@ pub mod testing {
 
     pub struct TestConnector;
 
-    static FACTS: [Fact; 9] = [
+    static FACTS: [Fact; 13] = [
         Fact { name: "title", kind: FactType::Text, always: true },
         Fact { name: "note", kind: FactType::Text, always: false },
         Fact { name: "sender", kind: FactType::Email, always: false },
@@ -905,6 +1096,10 @@ pub mod testing {
         Fact { name: "size", kind: FactType::Number, always: false },
         Fact { name: "flagged", kind: FactType::Bool, always: false },
         Fact { name: "files", kind: FactType::File { multiple: true }, always: false },
+        Fact { name: "key", kind: FactType::Text, always: false },
+        Fact { name: "place", kind: FactType::Text, always: false },
+        Fact { name: "places", kind: FactType::Text, always: false },
+        Fact { name: "contacts", kind: FactType::Email, always: false },
         Fact { name: REMOVED, kind: FactType::Bool, always: true },
     ];
 
@@ -941,6 +1136,15 @@ pub mod testing {
         }
         fn facts(&self) -> &'static [Fact] {
             &FACTS
+        }
+        fn same_item_key(&self, facts: &Map<String, Value>) -> Option<String> {
+            facts.get("key").and_then(Value::as_str).map(String::from)
+        }
+        fn joined_facts(&self) -> &'static [&'static str] {
+            &["places", "contacts"]
+        }
+        fn place_of(&self, facts: &Map<String, Value>) -> Option<String> {
+            facts.get("place").and_then(Value::as_str).map(String::from)
         }
         fn check_options(&self, options: &Map<String, Value>) -> Vec<String> {
             let mut errs = vec![];

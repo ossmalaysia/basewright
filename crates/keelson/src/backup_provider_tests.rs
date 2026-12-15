@@ -1,6 +1,7 @@
-use crate::backup::{detail, Provider, Scratch};
+use crate::backup::{detail, matches_app, retain, Provider, Scratch};
 use crate::backup_s3::{upload_timeout, Credentials, Http, S3, MULTIPART, REQUEST_TIMEOUT};
 use crate::backup_r2::{Cloudflare, Rest};
+use serde_json::json;
 use std::{collections::VecDeque, fs, io, sync::{Arc, Mutex}, time::Duration};
 
 // HTTP requests are handled in process, before the socket transport. Even an
@@ -58,6 +59,20 @@ fn creds() -> Credentials { Credentials { access: "test-access".into(), secret: 
 fn rest(http: Http) -> Rest {
     Rest::with("http://127.0.0.1".into(), ACCOUNT.into(), "backups".into(), Box::new(|| Ok("private-token".into())), http).unwrap()
 }
+const REST_OK: &str = r#"{"success":true,"result":{}}"#;
+const REST_MARKER: &str = r#"{"parts":2,"size":5,"part_size":3}"#;
+fn rest_reply(method: &'static str, suffix: &str, body: &str) -> Reply {
+    reply(method, &format!("/accounts/{ACCOUNT}/r2/buckets/backups/objects{suffix}"), body)
+}
+fn rest_missing(method: &'static str, suffix: &str) -> Reply {
+    let mut missing = rest_reply(method, suffix, r#"{"success":false}"#);
+    missing.status = 404;
+    missing
+}
+fn rest_objects(query: &str, objects: &[(&str, u64)]) -> Reply {
+    let items: Vec<_> = objects.iter().map(|(key, size)| json!({"key":key,"size":size})).collect();
+    rest_reply("GET", &format!("?per_page=1000{query}"), &json!({"success":true,"result":items}).to_string())
+}
 
 #[test]
 fn backup_upload_timeout_scales_and_is_capped() {
@@ -66,13 +81,13 @@ fn backup_upload_timeout_scales_and_is_capped() {
         assert_eq!(upload_timeout(size), Duration::from_secs(secs));
     }
     let path = format!("/accounts/{ACCOUNT}/r2/buckets/backups/objects/archive");
-    let stub = Stub::new(vec![reply("PUT", &path, r#"{"success":true,"result":{"key":"archive"}}"#)]);
+    let stub = Stub::new(vec![rest_objects("&prefix=archive", &[]), reply("PUT", &path, r#"{"success":true,"result":{"key":"archive"}}"#)]);
     let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
     let source = tmp.0.join("source");
     let size = 16 * 1024 * 1024;
     fs::File::create(&source).unwrap().set_len(size).unwrap();
     stub.rest().put("archive", &source).unwrap();
-    assert_eq!(stub.finish()[0].timeout, upload_timeout(size));
+    assert_eq!(stub.finish()[1].timeout, upload_timeout(size));
 }
 
 #[test]
@@ -82,6 +97,7 @@ fn backup_rest_details_keep_status_and_redact_credentials() {
     fs::write(&source, b"encrypted").unwrap();
     for (status, status_error) in [(503, false), (503, true), (200, false)] {
         let p = rest(Http::stub(Arc::new(move |method, _, headers, _, _| {
+            if method == "GET" { return ureq::Response::new(200, "Test", r#"{"success":true,"result":[]}"#); }
             assert_eq!(method, "PUT");
             let text = format!("Unavailable\r\n\t {} https://host.test/private private-token abcdefghijklmnopqrstuvwxyz0123456789 {}",
                 headers[0].1, "é".repeat(200));
@@ -98,6 +114,149 @@ fn backup_rest_details_keep_status_and_redact_credentials() {
         }
         assert_eq!(diagnostic.chars().count(), 200);
     }
+}
+
+#[test]
+fn backup_rest_uploads_parts_and_publishes_marker_last_after_cleaning_orphans() {
+    let name = "keelson-app-20261208-020000.kbak";
+    let stub = Stub::new(vec![rest_objects("&prefix=keelson-app-", &[
+        ("keelson-app-20261206-020000.kbak.part-0001", 3), ("keelson-app-20261207-020000.kbak.part-0001", 3),
+        ("keelson-app-20261207-020000.kbak.parts", 35), ("keelson-app-20261208-020000.kbak.part-0001", 3),
+        ("keelson-app-20261206-020000.kbak.part-not-a-number", 3),
+    ]), rest_reply("DELETE", "/keelson-app-20261206-020000.kbak.part-0001", REST_OK),
+        rest_reply("PUT", &format!("/{name}.part-0001"), REST_OK), rest_reply("PUT", &format!("/{name}.part-0002"), REST_OK),
+        rest_reply("PUT", &format!("/{name}.parts"), REST_OK)]);
+    let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
+    let source = tmp.0.join("source"); fs::write(&source, b"abcde").unwrap();
+    stub.rest().with_part_size(3).put(name, &source).unwrap();
+    let seen = stub.finish();
+    assert_eq!(seen[2].body, b"abc");
+    assert_eq!(seen[3].body, b"de");
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&seen[4].body).unwrap(), json!({"parts":2,"size":5,"part_size":3}));
+    assert!(matches_app(name, "app"));
+    for suffix in [".part-0001", ".part-0002", ".parts"] { assert!(!matches_app(&format!("{name}{suffix}"), "app")); }
+
+    let stub = Stub::new(vec![rest_objects("&prefix=keelson-app-", &[]), rest_reply("PUT", &format!("/{name}"), REST_OK)]);
+    fs::write(&source, b"abc").unwrap();
+    stub.rest().with_part_size(3).put(name, &source).unwrap();
+    assert_eq!(stub.finish()[1].body, b"abc");
+}
+
+#[test]
+fn backup_rest_only_cleans_older_orphans_for_the_same_app() {
+    let name = "keelson-sales-app-20261208-020000.kbak";
+    let older = "keelson-sales-app-20261207-020000.kbak.part-0001";
+    let stub = Stub::new(vec![
+        rest_objects("&prefix=keelson-sales-app-", &[
+            ("keelson-other-app-20261207-020000.kbak.part-0001", 3),
+            ("keelson-sales-app-1-20261207-020000.kbak.part-0001", 3),
+            ("keelson-sales-app-20261209-020000.kbak.part-0001", 3),
+            (older, 3),
+        ]),
+        rest_reply("DELETE", &format!("/{older}"), REST_OK),
+        rest_reply("PUT", &format!("/{name}"), REST_OK),
+    ]);
+    let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
+    let source = tmp.0.join("source");
+    fs::write(&source, b"abc").unwrap();
+    stub.rest().put(name, &source).unwrap();
+    stub.finish();
+
+    let name = "keelson-sales-app-not-a-stamp.kbak";
+    let stub = Stub::new(vec![
+        rest_objects(&format!("&prefix={name}"), &[(older, 3)]),
+        rest_reply("PUT", &format!("/{name}"), REST_OK),
+    ]);
+    stub.rest().put(name, &source).unwrap();
+    stub.finish();
+}
+
+#[test]
+fn backup_rest_lists_only_complete_part_sets_and_legacy_objects() {
+    let stub = Stub::new(vec![rest_objects("", &[
+        ("complete.kbak.part-0002", 2), ("orphan.kbak.part-0001", 3), ("legacy.kbak", 12),
+        ("incomplete.kbak.parts", 35), ("complete.kbak.parts", 35), ("complete.kbak.part-0001", 3), ("incomplete.kbak.part-0001", 3),
+    ]), rest_reply("GET", "/complete.kbak.parts", REST_MARKER), rest_reply("GET", "/incomplete.kbak.parts", REST_MARKER)]);
+    assert_eq!(stub.rest().list().unwrap(), vec![("complete.kbak".into(), 5), ("legacy.kbak".into(), 12)]);
+    stub.finish();
+}
+
+#[test]
+fn backup_rest_reassembles_parts_and_removes_partial_downloads() {
+    let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
+    let dest = tmp.0.join("download");
+    for (last, expected) in [(rest_reply("GET", "/archive.part-0002", "de"), None),
+        (rest_reply("GET", "/archive.part-0002", "d"), Some("backup parts size does not match marker")),
+        (rest_missing("GET", "/archive.part-0002"), Some("Cloudflare request failed"))] {
+        let stub = Stub::new(vec![rest_missing("GET", "/archive"), rest_reply("GET", "/archive.parts", REST_MARKER),
+            rest_reply("GET", "/archive.part-0001", "abc"), last]);
+        let result = stub.rest().get("archive", &dest);
+        if let Some(message) = expected {
+            assert_eq!(result.unwrap_err().to_string(), message);
+            assert!(!dest.exists());
+        } else {
+            result.unwrap();
+            assert_eq!(fs::read(&dest).unwrap(), b"abcde");
+            fs::remove_file(&dest).unwrap();
+        }
+        stub.finish();
+    }
+}
+
+#[test]
+fn backup_rest_deletes_parts_before_marker_and_tolerates_missing_parts() {
+    let query = "&prefix=archive";
+    let stub = Stub::new(vec![rest_objects(query, &[("archive.parts", 35), ("archive.part-0002", 2), ("archive.part-0001", 3), ("archive-other.part-0001", 3)]),
+        rest_missing("DELETE", "/archive.part-0001"), rest_reply("DELETE", "/archive.part-0002", REST_OK),
+        rest_reply("DELETE", "/archive.parts", REST_OK), rest_objects(query, &[])]);
+    let p = stub.rest();
+    p.delete("archive").unwrap();
+    p.delete("archive").unwrap();
+    stub.finish();
+}
+
+#[test]
+fn backup_rest_cleans_up_after_failed_part_upload() {
+    let mut failed = rest_reply("PUT", "/archive.part-0002", r#"{"success":false}"#);
+    failed.status = 503;
+    let stub = Stub::new(vec![rest_objects("&prefix=archive", &[]), rest_reply("PUT", "/archive.part-0001", REST_OK), failed,
+        rest_reply("DELETE", "/archive.part-0001", REST_OK)]);
+    let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
+    let source = tmp.0.join("source"); fs::write(&source, b"abcde").unwrap();
+    let err = stub.rest().with_part_size(3).put("archive", &source).unwrap_err();
+    assert_eq!(detail(&err), Some("upload part: HTTP 503"));
+    stub.finish();
+}
+
+#[test]
+fn backup_rest_cleans_up_after_failed_marker_upload() {
+    let mut failed = rest_reply("PUT", "/archive.parts", r#"{"success":false}"#);
+    failed.status = 503;
+    let stub = Stub::new(vec![rest_objects("&prefix=archive", &[]), rest_reply("PUT", "/archive.part-0001", REST_OK),
+        rest_reply("PUT", "/archive.part-0002", REST_OK), failed, rest_missing("DELETE", "/archive.parts"),
+        rest_reply("DELETE", "/archive.part-0001", REST_OK), rest_reply("DELETE", "/archive.part-0002", REST_OK)]);
+    let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
+    let source = tmp.0.join("source"); fs::write(&source, b"abcde").unwrap();
+    let err = stub.rest().with_part_size(3).put("archive", &source).unwrap_err();
+    assert_eq!(detail(&err), Some("upload parts marker: HTTP 503"));
+    stub.finish();
+}
+
+#[test]
+fn backup_rest_retains_newest_across_legacy_objects_and_part_sets() {
+    let old = "keelson-app-20261206-020000.kbak";
+    let split = "keelson-app-20261207-020000.kbak";
+    let newest = "keelson-app-20261208-020000.kbak";
+    let first = format!("{split}.part-0001"); let last = format!("{split}.part-0002"); let marker = format!("{split}.parts");
+    let parts = [(&*first, 3), (&*last, 2), (&*marker, 35)];
+    let stub = Stub::new(vec![rest_objects("", &[
+        (newest, 4), (old, 3), parts[0], parts[1], parts[2], ("keelson-app-20261209-020000.kbak.part-0001", 3), ("keelson-other-20261201-020000.kbak", 4),
+    ]), rest_reply("GET", &format!("/{marker}"), REST_MARKER),
+        rest_objects(&format!("&prefix={old}"), &[(old, 3)]), rest_reply("DELETE", &format!("/{old}"), REST_OK),
+        rest_objects(&format!("&prefix={split}"), &parts), rest_reply("DELETE", &format!("/{first}"), REST_OK),
+        rest_reply("DELETE", &format!("/{last}"), REST_OK), rest_reply("DELETE", &format!("/{marker}"), REST_OK)]);
+    retain(&stub.rest(), "app", 1).unwrap();
+    stub.finish();
 }
 
 #[test]

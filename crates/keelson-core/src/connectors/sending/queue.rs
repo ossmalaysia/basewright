@@ -1,4 +1,4 @@
-use super::{contract, message::Draft, result_fact, sender, text, Delivery, Lookup, SendOutcome};
+use super::{contract, message::Draft, result_fact, sender, text, Delivery, Lookup, Message, SendOutcome};
 use crate::auth::{Actor, Scope};
 use crate::db::OptionalExtension;
 use crate::{access, approvals, connectors, dberr, get_one, iso, new_id, params, ApiErr, App, Connection};
@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS _sends (
     id TEXT PRIMARY KEY, entity TEXT NOT NULL, record TEXT NOT NULL, connector TEXT NOT NULL, record_version INTEGER NOT NULL,
     attempt INTEGER NOT NULL, state TEXT NOT NULL, tag TEXT NOT NULL, mailbox TEXT, recipients TEXT, error TEXT, provider_code TEXT,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, owner TEXT, due_at BIGINT, attempt_at BIGINT, first_empty BIGINT,
-    apply_at BIGINT, apply_error TEXT, sent_at TEXT, message_id TEXT, content TEXT,
+    apply_at BIGINT, apply_error TEXT, sent_at TEXT, message_id TEXT, content TEXT, personal_connection TEXT, personal_approver TEXT,
     UNIQUE (entity, record, record_version, attempt)
 );
 CREATE INDEX IF NOT EXISTS _sends_due ON _sends (due_at);
@@ -20,10 +20,19 @@ CREATE INDEX IF NOT EXISTS _sends_waiting ON _sends (entity, created_at) WHERE s
 ";
 
 pub(crate) fn migrate(db: &Connection) {
-    let _ = db.execute(
-        if db.is_postgres() { "ALTER TABLE _sends ADD COLUMN IF NOT EXISTS content TEXT" } else { "ALTER TABLE _sends ADD COLUMN content TEXT" },
-        params![],
-    );
+    let if_missing = if db.is_postgres() { "IF NOT EXISTS " } else { "" };
+    for column in ["content", "personal_connection", "personal_approver"] {
+        let _ = db.execute(&format!("ALTER TABLE _sends ADD COLUMN {if_missing}{column} TEXT"), params![]);
+    }
+}
+
+pub fn last_sent(db: &Connection, entity: Option<&str>, personal: Option<&str>, address: Option<&str>) -> Option<String> {
+    db.query_row(
+        "SELECT MAX(sent_at) FROM _sends WHERE state = 'sent'
+            AND (?1 IS NULL OR entity = ?1) AND COALESCE(personal_connection, '') = ?2
+            AND (?3 IS NULL OR LOWER(mailbox) = LOWER(?3))",
+        params![entity, personal.unwrap_or_default(), address], |r| r.get(0),
+    ).ok().flatten()
 }
 
 const MINUTE: i64 = 60_000;
@@ -63,14 +72,20 @@ pub(crate) fn stalled_record(db: &Connection, ent: &str, edef: &Value, id: &str,
 pub(crate) fn enqueue(db: &Connection, ent: &str, edef: &Value, id: &str, version: i64, mv: Option<&Value>, actor: &Actor) -> Result<(), ApiErr> {
     let Some(connector) = super::connector_of(edef) else { return Ok(()) };
     if !is_on(edef, mv) { return Ok(()); }
-    enqueue_attempt(db, ent, id, connector, version, actor.owner.as_deref(), crate::unix_millis() as i64)
+    let authority = (actor.owner.as_deref(), personal_approver(actor));
+    enqueue_attempt(db, ent, id, connector, version, authority, crate::unix_millis() as i64)
 }
 
-fn enqueue_attempt(db: &Connection, ent: &str, id: &str, connector: &str, version: i64, owner: Option<&str>, now: i64) -> Result<(), ApiErr> {
+pub(super) fn personal_approver(actor: &Actor) -> Option<&str> {
+    // For API keys, owner identifies the key's creator for attribution.
+    actor.owner.as_deref().filter(|_| !actor.key)
+}
+
+fn enqueue_attempt(db: &Connection, ent: &str, id: &str, connector: &str, version: i64, (owner, approver): (Option<&str>, Option<&str>), now: i64) -> Result<(), ApiErr> {
     let tag = new_id();
     db.execute(
-        "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, created_at, updated_at, owner, due_at) VALUES (?1, ?2, ?3, ?4, ?5, 1, 'queued', ?1, ?6, ?6, ?7, ?8)",
-        params![tag, ent, id, connector, version, iso(now.max(0) as u64), owner, now],
+        "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, created_at, updated_at, owner, due_at, personal_approver) VALUES (?1, ?2, ?3, ?4, ?5, 1, 'queued', ?1, ?6, ?6, ?7, ?8, ?9)",
+        params![tag, ent, id, connector, version, iso(now.max(0) as u64), owner, now, approver],
     ).map_err(dberr)?;
     Ok(())
 }
@@ -95,15 +110,17 @@ struct Attempt {
     sent_at: Option<String>,
     message_id: Option<String>,
     owner: Option<String>,
+    personal_approver: Option<String>,
 }
 
 fn due(db: &Connection, now: i64) -> Result<Vec<Attempt>, ApiErr> {
-    let mut st = db.prepare("SELECT id, entity, record, connector, attempt, state, mailbox, due_at, attempt_at, first_empty, apply_at, error, sent_at, message_id, owner
+    let mut st = db.prepare("SELECT id, entity, record, connector, attempt, state, mailbox, due_at, attempt_at, first_empty, apply_at, error, sent_at, message_id, owner, personal_approver
         FROM _sends WHERE due_at <= ?1 OR apply_at <= ?1 ORDER BY COALESCE(apply_at, due_at), id LIMIT 50").map_err(dberr)?;
     st.query_map(params![now], |r| Ok(Attempt {
         id: r.get(0)?, entity: r.get(1)?, record: r.get(2)?, connector: r.get(3)?,
         attempt: r.get(4)?, state: r.get(5)?, mailbox: r.get(6)?, due_at: r.get(7)?, attempt_at: r.get(8)?,
-        first_empty: r.get(9)?, apply_at: r.get(10)?, error: r.get(11)?, sent_at: r.get(12)?, message_id: r.get(13)?, owner: r.get(14)?,
+        first_empty: r.get(9)?, apply_at: r.get(10)?, error: r.get(11)?, sent_at: r.get(12)?, message_id: r.get(13)?,
+        owner: r.get(14)?, personal_approver: r.get(15)?,
     })).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)
 }
 
@@ -167,7 +184,7 @@ pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: i
             "queued" => {
                 if let Some(lease) = row.claim(&app.db, "sending", now)? {
                     let settings = settings(&row.entity);
-                    let (outcome, down) = send(app, &row, edef, delivery, &settings, lease)?;
+                    let (outcome, down, personal) = send(app, &row, edef, delivery, &settings, lease)?;
                     let (error, signin) = match &outcome {
                         SendOutcome::Failed { error, code, .. } => (
                             Some(settings.redact(error.clone())),
@@ -178,11 +195,13 @@ pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: i
                     };
                     let after = clock();
                     let done = finish(app, &row, "sending", lease, outcome, &settings, now, after)?;
-                    if done == Some("failed") && signin { refused.insert(row.entity.clone()); }
-                    if done == Some("failed") && (down || signin) && !(signin && settings.signin_managed) {
-                        let _ = attempt_down(app, &row, error.as_deref(), after);
-                    } else if done == Some("sent") && !settings.reconnect_needed && !refused.contains(&row.entity) {
-                        let _ = connection_up(app, &row.entity);
+                    if !personal {
+                        if done == Some("failed") && signin { refused.insert(row.entity.clone()); }
+                        if done == Some("failed") && (down || signin) && !(signin && settings.signin_managed) {
+                            let _ = attempt_down(app, &row, error.as_deref(), after);
+                        } else if done == Some("sent") && !settings.reconnect_needed && !refused.contains(&row.entity) {
+                            let _ = connection_up(app, &row.entity);
+                        }
                     }
                 }
             }
@@ -208,11 +227,9 @@ pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: i
     Ok(refused)
 }
 
-/// The outcome, and whether it shows that the connector cannot send at all
-/// (it is not ready, or the provider refused the sign-in), rather than a
-/// problem with this one email.
-fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &Settings, lease: i64) -> Result<(SendOutcome, bool), ApiErr> {
-    let failed = |error| Ok((SendOutcome::Failed { error, code: None, retry_after: None }, false));
+/// The outcome, whether the sign-in was refused, and whether the attempt used a personal connection.
+fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &Settings, lease: i64) -> Result<(SendOutcome, bool, bool), ApiErr> {
+    let failed = |error| Ok((SendOutcome::Failed { error, code: None, retry_after: None }, false, false));
     if super::connector_of(edef) != Some(row.connector.as_str()) {
         return failed("The record's sending connector has changed".into());
     }
@@ -222,10 +239,11 @@ fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &
         Ok(rec) if rec[stage] == on["to"] && row.is_latest(&app.db)? => rec,
         _ => return failed("The record is no longer waiting for this send".into()),
     };
-    let draft = match Draft::load(app, &row.entity, edef, &row.record, &row.id, rec, None) {
+    let mut draft = match Draft::load(app, &row.entity, edef, &row.record, &row.id, rec, None) {
         Ok(draft) => draft,
         Err(error) => return failed(error),
     };
+    draft.message.authority.owner.clone_from(&row.personal_approver);
     let mailbox = &draft.message.from;
     let recipients = draft.message.recipients.clone();
     let logged = app.db.execute("UPDATE _sends SET mailbox = ?2, recipients = ?3, content = ?4 WHERE id = ?1 AND state = 'sending' AND due_at = ?5",
@@ -234,23 +252,29 @@ fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &
     let redirect = match delivery.target() { Ok(target) => target, Err(error) => return failed(error) };
     let Some(sender) = sender(&row.connector) else { return failed("This server has no sender for the connector".into()) };
     let Some(options) = edef["send"].as_object() else { return failed("The sending connector has no options".into()) };
-    if let Err(error) = sender.ready(&row.entity, options) {
-        return Ok((SendOutcome::Failed { error, code: None, retry_after: None }, true));
-    }
-    if !settings.allows(mailbox) {
-        return failed(super::MAILBOX_NOT_ALLOWED.into());
+    let personal = match sender.personal_connection(app, &row.entity, mailbox, &draft.message.authority) {
+        Ok(personal) => personal,
+        Err(error) => return failed(error),
+    };
+    if personal.is_none() {
+        if let Err(error) = sender.ready(&row.entity, options) {
+            return Ok((SendOutcome::Failed { error, code: None, retry_after: None }, true, false));
+        }
+        if !settings.allows(mailbox) {
+            return failed(super::MAILBOX_NOT_ALLOWED.into());
+        }
     }
     match draft.finish(app, &row.connector, redirect, row.owner.as_deref()) {
         Ok((message, intended)) => {
             // A reply can get its To address from the answered email.
-            if intended != recipients {
-                let logged = app.db.execute("UPDATE _sends SET recipients = ?2 WHERE id = ?1 AND state = 'sending' AND due_at = ?3",
-                    params![row.id, intended.log().to_string(), lease]).map_err(dberr)?;
+            if personal.is_some() || intended != recipients {
+                let logged = app.db.execute("UPDATE _sends SET recipients = ?2, personal_connection = ?3 WHERE id = ?1 AND state = 'sending' AND due_at = ?4",
+                    params![row.id, intended.log().to_string(), personal, lease]).map_err(dberr)?;
                 if logged == 0 { return failed("The send claim expired".into()); }
             }
-            let outcome = sender.send(&row.entity, options, &message);
+            let outcome = sender.send_via(app, &row.entity, options, &message, personal.as_deref());
             let down = matches!(&outcome, SendOutcome::Failed { code: Some(c), .. } if c == "401" || c == "403");
-            Ok((outcome, down))
+            Ok((outcome, down, personal.is_some()))
         }
         Err(error) => failed(error),
     }
@@ -295,8 +319,8 @@ fn finish(app: &App, row: &Attempt, held: &str, lease: i64, outcome: SendOutcome
             let tag = new_id();
             let due = now.saturating_add(delay);
             db.execute(
-                "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, mailbox, recipients, created_at, updated_at, owner, due_at)
-                 SELECT ?2, entity, record, connector, record_version, attempt + 1, 'queued', ?2, mailbox, recipients, ?3, ?3, owner, ?4 FROM _sends WHERE id = ?1",
+                "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, mailbox, recipients, created_at, updated_at, owner, due_at, personal_approver)
+                 SELECT ?2, entity, record, connector, record_version, attempt + 1, 'queued', ?2, mailbox, recipients, ?3, ?3, owner, ?4, personal_approver FROM _sends WHERE id = ?1",
                 params![row.id, tag, at, due],
             ).map_err(dberr)?;
             return Ok(None);
@@ -334,7 +358,7 @@ pub fn connection_down(app: &App, entity: &str, body: &str) -> Result<(), ApiErr
         let up = connection_notice(db, entity, "up", UP)?;
         let down = connection_notice(db, entity, "down", DOWN)?;
         if down.is_some() && down.as_ref().map(|n| &n.0) != up.as_ref().map(|n| &n.0) { return Ok(()); }
-        let sent: Option<String> = db.query_row("SELECT MAX(sent_at) FROM _sends WHERE entity = ?1 AND state = 'sent'",
+        let sent: Option<String> = db.query_row("SELECT MAX(sent_at) FROM _sends WHERE entity = ?1 AND state = 'sent' AND personal_connection IS NULL",
             params![entity], |r| r.get(0)).map_err(dberr)?;
         let mark = sent.into_iter().chain(up.map(|n| n.1)).max().unwrap_or_else(|| "never".into());
         crate::push::notify_admins_checked(db, &format!("send-down-{}-{}", entity, mark), DOWN, body, "#/Connectors")?;
@@ -352,6 +376,25 @@ pub fn connection_up(app: &App, entity: &str) -> Result<(), ApiErr> {
             crate::local_time(&app.contract, crate::unix_millis()));
         crate::push::notify_admins_checked(db, &format!("send-up-{}-{}", entity, mark), UP, &body, "#/Connectors")?;
         Ok(())
+    }).map_err(dberr)?
+}
+
+/// A personal outage has exactly one recipient and a stable id across retries.
+pub fn personal_connection_notice(app: &App, owner: &str, address: &str, outage: &str, recovered: bool) -> Result<(), ApiErr> {
+    let db = &app.db;
+    db.transaction(|| {
+        let down = format!("send-personal-down-{outage}");
+        let (id, title, body) = if recovered {
+            let was_told = db.query_row("SELECT 1 FROM _notifications WHERE id = ?1 AND \"user\" = ?2", params![down, owner], |_| Ok(()))
+                .optional().map_err(dberr)?.is_some();
+            if !was_told { return Ok(()); }
+            (format!("send-personal-up-{outage}"), UP.into(),
+                format!("Email sending resumed for {address}. Approved emails that failed because of the sign-in are sent again automatically if still eligible."))
+        } else {
+            (down, format!("Sign in again to send as {address}"),
+                "Open Settings > Connectors > Send email as me and sign in again with Microsoft.".into())
+        };
+        crate::push::enqueue(db, owner, &id, (&title, Some(&body), Some("#/Connectors")), None, None)
     }).map_err(dberr)?
 }
 
@@ -451,12 +494,23 @@ struct Refused {
     recipients: Option<String>,
     content: Option<String>,
     approved: String,
+    personal_approver: Option<String>,
 }
 
 /// Continue an earlier approval after its sending connector recovers.
 /// The host owns the recovery trigger. Each record is isolated inside the
 /// transaction so its move, audit and enqueue commit with the owner's notice.
 pub fn resend_refused(app: &App, entity: &str, now: i64, settings: &Settings, can_send: impl Fn(&str) -> bool) -> Result<(), ApiErr> {
+    resend_connection(app, entity, now, None, |message| settings.allows(&message.from) && can_send(&message.from))
+}
+
+pub fn resend_personal(app: &App, entity: &str, now: i64, id: &str, address: &str, connection_owner: &str) -> Result<(), ApiErr> {
+    resend_connection(app, entity, now, Some(id), |message| {
+        address.eq_ignore_ascii_case(&message.from) && message.authority.allows(connection_owner)
+    })
+}
+
+fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, can_send: impl Fn(&Message) -> bool) -> Result<(), ApiErr> {
     let edef = &app.contract["entities"][entity];
     if connectors::source_of(edef).is_some() || !app.db.transactional() { return Ok(()); }
     let Some(connector) = super::connector_of(edef) else { return Ok(()) };
@@ -468,10 +522,11 @@ pub fn resend_refused(app: &App, entity: &str, now: i64, settings: &Settings, ca
     crate::set_ctx(&connectors::actor(connector).name, "connector");
     let done = db.transaction(|| {
         let mut stmt = db.prepare(
-            "SELECT s.id, s.record, s.record_version, s.owner, s.recipients, s.content, first.created_at
+            "SELECT s.id, s.record, s.record_version, s.owner, s.recipients, s.content, first.created_at, s.personal_approver
              FROM _sends s JOIN _sends first ON first.entity = s.entity AND first.record = s.record
                 AND first.record_version = s.record_version AND first.attempt = 1
              WHERE s.entity = ?1 AND s.connector = ?2 AND s.state = 'failed' AND s.error = ?3
+                AND COALESCE(s.personal_connection, '') = ?6
                 AND (s.provider_code IS NULL OR s.provider_code = '401')
                 AND s.updated_at BETWEEN ?4 AND ?5 AND s.apply_at IS NULL AND s.apply_error IS NULL
                 AND s.id = (SELECT latest.id FROM _sends latest WHERE latest.entity = s.entity AND latest.record = s.record
@@ -481,15 +536,16 @@ pub fn resend_refused(app: &App, entity: &str, now: i64, settings: &Settings, ca
                     AND f.updated_at BETWEEN ?4 AND ?5) <= 3
              ORDER BY s.updated_at, s.id"
         ).map_err(dberr)?;
-        let rows = stmt.query_map(params![entity, connector, error, since, at], |r| Ok(Refused {
-            id: r.get(0)?, record: r.get(1)?, version: r.get(2)?, owner: r.get(3)?, recipients: r.get(4)?, content: r.get(5)?, approved: r.get(6)?,
+        let rows = stmt.query_map(params![entity, connector, error, since, at, personal.unwrap_or_default()], |r| Ok(Refused {
+            id: r.get(0)?, record: r.get(1)?, version: r.get(2)?, owner: r.get(3)?, recipients: r.get(4)?, content: r.get(5)?,
+            approved: r.get(6)?, personal_approver: r.get(7)?,
         })).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
         let mut notices = BTreeMap::<String, Vec<(String, String)>>::new();
         let mut error = None;
         for row in rows {
             let Some(owner) = row.owner.as_deref().and_then(|name| crate::users::actor_for(db, name)) else { continue };
             db.execute_batch("SAVEPOINT resend_email").map_err(dberr)?;
-            match resend_one(app, entity, edef, connector, on, &row, &owner, settings, &can_send, now) {
+            match resend_one(app, entity, edef, connector, on, &row, &owner, &can_send, now) {
                 Ok(label) => {
                     db.execute_batch("RELEASE SAVEPOINT resend_email").map_err(dberr)?;
                     if let Some(label) = label { notices.entry(owner.name).or_default().push((row.id, label)); }
@@ -520,7 +576,7 @@ pub fn resend_refused(app: &App, entity: &str, now: i64, settings: &Settings, ca
 
 #[allow(clippy::too_many_arguments)]
 fn resend_one(app: &App, entity: &str, edef: &Value, connector: &str, on: &Value, row: &Refused, owner: &Actor,
-    settings: &Settings, can_send: &impl Fn(&str) -> bool, now: i64) -> Result<Option<String>, ApiErr> {
+    can_send: &impl Fn(&Message) -> bool, now: i64) -> Result<Option<String>, ApiErr> {
     let Some(content) = row.content.as_deref() else { return Ok(None) };
     let db = &app.db;
     crate::documents::lock_template_writes(db, &app.contract)?;
@@ -541,10 +597,10 @@ fn resend_one(app: &App, entity: &str, edef: &Value, connector: &str, on: &Value
     let version = row.version + 2;
     let mut worked = Value::Object(data);
     let values = crate::record(&row.record, version, &created, &at, &worked.to_string());
-    let draft = Draft::load(app, entity, edef, &row.record, &row.id, values.clone(), None)
+    let mut draft = Draft::load(app, entity, edef, &row.record, &row.id, values.clone(), None)
         .map_err(|message| (500, "db_error", message, None))?;
-    let mailbox = &draft.message.from;
-    if draft.content_hash() != content || draft.bad_recipient || !settings.allows(mailbox) || !can_send(mailbox) ||
+    draft.message.authority.owner.clone_from(&row.personal_approver);
+    if draft.content_hash() != content || draft.bad_recipient || !can_send(&draft.message) ||
         super::check_refs(db, &app.contract, edef, owner, &draft.values).is_err() {
         return Ok(None);
     }
@@ -589,7 +645,8 @@ fn resend_one(app: &App, entity: &str, edef: &Value, connector: &str, on: &Value
     let loader = crate::lookups::Loader::new(db, &app.contract);
     crate::documents::check_template_write(&loader, &before, Some(owner), |ent, id| ent == entity && id == row.record)?;
     crate::audit_checked(db, entity, &row.record, "update")?;
-    enqueue_attempt(db, entity, &row.record, connector, version, Some(&owner.name), now)?;
+    let authority = (Some(owner.name.as_str()), row.personal_approver.as_deref());
+    enqueue_attempt(db, entity, &row.record, connector, version, authority, now)?;
     crate::automations::on_write(db, &app.contract, entity, &row.record, Some(&old), worked.as_object().unwrap(), Some(on), version)?;
     let label = crate::access::can(db, &app.contract, edef, owner, "read", &values)
         .then(|| mail_label(app, edef, owner, &values)).flatten();

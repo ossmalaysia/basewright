@@ -18,10 +18,10 @@
 //!   request, in the automation queue, and is not repeated if the run stops
 //!   later. Each person it names gets a row in their notification list
 //!   (`GET /api/v1/notifications`) and, on every device where they enabled
-//!   notifications, a push.
+//!   notifications, a push while the item is unread and on the list.
 //! - Never about a record they cannot read: a person who may not read the
 //!   record, or one of the fields the title, body, link or the automation's
-//!   `if` read, is left out. The push carries only the title, body and link.
+//!   `if` read, is left out. The push carries only the id, title, body and link.
 //! - Web Push (RFC 8030, 8291, 8292): the server's VAPID key pair is made on
 //!   the first start of the native program and kept in the database; only
 //!   the public key is ever given out (`GET /api/v1/push/key`). The host
@@ -29,7 +29,9 @@
 //!   retrying after 1 minute, 10 minutes and an hour; a subscription the push
 //!   service says is gone (404, 410) is deleted. Subscriptions are only to
 //!   the browsers' push services (`PUSH_HOSTS`), so the server never posts to
-//!   an address someone typed in.
+//!   an address someone typed in. All pushes share one topic, so a newer
+//!   push replaces one still waiting for the device. The service worker
+//!   checks the unread list and groups pop-ups when more than three are pending.
 //! - The Cloudflare Worker keeps the notification list but sends no pushes
 //!   (it has no key: `GET /api/v1/push/key` gives `null`).
 use crate::auth::Actor;
@@ -380,6 +382,42 @@ pub fn list(db: &Connection, actor: &Actor, query: &str) -> Result<Value, ApiErr
 
 fn counts(db: &Connection, actor: &Actor) -> Result<Value, ApiErr> {
     list(db, actor, "limit=1").map(|v| json!({"unread": v["unread"], "read": v["read"]}))
+}
+
+pub(crate) fn parse_ids(body: &Map<String, Value>) -> Result<Vec<String>, ApiErr> {
+    let bad_ids = || (400, "bad_request", "ids must be an array of 1 to 1000 non-empty strings".into(), Some("ids".into()));
+    let ids = body.get("ids").and_then(Value::as_array).filter(|ids| (1..=1000).contains(&ids.len())).ok_or_else(bad_ids)?;
+    ids.iter().map(|id| id.as_str().filter(|id| !id.is_empty()).map(str::to_owned).ok_or_else(bad_ids)).collect()
+}
+
+pub fn mark_read_many(db: &Connection, actor: &Actor, ids: &[String]) -> Result<Value, ApiErr> {
+    person(actor)?;
+    update_many(db, actor, ids, false)
+}
+
+pub fn clear_many(db: &Connection, actor: &Actor, ids: &[String]) -> Result<Value, ApiErr> {
+    person(actor)?;
+    update_many(db, actor, ids, true)
+}
+
+fn update_many(db: &Connection, actor: &Actor, ids: &[String], archive: bool) -> Result<Value, ApiErr> {
+    let now = crate::now();
+    let archived = if archive { ", archived_at = COALESCE(archived_at, ?3)" } else { "" };
+    // Bind one array so even the largest group is updated in a single statement.
+    let (members, ids) = if db.is_postgres() {
+        // PostgreSQL text cannot contain NUL, so these ids cannot match any row there.
+        ("SELECT jsonb_array_elements_text(CAST(?1 AS TEXT)::jsonb)", json!(ids.iter().filter(|id| !id.contains('\0')).collect::<Vec<_>>()))
+    } else {
+        ("SELECT value FROM json_each(?1)", json!(ids))
+    };
+    db.transaction(|| {
+        let n = db.execute(&format!("UPDATE _notifications SET read_at = COALESCE(read_at, ?3){archived} WHERE \"user\" = ?2 AND id IN ({members})"),
+            params![ids.to_string(), actor.name, now]).map_err(dberr)?;
+        if n == 0 {
+            return Err((404, "not_found", "no matching notifications".into(), None));
+        }
+        counts(db, actor)
+    }).map_err(dberr)?
 }
 
 /// `POST /api/v1/notifications/{id}/read`, or `read-all`.
@@ -736,13 +774,14 @@ pub struct Due {
 /// take it again (its sender stopped part way).
 pub const CLAIM_MS: u64 = 5 * 60_000;
 
-/// Takes push `d` for this sender; `false` when another runner has it. Only
-/// a push that was still queued (or whose claim ran out) is taken, by one
-/// compare-and-set, so two runners on one database never both send it.
+/// Takes a due push only while its notification is still unread and on the
+/// list. One compare-and-set prevents two runners from claiming it at once.
 pub fn claim(db: &Connection, d: &Due) -> bool {
     let now = crate::unix_millis();
     db.execute(
-        "UPDATE _push_outbox SET status = 'sending', due_at = ?2, updated_at = ?3 WHERE id = ?1 AND (status = 'queued' OR (status = 'sending' AND due_at <= ?4))",
+        "UPDATE _push_outbox SET status = 'sending', due_at = ?2, updated_at = ?3
+         WHERE id = ?1 AND status IN ('queued', 'sending') AND due_at <= ?4
+           AND EXISTS (SELECT 1 FROM _notifications n WHERE n.id = _push_outbox.notification_id AND n.read_at IS NULL AND n.archived_at IS NULL)",
         params![d.id, (now + CLAIM_MS) as i64, crate::now(), now as i64],
     )
     .map(|n| n == 1)
@@ -751,9 +790,18 @@ pub fn claim(db: &Connection, d: &Due) -> bool {
 
 /// The pushes due now (queued, or claimed by a sender that stopped), at most `max`.
 pub fn due(db: &Connection, max: usize) -> Vec<Due> {
-    let sql = "SELECT o.id, s.endpoint, s.p256dh, s.auth, n.id, n.title, n.body, n.url, o.attempts FROM _push_outbox o JOIN _push_subscriptions s ON s.id = o.subscription_id JOIN _notifications n ON n.id = o.notification_id WHERE o.status IN ('queued', 'sending') AND o.due_at <= ?1 ORDER BY o.due_at LIMIT ?2";
+    let now = crate::unix_millis() as i64;
+    // Leave another sender's live claim alone.
+    let _ = db.execute(
+        "UPDATE _push_outbox SET status = 'dropped', updated_at = ?1
+         WHERE (status = 'queued' OR (status = 'sending' AND due_at <= ?2))
+           AND (subscription_id NOT IN (SELECT id FROM _push_subscriptions)
+             OR NOT EXISTS (SELECT 1 FROM _notifications n WHERE n.id = _push_outbox.notification_id AND n.read_at IS NULL AND n.archived_at IS NULL))",
+        params![crate::now(), now],
+    );
+    let sql = "SELECT o.id, s.endpoint, s.p256dh, s.auth, n.id, n.title, n.body, n.url, o.attempts FROM _push_outbox o JOIN _push_subscriptions s ON s.id = o.subscription_id JOIN _notifications n ON n.id = o.notification_id WHERE o.status IN ('queued', 'sending') AND o.due_at <= ?1 AND n.read_at IS NULL AND n.archived_at IS NULL ORDER BY o.due_at LIMIT ?2";
     let Ok(mut st) = db.prepare(sql) else { return vec![] };
-    let rows = st.query_map(params![crate::unix_millis() as i64, max as i64], |r| {
+    let rows = st.query_map(params![now, max as i64], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
@@ -769,8 +817,6 @@ pub fn due(db: &Connection, max: usize) -> Vec<Due> {
             out.push(Due { id, endpoint, p256dh, auth, payload: payload.to_string().into_bytes(), attempts });
         }
     }
-    // a push whose subscription went away has nothing to go to
-    let _ = db.execute("UPDATE _push_outbox SET status = 'dropped', updated_at = ?1 WHERE status IN ('queued', 'sending') AND subscription_id NOT IN (SELECT id FROM _push_subscriptions)", params![crate::now()]);
     out
 }
 
@@ -825,6 +871,69 @@ pub fn outcome_of(status: u16, body: &str) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn batch_db() -> Connection {
+        let db = Connection::new(Box::new(crate::db::test_sqlite::Sqlite(rusqlite::Connection::open_in_memory().unwrap())));
+        ensure(&db).unwrap();
+        db
+    }
+
+    #[test]
+    fn notification_batch_updates_only_own_rows_and_preserves_timestamps() {
+        let db = batch_db();
+        let actor = crate::auth::dev_actor();
+        let earlier = "2025-01-01T00:00:00Z";
+        let now = crate::now();
+        for (id, user, read_at) in [("unread", actor.name.as_str(), None), ("read", actor.name.as_str(), Some(earlier)),
+            ("clear", actor.name.as_str(), None), ("other", "other", None)] {
+            db.execute("INSERT INTO _notifications (id, \"user\", title, created_at, read_at) VALUES (?1, ?2, 'Notice', ?3, ?4)",
+                params![id, user, now, read_at]).unwrap();
+        }
+        let timestamps = |id: &str| db.query_row("SELECT read_at, archived_at FROM _notifications WHERE id = ?1", params![id],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))).unwrap();
+        let read = ["unread", "read", "other", "missing"].map(str::to_owned);
+        assert_eq!(mark_read_many(&db, &actor, &read).unwrap(), json!({"unread": 1, "read": 2}));
+        let (marked_at, archived_at) = timestamps("unread");
+        assert!(marked_at.is_some());
+        assert_eq!(archived_at, None);
+        assert_eq!(timestamps("read"), (Some(earlier.into()), None));
+        assert_eq!(timestamps("other"), (None, None));
+
+        let clear = ["unread", "clear", "other", "missing"].map(str::to_owned);
+        assert_eq!(clear_many(&db, &actor, &clear).unwrap(), json!({"unread": 0, "read": 1}));
+        let (read_at, archived_at) = timestamps("unread");
+        assert_eq!(read_at, marked_at);
+        assert!(archived_at.is_some());
+        let (read_at, archived_at) = timestamps("clear");
+        assert!(archived_at.is_some());
+        assert_eq!(read_at, archived_at);
+        assert_eq!(timestamps("other"), (None, None));
+
+        db.execute("UPDATE _notifications SET archived_at = ?1 WHERE id = 'clear'", params![earlier]).unwrap();
+        assert_eq!(clear_many(&db, &actor, &clear).unwrap(), json!({"unread": 0, "read": 1}));
+        assert_eq!(timestamps("clear"), (read_at, Some(earlier.into())));
+        let missing = ["other", "missing"].map(str::to_owned);
+        for action in [mark_read_many, clear_many] {
+            let err = action(&db, &actor, &missing).unwrap_err();
+            assert_eq!((err.0, err.1), (404, "not_found"));
+            assert_eq!(action(&db, &Actor { key: true, ..actor.clone() }, &read).unwrap_err().0, 403);
+        }
+    }
+
+    #[test]
+    fn notification_batch_routes_validate_ids_and_return_counts() {
+        let actor = crate::auth::dev_actor();
+        let mut app = App { db: batch_db(), contract: json!({}), contract_path: String::new(), throttle: Default::default(), files: None };
+        enqueue(&app.db, &actor.name, "own", ("Notice", None, None), None, None).unwrap();
+        for (path, read) in [("/api/v1/notifications/read", 1), ("/api/v1/notifications/clear", 0)] {
+            for body in [json!({}), json!({"ids": []}), json!({"ids": vec!["own"; 1001]}), json!({"ids": ["own", 1]}), json!({"ids": [""]}), json!({"ids": "own"})] {
+                let err = crate::route(&mut app, &actor, "POST", path, &body.to_string()).unwrap_err();
+                assert_eq!((err.0, err.1), (400, "bad_request"));
+            }
+            let body = json!({"ids": vec!["own"; 1000]}).to_string();
+            assert_eq!(crate::route(&mut app, &actor, "POST", path, &body).unwrap(), (200, json!({"unread": 0, "read": read})));
+        }
+    }
 
     #[test]
     fn base64url_round_trips_and_reads_standard_base64() {

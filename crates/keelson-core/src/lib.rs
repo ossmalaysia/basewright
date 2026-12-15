@@ -8,6 +8,7 @@ pub mod assets;
 pub mod auth;
 pub mod automations;
 pub mod cases;
+pub mod calendars;
 pub mod barcode;
 pub mod blocks;
 pub mod changes;
@@ -18,6 +19,7 @@ pub mod display;
 pub mod documents;
 pub mod files;
 mod fill_from;
+mod filter_by;
 pub mod filelist;
 pub mod guides;
 pub mod http;
@@ -43,17 +45,27 @@ pub mod related;
 pub mod create_from;
 pub mod remote_access;
 pub mod backups;
+pub mod performance;
 pub mod search;
 pub mod stored_rollups;
 pub mod uploadlink;
 pub mod users;
+pub mod workflows;
 
 use auth::{Actor, Scope};
 pub use db::Db as Connection;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 pub type ApiErr = (u16, &'static str, String, Option<String>);
+
+/// A host write lock that is released when its guard is dropped.
+pub trait WriteGuard {}
+
+/// Acquires the host's write lock for a section of a request.
+pub type WriteGate<'a> = &'a dyn Fn() -> Box<dyn WriteGuard + 'a>;
 
 /// One running workspace: database, live contract, and where the contract lives.
 pub struct App {
@@ -211,12 +223,13 @@ pub fn template_text(id: &str) -> Option<String> {
         "crm" => Some(include_str!("../../../templates/crm/contract.yaml").to_string()),
         "empty" => Some(include_str!("../../../templates/empty/contract.yaml").to_string()),
         "wms" => Some(include_str!("../../../templates/wms/contract.yaml").to_string()),
+        "accounting" => Some(include_str!("../../../templates/accounting/contract.yaml").to_string()),
         _ => None,
     })
 }
 
 pub fn template_ids() -> Vec<String> {
-    let mut ids = vec!["crm".to_string(), "empty".to_string(), "wms".to_string()];
+    let mut ids = vec!["accounting".to_string(), "crm".to_string(), "empty".to_string(), "wms".to_string()];
     if let Ok(rd) = std::fs::read_dir("templates") {
         for e in rd.flatten() {
             let id = e.file_name().to_string_lossy().to_string();
@@ -264,6 +277,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(uploadlink::DDL);
     ddl.push_str(connectors::DDL);
     ddl.push_str(connectors::sending::DDL);
+    if db.transactional() && !db.is_postgres() { ddl.push_str(calendars::DDL); }
     ddl.push_str(numbering::DDL);
     ddl.push_str(assets::DDL);
     ddl.push_str(documents::DDL);
@@ -283,7 +297,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     // audit logs from before the client address was recorded
     let _ = db.execute(if db.is_postgres() { "ALTER TABLE _audit ADD COLUMN IF NOT EXISTS ip TEXT" } else { "ALTER TABLE _audit ADD COLUMN ip TEXT" }, params![]);
     documents::migrate(db);
-    connectors::migrate(db);
+    connectors::migrate(db).map_err(|e| format!("schema: {}", e))?;
     connectors::sending::migrate(db);
     push::migrate(db);
     // databases created by an earlier build of automations
@@ -335,16 +349,30 @@ pub fn stored_computed(edef: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Contract checks for `index:` on a computed field.
+/// Contract checks for `index:` and `unique:` on a computed field.
 pub fn stored_computed_errors(ename: &str, edef: &Value, name: &str, cdef: &Value) -> Vec<String> {
+    let mut errs = vec![];
+    match cdef.get("unique") {
+        None | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) if cdef.get("index") != Some(&Value::Bool(true)) => {
+            errs.push(format!("{}.computed.{}.unique: requires `index: true`", ename, name));
+        }
+        Some(Value::Bool(true)) => {}
+        Some(_) => errs.push(format!("{}.computed.{}.unique: must be true or false", ename, name)),
+    }
     let at = format!("{}.computed.{}.index", ename, name);
     match cdef.get("index") {
-        None | Some(Value::Bool(false)) => return vec![],
+        None | Some(Value::Bool(false)) => return errs,
         Some(Value::Bool(true)) => {}
-        Some(_) => return vec![format!("{}: must be true or false", at)],
+        Some(_) => {
+            errs.push(format!("{}: must be true or false", at));
+            return errs;
+        }
     }
-    let Some(src) = cdef.get("expr").and_then(|e| e.as_str()) else { return vec![format!("{}: only a computed field with `expr` can be indexed, not a rollup", at)] };
-    let mut errs = vec![];
+    let Some(src) = cdef.get("expr").and_then(|e| e.as_str()) else {
+        errs.push(format!("{}: only a computed field with `expr` can be indexed, not a rollup", at));
+        return errs;
+    };
     if !matches!(cdef.get("type").and_then(|t| t.as_str()), Some("text" | "email")) {
         errs.push(format!("{}: an indexed computed field must be `type: text` or `type: email`", at));
     }
@@ -365,16 +393,19 @@ pub fn stored_computed_errors(ename: &str, edef: &Value, name: &str, cdef: &Valu
 /// Brings the kept value of each indexed computed field (`stored_computed`) up
 /// to date on records written before it existed or last changed: once per
 /// definition, remembered in `_stored_computed`; and, on every load, on
-/// records that have none (loaded by `keelson import`, which runs no rules). A derived value, like an
-/// index: the records' versions and audit are not touched.
+/// records that have none. Also refresh old copies when enabling uniqueness:
+/// earlier writes could leave a stale value after numbering or an import merge.
+/// The records' versions and audit are not touched.
 pub fn refresh_stored(db: &Connection, contract: &Value) {
     let _ = db.execute_batch("CREATE TABLE IF NOT EXISTS _stored_computed (entity TEXT NOT NULL, field TEXT NOT NULL, expr TEXT NOT NULL, PRIMARY KEY (entity, field))");
     for (ent, edef) in contract.get("entities").and_then(|e| e.as_object()).into_iter().flatten() {
         for f in stored_computed(edef) {
-            let src = edef.pointer(&format!("/computed/{}/expr", f)).and_then(|e| e.as_str()).unwrap_or("").to_string();
+            let def = &edef["computed"][&f];
+            let src = def["expr"].as_str().unwrap_or("");
+            let definition = if def["unique"] == true { format!("unique: {}", src) } else { src.to_string() };
             let done: Option<String> = db.query_row("SELECT expr FROM _stored_computed WHERE entity = ?1 AND field = ?2", params![ent, f], |r| r.get(0)).ok();
-            // the expression unchanged: only records with no kept value (written around the rules, e.g. by `keelson import`), through the index
-            let sql = if done.as_deref() == Some(src.as_str()) {
+            // An unchanged definition only needs to fill missing values, using the index.
+            let sql = if done.as_deref() == Some(definition.as_str()) {
                 format!("SELECT id, data FROM \"{}\" WHERE {} IS NULL", ent, db.data_field(&f))
             } else {
                 format!("SELECT id, data FROM \"{}\"", ent)
@@ -395,9 +426,9 @@ pub fn refresh_stored(db: &Connection, contract: &Value) {
                     ok &= db.execute(&format!("UPDATE \"{}\" SET data = ?1 WHERE id = ?2 AND data = ?3", ent), params![rec.to_string(), id, data]).is_ok();
                 }
             }
-            if ok && done.as_deref() != Some(src.as_str()) {
+            if ok && done.as_deref() != Some(definition.as_str()) {
                 let _ = db.execute("DELETE FROM _stored_computed WHERE entity = ?1 AND field = ?2", params![ent, f]);
-                let _ = db.execute("INSERT INTO _stored_computed (entity, field, expr) VALUES (?1, ?2, ?3)", params![ent, f, src]);
+                let _ = db.execute("INSERT INTO _stored_computed (entity, field, expr) VALUES (?1, ?2, ?3)", params![ent, f, definition]);
             }
         }
     }
@@ -428,7 +459,7 @@ fn check_unique_keys(name: &str, def: &Value) -> Vec<String> {
         for (i, f) in key.iter().enumerate() {
             match def.get("fields").and_then(|x| x.get(f)) {
                 _ if key[..i].contains(f) => errs.push(format!("{}: `{}` is named twice", at, f)),
-                None if def.get("computed").and_then(|x| x.get(f)).is_some() => errs.push(format!("{}: `{}` is computed; only stored fields can be unique", at, f)),
+                None if def.get("computed").and_then(|x| x.get(f)).is_some() => errs.push(format!("{}: `{}` is computed; fields unique together must be declared in `fields`", at, f)),
                 None => errs.push(format!("{}: `{}` is not a field of {}", at, f, name)),
                 Some(d) if d.get("type").and_then(|t| t.as_str()) == Some("file") => errs.push(format!("{}: `{}` is a file field, which cannot be unique", at, f)),
                 Some(_) => {}
@@ -683,30 +714,62 @@ pub fn is_iso_date(s: &str) -> bool {
     d >= 1 && d <= days
 }
 
+/// Work out unique indexed computed fields from the current stored inputs.
+fn refresh_unique_computed(edef: &Value, data: &mut Map<String, Value>) -> std::collections::BTreeSet<String> {
+    let only: std::collections::BTreeSet<_> = stored_computed(edef)
+        .into_iter()
+        .filter(|f| edef["computed"][f]["unique"] == true)
+        .collect();
+    if !only.is_empty() {
+        let mut rec = Value::Object(std::mem::take(data));
+        keelson_engine::Computed::compile_only(edef, &only).apply(edef, &mut rec);
+        let Value::Object(worked) = rec else { unreachable!() };
+        *data = worked;
+    }
+    only
+}
+
 /// Fields marked `unique: true` must not repeat across records of the entity.
-pub fn check_unique(db: &Connection, ent: &str, edef: &Value, data: &Map<String, Value>, own_id: Option<&str>) -> Result<(), ApiErr> {
+pub fn check_unique(db: &Connection, ent: &str, edef: &Value, data: &mut Map<String, Value>, own_id: Option<&str>) -> Result<(), ApiErr> {
+    check_stored_unique(db, ent, edef, data, own_id)?;
+    for name in refresh_unique_computed(edef, data) {
+        if data.get(&name).is_some_and(|v| unique_clash(db, ent, &name, v, own_id)) {
+            let def = &edef["computed"][&name];
+            // The expression can use inputs the caller may not read.
+            return Err((422, "not_unique", format!("{} must be unique: another {} already has the same value", label(&name, def), ent), Some(name)));
+        }
+    }
+    Ok(())
+}
+
+fn unique_clash(db: &Connection, ent: &str, name: &str, v: &Value, own_id: Option<&str>) -> bool {
+    // Text compares on the indexed expression. Other values use typed JSON.
+    let clash: i64 = match v {
+        Value::Null => return false,
+        Value::String(s) if s.is_empty() => return false,
+        Value::String(s) => db.query_row(
+            &format!("SELECT COUNT(*) FROM \"{}\" WHERE {} = ?1 AND id != ?2", ent, db.data_field(name)),
+            params![s, own_id.unwrap_or("")],
+            |r| r.get(0),
+        ),
+        _ => db.query_row(
+            &format!("SELECT COUNT(*) FROM \"{}\" WHERE {} AND id != ?3", ent, db.json_equals("data", 1, 2)),
+            params![db.json_key(name), v.to_string(), own_id.unwrap_or("")],
+            |r| r.get(0),
+        ),
+    }
+    .unwrap_or(0);
+    clash > 0
+}
+
+fn check_stored_unique(db: &Connection, ent: &str, edef: &Value, data: &Map<String, Value>, own_id: Option<&str>) -> Result<(), ApiErr> {
     let Some(fields) = edef.get("fields").and_then(|f| f.as_object()) else { return Ok(()) };
     for (name, def) in fields {
         if !def.get("unique").and_then(|u| u.as_bool()).unwrap_or(false) && !numbering::is_numbered(def) {
             continue;
         }
-        let Some(v) = data.get(name).filter(|v| !v.is_null() && v.as_str() != Some("")) else { continue };
-        // Text values (the usual case: emails, codes, names) compare on the
-        // indexed expression; other values keep the typed JSON comparison.
-        let clash: i64 = match v.as_str() {
-            Some(s) => db.query_row(
-                &format!("SELECT COUNT(*) FROM \"{}\" WHERE {} = ?1 AND id != ?2", ent, db.data_field(name)),
-                params![s, own_id.unwrap_or("")],
-                |r| r.get(0),
-            ),
-            None => db.query_row(
-                &format!("SELECT COUNT(*) FROM \"{}\" WHERE {} AND id != ?3", ent, db.json_equals("data", 1, 2)),
-                params![db.json_key(name), v.to_string(), own_id.unwrap_or("")],
-                |r| r.get(0),
-            ),
-        }
-        .unwrap_or(0);
-        if clash > 0 {
+        let Some(v) = data.get(name) else { continue };
+        if unique_clash(db, ent, name, v, own_id) {
             let next = codes::next_free_note(db, ent, name, def, data);
             return Err((422, "not_unique", format!("{} must be unique: another {} already has {}{}", label(name, def), ent, v, next), Some(name.clone())));
         }
@@ -846,8 +909,15 @@ fn validate_values(edef: &Value, out: &mut Map<String, Value>, required: bool) -
                 }
             }
             "email" => {
-                if !val.as_str().map(|s| is_email(s.trim())).unwrap_or(false) {
-                    return Err((422, "invalid_email", format!("{} must be an email address, such as name@example.com", label(k, fdef)), Some(k.clone())));
+                let joined = fdef.get("from").and_then(Value::as_str).is_some_and(|fact| {
+                    connectors::source_of(edef).and_then(connectors::find).is_some_and(|conn| conn.joined_facts().contains(&fact))
+                });
+                let valid = val.as_str().is_some_and(|s| {
+                    if joined { s.split(',').all(|address| is_email(address.trim())) } else { is_email(s.trim()) }
+                });
+                if !valid {
+                    let expected = if joined { "comma-separated email addresses" } else { "an email address" };
+                    return Err((422, "invalid_email", format!("{} must be {}, such as name@example.com", label(k, fdef), expected), Some(k.clone())));
                 }
             }
             "phone" => {
@@ -964,10 +1034,30 @@ pub fn work_out(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&s
 /// children (or a `where` on them) never reads a child's stale stored total.
 const ROLLUP_DEPTH: usize = 8;
 
+/// All selected rollups over a child group share the same worked records.
+fn rollup_child_inputs<'a>(computed: &'a Map<String, Value>, only: Option<&BTreeSet<String>>, child: &str, via: &str, cdef: &Value) -> (BTreeSet<String>, Vec<&'a str>) {
+    let mut seeds = BTreeSet::new();
+    let mut filters = Vec::new();
+    for (name, def) in computed {
+        if only.is_some_and(|s| !s.contains(name)) || stored_rollups::is_stored(def) { continue; }
+        let Some(r) = def.get("rollup") else { continue };
+        if r["entity"].as_str() != Some(child) || r["via"].as_str() != Some(via) { continue; }
+        seeds.extend([r["field"].as_str(), r["by"].as_str()].into_iter().flatten().map(String::from));
+        if let Some(src) = r["where"].as_str() {
+            filters.push(src);
+            if let Ok(ast) = keelson_expr::parse(src) {
+                seeds.extend(keelson_expr::paths(&ast).into_iter().filter_map(|p| p.into_iter().next()));
+            }
+        }
+    }
+    (listing::computed_closure(cdef, &seeds).0, filters)
+}
+
 #[allow(clippy::too_many_arguments)]
-fn rollups_at(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&str>, rec: &mut Value, depth: usize, link_depth: usize, only: Option<&std::collections::BTreeSet<String>>) {
+fn rollups_at(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&str>, rec: &mut Value, depth: usize, link_depth: usize, only: Option<&BTreeSet<String>>) {
     let contract = loader.contract;
     let Some(computed) = edef.get("computed").and_then(|c| c.as_object()) else { return };
+    let mut groups = HashMap::new();
     for (name, cdef) in computed {
         if only.is_some_and(|s| !s.contains(name)) { continue; }
         let Some(r) = cdef.get("rollup") else { continue };
@@ -983,36 +1073,36 @@ fn rollups_at(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&str
         let via = r.get("via").and_then(|e| e.as_str()).unwrap_or("");
         let op = r.get("op").and_then(|e| e.as_str()).unwrap_or("count");
         let field = r.get("field").and_then(|e| e.as_str()).unwrap_or("");
-        let cdef_child = contract.get("entities").and_then(|e| e.get(child)).cloned().unwrap_or(Value::Null);
         let mut values: Vec<f64> = vec![];
         let mut count = 0usize;
         // `latest` / `earliest`: the child with the greatest / least `by` so far (its `by`, id and `field`)
         let by = r.get("by").and_then(|e| e.as_str()).unwrap_or("");
         let mut pick: Option<(Value, String, Value)> = None;
-        if let (Some(id), false) = (id, cdef_child.is_null()) {
-            let child_computed = keelson_engine::Computed::compile(&cdef_child);
+        if let (Some(id), Some(cdef_child)) = (id, contract["entities"].get(child).filter(|d| !d.is_null())) {
+            let (child_only, filters, child_computed, filter_key) = groups.entry((child, via)).or_insert_with(|| {
+                let (child_only, filters) = rollup_child_inputs(computed, only, child, via, cdef_child);
+                let child_computed = keelson_engine::Computed::compile_only(cdef_child, &child_only);
+                let filter_key: Rc<[String]> = filters.iter().map(|f| (*f).into()).collect();
+                (Rc::new(child_only), filters, child_computed, filter_key)
+            });
             // `where` picks the children that count, e.g. only approved leave
-            let filter_src = r.get("where").and_then(|w| w.as_str());
-            let filter = filter_src.map(keelson_expr::parse);
-            // All rollups over this child group share one worked child, including
-            // the union of lookup paths used by their independent filters.
-            let filters: Vec<&str> = computed.iter().filter(|(n, d)| only.is_none_or(|s| s.contains(*n)) && d.pointer("/rollup/entity").and_then(Value::as_str) == Some(child) && d.pointer("/rollup/via").and_then(Value::as_str) == Some(via)).filter_map(|(_, d)| d.pointer("/rollup/where").and_then(Value::as_str)).collect();
+            let filter = r["where"].as_str().map(keelson_expr::parse);
             for (cid, mut c) in loader.children(child, via, id) {
-                let key = (child.to_string(), cid.clone(), depth, link_depth, filters.join("\n"));
+                let key = (child.to_string(), cid.clone(), depth, link_depth, Rc::clone(filter_key), Rc::clone(child_only));
                 let cached = loader.worked.borrow().get(&key).cloned();
                 if let Some(worked) = cached { c = worked; } else {
                     if depth < ROLLUP_DEPTH {
-                        rollups_at(loader, child, &cdef_child, Some(&cid), &mut c, depth + 1, link_depth, None);
+                        rollups_at(loader, child, cdef_child, Some(&cid), &mut c, depth + 1, link_depth, Some(child_only));
                     }
                     if link_depth < lookups::MAX_DEPTH {
-                        loader.attach_for_all(child, &cdef_child, &mut c, link_depth, &filters);
+                        loader.attach_only(child, cdef_child, &mut c, link_depth, Some(child_only), filters);
                     }
-                    child_computed.apply(&cdef_child, &mut c);
+                    child_computed.apply(cdef_child, &mut c);
                     loader.worked.borrow_mut().insert(key, c.clone());
                 }
                 let counts = match &filter {
                     None => true,
-                    Some(Ok(e)) => keelson_expr::eval(e, &keelson_engine::bindings(&cdef_child, &c)) == Ok(Value::Bool(true)),
+                    Some(Ok(e)) => keelson_expr::eval(e, &keelson_engine::bindings(cdef_child, &c)) == Ok(Value::Bool(true)),
                     Some(Err(_)) => false,
                 };
                 if !counts {
@@ -1650,7 +1740,24 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         // failed write cannot be undone (Cloudflare Worker), a refusal uses none
         check_users(db, edef, &data)?;
         check_refs(db, edef, &data)?;
-        check_unique(db, ent, edef, &data, target.map(|t| t.0))?;
+        let own_id = target.map(|t| t.0);
+        let check_final_unique = |data: &mut Map<String, Value>| {
+            check_unique(db, ent, edef, data, own_id).map_err(|e| {
+                if e.3.as_ref().is_some_and(|f| {
+                    edef["computed"].get(f).is_some() && access::hidden(contract, edef, actor).contains(f)
+                }) {
+                    (e.0, e.1, format!("this change would break a uniqueness rule of {}", ent), None)
+                } else {
+                    e
+                }
+            })
+        };
+        if numbered {
+            // A computed key can depend on the number about to be filled in.
+            check_stored_unique(db, ent, edef, &data, own_id)?;
+        } else {
+            check_final_unique(&mut data)?;
+        }
         let before = if transactional && template_writes {
             Some(documents::templates_before_write(&lookups::Loader::new(db, contract), Some(actor))?)
         } else {
@@ -1660,7 +1767,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
             let mut shown = data.clone();
             if numbered {
                 numbering::preview(db, contract, ent, edef, creating, mv.as_ref(), &mut shown)?;
-                check_unique(db, ent, edef, &shown, target.map(|t| t.0))?;
+                check_final_unique(&mut shown)?;
             }
             // The pending loader projects the kept totals too. A refusal here
             // changes neither a total nor a sequence on the Worker.
@@ -1675,7 +1782,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         }
         if numbered {
             numbering::assign(db, contract, ent, edef, creating, mv.as_ref(), &mut data)?;
-            check_unique(db, ent, edef, &data, target.map(|t| t.0))?;
+            check_final_unique(&mut data)?;
         }
         if !transactional && freezing && !parts::deferring() {
             let rec = (template_writes || conditional_freeze).then(|| pending(&data));
@@ -1953,8 +2060,7 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                 if !access::can(db, contract, edef, actor, "delete", &cur) {
                     return Err(denied(&format!("delete this {}", ent)));
                 }
-                // removed at the source is kept and flagged, never deleted
-                connectors::check_delete(ent, edef)?;
+                connectors::check_delete(ent, edef, actor)?;
                 check_locked(ent, edef, &cur)?;
                 parts::before_write(db, contract, actor, ent, edef, id, Some(&cur), None)?;
                 db.transaction(|| {
@@ -2030,8 +2136,20 @@ pub fn need(actor: &Actor, scope: Scope) -> Result<(), ApiErr> {
     }
 }
 
+fn need_people_owner(actor: &Actor) -> Result<(), ApiErr> {
+    need(actor, Scope::Owner)?;
+    if actor.key {
+        return Err((403, "screen_only", "people and their access can only be changed by a signed-in owner on the screen, not with an API key".into(), None));
+    }
+    Ok(())
+}
+
 /// Every surface (REST, MCP, UI) goes through here: one place for scopes.
 pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str) -> Result<(u16, Value), ApiErr> {
+    route_with_write_gate(app, actor, method, path, body, None)
+}
+
+fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str, write_gate: Option<WriteGate<'_>>) -> Result<(u16, Value), ApiErr> {
     let full = path;
     let path = path.split('?').next().unwrap_or(path);
     let segs: Vec<String> = path.trim_matches('/').split('/').map(path_decode).collect();
@@ -2053,7 +2171,13 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         // answered by http.rs, only for an admin's UI session on this machine (remote_access.rs).
         ("GET", ["remote-access"]) => Ok((200, remote_access::status(actor, false).map_err(|(c, code, m)| (c, code, m, None))?)),
         (_, ["remote-access", ..]) => Err((403, "local_only", remote_access::LOCAL_ONLY.to_string(), None)),
+        (method, ["calendars", rest @ ..]) => {
+            let query = full.split_once('?').map(|(_, query)| query).unwrap_or("");
+            Ok((200, calendars::service::route(app, actor, method, rest, query, body)?))
+        }
         // ---- connectors: the native host's settings, status and sync (connectors/service.rs)
+        (method, ["connectors", "personal-sending", rest @ ..]) =>
+            Ok((200, connectors::service::personal_sending(app, actor, method, rest, body).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("GET", ["connectors", ent, "sends"]) => Ok((200, connectors::sending::list(app, actor, ent, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
         ("GET", ["connectors"]) => Ok((200, connectors::service::status(actor, app).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("GET", ["connectors", "jobs"]) => Ok((200, connectors::service::jobs(actor, app).map_err(|(c, code, m)| (c, code, m, None))?)),
@@ -2068,6 +2192,14 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         }
         ("POST", ["connectors", ent, action @ ("check" | "sync" | "reread")]) => Ok((200, connectors::service::call(actor, &app.contract, action, Some(ent), &Value::Object(parse_body(if body.trim().is_empty() { "{}" } else { body })?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("GET", ["backups"]) => Ok((200, backups::call(actor, "status", &Value::Null).map_err(|(c, code, m)| (c, code, m, None))?)),
+        ("GET", ["performance"]) => {
+            let mut args = Map::new();
+            let query = full.split_once('?').map(|(_, q)| q).unwrap_or_default();
+            for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+                args.entry(key.into_owned()).or_insert_with(|| Value::String(value.into_owned()));
+            }
+            Ok((200, performance::status(actor, &Value::Object(args), &app.contract)?))
+        }
         ("PUT", ["backups", "settings"]) => Ok((200, backups::call(actor, "settings", &Value::Object(parse_body(body)?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("POST", ["backups", action @ ("run" | "check")]) => Ok((200, backups::call(actor, action, &Value::Object(parse_body(body)?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("POST", ["backups", "r2", action @ ("verify" | "buckets" | "create-bucket")]) => Ok((200, backups::call(actor, action, &Value::Object(parse_body(body)?)).map_err(|(c, code, m)| (c, code, m, None))?)),
@@ -2076,8 +2208,10 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         ("POST", ["backups", "cloudflare", action @ ("start" | "finish" | "disconnect")]) => Ok((200, backups::call(actor, &format!("cloudflare-{action}"), &Value::Object(parse_body(if body.trim().is_empty() { "{}" } else { body })?)).map_err(|(c, code, m)| (c, code, m, None))?)),
         // ---- notifications: the person's own list, and their browsers for Web Push (push.rs)
         ("GET", ["notifications"]) => Ok((200, push::list(&app.db, actor, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
+        ("POST", ["notifications", "read"]) => Ok((200, push::mark_read_many(&app.db, actor, &push::parse_ids(&parse_body(body)?)?)?)),
         ("POST", ["notifications", "read-all"]) => Ok((200, push::mark_read(&app.db, actor, None)?)),
         ("POST", ["notifications", id, "read"]) => Ok((200, push::mark_read(&app.db, actor, Some(id))?)),
+        ("POST", ["notifications", "clear"]) => Ok((200, push::clear_many(&app.db, actor, &push::parse_ids(&parse_body(body)?)?)?)),
         ("POST", ["notifications", "clear-read"]) => Ok((200, push::clear(&app.db, actor, None)?)),
         ("POST", ["notifications", id, "clear"]) => Ok((200, push::clear(&app.db, actor, Some(id))?)),
         ("GET", ["push", "key"]) => Ok((200, push::key_info(&app.db, actor))),
@@ -2109,7 +2243,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((200, json!({ "items": items })))
         }
         ("POST", ["users"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let b = parse_body(body)?;
             let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
             let role = Scope::parse(b.get("role").and_then(|v| v.as_str()).unwrap_or("use")).ok_or((422, "invalid_role", "role must be use, build or owner".to_string(), Some("role".to_string())))?;
@@ -2118,13 +2252,13 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((201, json!({"name": name, "role": role.as_str()})))
         }
         ("DELETE", ["users", name]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             users::remove(&app.db, name).map_err(|e| (422, "cannot_remove", e, None))?;
             audit(&app.db, "_user", name, "remove");
             Ok((200, json!({"removed": name})))
         }
         ("POST", ["users", name, "role"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let b = parse_body(body)?;
             let role = Scope::parse(b.get("role").and_then(|v| v.as_str()).unwrap_or("")).ok_or((422, "invalid_role", "role must be use, build or owner".to_string(), Some("role".to_string())))?;
             users::set_role(&app.db, name, role).map_err(|e| (422, "cannot_change", e, None))?;
@@ -2132,7 +2266,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((200, json!({"name": name, "role": role.as_str()})))
         }
         ("POST", ["users", name, "roles"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let roles = roles_from(&app.contract, &parse_body(body)?)?;
             users::set_roles(&app.db, name, &roles).map_err(|e| (404, "not_found", e, None))?;
             audit(&app.db, "_user", name, &format!("set roles [{}]", roles.join(", ")));
@@ -2140,6 +2274,12 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         }
         // names only, so a person field can offer a list of colleagues
         ("GET", ["people"]) => Ok((200, json!({"items": users::list(&app.db).into_iter().map(|u| json!({"name": u.0})).collect::<Vec<_>>()}))),
+        ("GET", ["workflows"]) => {
+            need(actor, Scope::Build)?;
+            let mut graph = workflows::workflow_graph(&app.contract);
+            graph["version"] = json!(changes::current_version(&app.db));
+            Ok((200, graph))
+        }
         // ---- automations: their runs, "Run again" and the pause switch (outside the contract)
         ("GET", ["automations"]) => {
             need(actor, Scope::Build)?;
@@ -2243,7 +2383,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             Ok((200, access::summary(&app.contract)))
         }
         ("POST", ["users", name, "password"]) => {
-            need(actor, Scope::Owner)?;
+            need_people_owner(actor)?;
             let b = parse_body(body)?;
             users::set_password(&app.db, name, b.get("password").and_then(|v| v.as_str()).unwrap_or("")).map_err(|e| (422, "invalid_password", e, Some("password".to_string())))?;
             audit(&app.db, "_user", name, "reset password");
@@ -2299,6 +2439,10 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
         ("GET", ["documents", rest @ ..]) => Ok((200, documents::route(app, actor, rest, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
         ("GET", ["meta"]) => {
             let mut m = access::contract_for(&app.contract, actor);
+            if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
+                entities.values().any(|e| e.get("calendar_push").is_some())) {
+                m["has_calendar_push"] = json!(true);
+            }
             // templates and layouts stay out of /meta: a screen needs a document's name and title, not how it is drawn
             for (name, e) in m.get_mut("entities").and_then(|e| e.as_object_mut()).into_iter().flatten() {
                 if connectors::sending::connector_of(&app.contract["entities"][name]).is_some() {
@@ -2394,7 +2538,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &str, body: &str)
             }
             let b = parse_body(body)?;
             let surface = CTX.with(|c| c.borrow().1.clone());
-            let chg = changes::propose_request(&app.db, &app.contract, &b, actor, &surface)?;
+            let chg = changes::propose_request(&app.db, &app.contract, &b, actor, &surface, write_gate)?;
             Ok((201, chg))
         }
         ("GET", ["changes", id]) => {
@@ -2443,6 +2587,7 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/assets/template-crm.jpg" =>Some(("image/jpeg", include_bytes!("../../../ui/assets/template-crm.jpg"))),
         "/assets/template-empty.jpg" => Some(("image/jpeg", include_bytes!("../../../ui/assets/template-empty.jpg"))),
         "/assets/template-wms.jpg" => Some(("image/jpeg", include_bytes!("../../../ui/assets/template-wms.jpg"))),
+        "/assets/template-accounting.jpg" => Some(("image/jpeg", include_bytes!("../../../ui/assets/template-accounting.jpg"))),
         // pdf.js (vendor/pdfjs), loaded by the screen's PDF viewer only when a PDF is opened;
         // the version is in the path, so a new one is fetched at once
         "/assets/pdfjs-5.7.284/pdf.min.mjs" => Some(("text/javascript", include_bytes!("../../../vendor/pdfjs/pdf.min.mjs"))),
@@ -2544,7 +2689,8 @@ mod field_type_tests {
         assert!(check_contract(&c).is_empty(), "{:?}", check_contract(&c));
         assert_eq!(c["entities"]["Contact"]["fields"]["email"]["type"], "email");
         assert_eq!(c["entities"]["Company"]["fields"]["website"]["type"], "url");
-        assert_eq!(template_list()["items"][0]["version"], "1.1.0");
+        let items = template_list()["items"].as_array().unwrap().clone();
+        assert_eq!(items.iter().find(|t| t["id"] == "crm").unwrap()["version"], "1.1.0");
     }
 }
 

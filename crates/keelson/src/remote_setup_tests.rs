@@ -1,6 +1,6 @@
 //! Remote access managed by the server: who may change it (only an admin's own
-//! UI session over a direct connection from this machine), the status for
-//! admins (REST, MCP), the settings file, the Cloudflare setup against a fake
+//! UI session over a direct connection from this machine), the full and limited
+//! status (REST, MCP), the settings file, the Cloudflare setup against a fake
 //! API (never the real one) and a fake cloudflared, and that no token is ever
 //! returned or logged.
 use crate::remote_access::{self as ra, Manager, Owned, Paths, Settings, SignIn, Transport, Zone};
@@ -33,11 +33,12 @@ fn tmp(name: &str) -> PathBuf {
 struct Fake {
     calls: Mutex<Vec<String>>,
     overridden: Option<String>,
+    status: Option<Value>,
 }
 
 impl Host for Fake {
     fn status(&self) -> Value {
-        json!({"available": true, "mode": "off", "source": "none"})
+        self.status.clone().unwrap_or_else(|| json!({"available": true, "mode": "off", "source": "none"}))
     }
     fn overridden_by(&self) -> Option<String> {
         self.overridden.clone()
@@ -88,8 +89,8 @@ fn setup(dev: bool, overridden: Option<&str>) -> T {
     let db = crate::open_db(":memory:").unwrap();
     let contract = changes::parse_and_check("app: { name: t }\nentities:\n  Note:\n    fields:\n      title: { type: text }\n").unwrap();
     keelson_core::ensure_tables(&db, &contract).unwrap();
-    users::create_first_admin(&db, "aisha", "aisha long password").unwrap();
-    users::create(&db, "bob", "bob long password 1", Scope::Build).unwrap();
+    users::create_first_admin(&db, "test-owner", "test-owner long password").unwrap();
+    users::create(&db, "test-builder", "test-builder long password 1", Scope::Build).unwrap();
     let owner_key = auth::create(&db, "ops", Scope::Owner, &[]).unwrap();
     let builder_key = auth::create(&db, "ai", Scope::Build, &[]).unwrap();
     let app = App { db, contract, contract_path: String::new(), throttle: Throttle::default(), files: None };
@@ -97,8 +98,8 @@ fn setup(dev: bool, overridden: Option<&str>) -> T {
     s.trust_proxy = true;
     let host = Arc::new(Fake { overridden: overridden.map(String::from), ..Fake::default() });
     s.remote_access = Some(host.clone());
-    let owner_cookie = cookie_of(&mut s, "aisha", "aisha long password");
-    let builder_cookie = cookie_of(&mut s, "bob", "bob long password 1");
+    let owner_cookie = cookie_of(&mut s, "test-owner", "test-owner long password");
+    let builder_cookie = cookie_of(&mut s, "test-builder", "test-builder long password 1");
     T { s, host, owner_cookie, builder_cookie, owner_key, builder_key }
 }
 
@@ -114,11 +115,11 @@ fn only_an_admin_on_this_machine_can_change_remote_access() {
     let c = t.owner_cookie.clone();
     let ok = send(&mut t.s, "POST", "/api/v1/remote-access/quick", "{}", "127.0.0.1", &[LOCAL, ("Cookie", &c)]);
     assert_eq!(ok.status, 200, "{}", String::from_utf8_lossy(&ok.body));
-    assert_eq!(calls(&t), ["quick by aisha"]);
+    assert_eq!(calls(&t), ["quick by test-owner"]);
     let st = send(&mut t.s, "GET", "/api/v1/remote-access", "", "127.0.0.1", &[LOCAL, ("Cookie", &c)]);
     assert_eq!(body(&st)["can_change"], true);
     // the change is in the audit log, as an action only
-    let n: i64 = t.s.app.db.query_row("SELECT COUNT(*) FROM _audit WHERE entity = '_remote_access' AND action LIKE 'remote access: turn on a quick%' AND actor = 'aisha'", keelson_core::params![], |r| r.get(0)).unwrap();
+    let n: i64 = t.s.app.db.query_row("SELECT COUNT(*) FROM _audit WHERE entity = '_remote_access' AND action LIKE 'remote access: turn on a quick%' AND actor = 'test-owner'", keelson_core::params![], |r| r.get(0)).unwrap();
     assert_eq!(n, 1);
 
     let (ok_key, b_key, bc) = (format!("Bearer {}", t.owner_key), format!("Bearer {}", t.builder_key), t.builder_cookie.clone());
@@ -146,11 +147,14 @@ fn only_an_admin_on_this_machine_can_change_remote_access() {
         for action in ["login", "named", "quick", "off", "token"] {
             let r = send(&mut t.s, "POST", &format!("/api/v1/remote-access/{}", action), r#"{"token":"x","hostname":"a.example.com"}"#, peer, headers);
             assert_eq!(r.status, *status, "{} / {}: {}", what, action, String::from_utf8_lossy(&r.body));
+            if *what == "builder session" {
+                assert_eq!(body(&r)["error"]["code"], "forbidden", "{action}");
+            }
         }
         let r = send(&mut t.s, "GET", "/api/v1/remote-access/login", "", peer, headers);
         assert!(r.status == *status || (*status == 403 && r.status == 403), "{} GET login: {}", what, r.status);
     }
-    assert_eq!(calls(&t), ["quick by aisha"], "no refused request reached the host");
+    assert_eq!(calls(&t), ["quick by test-owner"], "no refused request reached the host");
     // the status through the tunnel: readable by the admin, can_change false
     let r = send(&mut t.s, "GET", "/api/v1/remote-access", "", "127.0.0.1", &[("Host", "crm.example.com"), ("Cookie", &c), ("Cf-Connecting-Ip", "203.0.113.9")]);
     assert_eq!(r.status, 200);
@@ -159,11 +163,40 @@ fn only_an_admin_on_this_machine_can_change_remote_access() {
     // an owner key reads it too, and may not change it
     let r = send(&mut t.s, "GET", "/api/v1/remote-access", "", "127.0.0.1", &[LOCAL, ("Authorization", &ok_key)]);
     assert_eq!((r.status, body(&r)["can_change"].clone()), (200, json!(false)));
-    // not an admin: not even the status
-    let r = send(&mut t.s, "GET", "/api/v1/remote-access", "", "127.0.0.1", &[LOCAL, ("Cookie", &bc)]);
+}
+
+#[test]
+fn remote_access_status_depends_on_who_is_signed_in() {
+    let mut t = setup(false, None);
+    let full = json!({
+        "available": true, "mode": "named", "public_url": "https://crm.example.com", "running": true,
+        "connected": true, "healthy": true, "last_error": "previous error", "problem": "setup detail",
+        "pid": 123, "restarts": 2, "last_restart": "2026-01-01T00:00:00Z", "source": "settings",
+        "settings_file": "remote-access/remote-access.json", "updated_by": "test-owner", "port": 8080,
+        "tunnel_id": TUNNEL_ID, "tunnel_name": "keelson",
+    });
+    t.s.remote_access = Some(Arc::new(Fake { status: Some(full.clone()), ..Fake::default() }));
+    let get = |s: &mut Server, credential| send(s, "GET", "/api/v1/remote-access", "", "127.0.0.1", &[LOCAL, credential]);
+    let r = get(&mut t.s, ("Cookie", &t.builder_cookie));
+    assert_eq!(r.status, 200);
+    assert_eq!(body(&r), json!({
+        "mode": "named", "public_url": "https://crm.example.com", "mcp_url": "https://crm.example.com/mcp",
+        "connected": true, "healthy": true, "can_change": false, "limited": true,
+        "note": "The public address is for connecting an AI client. Only the owner manages remote access.",
+    }));
+
+    let r = get(&mut t.s, ("Cookie", &t.owner_cookie));
+    assert_eq!(r.status, 200);
+    let mut status = body(&r);
+    let fields = status.as_object_mut().unwrap();
+    assert_eq!(fields.remove("can_change"), Some(json!(true)));
+    assert!(fields.remove("gate").unwrap().is_object());
+    assert_eq!(status, full);
+
+    let key = format!("Bearer {}", t.builder_key);
+    let r = get(&mut t.s, ("Authorization", &key));
     assert_eq!(r.status, 403);
-    let r = send(&mut t.s, "GET", "/api/v1/remote-access", "", "127.0.0.1", &[LOCAL, ("Authorization", &b_key)]);
-    assert_eq!(r.status, 403);
+    assert_eq!(body(&r)["error"]["code"], "forbidden");
 }
 
 #[test]
@@ -202,10 +235,22 @@ fn mcp_reads_the_status_and_cannot_change_it() {
     assert_eq!(r["result"]["isError"], false, "{}", r);
     let st: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!((st["mode"].clone(), st["can_change"].clone()), (json!("off"), json!(false)));
-    // a builder's client does not see it
+    // a builder API key does not see it
     assert!(!names(&mcp(&mut t, &b_key, json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}))).iter().any(|n| n.contains("remote")));
     let r = mcp(&mut t, &b_key, json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "remote_access_status", "arguments": {}}}));
     assert!(r["error"].is_object(), "{}", r);
+    // a builder's connected AI client reads the same limited status as the UI
+    use sha2::{Digest, Sha256};
+    let token = "kat_remote_builder";
+    let hash = crate::backup::hex(&Sha256::digest(token.as_bytes()));
+    t.s.app.db.execute("INSERT INTO _oauth_tokens (hash, kind, client_id, actor, scope, expires) VALUES (?1, 'access', 'test', 'test-builder', 'build', ?2)", keelson_core::params![hash, (ra::now_ms()/1000 + 3600) as i64]).unwrap();
+    let r = mcp(&mut t, &format!("Bearer {token}"), json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "remote_access_status", "arguments": {}}}));
+    assert_eq!(r["result"]["isError"], false, "{}", r);
+    let st: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let r = send(&mut t.s, "GET", "/api/v1/remote-access", "", "127.0.0.1", &[LOCAL, ("Cookie", &t.builder_cookie)]);
+    assert_eq!(st, body(&r));
+    assert_eq!(st["limited"], true);
+    assert_eq!((st["public_url"].clone(), st["mcp_url"].clone()), (Value::Null, Value::Null));
     // no change through the core router either (what MCP and batch use)
     let actor = auth::Actor { via: keelson_core::auth::Via::Api, client: Some("ops".into()), owner: None, name: "ops".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: true };
     for (m, p) in [("POST", "/api/v1/remote-access/quick"), ("POST", "/api/v1/remote-access/off"), ("GET", "/api/v1/remote-access/login")] {
@@ -222,7 +267,7 @@ fn settings_file_is_private_and_the_token_never_shows() {
     ra::capture_logs();
     let d = tmp("settings");
     let p = Paths { dir: d.clone() };
-    let s = Settings { mode: "off".into(), ..Settings::default() }.with_token(TOKEN, Some("crm.example.com".into()), "aisha").unwrap();
+    let s = Settings { mode: "off".into(), ..Settings::default() }.with_token(TOKEN, Some("crm.example.com".into()), "test-owner").unwrap();
     s.save(&p.settings()).unwrap();
     #[cfg(unix)]
     {
@@ -682,15 +727,14 @@ fn remote_gate_notes_ai_clients_past_the_gate() {
     }
 }
 
-/// `gate` is part of the remote-access status, so only those who see that status
-/// see it: an admin (session, admin key, admin's AI client), not a builder.
+/// `gate` is part of the full remote-access status for admins.
 #[test]
 fn remote_gate_only_for_who_sees_remote_access_status() {
     let mut t = setup(false, None);
     let (bc, bk, ok) = (t.builder_cookie.clone(), format!("Bearer {}", t.builder_key), format!("Bearer {}", t.owner_key));
     let r = send(&mut t.s, "GET", "/api/v1/remote-access", "", "127.0.0.1", &[PUBLIC, VIA_TUNNEL, ("Cookie", &bc)]);
-    assert_eq!(r.status, 403);
-    assert!(body(&r)["gate"].is_null());
+    assert_eq!(r.status, 200);
+    assert!(body(&r).get("gate").is_none());
     let r = send(&mut t.s, "GET", "/api/v1/remote-access", "", "127.0.0.1", &[LOCAL, ("Authorization", &bk)]);
     assert_eq!(r.status, 403);
     assert!(!String::from_utf8_lossy(&r.body).contains("gate"));
@@ -1080,7 +1124,7 @@ fn remote_oauth_and_cross_site_changes_are_refused() {
     let mut t = setup(false, None);
     let token = "kat_remote_regression";
     let hash = crate::backup::hex(&Sha256::digest(token.as_bytes()));
-    t.s.app.db.execute("INSERT INTO _oauth_tokens (hash, kind, client_id, actor, scope, expires) VALUES (?1, 'access', 'test', 'aisha', 'owner', ?2)", keelson_core::params![hash, (ra::now_ms()/1000 + 3600) as i64]).unwrap();
+    t.s.app.db.execute("INSERT INTO _oauth_tokens (hash, kind, client_id, actor, scope, expires) VALUES (?1, 'access', 'test', 'test-owner', 'owner', ?2)", keelson_core::params![hash, (ra::now_ms()/1000 + 3600) as i64]).unwrap();
     assert!(keelson_core::oauth::lookup(&t.s.app.db, token).is_some());
     let bearer = format!("Bearer {token}");
     let c = t.owner_cookie.clone();

@@ -634,7 +634,7 @@ fn check_cap(total: usize) -> Result<(), ApiErr> {
     Ok(())
 }
 
-fn calendar_date(value: &Value, key: &str) -> Result<i64, ApiErr> {
+pub(crate) fn calendar_date(value: &Value, key: &str) -> Result<i64, ApiErr> {
     use keelson_expr::time::days_from_civil;
     let date = value
         .as_str()

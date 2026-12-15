@@ -211,14 +211,14 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
         } else { raw_page.as_deref().unwrap_or(items).to_vec() };
         if exact.is_none() && !only.is_empty() { for r in &raw { loader.know_stored(ent, r); } }
         loader.prefetch_rollups(ent, edef, &ids, Some(&only), 0);
-        if reads_links { loader.prefetch_links(ent, edef, &raw); }
+        if reads_links { loader.prefetch_links_for(ent, edef, &raw, Some(&only), &[]); }
         Ok(())
     };
     let finish = |loader: &lookups::Loader, rec: Value| -> Value {
         let mut rec = rec;
         let id = rec.get("id").and_then(|i| i.as_str()).map(|s| s.to_string());
         rollups_at(loader, ent, edef, id.as_deref(), &mut rec, 0, 0, Some(&only));
-        if reads_links { loader.attach(ent, edef, &mut rec, 0); }
+        if reads_links { loader.attach_only(ent, edef, &mut rec, 0, Some(&only), &[]); }
         computed.apply(edef, &mut rec);
         let mut r = visible(edef, rec);
         access::strip(&mut r, &hide);
@@ -241,7 +241,7 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
             let ids: Vec<String> = batch.iter().filter_map(|r| r["id"].as_str().map(String::from)).collect();
             for r in &batch { batch_loader.know_stored(ent, r); }
             batch_loader.prefetch_rollups(ent, edef, &ids, Some(&only), 0);
-            if reads_links { batch_loader.prefetch_links(ent, edef, &batch); }
+            if reads_links { batch_loader.prefetch_links_for(ent, edef, &batch, Some(&only), &[]); }
             output.extend(batch.into_iter().map(|r| finish(&batch_loader, r)));
         }
         output
@@ -311,7 +311,7 @@ pub fn get_one_shown(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: 
     let mut r = rec;
     let id = r.get("id").and_then(Value::as_str).map(String::from);
     rollups_at(&loader, ent, edef, id.as_deref(), &mut r, 0, 0, Some(&only));
-    if reads_links { loader.attach(ent, edef, &mut r, 0); }
+    if reads_links { loader.attach_only(ent, edef, &mut r, 0, Some(&only), &[]); }
     keelson_engine::Computed::compile_only(edef, &only).apply(edef, &mut r);
     let mut r = visible(edef, r);
     access::strip(&mut r, &access::hidden(contract, edef, actor));
@@ -460,6 +460,11 @@ pub(crate) fn matches_filter(edef: &Value, key: &str, v: &str, r: &Value) -> boo
         _ => match value {
             Value::String(s) => s == v,
             Value::Null => v.is_empty(),
+            Value::Number(n) if matches!(filter_type(edef, field), "number" | "money") => {
+                v.parse::<serde_json::Number>().is_ok_and(|v| {
+                    n == &v || (n.is_f64() || v.is_f64()) && n.as_f64() == v.as_f64()
+                })
+            }
             #[allow(clippy::cmp_owned)] // Compare with the JSON spelling of mixed stored kinds.
             other => other.to_string() == v,
         }

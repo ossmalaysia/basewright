@@ -76,7 +76,7 @@ test('document picker prefers in-use, then valid, and shows every validation err
   const f = fixture([broken, doc, used]);
   assert.equal(f.context.preferredTemplateDocument([broken, doc]), doc);
   assert.equal(f.context.preferredTemplateDocument([broken]), broken);
-  const preview = f.context.templatePreview('Pattern', {id: 'draft'}, []);
+  const preview = f.context.templatePreview('Pattern', {id: 'draft'});
   await preview.load();
   assert.equal(f.selector.args.value, '["Notice","used"]');
   assert.match(visibleText(preview.card), /Preview record/);
@@ -92,8 +92,7 @@ test('document picker prefers in-use, then valid, and shows every validation err
 
 test('record search and comparison use the saved template id and restore the session choice', async () => {
   const f = fixture([doc], 'earlier');
-  const input = {...node('textarea'), value: 'layout: []'};
-  const preview = f.context.templatePreview('Pattern', {id: 'draft&1'}, [[input, input.value]]);
+  const preview = f.context.templatePreview('Pattern', {id: 'draft&1'});
   await preview.load();
   assert.equal(f.picker.value, 'earlier');
   assert.equal(f.selector, undefined);
@@ -104,8 +103,7 @@ test('record search and comparison use the saved template id and restore the ses
   assert.ok(f.requests.some(([, path]) => path.includes('q=latest') && path.includes('sort=-created_at')));
   f.picker.onChange('recent');
   assert.equal(f.storage.get(f.recordKey), 'recent');
-  input.value = 'unsaved text';
-  input.input();
+  preview.setDirty(true);
   assert.match(visibleText(preview.card), /Preview shows the saved text/);
   f.buttons['Compare with the one in use'].onClick();
   assert.deepEqual(f.pdfs.slice(-2).map(x => x.url), [
@@ -114,11 +112,13 @@ test('record search and comparison use the saved template id and restore the ses
   ]);
   await f.buttons['Refresh preview'].onClick();
   assert.ok(f.requests.every(([method, path]) => method === 'GET' && !path.includes('unsaved')));
+  preview.setDirty(false);
+  assert.doesNotMatch(visibleText(preview.card), /Preview shows the saved text/);
 });
 
 test('an answer that cannot be told (null) shows no use chip and no layout error, and still previews', async () => {
   const f = fixture([{...doc, in_use: null, valid: null}]);
-  const preview = f.context.templatePreview('Pattern', {id: 'draft'}, []);
+  const preview = f.context.templatePreview('Pattern', {id: 'draft'});
   await preview.load();
   assert.equal(f.chips.length, 0);
   assert.doesNotMatch(visibleText(preview.card), /Layout needs changes/);
@@ -127,7 +127,7 @@ test('an answer that cannot be told (null) shows no use chip and no layout error
 
 test('the preview picker distinguishes an empty entity from a cleared selection', async () => {
   const empty = fixture([{...doc, title: 'Workshop notice'}], undefined, []);
-  const preview = empty.context.templatePreview('Pattern', {id: 'draft'}, []);
+  const preview = empty.context.templatePreview('Pattern', {id: 'draft'});
   await preview.load();
   assert.equal(empty.picker.placeholder, 'Choose a record');
   assert.equal(empty.picker.value, '');
@@ -137,7 +137,7 @@ test('the preview picker distinguishes an empty entity from a cleared selection'
   assert.equal(empty.chips.at(-1).dot, true);
 
   const populated = fixture([doc]);
-  const populatedPreview = populated.context.templatePreview('Pattern', {id: 'draft'}, []);
+  const populatedPreview = populated.context.templatePreview('Pattern', {id: 'draft'});
   await populatedPreview.load();
   populated.picker.onChange('');
   assert.match(visibleText(populatedPreview.card), /Choose a record to preview\./);

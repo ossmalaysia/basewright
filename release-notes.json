@@ -3,20 +3,34 @@
   "releases": [
     {
       "version": "0.0.14",
-      "date": "2026-12-13",
+      "date": "2026-12-16",
       "summary": "Edit and preview document layouts on records, richer multi-page documents, warehouse transfers and picks that post their own stock movements, and updated libraries.",
       "changes": [
-        "**Warehouse template**: confirming a transfer or a pick now posts its stock movements itself, in one step on the built-in screen too, and nobody can post them by hand. Before, someone could post only one side of a transfer and leave or cancel it, so stock appeared or disappeared. Stock can be received only after **Start receiving**. An app already made from the template keeps its own contract: propose the same changes there.",
         "**Record-backed layouts**: `layout_from` selects a saved layout with a contract fallback. Preview the saved layout on a record and compare it with the one in use. A document's `when` controls when a draft is available or a version is issued, while kept versions remain available to permitted readers.",
         "**Document layout options** include running headers and footers, filtered and shaded table rows, accounting money, subtotals after a group, bullet lists, justified and italic text, and individually styled box entries.",
         "**Create and automate**: `fill_from` fills blank text from a linked record on create, with an optional condition. Automation loops can reach peers that share a field value with the triggering record using `for_each.same`.",
+        "**Warehouse template**: confirming a transfer or a pick now posts its stock movements itself, in one step on the built-in screen too, and nobody can post them by hand. Before, someone could post only one side of a transfer and leave or cancel it, so stock appeared or disappeared. Stock can be received only after **Start receiving**. An app already made from the template keeps its own contract: propose the same changes there.",
+        "**Calendar push**: an entity's `calendar_push` sends its records to an outside calendar as events, Microsoft 365 first, with invitations for an `attendee`, times in the app's time zone, and a review screen for events changed by hand. See `docs/calendars.md`.",
+        "**Performance page** for admins: the slowest calls and screens, split into network, server and drawing time, with P50, P95 and Max, sortable columns and the same period choice as Summaries.",
+        "**Summaries period presets**: Last 7 days, Last 30 days, This month, Last month, This quarter, This year or custom dates.",
+        "**Record page**: view and edit on one live page; on a phone a field opens in a pop-up editor, and wide screens lay out Details in columns.",
+        "**Notifications**: a group opens at once and is marked read in one call; a device that was off no longer shows again what was read elsewhere.",
+        "**Automations**: failed runs come first and rules are a short searchable list; a run that moves its own date no longer loops, and saves are let in while the runner works.",
+        "`unique: true` works on an indexed computed field. Lists work out only the line fields a total needs.",
+        "**API keys cannot create or change people.** Adding, removing or resetting a person and changing their access is done on the screen.",
+        "**Mail**: one record per email reached through several mailboxes, matched on sender, time, subject and attachments. Each mailbox has its own folders and a **Keep only mail with known contacts** switch; the contract's `source.known` names the records to match and an optional `label` for the wording.",
+        "**Sending as yourself**: `send.for` names a user field only the system can write, and each person can connect their own Microsoft 365 mailbox to send the emails they own. An API key never sends through its creator's personal connection.",
+        "**Remote access** shows a read-only page to every signed-in person: the addresses and health, never tokens or secrets.",
+        "**Narrower record pickers**: a `ref` field's `filter_by` lists only matching records, by another field of the same record (`filter_by: { company: company }`, following unsaved edits) or by a fixed value (`filter_by: { active: true }`, `{ value: \"OPEN\" }` for text). A picked record that no longer matches stays shown. It is a picker aid, not a write check.",
+        "**Contract change checks** now let other saves proceed while validations and proposals run impact reports and contract tests.",
+        "**Backups over 300 MB with a Cloudflare sign-in**: the Cloudflare REST API takes at most 300 MB per object, so bigger backups failed. Archives over 100 MB now upload as numbered parts with a marker written last; listing, restore, retention and delete treat a complete set as one backup, and incomplete uploads are hidden and cleaned up. The Backups page shows one alert in the Status card with the fixed reason, instead of two.",
         "Updated libraries: SQLite access (`rusqlite` 0.43), password and token hashing (`sha2` 0.11, `pbkdf2` 0.13) and the Windows service (`windows-service` 0.8.1). Stored passwords, sessions and API keys keep working."
       ]
     },
     {
       "version": "0.0.13",
       "date": "2026-12-13",
-      "summary": "Screens that update by themselves, links that open in the installed app, and AI agents that give new fields a proper type.",
+      "summary": "Screens that update by themselves, links that open in the installed app, an accounting template, and AI agents that give new fields a proper type.",
       "changes": [
         "**Open screens update by themselves.** A change made by anyone, on the screen or over the API or MCP, shows on an open list, Approvals, Summaries or Notifications without a refresh. An open record shows \"This record has new information\" with a **Load latest** button, and a form being edited keeps what was typed. New endpoints: `GET /api/v1/live` and `GET /api/v1/live/stream` (server-sent events). If the stream is blocked, and on the Cloudflare Worker, pages check every few seconds instead.",
         "API keys can no longer mark or clear a person's notifications.",
@@ -24,7 +38,9 @@
         "**Related lists show names, not ids**, also when the page first opens.",
         "A record page leaves out related sections with no records, and one loading card stands for the whole block, so empty sections no longer flash and vanish.",
         "**AI agents give new fields a proper type.** The build guide has a new section, \"Choosing a new field's type and rules\": `enum` for a set of choices, `ref` for a link, `money`, `number` with a range, `date`/`datetime`, `email`/`phone`/`url`, `bool` or a computed value, plus `required`, `unique`, `searchable`, `read`/`write` roles and invariants. `text` is kept for free words. The MCP instructions point agents to it.",
-        "`validate_change` and `propose_change` list a new `text` field under `impact` when its name suggests another type, such as \"Deal.status is text, but its name suggests a fixed set of choices: use enum\". It is a warning only and never blocks a proposal; text fields already in the live contract show under `already_true`."
+        "`validate_change` and `propose_change` list a new `text` field under `impact` when its name suggests another type, such as \"Deal.status is text, but its name suggests a fixed set of choices: use enum\". It is a warning only and never blocks a proposal; text fields already in the live contract show under `already_true`.",
+        "**Accounting template** (`templates/accounting`): double-entry accounting for a Malaysian SME, with a chart of accounts, SST tax codes, invoices, credit and debit notes, bills, receipts, payments with approval, bank reconciliation, journals and monthly periods. Its summaries give the trial balance, P&L, balance sheet, ageing and SST, and it makes tax invoices, official receipts and payment vouchers as PDFs.",
+        "Checking a contract whose moves make records (`creates:`) is much faster: about 0.2 seconds instead of 10 for the accounting template, measured on a release build."
       ]
     },
     {

@@ -67,11 +67,11 @@ fn backup_failure_recorded_notifies_and_recovery_notifies() {
     m.call("settings", &json!({"path": path})).unwrap();
     keelson_core::set_time(Some(1_800_000_000_000));
     for _ in 0..3 {
-        assert!(m.call("run", &json!({})).is_err());
+        assert_eq!(m.call("run", &json!({})).unwrap_err().2, "Backup operation failed. Check the saved provider settings and local file permissions.");
     }
     assert_eq!(notifications(&tmp), ["Backup failed"]);
     let status = m.call("status", &json!({})).unwrap();
-    assert!(status["status"]["last_error"].is_string());
+    assert_eq!(status["status"]["last_error"], "Backup failed. Check the provider connection and local file permissions.");
     // Creating the destination failed with a raw filesystem error.
     assert_eq!(status["status"]["runs"][0]["detail"], "backup failed; see backup status");
     fs::remove_file(&path).unwrap();
@@ -360,10 +360,11 @@ fn backup_schedule_measures_failed_wait_from_end_and_interrupted_wait_from_start
         ureq::Response::new(503, "Test", "<Error><Code>SlowDown</Code><Message>Try again</Message></Error>")
     }), || {
         let err = m.run(true).unwrap_err();
-        assert_eq!(err.to_string(), "backup failed; see backup status");
+        assert_eq!(err.to_string(), "cannot write to backup bucket");
         let detail = "check upload: HTTP 503: SlowDown Try again";
         assert_eq!(crate::backup::detail(&err), Some(detail));
         let saved = saved_status(&tmp);
+        assert_eq!(saved["last_error"], "cannot write to backup bucket");
         assert_eq!(saved["runs"][0]["detail"], detail);
         assert_eq!(saved["next_run"], keelson_core::iso(SLOT + 7 * MINUTE));
     });
@@ -431,10 +432,11 @@ fn backup_retries_pending_notifications_during_the_wait() {
 fn backup_write_queue_only_exempts_single_backup_mcp_calls_and_backup_routes() {
     use keelson_core::http::Request;
     let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"backup_now"}}"#;
-    let queued = |method: &str, path: &str, body: &str| crate::needs_write_queue(&Request {
-        method: method.into(), path: path.into(), query: String::new(), body: body.as_bytes().into(),
-        headers: vec![], peer_loopback: true, peer_ip: None,
-    });
+    let queued = |method: &str, path: &str, body: &str| {
+        let request = Request { method: method.into(), path: path.into(), query: String::new(), body: body.as_bytes().into(),
+            headers: vec![], peer_loopback: true, peer_ip: None };
+        crate::needs_write_queue(&request, crate::parse_mcp(&request).as_ref())
+    };
     for (method, path, body) in [("GET", "/api/v1/things", ""), ("HEAD", "/", ""), ("POST", "/api/v1/remote-access/quick", "{}"),
         ("POST", "/api/v1/backups/run", "{}"), ("PUT", "/api/v1/backups/settings", "{}"), ("POST", "/mcp", call)] {
         assert!(!queued(method, path, body), "{method} {path}");
@@ -457,7 +459,7 @@ fn backup_rest_and_mcp_share_scopes_and_redaction() {
     keelson_core::ensure_tables(&db, &contract).unwrap();
     let app = App { db, contract, contract_path:String::new(), throttle:Throttle::default(), files:None };
     let mut server = Server::new(app, "", false, false);
-    server.backups = Some(manager);
+    server.backups = Some(manager.clone());
     for scope in [Scope::Use, Scope::Build, Scope::Owner] {
         let token = auth::create(&server.app.db, scope.as_str(), scope, &[]).unwrap();
         for (method, path, body) in [("GET","/api/v1/backups","{}"), ("PUT","/api/v1/backups/settings",r#"{"keep":5}"#), ("POST","/api/v1/backups/check","{}"), ("POST","/api/v1/backups/r2/verify","{}"), ("POST","/api/v1/backups/run","{}")] {
@@ -478,6 +480,23 @@ fn backup_rest_and_mcp_share_scopes_and_redaction() {
         assert!(!reply.to_string().contains(key) && !reply.to_string().contains("never-return-this"));
         keelson_core::backups::set_host(None);
     }
+    manager.call("settings", &json!({"provider":"s3","endpoint":"http://example.test","bucket":"backups",
+        "access_key":"access","secret_key":"secret"})).unwrap();
+    let token = auth::create(&server.app.db, "run-failure", Scope::Owner, &[]).unwrap();
+    Http::with_stub(Arc::new(|method, _, _, _, _| {
+        assert_eq!(method, "PUT");
+        ureq::Response::new(503, "Test", "<Error><Code>SlowDown</Code><Message>Transport detail</Message></Error>")
+    }), || {
+        let response = server.handle(&Request { method:"POST".into(), path:"/api/v1/backups/run".into(), query:String::new(), body:b"{}".to_vec(),
+            headers:vec![("Authorization".into(),format!("Bearer {token}"))], peer_loopback:true, peer_ip:Some("127.0.0.1".into()) });
+        assert_eq!(response.status, 400);
+        let body: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(body["error"]["message"], "cannot write to backup bucket");
+        assert!(!body.to_string().contains("Transport detail"));
+    });
+    let saved = saved_status(&tmp);
+    assert_eq!(saved["last_error"], "cannot write to backup bucket");
+    assert_eq!(saved["runs"][0]["error"], "cannot write to backup bucket");
 }
 
 #[cfg(unix)]
@@ -629,6 +648,7 @@ cat "$0.token"
                 let status = if fail.swap(false, Relaxed) { 503 } else { 200 };
                 (status, r#"{"success":true,"result":[{"key":"keelson-test-20260101-000000.kbak","size":4}]}"#)
             }
+            "GET" if url.ends_with("/objects?per_page=1000&prefix=keelson-test-") => (200, r#"{"success":true,"result":[]}"#),
             "GET" if url.contains("/objects/.keelson-check-") => (200, "Keelson backup check"),
             "PUT" if url.contains("/objects/keelson-test-") => {
                 uploading.send(()).unwrap();

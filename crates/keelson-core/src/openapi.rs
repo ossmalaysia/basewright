@@ -23,6 +23,9 @@ fn field_schema(f: &Value) -> Value {
     if let Some(d) = f.get("default") {
         s["default"] = d.clone();
     }
+    if let Some(filters) = f.get("filter_by") {
+        s["x-filter-by"] = filters.clone();
+    }
     s
 }
 
@@ -236,6 +239,16 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
                 "_labels": {"type": "object", "description": "{ Entity: { id: name } }"}}})), "400": err.clone(), "404": err.clone()}},
     }));
     let obj = json!({"type": "object"});
+    paths.insert("/api/v1/workflows".into(), json!({"get": {
+        "operationId": "describeWorkflows", "tags": ["build"],
+        "description": "The live contract version and its lifecycle states, moves, automation effects and linked workflows. Build scope.",
+        "responses": {"200": ok_json(json!({"type": "object",
+            "required": ["version", "app_title", "roles", "entity_titles", "workflows"],
+            "properties": {"version": {"type": "integer"}, "app_title": {"type": ["string", "null"]},
+                "roles": {"type": "object"}, "entity_titles": {"type": "object"},
+                "workflows": {"type": "array", "items": {"type": "object"}}}})), "403": err.clone()}
+    }}));
+
     // contract tests and the dry run (cases.rs, automations/run.rs)
     let body = |props: Value, req: &[&str]| json!({"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": props, "required": req}}}});
     let name_param = json!([{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}]);
@@ -269,6 +282,58 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
             "responses": {"200": {"description": "Live events and heartbeat comments", "content": {"text/event-stream": {"schema": {"type": "string"}}}},
                 "400": err.clone(), "401": err.clone(), "429": err.clone(), "501": err.clone()}}
     }));
+    let duration = json!({"type":"number", "description":"Milliseconds"});
+    let screen = json!({"type":"string", "enum":["list","record","new","calendar","page"]});
+    let text_or_null = json!({"type":["string","null"]});
+    let time = json!({"type":"string", "format":"date-time"});
+    let performance_parameters = crate::performance::parameters();
+    let parameters: Vec<_> = performance_parameters.as_object().unwrap().iter().map(|(name, schema)| {
+        json!({"name":name, "in":"query", "description":schema["description"], "schema":schema})
+    }).collect();
+    let performance_status = json!({
+        "type":"object", "required":["available"], "properties":{
+            "available":{"type":"boolean"}, "window":performance_parameters["window"], "since":time,
+            "from":time, "to":time, "kept_days":{"type":"integer", "const":7},
+            "empty_range":{"type":"boolean", "description":"The requested dates fall outside retained history. Both bounds give the nearest edge."},
+            "sort":performance_parameters["sort"], "order":performance_parameters["order"],
+            "cores":{"type":"integer"}, "threads":{"type":"integer"},
+            "screens":{"type":"array", "maxItems":100, "description":"Ranked by the requested sort and order", "items":{"type":"object", "properties":{
+                "screen":screen, "name":{"type":"string"}, "count":{"type":"integer"},
+                "p50":duration, "p95":duration, "max":duration,
+                "network":{"type":"number", "description":"Mean network time in milliseconds"},
+                "server":{"type":"number", "description":"Mean server time in milliseconds"},
+                "drawing":{"type":"number", "description":"Mean drawing time in milliseconds"}}}},
+            "calls":{"type":"array", "maxItems":100, "items":{"type":"object", "properties":{
+                "label":{"type":"string"}, "kind":{"type":"string"}, "entity":text_or_null, "background":{"type":"boolean"},
+                "count":{"type":"integer"}, "errors":{"type":"integer", "description":"Number of HTTP 5xx responses"},
+                "p50":duration, "p95":duration, "max":duration, "wait":duration, "database":duration, "server_work":duration,
+                "core":duration, "held":duration, "queries":{"type":"number", "description":"Mean successful read queries per call"}}}},
+            "slow_calls":{"type":"array", "maxItems":100, "items":{"type":"object", "properties":{
+                "at":time, "label":{"type":"string"}, "status":{"type":"integer"}, "total":duration, "wait":duration,
+                "database":duration, "core":duration, "held":duration, "queries":{"type":"integer"}, "holder":text_or_null,
+                "load":{"type":["number","null"], "description":"Most recent one-minute load average"}}}},
+            "moments":{"type":"array", "maxItems":20, "items":{"type":"object", "properties":{
+                "from":time, "to":time, "count":{"type":"integer"}, "labels":{"type":"array", "items":{"type":"string"}},
+                "causes":{"type":"array", "items":{"type":"object", "properties":{
+                    "kind":{"type":"string", "enum":["machine_busy","waiting","threads_busy","database","server_work"]}, "holder":text_or_null}}}}}}
+        }
+    });
+    paths.insert("/api/v1/performance".into(), json!({"get": {
+        "operationId":"performanceStatus", "description":"Owner scope. Read native screen and server timings without person names, record data, IDs or search terms. Defaults to all retained history, up to 7 days. Returns inclusive UTC bounds and the sort and order used for both rankings. Returns only available=false on a host without timings.",
+        "parameters":parameters,
+        "responses":{"200":ok_json(performance_status), "400":err.clone(), "401":err.clone(), "403":err.clone()}
+    }}));
+    let reported_duration = json!({"type":"number", "minimum":0, "description":"Milliseconds, clamped to 60000"});
+    paths.insert(crate::performance::SCREENS_PATH.into(), json!({"post": {
+        "operationId":"recordScreenTimings", "security":[{"browserSession":[]}],
+        "description":"Same-origin browser session only, any scope. Accepts up to 16 KB and silently drops unknown entity, calendar view or page names. Records only aggregate performance data.",
+        "requestBody":{"required":true, "content":{"application/json":{"schema":{"type":"object", "additionalProperties":false,
+            "required":["screens"], "properties":{"screens":{"type":"array", "maxItems":20,
+                "items":{"type":"object", "additionalProperties":false, "required":["screen","name","total","network","server","drawing"],
+                    "properties":{"screen":screen, "name":{"type":"string", "description":"Contract entity, contract calendar view or built-in page, according to screen"},
+                        "total":reported_duration, "network":reported_duration, "server":reported_duration, "drawing":reported_duration}}}}}}}},
+        "responses":{"204":{"description":"Accepted"}, "400":err.clone(), "401":err.clone(), "403":err.clone(), "413":err.clone()}
+    }}));
     paths.insert("/api/v1/notifications".into(), json!({
         "get": {"operationId": "listNotifications", "tags": ["notifications"], "description": "The caller's own notifications (from automations' notify actions), newest first, with the unread count, the count of read ones still listed and whether more follow. API keys receive an empty inbox. Cleared ones and read ones older than 30 days are left out (kept, not deleted). group=1 folds repeats of the same rule about the same record into one item with count and ids; limit and offset then count groups.",
             "parameters": [{"name": "unread", "in": "query", "required": false, "schema": {"type": "string", "enum": ["1"]}}, {"name": "read", "in": "query", "required": false, "schema": {"type": "string", "enum": ["1"]}}, {"name": "group", "in": "query", "required": false, "schema": {"type": "string", "enum": ["1"]}}, {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer"}}, {"name": "offset", "in": "query", "required": false, "schema": {"type": "integer"}}],
@@ -287,6 +352,7 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
     }));
     // connectors: settings, status and sync of the entities an outside source fills (native server only)
     let ent_param = json!([{"name": "entity", "in": "path", "required": true, "schema": {"type": "string"}, "description": "An entity with a `source` or `send` connector"}]);
+    calendar_paths(&mut paths, &err);
     let job_time = json!({"type": ["integer", "null"], "description": "Unix milliseconds"});
     let job_date = json!({"type": ["string", "null"], "format": "date-time"});
     let jobs = json!({"type": "object", "properties": {
@@ -395,11 +461,57 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
         "info": {
             "title": contract["app"]["title"].as_str().unwrap_or("Keelson"),
             "version": format!("contract-v{}", version),
-            "description": "Generated from the live Keelson contract. Call it from your server with `Authorization: Bearer <API key>`; browsers on other origins are refused.",
+            "description": "Generated from the live Keelson contract. Call it from your server with `Authorization: Bearer <API key>` unless the endpoint requires a browser session. Browsers on other origins are refused. Native API answers include `Server-Timing: app;dur=<milliseconds>` for server time including queue wait, except the live stream and 401 answers.",
         },
         "servers": [{"url": base}],
         "security": [{"bearer": []}],
         "paths": paths,
-        "components": {"schemas": schemas, "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}},
+        "components": {"schemas": schemas, "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"},
+            "browserSession": {"type":"apiKey", "in":"cookie", "name":crate::users::COOKIE}}},
     })
+}
+
+fn calendar_paths(paths: &mut Map<String, Value>, error: &Value) {
+    let string = json!({"type":"string"});
+    let object = json!({"type":"object"});
+    let items = json!({"type":"object","properties":{"items":{"type":"array","items":object}}});
+    let status = json!({"type":"object","properties":{
+        "available":{"type":"boolean"},"production":{"type":"boolean"},
+        "accounts":{"type":"array","items":object},"calendars":{"type":"array","items":object},
+        "unset":{"type":"array","items":string}
+    }});
+    let param = |name, location, schema| json!({"name":name,"in":location,"required":location=="path","schema":schema});
+    let path_id = |name| vec![param(name, "path", string.clone())];
+    let request = |properties, required: &[&str]| json!({"type":"object","properties":properties,"required":required});
+    let mut add = |path: &str, method: &str, id, description, params: Vec<Value>, body: Option<Value>, response| {
+        let mut op = json!({"operationId":id,"tags":["calendars"],"description":description,
+            "parameters":params,"responses":{"200":ok_json(response),"400":error,"403":error,"404":error,"409":error}});
+        if let Some(schema) = body {
+            op["requestBody"] = json!({"required":schema["required"].as_array().is_some_and(|a| !a.is_empty()),
+                "content":{"application/json":{"schema":schema}}});
+        }
+        let path = paths.entry(format!("/api/v1/calendars{path}")).or_insert_with(|| json!({}));
+        path[method] = op;
+    };
+    let confirm = request(json!({"confirm":{"type":"boolean"}}), &[]);
+    add("", "get", "calendarStatus", "Build scope. Named calendars, account states, counts and unset names. When unavailable, available is false.", vec![], None, status);
+    add("/accounts", "post", "calendarAddAccount", "Owner on the Keelson screen. Start signing in to a new calendar account.", vec![],
+        Some(request(json!({"provider":string}), &[])), object.clone());
+    add("/accounts/{id}/connect", "post", "calendarConnect", "Owner on the Keelson screen. Start signing in again as the same account.", path_id("id"), None, object.clone());
+    add("/accounts/{id}/connect", "get", "calendarConnectState", "Owner on the Keelson screen. Read the sign-in state.", path_id("id"), None, object.clone());
+    add("/accounts/{id}/choices", "get", "calendarChoices", "Owner scope. List calendars this account owns and can edit.", path_id("id"), None, items.clone());
+    add("/accounts/{id}", "delete", "calendarRemoveAccount", "Owner on the Keelson screen. Remove an account. Confirm to keep its upcoming events.", path_id("id"), Some(confirm.clone()), object.clone());
+    add("/{name}", "put", "calendarSet", "Owner scope. Set up, repoint or switch off a named calendar. Enabling requires production, the Keelson screen and the account and calendar_id from the preview.", path_id("name"),
+        Some(request(json!({"account":string,"calendar_id":string,"enabled":{"type":"boolean"}}), &[])), object.clone());
+    add("/{name}", "delete", "calendarRemove", "Owner scope. Remove a name. Confirm to keep upcoming events.", path_id("name"), Some(confirm), object.clone());
+    add("/{name}/preview", "get", "calendarPreview", "Admin with build scope. Preview the destination, action, event values and who would be emailed.", path_id("name"), None,
+        json!({"type":"object","properties":{"account":string,"calendar_id":string,"items":{"type":"array","items":object}}}));
+    add("/{name}/send", "post", "calendarSend", "Owner on the Keelson screen in production. Create a single event with the values and destination from its preview, even while switched off.", path_id("name"),
+        Some(request(json!({"entity":string,"record":string,"account":string,"calendar_id":string,"expected_event":object}),
+            &["entity","record","account","calendar_id","expected_event"])), object.clone());
+    add("/events", "get", "calendarEvents", "Admin with build scope. List tracked events. Pass the returned event ID when resolving one.",
+        vec![param("calendar","query",string.clone()), param("state","query",string.clone()),
+            param("limit","query",json!({"type":"integer","default":50,"maximum":500})), param("offset","query",json!({"type":"integer","minimum":0}))], None, items);
+    add("/events/{id}/resolve", "post", "calendarResolve", "Admin on the Keelson screen. Keep, approve an event change with extra guests, or recreate a deleted event.",
+        path_id("id"), Some(request(json!({"action":{"enum":["keep","approve","recreate"]}}), &["action"])), object);
 }

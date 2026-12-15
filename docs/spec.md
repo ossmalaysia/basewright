@@ -237,8 +237,34 @@ Field flags: `required`, `unique`, `immutable`, `searchable`, `indexed`, `pii`, 
 
 | Field option | Applies to | Effect |
 |---|---|---|
+| `unique: true` | Stored fields and computed fields with `index: true` | Refuses a write with `not_unique` if another record has the same nonempty value. |
 | `fill_from: wording.message` | Writable stored `text` | Fills empty text at creation using `message` on the record linked by `wording`. |
 | `fill_from: { from: wording.message, when: "use_wording == true" }` | Writable stored `text` | Fills only when the expression is true. An object with just `from` has the same effect as the short form. |
+| `filter_by: { company: company }` | Stored `ref` | Narrows the picker to records whose `company` matches the current record's `company`, including unsaved edits. |
+| `filter_by: { active: true }` | Stored `ref` | Always narrows the picker to records whose `active` field is `true`. |
+| `filter_by: { stage: { value: "OPEN" } }` | Stored `ref` | Always narrows the picker to records whose `stage` field is `OPEN`. |
+
+`filter_by` maps one or more stored fields on the referenced entity to source
+fields or constants. Each target field must support exact-match list filters.
+A plain string names a stored or computed field on the current entity. Paired
+fields must have the same type, and paired refs must point to the same entity.
+For example, `person: { type: ref, entity: Person, filter_by: { company: company } }`
+on `Order` works when both entities have a `company` ref to `Company`.
+
+Use a YAML boolean or number directly, or wrap a string, boolean, or number
+in an object with exactly one key, `value`. For example,
+`assignee: { type: ref, entity: Employee, filter_by: { active: true } }` lists
+only active employees. Boolean constants fit `bool`, numbers fit `number` and
+`money`, and strings fit `text`, `enum`, `email`, `phone`, `url`, `date`, and
+`datetime`. An enum constant must be one of the field's `values`. Ref targets
+require a source field, and `null` is invalid as a constant.
+
+The picker combines all constant pairs with any field pairs whose sources have
+values. It lists all accessible records when no pair applies. The current
+selection and its label remain visible even when the selection falls outside
+the filtered results. The server applies its usual reference validation on
+writes. The option appears as written in `describe_app` and as `x-filter-by`
+in OpenAPI.
 
 `fill_from` follows exactly one `ref` to an existing stored `text` field. The
 destination cannot use `compute`, `computed`, `numbering` or `write: []`. The
@@ -302,6 +328,7 @@ computed:
 - `store: virtual` (default) evaluates on read. `store: stored` materialises a column, maintained by the kernel on write, backfilled on change. Stored computed fields MUST NOT depend on `now`.
 - Filtering/sorting on a virtual computed field is allowed only if its expression is in the SQL-translatable subset (§5.4); otherwise the compiler requires `store: stored`.
 - Implemented so far: every computed value is kept in the record's data when it is written; `index: true` on a computed field (`type: text` or `email`, an `expr` reading only the record's own stored fields, no `today()`/`now()`, no link, no rollup) makes that kept value an indexed, always-current column, so automations can `find` by it (§4.11). Records written before such a field existed, or before its expression changed, are worked out again when the contract loads (once per expression, remembered in `_stored_computed`; versions and audit untouched). Example: `email_domain: { type: text, expr: "domain(email)", index: true }`.
+- A computed field's `unique` option takes `true` or `false`. Use `unique: true` with `index: true` to compare the freshly computed value against other records on each write. Null and empty strings are skipped. The `422 not_unique` message omits the computed value. Adding the rule refreshes kept values when the contract loads. Records already in the database are not checked for duplicates when the rule is added.
 
 #### 4.5.1 Rollups
 
@@ -385,14 +412,55 @@ with a status, or a server whose writes are not transactional (Cloudflare Worker
 `source:` names a connector that fills an entity. `from:` maps its read facts to read-only
 fields. On an entity with `send:`, `from:` can also map the send results `error`, `sent_at`
 and `internet_message_id`. `to:` maps stored or computed fields to send inputs and requires
-`send:`. See [Connectors](connectors.md#sending) for the fact types.
+`send:`. See [Connectors](connectors.md) for the fact types.
+
+`source.known` is an optional address filter for connectors that declare address facts.
+`source.known.label` is an optional non-blank text value, written as a plural noun phrase
+such as `known members`. The mailbox switch and messages use this phrase, which defaults to
+`known contacts`. Its
+`emails` selector and optional `ignore_domains` and `exact_only_domains` selectors each name an
+`entity` and stored text or email `field`, with an optional row `where` expression. The contract
+validates these references and expressions. The sync run snapshots the lists. It compares
+trimmed, lowercased addresses from From, To and Cc for Microsoft 365 mail. Ignored domains never
+match. Exact-only domains require an exact email match. Other domains can match the exact domain
+of any listed email.
+
+Microsoft 365 mailbox settings support `folders` and `known_only`. A user mailbox reads
+the intersection of its selection and `source.folders`, or inherits the contract when no choice
+is saved. A group reads one stream. An absent `known_only` defaults to true for a user mailbox
+and false for a group, including in previously saved settings. An explicit boolean takes
+precedence. Saving the mailbox list writes the effective boolean for each mailbox. Saving true
+requires `source.known`. If it is missing at sync time while filtering is on, that mailbox
+stores nothing new, reports an error, and keeps its position. Filtering applies only to new
+records. A skipped item stores no record, file or connector item, and the position advances.
+Matching copies can still join an existing record as aliases.
+
+Microsoft 365 mail copies in different mailboxes share one record when their fingerprints
+match. A full read supplies the fingerprint from the lowercased sender address, `at` timestamp,
+trimmed lowercase subject, and sorted lowercase attachment names. The fingerprint is
+independent of the Message-ID. The `mailboxes` text fact holds the comma-separated addresses
+where the mail was read. A removal flags the record only when every copy is gone.
+`keelson connector fold <Entity> --keep <record id> --drop <record id>` moves an existing
+duplicate's provider items to the kept record, marks the copies for reread and
+deletes the dropped record as the connector under the entity's sync lock.
 
 A sending entity names the connector, a named `on` move, the `sent`, `failed` and `unknown`
 states under `results`, and the `part_of` recipient entity and its address and kind fields.
-Optional `cc_fields` lists email fields on the sending record. The move's save creates
-a queue row in the same transaction. The native worker claims attempts, checks the mailbox
-against the connector's `send_from` list and records the result through a normal lifecycle
-move. Each result needs a move from the queue move's target that allows `connector`.
+Optional `cc_fields` lists email fields on the sending record. Optional `send.for` names a
+stored `user` field on that entity whose value identifies the user the email was drafted for.
+The field must declare exactly `write: [system]` and can only be set by direct system
+writes. Validation refuses any other role inheriting `system`, any `default`, `fill_from`,
+or connector `from` on the field, use as the lifecycle field, and writes by merges or
+automations. Any lifecycle transition that sets the field or creates a record with the
+field in its `data` is refused, regardless of its roles or assigned value. This includes
+transitions triggered by automation `move:` steps.
+The move's save creates a queue row in the same transaction. A mailbox with a personal
+sending connection can send only if its owner queued the send as a signed-in person or is
+the user named by `send.for`. An API key's creator is recorded for attribution. This rule
+also applies during personal connection recovery. An
+ownership refusal stops the send. Mailboxes without personal connections use the
+connector's admin sender choices. The native worker records the result through a normal
+lifecycle move. Each result needs a move from the queue move's target that allows `connector`.
 The `unknown` state also needs explicit moves to the `sent` and `failed` states that allow
 `connector`, so the worker can record the outcome of a later lookup. The lifecycle holds
 status, and result moves still obey guards and locks.
@@ -448,7 +516,9 @@ The screen lists every attachment this way, and a PDF opens in its viewer. The p
 builder and the caller's read access, including for files, kept documents and
 quoted mail. It returns 404 for a non-sending entity or an unreadable record.
 Build problems leave the readable parts in the response. Previewing has no write
-effect and uses the intended recipients even on test servers.
+effect and uses the intended recipients even on test servers. The personal connection
+check uses the queued send's owner when the record is in the queue stage and has an
+attempt. Otherwise it uses the caller's authority for a prospective send.
 
 The inbox includes `subject` on sending records. An email log item from
 `GET /api/v1/connectors/{Entity}/sends` or MCP `connector_sends` includes the
@@ -472,6 +542,64 @@ A server without `--production` delivers only to the configured `KEELSON_SEND_RE
 The build scope can read the paginated send log through
 `GET /api/v1/connectors/{Entity}/sends` or MCP `connector_sends`. The log holds attempt
 metadata and errors. The record keeps the latest applied result.
+
+#### 4.7.2 Calendar push
+
+An entity can declare one `calendar_push`. The app record is the source of
+the event. The contract names a destination, and an owner assigns that name
+to a calendar of a signed-in account.
+
+```yaml
+TrainingSession:
+  calendar_push:
+    calendar: training
+    where: "status == 'ACTIVE' && booking.status in ['HELD', 'CONFIRMED']"
+    keep_by_hand: kept_by_hand
+    event:
+      title: "booking.title"
+      date: "day"
+      start_time: "if(starts == '', '09:00', starts)"
+      end_time: "if(ends == '', '17:00', ends)"
+      location: "booking.venue"
+      show_as: "if(booking.status == 'CONFIRMED', 'busy', 'tentative')"
+      attendee: "if(booking.status == 'CONFIRMED', trainer.email, null)"
+```
+
+- The calendar name matches `^[a-z][a-z0-9_]{0,39}$`. The contract can
+  use a name before an owner sets it up. An entity with `source:` cannot
+  declare `calendar_push`.
+- `where` and every value under `event` are expressions. They use the
+  record, its computed fields and links with the same functions and link
+  limit as computed fields. `where` accepts true, false or null. True
+  makes the record eligible. False or null makes it ineligible. Unknown
+  keys and invalid expressions are refused when validating the contract.
+- `title` is required. Give `date` with both `start_time` and
+  `end_time` as `HH:MM` in the fixed offset configured in
+  `app.timezone`. A date alone gives an all-day event. Alternatively,
+  give a datetime `start` and an optional datetime `end`. Without
+  `end` the duration is 30 minutes. The end must be after the start.
+- `show_as` accepts `free`, `tentative` and `busy`, defaulting to
+  `busy`. `location` is optional text. `attendee` is optional and
+  accepts one email address or null. The account's own address is dropped.
+- `keep_by_hand` optionally names a stored bool field. True leaves the
+  event to the person managing it, or skips an eligible record that has
+  no event. Clearing the field leaves a kept event under manual control.
+- Invalid values put the affected record in `error` with a message.
+  The rest of the worker continues.
+
+The native SQLite server compares records on its background tick. A
+destination starts off and needs a signed-in account and production mode.
+Switching off stops further provider calls for that name. The worker limits
+provider calls per tick and resumes where it left off. It rechecks the live
+contract, record and calendar settings after a provider read, and checks
+event end times just before dispatch. It adopts exact tag matches, stops managing past events,
+and removes upcoming ones when their eligibility lapses or the record is
+deleted. Removing the section leaves its events in place. An existing event
+keeps its original account and calendar. Test sends only create and require
+the event and destination from Preview. Switching on also requires the
+previewed destination. Extra guests or a manual deletion
+can require an admin decision. See the operator guide for permissions,
+preview, recovery and the REST and MCP surfaces. [Calendar push](calendars.md)
 
 ### 4.8 Decision tables
 
@@ -1125,9 +1253,9 @@ The read planner builds SQL from: entity + requested fields + view/filters + row
 - **Definition changes**: a run records a fingerprint of its automation (title aside). One that has made an action continues only that definition: changed since → `cancelled`, and "Run again" is refused. A `move:` action makes exactly the named move or fails (the record must be in one of its `from` states, and a write to its `to` state must make that move). A chained run's `fired_by` is the person whose change started the chain.
 - **Retries**: only server and database errors (5xx, `db_error`) retry, after 1 minute, 10 minutes and 1 hour. A rule refusal fails at once; failing again with the same error (after "Run again") increments the row's error count.
 - **Loops**: a run's writes fire further automations in the same chain (root event), up to depth 5 (a deeper one is recorded as `failed`) and at most 100 writes per root event; an automation never fires again on the same record within its chain.
-- **Hosts**: native, a runner thread with its own connection, woken every 30 s and by each request that queued a run, taking the same write lock as requests (Postgres leases with `FOR UPDATE SKIP LOCKED` later); `keelson dev` and stdio MCP run queued work right after the request; Cloudflare Worker, a Durable Object alarm set to the earliest `due_at`, running a slice (about 200 ms or 100 runs) and setting itself again. All hosts call `automations::run_due`.
+- **Hosts**: native, a runner thread with its own connection, woken every 30 s and by each request that queued a run. Between slices it releases the write lock and joins the end of the write queue. Native passes stop when a slice finishes, fails or reschedules no runs. `keelson dev` and stdio MCP run queued work right after the request. The Cloudflare Worker uses a Durable Object alarm set to the earliest `due_at`, running a slice (about 200 ms or 100 runs) and setting itself again. All hosts call `automations::run_due`.
 - **Admin**: `GET /api/v1/automations`, `GET /api/v1/automations/runs?status=` (build scope; error text to admins only), `POST /api/v1/automations/runs/{id}/retry`, `PUT /api/v1/automations/{name}/paused` and `POST /api/v1/automations/{name}/existing` (owner), and the same as MCP tools.
-- **Date rows**: a date trigger is a future queue row, keyed `(automation, record, date value)`, armed when the record is created or its date changes (the row for the old date is replaced; no date, no row) and deleted with the record. `_automation_settings` keeps, per date automation or schedule, a fingerprint of the definition and `armed_from`: on every contract load (`clock::sync`) one that is new or changed is armed from that moment, so nothing fires for history, and a backfill pass pages through existing records by id (300 a tick, no long transaction) arming those still to come.
+- **Date rows**: a date trigger is a future queue row, keyed `(automation, record, date value)`, armed when the record is created or its date changes (the row for the old date is replaced; no date, no new row) and deleted with the record. A run that changes or clears its own trigger date keeps its row to record the outcome. `_automation_settings` keeps, per date automation or schedule, a fingerprint of the definition and `armed_from`: on every contract load (`clock::sync`) one that is new or changed is armed from that moment, so nothing fires for history, and a backfill pass pages through existing records by id (300 a tick, no long transaction) arming those still to come.
 - **Schedules**: `last_slot` per automation. When the latest slot (in `app.timezone`, a fixed offset) is newer, one pass over `for` (paged by id, 300 a tick, a cursor kept between ticks) queues a run per matching record keyed `(automation, slot, record)`. After downtime or a pause it catches up once, with the latest slot; a new or changed schedule starts at its next slot. Date and schedule runs start their own chain, `fired_by: clock`.
 - **Re-arming**: the arming fingerprint is the definition plus `app.timezone`, so a changed zone recomputes due times; an automation that leaves the contract forgets its arming, so a rollback or re-add arms again from then, with a backfill. Queue rows are indexed by `(entity, record_id, automation)` so arming and deleting a record's rows stay cheap however long the queue.
 - **Bursts**: runs the clock fires (dates, slots) start at most 100 a minute per automation; the rest wait a minute. A paused date automation's rows each run once on resume, `if` checked then. The clock's own work (backfill, slot passes) counts inside the runner's slice budget.
@@ -1384,6 +1512,7 @@ Base: `/api/v1`. One deployment serves one environment (environment is bound by 
 | `GET /meta/contract` | effective contract (filtered by principal) |
 | `GET /meta/ui` | UI metadata for renderer |
 | `GET /openapi.json` | OpenAPI 3.1, regenerated per version |
+| `GET /workflows` | live contract `version`, lifecycle graphs, role titles and inheritance, and entity titles (Build scope) |
 | `GET /live?since=<cursor>` | read-only invalidation hints for visible entity types, own unread notifications, contract version and build |
 | `GET /live/stream` | native Server-Sent Events with the same live payload |
 | `GET /notifications` | caller's inbox and read and unread counts |
@@ -1391,6 +1520,11 @@ Base: `/api/v1`. One deployment serves one environment (environment is bound by 
 | `POST /notifications/{id}/clear`, `POST /notifications/clear-read` | clear one notification or all read notifications from the inbox |
 | `/changes/*` | Change requests (build scope to read or propose, owner to decide). `GET /changes` returns `{items, total, limit, offset, next_offset?}` with proposed changes first, each group newest first with id as the tie-breaker. `limit` defaults to 25 (1–200), `offset` to 0. Light items include the applied version, change class and test counts when known. `report=1` includes full reports with viewer redaction. `GET /changes/{id}` includes the report, proposed contract and test cases. Use `contract=0` to read just the change and its report. |
 | `/approvals/*` | pending operations + CR approvals |
+
+`GET /api/v1/workflows` uses the same Build gate as `GET /api/v1/contract`.
+Signed-in people and credentials with Build scope or above may read the declared
+states, moves, conditions, approval rules, and automation effects and links.
+The call takes no inputs, reads no record data, and makes no changes or moves.
 
 Filtering syntax: `?filter=` with the SQL-translatable CEL subset (validated, parameterised; never string-concatenated). Pagination: opaque cursor on `(sort keys, id)`. Response header `Keelson-Contract-Hash`.
 
@@ -1771,6 +1905,7 @@ commands:
 - **Tool generation (use level):** one tool per command (`close_deal`), per view (`view_pipeline_by_stage`), plus generic `search_<entity>`, `get_<entity>`, `explain_value`, `explain_access`, `describe_entity`. Input schemas are JSON Schema from the contract; descriptions come from `description`/`why`.
 - **Tool list varies by authorisation, never by connection:** the list is computed from (token scopes ∩ user policies ∩ client allowlist keyed on the token's `client_id`) and the active bundle. `cacheScope` is per-principal; `ttlMs` short (default 60 s) so swaps propagate even to clients not listening.
 - **Tool annotations:** reads `readOnlyHint: true`; delete or `confirm: true` commands `destructiveHint: true`; `idempotent: true` → `idempotentHint: true`; all `openWorldHint: false`. Annotations are hints for clients; the server never relies on them for safety.
+- **Workflows** (Build scope): `describe_workflows` reads `GET /api/v1/workflows` with no arguments. It returns the live version, lifecycle states and moves, automation effects and links between entities.
 - **Tool budget:** v1 uses the per-client tool allowlist (§8.7) and MUST keep generic tools available so clients with tool limits still work; selectable toolsets in v1.1. **[VERIFY]** practical tool-count limits in major clients.
 - **Files** (use scope, the caller's own rights): `upload_file {name, mime, content_base64}` is `POST /api/v1/files` from base64 (same checks, same pending file only its uploader can see or attach, same storage and answer `{id, name, mime, size, sha256}`); the file is attached by setting a `file` field to its id with `create_record`/`update_record`, where the field's `accept` and `max_mb` are checked. A field with `reuse: true` also takes the id of a file attached to another record that the caller may read now (record and field): it is linked in `_file_links`, never copied or moved; removing it from the field, clearing the field or deleting the record removes only the link; the file is readable through any live link by whoever may read that record field; links already in the field pass later writes unchecked (one whose owner let go of the file reads as missing). Any other borrowed id is `invalid_file`, identical to an unknown id. `create_upload_link {name, mime?}` is `POST /api/v1/uploads`: a one-time url the caller's own code tool sends the raw bytes to, so a file need not pass through the model as base64. `list_files {q?, type?, kind?, entity?, sort?, limit?, offset?}` is `GET /api/v1/files` (same answer, same checks; an unknown argument is refused): a listed `file_id` can go into a `reuse` field; a kept document version (`source: document`) is attached through its `attach_document` ref. `reuse` must be true or false and is refused on a connector field (`from`). The decoded file must be within `KEELSON_MAX_UPLOAD_MB` (`too_large`); the whole request stays within the same request-body limit, so over HTTP a file can be about 3/4 of it (the limit is not raised for `/mcp`: the body is read before sign-in). Refusals: `invalid_base64`, `empty_file`, `required`, `files_not_configured`. `read_file {id}` passes exactly the check of `GET /api/v1/files/{id}` (record and field readable, or the caller's own pending file), refusing anything else as `not_found` like a missing id; it returns the description as text, then an `image` block for PNG/JPEG/GIF/WebP (sniffed from the bytes), a text resource for text, JSON, XML and CSV, else a `blob` resource; over 5 MB, only the description and a note to use REST. On a host that fetches bytes asynchronously (R2) it refuses with `fetch_needed` and the host runs it again. `get_document {entity, id, document, version?, preview?, template?}` is `GET /api/v1/documents/{Entity}/{id}/{doc}?format=pdf` (same checks and refusals: record readable, `may_open` for a kept version, `pdf_not_available` for a template): the description as text (`name`, `size`, `version`, `draft`, `warnings`), then the PDF as a `blob` resource; over 5 MB, only the description and the REST address; `fetch_needed` on an asynchronous host as for `read_file`.
 - **Merge** (use scope): `preview_merge {entity, keep, drop}` (read-only) and `merge_records {entity, keep, drop, confirm_token}` (destructive) are the two steps of §4.12.2; a key may preview but not confirm.
@@ -1792,6 +1927,7 @@ Scope: **grid, form, record view, command buttons, Explain, Build panel, Setting
 
 - Renderer: TypeScript/React SPA built in `ui/`, embedded in the binary, talks only to REST (`/meta/ui`, entity routes). Grid component: open-source data grid (Glide Data Grid or AG Grid Community) **[DECISION]**.
 - Everything renders from defaults derived from the contract; `ui.yaml` only adjusts.
+- **Build → Workflows** (Build scope) reads the live graph. Pick an entity to see its state diagram, expand moves for conditions, roles and effects, and follow links to other workflows. The hash keeps the selected entity.
 
 ```yaml
 ui:

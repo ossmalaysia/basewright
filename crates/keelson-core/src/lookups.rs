@@ -34,6 +34,7 @@ use keelson_expr::{CLOCK_KEY, LINKS_KEY};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 /// How many links one path may follow: `a.b.c.field` is three.
 pub const MAX_HOPS: usize = 3;
@@ -110,13 +111,15 @@ pub fn check_path(contract: &Value, edef: &Value, path: &[String]) -> Option<Str
 
 /// The expressions of an entity that run on its own records, with whether each
 /// is a guard (a guard also sees `user`).
-fn expressions(edef: &Value) -> Vec<(&str, bool)> {
+fn expressions<'a>(edef: &'a Value, only: Option<&BTreeSet<String>>) -> Vec<(&'a str, bool)> {
     let mut out = vec![];
-    for c in edef.get("computed").and_then(|c| c.as_object()).into_iter().flat_map(|c| c.values()) {
+    for (name, c) in edef.get("computed").and_then(Value::as_object).into_iter().flatten() {
+        if only.is_some_and(|s| !s.contains(name)) { continue; }
         if let Some(e) = c.get("expr").and_then(|e| e.as_str()) {
             out.push((e, false));
         }
     }
+    if only.is_some() { return out; }
     for i in edef.get("invariants").and_then(|i| i.as_array()).into_iter().flatten() {
         if let Some(e) = i.get("expr").and_then(|e| e.as_str()) {
             out.push((e, false));
@@ -134,7 +137,13 @@ fn expressions(edef: &Value) -> Vec<(&str, bool)> {
 /// that start with one of its `ref` fields. `user.name` in a guard is the
 /// person acting, not a lookup.
 pub fn paths(edef: &Value) -> Vec<Vec<String>> {
-    paths_of(edef, expressions(edef))
+    paths_of(edef, expressions(edef, None))
+}
+
+pub(crate) fn access_paths(edef: &Value) -> Vec<Vec<String>> {
+    let mut exprs = expressions(edef, None);
+    exprs.extend(crate::calendars::expressions(edef).map(|src| (src, false)));
+    paths_of(edef, exprs)
 }
 
 fn paths_of(edef: &Value, exprs: Vec<(&str, bool)>) -> Vec<Vec<String>> {
@@ -205,9 +214,12 @@ pub struct Loader<'a> {
     stored: RefCell<HashMap<(String, String), Option<Value>>>,
     /// Lists of children as stored, by entity, `via` field and parent id.
     kids: RefCell<HashMap<(String, String, String), Children>>,
-    needed: RefCell<HashMap<String, Needed>>,
+    /// Lookup paths by entity, computed field selection and filters.
     #[allow(clippy::type_complexity)]
-    pub(crate) worked: RefCell<HashMap<(String, String, usize, usize, String), Value>>,
+    needed: RefCell<HashMap<(String, Option<BTreeSet<String>>, Vec<String>), Needed>>,
+    /// Worked children by entity, id, rollup and link depths, filters and computed fields.
+    #[allow(clippy::type_complexity)]
+    pub(crate) worked: RefCell<HashMap<(String, String, usize, usize, Rc<[String]>, Rc<BTreeSet<String>>), Value>>,
     /// A write not stored yet, seen as if it were: (entity, id, the record's
     /// data, or `None` for a delete). Used to check a parent's rules against
     /// a change to one of its parts before that change is stored.
@@ -277,8 +289,9 @@ impl<'a> Loader<'a> {
     }
 
     pub fn prefetch_rollups(&self, ent: &str, edef: &Value, ids: &[String], only: Option<&BTreeSet<String>>, depth: usize) {
+        let Some(computed) = edef.get("computed").and_then(Value::as_object) else { return };
         let mut groups = BTreeSet::new();
-        for (name, c) in edef.get("computed").and_then(Value::as_object).into_iter().flatten() {
+        for (name, c) in computed {
             if only.is_some_and(|s| !s.contains(name)) { continue; }
             // a kept total is one row per record, read for the whole page at once; its children are not needed
             if crate::stored_rollups::is_stored(c) {
@@ -291,17 +304,23 @@ impl<'a> Loader<'a> {
         }
         for (child, via) in groups {
             let Some(cdef) = entity(self.contract, child) else { continue };
+            let (child_only, filters) = crate::rollup_child_inputs(computed, only, child, via, cdef);
             self.prefetch_children(child, via, ids);
             let children: Vec<(String, Value)> = ids.iter().flat_map(|id| self.children(child, via, id)).collect();
             if depth + 1 < crate::ROLLUP_DEPTH {
-                self.prefetch_rollups(child, cdef, &children.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), None, depth + 1);
+                self.prefetch_rollups(child, cdef, &children.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), Some(&child_only), depth + 1);
             }
-            self.prefetch_links(child, cdef, &children.into_iter().map(|(_, r)| r).collect::<Vec<_>>());
+            self.prefetch_links_for(child, cdef, &children.into_iter().map(|(_, r)| r).collect::<Vec<_>>(), Some(&child_only), &filters);
         }
     }
 
-    pub fn prefetch_links(&self, _ent: &str, edef: &Value, recs: &[Value]) {
-        let needed = prefixes(self.contract, edef, &paths(edef));
+    pub fn prefetch_links(&self, ent: &str, edef: &Value, recs: &[Value]) {
+        self.prefetch_links_for(ent, edef, recs, None, &[]);
+    }
+
+    pub(crate) fn prefetch_links_for(&self, ent: &str, edef: &Value, recs: &[Value], only: Option<&BTreeSet<String>>, filters: &[&str]) {
+        let needed = self.needed_for(ent, edef, only, filters);
+        if needed.is_empty() { return; }
         let mut owners: HashMap<Vec<String>, Vec<Value>> = HashMap::new();
         owners.insert(vec![], recs.to_vec());
         for (pre, target, _) in needed {
@@ -371,18 +390,26 @@ impl<'a> Loader<'a> {
     }
 
     pub fn attach_for_all(&self, ent: &str, edef: &Value, rec: &mut Value, depth: usize, filters: &[&str]) {
-        let key = format!("{}\n{}", ent, filters.join("\n"));
+        self.attach_only(ent, edef, rec, depth, None, filters);
+    }
+
+    fn needed_for(&self, ent: &str, edef: &Value, only: Option<&BTreeSet<String>>, filters: &[&str]) -> Needed {
+        let key = (ent.to_string(), only.cloned(), filters.iter().map(|f| (*f).into()).collect());
         let cached = self.needed.borrow().get(&key).cloned();
-        let needed = match cached {
+        match cached {
             Some(n) => n,
             None => {
-                let mut exprs = expressions(edef);
+                let mut exprs = expressions(edef, only);
                 exprs.extend(filters.iter().map(|f| (*f, false)));
                 let n = prefixes(self.contract, edef, &paths_of(edef, exprs));
                 self.needed.borrow_mut().insert(key, n.clone());
                 n
             }
-        };
+        }
+    }
+
+    pub(crate) fn attach_only(&self, ent: &str, edef: &Value, rec: &mut Value, depth: usize, only: Option<&BTreeSet<String>>, filters: &[&str]) {
+        let needed = self.needed_for(ent, edef, only, filters);
         if needed.is_empty() {
             return;
         }

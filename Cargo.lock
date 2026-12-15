@@ -753,6 +753,7 @@ name = "keelson"
 version = "0.0.14"
 dependencies = [
  "flate2",
+ "httpdate",
  "keelson-core",
  "keelson-engine",
  "keelson-expr",
@@ -789,6 +790,8 @@ dependencies = [
  "pdf-writer",
  "qrcodegen",
  "regex-lite",
+ "rusqlite",
+ "serde",
  "serde_json",
  "serde_yaml",
  "sha2 0.11.2",

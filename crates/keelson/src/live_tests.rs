@@ -244,6 +244,7 @@ impl SocketServer {
         let addr = server.server_addr().to_ip().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let (stop_worker, worker_streams, db_path) = (stop.clone(), streams.clone(), dir.s("data.db"));
+        let timings = crate::performance::Store::new(dir.path("performance.json"), 1, 1, keelson_core::unix_millis);
         let worker = std::thread::spawn(move || {
             let db = crate::backends::open(&db_path).unwrap();
             let contract = keelson_core::changes::parse_and_check(CONTRACT).unwrap();
@@ -252,7 +253,7 @@ impl SocketServer {
             core.trust_proxy = true;
             while !stop_worker.load(Ordering::Relaxed) {
                 if let Some(req) = server.recv_timeout(Duration::from_millis(40)).unwrap() {
-                    crate::answer(req, &mut core, 1024 * 1024, 1.0, None, &crate::Runner::Inline, &worker_streams);
+                    crate::answer(req, &mut core, 1024 * 1024, 1.0, None, &crate::Runner::Inline, &worker_streams, &timings);
                 }
             }
         });
