@@ -242,7 +242,7 @@ fn mcp_reads_the_status_and_cannot_change_it() {
     // a builder's connected AI client reads the same limited status as the UI
     use sha2::{Digest, Sha256};
     let token = "kat_remote_builder";
-    let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+    let hash = crate::backup::hex(&Sha256::digest(token.as_bytes()));
     t.s.app.db.execute("INSERT INTO _oauth_tokens (hash, kind, client_id, actor, scope, expires) VALUES (?1, 'access', 'test', 'test-builder', 'build', ?2)", keelson_core::params![hash, (ra::now_ms()/1000 + 3600) as i64]).unwrap();
     let r = mcp(&mut t, &format!("Bearer {token}"), json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "remote_access_status", "arguments": {}}}));
     assert_eq!(r["result"]["isError"], false, "{}", r);
@@ -1123,7 +1123,7 @@ fn remote_oauth_and_cross_site_changes_are_refused() {
     use sha2::{Digest, Sha256};
     let mut t = setup(false, None);
     let token = "kat_remote_regression";
-    let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+    let hash = crate::backup::hex(&Sha256::digest(token.as_bytes()));
     t.s.app.db.execute("INSERT INTO _oauth_tokens (hash, kind, client_id, actor, scope, expires) VALUES (?1, 'access', 'test', 'test-owner', 'owner', ?2)", keelson_core::params![hash, (ra::now_ms()/1000 + 3600) as i64]).unwrap();
     assert!(keelson_core::oauth::lookup(&t.s.app.db, token).is_some());
     let bearer = format!("Bearer {token}");

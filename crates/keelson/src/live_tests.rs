@@ -123,7 +123,7 @@ fn live_types_and_unread_are_scoped() {
     // An OAuth grant acts for the person and sees their current roles and inbox.
     use sha2::{Digest, Sha256};
     let token = "kat_live_test";
-    let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+    let hash = crate::backup::hex(&Sha256::digest(token.as_bytes()));
     s.app.db.execute("INSERT INTO _oauth_tokens (hash, kind, actor, scope, expires) VALUES (?1, 'access', 'sue', 'use', 9999999999)", params![hash]).unwrap();
     let oauth = check(&mut s, ("Authorization", &format!("Bearer {token}")), Some(&baseline));
     assert_eq!(oauth["types"], json!(["Deal"]));

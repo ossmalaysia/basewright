@@ -2038,7 +2038,7 @@ mod tests {
             embeds.assets.insert("logo".into(), ("image/png".into(), Arc::new(logo.to_vec())));
             let rendered = render_with(embeds, "estimate", &def, &data, draft, true).unwrap();
             assert!(rendered.warnings.is_empty(), "{:?}", rendered.warnings);
-            actual.push([format!("{:x}", Sha256::digest(rendered.pdf.unwrap())), format!("{:x}", Sha256::digest(rendered.html))]);
+            actual.push([crate::auth::hex(&Sha256::digest(rendered.pdf.unwrap())), crate::auth::hex(&Sha256::digest(rendered.html))]);
         }
         // SHA-256 of the complete PDF and HTML from before these options, issued then draft.
         assert_eq!(actual, [

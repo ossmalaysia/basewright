@@ -295,7 +295,7 @@ impl Server {
             }
         } else if req.method == "GET" && out.status == 200
             && (matches!(req.path.as_str(), "/" | "/index.html" | "/connect/callback" | "/manifest.webmanifest" | "/app-icon.png") || asset(&req.path).is_some()) {
-            out.headers.push(("ETag".into(), format!("\"{:x}\"", Sha256::digest(&out.body))));
+            out.headers.push(("ETag".into(), format!("\"{}\"", crate::auth::hex(&Sha256::digest(&out.body)))));
             revalidate(req, &mut out);
         }
         // threads are reused: nothing after this request is done for its client
@@ -710,7 +710,7 @@ impl Server {
                                 let mut hash = Sha256::new();
                                 hash.update(serde_json::to_vec(&json!([actor.name, actor.scope.as_str(), actor.roles, actor.all_data, actor.key])).unwrap());
                                 hash.update(&result.2);
-                                headers.push(("ETag".into(), format!("\"{:x}\"", hash.finalize())));
+                                headers.push(("ETag".into(), format!("\"{}\"", crate::auth::hex(&hash.finalize()))));
                             }
                             result
                         }

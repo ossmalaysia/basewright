@@ -48,7 +48,7 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn account_id(user: &str) -> String {
-    format!("{:x}", Sha256::digest(user.as_bytes()))
+    crate::backup::hex(&Sha256::digest(user.as_bytes()))
 }
 
 fn valid_id(id: &str) -> bool {

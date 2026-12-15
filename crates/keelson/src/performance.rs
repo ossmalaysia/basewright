@@ -963,7 +963,7 @@ views:
         }
         keelson_core::oauth::ensure(&server.app.db).unwrap();
         let token = "kat_performance_test";
-        let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+        let hash = crate::backup::hex(&Sha256::digest(token.as_bytes()));
         server.app.db.execute("INSERT INTO _oauth_tokens (hash, kind, actor, scope, expires) VALUES (?1, 'access', 'private-test-person', 'use', 9999999999)",
             keelson_core::params![hash]).unwrap();
         assert!(keelson_core::oauth::lookup(&server.app.db, token).is_some());
