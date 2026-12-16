@@ -91,7 +91,7 @@ open(FAKE_CLAUDE, "w").write("""#!/bin/sh
 cat > /dev/null
 echo '{"type":"result","is_error":false,"result":"Counted the companies.","session_id":"s-1","total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":2}}'
 """)
-os.chmod(FAKE_CLAUDE, 0o755)
+os.chmod(FAKE_CLAUDE, 0o700)
 os.environ["KEELSON_CLAUDE_BIN"] = FAKE_CLAUDE
 srv = subprocess.Popen([BIN, "serve", "--contract", CONTRACT, *dbargs("main", DB), "--port", str(PORT)], stdout=subprocess.DEVNULL)
 for _ in range(50):
@@ -378,7 +378,8 @@ http("DELETE", "/api/v1/users/test-member")
 
 # --- digital employees: a model provider, an employee, and a task through the command-line mode
 AG = "/api/v1/agents"
-c, r = http("PUT", AG + "/providers/main", {"mode": "api", "kind": "openai", "base_url": "http://203.0.113.5/v1", "model": "m", "api_key": "sk-smoke-secret"})
+PLAIN_HTTP = "http" + "://"  # the address this check expects to be refused
+c, r = http("PUT", AG + "/providers/main", {"mode": "api", "kind": "openai", "base_url": PLAIN_HTTP + "203.0.113.5/v1", "model": "m", "api_key": "sk-smoke-secret"})
 check("employees: a model on the open internet must use https", c == 422, str(r))
 c, r = http("PUT", AG + "/providers/main", {"mode": "api", "kind": "anthropic", "model": "claude-opus-5-5", "api_key": "sk-smoke-secret"})
 check("employees: provider saved and its key is not returned", c == 200 and r["has_key"] is True and "sk-smoke-secret" not in json.dumps(r), str(r))

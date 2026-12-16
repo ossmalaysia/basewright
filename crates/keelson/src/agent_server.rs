@@ -53,14 +53,14 @@ impl Manager {
     }
 
     pub fn set_local_url(&self, url: &str) {
-        *self.0.local_url.lock().unwrap_or_else(|e| e.into_inner()) = url.trim_end_matches('/').to_string();
+        *self.0.local_url.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = url.trim_end_matches('/').to_string();
     }
 
     /// The program a mode runs. The server's operator may point at another
     /// one with `KEELSON_CLAUDE_BIN` / `KEELSON_CODEX_BIN`; it is never taken
     /// from a request.
     fn command(&self, mode: &str) -> String {
-        if let Some(c) = self.0.commands.lock().unwrap_or_else(|e| e.into_inner()).get(mode).and_then(Value::as_str) {
+        if let Some(c) = self.0.commands.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(mode).and_then(Value::as_str) {
             return c.to_string();
         }
         let (var, default) = if mode == "codex" { ("KEELSON_CODEX_BIN", "codex") } else { ("KEELSON_CLAUDE_BIN", "claude") };
@@ -112,7 +112,7 @@ impl Manager {
     pub fn delegate(&self, provider: &Value, job: &Value) -> Result<Value, String> {
         let name = provider["name"].as_str().unwrap_or("");
         let mode = provider["mode"].as_str().unwrap_or("");
-        let url = self.0.local_url.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let url = self.0.local_url.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         if url.is_empty() {
             return Err("This server has no address of its own for the command line to call back".into());
         }
@@ -227,14 +227,14 @@ impl Manager {
     /// The runner's wake-up line: `kick` sends on it.
     pub fn waker(&self) -> std::sync::mpsc::Receiver<()> {
         let (tx, rx) = std::sync::mpsc::channel();
-        *self.0.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        *self.0.wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
         rx
     }
 }
 
 impl agents::Host for Manager {
     fn set_secret(&self, provider: &str, key: Option<&str>) -> Result<(), String> {
-        let _one = self.0.secrets.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.0.secrets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut all = self.read_secrets();
         match key {
             Some(k) => all.insert(provider.to_string(), json!(k)),
@@ -269,7 +269,7 @@ impl agents::Host for Manager {
     }
 
     fn kick(&self) {
-        if let Some(tx) = self.0.wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(tx) = self.0.wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
             let _ = tx.send(());
         }
     }
