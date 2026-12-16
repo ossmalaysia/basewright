@@ -87,9 +87,10 @@ fn resources_per_scope() {
     let mut a = app();
     let sam = who("sam", &["staff"]);
     let list = rpc(&mut a, &sam, "resources/list", json!({}));
-    assert_eq!(uris(&list, "resources", "uri"), [guides::APP_URI]);
+    let ui = concat!("ui://keelson/workspace-", env!("CARGO_PKG_VERSION"), ".html");
+    assert_eq!(uris(&list, "resources", "uri"), [guides::APP_URI, ui]);
     let list = rpc(&mut a, &builder(&[]), "resources/list", json!({}));
-    assert_eq!(uris(&list, "resources", "uri"), [guides::APP_URI, guides::BUILD_URI, guides::PORT_URI]);
+    assert_eq!(uris(&list, "resources", "uri"), [guides::APP_URI, guides::BUILD_URI, guides::PORT_URI, ui]);
     assert_eq!(list["result"]["resources"][1]["mimeType"], "text/markdown");
     assert!(list["result"]["resources"][2]["description"].as_str().unwrap().contains("Port an existing app"));
 
@@ -167,4 +168,67 @@ fn prompts_per_scope_carry_their_guide() {
     assert_eq!(msgs[1]["content"]["resource"]["uri"], guides::PORT_URI);
     let r = rpc(&mut a, &builder(&[]), "prompts/get", json!({"name": "build-an-app", "arguments": {"description": "a leave tracker"}}));
     assert!(r["result"]["messages"][1]["content"]["resource"]["text"].as_str().unwrap().starts_with("# Building with Keelson"));
+}
+
+#[test]
+fn mcp_app_links_one_static_resource_and_only_describes_returned_fields() {
+    let mut a = app();
+    let sam = who("sam", &["staff"]);
+    let list = rpc(&mut a, &sam, "tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let uri = |name: &str| &tools.iter().find(|t| t["name"] == name).unwrap()["_meta"]["ui"]["resourceUri"];
+    let resource = uri("list_records");
+    assert!(resource.as_str().unwrap().starts_with("ui://keelson/"));
+    for name in ["get_record", "search_records", "summarize", "run_view", "my_pending_approvals"] {
+        assert_eq!(uri(name), resource);
+    }
+    assert!(uri("update_record").is_null());
+    let read = rpc(&mut a, &sam, "resources/read", json!({"uri":resource}));
+    let content = &read["result"]["contents"][0];
+    assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
+    assert_eq!(content["_meta"]["ui"]["csp"]["connectDomains"], json!([]));
+    assert!(!content["text"].as_str().unwrap().contains("Purchasing"));
+
+    let made = rpc(&mut a, &root(), "tools/call", json!({"name":"create_record","arguments":{
+        "entity":"PurchaseRequest","data":{"title":"New chairs","amount":99,"supplier_cost":50}
+    }}));
+    let record: Value = serde_json::from_str(made["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let mut args = json!({"entity":"PurchaseRequest","id":record["id"]});
+    let get = |a: &mut App, who: &Actor, args: &Value| rpc(a, who, "tools/call", json!({"name":"get_record","arguments":args}))["result"].clone();
+    let r = get(&mut a, &sam, &args);
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(r["structuredContent"], serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap());
+    assert!(!r.to_string().contains("supplier_cost"));
+    let fields = &r["_meta"]["keelson"]["display"]["fields"];
+    assert_eq!(fields["title"]["editable"], true);
+    assert!(fields["status"].get("editable").is_none());
+    assert_eq!(get(&mut a, &root(), &args)["structuredContent"]["supplier_cost"].as_f64(), Some(50.0));
+    args["fields"] = json!(["title"]);
+    let partial = get(&mut a, &sam, &args);
+    assert!(!partial.to_string().contains("amount"));
+    assert!(!partial.to_string().contains("editable"));
+    let denied = get(&mut a, &who("guest",&[]), &args);
+    assert_eq!(denied["isError"], true);
+    assert!(denied.get("_meta").is_none() && denied.get("structuredContent").is_none());
+}
+
+#[test]
+fn same_mcp_app_serves_every_bundled_contract() {
+    let mut html = None;
+    for template in keelson_core::template_ids() {
+        let (db, contract) = open(&keelson_core::template_text(&template).unwrap());
+        let entities: Vec<_> = contract["entities"].as_object().unwrap().keys().cloned().collect();
+        let mut app = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
+        let tools = rpc(&mut app, &root(), "tools/list", json!({}));
+        let list = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "list_records").unwrap();
+        let uri = &list["_meta"]["ui"]["resourceUri"];
+        let r = rpc(&mut app, &root(), "resources/read", json!({"uri":uri}));
+        let text = r["result"]["contents"][0]["text"].as_str().unwrap();
+        assert_eq!(html.get_or_insert_with(|| text.to_string()), text);
+        for name in entities {
+            let list = rpc(&mut app, &root(), "tools/call", json!({"name":"list_records","arguments":{"entity":name,"labels":true}}));
+            assert_eq!(list["result"]["structuredContent"]["items"], json!([]), "{template} {name}: {list}");
+            assert_eq!(list["result"]["_meta"]["keelson"]["entity"], name);
+        }
+    }
 }

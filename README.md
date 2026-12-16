@@ -162,6 +162,11 @@ its sign-in page; the person signs in with their own account and chooses what
 the client may do. Every action is recorded under that person's name. The
 **Connect** page inside Keelson shows the exact steps for your server.
 
+Clients that support [MCP Apps](docs/mcp-apps.md) can show records, summaries,
+calendar agendas and pending approvals right in the conversation. Review an
+edit or decision and confirm it there. The same access rules and audit trail
+apply across contracts.
+
 Any MCP client also gets Keelson's guides: the resource `keelson://app/guide`
 (this app's records, moves, what needs approval and how errors work, as the
 person may see them) and, for a build connection, `keelson://skills/keelson`

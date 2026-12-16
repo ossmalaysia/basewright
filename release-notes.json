@@ -2,6 +2,16 @@
   "$comment": "The one source of Keelson's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "releases": [
     {
+      "version": "0.0.17",
+      "date": "2026-12-16",
+      "summary": "Explore records and review approvals inside compatible MCP chats, and see progress while large PDF previews load.",
+      "changes": [
+        "**MCP Apps** lets you browse records, search, inspect summaries and open calendar agendas in a compatible chat. The same interface works across contracts through the existing MCP connection. [Connection guide](https://github.com/ossmalaysia/keelson/blob/v0.0.17/docs/mcp-apps.md)",
+        "**Record edits and approval decisions** in the embedded workspace show a review step before saving. Keelson checks access and the record version, so an old chat cannot overwrite a newer edit through these controls. Clients without interactive views keep their text results.",
+        "**PDF previews** show loading progress and offer cancellation and retry. The native Rust server streams local files and supports authenticated byte ranges. Large PDFs can show the first page before the whole file arrives when the file layout allows it."
+      ]
+    },
+    {
       "version": "0.0.16",
       "date": "2026-12-16",
       "summary": "Search the full contract history, start a distribution business with one ERP template, and manage leave and offboarding in the updated HR template.",

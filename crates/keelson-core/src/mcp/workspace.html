@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Keelson workspace</title>
+<style>
+:root {
+  color-scheme:light;
+  --bg:#fff; --ink:#192539; --muted:#57677c; --rule:#e3e7ed; --soft:#f6f8fb;
+  --accent:#3e4dbb; --tint:#eef0ff; --good:#086650; --error:#ac3434;
+}
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --bg:#202125; --ink:#f3f4f7; --muted:#b3bbc9; --rule:#40444c; --soft:#292c32;
+  --accent:#bac2ff; --tint:#30395a; --good:#78dec0; --error:#ffadad;
+}
+* { box-sizing:border-box; min-width:0 }
+body { font:14px/1.45 system-ui,sans-serif; color:var(--ink); margin:0; background:var(--bg); overflow-wrap:anywhere }
+main { padding:18px 20px; max-width:1050px; margin:auto }
+header,.line,footer,.actions,.bar { display:flex; align-items:center; gap:9px; flex-wrap:wrap }
+header,footer,.note,small { font-size:12px; color:var(--muted) }
+header { font-weight:550; margin-bottom:12px }
+.mark { display:grid; place-items:center; width:23px; height:23px; border-radius:7px; background:#4555c6; color:white }
+.mark svg { width:16px; height:16px }
+.space { flex:1 }
+h1 { font-size:21px; letter-spacing:-.55px; line-height:1.25; margin:0; font-weight:650 }
+h2 { font-size:15px; margin:0 }
+p { margin:6px 0 }
+button,select,input,textarea { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--rule); border-radius:8px; padding:7px 11px; max-width:100% }
+button { cursor:pointer; font-weight:550; display:inline-flex; gap:6px; align-items:center; justify-content:center }
+button:disabled { cursor:default; opacity:.5 }
+button:enabled:hover, tr.open:hover, .open:hover { background:var(--soft); color:var(--accent) }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+svg { width:17px; height:17px; flex:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; fill:none }
+.icon { border:0; padding:6px; color:var(--muted) }
+.primary { color:var(--bg); background:var(--accent); border-color:var(--accent) }
+.link { border:0; padding:0; background:none; text-align:left; justify-content:start; color:var(--accent) }
+.pill,.count { font-size:12px; display:inline-block; padding:3px 9px; border-radius:20px; color:var(--accent); background:var(--tint); font-weight:550 }
+.count { color:var(--muted); background:var(--soft) }
+.filter { display:flex; gap:7px; align-items:center; border:1px solid var(--rule); padding:0 10px; border-radius:9px; color:var(--muted); margin-top:14px }
+.filter:focus-within { border-color:var(--accent) }
+.filter input { border:none; flex:1; padding:8px 0; outline:none; color:var(--ink); font-size:13px }
+.scroller { overflow:auto; max-height:380px; margin-top:14px; border:1px solid var(--rule); border-radius:10px }
+table { width:100%; font-size:13px; text-align:left; border-collapse:separate; border-spacing:0 }
+th { position:sticky; z-index:1; top:0; background:var(--soft); color:var(--muted); font-size:12px; font-weight:550 }
+th,td { padding:11px 12px; vertical-align:middle; white-space:nowrap }
+td { border-top:1px solid var(--rule); max-width:245px; text-overflow:ellipsis; overflow:hidden }
+td button { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.num { font-variant-numeric:tabular-nums; text-align:right }
+.open { cursor:pointer }
+.row { padding:13px; border-bottom:1px solid var(--rule); display:flex; align-items:center; gap:14px }
+.row:last-child { border-bottom:none }
+.row small { display:block; margin-top:4px }
+.row .line { gap:7px }
+.row .link { font-weight:620 }
+footer { margin-top:13px }
+footer button { padding:5px 10px }
+.empty { text-align:center; padding:28px 12px; color:var(--muted) }
+.details { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; margin:16px 0; padding:16px; background:var(--soft); border-radius:10px; max-height:340px; overflow:auto }
+dt { font-size:12px; color:var(--muted); margin-bottom:3px }
+dd { margin:0; white-space:pre-wrap; font-weight:500 }
+.wide { grid-column:1 / -1 }
+label { display:grid; gap:5px; margin:12px 0; font-weight:550; font-size:13px }
+label > * { width:100%; font-weight:400; font-size:14px }
+textarea { resize:vertical; min-height:70px }
+.actions { justify-content:flex-end; margin-top:15px }
+.bar { height:6px; margin-top:7px; background:var(--rule); border-radius:8px; overflow:hidden }
+.bar span { background:var(--accent); height:100%; border-radius:8px }
+#status:not(:empty) { margin-top:12px; font-size:13px; font-weight:550; color:var(--good) }
+#status.error { color:var(--error) }
+#status.busy { color:var(--accent) }
+@media(max-width:490px) {
+  main { padding:13px }
+  h1 { font-size:19px }
+  .row { padding:12px; gap:7px; flex-wrap:wrap }
+  .row > .space { flex-basis:63% }
+  .details { gap:13px; padding:12px }
+  button { min-height:34px }
+  .link { min-height:unset }
+  .scroller { max-height:355px }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <span class="mark"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 2v16M17 2 7 11m3-3 8 10M1 5l5 1M1 10l5 1M1 15l5 1"/></svg></span>
+  <strong>Keelson</strong><span id="workspace"></span>
+  <span class="space"></span><span id="tools"></span>
+</header>
+<section id="view">Loading workspace…</section>
+<div id="status" role="status" aria-live="polite"></div>
+</main>
+<script>
+'use strict';
+// Only the parent can speak the MCP Apps bridge. No credentials or direct HTTP.
+const $ = id => document.getElementById(id);
+const view = $('view'), pending = new Map();
+let sequence = 0, connected = false, canCall = false, input = {}, tool, screen, busy = false;
+const stack = [];
+const send = message => parent.postMessage({jsonrpc:'2.0', ...message}, '*');
+function rpc(method, params) {
+  return new Promise((resolve, reject) => {
+    const id = ++sequence;
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(Error('No response from the host. Refresh to check the latest data.'));
+    }, 60000);
+    pending.set(id, msg => {
+      clearTimeout(timer);
+      if (msg.error) reject(Error(msg.error.message));
+      else resolve(msg.result);
+    });
+    send({id, method, params});
+  });
+}
+function context(ctx) {
+  if (ctx.theme) document.documentElement.dataset.theme = ctx.theme;
+  if (ctx.toolInfo) tool = ctx.toolInfo.tool?.name;
+}
+function notice(message = '', kind = '') {
+  $('status').className = kind;
+  $('status').textContent = message;
+}
+function unpack(result) {
+  const text = result.content?.find(c => c.type === 'text')?.text;
+  if (result.isError) {
+    let message;
+    try { message = JSON.parse(text).message; } catch {}
+    throw Error(message || text || 'The tool could not complete this request.');
+  }
+  return result.structuredContent ?? JSON.parse(text);
+}
+function state(name, args, result) {
+  const data = unpack(result), meta = result._meta?.keelson ?? {};
+  // A host may omit optional result metadata and hostContext.toolInfo.
+  const fallback = args.q != null ? 'search_records' : args.measures ? 'summarize'
+    : args.name ? 'run_view' : args.id ? 'get_record'
+    : data.can_approve != null ? 'my_pending_approvals' : 'list_records';
+  return {name:meta.tool || name || fallback, args, data, meta};
+}
+window.addEventListener('message', event => {
+  const msg = event.data;
+  if (event.source !== parent || msg?.jsonrpc !== '2.0') return;
+  if (!msg.method && pending.has(msg.id)) {
+    pending.get(msg.id)(msg);
+    pending.delete(msg.id);
+    return;
+  }
+  if (!connected) return;
+  switch (msg.method) {
+    case 'ui/notifications/host-context-changed': context(msg.params); break;
+    case 'ui/notifications/tool-input': input = msg.params.arguments || {}; break;
+    case 'ui/notifications/tool-result':
+      try {
+        stack.length = 0;
+        render(state(tool, input, msg.params));
+      } catch (err) { view.textContent = err.message; }
+      break;
+    case 'ui/notifications/tool-cancelled': view.textContent = 'Request cancelled.'; break;
+    case 'ui/resource-teardown':
+      connected = false;
+      send({id:msg.id, result:{}});
+      break;
+    case 'ping': send({id:msg.id, result:{}}); break;
+    default:
+      if (msg.id != null) send({id:msg.id, error:{code:-32601, message:'Unsupported method'}});
+  }
+});
+context({theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'});
+rpc('ui/initialize', {appInfo:{name:'Keelson',version:'@VERSION@'},appCapabilities:{},protocolVersion:'2026-01-26'})
+  .then(host => {
+    context(host.hostContext || {});
+    canCall = !!host.hostCapabilities?.serverTools;
+    connected = true;
+    send({method:'ui/notifications/initialized',params:{}});
+    new ResizeObserver(() => send({method:'ui/notifications/size-changed',
+      params:{height:Math.ceil(document.body.getBoundingClientRect().height)}})).observe(document.body);
+  }).catch(err => { view.textContent = err.message; });
+
+function el(tag, cls, ...children) {
+  const node = document.createElement(tag);
+  node.className = cls || '';
+  node.append(...children);
+  return node;
+}
+function icon(name) {
+  const paths = {
+    refresh:'M21 12a9 9 0 1 1-3-6.7L21 8m0-6v6h-6',
+    back:'M10 5l-7 7 7 7M3 12h18', next:'m9 5 7 7-7 7',
+    search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6'
+  };
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('aria-hidden','true');
+  const path = document.createElementNS(svg.namespaceURI,'path');
+  path.setAttribute('d',paths[name]);
+  svg.append(path);
+  return svg;
+}
+function button(label, action, cls='', glyph) {
+  const b = el('button',cls);
+  b.type = 'button';
+  if (glyph) b.append(icon(glyph));
+  if (cls !== 'icon') b.append(label);
+  else b.title = label;
+  b.setAttribute('aria-label',label);
+  b.onclick = action;
+  return b;
+}
+const space = () => el('span','space');
+const human = key => String(key).replace(/([a-z])([A-Z])/g,(_,a,b)=>a+' '+b.toLowerCase()).replaceAll('_',' ').replace(/^./,a=>a.toUpperCase());
+const number = n => n.toLocaleString(undefined,{maximumFractionDigits:12});
+function format(v,d={},row=screen.data) {
+  if (v == null || v === '') return '—';
+  if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+  if (typeof v === 'object') return typeof v.name === 'string' ? v.name : JSON.stringify(v);
+  if (typeof v === 'number') return d.type === 'money'
+    ? [d.currencyField ? row[d.currencyField] : d.currency,v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})].filter(Boolean).join(' ')
+    : number(v);
+  if (d.type === 'ref') return screen.data._labels?.[d.entity]?.[v] ?? v;
+  return String(v);
+}
+function heading(text, count) {
+  const line = el('div','line', el('h1','',text));
+  if (count != null) line.append(el('span','count',String(count)));
+  view.append(line);
+}
+function call(name,args) {
+  if (!['get_record','list_records','search_records','my_pending_approvals','run_view','summarize','update_record'].includes(name))
+    throw Error('This action is unavailable in the embedded workspace.');
+  return rpc('tools/call',{name,arguments:args});
+}
+async function run(fn, progress='Loading…') {
+  if (busy || !connected || !canCall) return;
+  busy = true;
+  document.querySelector('main').inert = true;
+  notice(progress,'busy');
+  try { await fn(); }
+  catch (err) { notice(err.message,'error'); }
+  finally { busy = false; document.querySelector('main').inert = false; }
+}
+function navigate(name,args,mode='push') {
+  run(async () => {
+    const target = state(name,args,await call(name,args));
+    if (mode === 'push') stack.push({name:screen.name,args:screen.args});
+    if (mode === 'back') stack.pop();
+    render(target);
+  });
+}
+function back() {
+  const prev = stack.at(-1);
+  if (prev) navigate(prev.name,prev.args,'back');
+  else render(screen);
+}
+function openRecord(entity,id) {
+  navigate('get_record',{entity,id,labels:true});
+}
+function footer(text) {
+  const {name,args,data} = screen;
+  const foot = el('footer','',text,space());
+  if (canCall && data.next_offset != null)
+    foot.append(button('Next page',()=>navigate(name,{...args,offset:data.next_offset})));
+  else if (canCall && data.next_cursor)
+    foot.append(button('Next page',()=>navigate(name,{...args,cursor:data.next_cursor})));
+  else if (data.truncated) foot.append('Showing a partial result');
+  view.append(foot);
+}
+function row(container, title, subtitle, action, tail) {
+  const open = canCall && action;
+  const name = open ? button(title,action,'link') : el('strong','',title);
+  const body = el('div','space',name);
+  if (subtitle) body.append(el('small','',subtitle));
+  const item = el('div',open ? 'row open' : 'row',body);
+  if (tail) item.append(tail);
+  if (open) {
+    item.append(icon('next'));
+    item.onclick = ev => { if (!ev.target.closest('button')) action(); };
+  }
+  container.append(item);
+  return body;
+}
+function searchBox(placeholder, apply) {
+  const box = el('input');
+  box.type = 'search';
+  box.placeholder = placeholder;
+  box.setAttribute('aria-label',placeholder);
+  box.oninput = () => apply(box.value.toLowerCase().trim());
+  view.append(el('div','filter',icon('search'),box));
+}
+function records() {
+  const {args,data,meta} = screen, entity = meta.entity || args.entity;
+  const {fields={},list=[],title=human(entity)} = meta.display || {};
+  heading(title,data.total);
+  if (args.filter) view.append(el('p','note',Object.entries(args.filter).map(([k,v])=>human(k)+' = '+format(v)).join(' · ')));
+  const columns = [...new Set([...list,...Object.keys(fields),...data.items.flatMap(Object.keys)])]
+    .filter(k => !['id','created_at','updated_at','version','_labels'].includes(k));
+  if (!columns.length) columns.push('id');
+  const area = el('div','scroller');
+  function draw(query) {
+    area.replaceChildren();
+    const table = el('table');
+    const head = el('tr');
+    for (const k of columns) head.append(el('th',numeric(k),fields[k]?.title || human(k)));
+    table.append(el('thead','',head));
+    const body = el('tbody');
+    for (const r of data.items) {
+      const values = columns.map(k=>format(r[k],fields[k],r));
+      if (!values.some(v=>v.toLowerCase().includes(query))) continue;
+      const go = () => openRecord(entity,r.id);
+      if (matchMedia('(max-width:490px)').matches) {
+        row(area,values[0],values.slice(1,4).join(' · '),go);
+        continue;
+      }
+      const tr = el('tr',canCall?'open':'');
+      if (canCall) tr.onclick = ev => { if (!ev.target.closest('button')) go(); };
+      columns.forEach((k,i)=>{
+        const v = values[i];
+        const cell = el('td',numeric(k), i === 0 && canCall ? button(v,go,'link')
+          : fields[k]?.type === 'enum' && r[k] ? el('span','pill',v) : v);
+        cell.title = v;
+        tr.append(cell);
+      });
+      body.append(tr);
+    }
+    if (body.childElementCount) { table.append(body); area.append(table); }
+    if (!area.childElementCount) area.append(el('div','empty',query?'No matches on this page':'No records found'));
+  }
+  function numeric(k) { return ['money','number'].includes(fields[k]?.type) ? 'num' : ''; }
+  if (data.items.length) searchBox('Filter this page',draw);
+  view.append(area);
+  draw('');
+  const start = args.offset || 0;
+  footer(data.items.length ? [start+1,'–',start+data.items.length,' of ',data.total].join('') : '0 results');
+}
+function details(entries) {
+  const dl = el('dl','details');
+  for (const [label,value] of entries) {
+    dl.append(el('div',String(value).length > 40 ? 'wide' : '',el('dt','',label),el('dd','',value)));
+  }
+  return dl;
+}
+const supported = d => ['text','email','phone','url','date','money','number','bool','enum'].includes(d.type);
+function control(d,value) {
+  let field;
+  if (d.type === 'enum' || d.type === 'bool') {
+    field = el('select');
+    field.add(new Option('Choose…',''));
+    const options = d.type === 'bool' ? [true,false] : d.values;
+    for (const v of options) field.add(new Option(format(v),String(v)));
+  } else if (d.type === 'text') field = el('textarea');
+  else {
+    field = el('input');
+    field.type = ({phone:'tel',money:'number'})[d.type] || d.type;
+    field.step = d.type === 'money' ? '0.01' : 'any';
+  }
+  field.value = value ?? '';
+  field.required = !!d.required;
+  return field;
+}
+function read(field) {
+  if (!field.value) return null;
+  if (field.type === 'number') return field.valueAsNumber;
+  return field.value;
+}
+// All writes originate from the confirmation button and carry the version
+// that the user reviewed. A failed refresh must never replay a successful write.
+function confirmChange(target,title,changes,entries,cancel) {
+  view.replaceChildren();
+  heading(title);
+  view.append(el('p','note',target.label || target.id),details(entries));
+  const save = button('Confirm',()=>run(async () => {
+    const {entity,id,version} = target;
+    unpack(await call('update_record',{entity,id,data:{...changes,version}}));
+    view.replaceChildren();
+    heading('Saved');
+    view.append(el('p','',target.label || id), button('Reload',()=>navigate(screen.name,screen.args,'replace')));
+    const fresh = await call(screen.name,screen.args);
+    render(state(screen.name,screen.args,fresh));
+    notice('Saved · '+title);
+  },'Saving…'),'primary');
+  view.append(el('div','actions',button('Cancel',cancel),save));
+}
+function formActions(cancel,review) {
+  // Sandboxed hosts can forbid form submission even with preventDefault.
+  const form = el('div');
+  const submit = button('Review changes',()=>{
+    for (const field of form.querySelectorAll('input,textarea,select')) {
+      if (!field.reportValidity()) return;
+    }
+    notice();
+    review();
+  },'primary');
+  view.append(form);
+  form.append(el('div','actions',button('Cancel',cancel),submit));
+  return form;
+}
+function valueOf(field,d) {
+  const v = read(field);
+  return d.type === 'bool' && v != null ? v === 'true' : v;
+}
+function edit(target,fields,keys) {
+  view.replaceChildren();
+  heading('Edit record');
+  view.append(el('p','note',target.label));
+  const select = el('select');
+  keys.forEach(k=>select.add(new Option(fields[k].title,k)));
+  let input;
+  const area = el('label');
+  select.onchange = () => {
+    const key = select.value;
+    input = control(fields[key],screen.data[key]);
+    area.replaceChildren('New value',input);
+  };
+  select.onchange();
+  const form = formActions(()=>render(screen),()=>{
+    const key = select.value, d = fields[key], old = screen.data[key], v = valueOf(input,d);
+    if (old === v) return notice('Choose a different value.','error');
+    confirmChange(target,'Update '+d.title,{[key]:v},
+      [['Current value',format(old,d)],['New value',format(v,d)]],()=>render(screen));
+  });
+  form.prepend(el('label','','Field',select),area);
+}
+function detail() {
+  const {args,data,meta} = screen;
+  const entity = meta.entity || args.entity;
+  const {fields={},title=human(entity)} = meta.display || {};
+  const label = data._labels?.[entity]?.[data.id] || title;
+  heading(label);
+  view.append(el('p','note',[label === title ? '' : title,'Version '+data.version].filter(Boolean).join(' · ')));
+  const keys = Object.keys(data).filter(k=>!['id','version','_labels','created_at','updated_at'].includes(k));
+  const entries = keys.map(k=>[fields[k]?.title || human(k),format(data[k],fields[k])]);
+  entries.push(['Record ID',data.id],['Updated',format(data.updated_at)]);
+  view.append(details(entries));
+  const editable = keys.filter(k=>fields[k]?.editable && supported(fields[k]));
+  if (canCall && editable.length && Number.isSafeInteger(data.version)) {
+    const target = {entity,id:data.id,label,version:data.version};
+    view.append(el('div','actions',button('Edit field',()=>edit(target,fields,editable),'primary')));
+  }
+}
+function decision(item,move) {
+  const inputs = move.inputs || [];
+  const review = (values,entries) => confirmChange(item,move.title,{...values,[move.field]:move.to},
+    [[human(move.field),item.state+' → '+move.to],...entries,...summaryFields(item)],()=>approval(item));
+  if (!inputs.length) return review({},[]);
+  view.replaceChildren();
+  heading(move.title);
+  view.append(el('p','note',item.label || item.id));
+  const controls = inputs.map(d=>[d,control(d)]);
+  const form = formActions(()=>render(screen),()=>{
+    const changes = {}, entries = [];
+    for (const [d,f] of controls) {
+      const value = valueOf(f,d);
+      if (value != null) {
+        changes[d.field] = value;
+        entries.push([d.title,format(value,d)]);
+      }
+    }
+    review(changes,entries);
+  });
+  form.prepend(...controls.map(([d,f])=>el('label','',d.title,f)));
+}
+function summaryFields(item) {
+  const fields = screen.meta.summaries?.[item.entity]?.fields || {};
+  return Object.entries(item.summary).map(([k,v])=>[fields[k]?.title || human(k),format(v,fields[k],item.summary)]);
+}
+function approval(item) {
+  view.replaceChildren();
+  heading(item.label || human(item.entity));
+  view.append(el('p','note',human(item.entity)+' · '+item.state));
+  const summary = summaryFields(item);
+  view.append(details(summary));
+  const actions = el('div','actions',button('Back to list',()=>render(screen)),space());
+  const moves = item.decisions.filter(m=>m.inputs.every(supported));
+  if (moves.length < item.decisions.length) view.append(el('p','note','Some actions need a specialised input. Open the full record in Keelson for those actions.'));
+  for (const move of moves) actions.append(button(move.title,()=>decision(item,move)));
+  view.append(actions);
+}
+function items() {
+  const {name,data,args} = screen;
+  const inbox = name === 'my_pending_approvals';
+  heading(inbox?'Pending approvals':'Search results',data.items.length);
+  if (!inbox) view.append(el('p','note',args.q));
+  const area = el('div','scroller');
+  for (const item of data.items) {
+    const label = item.label || item.id;
+    const go = ()=>openRecord(item.entity,item.id);
+    if (inbox) {
+      const info = summaryFields(item).map(([,v])=>v).filter(v=>v !== '—').slice(0,3).join(' · ');
+      const review = canCall && Number.isSafeInteger(item.version) ? button('Review',()=>approval(item)) : null;
+      const body = row(area,label,info,go,review);
+      body.prepend(el('small','',human(item.entity)+' · '+item.state));
+    } else row(area,label,[human(item.entity),item.match?.value].filter(Boolean).join(' · '),go);
+  }
+  if (!data.items.length) area.append(el('div','empty',data.next_cursor?'No decisions in this batch':inbox?'Nothing waiting for your approval':'No matches found'));
+  view.append(area);
+  footer(inbox?'Your decisions':'Matching records');
+}
+function report() {
+  const {name,data,args,meta} = screen;
+  const area = el('div','scroller');
+  if (Array.isArray(data.records)) {
+    heading('Matching records',data.records.length);
+    for (const id of data.records) row(area,id,'',meta.entity && (()=>openRecord(meta.entity,id)));
+  } else {
+    const groups = data.group_by || [], measures = (data.measures || []).filter(m=>!m.hidden);
+    const count = measures.find(m=>m.of === 'count()')?.name;
+    const top = count ? Math.max(1,...data.rows.map(r=>r[count])) : 0;
+    const title = name === 'summarize' ? human(data.on)+(groups.length ? ' by '+groups.map(human).join(' / ').toLowerCase() : ' totals') : data.label;
+    heading(title,data.records+(data.records === 1 ? ' record' : ' records'));
+    const date = data.date && [data.date.from,data.date.to].filter(Boolean).join(' – ');
+    const filters = Array.isArray(data.filters_applied)
+      ? data.filters_applied.map(f=>[human(f.field),f.op,format(f.value)].join(' '))
+      : Object.entries(data.filters_applied || {}).map(([k,v])=>human(k)+' = '+format(v));
+    const notes = [data.description,date,...filters].filter(Boolean).join(' · ');
+    if (notes) view.append(el('p','note',notes));
+    if (data.where) view.append(el('details','note',el('summary','','View condition'),el('code','',data.where)));
+    for (const r of data.rows) {
+      if (data.layout === 'calendar') {
+        const period = r.day === r.end_day ? r.date : r.date+' – '+r.end;
+        row(area,r.label || r.id,[period,r.lane_label].filter(Boolean).join(' · '),()=>openRecord(data.on,r.id),
+          r.colour && el('span','pill',format(r.colour)));
+        continue;
+      }
+      const label = groups.map(g=>format(r[g+'_label'] ?? r[g])).join(' · ') || 'Total';
+      const metrics = measures.map(m=>human(m.name)+' '+format(r[m.name],meta.measures?.[m.name],r)+
+        (r[m.name+'_empty'] ? ' ('+r[m.name+'_empty']+' empty)' : ''));
+      const group = Object.fromEntries(groups.map(g=>[g,r[g]]));
+      const go = name === 'run_view' ? ()=>navigate(name,{...args,group}) : null;
+      const body = row(area,label,metrics.join(' · '),go);
+      if (count && groups.length) {
+        const fill = el('span');
+        fill.style.width = (100*r[count]/top)+'%';
+        body.append(el('div','bar',fill));
+      }
+    }
+  }
+  if (!area.childElementCount) area.append(el('div','empty','No matching records'));
+  view.append(area);
+  footer(data.layout === 'calendar'?'Agenda':data.groups_total != null?data.rows.length+' of '+data.groups_total+' groups':'Records');
+}
+function render(next) {
+  screen = next;
+  notice();
+  view.replaceChildren();
+  $('workspace').textContent = next.meta.workspace ? '/  '+next.meta.workspace : '';
+  const tools = el('div','line');
+  if (stack.length) tools.append(button('Back',back,'','back'));
+  if (canCall) tools.append(button('Refresh',()=>navigate(next.name,next.args,'replace'),'icon','refresh'));
+  $('tools').replaceChildren(tools);
+  switch (next.name) {
+    case 'list_records': records(); break;
+    case 'get_record': detail(); break;
+    case 'my_pending_approvals': case 'search_records': items(); break;
+    case 'summarize': case 'run_view': report(); break;
+    default: view.append(el('pre','',JSON.stringify(next.data,null,2)));
+  }
+  if (!canCall) view.append(el('p','note','Read only. This host has not enabled follow-up tool calls.'));
+}
+</script>
+</body>
+</html>
