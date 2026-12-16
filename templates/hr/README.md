@@ -1,86 +1,130 @@
-# Human Resources
+# Human Resources 0.2.0
 
-Manage a small team's staff records, tasks, leave and expense claims in Keelson.
-The template uses MYR and UTC+8. It ships without personal records or accounts.
+Manage employees, onboarding, leave and expenses for a small team. The template
+uses MYR and UTC+8. It includes four sample departments and no personal data.
+Use a **native Keelson server with a transactional database**. Cloudflare Worker
+cannot save employee records with this account suspension rule.
 
-[Employee list](screenshots/01-employees.png) · [Staff profile](screenshots/02-profile.png) · [Approvals](screenshots/07-inbox.png) · [Mobile](screenshots/12-mobile.png)
+[Staff profile](screenshots/02-profile.png) · [Work calendars](screenshots/18-work-calendars.png) · [Approvals](screenshots/07-inbox.png) · [Mobile](screenshots/12-mobile.png)
 
-![Leave balances showing days granted, approved, pending and remaining](screenshots/04-balances.png)
+![Leave requests with working days and half-day periods](screenshots/05-leave.png)
 
-## Set up a workspace
+## Try it locally
 
-From a checkout with the HR template built, run the following commands from
-the repository root. Use a new folder for the workspace.
+With Keelson 0.0.15 installed, run these commands from the directory containing
+this README. Use a fresh folder. Copying the contract and translations also works
+when the installed gallery still ships the earlier template.
 
 ```sh
-target/debug/keelson init --template hr hr-demo
-target/debug/keelson import --contract hr-demo/contract.yaml --db hr-demo/keelson.db templates/hr/starter.jsonl
-target/debug/keelson serve --contract hr-demo/contract.yaml --db hr-demo/keelson.db
+mkdir hr-demo && cp -R contract.yaml i18n hr-demo/
+cd hr-demo
+keelson validate contract.yaml
+keelson import --db keelson.db --check-refs ../starter.jsonl
+keelson serve --db keelson.db
 ```
 
-Alternatively, choose **Human Resources** from the [gallery](screenshots/00-gallery.png).
-The optional import adds four example [departments](screenshots/11-departments.png).
-You can also add your own.
+Skip the import to create your own departments. Choose English, Bahasa Melayu
+or Simplified Chinese under **Settings → Language**. Missing translations
+keep their original labels.
 
-1. Create the administrator locally. In Settings → People, give each person
-   a standard user account and the appropriate contract role. Reserve
-   administrator access for people who need unrestricted data access.
-2. As HR, create an employee record for each account. Set the line manager
-   to a user with the manager role. Assign [onboarding tasks](screenshots/03-tasks.png)
-   and activate the employee when ready.
-3. Create a leave balance for each employee, type and year. Set allowances
-   according to your own policy. Grant a separate balance for each type you use.
-4. Test as a standard employee and a manager before adding real records.
-
-## Permissions
+1. Create the administrator locally. Under **Settings → People**, create
+   standard user accounts and assign the roles below.
+2. As the signed-in administrator, create each employee profile and link the
+   correct account. The link is permanent. Select a line manager with the
+   manager role. An optional profile photo accepts JPEG, PNG or WebP up to 1 MiB.
+3. As HR, assign [tasks](screenshots/03-tasks.png), activate the employee
+   and set [leave balances](screenshots/04-balances.png).
+4. Test each role with sample accounts before adding personal information.
 
 | Role | Access |
 | --- | --- |
-| Employee | Read their profile, complete assigned tasks, request leave and claim expenses for themselves. |
-| Line manager | Employee permissions plus direct reports' records and decisions on their requests. |
-| HR officer | Employee permissions plus staff administration, private notes, allowances, decisions and recording payments across the company. |
+| Employee | Read their profile, complete tasks and submit their own requests. |
+| Line manager | Employee access plus direct reports' records and decisions on their requests. |
+| HR officer | Employee access plus staff updates, private notes, allowances, reviews, cancellations, payments, reports and offboarding across the company. |
 
-Managers and HR can see drafts for the staff in their scope. HR notes are
-hidden from employees and managers. Assign the HR role only to trusted staff.
-An administrator can bypass role permissions.
+Managers and HR can see drafts within their scope. Managers cannot read HR
+notes unless also granted HR access. Administrators have unrestricted access.
 
-## Daily work
+## Leave
 
-- **Leave.** Select a [balance and dates](screenshots/10-request.png), save a draft
-  and submit it. Pending requests can be withdrawn. A different reviewer can
-  approve or decline with a reason. Only approved days reduce the balance.
-  An approval that would take the balance below zero fails. Review
-  [requests](screenshots/05-leave.png) and the [leave calendar](screenshots/06-calendar.png).
-- **Expenses.** Add an [expense](screenshots/08-claims.png) and optionally a receipt.
-  Submit to lock the amount. A manager or HR officer reviews it. HR records
-  a payment reference after reimbursement. The template does not move money.
-- **Reporting.** [Summaries](screenshots/09-summaries.png) show active headcount,
-  open tasks and expense totals within the viewer's access.
-- **Departure.** Complete outstanding decisions, enter the last working day,
-  and offboard the employee. An administrator must also disable sign-in
-  and revoke access separately.
+Create a balance for each employee, leave type and year. Grant whole or half
+days. Leave the calendar blank for Monday through Friday with no holiday
+exceptions. To customize it, create a **Work calendar** before granting leave.
+For example, a team that works an extra Saturday and observes a Friday holiday
+could use the following values.
 
-## Policy limits
+| Field | Example |
+| --- | --- |
+| Name | Support 2026 |
+| Weekdays | `mon,tue,wed,thu,fri` |
+| Non-working dates | `2026-12-25` |
+| Extra working dates | `2026-12-19` |
 
-Leave uses inclusive whole calendar days, including weekends and holidays.
-Split requests at year boundaries. Review overlaps on the calendar manually.
-Approved requests are final. Keep the account and year on an existing
-balance unchanged when rolling over into the next year. Create a new balance.
-This starter does not calculate payroll, statutory benefits or automatic accruals.
+Enter comma-separated dates and maintain local holidays yourself. A date cannot
+appear on both lists. HR can add calendars and read them. Keep calendars and
+balance assignments stable once used, since changes can affect earlier totals.
+Create a fresh balance for each new year.
 
-See the [token comparison](cost.md) for the size of this template.
+- [Request leave](screenshots/10-request.png) by selecting the assigned work
+  calendar first, or leave it blank for the default schedule. Select a matching
+  balance and inclusive dates within its year. The server rejects a different
+  calendar even if the dates would produce the same charge.
+  Split requests at year boundaries. Morning and afternoon each
+  charge half a day on one working date.
+- Submit to reserve the date range. Pending and approved requests block
+  overlapping dates across all leave types for that employee. Opposite halves
+  of one day can coexist. A full-day range reserves the full interval, even
+  where individual dates carry no charge.
+- A different manager in scope or HR officer can approve or decline. Declining
+  requires a reason. Only approvals debit the allowance. An approval that
+  would leave a negative balance fails.
+- Withdraw your own pending request. For an approved request, a different HR
+  officer can **Cancel approved leave** with a reason. The [history](screenshots/20-cancellation.png) retains
+  both decisions, the balance is restored and the cancelled request disappears
+  from the [approved leave calendar](screenshots/06-calendar.png).
 
-## Example exports
+## Claims and reports
 
-The [optional export definitions](exports.example.yaml) work with the starter
-contract. Append them to a copy of the contract and validate it before creating
-a workspace. In an existing workspace, propose the definitions as a contract
-change. They give the HR role access to the five example reports.
+Save an [expense](screenshots/08-claims.png) as a draft, then add the
+[receipt](screenshots/19-receipt.png), issuer and receipt number before
+submitting. Attach PDF, JPEG or PNG up to 5 MiB. Use the issuer's full reference,
+including the branch prefix if needed. Vertical bars are reserved.
 
-On a native server, sign in as an HR officer and open
-[Downloads → Available exports](screenshots/13-available-exports.png).
-[Choose filters](screenshots/14-export-filters.png) and run an export.
-Background jobs appear in [My downloads](screenshots/15-my-downloads.png).
-Select the [in-app notice](screenshots/16-export-notification.png) to return
-to the file, including on [mobile](screenshots/17-mobile-downloads.png).
-See [Downloads](../../docs/downloads.md) for retention and access checks.
+A different reviewer approves the locked amount. After reimbursement, HR records
+a unique reference for that claim. The template records payments made elsewhere.
+Across the workspace, pending, approved and paid claims reserve the combination
+of issuer and receipt number. Paid claims also reserve the payment reference.
+Both checks ignore case and surrounding spaces. They do not check the contents
+of the attachment or verify bank settlement.
+
+HR can run five reports from [Downloads](screenshots/13-available-exports.png).
+The employee directory and annual balances run in the background and expire
+after seven days. Expense reports expire after 24 hours. Leave requests use
+automatic execution and the onboarding checklist downloads immediately.
+[Filter reports](screenshots/14-export-filters.png), then use the
+[completion notification](screenshots/16-export-notification.png) or
+[My downloads](screenshots/15-my-downloads.png) to retrieve background files.
+The legacy `exports.example.yaml` is for 0.1 installations only. Version 0.2
+already declares all five exports.
+
+## Leaving the company
+
+Reassign reports and pending work first. Complete outstanding tasks and
+reconcile leave. As another signed-in HR officer, select **Offboard and suspend
+access** and supply a last working day from the start date through today.
+Suspension happens immediately upon saving. There is no scheduled cutoff.
+Keelson revokes sessions and blocks sign-in. Review service keys and external
+accounts separately. Owners and builders are protected. Only an administrator
+can reactivate an account, and the exited profile stays closed.
+
+## Existing workspaces and limits
+
+Back up the database, contract and files and test changes on a copy first.
+Review existing employee links, holiday rules and leave totals, fill missing
+portions with `Full`, reconcile overlaps, and check missing receipts and duplicate
+references before proposing a contract change. Review any existing export
+definitions. Older or imported employee links require the administrator to
+perform offboarding personally. Reconcile previously exited accounts separately.
+
+The template does not calculate accruals, attendance, payroll or Malaysian
+statutory submissions. See the [token comparison](cost.md) for template size.
