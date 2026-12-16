@@ -2630,7 +2630,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         }
         ("GET", ["versions"]) => {
             need(actor, Scope::Build)?;
-            Ok((200, changes::versions(&app.db)))
+            let query = full.split_once('?').map(|x| x.1).unwrap_or("");
+            Ok((200, changes::version_page(&app.db, query)?))
         }
         ("POST", ["versions", v, "rollback"]) => {
             need(actor, Scope::Owner)?;

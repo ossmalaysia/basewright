@@ -383,6 +383,32 @@ summary.property-heading{cursor:pointer}.property-row{position:relative;display:
 .changes-page>.field-hint,.changes-page>div>.banner{margin-bottom:var(--space-4)}
 .changes-page .card-body>.read-section:not([open]),.changes-page .card-body>.read-section:not([open])>summary{margin-bottom:var(--space-0)}
 .changes-page>div>.pager{max-width:var(--measure-text)}
+/* Contract version history */
+.version-tools{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);flex-wrap:wrap;margin:var(--space-4) 0}
+.version-tools .input{flex:1 1 18rem;max-width:32rem}
+.version-pages .pager{margin:0;flex-wrap:wrap}
+.version-day{font-size:var(--text-sm);color:var(--color-text-muted);margin:var(--space-4) 0 var(--space-2)}
+.version-group{background:var(--color-surface);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);overflow:hidden}
+.version-entry+.version-entry{border-top:var(--border-w) solid var(--color-border)}
+.version-entry summary{display:grid;grid-template-columns:7rem minmax(0,1fr) auto;align-items:center;gap:var(--space-3);padding:var(--space-3) var(--space-4);cursor:pointer;list-style:none}
+.version-entry summary::-webkit-details-marker{display:none}
+.version-entry summary:hover{background:var(--color-hover)}
+.version-entry summary:focus-visible{outline-offset:-3px}
+.version-entry[open]{background:var(--color-surface-sunken)}
+.version-entry[open] summary>svg{transform:rotate(90deg)}
+.version-id{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);font-weight:var(--weight-semibold);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.version-copy{display:grid;min-width:0;gap:var(--space-1);overflow-wrap:anywhere}
+.version-note{line-height:var(--leading-normal);white-space:pre-wrap}
+.version-meta{color:var(--color-text-muted);font-size:var(--text-sm)}
+.version-entry:not([open]) .version-note{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.version-entry:not([open]) .version-meta{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.version-actions{padding:0 var(--space-4) var(--space-3) calc(7rem + var(--space-3) + var(--space-4))}
+@media(max-width:600px){
+ .version-tools .input,.version-pages{width:100%;max-width:none}
+ .version-entry summary{grid-template-columns:minmax(0,1fr) auto;gap:var(--space-2);padding:var(--space-3)}
+ .version-copy{grid-column:1/-1;grid-row:2}
+ .version-actions{padding:0 var(--space-3) var(--space-3)}
+}
 /* Performance page */
 .performance-since{margin-bottom:var(--space-4)}
 @media (max-width:768px){.performance-page .sum-period>.field:nth-child(2){grid-column:1/-1}.performance-page .list-item-sub{white-space:normal;overflow-wrap:anywhere}}
@@ -1892,8 +1918,62 @@ function contractRead(yaml){
   for(const d of host.querySelectorAll('details'))if(key===d.dataset.key||key.startsWith(d.dataset.key+'/')){d.open=true;if(d.dataset.key===key)d.scrollIntoView({block:'start'})}jump.control.value=''};
  const all=open=>()=>{for(const d of host.querySelectorAll('details'))d.open=open};
  draw();return ui.el('div','',[ui.toolbar({search:ui.field({label:'Search the contract',control:search}).el,filters:[ui.field({label:'Jump to',control:jump}).el],actions:[ui.button({label:'Open all',onClick:all(true)}),ui.button({label:'Close all',onClick:all(false)})]}),info,host])}
-async function contractPage(){const c=await api('GET','/contract'),vs=await api('GET','/versions');
- const bar=ui.pageHeader({title:'Contract',actions:[ui.el('span','field-hint','Live version '+c.version)]});
+// The contract text and its editor stay mounted when browsing history.
+function contractHistory(){
+ const size=10,host=ui.el('section','version-history'),search=ui.input({type:'search',placeholder:uiText('Search notes, author or v123…')});
+ search.setAttribute('aria-label',uiText('Search versions'));
+ const pages=ui.el('div','version-pages'),results=ui.el('div','version-results',[],{tabindex:-1}),error=ui.el('div','');
+ host.append(ui.el('div','version-tools',[search,pages]),error,results);
+ let sequence=0,timer,loaded=false;
+ function entry(v,current,date){
+  const live=v.version===current,number='v'+v.version;
+  const stamp=isNaN(date)?when(v.applied_at):date.toLocaleTimeString(locale,{hour:'numeric',minute:'2-digit'});
+  const title=ui.el('span','version-note',v.note||uiText('No note'));
+  const info=ui.el('span','version-meta',[stamp,v.applied_by?' · '+v.applied_by:'']);
+  const badge=ui.el('span','version-id',[number,live?ui.chip({label:uiText('Live'),tone:'success',dot:true}):null]);
+  const summary=ui.el('summary','',[badge,ui.el('span','version-copy',[title,info]),ui.icon('chevron-right','sm')]);
+  const row=ui.el('details','version-entry',summary);
+  if(!live&&can('owner')){
+   const restore=ui.button({label:uiText('Roll back to {name}',number),size:'sm'}),reason=ui.el('div','');
+   restore.onclick=()=>ui.busy(restore,async()=>{
+    if(!await ui.confirm({title:uiText('Restore {name} as a new live version? Record data stays unchanged.',number),tone:'primary'}))return;
+    try{await api('POST','/versions/'+v.version+'/rollback',{});await reloadMeta();if(host.isConnected)show('Contract')}
+    catch(e){ui.formError(reason).set(e.message)}
+   });
+   row.append(ui.el('div','version-actions',[restore,reason]));
+  }
+  return row;
+ }
+ async function load(offset=0){
+  const id=++sequence;
+  results.setAttribute('aria-busy','true');error.replaceChildren();pages.replaceChildren();
+  try{
+   const page=await api('GET','/versions?limit='+size+'&offset='+offset+'&q='+encodeURIComponent(search.value.trim()));
+   if(sequence!==id||!host.isConnected)return;
+   const sections=[];let previous,group;
+   for(const v of page.items){
+    const date=new Date(v.applied_at||NaN);
+    const day=isNaN(date)?uiText('Date unavailable'):date.toLocaleDateString(locale,{weekday:'short',month:'short',day:'numeric',year:'numeric'});
+    if(day!==previous){
+     group=ui.el('div','version-group');sections.push(ui.el('h3','version-day',day),group);previous=day;
+    }
+    group.append(entry(v,page.current,date));
+   }
+   results.replaceChildren(...(sections.length?sections:[ui.el('p','field-hint',uiText('No matching versions.'))]));
+   pages.append(ui.pager({offset,count:page.items.length,total:page.total,onPrev:()=>load(offset-size),onNext:()=>load(page.next_offset)}));
+   if(offset>0)results.focus({preventScroll:true});
+   loaded=true;
+  }catch(e){
+   if(sequence!==id||!host.isConnected)return;
+   results.replaceChildren();ui.formError(error).set(e.message);
+   results.append(ui.button({label:'Retry',onClick:()=>load(offset)}));loaded=false;
+  }finally{if(sequence===id)results.removeAttribute('aria-busy')}
+ }
+ search.oninput=()=>{clearTimeout(timer);sequence++;pages.replaceChildren();results.replaceChildren();timer=setTimeout(()=>load(),180)};
+ return {host,open:()=>{if(!loaded)load()}};
+}
+async function contractPage(){const c=await api('GET','/contract');
+ const bar=ui.pageHeader({title:'Contract',actions:[ui.el('span','field-hint',uiText('Live version {name}',c.version))]});
  const ta=ui.textarea({value:c.contract,code:true}),sm=ui.input({placeholder:'Summary: what changes and why'}),out=$('div'),er=ui.el('div','');
  const chk=ui.button({label:'Check'}),pr=ui.button({label:'Propose change',kind:'primary',size:'md'}),row=ui.el('div','form-row');ta.spellcheck=false;row.append(ui.field({label:'Summary: what changes and why',control:sm}).el,chk,pr);
  chk.onclick=()=>ui.busy(chk,async()=>{er.replaceChildren();out.replaceChildren();try{out.append(reportBox(await api('POST','/changes/validate',{contract:ta.value})))}catch(e){ui.formError(er).set(e.message)}});
@@ -1901,14 +1981,13 @@ async function contractPage(){const c=await api('GET','/contract'),vs=await api(
   try{await api('POST','/changes',{contract:ta.value,summary:sm.value.trim()});go('#/Changes')}catch(e){ui.formError(er).set(e.message)}});
  // Read (parts that fold, colours, search) and Edit (the text itself); Read shows the text as it is in the editor
  const reading=ui.el('div',''),editing=ui.el('div','',[ui.field({label:'Contract',control:ta}).el,row]);editing.hidden=true;reading.append(contractRead(ta.value));
- const mode=ui.segmented({label:'How to show the contract',options:[['read','Read'],['edit','Edit']],value:'read',onChange:v=>{editing.hidden=v!=='edit';reading.hidden=v==='edit';if(v==='read')reading.replaceChildren(contractRead(ta.value))}});
- main.replaceChildren(bar,ui.el('p','field-hint','The contract is the app. Read it here, or edit it, check the impact and propose the change for approval.'),ui.el('div','form-row',[mode]),reading,editing,er,out,$('h3',0,'Versions'));
- const versionRows=[];
- for(const v of vs.items){const tr=$('tr');tr.append($('td',0,'v'+v.version+(v.version===vs.current?' (live)':'')),$('td',0,when(v.applied_at)),$('td',0,v.applied_by||''),$('td',0,v.note||''));const td=$('td');
-  if(v.version!==vs.current&&can('owner')){const b=ui.button({label:'Roll back to this',kind:'secondary',size:'md'});b.onclick=()=>ui.busy(b,async()=>{if(!await ui.confirm({title:'Make version '+v.version+' the live contract again? Data is not changed.',tone:'primary'}))return;
-   try{await api('POST','/versions/'+v.version+'/rollback',{});await reloadMeta();show('Contract')}catch(e){ui.formError(er).set(e.message)}});td.append(b)}
-  tr.append(td);versionRows.push([...tr.children])}
- main.append(ui.table({columns:['Version','Applied at','Applied by','Note','Actions'].map((title,key)=>({title,key})),rows:versionRows,empty:$('span'),cell:(r,c)=>r[c.key],cardsOnPhone:true}).el)}
+ const history=contractHistory();history.host.hidden=true;
+ const mode=ui.segmented({label:'How to show the contract',options:[['read','Read'],['edit','Edit'],['versions','Versions']],value:'read',onChange:v=>{
+  editing.hidden=v!=='edit';reading.hidden=v!=='read';history.host.hidden=v!=='versions';
+  if(v==='read')reading.replaceChildren(contractRead(ta.value));
+  if(v==='versions')history.open();
+ }});
+ main.replaceChildren(bar,ui.el('p','field-hint',uiText('The contract is the app. Read it here, or edit it, check the impact and propose the change for approval.')),ui.el('div','form-row',[mode]),reading,editing,history.host,er,out)}
 // Each render owns its polls: a detached page cannot update a later visit.
 // a size in the units people read: 512 B, 3.4 KB, 12.5 MB, 1.2 GB
 function bytes(n){const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++}return (i?n.toFixed(1):n)+' '+u[i]}

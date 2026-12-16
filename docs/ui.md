@@ -208,6 +208,14 @@ The gallery validation/import test checks all 264 fixture records. No browser,
 server or additional dependency is needed for these tests. Screenshot and
 interactive verification remain separate from these source checks.
 
+## Build > Contract > Versions
+
+Open **Versions** on `#/Contract` to load the latest ten changes. The history groups entries by day and marks the live version. Expand a row to read the full note and author. Search for text in a note or author, or enter `v123` for an exact match. Switching tabs preserves the editor contents. An owner can expand a past version and confirm a rollback, which applies the contract as a new version and keeps the record data.
+
+`GET /api/v1/versions` requires build access and accepts `q`, `limit` and `offset`. Search runs across the entire history. The default and maximum page size is 200. Results include `items`, `current`, `total`, `limit`, `offset` and, when more matches exist, `next_offset`. The current version is independent of the search results.
+
+Run `python3 scripts/history-smoke.py target/debug/keelson` with Python Playwright and Chromium to exercise a temporary workspace with 225 versions. Set `KEELSON_SCREENSHOTS` to an output directory for desktop and mobile captures.
+
 ## Build > Changes
 
 `#/Changes` shows 25 changes per page with proposals first and the newest in each group first. Cards show the proposer and status, plus the applied contract version, breaking-change hint and test counts when available. “Show details” loads the report and failed test names and messages on first open. Proposals open automatically, and owners get “Approve and apply” and “Reject” after the report loads. The pager shows the page number and range and returns focus to the list after a page turn.
@@ -504,8 +512,8 @@ The four-variant approvals, notifications and palette screenshot checklist
 remains reviewer work.
 
 Step 8 migrates Settings, Remote access, Contract, Changes, Assets, Connect,
-setup/sign-in and the template picker to shared components. People, keys,
-versions and assets have header rows and `cardsOnPhone` tables. People access
+setup/sign-in and the template picker to shared components. People, keys
+and assets have header rows and `cardsOnPhone` tables. People access
 selects and labelled role toggles still save immediately; reset passwords retain
 the masked prompt. Access descriptions use definition lists inside a card.
 Contract and summary controls have visible associated labels. Remote status uses

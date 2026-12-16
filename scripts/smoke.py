@@ -191,6 +191,11 @@ c, r = http("POST", f"/api/v1/changes/{chg2['id']}/approve", {}); check("apply b
 c, r = http("POST", "/api/v1/records/Company", {"name": "B", "website": "x"}); check("removed field rejected", c == 422)
 c, r = http("PATCH", f"/api/v1/records/Company/{co['id']}", {"employees": 12}); check("hidden field not shown", c == 200 and "website" not in r)
 c, vs = http("GET", "/api/v1/versions"); prev = vs["current"] - 1
+c, page = http("GET", "/api/v1/versions?limit=1&offset=1")
+check("versions page newest first", c == 200 and page["total"] >= 2 and len(page["items"]) == 1 and page["items"][0]["version"] == prev)
+c, page = http("GET", f"/api/v1/versions?q=v{prev}")
+check("exact version keeps live marker separate", c == 200 and page["total"] == 1 and page["current"] == vs["current"] and page["items"][0]["version"] == prev)
+check("invalid version offset rejected", http("GET", "/api/v1/versions?offset=-1")[0] == 400)
 c, r = http("POST", f"/api/v1/versions/{prev}/rollback", {}); check("rollback", c == 200)
 c, r = http("GET", f"/api/v1/records/Company/{co['id']}"); check("data survived rollback", r.get("website") == "https://acme.example")
 

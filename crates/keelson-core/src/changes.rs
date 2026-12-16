@@ -1637,10 +1637,45 @@ pub fn reject(db: &Connection, id: &str, actor: &str, note: &str) -> Result<Valu
     get(db, id)
 }
 
+/// Keep the original list size for clients that do not request a page.
 pub fn versions(db: &Connection) -> Value {
-    let mut items = vec![];
-    if let Ok(mut st) = db.prepare("SELECT version, applied_at, applied_by, change_id, note FROM _contract_versions ORDER BY version DESC LIMIT 200") {
-        if let Ok(rows) = st.query_map([], |r| {
+    version_page(db, "").unwrap_or_else(|_| json!({"items": [], "current": current_version(db)}))
+}
+
+/// Search metadata only. A prefixed version number is an exact lookup, even
+/// when that number also occurs in notes for more recent changes.
+pub fn version_page(db: &Connection, query: &str) -> Result<Value, ApiErr> {
+    let (mut limit, mut offset, mut q) = (200, 0, String::new());
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = crate::pct(k);
+        let val = crate::pct(v);
+        let number = || val.parse::<i64>().ok().filter(|n| *n >= 0)
+            .ok_or((400, "bad_request", format!("{key} must be a non-negative number"), Some(key.clone())));
+        match key.as_str() {
+            "limit" => limit = number()?.clamp(1, 200),
+            "offset" => offset = number()?,
+            "q" => q = val.trim().to_owned(),
+            _ => return Err((400, "unknown_filter", "The version list takes limit, offset and q".into(), Some(key))),
+        }
+    }
+    let exact = q.strip_prefix(['v', 'V', '#']).and_then(|s| s.parse::<i64>().ok());
+    let (filter, mut args) = if q.is_empty() {
+        ("", params![])
+    } else if let Some(n) = exact {
+        (" WHERE version = ?1", params![n])
+    } else {
+        let pattern = format!("%{}%", q.replace('!', "!!").replace('%', "!%").replace('_', "!_"));
+        (" WHERE version = ?1 OR lower(applied_by) LIKE lower(?2) ESCAPE '!' OR lower(note) LIKE lower(?2) ESCAPE '!'",
+            params![q.parse::<i64>().unwrap_or(-1), pattern])
+    };
+    db.read_snapshot(|| {
+        let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM _contract_versions{filter}"),
+            args.clone(), |r| r.get(0)).map_err(crate::dberr)?;
+        let mut st = db.prepare(&format!("SELECT version, applied_at, applied_by, change_id, note
+            FROM _contract_versions{filter} ORDER BY version DESC LIMIT ?{} OFFSET ?{}", args.len()+1, args.len()+2)).map_err(crate::dberr)?;
+        args.extend(params![limit, offset]);
+        let items = st.query_map(args, |r| {
             Ok(json!({
                 "version": r.get::<_, i64>(0)?,
                 "applied_at": r.get::<_, Option<String>>(1)?,
@@ -1648,11 +1683,12 @@ pub fn versions(db: &Connection) -> Value {
                 "change_id": r.get::<_, Option<String>>(3)?,
                 "note": r.get::<_, Option<String>>(4)?,
             }))
-        }) {
-            items.extend(rows.flatten());
-        }
-    }
-    json!({ "items": items, "current": current_version(db) })
+        }).map_err(crate::dberr)?.collect::<Result<Vec<_>, _>>().map_err(crate::dberr)?;
+        let mut page = json!({"items":items, "current":current_version(db), "total":total, "offset":offset, "limit":limit});
+        let next = offset.saturating_add(items.len() as i64);
+        if next < total { page["next_offset"] = json!(next); }
+        Ok(page)
+    }).map_err(crate::dberr)?
 }
 
 /// Roll back = re-apply an earlier contract as a new version. Data is untouched.
