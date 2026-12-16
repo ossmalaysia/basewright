@@ -265,7 +265,7 @@ fn open_app(contract_path: &str, db_path: &str) -> Result<App, String> {
             Err(e) => eprintln!("keelson: contract tests not loaded: {}", e),
         }
     }
-    let files: Option<std::rc::Rc<dyn keelson_core::files::FileStore>> = Some(std::rc::Rc::new(filestore::LocalDir { dir: filestore::files_dir(db_path) }));
+    let files: Option<std::rc::Rc<dyn keelson_core::files::FileStore>> = Some(std::rc::Rc::new(filestore::LocalDir::new(db_path)));
     Ok(App { db, contract, contract_path: contract_path.to_string(), throttle: users::Throttle::default(), files })
 }
 
@@ -321,6 +321,8 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     let timings = performance::Store::start(performance::path(contract_path, db_path), workers);
     tunnel::install_signals();
     let mut core = keelson_core::http::Server::new(app, public_url, dev, postgres || workers > 1);
+    core.defer_attachments = true;
+    let downloads = filestore::LocalDir::new(db_path);
     core.performance = Some(timings.clone());
     core.trust_proxy = remote.trust_proxy;
     // remote access: the saved settings (or --tunnel / KEELSON_TUNNEL), one manager for every thread
@@ -410,6 +412,8 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             };
             let _ = opened_tx.send(());
             let mut worker = keelson_core::http::Server::new(app, &public_url, false, true);
+            worker.defer_attachments = true;
+            let downloads = filestore::LocalDir::new(&db_path);
             worker.setup_code = setup_code;
             worker.setup_code_file = setup_code_file;
             worker.app.throttle = throttle;
@@ -422,7 +426,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             while let Ok(req) = server.recv() {
                 // a tunnel turned on in Settings names the client in its headers from now on
                 worker.trust_proxy = mgr.trust_proxy();
-                if answer(req, &mut worker, max_upload, max_upload_mb, write_lock.as_deref(), &runner, &streams, &timings) {
+                if answer(req, &mut worker, &downloads, max_upload, max_upload_mb, write_lock.as_deref(), &runner, &streams, &timings) {
                     if let Some(tx) = &change_kick { let _ = tx.try_send(()); }
                 }
             }
@@ -502,7 +506,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             }
         }
         core.trust_proxy = remote_mgr.trust_proxy();
-        if answer(req, &mut core, max_upload, max_upload_mb, write_lock.as_deref(), &runner, &streams, &timings) || reloaded {
+        if answer(req, &mut core, &downloads, max_upload, max_upload_mb, write_lock.as_deref(), &runner, &streams, &timings) || reloaded {
             if let Some(tx) = &change_kick {
                 let _ = tx.try_send(());
             } else {
@@ -803,7 +807,7 @@ fn answer_in_core(request: &keelson_core::http::Request, core: &mut keelson_core
 }
 
 /// Answer one HTTP request with the core, refusing bodies over the upload cap.
-fn answer(mut req: tiny_http::Request, core: &mut keelson_core::http::Server, max_upload: u64, max_upload_mb: f64, write_lock: Option<&performance::WriteQueue>, runner: &Runner, streams: &std::sync::Arc<live_stream::Streams>, timings: &performance::Store) -> bool {
+fn answer(mut req: tiny_http::Request, core: &mut keelson_core::http::Server, downloads: &filestore::LocalDir, max_upload: u64, max_upload_mb: f64, write_lock: Option<&performance::WriteQueue>, runner: &Runner, streams: &std::sync::Arc<live_stream::Streams>, timings: &performance::Store) -> bool {
     // the same cap for an upload that arrives inside an MCP call (upload_file)
     keelson_core::files::set_upload_max(max_upload);
     let url = req.url().to_string();
@@ -878,7 +882,12 @@ fn answer(mut req: tiny_http::Request, core: &mut keelson_core::http::Server, ma
             resp = resp.with_header(h);
         }
     }
-    let _ = req.respond(resp);
+    // Only the core can supply this id, after checking record and field access.
+    if let Some(id) = out.serve_file.filter(|_| out.status == 200) {
+        downloads.respond(req, resp, &id);
+    } else {
+        let _ = req.respond(resp);
+    }
     update_changes
 }
 

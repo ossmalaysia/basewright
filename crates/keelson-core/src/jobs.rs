@@ -69,10 +69,14 @@ pub(crate) fn forget_user(db: &Db, name: &str) -> Result<(), String> {
 
 pub(crate) fn supported(db: &Db, actor: &Actor) -> bool {
     db.transactional()
-        && actor.via == Via::Screen
         && !actor.key
         && actor.owner.as_deref() == Some(&actor.name)
         && users::active(db, &actor.name)
+        // A queued job runs later as its account. Never widen a restricted
+        // connector session to the full account's permissions.
+        && (actor.via == Via::Screen
+            || (actor.via == Via::Mcp && users::actor_for(db, &actor.name).is_some_and(|user|
+                user.scope == actor.scope && user.roles == actor.roles && user.all_data == actor.all_data)))
 }
 
 fn person(db: &Db, user: &str, lock: bool) -> Result<Actor, ApiErr> {

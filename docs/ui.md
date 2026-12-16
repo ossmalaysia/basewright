@@ -4,6 +4,14 @@ The admin screen is the web page you get at `/` when you open a Keelson server: 
 
 It is one file, `ui/index.html`, with its styles and script inline. The server embeds it in the program (`include_str!`) and inserts the interface dictionaries and build tag, so the same file runs in the binary, the container and the Cloudflare Worker. There is no framework, no build step and nothing fetched from the internet (no CDN, no web fonts), so it works offline and inside a Worker. Keep it that way: Keelson is a backend, and this screen is the built-in way to look after it, not a product front-end.
 
+## Opening PDFs
+
+The viewer shows the request, bytes received and elapsed time while loading. A percentage appears when the file size is known. Preparing and rendering use an indeterminate bar until the first page is ready. Close the viewer to cancel, or use **Retry** after a failed request.
+
+For attachments of 2 MiB or more, the viewer asks the native server for the first 512 KiB and then requests the parts PDF.js needs. A large image on the first page may still require most of the file. Generated documents and hosts that ignore ranges use the full response. The viewer renders nearby pages, discards canvases as they leave that area and preserves the measured page heights. Printing and opening a separate tab retrieve the rest of a partial preview. Download saves the complete file.
+
+Run `python3 scripts/pdf-viewer-smoke.py target/debug/keelson` with Playwright and Chromium to test two synthetic 24-page attachments in a disposable workspace. Set `KEELSON_SCREENSHOTS` to a directory for desktop and phone screenshots.
+
 ## Workspace appearance
 
 An admin signed in through the screen can choose **Classic** or **Modern Workspace** under **Settings → Workspace appearance**. Classic is the default. The shared choice is stored in the workspace database independently of the contract. The change takes effect immediately in the current tab. Other users pick it up on their next page load. Personal colour and language preferences remain local to each browser.

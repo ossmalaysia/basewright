@@ -2096,6 +2096,9 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                 if !access::can(db, contract, edef, actor, "delete", &cur) {
                     return Err(denied(&format!("delete this {}", ent)));
                 }
+                if !matches!(body.trim(), "" | "null") && parse_body(body)?.get("version").is_some_and(|v| *v != cur["version"]) {
+                    return Err((409, "conflict", "this record was changed by someone else; reload and try again".into(), None));
+                }
                 connectors::check_delete(ent, edef, actor)?;
                 check_locked(ent, edef, &cur)?;
                 parts::before_write(db, contract, actor, ent, edef, id, Some(&cur), None)?;

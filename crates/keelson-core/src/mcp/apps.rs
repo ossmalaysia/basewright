@@ -1,0 +1,308 @@
+//! A single, static MCP Apps resource. Never interpolate user or contract data
+//! into the HTML. Presentation hints accompany only a successful tool result.
+use crate::{access, auth::Actor, display, App};
+use serde_json::{json, Value};
+
+pub(super) const URI: &str = concat!(
+    "ui://keelson/workspace-",
+    env!("CARGO_PKG_VERSION"),
+    ".html"
+);
+const MIME: &str = "text/html;profile=mcp-app";
+const HTML: &str = include_str!("workspace.html");
+
+const THIN: &str = include_str!("../../../../ui/index.html");
+
+// The screen and the MCP resource ship from the same sources. Only marked
+// components are embedded. Login, administration, persistence and network
+// transports stay in the browser shell.
+fn html() -> String {
+    let style = THIN
+        .split_once("<style>")
+        .unwrap()
+        .1
+        .split_once("</style>")
+        .unwrap()
+        .0;
+    let mut js = String::new();
+    for section in THIN.split("// mcp-shared:start").skip(1) {
+        js.push_str(section.split_once("// mcp-shared:end").unwrap().0);
+    }
+    use sha2::{Digest, Sha256};
+    let digest = |bytes: &[u8]| crate::auth::hex(&Sha256::digest(bytes));
+    crate::pwa::page(
+        &HTML
+            .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
+            .replace("/*thin-style*/", style)
+            .replace("/*embedded-style*/", include_str!("embedded.css"))
+            .replace("/*embedded-adapter*/", include_str!("embedded.js"))
+            .replace("/*thin-components*/", &js)
+            .replace(
+                "@PDF_SHA@",
+                &digest(include_bytes!("../../../../vendor/pdfjs/pdf.min.mjs")),
+            )
+            .replace(
+                "@WORKER_SHA@",
+                &digest(include_bytes!(
+                    "../../../../vendor/pdfjs/pdf.worker.min.mjs"
+                )),
+            ),
+    )
+}
+
+pub(super) fn tools() -> Vec<Value> {
+    vec![
+        super::tool("open_workspace", "Open the interactive Keelson workspace. Use records with entity and optional id or layout, new for an empty form, or calendar with a view name. Opening never changes data.",
+            json!({"page":{"type":"string","enum":["overview","records","new","calendar","summaries","approvals","notifications","files","downloads"]},
+                "entity":{"type":"string"},"id":{"type":"string"},"view":{"type":"string"},"q":{"type":"string"},"at":{"type":"string","format":"date"},
+                "layout":{"type":"string","enum":["auto","table","cards","board","grid","timeline"]}}), &[], true, false),
+        super::tool("workspace_read", "Read a permitted workspace screen.", json!({"path":{"type":"string"}}), &["path"],true,false),
+        super::tool("workspace_action", "Run a permitted export, download or notification action.", json!({"path":{"type":"string"},"body":{"type":"object"}}), &["path"],false,false),
+        super::tool("workspace_pdf_module", "Load a bundled PDF viewer module.", json!({"worker":{"type":"boolean"}}), &["worker"],true,false),
+    ]
+}
+
+// Visibility is only a host hint. Validate the complete route here, then run
+// the same authorization, write gate and validation as the native interface.
+// In particular this is never a general-purpose proxy to admin or auth APIs.
+pub(super) fn request(name: &str, args: &Value) -> Result<(&'static str, String, String), String> {
+    let path = args["path"].as_str().unwrap_or_default();
+    let route = path.split('?').next().unwrap_or_default();
+    let parts: Vec<_> = route.split('/').collect();
+    if !path.starts_with('/')
+        || path.contains('#')
+        || parts.iter().skip(1).any(|s| matches!(*s, "" | "." | ".."))
+    {
+        return Err("invalid workspace path".into());
+    }
+    let method = match (name, &parts[1..]) {
+        (
+            "workspace_read",
+            ["meta" | "whoami" | "views" | "people" | "inbox" | "files" | "notifications"
+            | "downloads" | "search" | "documents"]
+            | ["views" | "downloads" | "records" | "documents", _]
+            | ["records" | "documents" | "explain", _, _]
+            | ["records", _, _, "related" | "create_from" | "email"]
+            | ["records", _, _, "related" | "create_from", _],
+        ) => "GET",
+        (
+            "workspace_action",
+            ["exports", _]
+            | ["downloads", _, "retry" | "cancel"]
+            | ["notifications", "read-all" | "clear-read" | "read" | "clear"]
+            | ["notifications", _, "read" | "clear"],
+        ) => "POST",
+        _ => return Err("unavailable workspace operation".into()),
+    };
+    let body = if method == "GET" {
+        String::new()
+    } else {
+        args.get("body").cloned().unwrap_or(json!({})).to_string()
+    };
+    Ok((method, format!("/api/v1{path}"), body))
+}
+
+fn renders(name: &str) -> bool {
+    matches!(
+        name,
+        "open_workspace"
+            | "list_records"
+            | "search_records"
+            | "get_record"
+            | "my_pending_approvals"
+            | "summarize"
+            | "run_view"
+    )
+}
+
+pub(super) fn link(tool: &mut Value) {
+    let name = tool["name"].as_str().unwrap_or_default();
+    if renders(name) {
+        tool["_meta"] = json!({"ui":{"resourceUri":URI, "visibility":["model","app"]}});
+    } else if name.starts_with("workspace_") {
+        tool["_meta"] = json!({"ui":{"visibility":["app"]}});
+    } else if name == "update_record" {
+        // A write returns to the originating frame, never opens a second one.
+        tool["_meta"] = json!({"ui":{"visibility":["model","app"]}});
+    }
+}
+
+pub(super) fn resource() -> Value {
+    json!({"uri": URI, "name":"keelson-workspace", "title":"Keelson workspace", "mimeType":MIME,
+           "description":"Browse records, review decisions and explore summaries and calendars."})
+}
+
+pub(super) fn read() -> Value {
+    static RESOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    // The host owns authentication. No cookies, stable origin or external
+    // requests are needed inside the frame.
+    json!({"contents":[{"uri":URI, "mimeType":MIME, "text":RESOURCE.get_or_init(html),
+        "_meta":{"ui":{"prefersBorder":true, "csp":{"connectDomains":[], "resourceDomains":[]}}}}]})
+}
+
+// Currency may name a field on this record. Do not advertise that name
+// unless the input actually contains the readable discriminator.
+fn money_hint(e: &Value, d: &Value, rows: &[&Value], hint: &mut Value) {
+    if d["type"] != "money" {
+        return;
+    }
+    hint["type"] = json!("money");
+    if let Some(code) = d["currency"].as_str() {
+        if !crate::declared(e, code) {
+            hint["currency"] = json!(code);
+        } else if rows.iter().any(|r| r.get(code).is_some()) {
+            hint["currencyField"] = json!(code);
+        }
+    }
+}
+
+// Reduce the contract to labels and input hints for fields actually returned.
+// This is only a hint: update_record rechecks the version, access and rules.
+fn fields(app: &App, actor: &Actor, ent: &str, rows: &[&Value], detail: bool) -> Value {
+    let c = &app.contract;
+    let e = &c["entities"][ent];
+    let editable = detail
+        && rows
+            .first()
+            .and_then(|r| r["id"].as_str().map(|id| (r, id)))
+            .is_some_and(|(r, id)| {
+                crate::get_one(&app.db, ent, id).is_ok_and(|cur| {
+                    cur["version"] == r["version"]
+                        && crate::lock_of(e, &cur).is_none()
+                        && access::can(&app.db, c, e, actor, "update", &cur)
+                })
+            });
+    let blocked = editable
+        .then(|| access::unwritable(c, e, actor))
+        .unwrap_or_default();
+    let mut defs = json!({});
+    for section in ["fields", "computed"] {
+        for (key, d) in e[section].as_object().into_iter().flatten() {
+            if !rows.iter().any(|r| r.get(key).is_some()) {
+                continue;
+            }
+            let mut hint = json!({"title":d["label"].as_str().unwrap_or(&display::humanise(key)), "type":d["type"]});
+            if let Some(target) = d["entity"].as_str() {
+                hint["entity"] = json!(target);
+            }
+            money_hint(e, d, rows, &mut hint);
+            let lifecycle = &e["lifecycle"];
+            let managed = editable
+                && (lifecycle["field"] == *key
+                    || lifecycle["transitions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|t| {
+                            t["set"].get(key).is_some()
+                                || t["inputs"]
+                                    .as_array()
+                                    .is_some_and(|a| a.contains(&json!(key)))
+                        }));
+            if editable
+                && section == "fields"
+                && !managed
+                && !blocked.contains(key)
+                && d.get("from").is_none()
+                && d.get("numbering").is_none()
+                && d["readonly"] != true
+            {
+                hint["editable"] = json!(true);
+                hint["required"] = json!(d["required"] == true);
+                if d["type"] == "enum" {
+                    hint["values"] = d["values"].clone();
+                }
+            }
+            defs[key] = hint;
+        }
+    }
+    let list: Vec<_> = e["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|k| defs.get(k).is_some())
+        .collect();
+    json!({"title":e["title"].as_str().unwrap_or(&display::humanise(ent)), "fields":defs, "list":list})
+}
+
+pub(super) fn result(app: &App, actor: &Actor, name: &str, args: &Value, data: Value) -> Value {
+    if name.starts_with("workspace_") {
+        return json!({"content":[], "_meta":{"keelsonData":data}, "isError":false});
+    }
+    // Preserve the existing machine-readable text for clients without Apps.
+    let mut out = json!({"content":[{"type":"text", "text":serde_json::to_string_pretty(&data).unwrap_or_default()}], "isError":false});
+    if renders(name) && data.is_object() {
+        let mut meta = json!({"tool":name, "workspace":app.contract["app"]["title"]});
+        if matches!(name, "get_record" | "list_records") {
+            if let Some(ent) = args["entity"].as_str() {
+                let rows = if name == "get_record" {
+                    vec![&data]
+                } else {
+                    data["items"].as_array().into_iter().flatten().collect()
+                };
+                meta["entity"] = json!(ent);
+                meta["display"] = fields(
+                    app,
+                    actor,
+                    ent,
+                    &rows,
+                    name == "get_record" && args.get("fields").is_none(),
+                );
+            }
+        }
+        if name == "my_pending_approvals" {
+            let mut summaries = std::collections::BTreeMap::<&str, Vec<&Value>>::new();
+            for item in data["items"].as_array().into_iter().flatten() {
+                if let Some(ent) = item["entity"].as_str() {
+                    summaries.entry(ent).or_default().push(&item["summary"]);
+                }
+            }
+            for (ent, rows) in summaries {
+                meta["summaries"][ent] = fields(app, actor, ent, &rows, false);
+            }
+        }
+        if matches!(name, "summarize" | "run_view") && data["measures"].is_array() {
+            let entity = &app.contract["entities"][data["on"].as_str().unwrap_or_default()];
+            let rows = data["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            for measure in data["measures"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| m["hidden"] != true)
+            {
+                let Some(key) = measure["of"]
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("sum(")?.strip_suffix(')'))
+                else {
+                    continue;
+                };
+                let Some(d) = entity["fields"]
+                    .get(key)
+                    .or_else(|| entity["computed"].get(key))
+                else {
+                    continue;
+                };
+                if let Some(k) = measure["name"].as_str() {
+                    let mut hint = json!({});
+                    money_hint(entity, d, &rows, &mut hint);
+                    if hint["type"] == "money" {
+                        meta["measures"][k] = hint;
+                    }
+                }
+            }
+        }
+        if name == "run_view" && data["records"].is_array() {
+            if let Some(view) = args["name"].as_str() {
+                meta["entity"] = app.contract["views"][view]["on"].clone();
+            }
+        }
+        out["_meta"] = json!({"keelson":meta});
+        out["structuredContent"] = data;
+    }
+    out
+}

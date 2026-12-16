@@ -88,8 +88,20 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
+    <section class="release" id="v0.0.17">
+      <h2><a href="#v0.0.17">0.0.17</a> <span class="meta">16 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">Open a Keelson workspace in a compatible chat, review bulk changes and track background exports.</p>
+      <ul>
+        <li><b>MCP Apps</b> adds an interactive workspace to the existing MCP connection. Open records, work with linked items, review approvals and explore calendars and summaries using the same components as the Thin UI. <a href="https://github.com/ossmalaysia/keelson/blob/v0.0.17/docs/mcp-apps.md">Connection guide</a></li>
+        <li><b>Record layouts</b> include tables, cards, boards by stage, timelines by date and an edit grid. Review changes to selected rows and save them together. Version checks protect against overwriting newer changes.</li>
+        <li><b>Files and exports</b> let you preview documents, attach files and track authorized background exports inside the workspace. Saving files depends on the chat host. Clients without interactive views keep their text results.</li>
+        <li><b>PDF previews</b> show loading progress and offer cancellation and retry. The native Rust server streams local files and supports authenticated byte ranges. Large PDFs can show the first page before the whole file arrives when the file layout allows it.</li>
+      </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/keelson/releases/tag/v0.0.17">Downloads and checksums</a></p>
+    </section>
+
     <section class="release" id="v0.0.16">
-      <h2><a href="#v0.0.16">0.0.16</a> <span class="meta">16 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.16">0.0.16</a> <span class="meta">16 Dec 2026</span></h2>
       <p class="summary">Search the full contract history, start a distribution business with one ERP template, and manage leave and offboarding in the updated HR template.</p>
       <ul>
         <li><b>Contract history</b> moves to its own Versions tab. Search by author, note or exact version such as <code>v123</code>, including versions older than the latest 200. Browse ten entries at a time, expand long notes and see which version is live. Owners can restore a past contract as a new version while keeping record data.</li>

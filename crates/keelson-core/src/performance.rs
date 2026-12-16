@@ -243,14 +243,14 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
         let ent = args.and_then(|a| a["entity"].as_str()).filter(|n| entity(n));
         return match name {
             "performance_status" => None,
-            "summarize" | "list_records" | "related" | "start_from" | "get_record" | "create_record" | "update_record"
+            "workspace_html_document" | "open_workspace" | "summarize" | "list_records" | "related" | "start_from" | "get_record" | "create_record" | "update_record"
             | "delete_record" | "preview_merge" | "merge_records" | "list_documents" | "preview_email"
             | "get_document" | "get_document_data" | "explain_record" | "connector_sends" | "connector_settings"
             | "connector_sync_now" | "connector_reread" | "my_pending_approvals" | "list_files" => Some(match ent {
                 Some(ent) => Label::new(format!("MCP {name} {ent}"), "mcp", Some(ent)),
                 None => Label::new(format!("MCP {name}"), "mcp", None),
             }),
-            "list_exports" | "run_export" | "list_views" | "run_view" | "describe_app" | "describe_workflows" | "search_records" | "list_notifications"
+            "workspace_read" | "workspace_action" | "workspace_pdf_module" | "list_exports" | "run_export" | "list_views" | "run_view" | "describe_app" | "describe_workflows" | "search_records" | "list_notifications"
             | "mark_notifications_read" | "clear_notifications" | "send_test_notification" | "batch_records" | "upload_file"
             | "create_upload_link" | "read_file" | "list_assets" | "backup_status" | "connector_status"
             | "get_contract" | "validate_change" | "propose_change" | "check_access" | "list_changes" | "get_change"

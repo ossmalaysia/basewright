@@ -1625,6 +1625,7 @@ Base: `/api/v1`. One deployment serves one environment (environment is bound by 
 | `POST /explain/access` | why allowed/denied |
 | `POST /uploads`, `PUT`/`POST /uploads/{token}` | one-time upload link: `{name, mime?}` → `{url, expires_at, name, max_mb, how}`; the raw bytes sent to `url` (no sign-in, one file, 10 minutes, token kept as SHA-256) become a pending file of the asker, as `POST /files`; `not_found`, `link_used` (409), `link_expired` (410), `empty_file`, `too_large`, `too_many_links` (429, 20 unused) |
 | `GET /files` | the Files page: every live attachment and kept document version the caller may read (`q`, `type`, `kind`, `entity`, `sort`, `limit` ≤ 200, `offset`; answers `items`, `total`, `next_offset`, `types`, `kinds`; any other parameter is 400 `bad_request`) |
+| `GET /files/{id}` | Download an authorized attachment. Native servers support one byte range per request and return `206` with `Content-Range` or `416` for an unsatisfiable range. Clients must also handle a full `200` response. Each request checks read access before returning file metadata or bytes. |
 | `GET /meta/contract` | effective contract (filtered by principal) |
 | `GET /meta/ui` | UI metadata for renderer |
 | `GET /openapi.json` | OpenAPI 3.1, regenerated per version |

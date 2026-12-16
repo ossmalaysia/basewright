@@ -217,7 +217,10 @@ check("use scope hides build tools", "propose_change" not in names and "create_r
 c, r = mcp("tools/call", {"name": "propose_change", "arguments": {"contract": smaller, "summary": "x"}}, key=use_key); check("use key cannot call build tool", "error" in r)
 c, r = mcp("initialize", {"protocolVersion": "2025-06-18"}, key=use_key)
 check("mcp advertises guides as resources and prompts", "resources" in r["result"]["capabilities"] and "prompts" in r["result"]["capabilities"] and "keelson://app/guide" in r["result"]["instructions"], str(r))
-c, r = mcp("resources/list", key=use_key); check("use scope lists only the app guide", [x["uri"] for x in r["result"]["resources"]] == ["keelson://app/guide"], str(r))
+c, r = mcp("resources/list", key=use_key); resources = r["result"]["resources"]
+check("use scope lists the app guide and interactive workspace", len(resources) == 2 and resources[0]["uri"] == "keelson://app/guide" and resources[1]["mimeType"] == "text/html;profile=mcp-app", str(r))
+c, r = mcp("resources/read", {"uri": resources[1]["uri"]}, key=use_key)
+check("MCP Apps workspace", c == 200 and "ui/initialize" in r["result"]["contents"][0]["text"])
 c, r = mcp("resources/read", {"uri": "keelson://skills/port"}, key=use_key); check("use scope cannot read the port guide", r.get("error", {}).get("code") == -32002, str(r))
 c, r = mcp("resources/read", {"uri": "keelson://app/guide"}, key=use_key); check("the app guide is made from the live contract", "### Deal (`Deal`)" in r["result"]["contents"][0]["text"], str(r)[:500])
 check("the app guide helps turn on notifications", "## Notifications on a new device" in r["result"]["contents"][0]["text"])
@@ -315,6 +318,11 @@ st, t = token(grant_type="authorization_code", code=code, client_id=cl["client_i
 check("token exchange", st == 200 and t["access_token"].startswith("kat_") and t["refresh_token"] and t["scope"] == "use")
 err, r = tool("list_records", {"entity": "Company"}, key=t["access_token"]); check("mcp works with oauth token", not err and r["total"] == 1)
 c, r = mcp("tools/list", key=t["access_token"]); check("oauth token scope applies", "propose_change" not in {x["name"] for x in r["result"]["tools"]})
+ui_uri = next(x for x in r["result"]["tools"] if x["name"] == "list_records")["_meta"]["ui"]["resourceUri"]
+c, r = mcp("resources/read", {"uri": ui_uri}, key=t["access_token"])
+check("OAuth reads the linked MCP App", c == 200 and r["result"]["contents"][0]["mimeType"] == "text/html;profile=mcp-app")
+c, r = mcp("tools/call", {"name": "list_records", "arguments": {"entity": "Company"}}, key=t["access_token"])
+check("OAuth app data matches text fallback", r["result"]["structuredContent"] == json.loads(r["result"]["content"][0]["text"]))
 err, r = tool("create_record", {"entity": "Task", "data": {"subject": "Call Acme"}}, key=t["access_token"])
 c, r = http("GET", "/api/v1/audit"); check("audit names the person behind the AI client", any(a["actor"] == "test-member" and a["surface"] == "mcp" and a["entity"] == "Task" for a in r["items"]))
 # admin consents via existing browser session, asks for build
@@ -945,6 +953,19 @@ c, r = http("POST", DEALS, {"title": "Again", "company": co["id"], "amount": 5, 
 st, hd, body = download(sam, up["id"])
 check("owner downloads the same bytes", st == 200 and body.encode("latin-1") == PDF and hd["content-type"] == "application/pdf", str(hd))
 check("download is an attachment, not sniffed", hd["content-disposition"].startswith("attachment;") and "Quote Sam.pdf" in hd["content-disposition"] and hd["x-content-type-options"] == "nosniff" and hd["cache-control"] == "private, no-store", str(hd))
+check("native file response has length and supports ranges", hd.get("accept-ranges") == "bytes" and hd.get("content-length") == str(len(PDF)))
+file_path = f"/api/v1/files/{up['id']}"
+def file_range(who, span, **extra):
+    return raw("GET", file_path, None, {"Cookie": who, "Range": "bytes=" + span, **extra})
+st, hd, part = file_range(sam, "0-4")
+check("PDF header can be fetched alone", st == 206 and part == "%PDF-" and hd.get("content-range") == f"bytes 0-4/{len(PDF)}" and hd.get("content-length") == "5")
+check("range keeps private sandboxed response", "no-store" in hd["cache-control"] and hd["content-security-policy"] == "sandbox" and hd["x-content-type-options"] == "nosniff")
+check("suffix range returns exact file end", file_range(sam, "-8")[2].encode("latin-1") == PDF[-8:])
+st, hd, part = file_range(sam, f"{len(PDF)}-")
+check("unsatisfiable range has no body", st == 416 and not part and hd.get("content-range") == f"bytes */{len(PDF)}")
+check("If-Range without a matching validator gets a complete file", file_range(sam, "0-4", **{"If-Range": '"old"'})[2].encode("latin-1") == PDF)
+st, hd, _ = file_range(siti, "9999-")
+check("inaccessible range hides even the file length", st == 404 and "content-range" not in hd and "accept-ranges" not in hd)
 st, hd, _ = download(siti, up["id"]); check("a person who cannot read the deal gets 404", st == 404)
 st, hd, _ = download(mei, up["id"]); check("a manager who can read the deal downloads it", st == 200)
 st, hd, _ = raw("GET", f"/api/v1/files/{up['id']}"); check("no sign-in, no file", st == 401)

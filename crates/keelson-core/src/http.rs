@@ -208,6 +208,8 @@ pub struct Server {
     pub setup_code_file: Option<String>,
     /// The database, not a file, says which contract is live (PostgreSQL, Workers).
     pub follow_database: bool,
+    /// The host can stream authorized attachments itself using Response::serve_file.
+    pub defer_attachments: bool,
     /// A tunnel connector or reverse proxy on this machine names the client
     /// in its headers (see `client_ip`). Off unless asked for.
     pub trust_proxy: bool,
@@ -232,7 +234,7 @@ type AcceptStream<'a> = &'a mut dyn FnMut(live::Subscription) -> Result<(), ApiE
 impl Server {
     pub fn new(app: App, public_url: &str, dev: bool, follow_database: bool) -> Server {
         let loaded_version = changes::current_version(&app.db);
-        Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, loaded_version, live_contract: Default::default() }
+        Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, loaded_version, live_contract: Default::default() }
     }
 
     /// The server's public base URL: explicit --public-url, else what the proxy/tunnel reports.
@@ -683,7 +685,13 @@ impl Server {
                 }
                 Ok(actor) if req.method == "GET" && req.path.starts_with("/api/v1/files/") => {
                     set_ctx(&actor.name, if bearer.is_some() { "api" } else { "ui" });
-                    match files::download(&self.app, &actor, &req.path["/api/v1/files/".len()..]) {
+                    let id = &req.path["/api/v1/files/".len()..];
+                    let download = if self.defer_attachments {
+                        files::readable(&self.app, &actor, id).map(|f| (f, None))
+                    } else {
+                        files::download(&self.app, &actor, id)
+                    };
+                    match download {
                         Ok((f, bytes)) => {
                             headers.push(("Content-Disposition".into(), files::disposition(&f.name)));
                             headers.push(("X-Content-Type-Options".into(), "nosniff".into()));

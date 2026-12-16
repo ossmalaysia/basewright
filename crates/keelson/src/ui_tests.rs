@@ -226,7 +226,7 @@ fn ui_primitives_use_tokens_and_no_inline_styles() {
 
 #[test]
 fn ui_component_gallery_is_opt_in() {
-    assert!(UI.contains("if(n==='_gallery'&&ls.get('keelson.dev')==='1'){screenTiming.open();componentGallery();return}"));
+    assert!(UI.contains("if(n==='_gallery'&&!embedded&&ls.get('keelson.dev')==='1'){screenTiming.open();componentGallery();return}"));
     let pages = UI.split_once("const PAGES=").unwrap().1.split_once(';').unwrap().0;
     assert!(!pages.contains("_gallery"));
     let gallery = UI.split_once("function componentGallery(){").unwrap().1
@@ -1026,7 +1026,7 @@ fn ui_background_jobs_banner_card_and_record_notice_use_their_scoped_status() {
     }
     let record = UI.split_once("function queuedEmailNotice").unwrap().1.split_once("// The fields a move asks for").unwrap().0;
     for part in ["Waiting · sending stalled", "r.$sending?.stalled_since", "r.$sending.queued_at", "tone:'warning'",
-        "can('owner')?['Tell an admin or see '", "if(E.sends&&chip",
+        "can('owner')&&typeof backgroundJobsUrl==='string'?['Tell an admin or see '", "if(E.sends&&chip",
         "if(stageChanged&&!editing&&!dirty&&!liveFields?.editing()&&!overlays.length){\n    fm.inert=true;try{await openRecord(ent,rec.id,true)}"] {
         assert!(record.contains(part), "missing {part}");
     }
