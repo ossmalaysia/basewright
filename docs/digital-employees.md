@@ -1,0 +1,138 @@
+# Digital employees
+
+A digital employee is an account in your app that a model works through. An admin creates
+it, gives it roles and a manager, and hands it work. It does that work with the same tools
+an AI client gets over MCP, so every rule in the contract applies to it exactly as it does
+to a person: roles, required fields, lifecycle moves, approvals and the audit log.
+
+It runs on a Keelson server you host yourself (the native server). The Cloudflare Worker
+host does not run employees.
+
+## The parts
+
+| Part | What it is |
+| --- | --- |
+| Model provider | Where the thinking runs: a model API, Claude Code or Codex. Admins add these. |
+| Employee | An account nobody can sign in to, with a job title, roles, a manager and instructions. |
+| Task | One piece of work handed over by a person. |
+| Job | Work that starts by itself: when a record is added or changed, or on a schedule. |
+| Question | The employee asks its manager and waits. The answer continues the task. |
+| Memory | Short facts it reads before every task: answers, feedback and its own notes. |
+| Skill | Instructions it opens when a task needs them, such as how to write a quote. |
+
+Everything is under **Account → Digital employees**. Admins see all of it. A manager who is
+not an admin sees their own employees, hands over tasks, answers questions, gives feedback
+and edits memory.
+
+## Model providers
+
+A provider has one of three modes.
+
+| Mode | Who runs the loop | What you need |
+| --- | --- | --- |
+| API | Keelson calls the model and runs every step itself. | An API key. Service is **Anthropic** (Messages API) or **OpenAI-compatible** (chat completions: OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others). |
+| Claude Code | Keelson starts `claude -p` on the server for each task. | The `claude` command installed on the server, signed in there or with an API key saved on the provider. |
+| Codex | Keelson starts `codex exec` on the server for each task. | The `codex` command installed on the server, signed in there or with an API key saved on the provider. |
+
+In the two command-line modes the command gets no tools of its own: no shell, no files, no
+web. It is given only this app's MCP server and a token that is the employee for that one
+task. The token stops working when the task ends, pauses or is stopped.
+
+For an API provider:
+
+- The address defaults to the service's own. Set it for a compatible service or a local
+  model. It must be `https`; `http` is accepted only for this machine or a private network.
+- The key is kept in a private file in the data directory (`agents/`), never in the
+  database, never returned by the API and removed from error messages.
+- Prices (US dollars per million tokens) are used for the monthly budget when the provider
+  does not report a cost.
+
+**Check** sends one small request and says whether the provider answered.
+
+The commands are found on the server's `PATH`. To point at another location, set
+`KEELSON_CLAUDE_BIN` or `KEELSON_CODEX_BIN` before starting Keelson. The path is never
+taken from a request.
+
+## Creating an employee
+
+Only an admin signed in on the screen can create one (the same rule as adding a person).
+
+- **Roles** decide what it can read and change. Give it the narrowest roles that do the job.
+- **Manager** is the person it asks, and who is told when a task fails.
+- **Instructions** describe the job. **Always ask first** lists what it must check with its
+  manager before doing.
+- **Tools** can be narrowed further. It always keeps `ask_manager`, `remember`, `forget`
+  and `load_skill`.
+- **Steps per task** (default 20, at most 100), **tokens per month** and **budget per
+  month** are enforced by the engine. When a limit is reached the task stops and the
+  manager is told.
+
+An employee's account appears in People marked as a digital employee. Its password,
+roles and removal are managed from the Digital employees page.
+
+## What it can never do
+
+- Sign in, or be used with a password.
+- Go beyond its roles or its tool list.
+- Make an approval decision. A move marked `approval:` is refused for an employee even
+  when its role is listed, so a person always decides.
+- Manage employees, providers or skills.
+
+Every tool call it makes is in the task's log, and every change it makes is in the audit
+log under its own account with the surface `agent`.
+
+## Tasks, jobs and questions
+
+Hand over a task from the employee's page. Tasks run one at a time on the server, in the
+order they were queued.
+
+A job is one of:
+
+- **When a record is added or changed**: the employee gets one task per record. The
+  employee's own changes do not start its own job.
+- **On a schedule**: every N minutes, five or more.
+
+When it is unsure it calls `ask_manager`. The task waits, the manager gets a notification,
+and the answer continues the task where it stopped. Tick **Remember this answer** to save
+it to memory.
+
+A task that cannot reach its model fails with the reason. A server restart does not lose
+work: queued tasks stay queued and a task that was mid-step is picked up again.
+
+## Learning
+
+Nothing is retrained. The employee improves because it reads its memory at the start of
+every task:
+
+- answers its manager chose to keep,
+- feedback given on a finished task,
+- facts added by the manager under **Teach it something**,
+- notes it saves itself with `remember`.
+
+Memory is plain records you can read and delete. The newest 40 are given to the model.
+
+## API
+
+All routes are under `/api/v1/agents` and need a signed-in person or an admin key.
+Employees themselves are refused.
+
+| Route | Does |
+| --- | --- |
+| `GET /agents` | Employees you manage, open questions, and for admins providers and skills |
+| `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin) |
+| `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen) |
+| `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }` |
+| `POST /agents/employees/{name}/jobs`, `PUT …/jobs/{id}`, `DELETE` | Jobs (admin) |
+| `POST /agents/employees/{name}/memory`, `DELETE …/memory/{id}` | Memory |
+| `GET /agents/runs`, `GET /agents/runs/{id}` | Tasks and their logs |
+| `POST /agents/runs/{id}/stop`, `POST …/feedback` | Stop a task, give feedback |
+| `GET /agents/questions`, `POST /agents/questions/{id}/answer` | Questions |
+| `PUT /agents/skills/{name}`, `DELETE` | Skills (admin) |
+
+## Limits to know
+
+- One task runs at a time per server.
+- A command-line task that is already running is not killed by **Stop**. Its token is
+  cancelled, so it can do nothing more, and it ends within ten minutes.
+- Cost is an estimate from token counts and your prices unless the provider reports one.
+- The employee's data goes to the provider you chose. Pick a provider your data may go to.

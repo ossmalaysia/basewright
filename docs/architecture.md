@@ -88,6 +88,8 @@ flowchart TB
 | `…core/src/fill_from.rs` | Resolves create-time text from a linked record, checks data access and expands record placeholders. |
 | `crates/keelson` | **The native host.** Command line, socket loop (`tiny_http`), dev mode, stdio MCP, and `backends.rs` with the SQLite and PostgreSQL drivers (TLS modes, reconnects, SQL rewriting for PostgreSQL). |
 | `crates/keelson/src/live_stream.rs` | One watcher with a separate database connection, handing events to bounded queues and socket writers outside the request pool. |
+| `…core/src/agents.rs` | Digital employees: model providers, employee accounts, jobs, tasks with a checkpointed conversation, questions to the manager, memory and skills. It decides each step; the host only makes the model call. An employee acts through the MCP tools as its own account, so the contract's rules apply unchanged. See [digital-employees.md](digital-employees.md). |
+| `crates/keelson/src/agent_server.rs` | The native host's side of digital employees: thin clients for the Anthropic Messages API and OpenAI-compatible chat completions, the Claude Code and Codex command-line modes, private key files and the background runner thread. |
 | `crates/keelson/src/service.rs` | Service mode: systemd, launchd, Windows SCM. |
 | `crates/keelson-worker` | **The Cloudflare host.** A Worker fetch handler that forwards to one Durable Object per workspace, and a driver for that object's SQLite storage. |
 
@@ -289,6 +291,7 @@ request. See [the skill](../skills/keelson/SKILL.md).
 | External identity provider (§8.2) | Built-in accounts and OAuth server |
 | Webhooks (§9.3) | Not built |
 | Build mode with AI chat, simulation and preview environments (§12) | AI works through an external MCP client; the impact report is the simulation |
+| `keelson-build` AI loop behind a `ModelProvider` trait (§12, §16) | Digital employees: admins add model providers (API, Claude Code, Codex) and the engine runs the loop for each task as a bot account. Build mode itself still works through an external MCP client |
 | Async server | Synchronous, a pool of request threads; writes are queued one at a time |
 | File attachments (not in the specification) | A `file` field type. The native program and container store the bytes in a `files/` folder next to the database; the Cloudflare Worker has no store yet and answers `501 files_not_configured` |
 | Single binary, two profiles (local, cloud) | One core with three hosts: native program, container, Cloudflare Worker |
