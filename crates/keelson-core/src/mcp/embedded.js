@@ -1,5 +1,5 @@
-// The host owns authentication and transport. Navigation and preferences
-// are local to this frame, which may have an opaque origin and no storage.
+// The host owns authentication and transport. Only the theme is saved on
+// the signed-in account. Navigation and other preferences stay in this frame.
 function mountWorkspace(request, capabilities, decode, hostContext) {
   const embedded=true, locked=false, ls=new Map();
   const byId=id=>document.getElementById(id), main=byId('main'), ttl=byId('ttl');
@@ -8,6 +8,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
   let hash='', active=false, trail=[], generation=0;
   const location={get hash(){return hash},set hash(h){navigateTo(h)}};
   /*thin-components*/
+  /*chat-controls*/
 
   const PAGES={Summaries:summariesPage,Approvals:()=>approvalsPage(),
     Files:filesPage,Downloads:downloadsPage,Notifications:notificationsPage};
@@ -59,7 +60,35 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
       hostContext.displayMode=result.mode;nav();
     }catch(e){ui.toast(e.message,{tone:'danger'})}
   }
+  let savingTheme=false;
+  function themeMenu(){
+    const trigger=ui.iconButton({label:'Theme',icon:root.dataset.theme==='dark'?'sun':'moon'});
+    trigger.disabled=savingTheme;
+    const items=[['host','Follow chat'],['light','Light'],['dark','Dark']].map(([key,label])=>({
+      label:uiText(label),disabled:key===themeChoice,
+      onClick:async()=>{
+        if(savingTheme)return;
+        applyTheme(key);
+        savingTheme=true;nav();
+        try{
+          if(me.is_user)await toolData('workspace_theme',{theme:key});
+          else ui.toast(uiText('Theme changed in this panel only.'));
+        }catch{ui.toast(uiText('Theme changed in this panel only.'),{tone:'warning'})}
+        finally{savingTheme=false;if(active)nav()}
+      }
+    }));
+    return ui.menu({trigger,items});
+  }
   function nav(){
+    const side=byId('side'), scroll=side.scrollTop;
+    const collapse=ui.iconButton({label:uiText(root.classList.contains('rail')?'Expand menu':'Collapse menu'),
+      icon:root.classList.contains('rail')?'expand':'collapse',onClick:()=>{
+        ls.set('keelson.menu',root.classList.toggle('rail')?'rail':'full');nav()
+      }});
+    collapse.classList.add('nav-collapse');
+    side.replaceChildren(ui.el('h1','',[ui.el('span','',meta.app?.title||meta.app?.name||'Keelson'),collapse]));
+    workspaceNavigation(side);
+    side.scrollTop=scroll;
     const destinations=[['#/Summaries/overview',uiText('Overview')],...Object.keys(meta.entities).map(e=>['#/'+e,etitle(e)]),
       ...calendarViews.map(v=>[calHref(v),v.label||v.name]),
       ...Object.keys(PAGES).filter(k=>(k!=='Downloads'||canSeeDownloads())&&(k!=='Summaries'||summaryViews.length)).map(k=>['#/'+k,uiText(k)])];
@@ -71,9 +100,10 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
     });
     const command=(label,icon,onClick)=>ui.iconButton({label:uiText(label),icon,onClick});
     const more=ui.el('div','commands',[
+      chat.button(),
       command('Search','search',palette),
       command('Refresh','refresh',async()=>{if(await leaveOk())await refresh()}),
-      command('Theme',root.dataset.theme==='dark'?'sun':'moon',()=>{theme(root.dataset.theme==='dark'?'light':'dark');nav()}),
+      themeMenu(),
       lang,
       hostContext.availableDisplayModes?.includes('fullscreen')?command(hostContext.displayMode==='fullscreen'?'Exit full screen':'Full screen',hostContext.displayMode==='fullscreen'?'collapse':'expand',displayMode):null,
       command('Close','close',close)
@@ -93,7 +123,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
   }
   async function close(){
     if(!await leaveOk())return;
-    generation++;dirty=false;liveScreen();hash='';trail=[];
+    chat.stop();generation++;dirty=false;liveScreen();hash='';trail=[];
     main.replaceChildren();enable(false);
   }
   async function navigateTo(h,push=true){
@@ -101,13 +131,20 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
     dirty=false;
     if(push&&hash&&h!==hash)trail.push(hash);
     hash=h;main.scrollTop=0;
-    try{await route()}catch(e){failure(e)}
+    try{
+      const shown=await route();
+      chat.changed();
+      return shown!==false;
+    }catch(e){failure(e);return false}
   }
   function failure(e){
     main.replaceChildren(ui.banner({tone:'danger',text:e.message}),ui.button({label:'Back',onClick:close}));
   }
   async function reloadMeta(){
-    [meta,me]=await Promise.all([api('GET','/meta?lang='+language),api('GET','/whoami')]);
+    const identity=needsTheme ? '/whoami?theme=1' : '/whoami';
+    [meta,me]=await Promise.all([api('GET','/meta?lang='+language),api('GET',identity)]);
+    if(needsTheme && me.mcp_theme)applyTheme(me.mcp_theme);
+    needsTheme=false;
     applyDesign(meta.appearance?.design);
   }
   async function start(destination){
@@ -123,7 +160,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
       summaryViews=views.items.filter(v=>!v.layout);
       calendarViews=views.items.filter(v=>v.layout==='calendar');
       const h=typeof destination==='function'?destination():destination;
-      await navigateTo(h,false);
+      return await navigateTo(h,false);
     }catch(e){if(token===generation)failure(e)}
   }
   async function open(next){
@@ -132,7 +169,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
     const args=next.args, page=next.name==='open_workspace'?args.page:({
       my_pending_approvals:'approvals',run_view:next.data.layout==='calendar'?'calendar':'summaries'
     })[next.name];
-    await start(()=>{
+    return start(()=>{
       const entity=args.entity||firstEntity();
       if(args.layout&&entity)layouts.set(entity,args.layout);
       if(page==='overview'||(!page&&!args.entity&&next.name==='open_workspace'))return '#/Summaries/overview';
@@ -283,5 +320,5 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
       }else panel.textContent=file.filename+' · '+String(file.info.size)+' bytes';
     }catch(e){panel.replaceChildren();err.set(e.message||'Preview unavailable. Try downloading the file.')}
   }
-  return {open,resize};
+  return {open,resize,chat};
 }

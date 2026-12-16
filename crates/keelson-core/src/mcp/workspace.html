@@ -95,7 +95,7 @@ textarea { resize:vertical; min-height:70px }
 <section id="view">Loading workspace…</section>
 <div id="status" role="status" aria-live="polite"></div>
 </main>
-<div id="app-shell" hidden><header id="bar"></header><span id="ttl" hidden></span><div id="main"></div></div>
+<div id="app-shell" hidden><nav id="side" aria-label="Workspace"></nav><header id="bar"></header><span id="ttl" hidden></span><div id="main"></div></div>
 <script>
 'use strict';
 // Only the parent can speak the MCP Apps bridge. No credentials or direct HTTP.
@@ -120,10 +120,15 @@ function rpc(method, params) {
     send({id, method, params});
   });
 }
+let themeChoice='host', needsTheme=false;
+function applyTheme(choice) {
+  themeChoice=['dark','light'].includes(choice)?choice:'host';
+  document.documentElement.dataset.theme=themeChoice==='host'?(hostContext.theme||'light'):themeChoice;
+}
 function context(ctx) {
   Object.assign(hostContext,ctx);
   full?.resize();
-  if (ctx.theme) document.documentElement.dataset.theme = ctx.theme;
+  if (ctx.theme) applyTheme(themeChoice);
   if (ctx.toolInfo) tool = ctx.toolInfo.tool?.name;
 }
 function notice(message = '', kind = '') {
@@ -145,7 +150,9 @@ function state(name, args, result) {
   const fallback = data.workspace===true ? 'open_workspace' : args.q != null ? 'search_records' : args.measures ? 'summarize'
     : args.name ? 'run_view' : args.id ? 'get_record'
     : data.can_approve != null ? 'my_pending_approvals' : 'list_records';
-  return {name:meta.tool || name || fallback, args, data, meta};
+  // A connector can namespace the tool in hostContext and omit result metadata.
+  const workspace = data.workspace === true && name?.endsWith('open_workspace');
+  return {name:meta.tool || (workspace ? 'open_workspace' : name) || fallback, args, data, meta};
 }
 window.addEventListener('message', event => {
   const msg = event.data;
@@ -157,16 +164,29 @@ window.addEventListener('message', event => {
   }
   if (!connected) return;
   switch (msg.method) {
+    case 'tools/list':
+      send({id:msg.id,result:{tools:canCall?workspace().chat.tools:[]}}); break;
+    case 'tools/call': {
+      const reply = (text,isError=false) => send({id:msg.id,result:{content:[{type:'text',text}],isError}});
+      if(!canCall||busy||!screen){reply('Workspace unavailable.',true);break}
+      workspace().chat.call(msg.params,screen).then(result=>reply(JSON.stringify(result)),
+        err=>reply(err.message||'Workspace request failed.',true));
+      break;
+    }
     case 'ui/notifications/host-context-changed': context(msg.params); break;
     case 'ui/notifications/tool-input': input = msg.params.arguments || {}; break;
     case 'ui/notifications/tool-result':
       try {
         stack.length = 0;
-        render(state(tool, input, msg.params));
+        const next=state(tool,input,msg.params);
+        needsTheme=next.meta.theme==null;
+        applyTheme(next.meta.theme);
+        render(next);
       } catch (err) { view.textContent = err.message; }
       break;
     case 'ui/notifications/tool-cancelled': view.textContent = 'Request cancelled.'; break;
     case 'ui/resource-teardown':
+      full?.chat.stop();
       connected = false;
       send({id:msg.id, result:{}});
       break;
@@ -176,7 +196,7 @@ window.addEventListener('message', event => {
   }
 });
 context({theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'});
-rpc('ui/initialize', {appInfo:{name:'Keelson',version:'@VERSION@'},appCapabilities:{},protocolVersion:'2026-01-26'})
+rpc('ui/initialize', {appInfo:{name:'Keelson',version:'@VERSION@'},appCapabilities:{tools:{listChanged:false},availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'})
   .then(host => {
     context(host.hostContext || {});
     hostCaps=host.hostCapabilities||{};
@@ -388,6 +408,7 @@ function confirmChange(target,title,changes,entries,cancel) {
     render(state(screen.name,screen.args,fresh));
     notice('Saved · '+title);
   },'Saving…'),'primary');
+  save.dataset.review='';
   view.append(el('div','actions',button('Cancel',cancel),save));
 }
 function formActions(cancel,review) {
@@ -548,10 +569,10 @@ function report() {
   view.append(area);
   footer(data.layout === 'calendar'?'Agenda':data.groups_total != null?data.rows.length+' of '+data.groups_total+' groups':'Records');
 }
-function expand(next) {
-  full ??= mountWorkspace(rpc,()=>hostCaps,unpack,hostContext);
-  full.open(next);
+function workspace() {
+  return full ??= mountWorkspace(rpc,()=>hostCaps,unpack,hostContext);
 }
+function expand(next) { return workspace().open(next); }
 function render(next) {
   screen = next;
   notice();
@@ -561,6 +582,8 @@ function render(next) {
   if (stack.length) tools.append(button('Back',back,'','back'));
   if (canCall) tools.append(button('Refresh',()=>navigate(next.name,next.args,'replace'),'icon','refresh'));
   if (canCall) tools.append(button('Workspace',()=>expand(next)));
+  if(canCall && hostCaps.message?.text && ['get_record','list_records','run_view','summarize'].includes(next.name))
+    tools.append(button('Ask AI',async()=>{await expand(next);full.chat.askQuick(next)}));
   $('tools').replaceChildren(tools);
   switch (next.name) {
     case 'open_workspace':

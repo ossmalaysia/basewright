@@ -22,6 +22,14 @@ pub fn ensure(db: &Connection) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     db.execute_batch(suspension::DDL).map_err(|e| e.to_string())?;
     let _ = db.execute("ALTER TABLE _users ADD COLUMN roles TEXT", params![]); // databases from before roles
+    // The preference belongs to this account and disappears with it. Existing
+    // accounts and accounts without a choice follow the chat host.
+    let sql = if db.is_postgres() {
+        "ALTER TABLE _users ADD COLUMN IF NOT EXISTS mcp_theme TEXT"
+    } else {
+        "ALTER TABLE _users ADD COLUMN mcp_theme TEXT"
+    };
+    let _ = db.execute(sql, params![]);
     Ok(())
 }
 

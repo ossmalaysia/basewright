@@ -1,8 +1,9 @@
 # Using Keelson in a chat
 
-Keelson v0.0.17 serves one interactive workspace over the existing MCP connection.
-The workspace reads the live contract. Existing installations need no contract edit,
-database migration, additional service or AI provider key.
+Keelson v0.0.18 serves one interactive workspace over the existing MCP connection.
+The workspace reads the live contract. The server updates its internal user table
+automatically. You can use your existing contracts and chat provider without
+adding a service or configuring an AI key in Keelson.
 
 ## Connect
 
@@ -37,10 +38,70 @@ Clients that only support text can still use the ordinary data tools.
 
 Select **Workspace** on a quick answer to continue working in the same frame.
 Quick search filters the current page. Search in the full record list queries
-the server. Use the top selector to switch entities and open other screens.
-The theme and language controls affect this frame. English, Bahasa Melayu
-and Simplified Chinese use the same UI dictionaries and template translations
-as Keelson.
+the server. Use the top selector to switch screens. Panels at least 1,000
+pixels wide also show the Thin UI sidebar. English, Bahasa Melayu and
+Simplified Chinese use the Thin UI dictionaries and template translations.
+Language changes apply to the current panel.
+
+### Remember your theme
+
+Open the sun or moon menu. **Follow chat** is the default and follows
+changes to the host theme. **Light** and **Dark** override it. For signed-in
+users Keelson saves this choice on the account, so a new chat panel restores
+it. Choose **Follow chat** again to remove the override. API key sessions
+and panels where the host blocks saving keep changes in memory only.
+The standalone Thin UI has its own preference.
+
+### Ask AI
+
+Open a record and choose **Ask AI** → **Draft email**. Check the request
+and remove any details you prefer to keep private from **Data to share**.
+**Send to chat** asks your host to add the request to the conversation.
+Review the draft there. The button never sends an email or saves the record.
+
+You can also ask about a saved record, compare selected rows, analyse a
+report, look for anomalies or write a question. The preview uses up to 50
+rows from the current page and clips formatted row data after 5,900
+characters. A partial preview is marked. The complete message, including
+your request, is limited to 8,000 characters. Unsaved form edits stay local.
+
+**Share selection with chat** is optional and starts off in each panel.
+When enabled, changes to the screen, entity, view, layout and selected
+record IDs can update the chat context. Automatic updates exclude search
+terms, field values and drafts. Turning it off requests that the host clear
+the selection context. Messages already sent remain in your conversation.
+
+### Work in the same panel
+
+After opening the workspace, try a second message such as “Use this
+workspace to filter deals for Cedar Works and switch to the board.” Hosts
+that support [app tools](https://claude.com/docs/connectors/building/mcp-apps/app-tools)
+can call these tools on the open panel. They are separate from the server
+tools listed by the connector.
+
+| Panel tool | What it does |
+| --- | --- |
+| `get_selection` | Read the current page, entity, selected IDs (up to 50), layout, search and filters or editable field names and unsaved status. An explicit tool call works independently of automatic sharing. |
+| `navigate` | Open a page using the screen arguments below. |
+| `filter` | Change the current list's `q`, `filters` or `layout`. Use an empty query and an empty filters object to reset them. |
+| `select_record` | Open an accessible record by `id` and optional `entity`. |
+| `refresh` | Reload the open workspace screen. |
+| `prefill_form` | Supply `values` for 1–50 editable fields on an open new or existing record. Review the result and choose **Save** or **Discard**. |
+
+The panel refuses changes while an edit or dialog needs your attention.
+Prefill supports eligible text, email, URL, phone, number, money, choice,
+date and boolean fields. Use the form for links, files, rich text and
+workflow transitions. These six controls cannot save a record. The
+connector's ordinary data tools can still write under existing permissions.
+
+Hosts advertise messaging, context sharing and app tools independently.
+If **Ask AI** is missing, check whether the host supports text messages
+from apps. If a new panel opens for each request, check app tool support
+and approval settings in your chat client. In Claude web, refresh the
+connector's tools after upgrading. Claude recommends testing app tools in
+a new conversation in the unified Claude experience with **Manual**
+permissions. Ask Claude to open Keelson, then ask it to change the open
+panel in a second message. Availability varies by organization.
 
 ### Open a screen directly
 
@@ -96,6 +157,12 @@ Keep the `mcp-shared:start` and `mcp-shared:end` markers around complete
 components. The [adapter](../crates/keelson-core/src/mcp/embedded.js) handles
 in-frame routing, local preferences and host transport. The frame receives
 no Keelson credentials and makes no direct network calls.
+
+The result of `open_workspace` acknowledges the request. Only the host
+knows whether the user saw a panel. In performance history, look for
+`MCP initialize (Apps)`, `MCP tools/list`, `MCP workspace resource` and
+`MCP workspace_read`. A host may cache the resource or tools across
+requests. `MCP unknown UI resource` can indicate an outdated link.
 
 The ordinary record tools handle writes. App-only screen tools use a fixed
 list of permitted operations and the same server-side checks as the Thin UI.
