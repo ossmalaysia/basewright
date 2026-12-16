@@ -28,6 +28,7 @@ function harness(api,background=false) {
     busy:(_,work)=>{dialog.pending=work()},
   };
   const h = vm.createContext({
+    uiText:key=>key,
     cur:"Item",ui,meta,api,$:el,Blob,atob,document:{body:el('body')},setTimeout:fn=>fn(),
     URL:{createObjectURL(b){blob=b;return 'blob:fake'},revokeObjectURL:url=>revoked.push(url)},
     filters:{state:'Open',unrelated:'private'},ftitle:(_,k)=>k,etitle:e=>e,humanEnum:v=>v,
@@ -101,6 +102,7 @@ function pageHarness({items=[],available=[],native=true,api}={}){
     toolbar(){},pageHeader(){},skeleton(){},empty(){},toast(){},banner(){},
   };
   const ctx=vm.createContext({
+    uiText:key=>key,
     ui,main:node('div'),cur:'Downloads',etitle:x=>x,when:t=>t,bytes:b=>b+' B',go:url=>paths.push(url),
     meta:{exports:Object.fromEntries(available.map(d=>[d.name,d])),background_exports:native},
     screen:{active:()=>active,work:{request(){requests++}}},

@@ -2,6 +2,8 @@ const fs = require('node:fs');
 const html = fs.readFileSync(`${__dirname}/index.html`, 'utf8');
 const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
 const recordSource = [
+  "const catalogs={}, language='en',locale=undefined;",
+  section('function uiText(', 'function languagePicker('),
   section('const ui={', '// Optional records/searchRecords'),
   section('function fieldInput(', '// Saved records open'),
   section('function sameFormValue(', '// The fields a move asks for'),

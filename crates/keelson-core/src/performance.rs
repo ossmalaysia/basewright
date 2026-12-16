@@ -313,7 +313,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
         ("GET", [route @ ("whoami" | "templates" | "remote-access" | "connectors" | "backups" | "notifications"
             | "files" | "search" | "inbox" | "sequences" | "users" | "people" | "automations" | "tests" | "access" | "keys"
             | "meta" | "openapi.json" | "assets" | "documents" | "contract" | "changes" | "versions" | "downloads" | "exports" | "views" | "audit")])
-        | ("POST", [route @ ("uploads" | "files" | "batch" | "users" | "keys" | "workspace" | "changes" | "summarize")]) => ((*route).into(), "rest", None),
+        | ("POST", [route @ ("uploads" | "files" | "batch" | "users" | "keys" | "workspace" | "appearance" | "changes" | "summarize")]) => ((*route).into(), "rest", None),
         ("GET", [route @ "auth", action @ "state"] | [route @ "dev", action @ "status"] | [route @ "connectors", action @ "jobs"]
             | [route @ "push", action @ "key"] | [route @ "automations", action @ "runs"] | [route @ "remote-access", action @ "login"])
         | ("POST", [route @ "auth", action @ ("setup" | "login" | "logout")] | [route @ "backups", action @ ("run" | "check")]

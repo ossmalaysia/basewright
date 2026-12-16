@@ -84,19 +84,25 @@ pub fn manifest(contract: &Value, logo: Option<u32>) -> Value {
     m
 }
 
+const MS: &str = include_str!("../../../ui/i18n/ms.json");
+const ZH: &str = include_str!("../../../ui/i18n/zh-CN.json");
+
 /// The build of the screen: the engine's version and a short hash of the page
 /// (`0.9.0-1a2b3c4d`). The page carries the tag it was served with (`__BUILD__`
 /// in ui/index.html, see `page`) and `GET /whoami` gives the running one, so a
 /// screen left open finds out that a newer one was deployed.
 pub fn build_tag(page: &str) -> String {
     use sha2::{Digest, Sha256};
-    let h = Sha256::digest(page.as_bytes());
+    let h = Sha256::new().chain_update(page).chain_update(MS).chain_update(ZH).finalize();
     format!("{}-{:02x}{:02x}{:02x}{:02x}", env!("CARGO_PKG_VERSION"), h[0], h[1], h[2], h[3])
 }
 
 /// The page as served: its own build tag written in.
 pub fn page(page: &str) -> String {
-    page.replace("__BUILD__", &build_tag(page))
+    // Only trusted, embedded UI dictionaries are placed in the script. Keep
+    // workspace labels in the permission-filtered metadata response.
+    let catalogs = format!(r#"{{"ms":{MS},"zh-CN":{ZH}}}"#).replace('<', "\\u003c");
+    page.replace("__BUILD__", &build_tag(page)).replace("/*__KEELSON_I18N__*/{}", &catalogs)
 }
 
 /// The service worker, with its cache named by the build (see `build_tag`).

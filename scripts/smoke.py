@@ -45,7 +45,10 @@ def raw(method, path, body=None, headers=None):
     c = HTTPConnection("127.0.0.1", PORT, timeout=20)
     c.request(method, path, body=body, headers=headers or {})
     r = c.getresponse()
-    return r.status, dict((k.lower(), v) for k, v in r.getheaders()), r.read().decode("latin-1")
+    hd = dict((k.lower(), v) for k, v in r.getheaders())
+    # JSON is UTF-8. Keep the reversible byte mapping for file downloads.
+    encoding = "utf-8" if "json" in hd.get("content-type", "") else "latin-1"
+    return r.status, hd, r.read().decode(encoding)
 
 def http(method, path, body=None, key=None, anon=False, session=None):
     h = {"Content-Type": "application/json"}
@@ -196,6 +199,7 @@ use_key = cli("key", "create", "--name", "sales-ai", "--scope", "use", *dbargs("
 build_key = cli("key", "create", "--name", "builder-ai", "--scope", "build", *dbargs("main", DB)).stdout.strip()
 owner_key = cli("key", "create", "--name", "owner", "--scope", "owner", *dbargs("main", DB)).stdout.strip()
 check("keys created", all(k.startswith("kl_") for k in (use_key, build_key, owner_key)))
+check("owner API key cannot change workspace design", http("POST", "/api/v1/appearance", {"design":"modern"}, key=owner_key)[0] == 403)
 c, r = http("GET", "/api/v1/meta", anon=True); check("no key -> 401", c == 401)
 c, r = mcp("tools/list", anon=True); check("mcp no key -> 401", c == 401)
 c, r = http("GET", "/api/v1/meta", key="kl_wrong"); check("wrong key -> 401", c == 401)
@@ -1201,6 +1205,25 @@ with tempfile.TemporaryDirectory(prefix="keelson-core-") as scratch:
     check("core fixture admin", st in (200, 201), str(st))
     cookie = hd["set-cookie"].split(";")[0]
     operator, guest = person("operator", ["operator"]), person("guest", [])
+    catalog = os.path.join(scratch, "i18n")
+    os.mkdir(catalog)
+    for lang, title in [("ms", "Tempoh"), ("zh-CN", "时间段")]:
+        with open(os.path.join(catalog, lang + ".json"), "w", encoding="utf8") as f:
+            json.dump({"entity.Window": title, "field.Window.resource": title, "enum.Open": title}, f)
+        c, localized = http("GET", "/api/v1/meta?lang=" + lang)
+        current = localized["entities"]["Window"]
+        check("localized metadata preserves IDs " + lang, c == 200 and current["title"] == title and current["fields"]["resource"]["title"] == title
+              and current["fields"]["status"]["values"][0] == "Open" and localized["enum_labels"]["Open"] == title)
+        check("untranslated fields retain the original label " + lang, current["fields"]["begins"]["title"] == "Begins")
+    check("language leaves the contract unchanged", http("GET", "/api/v1/meta")[1]["entities"]["Window"]["title"] == "Window")
+    appearance = "/api/v1/appearance"
+    check("existing workspaces default to classic", http("GET", "/api/v1/meta")[1]["appearance"]["design"] == "classic")
+    check("staff cannot change workspace design", http("POST", appearance, {"design": "modern"}, session=operator)[0] == 403)
+    for invalid in ({"design": "third"}, {"design": "modern", "css": "unsafe"}, {}):
+        check("appearance accepts only a known design", http("POST", appearance, invalid)[0] == 422)
+    for design in ("modern", "classic"):
+        check("admin switches design to " + design, http("POST", appearance, {"design": design})[0] == 200)
+        check("design visible to another account", http("GET", "/api/v1/meta", session=guest)[1]["appearance"] == {"design": design})
     window = "/api/v1/records/Window"
     fields = {"resource": "A", "begins": "2026-01-02", "ends": "2026-01-05"}
     c, a = http("POST", window, fields, session=operator)

@@ -99,6 +99,7 @@ fn ui_colours_only_in_tokens() {
 
 #[test]
 fn ui_dark_blocks_identical() {
+    assert_eq!(block(":root[data-design=modern][data-theme=dark]{"), block("@media (prefers-color-scheme:dark){:root[data-design=modern]:not([data-theme=light]){"));
     assert_eq!(block(":root[data-theme=dark]{"), block("@media (prefers-color-scheme:dark){:root:not([data-theme=light]){"));
 }
 
@@ -106,7 +107,12 @@ fn themes() -> Vec<BTreeMap<&'static str, &'static str>> {
     let light = block(":root{");
     let mut dark = light.clone();
     dark.extend(block(":root[data-theme=dark]{"));
-    vec![light, dark]
+    let mut modern = light.clone();
+    modern.extend(block(":root[data-design=modern]{"));
+    let mut modern_dark = dark.clone();
+    modern_dark.extend(block(":root[data-design=modern]{"));
+    modern_dark.extend(block(":root[data-design=modern][data-theme=dark]{"));
+    vec![light, dark, modern, modern_dark]
 }
 
 #[test]
@@ -137,7 +143,7 @@ fn luminance(theme: &BTreeMap<&str, &str>, name: &str) -> f64 {
 
 #[test]
 fn ui_token_contrast() {
-    let mut pairs = vec![
+    let pairs = vec![
         ("text", "bg", 4.5), ("text", "surface", 4.5),
         ("text-muted", "bg", 4.5), ("text-muted", "surface", 4.5), ("text-muted", "surface-sunken", 4.5),
         ("on-accent", "accent", 4.5), ("on-accent", "accent-hover", 4.5),
@@ -148,10 +154,13 @@ fn ui_token_contrast() {
         ("neutral-text", "neutral-subtle", 4.5), ("accent-subtle-text", "accent-subtle", 4.5),
         ("violet-text", "violet-subtle", 4.5), ("teal-text", "teal-subtle", 4.5),
         ("toast-text", "toast-bg", 4.5), ("border-input", "surface", 3.0),
+        ("border-input", "surface-sunken", 3.0), ("border-input", "surface-raised", 3.0),
+        ("border-input", "bg", 3.0), ("accent", "surface", 3.0),
+        ("nav-text", "nav", 4.5), ("nav-muted", "nav", 4.5), ("nav-text", "nav-hover", 4.5),
+        ("nav-current", "nav-selected", 4.5), ("nav-marker", "nav-selected", 3.0),
         ("focus", "bg", 3.0), ("focus", "surface", 3.0),
     ];
     for (i, theme) in themes().iter().enumerate() {
-        if i == 1 { pairs.push(("accent", "surface", 3.0)); }
         for (fg, bg, threshold) in &pairs {
             let a = luminance(theme, &format!("--color-{fg}"));
             let b = luminance(theme, &format!("--color-{bg}"));
@@ -551,7 +560,7 @@ fn ui_inbox_labels_money_and_decisions() {
         "ui.el('dt','',ftitle(it.entity,k))", "ui.el('dd','',value)",
         "fmt(k,v,it.entity)", "humanEnum(String(it.state))", "ui.toneFor(it.entity,E.lifecycle?.field,it.state)",
         "\n  for(const[k,v]of Object.entries(it.summary||{})){if(E.sends&&k==='created_at')continue;",
-        "E.sends&&!sub.children.length?null:sub", "if(!E.sends)for(const d of it.decisions)",
+        "E.sends&&!sub.children.length?null:sub", "if(!E.sends)for(const decision of it.decisions)",
         "!primaryUsed", "negative?'danger-secondary'", "ui.formError(errors)"] {
         assert!(inbox.contains(required), "missing inbox contract: {required}");
     }
@@ -1256,7 +1265,7 @@ fn ui_calendars_settings_wires_navigation_permissions_and_shared_components() {
         "Calendars:()=>calendarsPage()",
         "if(canSeeCalendars())item('Calendars',b)",
         "canSeeCalendars()?['Calendars']:[]",
-        "if(canSeeCalendars())main.append(ui.card({title:'Calendars',body:ui.link({href:'#/Calendars'",
+        "if(canSeeCalendars())main.append(ui.card({title:uiText('Calendars'),body:ui.link({href:'#/Calendars'",
     ] {
         assert!(UI.contains(link), "Calendars link is missing: {link}");
     }

@@ -134,3 +134,21 @@ test('a date field defaults to the same workspace day as the calendar', () => {
   assert.equal(forms.fieldInput('starts_on', date, 'today', null).i.value, '2027-01-01');
   assert.equal(forms.fieldInput('starts_on', date, '2026-12-30', {id: 'entry'}).i.value, '2026-12-30');
 });
+
+test('compact weeks join consecutive days of one event but preserve overlaps and distinct events', () => {
+  const {section, recordSource, recordDom} = require('./record-test-support.cjs');
+  const ctx = vm.createContext({...recordDom(), fdef: () => ({type:'text'})});
+  vm.runInContext([recordSource, source, section('function calendarBody(', '// Summaries use')].join('\n'), ctx);
+  const from='2026-12-14', to='2026-12-20';
+  const rows=[
+    {id:'a',label:'A',day:from,end_day:'2026-12-18'},
+    {id:'b',label:'B',day:'2026-12-16'},
+    {id:'c',label:'C',day:'2026-12-19'},
+  ];
+  const cells = compact => {
+    const parts=ctx.calendarBody({on:'Event'},{rows},{from,to,show:'week',compact});
+    return parts.at(-1).querySelectorAll('td').map(cell => [cell.textContent,cell.colSpan || 1]);
+  };
+  assert.deepEqual(cells(true),[['A',2],['AB',1],['A',2],['C',1],['',1]]);
+  assert.deepEqual(cells(false),[['A',1],['A',1],['AB',1],['A',1],['A',1],['C',1],['',1]]);
+});

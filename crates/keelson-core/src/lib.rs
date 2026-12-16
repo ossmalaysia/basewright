@@ -26,6 +26,7 @@ mod filter_by;
 pub mod filelist;
 pub mod guides;
 pub mod http;
+mod i18n;
 pub mod import;
 pub mod inbox;
 pub mod labels;
@@ -288,6 +289,10 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(documents::DDL);
     ddl.push_str(automations::DDL);
     ddl.push_str(push::DDL);
+    ddl.push_str("CREATE TABLE IF NOT EXISTS _workspace_appearance (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        design TEXT NOT NULL CHECK (design IN ('classic', 'modern'))
+    );");
     if db.transactional() { ddl.push_str(jobs::DDL); }
     ddl.push_str(stored_rollups::DDL);
     ddl.push_str(merge::DDL);
@@ -2463,6 +2468,24 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             audit(&app.db, "_key", name, "revoke");
             Ok((200, json!({"revoked": name})))
         }
+        ("POST", ["appearance"]) if !setup => {
+            need(actor, Scope::Owner)?;
+            if actor.key || actor.via != auth::Via::Screen || actor.owner.as_deref() != Some(&actor.name) {
+                return Err((403, "screen_only", "Only a signed-in admin can change workspace appearance".into(), None));
+            }
+            let args = parse_body(body)?;
+            let design = args.get("design").and_then(Value::as_str).unwrap_or_default();
+            if args.len() != 1 || !matches!(design, "classic" | "modern") || full.contains('?') {
+                return Err((422, "invalid_design", "Choose the classic or modern design".into(), Some("design".into())));
+            }
+            app.db.transaction(|| -> Result<(), ApiErr> {
+                app.db.execute("INSERT INTO _workspace_appearance (singleton,design) VALUES (1,?1)
+                    ON CONFLICT (singleton) DO UPDATE SET design=excluded.design", params![design]).map_err(dberr)?;
+                audit_checked(&app.db, "_workspace", "appearance", &format!("set design {design}"))?;
+                Ok(())
+            }).map_err(dberr)??;
+            Ok((200, json!({"design":design})))
+        }
         ("GET", ["meta"]) if setup => Ok((200, json!({"setup": true, "entities": {}}))),
         ("GET", ["records", ent, id, "email"]) => Ok((200, connectors::sending::preview::get(app, actor, ent, id)?)),
         // ---- merging two records into one: preview, then confirm (merge.rs)
@@ -2478,6 +2501,11 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("GET", ["documents", rest @ ..]) => Ok((200, documents::route(app, actor, rest, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
         ("GET", ["meta"]) => {
             let mut m = access::contract_for(&app.contract, actor);
+            // This workspace preference is independent of contract versions and personal colour mode.
+            let design: String = app.db.query_row(
+                "SELECT COALESCE((SELECT design FROM _workspace_appearance WHERE singleton=1),'classic')",
+                [], |row| row.get(0)).map_err(dberr)?;
+            m["appearance"] = json!({"design":design});
             m["background_exports"] = json!(jobs::supported(&app.db, actor));
             if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
                 entities.values().any(|e| e.get("calendar_push").is_some())) {
@@ -2513,6 +2541,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             // each create_from button's title (create_from.rs)
             create_from::annotate(&mut m);
             approvals::annotate(&app.contract, actor, &mut m);
+            // Apply localized names last, after display defaults and access checks.
+            if let Some((_, lang)) = full.split_once("?lang=") { i18n::localize(&mut m, &app.contract_path, lang); }
             m["contract_version"] = json!(changes::current_version(&app.db));
             Ok((200, m))
         }

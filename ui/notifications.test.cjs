@@ -18,7 +18,7 @@ async function notifications(ids, extra = {}) {
       append(...nodes) {this.children.push(...nodes)}, replaceChildren(...nodes) {this.children = nodes}};
   }
   const main = el('main');
-  const context = vm.createContext({main, dirty: false, location, leaveOk: async () => true, go: hash => {location.hash = hash},
+  const context = vm.createContext({uiText:key=>key, main, dirty: false, location, leaveOk: async () => true, go: hash => {location.hash = hash},
     screen: {active: () => location.hash === '#/Notifications', work: {request: () => refreshes++}},
     when: () => '', swipeAside() {}, livePageReady() {}, pushBox: async () => el('push'),
     paintCount: () => badges.push(context.unread), syncNotices: () => syncs++,
