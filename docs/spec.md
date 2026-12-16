@@ -1,6 +1,6 @@
 # Keelson — Technical Specification v0
 
-> Working name **Keelson** (placeholder). Open source, proposed licence Apache-2.0.
+> Working name **Keelson** (placeholder). Open source, licence FSL-1.1-ALv2 (Apache-2.0 up to 0.0.17).
 > Status: v0.1 draft (post-review, see Appendix A) · Owner: Jazz Tong · Anchor Sprint · 28 Nov 2026
 > Read with `intents.md` (I-xx references). Normative words: MUST, SHOULD, MAY.
 > Items marked **[DECISION]** are proposed choices open for review. Items marked **[VERIFY]** need a spike to confirm.
@@ -2403,7 +2403,7 @@ pub trait ModelProvider: Send + Sync {
 | Q1 | Self-approval for single-person teams | **Resolved:** see §11.3 self-approval rules |
 | Q2 | Record-dependent field rules (e.g. hide cost after won) in v1? | defer to v1.1 |
 | Q3 | Multi-tenant hosted offering | **Resolved for v1:** single-tenant per deployment (§7.4); multi-tenancy v1.1+ |
-| Q4 | Licence and governance | Apache-2.0 + DCO proposed |
+| Q4 | Licence and governance | FSL-1.1-ALv2 + DCO (was Apache-2.0 up to 0.0.17) |
 
 
 ---

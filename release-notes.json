@@ -1,5 +1,11 @@
 {
   "$comment": "The one source of Keelson's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+  "next": {
+    "summary": "Keelson moves to the Functional Source License: still free to use, change and self-host.",
+    "changes": [
+      "**Licence change.** New versions are released under the [Functional Source License 1.1 with an Apache-2.0 future licence](https://github.com/ossmalaysia/keelson/blob/main/LICENSE) (FSL-1.1-ALv2). You can still use, change and self-host Keelson for free, for your own business and for client work. Offering Keelson as a competing commercial service, such as a hosted Keelson, is not allowed. Each version becomes Apache-2.0 two years after its release, and versions up to 0.0.17 stay Apache-2.0."
+    ]
+  },
   "releases": [
     {
       "version": "0.0.17",
