@@ -3,8 +3,8 @@
 
 Usage: python3 scripts/appearance-smoke.py [path/to/keelson]
 """
+
 import os
-from pathlib import Path
 import secrets
 import shutil
 import socket
@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -23,11 +24,11 @@ def check_screen(browser, url):
     password = secrets.token_urlsafe(24)
     seed = browser.new_context(base_url=url)
     api = seed.request
-    assert api.post("/api/v1/auth/setup", data=dict(name="admin", password=password)).ok
-    assert api.post("/api/v1/records/Company", data=dict(name="Save", industry="Retail")).ok
+    assert api.post("/api/v1/auth/setup", data={"name": "admin", "password": password}).ok
+    assert api.post("/api/v1/records/Company", data={"name": "Save", "industry": "Retail"}).ok
     seed.close()
 
-    ctx = browser.new_context(base_url=url, viewport=dict(width=1440, height=1024))
+    ctx = browser.new_context(base_url=url, viewport={"width": 1440, "height": 1024})
     page = ctx.new_page()
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -49,14 +50,25 @@ def check_screen(browser, url):
         page.locator(".nav-footer select").select_option("zh-CN")
     page.wait_for_selector("html[lang=zh-CN][data-design=modern] tbody tr")
     expect(page.locator("#main h2")).to_contain_text("公司")
+    # The embedded workspace and this native screen use the same layout
+    # selector, translated controls and contract-driven fields.
+    picker = page.locator("#main .page-header select")
+    for mode, row in [
+        ("board", ".lane-card"),
+        ("cards", ".record-cards .rc"),
+        ("grid", ".edit-grid tbody tr"),
+        ("auto", ".directory-label"),
+    ]:
+        picker.select_option(mode)
+        expect(page.locator(row).first).to_contain_text("Save")
     # A customer named like a UI button must keep its name.
     page.locator(".directory-label strong").get_by_text("Save", exact=True).click()
     expect(page.locator(".record-inspector .profile-name h2")).to_have_text("Save")
-    page.set_viewport_size(dict(width=834, height=1194))
+    page.set_viewport_size({"width": 834, "height": 1194})
     page.goto("/#/Summaries/overview")
     page.wait_for_selector(".overview-metric")
     assert not page.locator(".calendar-preview table").count()
-    page.set_viewport_size(dict(width=390, height=844))
+    page.set_viewport_size({"width": 390, "height": 844})
     page.goto("/#/Company")
     page.locator("#main a.list-item").first.click()
     expect(page.locator(".phone-profile .profile-name h2")).to_have_text("Save")
@@ -72,8 +84,12 @@ def main():
             port = sock.getsockname()[1]
         shutil.copy(ROOT / "templates/crm/contract.yaml", Path(wd) / "contract.yaml")
         env = {k: v for k, v in os.environ.items() if not k.startswith("KEELSON") and k != "DATABASE_URL"}
-        server = subprocess.Popen([BIN, "serve", "--host", "127.0.0.1", "--port", str(port)],
-                                  cwd=wd, env=env, stdout=subprocess.DEVNULL)
+        server = subprocess.Popen(
+            [BIN, "serve", "--host", "127.0.0.1", "--port", str(port)],
+            cwd=wd,
+            env=env,
+            stdout=subprocess.DEVNULL,
+        )
         try:
             browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
             for _ in range(100):

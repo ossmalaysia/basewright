@@ -232,3 +232,65 @@ fn same_mcp_app_serves_every_bundled_contract() {
         }
     }
 }
+
+#[test]
+fn workspace_tools_are_scoped_and_have_no_admin_or_record_write_shortcut() {
+    let mut a = app();
+    let sam = who("sam", &["staff"]);
+    let tools = rpc(&mut a, &sam, "tools/list", json!({}));
+    let listed = tools["result"]["tools"].as_array().unwrap();
+    let tool = |name: &str| listed.iter().find(|t| t["name"] == name).unwrap();
+    assert_eq!(tool("open_workspace")["_meta"]["ui"]["resourceUri"], tool("get_record")["_meta"]["ui"]["resourceUri"]);
+    for name in ["workspace_read", "workspace_action", "workspace_pdf_module", "workspace_html_document"] {
+        assert_eq!(tool(name)["_meta"]["ui"]["visibility"], json!(["app"]));
+    }
+    let call = |a: &mut App, actor: &Actor, name: &str, args: Value| {
+        rpc(a, actor, "tools/call", json!({"name":name,"arguments":args}))["result"].clone()
+    };
+    for path in ["/users", "/keys", "/auth/state", "/contract", "/changes", "//meta", "/records/../x/merge", "/records/a/b/%65mail/x", "/workspace"] {
+        assert_eq!(call(&mut a, &root(), "workspace_read", json!({"path":path}))["isError"], true, "{path}");
+    }
+    for path in ["/records/PurchaseRequest", "/batch", "/keys", "/users", "/changes/1/approve", "/exports/x/other"] {
+        assert_eq!(call(&mut a, &root(), "workspace_action", json!({"path":path}))["isError"], true, "{path}");
+    }
+    let made = call(&mut a, &root(), "create_record", json!({"entity":"PurchaseRequest","data":{"title":"Tables","amount":25,"supplier_cost":12}}));
+    let row: Value = serde_json::from_str(made["content"][0]["text"].as_str().unwrap()).unwrap();
+    for path in ["/meta".into(), "/records/PurchaseRequest?labels=1".into(), format!("/records/PurchaseRequest/{}", row["id"].as_str().unwrap())] {
+        let r = call(&mut a, &sam, "workspace_read", json!({"path":path}));
+        assert_eq!(r["isError"], false, "{r}");
+        assert_eq!(r["content"], json!([]));
+        assert!(r["_meta"]["keelsonData"].is_object());
+        assert!(!r.to_string().contains("supplier_cost"), "{path}");
+    }
+    let mut args = json!({"entity":"PurchaseRequest","id":row["id"],"version":row["version"],"confirm":true});
+    assert_eq!(call(&mut a, &sam, "delete_record", args.clone())["isError"], true);
+    let edit = call(&mut a, &root(), "update_record", json!({"entity":"PurchaseRequest","id":row["id"],"data":{"amount":33}}));
+    assert_eq!(edit["isError"], false);
+    let stale = call(&mut a, &root(), "delete_record", args.clone());
+    assert_eq!(stale["isError"], true);
+    assert!(stale.to_string().contains("conflict"));
+    args["version"] = json!(row["version"].as_i64().unwrap()+1);
+    assert_eq!(call(&mut a, &root(), "delete_record", args)["isError"], false);
+}
+
+#[test]
+fn workspace_downloads_do_not_inherit_a_more_privileged_account() {
+    let mut a = app();
+    keelson_core::users::ensure(&a.db).unwrap();
+    keelson_core::users::create(&a.db, "root", "a strong test password", Scope::Owner).unwrap();
+    let read = |a: &mut App, actor: &Actor, path: &str| {
+        rpc(a, actor, "tools/call", json!({"name":"workspace_read","arguments":{"path":path}}))["result"].clone()
+    };
+    assert_eq!(read(&mut a, &root(), "/meta")["_meta"]["keelsonData"]["background_exports"], true);
+    assert_eq!(read(&mut a, &root(), "/downloads")["isError"], false);
+    for actor in [
+        Actor { scope: Scope::Build, ..root() },
+        Actor { roles: vec!["staff".into()], ..root() },
+        Actor { all_data: false, ..root() },
+        Actor { key: true, ..root() },
+        Actor { owner: None, ..root() },
+    ] {
+        assert_eq!(read(&mut a, &actor, "/meta")["_meta"]["keelsonData"]["background_exports"], false);
+        assert_eq!(read(&mut a, &actor, "/downloads")["isError"], true);
+    }
+}

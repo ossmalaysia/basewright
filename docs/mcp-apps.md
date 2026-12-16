@@ -18,48 +18,95 @@ database migration, additional service or AI provider key.
    the old tools, refresh connector metadata where available, or reconnect.
    Allow the host to display the app if prompted.
 
-Try asking “Show me my pending approvals in Keelson”, “Find records matching
-Orchid”, “List my deals with company names and amounts” or “Show the approved
-leave calendar for December 2026”. Choose entities and views your account can read.
-If a client only supports text, the same tools still return JSON as text.
+Ask “Open my Keelson workspace”, “Show my opportunities on a board” or
+“Open a new expense claim”. The model can use `open_workspace` to open the
+requested screen directly. Opening a screen alone never saves a change.
+Clients that only support text can still use the ordinary data tools.
 
-## Inside the app
+## Quick answers and the workspace
 
 | MCP tool | What opens |
 | --- | --- |
-| `list_records` | A table or narrow-screen list with page filtering and paging. Ask for `labels: true` for linked names. Open a row for the current record. |
-| `search_records` | Matching records across readable entities. |
-| `get_record` | Field details. Full records can offer single-field edits for eligible text, email, phone, URL, number, money, date, boolean and enum fields. |
-| `my_pending_approvals` | The caller's pending decisions, review screens and supported decision inputs. Use Keelson for specialised inputs such as attachments or record pickers. |
-| `run_view` | A named summary with group drill-down or a paged agenda for calendar views. |
-| `summarize` | Grouped results for ad hoc questions. Bars compare counts. The app never adds money values across groups. |
+| `list_records` | Table or phone list, page search, paging and record details. Ask for `labels: true` for linked names. |
+| `search_records` | Matches across readable entities. |
+| `get_record` | Record details and eligible single-field edits. |
+| `my_pending_approvals` | Pending decisions and review with supported decision inputs. |
+| `run_view` | Named summary with group drill-down or a calendar agenda. |
+| `summarize` | Ad hoc grouped results and count comparisons. |
+| `open_workspace` | The shared Thin UI screens inside the chat. |
 
-Filtering searches only the loaded page. **Refresh** reruns the current query.
-A result shown in an earlier conversation may be out of date. Review edits
-and decisions before pressing **Confirm**. The app calls `update_record` with
-the reviewed version. A stale write is refused. Refresh, review and decide
-again if necessary. After a timeout, refresh to verify the outcome before retrying.
-Host approval prompts and Keelson access checks still apply. These buttons
-handle record decisions only. An owner still reviews contract changes in Keelson.
+Select **Workspace** on a quick answer to continue working in the same frame.
+Quick search filters the current page. Search in the full record list queries
+the server. Use the top selector to switch entities and open other screens.
+The theme and language controls affect this frame. English, Bahasa Melayu
+and Simplified Chinese use the same UI dictionaries and template translations
+as Keelson.
+
+### Open a screen directly
+
+```json
+{"name":"open_workspace","arguments":{"page":"records","entity":"Deal","layout":"board"}}
+```
+
+Use the entity and view names in the current contract. For `records`, supply
+an optional `id` to open a record, or `q` for list search. Use `new` with an
+entity to fill in a form. Other pages are `overview`, `summaries`, `calendar`
+(with an optional `view` and ISO date `at`), `approvals`, `notifications`,
+`files` and `downloads`.
+
+- **Lists** support automatic layout, table and cards. Board groups the
+  displayed page by lifecycle stage or the first enum. Timeline groups it by
+  the first date or datetime field. Open a card to make an allowed move.
+- **Edit grid** supports a single cell or one change to selected rows. Review
+  the old and new values before saving. The batch is atomic and versioned.
+  Use the record form for references, files, rich text and workflow fields.
+- **Records** use the shared forms for creation, edits, linked records, line
+  items, workflow inputs, approvals, merge previews and deletion. Duplicate
+  opens an unsaved form. Check the defaults and fill in unique and generated
+  details as needed. Children, attachments and history stay on the original.
+- **Reports and files** use authorized views and named exports. Background
+  jobs require a native server and a signed-in user whose session matches
+  the account's scope and data permissions. API keys and restricted sessions
+  cannot acquire the account's background privileges. Use **Downloads** to
+  refresh status, download, cancel or retry. Ready notifications depend on
+  the export definition.
+
+### Host limits
+
+The host must support MCP Apps and follow-up tool calls. A host can require
+approval for a call, restrict writes, limit message sizes or disable file
+transfer. File saving uses `ui/download-file`. The MCP file and document tools
+return metadata only above 5 MiB. PDF preview also requires a secure context
+and a host that allows the bundled viewer modules and worker. For larger
+files, native printing or an unsupported host action, open Keelson directly.
+Administration, credentials, connector setup, contract approval, camera and
+device push settings stay in Keelson.
+
+Refresh after switching accounts or changing the contract. After a timeout,
+check the latest server state before retrying. The server rechecks access,
+workflow rules and submitted versions. Host consent rules still govern direct
+model calls. Consider which workspace data your chat provider can process.
 
 ## Implementation and verification
 
-The shared Rust server links tools to a versioned `ui://` resource through
-`_meta.ui.resourceUri`. The resource contains only static HTML, CSS and
-JavaScript. No app-specific data, network requests, cookies or external assets
-are needed in the frame. The host handles authentication and proxies follow-up
-calls through the MCP Apps bridge. Consider which records your chat provider
-can process before connecting it.
+The server links tools to one versioned `ui://` resource through
+`_meta.ui.resourceUri`. The resource is static across contracts. It includes
+the CSS and marked JavaScript sections in [the Thin UI](../ui/index.html).
+Keep the `mcp-shared:start` and `mcp-shared:end` markers around complete
+components. The [adapter](../crates/keelson-core/src/mcp/embedded.js) handles
+in-frame routing, local preferences and host transport. The frame receives
+no Keelson credentials and makes no direct network calls.
 
-Each successful linked call returns the same data in `structuredContent` and
-the existing text fallback. The `_meta.keelson` hints describe returned fields.
-The core still checks authorization, workflow guards, invariants and record
-versions on the actual write. The UI confirmation applies to app buttons.
-Direct model calls remain governed by the host's tool policy and Keelson's
-normal checks. Grant only the access the user needs.
+The ordinary record tools handle writes. App-only screen tools use a fixed
+list of permitted operations and the same server-side checks as the Thin UI.
+App-only visibility is a presentation hint, never an authorization check.
+PDF.js is loaded on demand and both modules are checked against the SHA-256
+digests of the vendored files.
 
-Run `cargo test --workspace` and `python3 scripts/smoke.py target/debug/keelson`
-for contract coverage, authentication and protocol tests. The optional
-[browser test](../scripts/mcp-apps-smoke.py) uses the official MCP Apps
-AppBridge and Chromium against temporary CRM and HR servers. It tests the
-embedded app locally. Verify the connector separately in the actual chat host.
+Run `cargo test --workspace` and `node --test ui/*.test.cjs`. After
+`cargo build --workspace`, run `python3 scripts/smoke.py target/debug/keelson`
+and the [browser test](../scripts/mcp-apps-smoke.py). The browser test runs
+the official MCP Apps AppBridge and Chromium against every bundled template.
+It exercises CRM, HR and distribution workflows, checks navigation in the
+other templates and emulates the host's file-save callback. Verify the
+connector separately in the actual chat host.

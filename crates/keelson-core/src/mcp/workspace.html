@@ -3,9 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; frame-src 'self' about:; img-src data: blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Keelson workspace</title>
-<style>
+<style id="thin" media="not all">/*thin-style*/
+/*embedded-style*/</style>
+<style id="compact">
 :root {
   color-scheme:light;
   --bg:#fff; --ink:#192539; --muted:#57677c; --rule:#e3e7ed; --soft:#f6f8fb;
@@ -84,7 +86,7 @@ textarea { resize:vertical; min-height:70px }
 </style>
 </head>
 <body>
-<main>
+<main id="answer">
 <header>
   <span class="mark"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 2v16M17 2 7 11m3-3 8 10M1 5l5 1M1 10l5 1M1 15l5 1"/></svg></span>
   <strong>Keelson</strong><span id="workspace"></span>
@@ -93,11 +95,13 @@ textarea { resize:vertical; min-height:70px }
 <section id="view">Loading workspace…</section>
 <div id="status" role="status" aria-live="polite"></div>
 </main>
+<div id="app-shell" hidden><header id="bar"></header><span id="ttl" hidden></span><div id="main"></div></div>
 <script>
 'use strict';
 // Only the parent can speak the MCP Apps bridge. No credentials or direct HTTP.
 const $ = id => document.getElementById(id);
 const view = $('view'), pending = new Map();
+let hostCaps={}, hostContext={}, full;
 let sequence = 0, connected = false, canCall = false, input = {}, tool, screen, busy = false;
 const stack = [];
 const send = message => parent.postMessage({jsonrpc:'2.0', ...message}, '*');
@@ -117,6 +121,8 @@ function rpc(method, params) {
   });
 }
 function context(ctx) {
+  Object.assign(hostContext,ctx);
+  full?.resize();
   if (ctx.theme) document.documentElement.dataset.theme = ctx.theme;
   if (ctx.toolInfo) tool = ctx.toolInfo.tool?.name;
 }
@@ -136,7 +142,7 @@ function unpack(result) {
 function state(name, args, result) {
   const data = unpack(result), meta = result._meta?.keelson ?? {};
   // A host may omit optional result metadata and hostContext.toolInfo.
-  const fallback = args.q != null ? 'search_records' : args.measures ? 'summarize'
+  const fallback = data.workspace===true ? 'open_workspace' : args.q != null ? 'search_records' : args.measures ? 'summarize'
     : args.name ? 'run_view' : args.id ? 'get_record'
     : data.can_approve != null ? 'my_pending_approvals' : 'list_records';
   return {name:meta.tool || name || fallback, args, data, meta};
@@ -173,6 +179,7 @@ context({theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'l
 rpc('ui/initialize', {appInfo:{name:'Keelson',version:'@VERSION@'},appCapabilities:{},protocolVersion:'2026-01-26'})
   .then(host => {
     context(host.hostContext || {});
+    hostCaps=host.hostCapabilities||{};
     canCall = !!host.hostCapabilities?.serverTools;
     connected = true;
     send({method:'ui/notifications/initialized',params:{}});
@@ -541,6 +548,10 @@ function report() {
   view.append(area);
   footer(data.layout === 'calendar'?'Agenda':data.groups_total != null?data.rows.length+' of '+data.groups_total+' groups':'Records');
 }
+function expand(next) {
+  full ??= mountWorkspace(rpc,()=>hostCaps,unpack,hostContext);
+  full.open(next);
+}
 function render(next) {
   screen = next;
   notice();
@@ -549,8 +560,13 @@ function render(next) {
   const tools = el('div','line');
   if (stack.length) tools.append(button('Back',back,'','back'));
   if (canCall) tools.append(button('Refresh',()=>navigate(next.name,next.args,'replace'),'icon','refresh'));
+  if (canCall) tools.append(button('Workspace',()=>expand(next)));
   $('tools').replaceChildren(tools);
   switch (next.name) {
+    case 'open_workspace':
+      view.append(el('h1','',next.meta.workspace||'Workspace'),el('p','note',next.data.message));
+      if (canCall) expand(next);
+      break;
     case 'list_records': records(); break;
     case 'get_record': detail(); break;
     case 'my_pending_approvals': case 'search_records': items(); break;
@@ -559,6 +575,7 @@ function render(next) {
   }
   if (!canCall) view.append(el('p','note','Read only. This host has not enabled follow-up tool calls.'));
 }
+/*embedded-adapter*/
 </script>
 </body>
 </html>

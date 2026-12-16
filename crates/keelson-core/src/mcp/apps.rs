@@ -11,10 +11,102 @@ pub(super) const URI: &str = concat!(
 const MIME: &str = "text/html;profile=mcp-app";
 const HTML: &str = include_str!("workspace.html");
 
+const THIN: &str = include_str!("../../../../ui/index.html");
+
+// The screen and the MCP resource ship from the same sources. Only marked
+// components are embedded. Login, administration, persistence and network
+// transports stay in the browser shell.
+fn html() -> String {
+    let style = THIN
+        .split_once("<style>")
+        .unwrap()
+        .1
+        .split_once("</style>")
+        .unwrap()
+        .0;
+    let mut js = String::new();
+    for section in THIN.split("// mcp-shared:start").skip(1) {
+        js.push_str(section.split_once("// mcp-shared:end").unwrap().0);
+    }
+    use sha2::{Digest, Sha256};
+    let digest = |bytes: &[u8]| crate::auth::hex(&Sha256::digest(bytes));
+    crate::pwa::page(
+        &HTML
+            .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
+            .replace("/*thin-style*/", style)
+            .replace("/*embedded-style*/", include_str!("embedded.css"))
+            .replace("/*embedded-adapter*/", include_str!("embedded.js"))
+            .replace("/*thin-components*/", &js)
+            .replace(
+                "@PDF_SHA@",
+                &digest(include_bytes!("../../../../vendor/pdfjs/pdf.min.mjs")),
+            )
+            .replace(
+                "@WORKER_SHA@",
+                &digest(include_bytes!(
+                    "../../../../vendor/pdfjs/pdf.worker.min.mjs"
+                )),
+            ),
+    )
+}
+
+pub(super) fn tools() -> Vec<Value> {
+    vec![
+        super::tool("open_workspace", "Open the interactive Keelson workspace. Use records with entity and optional id or layout, new for an empty form, or calendar with a view name. Opening never changes data.",
+            json!({"page":{"type":"string","enum":["overview","records","new","calendar","summaries","approvals","notifications","files","downloads"]},
+                "entity":{"type":"string"},"id":{"type":"string"},"view":{"type":"string"},"q":{"type":"string"},"at":{"type":"string","format":"date"},
+                "layout":{"type":"string","enum":["auto","table","cards","board","grid","timeline"]}}), &[], true, false),
+        super::tool("workspace_read", "Read a permitted workspace screen.", json!({"path":{"type":"string"}}), &["path"],true,false),
+        super::tool("workspace_action", "Run a permitted export, download or notification action.", json!({"path":{"type":"string"},"body":{"type":"object"}}), &["path"],false,false),
+        super::tool("workspace_pdf_module", "Load a bundled PDF viewer module.", json!({"worker":{"type":"boolean"}}), &["worker"],true,false),
+    ]
+}
+
+// Visibility is only a host hint. Validate the complete route here, then run
+// the same authorization, write gate and validation as the native interface.
+// In particular this is never a general-purpose proxy to admin or auth APIs.
+pub(super) fn request(name: &str, args: &Value) -> Result<(&'static str, String, String), String> {
+    let path = args["path"].as_str().unwrap_or_default();
+    let route = path.split('?').next().unwrap_or_default();
+    let parts: Vec<_> = route.split('/').collect();
+    if !path.starts_with('/')
+        || path.contains('#')
+        || parts.iter().skip(1).any(|s| matches!(*s, "" | "." | ".."))
+    {
+        return Err("invalid workspace path".into());
+    }
+    let method = match (name, &parts[1..]) {
+        (
+            "workspace_read",
+            ["meta" | "whoami" | "views" | "people" | "inbox" | "files" | "notifications"
+            | "downloads" | "search" | "documents"]
+            | ["views" | "downloads" | "records" | "documents", _]
+            | ["records" | "documents" | "explain", _, _]
+            | ["records", _, _, "related" | "create_from" | "email"]
+            | ["records", _, _, "related" | "create_from", _],
+        ) => "GET",
+        (
+            "workspace_action",
+            ["exports", _]
+            | ["downloads", _, "retry" | "cancel"]
+            | ["notifications", "read-all" | "clear-read" | "read" | "clear"]
+            | ["notifications", _, "read" | "clear"],
+        ) => "POST",
+        _ => return Err("unavailable workspace operation".into()),
+    };
+    let body = if method == "GET" {
+        String::new()
+    } else {
+        args.get("body").cloned().unwrap_or(json!({})).to_string()
+    };
+    Ok((method, format!("/api/v1{path}"), body))
+}
+
 fn renders(name: &str) -> bool {
     matches!(
         name,
-        "list_records"
+        "open_workspace"
+            | "list_records"
             | "search_records"
             | "get_record"
             | "my_pending_approvals"
@@ -27,6 +119,8 @@ pub(super) fn link(tool: &mut Value) {
     let name = tool["name"].as_str().unwrap_or_default();
     if renders(name) {
         tool["_meta"] = json!({"ui":{"resourceUri":URI, "visibility":["model","app"]}});
+    } else if name.starts_with("workspace_") {
+        tool["_meta"] = json!({"ui":{"visibility":["app"]}});
     } else if name == "update_record" {
         // A write returns to the originating frame, never opens a second one.
         tool["_meta"] = json!({"ui":{"visibility":["model","app"]}});
@@ -39,9 +133,10 @@ pub(super) fn resource() -> Value {
 }
 
 pub(super) fn read() -> Value {
+    static RESOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     // The host owns authentication. No cookies, stable origin or external
     // requests are needed inside the frame.
-    json!({"contents":[{"uri":URI, "mimeType":MIME, "text":HTML.replace("@VERSION@", env!("CARGO_PKG_VERSION")),
+    json!({"contents":[{"uri":URI, "mimeType":MIME, "text":RESOURCE.get_or_init(html),
         "_meta":{"ui":{"prefersBorder":true, "csp":{"connectDomains":[], "resourceDomains":[]}}}}]})
 }
 
@@ -132,6 +227,9 @@ fn fields(app: &App, actor: &Actor, ent: &str, rows: &[&Value], detail: bool) ->
 }
 
 pub(super) fn result(app: &App, actor: &Actor, name: &str, args: &Value, data: Value) -> Value {
+    if name.starts_with("workspace_") {
+        return json!({"content":[], "_meta":{"keelsonData":data}, "isError":false});
+    }
     // Preserve the existing machine-readable text for clients without Apps.
     let mut out = json!({"content":[{"type":"text", "text":serde_json::to_string_pretty(&data).unwrap_or_default()}], "isError":false});
     if renders(name) && data.is_object() {

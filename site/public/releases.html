@@ -90,10 +90,11 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
     <section class="release" id="v0.0.17">
       <h2><a href="#v0.0.17">0.0.17</a> <span class="meta">16 Dec 2026</span> <span class="tag">Latest</span></h2>
-      <p class="summary">Explore records and review approvals inside compatible MCP chats, and see progress while large PDF previews load.</p>
+      <p class="summary">Open a Keelson workspace in a compatible chat, review bulk changes and track background exports.</p>
       <ul>
-        <li><b>MCP Apps</b> lets you browse records, search, inspect summaries and open calendar agendas in a compatible chat. The same interface works across contracts through the existing MCP connection. <a href="https://github.com/ossmalaysia/keelson/blob/v0.0.17/docs/mcp-apps.md">Connection guide</a></li>
-        <li><b>Record edits and approval decisions</b> in the embedded workspace show a review step before saving. Keelson checks access and the record version, so an old chat cannot overwrite a newer edit through these controls. Clients without interactive views keep their text results.</li>
+        <li><b>MCP Apps</b> adds an interactive workspace to the existing MCP connection. Open records, work with linked items, review approvals and explore calendars and summaries using the same components as the Thin UI. <a href="https://github.com/ossmalaysia/keelson/blob/v0.0.17/docs/mcp-apps.md">Connection guide</a></li>
+        <li><b>Record layouts</b> include tables, cards, boards by stage, timelines by date and an edit grid. Review changes to selected rows and save them together. Version checks protect against overwriting newer changes.</li>
+        <li><b>Files and exports</b> let you preview documents, attach files and track authorized background exports inside the workspace. Saving files depends on the chat host. Clients without interactive views keep their text results.</li>
         <li><b>PDF previews</b> show loading progress and offer cancellation and retry. The native Rust server streams local files and supports authenticated byte ranges. Large PDFs can show the first page before the whole file arrives when the file layout allows it.</li>
       </ul>
       <p class="links-row"><a href="https://github.com/ossmalaysia/keelson/releases/tag/v0.0.17">Downloads and checksums</a></p>

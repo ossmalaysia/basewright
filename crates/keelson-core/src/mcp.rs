@@ -59,7 +59,7 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         tool("update_record", "Update fields of a record (partial). Lifecycle transitions, guards and who may make each move are enforced, e.g. a Deal cannot skip stages; describe_app marks each move `allowed` for you.",
             json!({"entity": ent, "id": id, "data": data}), &["entity", "id", "data"], false, false),
         tool("delete_record", &format!("Permanently delete a record. Ask the user to confirm first, then pass confirm=true.{}", fed_note),
-            json!({"entity": ent, "id": id, "confirm": {"type": "boolean"}}), &["entity", "id", "confirm"], false, true),
+            json!({"entity": ent, "id": id, "confirm": {"type": "boolean"}, "version":{"type":"integer"}}), &["entity", "id", "confirm"], false, true),
         tool("batch_records", "Save several records in one all-or-nothing step, e.g. a quotation with its lines, or an invoice from a quotation with its lines copied. Each operation is {method: POST|PATCH|DELETE, path: /api/v1/records/{Entity} (POST) or /api/v1/records/{Entity}/{id}, body: field values, ref: optional name}. A value (or path segment) that is exactly \"$<ref>.<field>\" takes that field from an earlier operation's result, e.g. {\"quotation\": \"$q.id\"}. Every check of a single write applies. A record's own invariants are checked at its operation (so lines that check their header is a draft can be added before the header is issued in the same batch); one that fails there is checked again at the end, and a header's rules affected by its lines are checked at the end. If anything fails, nothing is saved and the error names the operation's index. At most 200 operations. If any operation deletes, ask the user to confirm first, then pass confirm=true.",
             json!({"operations": {"type": "array", "items": {"type": "object", "properties": {
                 "method": {"type": "string", "enum": ["POST", "PATCH", "DELETE"]}, "path": {"type": "string"}, "body": {"type": "object"}, "ref": {"type": "string"}}, "required": ["method", "path"]}},
@@ -163,6 +163,12 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         t.push(tool("pause_automation", "Pause or resume an automation. While paused nothing new is queued for it and its queued runs wait.",
             json!({"name": {"type": "string"}, "paused": {"type": "boolean"}}), &["name", "paused"], false, false));
     }
+    if let Some(mut html) = t.iter().find(|x| x["name"] == "get_document").cloned() {
+        html["name"] = json!("workspace_html_document");
+        html["description"] = json!("Preview the HTML version of a document in the workspace.");
+        t.push(html);
+    }
+    t.extend(apps::tools());
     t.iter_mut().for_each(apps::link);
     t
 }
@@ -257,7 +263,7 @@ fn read_file(app: &App, actor: &Actor, a: &Value) -> Result<Vec<Value>, String> 
 /// the record must be readable, a kept version must not have been made by
 /// someone who sees more, and a draft shows only what the caller may see),
 /// as MCP content: its description, then the PDF as an embedded resource.
-fn get_document(app: &App, actor: &Actor, a: &Value) -> Result<Vec<Value>, String> {
+fn get_document(app: &App, actor: &Actor, a: &Value, pdf: bool) -> Result<Vec<Value>, String> {
     if let Some(k) = a.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !["entity", "id", "document", "version", "preview", "template"].contains(&k.as_str())) {
         return Err(format!("unknown argument `{k}`"));
     }
@@ -266,7 +272,7 @@ fn get_document(app: &App, actor: &Actor, a: &Value) -> Result<Vec<Value>, Strin
     if let Some(k) = [("entity", &ent), ("id", &id), ("document", &doc)].iter().find(|(_, v)| v.is_empty()).map(|(k, _)| *k) {
         return Err(api_err((422, "required", format!("{k} is required"), Some(k.into()))));
     }
-    let mut q = vec!["format=pdf".to_string()];
+    let mut q = if pdf { vec!["format=pdf".to_string()] } else { vec![] };
     match a.get("version") {
         None | Some(Value::Null) => {}
         Some(v) => q.push(format!("version={}", v.as_i64().filter(|n| *n > 0).ok_or_else(|| api_err((400, "bad_request", "version must be a whole number from 1".into(), Some("version".into()))))?)),
@@ -282,8 +288,10 @@ fn get_document(app: &App, actor: &Actor, a: &Value) -> Result<Vec<Value>, Strin
         crate::set_clock(&app.contract);
     }
     let served = crate::documents::serve(&app.db, &app.contract, app.files.as_deref(), actor, &ent, &id, &doc, &q.join("&"), false).map_err(api_err)?;
-    let crate::documents::Served::Pdf { body, file_id, filename, version, warnings } = served else {
-        return Err(api_err((500, "server_error", "the document did not come back as a PDF".into(), None)));
+    let (body, file_id, filename, version, warnings, mime) = match served {
+        crate::documents::Served::Pdf { body, file_id, filename, version, warnings } => (body, file_id, filename, version, warnings, "application/pdf"),
+        crate::documents::Served::Html { body, file_id, filename, version, warnings } if !pdf => (body, file_id, filename, version, warnings, "text/html"),
+        _ => return Err(api_err((500, "server_error", "the document did not come back in the requested format".into(), None))),
     };
     let bytes = match (body, file_id) {
         (Some(b), _) => b,
@@ -299,7 +307,7 @@ fn get_document(app: &App, actor: &Actor, a: &Value) -> Result<Vec<Value>, Strin
         (None, None) => return Err(api_err((500, "server_error", "the PDF is missing".into(), None))),
     };
     let rest = format!("/api/v1/documents/{}/{}/{}?{}", crate::path_encode(&ent), crate::path_encode(&id), crate::path_encode(&doc), q.join("&"));
-    let mut meta = json!({"name": filename, "mime": "application/pdf", "size": bytes.len(), "version": version, "draft": version.is_none(), "warnings": warnings});
+    let mut meta = json!({"name": filename, "mime": mime, "size": bytes.len(), "version": version, "draft": version.is_none(), "warnings": warnings});
     if version.is_none() {
         meta["note"] = json!("a DRAFT, drawn now and marked DRAFT on every page: not issued and not for the customer");
     }
@@ -308,10 +316,17 @@ fn get_document(app: &App, actor: &Actor, a: &Value) -> Result<Vec<Value>, Strin
         return Ok(vec![json!({"type": "text", "text": meta.to_string()})]);
     }
     let uri = format!("keelson://documents/{}/{}/{}{}", crate::path_encode(&ent), crate::path_encode(&id), crate::path_encode(&doc), version.map(|v| format!("/v{v}")).unwrap_or_else(|| "/draft".into()));
-    Ok(vec![json!({"type": "text", "text": meta.to_string()}), json!({"type": "resource", "resource": {"uri": uri, "mimeType": "application/pdf", "blob": crate::assets::base64(&bytes)}})])
+    Ok(vec![json!({"type": "text", "text": meta.to_string()}), json!({"type": "resource", "resource": {"uri": uri, "mimeType": mime, "blob": crate::assets::base64(&bytes)}})])
 }
 
 fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<WriteGate<'_>>) -> Result<Value, String> {
+    if name == "open_workspace" {
+        return Ok(json!({"workspace":true,"message":"Open Keelson in an MCP Apps host to interact with this workspace."}));
+    }
+    if name == "workspace_pdf_module" {
+        let bytes: &[u8] = if a["worker"] == true { include_bytes!("../../../vendor/pdfjs/pdf.worker.min.mjs") } else { include_bytes!("../../../vendor/pdfjs/pdf.min.mjs") };
+        return Ok(json!(std::str::from_utf8(bytes).map_err(|e| e.to_string())?));
+    }
     if name == "performance_status" {
         return crate::performance::status(actor, a, &app.contract).map_err(api_err);
     }
@@ -490,13 +505,14 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
             }
             ("POST", format!("/api/v1/records/{}/{}/merge", seg("entity")?, seg("keep")?), json!({"drop": s("drop"), "confirm_token": s("confirm_token")}).to_string())
         }
+        "workspace_read" | "workspace_action" => apps::request(name,a)?,
         "create_record" => ("POST", format!("/api/v1/records/{}", seg("entity")?), body("data")),
         "update_record" => ("PATCH", format!("/api/v1/records/{}/{}", seg("entity")?, seg("id")?), body("data")),
         "delete_record" => {
             if a.get("confirm").and_then(|c| c.as_bool()) != Some(true) {
                 return Err("not deleted: ask the user to confirm, then call again with confirm=true".into());
             }
-            ("DELETE", format!("/api/v1/records/{}/{}", seg("entity")?, seg("id")?), String::new())
+            ("DELETE", format!("/api/v1/records/{}/{}", seg("entity")?, seg("id")?), a.get("version").map(|v| json!({"version":v}).to_string()).unwrap_or_default())
         }
         "batch_records" => {
             let ops = a.get("operations").cloned().unwrap_or(json!([]));
@@ -706,8 +722,8 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
                 return err(-32602, &format!("unknown tool `{}`", name));
             }
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            if name == "read_file" || name == "get_document" {
-                let got = if name == "read_file" { read_file(app, actor, &args) } else { get_document(app, actor, &args) };
+            if matches!(name, "read_file" | "get_document" | "workspace_html_document") {
+                let got = if name == "read_file" { read_file(app, actor, &args) } else { get_document(app, actor, &args, name == "get_document") };
                 return match got {
                     Ok(content) => ok(json!({ "content": content, "isError": false })),
                     Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
