@@ -423,7 +423,7 @@ fn managed(db: &Connection, actor: &Actor, name: &str) -> Result<Value, ApiErr> 
 }
 
 fn usage(db: &Connection, agent: &str) -> Result<(i64, i64), ApiErr> {
-    db.query_row("SELECT COALESCE(SUM(tokens_in + tokens_out),0), COALESCE(SUM(cost),0) FROM _agent_runs WHERE agent = ?1 AND created_at >= ?2",
+    db.query_row("SELECT CAST(COALESCE(SUM(tokens_in + tokens_out),0) AS BIGINT), CAST(COALESCE(SUM(cost),0) AS BIGINT) FROM _agent_runs WHERE agent = ?1 AND created_at >= ?2",
         params![agent, month_start()], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)
 }
 
@@ -699,7 +699,7 @@ fn run_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
 }
 
 fn runs(db: &Connection, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
-    let (mut agent, mut status, mut limit) = (None, None, 50i64);
+    let (mut agent, mut status, mut limit): (Option<String>, Option<String>, i64) = (None, None, 50);
     for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
         match &*k {
             "agent" => agent = Some(v.into_owned()),
@@ -709,8 +709,9 @@ fn runs(db: &Connection, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
         }
     }
     let mine: Vec<String> = employees(db, actor)?.iter().filter_map(|a| a["name"].as_str().map(String::from)).collect();
-    let mut st = db.prepare(&format!("SELECT {RUN_COLS} FROM _agent_runs WHERE (?1 IS NULL OR agent = ?1) AND (?2 IS NULL OR status = ?2) ORDER BY created DESC, id DESC LIMIT ?3")).map_err(dberr)?;
-    let rows: Vec<Value> = st.query_map(params![agent, status, limit.clamp(1, 200) * 4], run_from).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+    let mut st = db.prepare(&format!("SELECT {RUN_COLS} FROM _agent_runs WHERE (?1 = '' OR agent = ?1) AND (?2 = '' OR status = ?2) ORDER BY created DESC, id DESC LIMIT ?3")).map_err(dberr)?;
+    // an empty text means "any": PostgreSQL cannot type a parameter that is only tested for NULL
+    let rows: Vec<Value> = st.query_map(params![agent.unwrap_or_default(), status.unwrap_or_default(), limit.clamp(1, 200) * 4], run_from).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
     let items: Vec<Value> = rows.into_iter().filter(|r| mine.iter().any(|m| r["agent"] == m.as_str())).take(limit.clamp(1, 200) as usize).collect();
     Ok(json!({"items": items}))
 }
@@ -853,8 +854,8 @@ fn questions_of(db: &Connection, run: &str) -> Result<Vec<Value>, ApiErr> {
 
 /// Questions the caller may answer: an employee's manager, or an admin.
 fn questions(db: &Connection, actor: &Actor, agent: Option<&str>, open_only: bool) -> Result<Vec<Value>, ApiErr> {
-    let mut st = db.prepare(&format!("SELECT {QUESTION_COLS} FROM _agent_questions WHERE (?1 IS NULL OR agent = ?1) AND (?2 = 0 OR answer IS NULL) ORDER BY id DESC LIMIT 200")).map_err(dberr)?;
-    let rows: Vec<Value> = st.query_map(params![agent, open_only as i64], question_from).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+    let mut st = db.prepare(&format!("SELECT {QUESTION_COLS} FROM _agent_questions WHERE (?1 = '' OR agent = ?1){} ORDER BY id DESC LIMIT 200", if open_only { " AND answer IS NULL" } else { "" })).map_err(dberr)?;
+    let rows: Vec<Value> = st.query_map(params![agent.unwrap_or("")], question_from).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
     let mine: Vec<String> = employees(db, actor)?.iter().filter_map(|a| a["name"].as_str().map(String::from)).collect();
     Ok(rows.into_iter().filter(|q| mine.iter().any(|m| q["agent"] == m.as_str())).collect())
 }
