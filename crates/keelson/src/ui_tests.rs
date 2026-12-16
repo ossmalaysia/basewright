@@ -686,8 +686,13 @@ fn ui_admin_tables_and_key_disclosure() {
     }
     let build = UI.split_once("function reportBox(").unwrap().1
         .split_once("// Each render owns its polls").unwrap().0;
-    assert!(build.contains("rows:versionRows"));
-    assert!(build.contains("cardsOnPhone:true"));
+    let history = build.split_once("function contractHistory()").unwrap().1
+        .split_once("async function contractPage()").unwrap().0;
+    for required in ["ui.el('details','version-entry'", "ui.el('summary'", "ui.pager(",
+        "'/versions?limit='", "encodeURIComponent(search.value.trim())", "if(!live&&can('owner'))",
+        "await ui.confirm(", "api('POST','/versions/'+v.version+'/rollback'"] {
+        assert!(history.contains(required), "missing version history behavior: {required}");
+    }
     assert!(build.contains("ui.textarea({value:c.contract,code:true})"));
     assert!(build.contains("label:'Approve and apply',kind:'secondary'"));
     let assets = UI.split_once("async function assetsPage()").unwrap().1
@@ -945,7 +950,7 @@ fn ui_contract_page_reads_as_folding_coloured_parts_with_a_search() {
     let page = UI.split_once("function contractRead(yaml){").unwrap().1.split_once("function bytes(n)").unwrap().0;
     for part in ["ui.el('pre','code-view'", "ui.el('span','code-line'", "ui.el('span','tok-ln'", "ui.el('span','tok-key'", "ui.el('span','tok-str'",
         "ui.el('span','tok-num'", "ui.el('span','tok-com'", "$('mark',0,", "className:'read-section'", "type:'search'", "blankLabel:'Jump to…'",
-        "label:'Open all'", "label:'Close all'", "options:[['read','Read'],['edit','Edit']]", "contractRead(ta.value)", "ui.textarea({value:c.contract,code:true})",
+        "label:'Open all'", "label:'Close all'", "options:[['read','Read'],['edit','Edit'],['versions','Versions']]", "contractRead(ta.value)", "ui.textarea({value:c.contract,code:true})",
         "'/changes/validate'", "api('POST','/changes'"] {
         assert!(page.contains(part), "the contract page lacks: {part}");
     }

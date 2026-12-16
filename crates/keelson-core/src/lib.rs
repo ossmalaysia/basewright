@@ -225,6 +225,7 @@ pub fn template_text(id: &str) -> Option<String> {
         return None;
     }
     std::fs::read_to_string(format!("templates/{}/contract.yaml", id)).ok().or_else(|| match id {
+        "distribution" => Some(include_str!("../../../templates/distribution/contract.yaml").to_string()),
         "crm" => Some(include_str!("../../../templates/crm/contract.yaml").to_string()),
         "empty" => Some(include_str!("../../../templates/empty/contract.yaml").to_string()),
         "hr" => Some(include_str!("../../../templates/hr/contract.yaml").to_string()),
@@ -235,7 +236,7 @@ pub fn template_text(id: &str) -> Option<String> {
 }
 
 pub fn template_ids() -> Vec<String> {
-    let mut ids = vec!["accounting".to_string(), "crm".to_string(), "empty".to_string(), "hr".to_string(), "wms".to_string()];
+    let mut ids = vec!["accounting".to_string(), "crm".to_string(), "distribution".to_string(), "empty".to_string(), "hr".to_string(), "wms".to_string()];
     if let Ok(rd) = std::fs::read_dir("templates") {
         for e in rd.flatten() {
             let id = e.file_name().to_string_lossy().to_string();
@@ -2630,7 +2631,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         }
         ("GET", ["versions"]) => {
             need(actor, Scope::Build)?;
-            Ok((200, changes::versions(&app.db)))
+            let query = full.split_once('?').map(|x| x.1).unwrap_or("");
+            Ok((200, changes::version_page(&app.db, query)?))
         }
         ("POST", ["versions", v, "rollback"]) => {
             need(actor, Scope::Owner)?;
@@ -2656,6 +2658,7 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/assets/badge.png" => Some(("image/png", include_bytes!("../../../ui/assets/badge.png"))),
         "/assets/template-crm.jpg" =>Some(("image/jpeg", include_bytes!("../../../ui/assets/template-crm.jpg"))),
         "/assets/template-empty.jpg" => Some(("image/jpeg", include_bytes!("../../../ui/assets/template-empty.jpg"))),
+        "/assets/template-distribution.jpg" => Some(("image/jpeg", include_bytes!("../../../ui/assets/template-distribution.jpg"))),
         "/assets/template-hr.jpg" => Some(("image/jpeg", include_bytes!("../../../ui/assets/template-hr.jpg"))),
         "/assets/template-wms.jpg" => Some(("image/jpeg", include_bytes!("../../../ui/assets/template-wms.jpg"))),
         "/assets/template-accounting.jpg" => Some(("image/jpeg", include_bytes!("../../../ui/assets/template-accounting.jpg"))),

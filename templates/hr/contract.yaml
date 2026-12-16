@@ -2,8 +2,8 @@ keelson: 1
 app:
   name: hr
   title: Human Resources
-  version: "0.1.0"
-  description: "Employee records, onboarding, leave balances, time off and expense approvals"
+  version: "0.2.0"
+  description: "Staff, onboarding, leave calendars, receipt approvals and account suspension on native servers"
   timezone: "+08:00"
 settings:
   currency_default: MYR
@@ -20,12 +20,13 @@ menu_groups:
 
 entities:
   Employee:
-    description: Staff records with a sign-in account and a reporting manager.
+    description: An admin links the account. Offboarding immediately suspends its access.
     menu: { group: People, order: 10 }
     label: name
     fields:
       number: { type: text, label: Staff ID, numbering: { pattern: "EMP-{seq:4}" } }
       name: { type: text, required: true, searchable: true, label: Full name, max: 120 }
+      photo: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 1 }
       job_title: { type: text, required: true, searchable: true }
       department: { type: ref, entity: Department, required: true }
       work_email: { type: email, required: true, unique: true }
@@ -35,6 +36,7 @@ entities:
       employment: { type: enum, values: [Permanent, Contract, Internship], default: Permanent, required: true }
       status: { type: enum, values: [Onboarding, Active, Exited], default: Onboarding }
       left_on: { type: date, label: Last working day }
+      offboarded_by: { type: user }
       hr_note: { type: text, read: [hr], write: [hr], label: Private HR note, max: 500 }
     invariants:
       - { id: no_self_reporting, expr: "manager == null || manager != login", message: "Choose a different person as line manager" }
@@ -47,12 +49,22 @@ entities:
       lock_terminal: true
       transitions:
         - { name: activate, from: [Onboarding], to: Active, roles: [hr] }
-        - { name: offboard, from: [Onboarding, Active], to: Exited, roles: [hr], inputs: [left_on], guard: "left_on != null", message: "Enter the last working day" }
-    list: [number, name, job_title, department, manager, joined_on, status]
+        - name: offboard
+          title: Offboard and suspend access
+          from: [Onboarding, Active]
+          to: Exited
+          roles: [hr]
+          inputs: [left_on]
+          guard: "left_on != null && left_on <= today()"
+          message: "Offboarding suspends access immediately. Enter a last working day no later than today."
+          set: { offboarded_by: current_owner }
+          suspend_user: login
+    list: [name, job_title, department, number, manager, joined_on, status, photo]
     card: { title: name, subtitle: [job_title, department], badge: status }
     sort: name
     sections:
-      - { title: Employment, fields: [joined_on, employment, status, left_on] }
+      - { title: Employment, fields: [number, department, manager, joined_on, employment, status, left_on, offboarded_by] }
+      - { title: Contact, fields: [work_email, login] }
       - { title: HR only, fields: [hr_note], folded: true }
     related:
       tasks: { title: Checklist, entity: StaffTask, via: employee, sort: due_on }
@@ -61,7 +73,7 @@ entities:
     access:
       - { roles: [employee], allow: [read], where: "login == user.name" }
       - { roles: [manager], allow: [read], where: "manager == user.name" }
-      - { roles: [hr], allow: [read, create, update] }
+      - { roles: [hr], allow: [read, update] }
 
   Department:
     menu: { group: People, order: 30 }
@@ -103,16 +115,36 @@ entities:
       - { roles: [manager], allow: [read], where: "employee.manager == user.name" }
       - { roles: [hr], allow: [read, create, update] }
 
+  WorkCalendar:
+    title: Work calendar
+    description: Create a version for each location and year. Use comma-separated weekdays and YYYY-MM-DD dates.
+    menu: { group: Leave, order: 55 }
+    label: name
+    fields:
+      name: { type: text, required: true, unique: true, searchable: true }
+      weekdays: { type: text, required: true, default: "mon,tue,wed,thu,fri" }
+      holidays: { type: text, label: Non-working dates }
+      extra_dates: { type: text, label: Extra working dates }
+    invariants:
+      - id: valid_schedule
+        expr: "working_days('2000-01-01', '2000-01-01', weekdays, coalesce(holidays, ''), coalesce(extra_dates, '')) != null"
+        message: "Check weekdays and dates. A date cannot be both a holiday and an extra working day."
+    list: [name, weekdays, holidays, extra_dates]
+    access:
+      - { roles: [employee], allow: [read] }
+      - { roles: [hr], allow: [create] }
+
   LeaveBalance:
     title: Leave balance
     description: One allowance per employee, leave type and calendar year.
     menu: { group: Leave, order: 50 }
-    label: "{employee.name} · {kind} {year}"
+    label: "{employee.name} · {kind} {year} {calendar.name}"
     unique: [employee, kind, year]
     fields:
       employee: { type: ref, entity: Employee, required: true }
       kind: { type: enum, values: [Annual, Medical, Family, Unpaid], default: Annual, required: true }
       year: { type: text, required: true, max: 4 }
+      calendar: { type: ref, entity: WorkCalendar, label: Work calendar (defaults to Mon–Fri) }
       allowance: { type: number, required: true, label: Days granted }
     computed:
       used: { type: number, label: Approved, rollup: { entity: LeaveRequest, via: balance, op: sum, field: days, where: "status == 'Approved'" } }
@@ -120,8 +152,9 @@ entities:
       remaining: { type: number, expr: "allowance - coalesce(used, 0)" }
     invariants:
       - { id: valid_year, expr: "matches(year, '^[0-9]{4}$')", message: "Enter a four-digit year" }
+      - { id: valid_allowance, expr: "allowance >= 0 && (allowance * 2) % 1 == 0", message: "Grant a non-negative number of whole or half days" }
       - { id: enough_days, expr: "remaining >= 0", message: "Approved days cannot exceed the allowance" }
-    list: [employee, kind, year, allowance, used, pending, remaining]
+    list: [employee, kind, year, allowance, used, pending, remaining, calendar]
     related:
       requests: { title: Requests, entity: LeaveRequest, via: balance, sort: -starts_on }
     access:
@@ -131,32 +164,54 @@ entities:
 
   LeaveRequest:
     title: Leave request
-    description: Choose a balance and inclusive calendar dates. Submit the draft for approval.
+    description: Choose a balance and inclusive dates. A half day uses a single working date.
     menu: { group: Leave, order: 40 }
     label: number
     fields:
       number: { type: text, numbering: { pattern: "LV-{yyyy}-{seq:4}" } }
-      balance: { type: ref, entity: LeaveBalance, required: true, part_of: true }
+      calendar: { type: ref, entity: WorkCalendar, label: Work calendar, hint: "Use the calendar on your balance. Leave blank for the standard Monday to Friday schedule." }
+      balance: { type: ref, entity: LeaveBalance, required: true, part_of: true, filter_by: { calendar: calendar } }
       starts_on: { type: date, required: true }
       ends_on: { type: date, required: true }
+      portion: { type: enum, values: [Full, Morning, Afternoon], default: Full, required: true }
+      cancellation_note: { type: text, label: Cancellation reason, write: [hr], max: 300 }
+      cancelled_by: { type: user }
+      cancelled_on: { type: date }
       handover: { type: text, max: 500, label: Handover note }
-      status: { type: enum, values: [Draft, Pending, Approved, Declined, Withdrawn], default: Draft }
+      status: { type: enum, values: [Draft, Pending, Approved, Declined, Withdrawn, Cancelled], default: Draft }
       requester: { type: user }
       reviewer: { type: user }
       reviewed_on: { type: date }
       feedback: { type: text, label: Decision note, write: [manager, hr], max: 300 }
     computed:
-      days: { type: number, label: Calendar days, expr: "days_between(starts_on, ends_on) + 1" }
+      days:
+        type: number
+        label: Working days
+        expr: >-
+          if(coalesce(calendar.weekdays, '') == '', working_days(starts_on, ends_on),
+          working_days(starts_on, ends_on, calendar.weekdays,
+          coalesce(calendar.holidays, ''), coalesce(calendar.extra_dates, '')))
+          - if(portion in ['Morning','Afternoon'], 0.5, 0)
+    no_overlap:
+      - group_by: [requester]
+        start: starts_on
+        end: ends_on
+        states: [Pending, Approved]
+        slot: { field: portion, all: Full }
+        message: "This time overlaps another pending or approved leave request."
     invariants:
-      - { id: date_order, expr: "days > 0", message: "End date must be on or after start date" }
+      - { id: assigned_calendar, expr: "coalesce(calendar, '') == coalesce(balance.calendar, '')", message: "Choose the work calendar assigned to this leave balance" }
+      - { id: working_period, expr: "days != null && days > 0", message: "Include at least one working day" }
+      - { id: single_half_day, expr: "portion == 'Full' || starts_on == ends_on", message: "Select one date for a half day" }
+      - { id: date_order, expr: "ends_on >= starts_on", message: "End date must be on or after start date" }
       - { id: same_year, expr: "date(starts_on, 'YYYY') == balance.year && date(ends_on, 'YYYY') == balance.year", message: "Use dates within the selected balance year" }
     lifecycle:
       field: status
       initial: Draft
-      states: [Draft, Pending, Approved, Declined, Withdrawn]
-      terminal: [Approved, Declined, Withdrawn]
+      states: [Draft, Pending, Approved, Declined, Withdrawn, Cancelled]
+      terminal: [Declined, Withdrawn, Cancelled]
       lock_terminal: true
-      lock_states: [Pending]
+      lock_states: [Pending, Approved]
       transitions:
         - name: submit
           from: [Draft]
@@ -164,6 +219,15 @@ entities:
           set: { requester: current_user }
           guard: "requester == balance.employee.login && balance.employee.status == 'Active' && starts_on >= balance.employee.joined_on"
           message: "Only active employees can submit their own leave for dates after joining"
+        - name: cancel
+          title: Cancel approved leave
+          from: [Approved]
+          to: Cancelled
+          roles: [hr]
+          inputs: [cancellation_note]
+          guard: "cancelled_by != requester && cancelled_by != balance.employee.login && trim(coalesce(cancellation_note, '')) != ''"
+          message: "A different HR officer must enter a cancellation reason"
+          set: { cancelled_by: current_owner, cancelled_on: today }
         - { name: withdraw, from: [Pending], to: Withdrawn, guard: "requester == user.name", message: "Only the requester can withdraw" }
         - name: approve
           from: [Pending]
@@ -182,8 +246,11 @@ entities:
           guard: "reviewer != requester && reviewer != balance.employee.login && trim(feedback) != ''"
           message: "Another reviewer must give a reason"
           set: { reviewer: current_owner, reviewed_on: today }
-    list: [number, balance, starts_on, ends_on, days, status, reviewer]
-    card: { title: number, subtitle: [balance, starts_on], amount: days, badge: status }
+    sections:
+      - { title: Review, fields: [requester, reviewer, reviewed_on, feedback] }
+      - { title: Cancellation, fields: [cancellation_note, cancelled_by, cancelled_on] }
+    list: [number, balance, starts_on, ends_on, portion, days, status, reviewer]
+    card: { title: number, subtitle: [balance], meta: [starts_on, portion], amount: days, badge: status }
     sort: -number
     access:
       - { roles: [employee], allow: [read, create, update], where: "balance.employee.login == user.name" }
@@ -204,6 +271,8 @@ entities:
       category: { type: enum, values: [Travel, Meals, Equipment, Training, Other], required: true }
       spent_on: { type: date, required: true }
       amount: { type: money, required: true, currency: MYR }
+      vendor: { type: text, label: Receipt issuer, max: 120 }
+      receipt_no: { type: text, label: Receipt number, max: 80 }
       receipt: { type: file, accept: [application/pdf, image/jpeg, image/png], max_mb: 5 }
       status: { type: enum, values: [Draft, Pending, Approved, Declined, Paid], default: Draft }
       requester: { type: user }
@@ -213,7 +282,26 @@ entities:
       payment_ref: { type: text, label: Payment reference, write: [hr] }
       paid_on: { type: date }
       paid_by: { type: user }
+    computed:
+      active_receipt:
+        type: text
+        label: Receipt identifier
+        index: true
+        unique: true
+        expr: "if(status in ['Pending','Approved','Paid'], lower(trim(vendor)) + '|' + lower(trim(receipt_no)), null)"
+      payment_key:
+        type: text
+        label: Payment identifier
+        index: true
+        unique: true
+        expr: "if(status == 'Paid', lower(trim(payment_ref)), null)"
     invariants:
+      - id: proof_of_expense
+        expr: >-
+          !(status in ['Pending','Approved','Paid']) ||
+          (receipt != null && trim(coalesce(vendor, '')) != '' && trim(coalesce(receipt_no, '')) != ''
+          && matches(vendor, '^[^|]+$') && matches(receipt_no, '^[^|]+$'))
+        message: "Attach a receipt and enter its issuer and number without vertical bars"
       - { id: positive_amount, expr: "amount > 0", message: "Enter an amount above zero" }
     lifecycle:
       field: status
@@ -252,9 +340,14 @@ entities:
           to: Paid
           roles: [hr]
           inputs: [payment_ref]
-          guard: "paid_by != requester && paid_by != employee.login && trim(payment_ref) != ''"
+          guard: "paid_by != requester && paid_by != employee.login && trim(coalesce(payment_ref, '')) != ''"
           message: "Another HR officer must enter the payment reference"
           set: { paid_by: current_owner, paid_on: today }
+    sections:
+      - { title: Receipt, fields: [vendor, receipt_no, receipt] }
+      - { title: Review, fields: [requester, reviewer, reviewed_on, feedback] }
+      - { title: Payment, fields: [payment_ref, paid_by, paid_on] }
+      - { title: Duplicate checks, fields: [active_receipt, payment_key], folded: true }
     list: [number, employee, purpose, category, spent_on, amount, status]
     sort: -number
     card: { title: purpose, subtitle: [employee, spent_on], amount: amount, badge: status }
@@ -278,7 +371,7 @@ views:
     on: LeaveRequest
     where: "status == 'Approved'"
     layout: calendar
-    calendar: { date: starts_on, end: ends_on, lane: requester, label: [balance], colour_by: [balance.kind] }
+    calendar: { date: starts_on, end: ends_on, lane: requester, label: [balance, portion], colour_by: [balance.kind] }
   outstanding:
     label: Open tasks by stage
     on: StaffTask
@@ -291,3 +384,54 @@ views:
     date: spent_on
     group_by: [category, status]
     measures: { claims: "count()", total: "sum(amount)" }
+
+exports:
+  employee_directory:
+    title: Employee directory
+    entity: Employee
+    format: xlsx
+    filename: employee-directory.xlsx
+    roles: [hr]
+    execution: background
+    retention: 7d
+    filters: [department, status]
+    columns: [{field: number, label: Staff ID}, {field: name, label: Name}, {field: job_title, label: Job title}, {field: work_email, label: Work email}]
+  expenses:
+    title: Expense claims
+    entity: ExpenseClaim
+    format: csv
+    filename: expense-claims.csv
+    roles: [hr]
+    execution: background
+    retention: 24h
+    filters: [status, category]
+    columns: [{field: number, label: Claim}, {field: employee.name, label: Employee}, {field: purpose, label: Purpose}, {field: spent_on, label: Date}, {field: amount, label: Amount (MYR)}, {field: payment_ref, label: Payment reference}, {field: status, label: Status}]
+  leave_balances:
+    title: Annual leave balances
+    entity: LeaveBalance
+    format: xlsx
+    filename: leave-balances.xlsx
+    roles: [hr]
+    execution: background
+    retention: 7d
+    where: "kind == 'Annual'"
+    filters: [year]
+    columns: [{field: employee.name, label: Employee}, {field: year, label: Year}, {field: allowance, label: Allowance}, {field: remaining, label: Remaining}]
+  leave_requests:
+    title: Leave requests
+    entity: LeaveRequest
+    format: csv
+    filename: leave-requests.csv
+    roles: [hr]
+    execution: auto
+    filters: [status]
+    columns: [{field: number, label: Request}, {field: requester, label: Requester}, {field: starts_on, label: From}, {field: ends_on, label: To}, {field: portion, label: Portion}, {field: days, label: Days}, {field: status, label: Status}]
+  tasks:
+    title: Onboarding checklist
+    entity: StaffTask
+    format: csv
+    filename: onboarding.csv
+    roles: [hr]
+    execution: immediate
+    where: "stage == 'Onboarding'"
+    columns: [{field: employee.name, label: Employee}, {field: task, label: Task}, {field: due_on, label: Due}, {field: status, label: Status}]

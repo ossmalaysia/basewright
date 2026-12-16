@@ -109,8 +109,9 @@ check("login gives a session", st == 200 and "keelson_session=" in hd.get("set-c
 
 # --- setup mode: gallery, start from EMPTY workspace
 c, r = http("GET", "/api/v1/meta"); check("setup mode", c == 200 and r.get("setup") is True)
-c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"accounting", "crm", "empty", "hr", "wms"})
-check("the HR template is offered", any(t["id"] == "hr" and t["title"] == "Human Resources" and len(t["entities"]) == 6 for t in r["items"]), str(r))
+c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"accounting", "crm", "distribution", "empty", "hr", "wms"})
+check("distribution combines order, stock and ledger workflows", any(t["id"] == "distribution" and {"SalesOrder", "Delivery", "PurchaseOrder", "Item", "Posting"} <= set(t["entities"]) for t in r["items"]), str(r))
+check("the HR template is offered", any(t["id"] == "hr" and t["title"] == "Human Resources" and len(t["entities"]) == 7 for t in r["items"]), str(r))
 c, picture = http("GET", "/assets/template-hr.jpg"); check("HR gallery image served", c == 200 and picture[:2] == bytes([255, 216]))
 check("the warehouse template is offered", any(t["id"] == "wms" and t["title"] == "Warehouse" and len(t["entities"]) == 17 for t in r["items"]), str(r))
 check("the accounting template is offered", any(t["id"] == "accounting" and t["title"] == "Accounting" and len(t["entities"]) == 21 for t in r["items"]), str(r))
@@ -191,6 +192,11 @@ c, r = http("POST", f"/api/v1/changes/{chg2['id']}/approve", {}); check("apply b
 c, r = http("POST", "/api/v1/records/Company", {"name": "B", "website": "x"}); check("removed field rejected", c == 422)
 c, r = http("PATCH", f"/api/v1/records/Company/{co['id']}", {"employees": 12}); check("hidden field not shown", c == 200 and "website" not in r)
 c, vs = http("GET", "/api/v1/versions"); prev = vs["current"] - 1
+c, page = http("GET", "/api/v1/versions?limit=1&offset=1")
+check("versions page newest first", c == 200 and page["total"] >= 2 and len(page["items"]) == 1 and page["items"][0]["version"] == prev)
+c, page = http("GET", f"/api/v1/versions?q=v{prev}")
+check("exact version keeps live marker separate", c == 200 and page["total"] == 1 and page["current"] == vs["current"] and page["items"][0]["version"] == prev)
+check("invalid version offset rejected", http("GET", "/api/v1/versions?offset=-1")[0] == 400)
 c, r = http("POST", f"/api/v1/versions/{prev}/rollback", {}); check("rollback", c == 200)
 c, r = http("GET", f"/api/v1/records/Company/{co['id']}"); check("data survived rollback", r.get("website") == "https://acme.example")
 

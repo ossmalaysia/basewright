@@ -72,7 +72,7 @@ front-end on Keelson's API, and starts it.
 
    ![Create the admin account](docs/images/01-create-admin.png)
 
-4. **Pick a starting point**: CRM, [Human Resources](templates/hr/README.md), Accounting, Warehouse or an empty workspace.
+4. **Pick a starting point**: CRM, [Distribution ERP](templates/distribution/README.md), [Human Resources](templates/hr/README.md), Accounting, Warehouse or an empty workspace.
 
    ![Template gallery](docs/images/02-template-gallery.png)
 

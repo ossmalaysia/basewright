@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "keelson"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "flate2",
  "httpdate",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "keelson-core"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "ammonia",
  "getrandom 0.2.17",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "keelson-engine"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "keelson-expr",
  "serde_json",
@@ -810,7 +810,7 @@ dependencies = [
 
 [[package]]
 name = "keelson-expr"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "regex-lite",
  "serde_json",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "keelson-worker"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "keelson-core",
  "serde_json",
