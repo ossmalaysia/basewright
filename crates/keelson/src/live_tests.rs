@@ -253,7 +253,7 @@ impl SocketServer {
             core.trust_proxy = true;
             while !stop_worker.load(Ordering::Relaxed) {
                 if let Some(req) = server.recv_timeout(Duration::from_millis(40)).unwrap() {
-                    crate::answer(req, &mut core, 1024 * 1024, 1.0, None, &crate::Runner::Inline, &worker_streams, &timings);
+                    crate::answer(req, &mut core, &crate::filestore::LocalDir::new(&db_path), 1024 * 1024, 1.0, None, &crate::Runner::Inline, &worker_streams, &timings);
                 }
             }
         });

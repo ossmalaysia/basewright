@@ -243,7 +243,13 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .merge-result:not(:empty){margin-top:var(--space-4)}
 /* The PDF viewer: a bar (pages, zoom) over the pages, each drawn on a canvas on a sunken backdrop. */
 .dialog-body:has(>.pdf-view){overflow:hidden;display:flex}.pdf-view{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;height:72dvh;gap:var(--space-2)}.pdf-bar{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2)}.pdf-zoom-group{display:flex;align-items:center;gap:var(--space-1)}.pdf-zoom{min-width:4ch;text-align:center;font-variant-numeric:tabular-nums}
-.pdf-pages{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;align-items:safe center;gap:var(--space-3);padding:var(--space-4);background:var(--color-surface-sunken);border-radius:var(--radius-md)}.pdf-page{flex:none;max-width:none;width:var(--pdf-w);min-height:var(--pdf-h);background:var(--color-paper);box-shadow:var(--shadow-1)}.pdf-page canvas{display:block;width:var(--pdf-w);height:var(--pdf-h)}.pdf-pages>.banner,.pdf-pages>.skeleton{align-self:stretch}
+.pdf-pages{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable;display:flex;flex-direction:column;align-items:safe center;gap:var(--space-3);padding:var(--space-4);background:var(--color-surface-sunken);border-radius:var(--radius-md)}.pdf-page{flex:none;max-width:none;width:var(--pdf-w);min-height:var(--pdf-h);background:var(--color-paper);box-shadow:var(--shadow-1)}.pdf-page canvas{display:block;width:var(--pdf-w);height:var(--pdf-h)}.pdf-pages>.banner{align-self:stretch}
+.pdf-loading{flex:none;display:grid;gap:var(--space-3);width:min(100%,24rem);padding:var(--space-5);margin:auto;background:var(--color-surface);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-1);font-variant-numeric:tabular-nums}
+.pdf-loading>div{display:flex;align-items:center;gap:var(--space-2);justify-content:space-between}
+.pdf-loading strong{display:flex;align-items:center;gap:var(--space-2);font-weight:var(--weight-semibold)}
+.pdf-loading .icon,.pdf-percent{color:var(--color-accent-subtle-text)}
+.pdf-loading progress{display:block;width:100%;height:var(--space-3);accent-color:var(--color-accent)}
+.pdf-drawing{display:block;padding:var(--space-4);text-align:center;color:var(--color-text-muted);background:var(--color-surface-sunken);font-size:var(--text-sm)}
 @media (max-width:768px){.pdf-view{height:auto}.pdf-pages{padding:var(--space-2)}}
 /* Inbox metadata, notification rows, and palette dialog subparts (3.23). */
 .page-header-title .counter{margin-left:var(--space-2);vertical-align:middle}
@@ -351,7 +357,6 @@ summary.property-heading{cursor:pointer}.property-row{position:relative;display:
 .template-previews{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--measure-picker)),1fr));gap:var(--space-4)}
 .template-previews>section{min-width:0;gap:var(--space-2)}
 .template-previews .pdf-view{height:min(65dvh,var(--measure-picker))}
-.template-previews .pdf-pages{scrollbar-gutter:stable}
 @media (max-width:768px){
  .template-preview-actions>[aria-live]{flex-basis:100%}
  .template-preview-actions>.toolbar-actions{margin-left:0}
@@ -1376,7 +1381,7 @@ function fileLink(x){const a=$('a',{href:A+'/files/'+x.id,download:x.name,rel:'n
 // A file link: a PDF opens in the PDF viewer over the page, any other file downloads. A click with
 // ctrl, cmd or shift keeps the browser's own behaviour (a new tab or window).
 const isPdf=x=>/^application\/pdf$/i.test(x?.mime||'')||/\.pdf$/i.test(x?.name||'');
-function openFile(e,url,x){if(!isPdf(x)||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button)return;e.preventDefault();viewPdf(url,x.name)}
+function openFile(e,url,x){if(!isPdf(x)||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button)return;e.preventDefault();viewPdf(url,x.name,null,x.size)}
 function cols(){if(cur==='Audit')return['at','actor','ip','surface','entity','id','action'];const l=meta.entities[cur].list;return l&&l.length?l:Object.keys(meta.entities[cur].fields)}
 function lab(e,id){const r=(labs[e]||{})[id];if(r)return r;const x=(refs[e]||[]).find(y=>y.id===id);return x&&(x.title||x.name)||String(id)}
 function money(v){return (Object.is(v,-0)?0:v).toLocaleString(locale,{minimumFractionDigits:2,maximumFractionDigits:2})}
@@ -4543,19 +4548,115 @@ function closeDoc(){overlays.find(d=>d.el.id==='dv')?.close()}
 // width and held under 12 million canvas pixels (iOS Safari refuses a canvas over ~16.7M).
 // The footer holds Open in new tab, Print and Download. Print and the tab use the browser's own viewer.
 const PDFJS='/assets/pdfjs-5.7.284/';
-async function viewPdf(url,name,host){if(!host)closeDoc();
- const u=new URL(url,location.href),pages=ui.el('div','pdf-pages',ui.skeleton({lines:8}),{tabindex:0,role:'region','aria-label':name||'PDF'}),info=ui.el('span','field-hint','',{'aria-live':'polite'});
- let zoom=1,doc=null,loading=null,blobUrl=null,drawn=new Map(),io=null,resize,removed,width=0,layoutVersion=0;
- const request=new AbortController();
- const label=ui.el('span','pdf-zoom','100%'),less=ui.button({label:'−',kind:'ghost',size:'sm',title:'Zoom out'}),more=ui.iconButton({icon:'plus',label:'Zoom in'});less.setAttribute('aria-label','Zoom out');less.disabled=more.disabled=true;
+// Report transfer bytes only during download. Parsing and painting have no
+// reliable percentage, so those stages use an indeterminate progress bar.
+function pdfProgress(size){
+ const stage=ui.el('span','',[],{role:'status'}),percent=ui.el('strong','pdf-percent');
+ const bar=ui.el('progress',''),amount=ui.el('span',''),elapsed=ui.el('span','');
+ const el=ui.el('div','pdf-loading',[ui.el('div','',[ui.el('strong','',[ui.icon('file'),stage]),percent]),bar,ui.el('div','field-hint',[amount,elapsed])]);
+ const start=performance.now();
+ const timer=setInterval(()=>{elapsed.textContent=uiText('{name}s elapsed',Math.floor((performance.now()-start)/1000))},1000);
+ let current;
+ function show(text){
+  if(stage.textContent!==text){stage.textContent=text;bar.setAttribute('aria-label',text)}
+ }
+ function phase(key,n){
+  current=uiText(key,n);show(current);bar.removeAttribute('value');percent.textContent='';
+ }
+ phase('Requesting PDF…');
+ if(size>0)amount.textContent=bytes(size);
+ let last=-Infinity;
+ function transfer(loaded,total){
+  const now=performance.now();if(now-last<100&&loaded!==total)return;if(loaded)last=now;
+  show(uiText('Loading PDF…'));amount.textContent=bytes(loaded);
+  if(total>0&&loaded<=total){
+   amount.textContent+=' / '+bytes(total);bar.max=total;bar.value=loaded;
+   percent.textContent=Math.floor(100*loaded/total)+'%';
+  }else{bar.removeAttribute('value');percent.textContent=''}
+ }
+ return {el,phase,transfer,resume:()=>phase(current),stop:()=>clearInterval(timer)};
+}
+// A host that ignores Range returns 200. Generated documents and those full
+// responses both use the ordinary download path, including unknown lengths.
+async function readPdf(r,progress,size,onChunk){
+ const length=r.headers.get('Content-Encoding')?0:Number(r.headers.get('Content-Length'));
+ const total=length>0?length:Number(size)||0;
+ if(!onChunk){progress.phase('Loading PDF…');progress.transfer(0,total)}
+ let loaded=0;
+ const received=n=>{loaded+=n;if(onChunk)onChunk(n);else progress.transfer(loaded,total)};
+ // Let the browser assemble the bytes. Do not size an allocation from an untrusted header.
+ const source=r.body&&typeof TransformStream==='function'?new Response(r.body.pipeThrough(new TransformStream({
+  transform(chunk,controller){received(chunk.byteLength);controller.enqueue(chunk)}
+ }))):r;
+ const data=new Uint8Array(await source.arrayBuffer());
+ if(!loaded)received(data.length);
+ if(!onChunk)progress.transfer(data.length,data.length);
+ return data;
+}
+// Only immutable attachment ids are eligible. Every block goes through the
+// same authenticated route. PDF.js receives bytes and never a network URL.
+const PDF_BLOCK=512*1024;
+function pdfBlocks(u,size,signal,progress){
+ let loaded=0,active=0;
+ const headers=(start,end)=>({Range:'bytes='+start+'-'+(end-1)});
+ const fetchPart=(start,end)=>fetch(u,{credentials:'same-origin',redirect:'error',signal,headers:headers(start,end)});
+ const read=async(r,start,end)=>{
+  if(r.status!==206||r.headers.get('Content-Range')!=='bytes '+start+'-'+(end-1)+'/'+size){
+   await r.body?.cancel();throw Error(uiText('The file could not be loaded.'))
+  }
+  const data=await readPdf(r,progress,size,n=>{loaded+=n;progress.transfer(loaded,size)});
+  if(data.length!==end-start)throw Error(uiText('The file could not be loaded.'));
+  return data;
+ };
+ return {
+  first:()=>fetchPart(0,PDF_BLOCK),
+  async initial(r){progress.phase('Loading PDF…');progress.transfer(0,size);return read(r,0,PDF_BLOCK)},
+  source(pdfjs,data,fail){
+   const range=new pdfjs.PDFDataRangeTransport(size,data,true);
+   range.requestDataRange=async(start,end)=>{
+    active++;
+    try{
+     const chunk=await read(await fetchPart(start,end),start,end);
+     if(!signal.aborted)range.onDataRange(start,chunk);
+    }catch(e){if(!signal.aborted)fail(e.message)}
+    finally{if(--active===0)progress.resume()}
+   };
+   return {range,rangeChunkSize:PDF_BLOCK,disableStream:true,disableAutoFetch:true};
+  }
+ };
+}
+async function viewPdf(url,name,host,size){if(!host)closeDoc();
+ const u=new URL(url,location.href),progress=pdfProgress(size);
+ const pages=ui.el('div','pdf-pages',progress.el,{tabindex:0,role:'region','aria-label':name||'PDF'}),info=ui.el('span','field-hint','',{'aria-live':'polite'});
+ let zoom=1,doc=null,loading=null,blobUrl=null,io=null,resize,removed,width=0,layoutVersion=0;
+ const request=new AbortController(),drawn=new Map();
+ const clearPages=()=>{io?.disconnect();for(const entry of drawn.values())entry.task?.cancel();drawn.clear()};
+ const label=ui.el('span','pdf-zoom','100%'),less=ui.button({label:'−',kind:'ghost',size:'sm',title:'Zoom out'}),more=ui.iconButton({icon:'plus',label:'Zoom in'});less.setAttribute('aria-label',uiText('Zoom out'));less.disabled=more.disabled=true;
  const body=ui.el('div','pdf-view',[ui.el('div','pdf-bar',[info,ui.el('span','pdf-zoom-group',[less,label,more])]),pages]);
  const save=ui.button({href:url,label:'Download',kind:'primary',icon:'download'});save.download=/\.pdf$/i.test(name||'')?name:'';
- const tab=ui.button({href:url,label:'Open in new tab',kind:'secondary',icon:'external'});tab.target='_blank';tab.rel='noopener';tab.onclick=e=>{if(blobUrl&&!(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button)){e.preventDefault();window.open(blobUrl,'_blank','noopener')}};
- // the browser prints the file in its own viewer; opened inside the click so no popup blocker stops it
- const print=ui.button({label:'Print',kind:'secondary',icon:'print',onClick:()=>window.open(blobUrl||url,'_blank','noopener')});print.disabled=true;
+ const keep=data=>{
+  blobUrl=URL.createObjectURL(new Blob([data],{type:'application/pdf'}));
+  if(save.download)save.href=blobUrl;
+ };
+ // A partial preview only needs the rest of the file when printing or opening
+ // a full copy. Open the tab in the click handler to preserve user activation.
+ let full;
+ const openFull=async()=>{
+  if(blobUrl||!doc)return window.open(blobUrl||url,'_blank','noopener');
+  const win=window.open('about:blank','_blank');
+  if(!win)return;
+  win.opener=null;win.document.body.textContent=uiText('Loading PDF…');
+  try{
+   full??=doc.getData().then(data=>{if(!request.signal.aborted)keep(data)});
+   await full;
+   if(!win.closed&&blobUrl)win.location.replace(blobUrl);
+  }catch(e){if(!win.closed)win.close();fail(e.message)}
+ };
+ const tab=ui.button({href:url,label:'Open in new tab',kind:'secondary',icon:'external'});tab.target='_blank';tab.rel='noopener';tab.onclick=e=>{if((blobUrl||doc)&&!(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button)){e.preventDefault();openFull()}};
+ const print=ui.button({label:'Print',kind:'secondary',icon:'print',onClick:openFull});print.disabled=true;
  const dispose=()=>{
   if(request.signal.aborted)return;
-  request.abort();io?.disconnect();resize?.disconnect();removed?.disconnect();
+  request.abort();progress.stop();clearPages();resize?.disconnect();removed?.disconnect();
   loading?.destroy().catch(()=>{});if(blobUrl)URL.revokeObjectURL(blobUrl);
  };
  const note=ui.el('p','field-hint',[],{role:'note',hidden:''});
@@ -4565,36 +4666,97 @@ async function viewPdf(url,name,host){if(!host)closeDoc();
   const d=ui.dialog({id:'dv',title:name||'PDF',size:'lg',layer:'nested',body,actions:[tab,print,save]});
   d.result.then(dispose);
  }
- const fail=m=>{if(body.isConnected)pages.replaceChildren(ui.banner({tone:'danger',title:'The PDF could not be shown',text:m+' Download it to open it on this device.'}))};
- if(u.origin!==location.origin)return fail('This PDF is not in the app.');
- // a page's canvas at the box width times the zoom, sharp on this screen, inside the pixel budget
+ const fail=m=>{
+  if(!body.isConnected||request.signal.aborted)return;
+  dispose();doc=null;blobUrl=null;save.href=url;
+  less.disabled=more.disabled=print.disabled=true;
+  const retry=ui.button({label:'Retry',onClick:()=>{
+   if(host){note.remove();body.nextElementSibling?.remove();body.remove()}
+   viewPdf(url,name,host,size)
+  }});
+  pages.replaceChildren(ui.banner({tone:'danger',title:uiText('The PDF could not be shown'),text:m+' '+uiText('Download it to open it on this device.'),action:retry}));
+ };
+ if(u.origin!==location.origin)return fail(uiText('This PDF is not in the app.'));
+ // A page fits the box width times the zoom, inside the pixel budget.
  const inner=()=>{const s=getComputedStyle(pages);return Math.max(1,pages.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight))};
- const draw=async(n,box)=>{const page=await doc.getPage(n),base=page.getViewport({scale:1}),css=inner()*zoom/base.width,vp=page.getViewport({scale:css});
-  const ratio=Math.min(window.devicePixelRatio||1,Math.sqrt(12e6/(vp.width*vp.height))),c=$('canvas');c.width=Math.floor(vp.width*ratio);c.height=Math.floor(vp.height*ratio);c.style.setProperty('--pdf-w',Math.floor(vp.width)+'px');c.style.setProperty('--pdf-h',Math.floor(vp.height)+'px');
-  c.setAttribute('role','img');c.setAttribute('aria-label','Page '+n+' of '+doc.numPages);
-  await page.render({canvasContext:c.getContext('2d'),viewport:vp,transform:ratio!==1?[ratio,0,0,ratio,0,0]:null}).promise;box.replaceChildren(c);box.style.setProperty('--pdf-h','auto')};
- const layout=async()=>{const generation=++layoutVersion,first=await doc.getPage(1);
-  if(generation!==layoutVersion||!body.isConnected)return;
-  io?.disconnect();drawn.clear();width=inner();const base=first.getViewport({scale:1}),w=width*zoom,h=Math.floor(w*base.height/base.width);
-  const boxes=[];for(let n=1;n<=doc.numPages;n++){const b=ui.el('div','pdf-page',[],{'data-page':n});b.style.setProperty('--pdf-w',Math.floor(w)+'px');b.style.setProperty('--pdf-h',h+'px');boxes.push(b)}pages.replaceChildren(...boxes);
-  io=new IntersectionObserver(es=>{for(const e of es){const n=+e.target.dataset.page;if(e.isIntersecting&&!drawn.has(n)){drawn.set(n,draw(n,e.target).catch(x=>{drawn.delete(n);e.target.textContent=String(x.message||x)}))}}},{root:pages,rootMargin:'100% 0%'});
-  boxes.forEach(b=>io.observe(b))};
- const setZoom=z=>{zoom=Math.min(3,Math.max(1,Math.round(z*100)/100));label.textContent=Math.round(zoom*100)+'%';less.disabled=zoom<=1;more.disabled=zoom>=3;return layout()};
+ const draw=async(box,first)=>{
+  const n=+box.dataset.page,entry={};drawn.set(box,entry);
+  if(!first)box.replaceChildren(ui.el('span','pdf-drawing',uiText('Rendering page {name}…',n)));
+  try{
+   const page=first||await doc.getPage(n);
+   if(drawn.get(box)!==entry)return;
+   const base=page.getViewport({scale:1}),css=inner()*zoom/base.width,vp=page.getViewport({scale:css});
+   const ratio=Math.min(window.devicePixelRatio||1,Math.sqrt(12e6/(vp.width*vp.height))),c=$('canvas');
+   c.width=Math.floor(vp.width*ratio);c.height=Math.floor(vp.height*ratio);c.style.setProperty('--pdf-w',Math.floor(vp.width)+'px');c.style.setProperty('--pdf-h',Math.floor(vp.height)+'px');
+   c.setAttribute('role','img');c.setAttribute('aria-label',uiText('Page {name}',n)+' / '+doc.numPages);
+   entry.task=page.render({canvasContext:c.getContext('2d'),viewport:vp,transform:ratio!==1?[ratio,0,0,ratio,0,0]:null});
+   await entry.task.promise;
+   if(drawn.get(box)!==entry)return;
+   entry.task=null;box.replaceChildren(c);box.style.setProperty('--pdf-h',Math.floor(vp.height)+'px');
+  }catch(e){
+   if(drawn.get(box)!==entry)return;
+   drawn.delete(box);if(first)throw e;
+   box.replaceChildren(ui.el('span','pdf-drawing',String(e.message||e)));
+  }
+ };
+ const layout=async(initial=false)=>{
+  const generation=++layoutVersion,first=await doc.getPage(1);
+  if(generation!==layoutVersion||!body.isConnected||request.signal.aborted)return;
+  clearPages();width=inner();const base=first.getViewport({scale:1}),w=width*zoom,h=Math.floor(w*base.height/base.width);
+  const box=n=>{const b=ui.el('div','pdf-page',[],{'data-page':n});b.style.setProperty('--pdf-w',Math.floor(w)+'px');b.style.setProperty('--pdf-h',h+'px');return b};
+  const boxes=[box(1)];
+  // Keep the status visible until there is a canvas to display. Give page one priority.
+  if(initial){
+   progress.phase('Rendering page {name}…',1);
+   await draw(boxes[0],first);
+   if(generation!==layoutVersion||!body.isConnected||request.signal.aborted)return;
+   progress.stop();
+  }
+  for(let n=2;n<=doc.numPages;n++)boxes.push(box(n));
+  pages.replaceChildren(...boxes);
+  // Keep only nearby canvases. Retain measured page heights when scrolling away.
+  io=new IntersectionObserver(es=>{
+   if(generation!==layoutVersion||!body.isConnected||request.signal.aborted)return;
+   for(const {target,isIntersecting} of es){
+    if(isIntersecting){if(!drawn.has(target))draw(target)}
+    else if(drawn.has(target)){
+     drawn.get(target).task?.cancel();drawn.delete(target);
+     const c=target.querySelector('canvas');if(c)c.width=c.height=0;
+     target.replaceChildren();
+    }
+   }
+  },{root:pages,rootMargin:'100% 0%'});
+  boxes.forEach(b=>io.observe(b));
+ };
+ const setZoom=z=>{zoom=Math.min(3,Math.max(1,Math.round(z*100)/100));label.textContent=Math.round(zoom*100)+'%';less.disabled=zoom<=1;more.disabled=zoom>=3;return layout().catch(e=>fail(e.message))};
  less.onclick=()=>setZoom(zoom-0.25);more.onclick=()=>setZoom(zoom+0.25);
- try{const r=await fetch(u,{credentials:'same-origin',signal:request.signal});
+ try{
+  // Fetch the same-origin viewer module while the authenticated file is in flight.
+  const module=import(PDFJS+'pdf.min.mjs').catch(error=>({error}));
+  const blocks=size>=4*PDF_BLOCK&&u.pathname.startsWith(A+'/files/')?pdfBlocks(u,size,request.signal,progress):null;
+  const r=await (blocks?blocks.first():fetch(u,{credentials:'same-origin',redirect:'error',signal:request.signal}));
   if(!r.ok){let message;try{message=(await r.json())?.error?.message}catch(e){}
-   return fail(message||(r.status===404||r.status===403?'You cannot open this file.':'The file could not be loaded ('+r.status+').'))}
+   return fail(message||uiText(r.status===404||r.status===403?'You cannot open this file.':'The file could not be loaded.'))}
   const warning=r.headers.get('Keelson-Warnings');
   if(host&&warning){note.textContent=warning;note.hidden=false}
-  const data=new Uint8Array(await r.arrayBuffer());if(new TextDecoder().decode(data.subarray(0,1024)).indexOf('%PDF-')<0)return fail('This file is not a PDF.');
-  if(!body.isConnected)return;blobUrl=URL.createObjectURL(new Blob([data],{type:'application/pdf'}));print.disabled=false;
-  const pdfjs=await import(PDFJS+'pdf.min.mjs');if(!body.isConnected)return;pdfjs.GlobalWorkerOptions.workerSrc=PDFJS+'pdf.worker.min.mjs';
-  loading=pdfjs.getDocument({data:data.slice(),isEvalSupported:false,enableXfa:false,stopAtErrors:false});
-  doc=await loading.promise;if(!body.isConnected){dispose();return}
-  info.textContent=doc.numPages===1?'1 page':doc.numPages+' pages';less.disabled=true;more.disabled=false;await layout();
-  if(body.isConnected){resize=new ResizeObserver(()=>{if(inner()!==width)layout().catch(e=>fail(e.message))});resize.observe(pages)}
+  const partial=blocks&&r.status===206;
+  const data=await (partial?blocks.initial(r):readPdf(r,progress,size));
+  if(!body.isConnected||request.signal.aborted)return;
+  if(new TextDecoder().decode(data.subarray(0,1024)).indexOf('%PDF-')<0)return fail(uiText('This file is not a PDF.'));
+  progress.phase('Preparing preview…');
+  // Blob snapshots the bytes for printing before PDF.js takes ownership of the buffer.
+  if(!partial)keep(data);
+  const pdfjs=await module;if(!body.isConnected||request.signal.aborted)return;if(pdfjs.error)throw pdfjs.error;
+  pdfjs.GlobalWorkerOptions.workerSrc=PDFJS+'pdf.worker.min.mjs';
+  const source=partial?blocks.source(pdfjs,data,fail):{data};
+  loading=pdfjs.getDocument({...source,isEvalSupported:false,enableXfa:false,stopAtErrors:false});
+  doc=await loading.promise;if(!body.isConnected||request.signal.aborted){dispose();return}
+  print.disabled=false;
+  info.textContent=doc.numPages===1?uiText('1 page'):uiText('{name} pages',doc.numPages);
+  await layout(true);
+  if(body.isConnected&&!request.signal.aborted){more.disabled=false;resize=new ResizeObserver(()=>{if(inner()!==width)layout().catch(e=>fail(e.message))});resize.observe(pages)}
  }
- catch(e){fail(e?.name==='PasswordException'?'The PDF is password protected.':e?.name==='InvalidPDFException'?'The file is not a valid PDF.':(e?.message||'The PDF could not be read.'))}}
+ catch(e){fail(e?.name==='PasswordException'?uiText('The PDF is password protected.'):e?.name==='InvalidPDFException'?uiText('The file is not a valid PDF.'):(e?.message||uiText('The PDF could not be read.')))}}
 function templateSources(ent){
  const fields=meta.entities[ent].fields||{},sources=new Set();
  for(const e of Object.values(meta.entities))for(const d of Object.values(e.documents||{})){

@@ -1190,6 +1190,7 @@ fn calendar_slow_rest_send_and_mcp_preview_leave_the_native_write_queue_free() {
                     crate::answer(
                         http.recv_timeout(Duration::from_secs(15)).unwrap().unwrap(),
                         &mut server,
+                        &crate::filestore::LocalDir::new(database.to_str().unwrap()),
                         1_000_000,
                         1.0,
                         Some(write_lock),

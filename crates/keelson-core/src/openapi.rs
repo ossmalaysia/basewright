@@ -470,7 +470,12 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
         "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
         "get": {"operationId": "downloadFile", "tags": ["files"],
             "description": "Download as an attachment. 404 if the caller cannot read the record or field the file is attached to.",
-            "responses": {"200": {"description": "File bytes", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}, "404": err.clone(), "501": err.clone()}},
+            "parameters": [{"name": "Range", "in": "header", "description": "Native servers support one byte range, e.g. bytes=0-524287. Hosts may return the entire file.", "schema": {"type":"string"}}],
+            "responses": {
+                "200": {"description": "File bytes", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}},
+                "206": {"description": "Requested file bytes", "headers": {"Content-Range": {"schema": {"type": "string"}}}, "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}},
+                "416": {"description": "Requested range outside the file", "headers": {"Content-Range": {"schema": {"type": "string"}}}},
+                "404": err.clone(), "501": err.clone()}},
     }));
     paths.insert("/api/v1/batch".into(), json!({
         "post": {"operationId": "batch", "tags": ["batch"],
