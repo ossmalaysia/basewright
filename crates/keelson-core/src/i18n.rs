@@ -24,6 +24,7 @@ fn bundled(template: &str, lang: &str) -> Option<&'static str> {
         };
     }
     match template {
+        "distribution" => catalog!("distribution"),
         "hr" => catalog!("hr"),
         "crm" => catalog!("crm"),
         "accounting" => catalog!("accounting"),

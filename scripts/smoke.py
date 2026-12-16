@@ -109,7 +109,8 @@ check("login gives a session", st == 200 and "keelson_session=" in hd.get("set-c
 
 # --- setup mode: gallery, start from EMPTY workspace
 c, r = http("GET", "/api/v1/meta"); check("setup mode", c == 200 and r.get("setup") is True)
-c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"accounting", "crm", "empty", "hr", "wms"})
+c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"accounting", "crm", "distribution", "empty", "hr", "wms"})
+check("distribution combines order, stock and ledger workflows", any(t["id"] == "distribution" and {"SalesOrder", "Delivery", "PurchaseOrder", "Item", "Posting"} <= set(t["entities"]) for t in r["items"]), str(r))
 check("the HR template is offered", any(t["id"] == "hr" and t["title"] == "Human Resources" and len(t["entities"]) == 7 for t in r["items"]), str(r))
 c, picture = http("GET", "/assets/template-hr.jpg"); check("HR gallery image served", c == 200 and picture[:2] == bytes([255, 216]))
 check("the warehouse template is offered", any(t["id"] == "wms" and t["title"] == "Warehouse" and len(t["entities"]) == 17 for t in r["items"]), str(r))

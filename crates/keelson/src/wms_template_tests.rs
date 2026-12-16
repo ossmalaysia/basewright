@@ -719,7 +719,7 @@ fn warehouse_approval_rolls_back_a_count_with_legacy_duplicate_lines() {
 
 #[test]
 fn all_builtin_templates_validate() {
-    for id in ["crm", "empty", "wms"] {
+    for id in ["accounting", "crm", "distribution", "empty", "hr", "wms"] {
         if let Err(errors) = keelson_core::changes::parse_and_check(&template_text(id).unwrap()) {
             panic!("{id}: {errors:?}");
         }
