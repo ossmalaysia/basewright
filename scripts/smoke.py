@@ -317,10 +317,29 @@ st, h, _ = authorize("test-member", "test-member long password", "use"); code = 
 st, t = token(grant_type="authorization_code", code=code, client_id=cl["client_id"], redirect_uri=CB, code_verifier=verifier)
 check("token exchange", st == 200 and t["access_token"].startswith("kat_") and t["refresh_token"] and t["scope"] == "use")
 err, r = tool("list_records", {"entity": "Company"}, key=t["access_token"]); check("mcp works with oauth token", not err and r["total"] == 1)
+ui_type = "text/html;profile=mcp-app"
+c, r = mcp("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name":"test","version":"1"},
+    "capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":[ui_type]}}}}, key=t["access_token"])
+check("OAuth MCP Apps discovery", c == 200 and "resources" in r["result"]["capabilities"])
 c, r = mcp("tools/list", key=t["access_token"]); check("oauth token scope applies", "propose_change" not in {x["name"] for x in r["result"]["tools"]})
 ui_uri = next(x for x in r["result"]["tools"] if x["name"] == "list_records")["_meta"]["ui"]["resourceUri"]
+launcher = next(x for x in r["result"]["tools"] if x["name"] == "open_workspace")
+check("OAuth publishes both workspace links", launcher["_meta"]["ui"]["resourceUri"] == launcher["_meta"]["ui/resourceUri"] == ui_uri)
+c, r = mcp("tools/call", {"name":"open_workspace","arguments":{"page":"overview"}}, key=t["access_token"])
+check("OAuth requests the overview", r["result"]["structuredContent"]["workspace"] is True)
+check("OAuth workspace follows chat by default", r["result"]["_meta"]["keelson"]["theme"] == "host")
+for choice in ("dark", "light", "host"):
+    c, r = mcp("tools/call", {"name":"workspace_theme","arguments":{"theme":choice}}, key=t["access_token"])
+    check(f"OAuth saves {choice} appearance", r["result"]["_meta"]["keelsonData"]["theme"] == choice)
+    c, r = mcp("tools/call", {"name":"open_workspace","arguments":{}}, key=t["access_token"])
+    check(f"Fresh OAuth workspace restores {choice}", r["result"]["_meta"]["keelson"]["theme"] == choice)
 c, r = mcp("resources/read", {"uri": ui_uri}, key=t["access_token"])
 check("OAuth reads the linked MCP App", c == 200 and r["result"]["contents"][0]["mimeType"] == "text/html;profile=mcp-app")
+c, r = mcp("tools/call", {"name":"workspace_read","arguments":{"path":"/meta"}}, key=t["access_token"])
+check("OAuth can load workspace metadata", "Company" in r["result"]["_meta"]["keelsonData"]["entities"])
+c, r = http("GET", "/api/v1/performance?window=1h&sort=name")
+labels = {row["label"] for row in r["calls"]}
+check("Workspace discovery timings", {"MCP initialize (Apps)", "MCP tools/list", "MCP workspace resource", "MCP open_workspace", "MCP workspace_read"} <= labels, labels)
 c, r = mcp("tools/call", {"name": "list_records", "arguments": {"entity": "Company"}}, key=t["access_token"])
 check("OAuth app data matches text fallback", r["result"]["structuredContent"] == json.loads(r["result"]["content"][0]["text"]))
 err, r = tool("create_record", {"entity": "Task", "data": {"subject": "Call Acme"}}, key=t["access_token"])

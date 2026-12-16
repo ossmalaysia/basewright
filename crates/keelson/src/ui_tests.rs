@@ -1245,7 +1245,9 @@ fn ui_calendar_views_have_their_own_route_and_use_the_view_endpoint() {
     assert!(calendar < route.find("Object.hasOwn(meta.entities,n)").unwrap());
     assert!(route.contains("view?calendarPage(view,q)"));
     assert!(route.contains("id?openRecord(n,id==='new'?null:id)"));
-    let nav = UI.split_once("function nav(){").unwrap().1.split_once("// Lists come one page").unwrap().0;
+    let (nav, shell) = UI.split_once("function workspaceNavigation(side){").unwrap().1.split_once("function nav(){").unwrap();
+    assert!(shell.split_once("// Lists come one page").unwrap().0.contains("workspaceNavigation(side)"));
+    assert!(include_str!("../../keelson-core/src/mcp/embedded.js").contains("workspaceNavigation(side)"));
     assert!(nav.contains("current:v===currentCal") && nav.contains("holds(x.items)"));
     assert!(nav.contains("if(!holds(tree,v.on))calItem(v,side)"));
     let palette = UI.split_once("function palette(){").unwrap().1.split_once("document.addEventListener('keydown'").unwrap().0;

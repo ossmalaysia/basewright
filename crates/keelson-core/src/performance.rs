@@ -238,6 +238,9 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
     let path = path.split('?').next().unwrap_or(path);
     let entity = |name: &str| contract["entities"].get(name).is_some();
     if path == "/mcp" && method == "POST" {
+        if let Some(label) = message.and_then(crate::mcp::discovery_label) {
+            return Some(Label::new(label, "mcp", None));
+        }
         let name = message.and_then(mcp_tool).unwrap_or("");
         let args = message.and_then(|m| m.pointer("/params/arguments"));
         let ent = args.and_then(|a| a["entity"].as_str()).filter(|n| entity(n));
@@ -250,7 +253,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
                 Some(ent) => Label::new(format!("MCP {name} {ent}"), "mcp", Some(ent)),
                 None => Label::new(format!("MCP {name}"), "mcp", None),
             }),
-            "workspace_read" | "workspace_action" | "workspace_pdf_module" | "list_exports" | "run_export" | "list_views" | "run_view" | "describe_app" | "describe_workflows" | "search_records" | "list_notifications"
+            "workspace_theme" | "workspace_read" | "workspace_action" | "workspace_pdf_module" | "list_exports" | "run_export" | "list_views" | "run_view" | "describe_app" | "describe_workflows" | "search_records" | "list_notifications"
             | "mark_notifications_read" | "clear_notifications" | "send_test_notification" | "batch_records" | "upload_file"
             | "create_upload_link" | "read_file" | "list_assets" | "backup_status" | "connector_status"
             | "get_contract" | "validate_change" | "propose_change" | "check_access" | "list_changes" | "get_change"

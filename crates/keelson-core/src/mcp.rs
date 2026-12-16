@@ -7,6 +7,7 @@ use crate::{automations, guides, App, WriteGate};
 use serde_json::{json, Value};
 
 mod apps;
+pub(crate) use apps::discovery_label;
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -321,7 +322,10 @@ fn get_document(app: &App, actor: &Actor, a: &Value, pdf: bool) -> Result<Vec<Va
 
 fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<WriteGate<'_>>) -> Result<Value, String> {
     if name == "open_workspace" {
-        return Ok(json!({"workspace":true,"message":"Open Keelson in an MCP Apps host to interact with this workspace."}));
+        return Ok(json!({"workspace":true,"message":"Keelson received the workspace request. The chat app handles display separately."}));
+    }
+    if name == "workspace_theme" {
+        return apps::set_theme(app, actor, a);
     }
     if name == "workspace_pdf_module" {
         let bytes: &[u8] = if a["worker"] == true { include_bytes!("../../../vendor/pdfjs/pdf.worker.min.mjs") } else { include_bytes!("../../../vendor/pdfjs/pdf.min.mjs") };

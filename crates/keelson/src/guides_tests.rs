@@ -240,8 +240,25 @@ fn workspace_tools_are_scoped_and_have_no_admin_or_record_write_shortcut() {
     let tools = rpc(&mut a, &sam, "tools/list", json!({}));
     let listed = tools["result"]["tools"].as_array().unwrap();
     let tool = |name: &str| listed.iter().find(|t| t["name"] == name).unwrap();
-    assert_eq!(tool("open_workspace")["_meta"]["ui"]["resourceUri"], tool("get_record")["_meta"]["ui"]["resourceUri"]);
-    for name in ["workspace_read", "workspace_action", "workspace_pdf_module", "workspace_html_document"] {
+    let uri = &tool("open_workspace")["_meta"]["ui"]["resourceUri"];
+    assert_eq!(*uri, tool("get_record")["_meta"]["ui"]["resourceUri"]);
+    for t in listed {
+        let meta = &t["_meta"];
+        assert_eq!(meta["ui"]["resourceUri"], meta["ui/resourceUri"], "{}", t["name"]);
+        if t["name"] == "open_workspace" {
+            assert_eq!(meta["openai/ui"]["entrypoints"], json!([{"type":"global"}]));
+        } else {
+            assert!(meta.get("openai/ui").is_none());
+        }
+    }
+    for args in [json!({}), json!({"page":"overview"})] {
+        let open = rpc(&mut a, &sam, "tools/call", json!({"name":"open_workspace","arguments":args}));
+        let result = &open["result"];
+        assert_eq!(result["isError"], false);
+        assert_eq!(result["structuredContent"]["workspace"], true);
+        assert_eq!(result["_meta"]["keelson"]["tool"], "open_workspace");
+    }
+    for name in ["workspace_read", "workspace_theme", "workspace_action", "workspace_pdf_module", "workspace_html_document"] {
         assert_eq!(tool(name)["_meta"]["ui"]["visibility"], json!(["app"]));
     }
     let call = |a: &mut App, actor: &Actor, name: &str, args: Value| {
@@ -293,4 +310,34 @@ fn workspace_downloads_do_not_inherit_a_more_privileged_account() {
         assert_eq!(read(&mut a, &actor, "/meta")["_meta"]["keelsonData"]["background_exports"], false);
         assert_eq!(read(&mut a, &actor, "/downloads")["isError"], true);
     }
+}
+
+#[test]
+fn mcp_theme_is_private_to_the_signed_in_account_and_can_follow_the_host_again() {
+    use keelson_core::users;
+    let mut a = app();
+    users::ensure(&a.db).unwrap();
+    users::ensure(&a.db).unwrap();
+    for name in ["alex", "bea"] {
+        users::create(&a.db, name, "a strong test password", Scope::Use).unwrap();
+    }
+    let alex = users::actor_for(&a.db, "alex").unwrap();
+    let bea = users::actor_for(&a.db, "bea").unwrap();
+    let call = |a: &mut App, actor: &Actor, name: &str, args: Value| {
+        rpc(a, actor, "tools/call", json!({"name":name,"arguments":args}))["result"].clone()
+    };
+    let get = |a: &mut App, actor: &Actor| {
+        call(a, actor, "open_workspace", json!({}))["_meta"]["keelson"]["theme"].clone()
+    };
+    assert_eq!(get(&mut a, &alex), "host");
+    assert_eq!(call(&mut a, &alex, "workspace_theme", json!({"theme":"dark"}))["isError"], false);
+    let key = Actor { key:true, ..alex.clone() };
+    assert!(get(&mut a, &key).is_null());
+    for (actor, args) in [(&key, json!({"theme":"light"})), (&bea, json!({"theme":"light","name":"alex"})), (&alex, json!({"theme":"invalid"}))] {
+        assert_eq!(call(&mut a, actor, "workspace_theme", args)["isError"], true);
+    }
+    assert_eq!(get(&mut a, &alex), "dark");
+    assert_eq!(get(&mut a, &bea), "host");
+    assert_eq!(call(&mut a, &alex, "workspace_theme", json!({"theme":"host"}))["isError"], false);
+    assert_eq!(get(&mut a, &alex), "host");
 }

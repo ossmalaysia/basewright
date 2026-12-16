@@ -29,27 +29,38 @@ PASSWORD = secrets.token_urlsafe(24)
 # The surrounding chat is a local illustration. Everything inside the frame
 # comes from resources/read, with tools/call routed to a real Keelson session.
 HOST = """
-import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/app-bridge';
-window.mount = async ({html,tool,args,result,theme,interactive}) => {
+import { AppBridge, PostMessageTransport, getToolUiResourceUri, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/app-bridge';
+async function call(method,params){
+  const response = await fetch('/mcp',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+  const {result,error} = await response.json();
+  if (error) throw Error(error.message);
+  return result;
+}
+window.mount = async ({tool,args,result,theme,interactive}) => {
+  const uri = getToolUiResourceUri(tool);
+  if (!uri) throw Error('No app resource for '+tool.name);
+  const {contents:[resource]} = await call('resources/read',{uri});
+  if(resource.uri!==uri || resource.mimeType!==RESOURCE_MIME_TYPE || !resource.text
+    || resource._meta.ui.csp.connectDomains.length) throw Error('Unexpected app resource');
   const frame = document.querySelector("iframe");
   const bridge = new AppBridge(null, {name:'Local test',version:'1'},
-    interactive ? {serverTools:{},downloadFile:{}} : {}, {hostContext:interactive ? {theme,availableDisplayModes:['inline','fullscreen'],toolInfo:{tool},containerDimensions:{height:innerWidth>=1024?800:640}} : {theme}});
+    interactive ? {serverTools:{},downloadFile:{},message:{text:{}},updateModelContext:{text:{}}} : {}, {hostContext:interactive ? {theme,availableDisplayModes:['inline','fullscreen'],toolInfo:{tool},containerDimensions:{height:innerWidth>=1024?800:640}} : {theme}});
   if(interactive)bridge.ondownloadfile=async ({contents})=>{window.download=contents[0].resource;return {}};
   if(interactive)bridge.onrequestdisplaymode=async ({mode})=>{window.displayMode=mode;return {mode}};
+  window.messages=[]; window.contexts=[];
+  if(interactive){
+    bridge.onmessage=async params=>{window.messages.push(params);return {isError:!!window.decline}};
+    bridge.onupdatemodelcontext=async params=>{window.contexts.push(params);return {}};
+  }
   bridge.oninitialized = async () => {
     await bridge.sendToolInput({arguments:args});
     await bridge.sendToolResult(result);
   };
   bridge.onsizechange = ({height}) => { frame.style.height = height + 'px'; };
-  if (interactive) bridge.oncalltool = async params => {
-    const response = await fetch('/mcp',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params})});
-    const {result,error} = await response.json();
-    if (error) throw Error(error.message);
-    return result;
-  };
+  if (interactive) bridge.oncalltool = params => call('tools/call',params);
   await bridge.connect(new PostMessageTransport(frame.contentWindow,frame.contentWindow));
-  frame.srcdoc = html;
+  frame.srcdoc = resource.text;
   window.bridge = bridge;
 };
 """
@@ -59,7 +70,7 @@ main{max-width:740px;margin:auto;padding:22px}
 small{display:block;color:#726d64;font:12px system-ui;margin-bottom:22px}
 p{margin:0 0 22px auto;background:#efede8;padding:12px 16px;border-radius:17px;width:fit-content}
 iframe{border:1px solid #dedbd4;border-radius:15px;width:100%;display:block;box-sizing:border-box}
-@media(min-width:1024px){main{max-width:1000px}}
+@media(min-width:1024px){main{max-width:1230px}}
 </style><main><small>Claude-style preview  /  Local MCP Apps test</small><p></p>
 <iframe title="Keelson" sandbox="allow-scripts"></iframe></main>"""
 
@@ -126,29 +137,28 @@ class Preview:
         self.page.on(
             "request",
             lambda req: (
-                self.calls.append(req.post_data_json["params"]["name"]) if req.url.endswith("/mcp") else None
+                self.calls.append(req.post_data_json["params"].get("name", req.post_data_json["method"])) if req.url.endswith("/mcp") else None
             ),
         )
         self.bundle = bundle
         tools = mcp(self.api, "tools/list", {})["tools"]
         self.tools = {t["name"]: t for t in tools}
-        self.uri = self.tools["list_records"]["_meta"]["ui"]["resourceUri"]
-        self.resource = mcp(self.api, "resources/read", {"uri": self.uri})["contents"][0]
-        assert self.resource["mimeType"] == "text/html;profile=mcp-app"
-        assert self.resource["_meta"]["ui"]["csp"]["connectDomains"] == []
 
     def call(self, name, args):
         self.calls.append(name)
         return mcp(self.api, "tools/call", {"name": name, "arguments": args})
 
-    def show(self, prompt, name, args, theme="light", interactive=True):
+    def show(self, prompt, name, args, theme="light", interactive=True, legacy=False, expected_theme=None):
         tool = self.tools[name]
-        assert tool["_meta"]["ui"]["resourceUri"] == self.uri
         result = self.call(name, args)
         assert not result["isError"], result
         assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
         if not interactive:
             # A minimal host may pass only the text content and tool arguments.
+            result = {"content": result["content"]}
+        if legacy:
+            # Simulate a bridge retaining only the older link and text result.
+            tool = {**tool, "name": "connector__" + name, "_meta": {"ui/resourceUri": tool["_meta"]["ui/resourceUri"]}}
             result = {"content": result["content"]}
         self.page.goto("/test-host")
         self.page.locator("p").evaluate("(p, text) => p.textContent=text", prompt)
@@ -156,7 +166,6 @@ class Preview:
         self.page.evaluate(
             "x => mount(x)",
             {
-                "html": self.resource["text"],
                 "tool": tool,
                 "result": result,
                 "args": args,
@@ -166,9 +175,9 @@ class Preview:
         )
         self.frame = self.page.frame_locator("iframe")
         expect(
-            self.frame.locator("#destination" if interactive and name == "open_workspace" else "h1")
+            self.frame.locator("#destination" if interactive and name == "open_workspace" else "#answer h1")
         ).to_be_visible(timeout=10000)
-        expect(self.frame.locator("html")).to_have_attribute("data-theme", theme)
+        expect(self.frame.locator("html")).to_have_attribute("data-theme", expected_theme or theme)
         assert not self.errors, self.errors
         return json.loads(result["content"][0]["text"])
 
@@ -185,9 +194,99 @@ class Preview:
             self.page.locator("main").screenshot(path=Path(OUTPUT) / ("mcp-" + name + ".png"))
 
 
+    def app_tool(self, name, error=False, **args):
+        result = self.page.evaluate("params => bridge.callTool(params)", {"name": name, "arguments": args})
+        assert bool(result.get("isError")) == error, (name, result)
+        return result["content"][0]["text"] if error else json.loads(result["content"][0]["text"])
+
+
+def assistant(ui, lead):
+    ui.page.set_viewport_size({"width": 1350, "height": 970})
+    ui.show("Open the sales workspace.", "open_workspace", {"page":"overview"})
+    f = ui.frame
+    expect(f.locator(".workspace-overview")).to_be_visible()
+    expect(f.locator("#side")).to_be_visible()
+    tools = ui.page.evaluate("async () => (await bridge.listTools({})).tools.map(t=>t.name)")
+    assert set(tools) == {"navigate","get_selection","filter","refresh","select_record","prefill_form"}
+    app = ui.app_tool
+    app("delete_record", error=True)
+    app("navigate", page="records", entity="Missing", error=True)
+    app("navigate", page="records", entity="Deal", layout="board")
+    ui.capture("chat-board")
+    app("filter", filters={"stage":"Qualified"})
+    assert app("get_selection")["total"] == 3
+    expect(f.locator(".record-board .lane-card")).to_have_count(3)
+    ui.page.locator("p").evaluate("p=>p.textContent='Show qualified deals on this board.'")
+    ui.capture("ai-board")
+    app("filter", layout="grid", filters={})
+    for i in [0, 1]:
+        f.locator(".edit-grid input[type=checkbox]").nth(i).check()
+    assert app("get_selection")["selected_count"] == 2
+    ui.click("Ask AI")
+    ui.click("Compare")
+    expect(f.locator("#ai-request")).to_contain_text("Selected records")
+    assert "3. " not in f.get_by_label("Data to share").input_value()
+    ui.page.locator("p").evaluate("p=>p.textContent='Compare the selected deals.'")
+    ui.capture("ai-compare")
+    ui.click("Cancel")
+    app("filter", q="Regional", layout="table")
+    assert app("refresh")["total"] == 1
+    current = app("select_record", id=lead["id"])
+    assert current["id"] == lead["id"] and "title" in current["editable_fields"], current
+    ui.click("Ask AI")
+    ui.click("Draft email")
+    ui.page.wait_for_timeout(200)
+    assert not ui.page.evaluate("window.contexts.length || window.messages.length")
+    f.get_by_role("switch", name="Share selection with chat").click()
+    ui.page.wait_for_function("window.contexts.length === 1")
+    assert lead["id"] in str(ui.page.evaluate("window.contexts")) and lead["title"] not in str(ui.page.evaluate("window.contexts"))
+    ui.page.locator("p").evaluate("p=>p.textContent='Open the regional rollout deal.'")
+    ui.capture("ai-email")
+    data = f.get_by_label("Data to share")
+    assert lead["title"] in data.input_value()
+    data.fill("Deal · "+lead["title"])
+    app("refresh",error=True)
+    ui.page.evaluate("window.decline=true")
+    ui.click("Send to chat")
+    expect(f.locator("#ai-request")).to_contain_text("declined")
+    ui.page.evaluate("window.decline=false")
+    ui.click("Send to chat")
+    expect(f.locator("#ai-request")).to_have_count(0)
+    msg=ui.page.evaluate("window.messages.at(-1)")
+    assert msg["role"]=="user" and "Draft an email" in str(msg) and lead["title"] in str(msg) and "18400" not in str(msg)
+    app("prefill_form",values={"title":"Must not apply","stage":"Won"},error=True)
+    assert not app("get_selection")["unsaved"]
+    draft = app("prefill_form",values={"title":"Regional rollout · review"})
+    assert not draft["saved"] and draft["unsaved"]
+    app("refresh",error=True)
+    app("navigate",page="overview",error=True)
+    assert ui.call("get_record", {"entity":"Deal","id":lead["id"]})["structuredContent"]["title"]==lead["title"]
+    ui.page.locator("p").evaluate("p=>p.textContent='Add a review note to the title. Leave it unsaved.'")
+    ui.capture("ai-draft")
+    ui.click("Discard")
+    app("navigate",page="new",entity="Task")
+    app("prefill_form",values={"subject":"Schedule a project review","priority":"High"})
+    expect(f.get_by_label("Subject",exact=False).first).to_have_value("Schedule a project review")
+    assert "create_record" not in ui.calls and "update_record" not in ui.calls
+    ui.page.set_viewport_size({"width": 390, "height": 844})
+    ui.show("Draft a follow-up for this deal.", "open_workspace", {"entity":"Deal","id":lead["id"]})
+    expect(ui.frame.locator(".record-header")).to_be_visible()
+    ui.click("Ask AI")
+    ui.frame.locator('select[aria-label="AI actions"]').select_option("Draft email")
+    ui.capture("ai-mobile")
+    ui.page.set_viewport_size({"width": 800, "height": 780})
+    print("App tools, selection, message review, denied messages, draft protection and mobile passed")
+
+
 def crm(ctx, bundle):
     ui = Preview(ctx, bundle)
     api = ctx.request
+    for args, legacy in [({"page": "overview"}, False), ({}, True)]:
+        start = len(ui.calls)
+        ui.show("Open my workspace.", "open_workspace", args, legacy=legacy)
+        expect(ui.frame.locator(".workspace-overview")).to_be_visible()
+        assert "resources/read" in ui.calls[start:] and "workspace_read" in ui.calls[start:]
+        ui.capture("overview")
     titles = [
         "Warehouse refresh",
         "Regional rollout",
@@ -227,6 +326,19 @@ def crm(ctx, bundle):
             patch(api, "Deal", deal, stage="Qualified")
         if i == 5:
             patch(api, "Deal", deal, stage="Proposal")
+    # The shared navigation and record header work outside chat as well.
+    standalone = ctx.new_page()
+    standalone.set_viewport_size({"width": 1230, "height": 800})
+    standalone.goto("/#/Deal")
+    expect(standalone.locator("#side")).to_be_visible()
+    expect(standalone.locator("#main")).to_contain_text(lead["title"])
+    standalone.get_by_label("Layout", exact=True).select_option("board")
+    expect(standalone.locator(".record-board .lane-card")).to_have_count(6)
+    expect(standalone.get_by_role("button", name="Ask AI")).to_have_count(0)
+    if OUTPUT:
+        standalone.screenshot(path=Path(OUTPUT) / "mcp-standalone.png")
+    standalone.close()
+    assistant(ui, lead)
     ui.show("Group my deals by sales stage.", "open_workspace", {"entity": "Deal", "layout": "board"})
     f = ui.frame
     expect(f.locator(".record-board .lane-card")).to_have_count(6)
@@ -275,8 +387,10 @@ def crm(ctx, bundle):
     assert ui.calls.count("delete_record") == 1
     f.locator("#bar select[aria-label=Language]").select_option("ms")
     expect(f.locator("html")).to_have_attribute("lang", "ms")
+    expect(f.locator("#bar .ask-ai")).to_have_text("Tanya AI")
     f.locator("#bar .commands select").select_option("zh-CN")
     expect(f.locator("html")).to_have_attribute("lang", "zh-CN")
+    expect(f.locator("#bar .ask-ai")).to_have_text("询问 AI")
     assert not ui.errors, ui.errors
     print("Shared components passed on CRM")
     args = {"entity": "Deal", "fields": ["title", "stage", "company", "amount"], "labels": True, "limit": 5}
@@ -293,7 +407,7 @@ def crm(ctx, bundle):
     ui.frame.locator("#answer [type=search]").fill(first["title"])
     expect(ui.frame.locator("tbody tr")).to_have_count(1)
     ui.click(first["title"])
-    expect(ui.frame.locator("h1")).to_have_text(first["title"])
+    expect(ui.frame.locator("#answer h1")).to_have_text(first["title"])
     ui.click("Edit field")
     ui.frame.locator("#answer select").first.select_option("amount")
     ui.frame.locator("#answer input[type=number]").fill("31250")
@@ -321,8 +435,13 @@ def crm(ctx, bundle):
     )
     expect(ui.frame.locator("body")).to_contain_text("MYR 31,250.00")
     ui.capture("summary")
+    ui.click("Ask AI")
+    expect(ui.frame.locator("#ai-request")).to_contain_text("Report")
+    assert "deals" in ui.frame.get_by_label("Data to share").input_value()
+    ui.click("Cancel")
     post(api, "records/Company", {"name": "<img src=x onerror=alert(1)>"})
     ui.show("Search for img", "search_records", {"q": "img"}, theme="dark", interactive=False)
+    expect(ui.frame.get_by_role("button",name="Ask AI")).to_have_count(0)
     expect(ui.frame.locator("body")).to_contain_text("<img")
     assert not ui.frame.locator("img,button").count()
     ui.page.set_viewport_size({"width": 390, "height": 844})
@@ -347,8 +466,22 @@ def crm(ctx, bundle):
     f.locator("#destination").select_option("#/Deal")
     expect(f.locator("#main")).to_contain_text("Regional rollout")
     ui.click("Theme")
+    f.get_by_role("menuitem", name="Dark").click()
+    expect(f.get_by_role("button",name="Theme",exact=True)).to_be_enabled()
     expect(f.locator("html")).to_have_attribute("data-theme", "dark")
     ui.capture("mobile-workspace")
+    ui.show("Reopen without initial metadata.", "open_workspace", {}, legacy=True, expected_theme="dark")
+    ui.page.set_viewport_size({"width":1350,"height":970})
+    ui.show("Open deals again.", "open_workspace", {"entity":"Deal","layout":"board"}, expected_theme="dark")
+    expect(ui.frame.locator(".record-board")).to_be_visible()
+    ui.page.evaluate("() => window.bridge.setHostContext({theme:'light'})")
+    expect(ui.frame.locator("html")).to_have_attribute("data-theme", "dark")
+    ui.capture("remembered-theme")
+    ui.click("Theme")
+    ui.capture("theme-menu")
+    ui.frame.get_by_role("menuitem",name="Follow chat").click()
+    expect(ui.frame.get_by_role("button",name="Theme",exact=True)).to_be_enabled()
+    expect(ui.frame.locator("html")).to_have_attribute("data-theme", "light")
     print("CRM passed: sandbox, paging, filter, details, confirmed edit, summary, safe text, read-only host")
 
 
@@ -392,6 +525,13 @@ def hr(browser, ctx, url, bundle):
     assert ui.call("update_record", {"entity": "Employee", "id": emp["id"], "data": {"name": "Denied"}})[
         "isError"
     ]
+    ui.show("Review employee", "open_workspace", {"entity":"Employee","id":emp["id"]})
+    expect(ui.frame.locator(".record-header")).to_be_visible()
+    ui.click("Ask AI")
+    data=ui.frame.get_by_label("Data to share").input_value()
+    assert "Confidential" not in data and "hr_note" not in data
+    ui.click("Cancel")
+    ui.app_tool("prefill_form",values={"hr_note":"private"},error=True)
     prompt = "Which requests need my approval?"
     inbox = ui.show(prompt, "my_pending_approvals", {})
     assert len(inbox["items"]) == 3, inbox
@@ -428,9 +568,9 @@ def hr(browser, ctx, url, bundle):
     ui.capture("calendar-mobile")
     ui.show("How many people are in each department?", "run_view", {"name": "headcount"})
     ui.click("Operations")
-    expect(ui.frame.locator("h1")).to_have_text("Matching records")
+    expect(ui.frame.locator("#answer h1")).to_have_text("Matching records")
     ui.frame.locator(".row button").first.click()
-    expect(ui.frame.locator("h1")).to_have_text("Amir Rahman")
+    expect(ui.frame.locator("#answer h1")).to_have_text("Amir Rahman")
     assert not ui.frame.get_by_text("Edit field").count()
     ui = Preview(ctx, bundle)
     ui.page.set_viewport_size({"width": 1100, "height": 840})
@@ -555,6 +695,10 @@ with sync_playwright() as pw:
             ui = Preview(ctx, bundle)
             ui.show("Open my workspace.", "open_workspace", {"page": "overview"})
             expect(ui.frame.locator(".workspace-overview")).to_be_visible()
+            assert ui.app_tool("get_selection")["page"]=="overview"
+            assert ui.app_tool("refresh")["page"]=="overview"
+            ui.click("Ask AI")
+            ui.click("Cancel")
             data = ui.call("workspace_read", {"path": "/meta"})["_meta"]["keelsonData"]
             if data["entities"]:
                 first = next(iter(data["entities"]))

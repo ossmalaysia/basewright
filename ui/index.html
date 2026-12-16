@@ -1254,8 +1254,8 @@ function workspaceHeader(){
  top.prepend(path);
 
  top.append(ui.el('a','workspace-user',ui.user(me.actor,{role:ROLE[me.scope]||me.scope}),{href:'#/Settings',title:uiText('Settings')}))}
-function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});person.title='Signed in';if((me.roles||[]).length)person.append($('small',0,me.roles.join(', ')));
- side.replaceChildren(head(modernDesign()?'Keelson':(meta.app&&(meta.app.title||meta.app.name))||'Keelson'),person);
+// mcp-shared:start
+function workspaceNavigation(side){
  // Every item remains a link to its address, including in the rail.
  const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Downloads:'download',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
  if(modernDesign())Object.assign(icons,{Approvals:'erp-approvals',Notifications:'erp-bell',Files:'erp-files',Downloads:'erp-download',Summaries:'erp-chart',Settings:'erp-gear',Calendars:'erp-date',Performance:'erp-chart'});
@@ -1273,7 +1273,7 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
  const holds=(it,n=menuCur)=>it.some(x=>x.entity?x.entity===n:x.items&&holds(x.items,n));
  const calItem=(v,p)=>p.append(ui.navItem({label:v.label||v.name,href:calHref(v),icon:modernDesign()?'erp-date':'calendar',current:v===currentCal,onClick:closeMenu}));
  const sb=ui.button({label:'Search…',icon:'search',title:'Search and go to (/ or Ctrl+K)',onClick:()=>{closeMenu();palette()}});sb.classList.add('nav-search');sb.append($('kbd',0,'/'));side.append(sb);
- if(modernDesign())side.append(ui.navItem({label:uiText('Overview'),href:'#/Summaries/overview',icon:'erp-grid',current:location.hash==='#/Summaries/overview',onClick:closeMenu}));
+ if(embedded||modernDesign())side.append(ui.navItem({label:uiText('Overview'),href:'#/Summaries/overview',icon:'erp-grid',current:location.hash==='#/Summaries/overview',onClick:closeMenu}));
  const ab=item('Approvals',side,null,'Approvals');ab.id='nva';ab.hidden=!inbox.can;paintInbox();
  const nb=item('Notifications',side,null,'Notifications');nb.id='nvn';paintCount();item('Files',side);if(canSeeDownloads())item('Downloads',side);if(summaryViews.length)item('Summaries',side);
  // the menu as /meta gives it (`menu`: a tree, already in order); an older server: entities by `order`
@@ -1283,6 +1283,12 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
   for(const x of items){if(x.entity){if(p===side)for(const v of calendarViews)if(v.on===x.entity)calItem(v,p);item(x.entity,p,null,x.title||etitle(x.entity))}
    else if(x.items&&x.items.length)grp('m:'+(x.path||[x.group]).join('/'),x.title||x.group,b=>walk(x.items,b),p,holds(x.items))}};
  walk(tree,side);
+ return {item,grp}
+}
+// mcp-shared:end
+function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});person.title='Signed in';if((me.roles||[]).length)person.append($('small',0,me.roles.join(', ')));
+ side.replaceChildren(head(modernDesign()?'Keelson':(meta.app&&(meta.app.title||meta.app.name))||'Keelson'),person);
+ const {item,grp}=workspaceNavigation(side);
  grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Workflows',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Workflows','Tests','Automations','Assets','Connect','Audit'].includes(cur));
  grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
   item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;screenTiming.session(false);stopLive();
@@ -1776,6 +1782,7 @@ function workspaceDirectory({header,toolbar,errors,content,paging,active,choices
   const all=checkbox(uiText('Select this page'),checked=>{for(const x of r)checked?chosen.add(x.id):chosen.delete(x.id);redraw()});
   table.querySelector('thead tr').prepend(ui.el('th','directory-check',all,{scope:'col'}));
   function update(){
+   if(typeof embedded!=='undefined'&&embedded)chat.selection(chosen.size?[...chosen]:selected?[selected]:[]);
    all.checked=chosen.size===r.length;all.indeterminate=chosen.size>0&&!all.checked;
    selection.replaceChildren();
    if(chosen.size)selection.append(chosen.size+' '+uiText('selected'),ui.button({label:'Show selected',size:'sm',onClick:()=>{
@@ -1883,7 +1890,7 @@ function editGrid(ent,items,href,sp){
   if(!k){
    const check=ui.checkbox({label:'',disabled:!editable(x)});
    check.control.setAttribute('aria-label',label(x));
-   check.control.onchange=()=>{if(check.control.checked)selected.add(x);else selected.delete(x);edit.disabled=!selected.size;edit.textContent=uiText('Edit')+' · '+selected.size};
+   check.control.onchange=()=>{if(check.control.checked)selected.add(x);else selected.delete(x);if(typeof embedded!=='undefined'&&embedded)chat.selection([...selected].map(row=>row.id));edit.disabled=!selected.size;edit.textContent=uiText('Edit')+' · '+selected.size};
    return ui.el('td','',[check,ui.link({label:uiText('Open'),href:href(x)})]);
   }
   if(!keys.includes(k)||!editable(x))return cell(k,x[k]);
@@ -1920,6 +1927,7 @@ async function render(){const aud=cur==='Audit',e=meta.entities[cur],phone=isPho
  else{main.replaceChildren(header,toolbar);if(active.length)main.append(ui.toolbar({filters:active}));main.append(errors,content,paging)}
  function empty(){return ui.empty({title:filt||Object.keys(filters).length?'Nothing matches.':aud?'The log is empty.':'No '+etitle(cur).toLowerCase()+' yet.',action:filt||Object.keys(filters).length?ui.button({label:'Clear search and filters',onClick:clear}):canNew?ui.button({label:'New '+etitle(cur).toLowerCase(),href:'#/'+cur+'/new'}):null})}
  function body(){const r=rows;content.replaceChildren();recordCount.textContent=String(total);
+  if(typeof embedded!=='undefined'&&embedded&&!aud)chat.list(p,r,cols());
   if(custom&&layout.mode!=='table')content.append(layoutBody(cur,r,layout,empty));
   else if(directory)directory.render(r,empty,c=>{sort=sort&&sort.c===c?{c,d:-sort.d}:{c,d:1};off=0;re()});
   else if(sp&&!custom){const list=ui.el('ul','list card-flush');for(const x of r){const c=cardOf(sp,x),href='#/'+cur+'/'+encodeURIComponent(x.id)+(modernDesign()?'?preview=1':'');list.append(ui.el('li','',ui.listItem({title:c.t,subtitle:c.s,meta:c.m,amount:c.a,chip:c.b?{label:humanEnum(c.b),tone:ui.toneFor(cur,sp.badge,x[sp.badge]),dot:e.lifecycle?.field===sp.badge}:null,href}),{'data-focus-item':href}))}content.append(r.length?list:empty())}
@@ -2430,6 +2438,7 @@ async function summariesPage(){
   const paint=data=>{
    const {as_of,...shownData}=data;if(liveEqual(snapshot,shownData))return;
    snapshot=shownData;
+   if(typeof embedded!=='undefined'&&embedded)chat.report(livePage,v,data,card);
    const groups=data.group_by||[],measures=(data.measures||[]).filter(m=>!m.hidden),rows=data.rows||[],first=measures[0];
    const field=m=>fdef(v.on,/^sum\(([^)]+)\)$/.exec(m.of||'')?.[1]),currency=m=>{const f=field(m);return f?.type==='money'&&groups.includes(f.currency)?f.currency:null};
    // Partition even count bars by every grouped money currency before finding maxima.
@@ -5615,7 +5624,15 @@ function recordFields(ent,rec,{fixed,keys,computed,sections,sources,labelKeys,ed
   fields.get(first)?.button?.focus();onChange();
  }
  for(const k of fields.keys())paint(k);
- return{el,main,open,discard,changedValues,updateLayout,keep:()=>close(!active?.phone),editing:()=>!!(active||sheet),sheetOpen:()=>!!sheet};
+ // Apply a validated draft through the same property rows and save bar as manual edits.
+ function prefill(values){
+  for(const [k,v] of values){
+   const item=fields.get(k);
+   if(!sameFormValue(item.f,rec[k],v)){drafts.set(k,v);paint(k);if(item.group.tagName==='DETAILS')item.group.open=true}
+  }
+  onChange();
+ }
+ return{el,main,open,discard,changedValues,updateLayout,prefill,keep:()=>close(!active?.phone),editing:()=>!!(active||sheet),sheetOpen:()=>!!sheet};
 }
 async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=opts||{};const E=meta.entities[ent],fields=E.fields,lc=E.lifecycle,cando=E.can||{create:true,update:true,delete:true};
  // a record opens on its own page; a header's line (`back`) opens over its header
@@ -5845,6 +5862,21 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
  }else{
   if(opts.keep&&related){const old=main.querySelector('[data-related]');if(old)related.el.style.setProperty('--related-height',old.getBoundingClientRect().height+'px')}
   if(opts.keep)keepView(main,()=>main.replaceChildren(fm));else main.replaceChildren(fm);
+  if(typeof embedded!=='undefined'&&embedded)chat.form(page,ent,rec,{
+   sources,visible:[...editKeys.filter(k=>!onlyIn(k)),...order(comp,true)],
+   editable:editKeys.filter(k=>canSave&&!lockedField(k,fields[k])&&!mvin.has(k)&&!sources.has(k)&&(live||enabled(k))),
+   busy:()=>writing||!!liveFields?.editing()||!fm.isConnected,
+   prefill(values){
+    if(live)return liveFields.prefill(values);
+    for(const [k,v] of values){
+     const [input,f]=inp[k];
+     if(f.type==='bool')input.checked=v;else input.value=v;
+     const section=wrap[k].closest('.edit-section');if(section)section.open=true;
+     input.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    refreshChanges();
+   }
+  });
   email?.load();preview?.load();ttl.textContent=rec?etitle(ent):name;document.title=name+' · '+etitle(ent);
  }
  const relatedLoad=related?.load().finally(()=>{
