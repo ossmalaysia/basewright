@@ -2,6 +2,17 @@
   "$comment": "The one source of Keelson's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "releases": [
     {
+      "version": "0.0.16",
+      "date": "2026-12-16",
+      "summary": "Search the full contract history, start a distribution business with one ERP template, and manage leave and offboarding in the updated HR template.",
+      "changes": [
+        "**Contract history** moves to its own Versions tab. Search by author, note or exact version such as `v123`, including versions older than the latest 200. Browse ten entries at a time, expand long notes and see which version is live. Owners can restore a past contract as a new version while keeping record data.",
+        "The **Distribution ERP** starter connects quotations, purchasing, stock reservations, partial deliveries, invoices, receipts and double-entry accounts. The pilot uses one stock location and one product per delivery. The [setup guide](https://github.com/ossmalaysia/keelson/tree/v0.0.16/templates/distribution) includes starter accounts and a split-delivery example.",
+        "The **Human Resources** starter adds work calendars, half-day leave, overlap checks across balances, tracked cancellations, expense receipt checks and account suspension on exit. Use a native server for the HR account suspension rule.",
+        "Existing workspaces keep their contracts. Review and propose the template changes separately to adopt them."
+      ]
+    },
+    {
       "version": "0.0.15",
       "date": "2026-12-16",
       "summary": "Choose a workspace design and use the built-in screen in English, Bahasa Melayu or Simplified Chinese.",
