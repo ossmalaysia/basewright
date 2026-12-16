@@ -35,7 +35,7 @@ getrandom = { version = "0.2", features = ["js"] }
 js-sys = "0.3"
 
 [dev-dependencies]
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 [features]
 test-hooks = []
