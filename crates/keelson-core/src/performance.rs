@@ -8,7 +8,7 @@ pub const SCREEN_BODY_LIMIT: usize = 16 * 1024;
 pub const SCREEN_BATCH_LIMIT: usize = 20;
 const PAGES: &[&str] = &[
     "Summaries", "Changes", "Contract", "Workflows", "Tests", "Automations", "Assets", "Connect",
-    "Settings", "Backups", "Performance", "Connectors", "Calendars", "Remote", "Notifications", "Downloads", "Approvals", "Files", "Audit",
+    "Settings", "Backups", "Performance", "Connectors", "Calendars", "Employees", "Remote", "Notifications", "Downloads", "Approvals", "Files", "Audit",
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
