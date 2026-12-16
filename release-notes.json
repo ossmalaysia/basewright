@@ -2,16 +2,6 @@
   "$comment": "The one source of Keelson's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "releases": [
     {
-      "version": "0.0.18",
-      "date": "2026-12-17",
-      "summary": "Ask for help with the records you select and let a compatible chat assistant work in the same open panel.",
-      "changes": [
-        "**Ask AI** lets you review and edit a request and its data before sharing it with chat. Summarise a record, draft an email, compare selected rows or analyse a report.",
-        "**Workspace controls** let supported hosts navigate, filter, open a record, refresh and prepare unsaved changes. Sharing the current selection is optional. [Workspace guide](https://github.com/ossmalaysia/keelson/blob/v0.0.18/docs/mcp-apps.md)",
-        "**Appearance** follows the chat theme until you choose light or dark. Signed-in accounts keep that preference across panels. Wide panels use the Thin UI sidebar."
-      ]
-    },
-    {
       "version": "0.0.17",
       "date": "2026-12-16",
       "summary": "Open a Keelson workspace in a compatible chat, review bulk changes and track background exports.",

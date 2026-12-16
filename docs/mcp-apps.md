@@ -1,6 +1,7 @@
 # Using Keelson in a chat
 
-Keelson v0.0.18 serves one interactive workspace over the existing MCP connection.
+This guide covers the unreleased v0.0.18 changes on the main branch.
+Keelson serves one interactive workspace over the existing MCP connection.
 The workspace reads the live contract. The server updates its internal user table
 automatically. You can use your existing contracts and chat provider without
 adding a service or configuring an AI key in Keelson.
