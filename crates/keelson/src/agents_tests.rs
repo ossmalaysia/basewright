@@ -623,3 +623,119 @@ fn claude_code_and_codex_get_only_keelson_and_their_output_is_read() {
     assert_eq!(failed["status"], "failed");
     assert!(failed["problem"].as_str().unwrap().contains("is not installed on this server"));
 }
+
+#[test]
+fn a_manager_chats_with_an_employee_and_teaches_it() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    // the first message starts a conversation; the employee is told it is a chat with its manager
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "How many tickets are open?"}));
+    let run = chat["run"].as_str().unwrap().to_string();
+    assert_eq!((chat["status"].as_str(), chat["messages"][0]["text"].as_str()), (Some("queued"), Some("How many tickets are open?")));
+    let asked = work(&mut r, &run, vec![calls("list_records", json!({"entity": "Ticket"})), says("None are open.")]);
+    assert!(asked[0]["system"].as_str().unwrap().contains("This is a chat with jazz"));
+    assert_eq!(asked[0]["messages"].as_array().unwrap().len(), 1, "what the person said is the first message, once");
+    // a second message while it replies is refused; after the reply it continues the same conversation
+    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    assert_eq!((chat["status"].as_str(), chat["messages"][1]["text"].as_str()), (Some("done"), Some("None are open.")));
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Always call them cases, not tickets."}));
+    assert_eq!((chat["run"].as_str(), chat["status"].as_str()), (Some(run.as_str()), Some("queued")));
+    let busy = call(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Hello?"})).unwrap_err();
+    assert_eq!(busy.1, "busy");
+    // teaching: it saves what it was told, and the same instructions and history go back to the model
+    let again = work(&mut r, &run, vec![calls("remember", json!({"subject": "Wording", "fact": "Call tickets cases."})), says("Saved: I will call them cases.")]);
+    assert_eq!(again[0]["system"], asked[0]["system"], "the instructions are written once");
+    assert_eq!(again[0]["messages"].as_array().unwrap().last().unwrap()["text"], "Always call them cases, not tickets.");
+    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    assert_eq!(chat["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(chat["memory"][0]["fact"], "Call tickets cases.");
+    // the step limit counts one reply, not the whole conversation
+    assert_eq!(run_of(&mut r, &run)["steps"], 2);
+    // a question in a chat is answered by what the person says next
+    ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Close the old ones."}));
+    work(&mut r, &run, vec![calls("ask_manager", json!({"question": "Older than a month?"}))]);
+    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    assert_eq!((chat["status"].as_str(), chat["questions"][0]["question"].as_str()), (Some("waiting"), Some("Older than a month?")));
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Yes."}));
+    assert_eq!((chat["status"].as_str(), chat["questions"].as_array().unwrap().len()), (Some("queued"), 0));
+    let resumed = work(&mut r, &run, vec![says("Nothing was older than a month.")]);
+    assert!(resumed[0]["messages"].to_string().contains("jazz answered: Yes."));
+    // a finished chat reply is not announced like a handed-over task
+    let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE title LIKE '%finished a task%'", params![], |x| x.get(0)).unwrap();
+    assert_eq!(told, 0);
+    // each person has their own conversation, a key has none, and a new one starts on request
+    let other = ok(&mut r, &root(), "GET", "agents/employees/pm/chat", Value::Null);
+    assert!(other["run"].is_null());
+    let fresh = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "New topic", "new": true}));
+    assert_ne!(fresh["run"].as_str(), Some(run.as_str()));
+    assert_eq!(fresh["messages"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_chat_with_a_command_line_employee_continues_its_session() {
+    let mut r = rig();
+    hire(&mut r, "claude_code", json!({}));
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Hello"}));
+    let run = chat["run"].as_str().unwrap().to_string();
+    agents::claim(&r.app.db).unwrap();
+    let Step::Delegate { job, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!("a command-line provider gets the message") };
+    assert!(job["prompt"] == "Hello" && job["session"].is_null() && job["system"].as_str().unwrap().contains("This is a chat with jazz"));
+    agents::record_delegate(&mut r.app, &run, Ok(json!({"text": "Hi.", "session": "sess-7", "usage": {"in": 5, "out": 1}}))).unwrap();
+    ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Use short replies."}));
+    agents::claim(&r.app.db).unwrap();
+    let Step::Delegate { job, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
+    assert_eq!((job["prompt"].as_str(), job["session"].as_str()), (Some("Use short replies."), Some("sess-7")));
+    agents::record_delegate(&mut r.app, &run, Ok(json!({"text": "OK.", "session": "sess-7", "usage": {"in": 5, "out": 1}}))).unwrap();
+    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    let said: Vec<&str> = chat["messages"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap()).collect();
+    assert_eq!(said, ["Hello", "Hi.", "Use short replies.", "OK."]);
+}
+
+#[test]
+fn in_a_chat_an_employee_sets_up_its_own_jobs_and_skills() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    ok(&mut r, &root(), "PUT", "agents/skills/house-style", json!({"description": "How we write", "body": "Short sentences."}));
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Greet every new ticket."}));
+    let run = chat["run"].as_str().unwrap().to_string();
+    let asked = work(&mut r, &run, vec![
+        calls("save_skill", json!({"name": "greeting", "description": "How to greet a new ticket", "body": "Thank the customer and say when we will reply."})),
+        calls("save_skill", json!({"name": "house-style", "description": "Mine now", "body": "Anything."})),
+        calls("save_job", json!({"kind": "watch", "entity": "Ticket", "event": "created", "title": "Greet", "task": "Load the greeting skill and greet the ticket."})),
+        calls("save_job", json!({"kind": "watch", "entity": "Nothing", "task": "x"})),
+        calls("list_jobs", json!({})),
+        says("Set up: a greeting skill and a job on every new ticket."),
+    ]);
+    // the job and skill tools are offered in a chat, and the instructions say to ask first
+    let offered = asked[0]["tools"].to_string();
+    assert!(["list_jobs", "save_job", "remove_job", "save_skill"].iter().all(|t| offered.contains(t)), "{offered}");
+    assert!(asked[0]["system"].as_str().unwrap().contains("wait for their yes"));
+    // the skill is its own and on its list; a skill someone else wrote is left alone
+    let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
+    assert_eq!(detail["skills"], json!(["greeting"]), "{detail}");
+    let kept: String = r.app.db.query_row("SELECT body FROM _agent_skills WHERE name = 'house-style'", params![], |x| x.get(0)).unwrap();
+    assert_eq!(kept, "Short sentences.");
+    assert!(asked[2]["messages"].to_string().contains("is not yours"));
+    // one job was saved, the one on an entity the app has; the model was told why the other failed
+    let jobs = detail["jobs"].as_array().unwrap();
+    assert_eq!((jobs.len(), jobs[0]["title"].as_str(), jobs[0]["entity"].as_str()), (1, Some("Greet"), Some("Ticket")));
+    assert!(asked[4]["messages"].to_string().contains("Pick one of the app's entities"));
+    // it can change and remove its own job in the same chat
+    let id = jobs[0]["id"].as_str().unwrap().to_string();
+    ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Only greet changed tickets, then drop the job."}));
+    work(&mut r, &run, vec![
+        calls("save_job", json!({"id": id, "kind": "watch", "entity": "Ticket", "event": "changed", "task": "Greet."})),
+        calls("remove_job", json!({"id": id})),
+        calls("remove_job", json!({"id": "nope"})),
+        says("Done."),
+    ]);
+    let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
+    assert_eq!(detail["jobs"].as_array().unwrap().len(), 0);
+    // outside a chat the tools are neither offered nor usable
+    let t = task(&mut r, "Tidy up.");
+    let asked = work(&mut r, &t, vec![calls("save_job", json!({"kind": "schedule", "every_minutes": 5, "task": "Loop."})), calls("save_skill", json!({"name": "sneaky", "description": "d", "body": "b"})), says("Could not.")]);
+    assert!(!asked[0]["tools"].to_string().contains("save_job"));
+    assert!(asked[1]["messages"].to_string().contains("works only in a chat with your manager"));
+    let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
+    assert_eq!((detail["jobs"].as_array().unwrap().len(), &detail["skills"]), (0, &json!(["greeting"])));
+}

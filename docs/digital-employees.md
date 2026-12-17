@@ -99,6 +99,27 @@ it to memory.
 A task that cannot reach its model fails with the reason. A server restart does not lose
 work: queued tasks stay queued and a task that was mid-step is picked up again.
 
+## Chat and onboarding
+
+Open an employee and choose **Chat**. Its manager, or an admin, talks to it the way you
+would brief a new member of staff. Each person has their own conversation with it; it
+keeps going until you press **New conversation**. A chat is the employee working as its
+own account, with the same roles, tools and limits as any task.
+
+You do not have to fill in jobs and skills by hand. Tell it what it is responsible for,
+and in the chat it can:
+
+- save what you said to its memory with `remember`,
+- write a skill for the work with `save_skill`,
+- give itself a job with `save_job`, and list or remove its jobs with `list_jobs` and
+  `remove_job`.
+
+It is told to say what it will set up and wait for your yes before saving. These job and
+skill tools exist only inside a chat with a person: a task or a job cannot give the
+employee more work. It may change only the skills on its own list, never one somebody
+else wrote, and it keeps at most 20 jobs. Everything it sets up shows on the **Overview**
+tab, where you can edit or remove it.
+
 ## Learning
 
 Nothing is retrained. The employee improves because it reads its memory at the start of
@@ -106,6 +127,7 @@ every task:
 
 - answers its manager chose to keep,
 - feedback given on a finished task,
+- corrections and preferences its manager gives it in a chat,
 - facts added by the manager under **Teach it something**,
 - notes it saves itself with `remember`.
 
@@ -122,6 +144,7 @@ Employees themselves are refused.
 | `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin) |
 | `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen) |
 | `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }` |
+| `GET /agents/employees/{name}/chat`, `POST` | Your conversation with it; say something with `{ "message": "…" }`, add `"new": true` to start again (screen only) |
 | `POST /agents/employees/{name}/jobs`, `PUT …/jobs/{id}`, `DELETE` | Jobs (admin) |
 | `POST /agents/employees/{name}/memory`, `DELETE …/memory/{id}` | Memory |
 | `GET /agents/runs`, `GET /agents/runs/{id}` | Tasks and their logs |

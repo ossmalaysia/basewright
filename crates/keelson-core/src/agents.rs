@@ -565,8 +565,17 @@ fn audit_position(db: &Connection) -> i64 {
 
 fn put_job(app: &App, actor: &Actor, agent: &str, id: Option<&str>, b: &Map<String, Value>) -> Result<Value, ApiErr> {
     crate::need(actor, Scope::Owner)?;
-    let db = &app.db;
+    save_job(&app.contract, &app.db, agent, id, b)
+}
+
+/// The most jobs one employee may have.
+const JOB_LIMIT: i64 = 20;
+
+fn save_job(contract: &Value, db: &Connection, agent: &str, id: Option<&str>, b: &Map<String, Value>) -> Result<Value, ApiErr> {
     employee(db, agent)?.ok_or_else(|| missing("digital employee"))?;
+    if id.is_none() && db.query_row("SELECT COUNT(*) FROM _agent_jobs WHERE agent = ?1", params![agent], |r| r.get::<_, i64>(0)).map_err(dberr)? >= JOB_LIMIT {
+        return Err(err(409, "too_many_jobs", format!("An employee has at most {JOB_LIMIT} jobs. Change or remove one instead.")));
+    }
     let kind = text(b, "kind").unwrap_or("");
     let task = bounded(text(b, "task").unwrap_or(""), 4000, "task")?;
     if task.is_empty() {
@@ -581,7 +590,7 @@ fn put_job(app: &App, actor: &Actor, agent: &str, id: Option<&str>, b: &Map<Stri
         }
         "watch" => {
             let entity = text(b, "entity").unwrap_or("");
-            if app.contract.pointer(&format!("/entities/{}", entity.replace('~', "~0").replace('/', "~1"))).is_none() {
+            if contract.pointer(&format!("/entities/{}", entity.replace('~', "~0").replace('/', "~1"))).is_none() {
                 return Err(field_err("unknown_entity", "Pick one of the app's entities", "entity"));
             }
             let event = text(b, "event").unwrap_or("created");
@@ -640,14 +649,18 @@ fn skills(db: &Connection) -> Result<Vec<Value>, ApiErr> {
 
 fn put_skill(db: &Connection, actor: &Actor, name: &str, b: &Map<String, Value>) -> Result<Value, ApiErr> {
     crate::need(actor, Scope::Owner)?;
+    save_skill(db, name, b, &actor.name)
+}
+
+fn save_skill(db: &Connection, name: &str, b: &Map<String, Value>, by: &str) -> Result<Value, ApiErr> {
     check_name(name, "Skill")?;
     let description = bounded(text(b, "description").unwrap_or(""), 300, "description")?;
     let body = bounded(text(b, "body").unwrap_or(""), 20_000, "body")?;
     if description.is_empty() || body.is_empty() {
         return Err(field_err("required", "A skill needs a one-line description of when to use it, and its text", if description.is_empty() { "description" } else { "body" }));
     }
-    if db.execute("UPDATE _agent_skills SET description=?2, body=?3, updated_at=?4, updated_by=?5 WHERE name=?1", params![name, description, body, now(), actor.name]).map_err(dberr)? == 0 {
-        db.execute("INSERT INTO _agent_skills (name,description,body,updated_at,updated_by) VALUES (?1,?2,?3,?4,?5)", params![name, description, body, now(), actor.name]).map_err(dberr)?;
+    if db.execute("UPDATE _agent_skills SET description=?2, body=?3, updated_at=?4, updated_by=?5 WHERE name=?1", params![name, description, body, now(), by]).map_err(dberr)? == 0 {
+        db.execute("INSERT INTO _agent_skills (name,description,body,updated_at,updated_by) VALUES (?1,?2,?3,?4,?5)", params![name, description, body, now(), by]).map_err(dberr)?;
     }
     audit(db, "_agent_skill", name, "save");
     Ok(json!({"skills": skills(db)?}))
@@ -792,6 +805,86 @@ fn start_run(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Re
     audit(db, "_agent", name, &format!("hand over task (run {id})"));
     kick();
     Ok(json!({"id": id, "status": "queued"}))
+}
+
+// ---- chat: a manager talks to an employee, and teaches it ------------------
+
+/// The newest conversation this person has with the employee.
+fn chat_run(db: &Connection, agent: &str, person: &str) -> Result<Option<Run>, ApiErr> {
+    let id: Option<String> = db.query_row("SELECT id FROM _agent_runs WHERE agent = ?1 AND origin = 'chat' AND requested_by = ?2 ORDER BY created DESC, id DESC LIMIT 1", params![agent, person], |r| r.get(0)).optional().map_err(dberr)?;
+    match id {
+        Some(id) => load_run(db, &id),
+        None => Ok(None),
+    }
+}
+
+fn chat(db: &Connection, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
+    let agent = managed(db, actor, name)?;
+    let mut out = json!({"agent": name, "title": agent["title"], "enabled": agent["enabled"], "run": null, "status": null, "messages": [], "questions": [], "problem": null});
+    if let Some(run) = chat_run(db, name, &actor.name)? {
+        let detail = run_detail(db, actor, &run.id)?;
+        out["run"] = json!(run.id);
+        for key in ["status", "messages", "problem", "log"] {
+            out[key] = detail[key].clone();
+        }
+        out["questions"] = json!(detail["questions"].as_array().into_iter().flatten().filter(|q| q["answer"].is_null()).cloned().collect::<Vec<_>>());
+    }
+    out["memory"] = json!(memory(db, name, 200)?);
+    Ok(out)
+}
+
+/// The person says something. It continues their conversation, answers the
+/// question the employee is waiting on, or starts a new conversation.
+fn chat_say(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Result<Value, ApiErr> {
+    let db = &app.db;
+    let agent = managed(db, actor, name)?;
+    if actor.key {
+        return Err(err(403, "screen_only", "A chat is between a signed-in person and the employee, not an API key"));
+    }
+    need_host()?;
+    if agent["enabled"] != true {
+        return Err(err(409, "paused", "This employee is paused"));
+    }
+    let said = bounded(text(b, "message").unwrap_or(""), 8000, "message")?;
+    if said.is_empty() {
+        return Err(field_err("required", "Write a message", "message"));
+    }
+    let fresh = b.get("new").and_then(Value::as_bool) == Some(true);
+    match chat_run(db, name, &actor.name)?.filter(|_| !fresh) {
+        Some(run) if run.status == "queued" || run.status == "running" => return Err(err(409, "busy", "It is still replying. Wait for its answer, or stop it.")),
+        Some(run) if run.status == "waiting" => {
+            // what the person says next is the answer it is waiting for
+            let open: Vec<String> = questions_of(db, &run.id)?.into_iter().filter(|q| q["answer"].is_null()).filter_map(|q| q["id"].as_str().map(String::from)).collect();
+            for q in open {
+                let mut reply = Map::new();
+                reply.insert("answer".into(), json!(said));
+                answer(db, actor, &q, &reply)?;
+            }
+        }
+        Some(mut run) if run.status == "done" => {
+            run.transcript.push(json!({"role": "user", "text": said}));
+            // the step limit is for one reply, not for the whole conversation
+            run.steps = 0;
+            save_transcript(db, &run)?;
+            db.execute("UPDATE _agent_runs SET status = 'queued', lease = 0, finished_at = NULL, result = NULL, problem = NULL WHERE id = ?1", params![run.id]).map_err(dberr)?;
+        }
+        _ => {
+            let id = queue_run(db, &agent, None, "chat", &said, None, &actor.name)?;
+            db.execute("UPDATE _agent_runs SET transcript = ?2 WHERE id = ?1", params![id, json!([{"role": "user", "text": said}]).to_string()]).map_err(dberr)?;
+            audit(db, "_agent", name, &format!("start chat (run {id})"));
+        }
+    }
+    kick();
+    chat(db, actor, name)
+}
+
+/// What an employee is told about a chat, on top of its usual instructions.
+fn chat_note(run: &Run) -> String {
+    format!("\n\nThis is a chat with {}, who manages you. Answer plainly and briefly. \
+        When they teach you something, correct you or state a preference, save it with remember before you reply, and say in one line what you saved. \
+        Change records only when they ask you to. \
+        When they give you recurring work, set it up yourself: write a skill for how to do it with save_skill, then a job that starts you with save_job. \
+        Say what you will set up and wait for their yes before you save it.", run.requested_by)
 }
 
 fn finish(db: &Connection, run: &Run, status: &str, result: Option<&str>, problem: Option<&str>) -> Result<(), ApiErr> {
@@ -969,25 +1062,92 @@ fn own_tools() -> Vec<Value> {
     ]
 }
 
+/// Tools an employee has only while chatting with its manager: it sets up
+/// its own jobs and skills there, with the manager in the conversation.
+const CHAT_TOOLS: [&str; 4] = ["list_jobs", "save_job", "remove_job", "save_skill"];
+
+fn chat_tools(contract: &Value) -> Vec<Value> {
+    let t = |name: &str, description: &str, props: Value, required: &[&str]| json!({
+        "name": name, "description": description,
+        "inputSchema": {"type": "object", "properties": props, "required": required},
+    });
+    let entities: Vec<&String> = contract["entities"].as_object().map(|e| e.keys().collect()).unwrap_or_default();
+    vec![
+        t("list_jobs", "List your own jobs: the work that starts you without a person asking.", json!({}), &[]),
+        t("save_job", "Create one of your own jobs, or change one by its id, when your manager asks you to take on recurring work. A `watch` job starts you once for each record of an entity that is added or changed; a `schedule` job starts you every so many minutes. `task` is the brief you will get each time, so write it to stand on its own. Tell your manager what you will set up and get a yes before calling this.",
+            json!({"id": {"type": "string", "description": "Only to change an existing job"}, "title": {"type": "string"}, "kind": {"type": "string", "enum": ["watch", "schedule"]},
+                "entity": {"type": "string", "enum": entities, "description": "For watch"}, "event": {"type": "string", "enum": ["created", "changed"], "description": "For watch"},
+                "every_minutes": {"type": "integer", "minimum": 5, "description": "For schedule; 1440 is daily"}, "task": {"type": "string"}, "enabled": {"type": "boolean"}}), &["kind", "task"]),
+        t("remove_job", "Remove one of your own jobs by its id, when your manager asks.", json!({"id": {"type": "string"}}), &["id"]),
+        t("save_skill", "Write or rewrite one of your own skills: the steps and rules for a kind of work, as your manager explained them. `description` is one line on when to use it. Use it for a procedure; use remember for a single fact.",
+            json!({"name": {"type": "string", "description": "Short, lower case, with dashes"}, "description": {"type": "string"}, "body": {"type": "string"}}), &["name", "description", "body"]),
+    ]
+}
+
+fn in_chat(db: &Connection, cur: &Current) -> bool {
+    db.query_row("SELECT origin FROM _agent_runs WHERE id = ?1", params![cur.run], |r| r.get::<_, String>(0)).is_ok_and(|o| o == "chat")
+}
+
+fn chat_call(contract: &Value, db: &Connection, cur: &Current, agent: &Value, name: &str, args: &Value) -> Result<Value, String> {
+    let b = args.as_object().cloned().unwrap_or_default();
+    let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    match name {
+        "list_jobs" => jobs(db, &cur.agent).map(|j| json!({"jobs": j})).map_err(|e| e.2),
+        "save_job" => {
+            let id = s("id");
+            save_job(contract, db, &cur.agent, Some(id.as_str()).filter(|i| !i.is_empty()), &b).map(|v| json!({"saved": v["id"], "jobs": v["jobs"]})).map_err(|e| e.2)
+        }
+        "remove_job" => match db.execute("DELETE FROM _agent_jobs WHERE id = ?1 AND agent = ?2", params![s("id"), cur.agent]) {
+            Ok(0) => Err("you have no job with that id".to_string()),
+            Ok(_) => {
+                audit(db, "_agent", &cur.agent, "remove job");
+                Ok(json!({"removed": s("id")}))
+            }
+            Err(e) => Err(e.to_string()),
+        },
+        "save_skill" => {
+            let skill_name = s("name");
+            let mut mine: Vec<String> = serde_json::from_value(agent["skills"].clone()).unwrap_or_default();
+            // a skill someone else set up is not this employee's to rewrite
+            if !mine.contains(&skill_name) && skill(db, &skill_name).map_err(|e| e.2)?.is_some() {
+                return Err(format!("A skill named `{skill_name}` already exists and is not yours. Pick another name."));
+            }
+            save_skill(db, &skill_name, &b, &cur.agent).map_err(|e| e.2)?;
+            if !mine.contains(&skill_name) {
+                mine.push(skill_name.clone());
+                db.execute("UPDATE _agents SET skills = ?2 WHERE name = ?1", params![cur.agent, json!(mine).to_string()]).map_err(|e| e.to_string())?;
+            }
+            Ok(json!({"saved": skill_name, "your_skills": mine}))
+        }
+        _ => Err("no such tool".to_string()),
+    }
+}
+
 fn allowed(agent: &Value, tool: &str) -> bool {
     OWN_TOOLS.contains(&tool) || agent["tools"].as_array().is_none_or(|a| a.iter().any(|t| t == tool))
 }
 
 /// The tool list of an acting employee: the app's tools on its allowlist, and its own.
-pub(crate) fn mcp_tools(db: &Connection, cur: &Current, tools: Vec<Value>) -> Vec<Value> {
+pub(crate) fn mcp_tools(contract: &Value, db: &Connection, cur: &Current, tools: Vec<Value>) -> Vec<Value> {
     let Ok(Some(agent)) = employee(db, &cur.agent) else { return vec![] };
     let mut out: Vec<Value> = tools.into_iter().filter(|t| t["name"].as_str().is_some_and(|n| allowed(&agent, n))).collect();
     out.extend(own_tools());
+    if in_chat(db, cur) {
+        out.extend(chat_tools(contract));
+    }
     out
 }
 
 /// May the acting employee call this tool? Its own tools are answered here
 /// (`Some`); for the app's tools `None` lets the call go on.
-pub(crate) fn mcp_call(db: &Connection, cur: &Current, name: &str, args: &Value) -> Option<Result<Value, String>> {
+pub(crate) fn mcp_call(contract: &Value, db: &Connection, cur: &Current, name: &str, args: &Value) -> Option<Result<Value, String>> {
     let agent = match employee(db, &cur.agent) {
         Ok(Some(a)) => a,
         _ => return Some(Err("no such employee".into())),
     };
+    if CHAT_TOOLS.contains(&name) {
+        return Some(if in_chat(db, cur) { chat_call(contract, db, cur, &agent, name, args) } else { Err(format!("`{name}` works only in a chat with your manager.")) });
+    }
     if !allowed(&agent, name) {
         return Some(Err(format!("`{name}` is not one of your tools. Ask your manager if the task needs it.")));
     }
@@ -1147,12 +1307,20 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
     }
     app.db.execute("UPDATE _agent_runs SET lease = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64 + LEASE_MS]).map_err(dberr)?;
     if p["mode"] != "api" {
-        let system = system_prompt(app, &agent)?;
+        let mut system = system_prompt(app, &agent)?;
+        let chatting = run.origin == "chat";
+        if chatting {
+            system.push_str(&chat_note(&run));
+        }
         // answers the manager gave since the command line last ran
         let mut st = app.db.prepare("SELECT id, question, answer, answered_by FROM _agent_questions WHERE run = ?1 AND answer IS NOT NULL AND delivered = 0 ORDER BY id").map_err(dberr)?;
         let answers: Vec<(String, String, String, Option<String>)> = st.query_map(params![run.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
         let mut prompt = String::new();
-        if run.session.is_none() || answers.is_empty() {
+        // in a chat, what the person said last; otherwise the task
+        let latest = run.transcript.last().filter(|m| chatting && m["role"] == "user").and_then(|m| m["text"].as_str()).map(String::from);
+        if let Some(said) = &latest {
+            prompt.push_str(said);
+        } else if run.session.is_none() || answers.is_empty() {
             prompt.push_str(&first_message(&run));
         }
         for (_, q, a, by) in &answers {
@@ -1163,13 +1331,20 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         }
         app.db.execute("UPDATE _agent_questions SET delivered = 1 WHERE run = ?1 AND answer IS NOT NULL", params![run.id]).map_err(dberr)?;
         let token = issue_token(&app.db, &run.id, &run.agent, LEASE_MS / 60_000)?;
-        return Ok(Step::Delegate { provider: p, job: json!({"run": run.id, "system": system, "prompt": prompt.trim(), "model": run.model, "token": token, "session": if answers.is_empty() { Value::Null } else { json!(run.session) }}) });
+        return Ok(Step::Delegate { provider: p, job: json!({"run": run.id, "system": system, "prompt": prompt.trim(), "model": run.model, "token": token, "session": if answers.is_empty() && !chatting { Value::Null } else { json!(run.session) }}) });
     }
     // the instructions are written once for a run and then stay as they are:
     // a conversation that only grows at its end is cheaper and keeps the model's own notes valid
-    if run.transcript.is_empty() {
-        run.transcript.push(json!({"role": "system", "text": system_prompt(app, &agent)?}));
-        run.transcript.push(json!({"role": "user", "text": first_message(&run)}));
+    if run.transcript.first().is_none_or(|m| m["role"] != "system") {
+        let mut system = system_prompt(app, &agent)?;
+        if run.origin == "chat" {
+            system.push_str(&chat_note(&run));
+        }
+        run.transcript.insert(0, json!({"role": "system", "text": system}));
+        // a chat starts with what the person said; a task with its brief
+        if run.transcript.len() == 1 {
+            run.transcript.push(json!({"role": "user", "text": first_message(&run)}));
+        }
     }
     // a restart in the middle of a step: say so instead of doing the calls again blindly
     let answered: Vec<Value> = run.transcript.iter().filter(|m| m["role"] == "tool").map(|m| m["id"].clone()).collect();
@@ -1460,6 +1635,8 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
         ("PUT", ["employees", name]) => ok(put_employee(app, actor, name, &b()?)?),
         ("DELETE", ["employees", name]) => ok(delete_employee(app, actor, name)?),
         ("POST", ["employees", name, "runs"]) => Ok((201, start_run(app, actor, name, &b()?)?)),
+        ("GET", ["employees", name, "chat"]) => ok(chat(&app.db, actor, name)?),
+        ("POST", ["employees", name, "chat"]) => ok(chat_say(app, actor, name, &b()?)?),
         ("POST", ["employees", name, "jobs"]) => Ok((201, put_job(app, actor, name, None, &b()?)?)),
         ("PUT", ["employees", name, "jobs", id]) => ok(put_job(app, actor, name, Some(id), &b()?)?),
         ("DELETE", ["employees", name, "jobs", id]) => ok(delete_job(&app.db, actor, name, id)?),

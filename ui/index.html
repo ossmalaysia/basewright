@@ -268,6 +268,7 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 @keyframes ui-dialog{from{opacity:0;transform:scale(.98)}to{opacity:1;transform:scale(1)}}@keyframes ui-sheet{from{transform:translateY(100%)}to{transform:translateY(0)}}
 /* Read list: labels above values, with contract sections. */
 .run-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.emp-tabs{margin:0 0 var(--space-4)}.emp-chat{display:flex;flex-direction:column;gap:var(--space-3);max-height:60vh;overflow:auto;margin:0 0 var(--space-4)}.emp-msg{max-width:min(46rem,85%);padding:var(--space-2) var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);align-self:flex-start}.emp-msg-mine{align-self:flex-end;background:var(--color-surface-sunken)}.emp-msg-who{font-size:var(--text-sm);color:var(--color-text-muted)}.emp-chat-form{display:flex;flex-direction:column;gap:var(--space-2)}
 .read-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--measure-read)),1fr));gap:var(--space-3) var(--space-6);margin:0 0 var(--space-3)}
 .read-item{min-width:0}.read-item-full{grid-column:1/-1}.read-label{margin-bottom:var(--space-1);color:var(--color-text-muted);font-size:var(--text-sm)}.read-value{margin:0;min-width:0;overflow-wrap:anywhere}.read-item-full .read-value{white-space:pre-wrap}
 .email-message{position:relative}
@@ -6581,7 +6582,7 @@ function employeeQuestionsCard(questions,titles,again){
 async function employeesPage(id){
  const p=screen;
  if(!canSeeEmployees()){main.replaceChildren(ui.empty({title:uiText('Digital employees'),text:uiText('Your access does not include digital employees.')}));return}
- if(id){const[name,run]=id.split('/');return run?employeeRunPage(p,name,run):employeePage(p,name)}
+ if(id){const[name,run]=id.split('/');return run&&!['chat','memory'].includes(run)?employeeRunPage(p,name,run):employeePage(p,name,run||'overview')}
  const o=await api('GET','/agents');if(!p.active())return;
  const again=()=>{if(p.active())employeesPage()},admin=o.admin,titles=Object.fromEntries(o.employees.map(e=>[e.name,e.title]));
  const add=admin?ui.button({label:'Add employee',kind:'primary',icon:'plus',disabled:!o.available||!o.providers.length,onClick:async()=>{const made=await employeeDialog(o);if(made)go(empHref(made.name))}}):null;
@@ -6612,10 +6613,10 @@ async function employeesPage(id){
  main.replaceChildren(...parts.filter(Boolean));
 }
 
-async function employeePage(p,name){
+async function employeePage(p,name,tab='overview'){
  const base='/agents/employees/'+encodeURIComponent(name);
  const[a,o]=await Promise.all([api('GET',base),api('GET','/agents')]);if(!p.active())return;
- const again=()=>{if(p.active())employeePage(p,name)},admin=o.admin,fail=e=>ui.toast(e.message,{tone:'danger'});
+ const again=()=>{if(p.active())employeePage(p,name,tab)},admin=o.admin,fail=e=>ui.toast(e.message,{tone:'danger'});
  const hand=ui.button({label:'Hand over a task',kind:'primary',disabled:!a.enabled||!o.available,onClick:async()=>{
   const task=empText('What do you want done?','',{rows:5,required:true});
   const made=await empForm({title:uiText('Hand over a task'),saveLabel:'Hand over',fields:[task],save:()=>api('POST',base+'/runs',{task:task.control.value})});
@@ -6632,7 +6633,7 @@ async function employeePage(p,name){
   empty:ui.el('p','field-hint',uiText('No jobs yet. A job starts the employee by itself: when a record is added or changed, or on a schedule.')),
   cell:(r,c)=>c.key==='starts'?(r.kind==='watch'?etitle(r.entity)+' '+uiText(r.event==='changed'?'changed':'added'):uiText('Every')+' '+r.every_minutes+' min'):c.key==='enabled'?ui.chip({label:uiText(r.enabled?'On':'Off'),tone:r.enabled?'success':'neutral',dot:true}):c.key==='task'?(r.task.length>60?r.task.slice(0,60)+'…':r.task):c.key==='actions'?empActions([ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await employeeJobDialog(o,name,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this job?'),message:r.title,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE',base+'/jobs/'+encodeURIComponent(r.id));again()}catch(e){fail(e)}}})]):r[c.key]});
  const jobsCard=ui.card({title:uiText('Jobs'),actions:admin?[ui.button({label:'Add job',size:'sm',icon:'plus',onClick:async()=>{if(await employeeJobDialog(o,name))again()}})]:[],body:jobs.el});
- const runs=ui.table({cardsOnPhone:true,columns:[['task','Task'],['status','Status'],['origin','Started by'],['created_at','When'],['cost','Cost']].map(([key,title])=>({key,title:uiText(title)})),rows:a.runs,onRowHref:r=>empHref(name,r.id),
+ const runs=ui.table({cardsOnPhone:true,columns:[['task','Task'],['status','Status'],['origin','Started by'],['created_at','When'],['cost','Cost']].map(([key,title])=>({key,title:uiText(title)})),rows:a.runs.filter(r=>r.origin!=='chat'),onRowHref:r=>empHref(name,r.id),
   empty:ui.el('p','field-hint',uiText('Nothing yet. Hand over a task to see it work.')),
   cell:(r,c)=>c.key==='task'?(r.task.length>90?r.task.slice(0,90)+'…':r.task):c.key==='status'?empRunChip(r.status):c.key==='origin'?(r.origin==='task'?r.requested_by:uiText('Job')):c.key==='created_at'?ago(r.created_at):empUsd(r.cost)});
  const SOURCE={manager:'From its manager',feedback:'Feedback',answer:'An answer',agent:'Noted by itself'};
@@ -6641,7 +6642,38 @@ async function employeePage(p,name){
   cell:(r,c)=>c.key==='fact'?[ui.el('b','',r.subject),': ',r.fact]:c.key==='source'?uiText(SOURCE[r.source]||r.source):c.key==='created_at'?ago(r.created_at):ui.button({label:'Forget',size:'sm',kind:'ghost',onClick:async()=>{try{await api('DELETE',base+'/memory/'+encodeURIComponent(r.id));again()}catch(e){fail(e)}}})});
  const teach=ui.button({label:'Teach it something',size:'sm',icon:'plus',onClick:async()=>{const subject=empText('About','',{placeholder:uiText('Quotes')}),fact=empText('What it should know','',{rows:3,required:true});
   if(await empForm({title:'Teach it something',fields:[subject,fact],save:()=>api('POST',base+'/memory',{subject:subject.control.value.trim()||undefined,fact:fact.control.value})}))again()}});
- main.replaceChildren(...[bar,employeeQuestionsCard(a.questions,{[name]:a.title},again),about,ui.card({title:uiText('Recent work'),body:runs.el}),jobsCard,ui.card({title:uiText('Memory'),actions:[teach],body:memory.el})].filter(Boolean));
+ const tabs=ui.segmented({label:uiText('Employee'),options:[['overview',uiText('Overview')],['chat',uiText('Chat')],['memory',uiText('Memory')]],value:tab,onChange:v=>go(empHref(name)+(v==='overview'?'':'/'+v))});
+ const memoryCard=ui.card({title:uiText('Memory'),actions:[teach],body:memory.el});
+ const body=tab==='chat'?[employeeChat(p,name,a)]:tab==='memory'?[memoryCard]:[employeeQuestionsCard(a.questions,{[name]:a.title},again),about,ui.card({title:uiText('Recent work'),body:runs.el}),jobsCard];
+ main.replaceChildren(...[bar,ui.el('div','emp-tabs',tabs),...body].filter(Boolean));
+}
+// A chat between the signed-in person and one employee. What the person teaches it is saved by the employee with `remember`.
+function employeeChat(p,name,a){
+ const base='/agents/employees/'+encodeURIComponent(name)+'/chat',list=ui.el('div','emp-chat',[],{role:'log','aria-live':'polite'}),errors=ui.el('div',''),error=ui.formError(errors);
+ const box=ui.textarea({rows:2}),send=ui.button({label:'Send',kind:'primary',type:'submit'}),fresh=ui.button({label:'New conversation',kind:'ghost'}),stop=ui.button({label:'Stop',kind:'ghost'});
+ box.setAttribute('aria-label',uiText('Message'));box.placeholder=uiText('Ask it something, or tell it how you want things done');
+ const form=$('form');form.className='emp-chat-form';form.append(box,ui.el('div','toolbar-actions',[fresh,stop,send]));
+ let known=null,timer,state={};
+ const bubble=(who,text,mine)=>ui.el('div','emp-msg'+(mine?' emp-msg-mine':''),[ui.el('div','emp-msg-who',who),ui.el('div','run-text',text)]);
+ const paint=c=>{state=c;const busy=['queued','running'].includes(c.status);
+  const rows=c.messages.map(m=>bubble(m.role==='assistant'?a.title:uiText('You'),m.text,m.role!=='assistant'));
+  for(const q of c.questions)rows.push(bubble(a.title,q.question,false));
+  if(busy)rows.push(ui.el('p','field-hint',a.title+' '+uiText('is replying…')));
+  if(c.problem)rows.push(ui.banner({tone:'warning',text:c.problem}));
+  if(!rows.length)rows.push(ui.el('p','field-hint',uiText('Nothing said yet. It answers from the app’s data through its role, and remembers what you teach it.')));
+  list.replaceChildren(...rows);list.scrollTop=list.scrollHeight;
+  send.disabled=busy||!a.enabled;stop.hidden=!busy;fresh.hidden=!c.run||busy;
+  // what it learned since the last look
+  const ids=c.memory.map(m=>m.id);if(known)for(const m of c.memory)if(!known.includes(m.id))ui.toast(uiText('Saved to its memory')+': '+m.fact,{action:{label:'Memory',href:empHref(name)+'/memory'},timeout:8000});known=ids;
+  clearTimeout(timer);if(busy)timer=setTimeout(load,2000)};
+ const load=async()=>{if(!p.active()||!list.isConnected)return;try{paint(await api('GET',base))}catch(e){error.set(e.message)}};
+ const say=extra=>ui.busy(send,async()=>{const message=box.value.trim();if(!message)return;error.clear();try{paint(await api('POST',base,{message,...extra}));box.value=''}catch(e){error.set(e.message)}});
+ form.onsubmit=e=>{e.preventDefault();say({})};
+ box.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();say({})}};
+ fresh.onclick=()=>{if(box.value.trim())say({new:true});else{ui.toast(uiText('Write the first message of the new conversation, then press New conversation.'));box.focus()}};
+ stop.onclick=()=>ui.busy(stop,async()=>{try{await api('POST','/agents/runs/'+encodeURIComponent(state.run)+'/stop',{});await load()}catch(e){error.set(e.message)}});
+ setTimeout(load,0);
+ return ui.card({title:uiText('Chat with')+' '+a.title,body:[list,errors,form,ui.el('p','field-hint',uiText('When you correct it or tell it a preference here, it saves that to its memory and uses it in every later task.'))]});
 }
 
 async function employeeRunPage(p,name,id){

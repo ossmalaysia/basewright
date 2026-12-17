@@ -742,14 +742,14 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
         "ping" => ok(json!({})),
         // a digital employee sees the tools on its allowlist and its own (agents.rs)
         "tools/list" => ok(json!({ "tools": match &employee {
-            Some(cur) => crate::agents::mcp_tools(&app.db, cur, tools(actor, &app.contract)),
+            Some(cur) => crate::agents::mcp_tools(&app.contract, &app.db, cur, tools(actor, &app.contract)),
             None => tools(actor, &app.contract),
         } })),
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             if let Some(cur) = &employee {
-                if let Some(own) = crate::agents::mcp_call(&app.db, cur, name, &args) {
+                if let Some(own) = crate::agents::mcp_call(&app.contract, &app.db, cur, name, &args) {
                     crate::agents::log_call(&app.db, cur, name, &args, own.is_ok(), own.as_ref().err().map_or("", |e| e));
                     return match own {
                         Ok(v) => ok(json!({ "content": [{ "type": "text", "text": v.to_string() }], "isError": false })),
