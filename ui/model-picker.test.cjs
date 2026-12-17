@@ -6,8 +6,11 @@ const {section} = require('./record-test-support.cjs');
 function el(tag, _, children = [], attrs = {}) {
   return {
     tag, children: [children].flat().filter(c => c != null), ...attrs,
+    getAttribute(name) { return this[name] ?? null; },
     setAttribute(name, value) { this[name] = value; },
+    querySelector(tag) { return this.children.find(child => child.tag === tag) ?? null; },
     append(...items) { this.children.push(...items); },
+    prepend(...items) { this.children.unshift(...items); },
     replaceChildren(...items) { this.children = items; },
   };
 }
@@ -16,12 +19,12 @@ function dialogs(api) {
   let id = 0;
   const ui = {
     el,
-    input: ({value}) => el('input', '', [], {type: 'text', value}),
+    input: ({type = 'text', value = ''}) => el('input', '', [], {type, value}),
     textarea: ({value}) => el('textarea', '', [], {value}),
     select: ({value}) => el('select', '', [], {value}),
     field: ({label, hint, control}) => {
       control.id = 'field-' + (++id);
-      return {label, hint, control, el: el('div', '', control)};
+      return {label, hint, control, el: el('div', '', [el('label', '', label), control])};
     },
   };
   const ctx = vm.createContext({api, ui, uiText: text => text, me: {actor: 'owner'}});
@@ -33,7 +36,7 @@ const field = (dialog, label) => dialog.fields.find(f => f?.label === label);
 const listOf = model => model.el.children.find(el => el.tag === 'datalist');
 const statusOf = model => model.hint.find(el => el?.role === 'status');
 const providers = [{name: 'first', mode: 'api'}, {name: 'second', mode: 'api'}, {name: 'third', mode: 'codex'}];
-const overview = {people: ['owner'], providers, roles: [], skills: []};
+const overview = {people: ['owner'], employees: [], providers, roles: [], skills: []};
 
 test('employee suggestions follow the provider and a typed model is saved', async () => {
   let resolveFirst;

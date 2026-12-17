@@ -276,6 +276,12 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 /* Read list: labels above values, with contract sections. */
 .run-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .emp-tabs{margin:0 0 var(--space-4)}.emp-chat{display:flex;flex-direction:column;gap:var(--space-3);max-height:60vh;overflow:auto;margin:0 0 var(--space-4)}.emp-msg{max-width:min(46rem,85%);padding:var(--space-2) var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);align-self:flex-start}.emp-msg-mine{align-self:flex-end;background:var(--color-surface-sunken)}.emp-msg-who{font-size:var(--text-sm);color:var(--color-text-muted)}.emp-chat-form{display:flex;flex-direction:column;gap:var(--space-2)}
+.skill-filters,.skill-chips,.emp-account-preview{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.skill-filters .segmented{max-width:100%;flex-wrap:wrap}.skill-filters .btn,.skill-chips .btn{height:auto;white-space:normal;overflow-wrap:anywhere}
+.skill-chips .chip[data-ui]{max-width:100%;height:auto;min-height:var(--size-chip-h);white-space:normal;overflow-wrap:anywhere;flex-wrap:wrap}.skill-chips .btn-icon{flex:none}
+.skill-matches{max-height:12rem;overflow:auto;margin:0;padding:var(--space-1);list-style:none;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm)}
+.skill-matches .menu-item{display:block;width:100%;padding-block:var(--space-1);overflow-wrap:anywhere;cursor:pointer}.skill-matches .menu-item:hover{background:var(--color-surface-sunken)}
+.skill-matches .field-hint{display:block}.emp-account-preview{overflow-wrap:anywhere}.emp-account-preview .link{padding:0;border:0;background:transparent;font-size:inherit;cursor:pointer}
 .read-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--measure-read)),1fr));gap:var(--space-3) var(--space-6);margin:0 0 var(--space-3)}
 .read-item{min-width:0}.read-item-full{grid-column:1/-1}.read-label{margin-bottom:var(--space-1);color:var(--color-text-muted);font-size:var(--text-sm)}.read-value{margin:0;min-width:0;overflow-wrap:anywhere}.read-item-full .read-value{white-space:pre-wrap}
 .email-message{position:relative}
@@ -6868,15 +6874,128 @@ function empChecks(label,names,chosen,hint,labelOf=n=>n){
  const boxes=names.map(n=>ui.checkbox({label:labelOf(n),checked:chosen.includes(n)}));
  const el=ui.el('fieldset','field',[ui.el('legend','field-label',uiText(label)),hint?ui.el('p','field-hint',uiText(hint)):null,ui.el('div','field-stack',boxes.length?boxes:ui.el('p','field-hint',uiText('None yet.')))]);
  return{el,value:()=>names.filter((n,i)=>boxes[i].control.checked)}}
-function empForm({title,fields,save,saveLabel='Save',size='md'}){
+function empForm({title,fields,save,validate,onError,saveLabel='Save',size='md'}){
  const form=$('form'),errors=ui.el('div',''),error=ui.formError(errors);
  const ok=ui.button({label:saveLabel,kind:'primary',type:'submit'}),cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)});
  const d=ui.dialog({title:uiText(title),body:[errors,ui.el('div','field-stack',fields.filter(Boolean).map(f=>f.el||f))],actions:[cancel,ok],form,size});
- form.onsubmit=e=>{e.preventDefault();error.clear();ui.busy(ok,async()=>{try{d.close((await save())??true)}catch(x){error.set(uiText(x.message))}})};
+ form.onsubmit=e=>{e.preventDefault();error.clear();if(validate&&!validate())return;return ui.busy(ok,async()=>{try{d.close((await save())??true)}catch(x){if(!onError?.(x))error.set(uiText(x.message))}})};
  return d.result}
 const empText=(label,value,o={})=>{const control=o.rows?ui.textarea({value:value??'',rows:o.rows}):ui.input({value:value??'',type:o.type||'text',placeholder:o.placeholder,autocomplete:'off'});if(o.type==='number'){control.min=o.min??0;control.step=o.step||'1'}return ui.field({label:uiText(label),hint:o.hint&&uiText(o.hint),required:!!o.required,control})};
 const empPick=(label,options,value,o={})=>ui.field({label:uiText(label),hint:o.hint&&uiText(o.hint),control:ui.select({options,value})});
 
+function skillHasLinks(skills){return skills.some(s=>Object.hasOwn(s,'replaces'))}
+function skillNameVersion(name){
+ const match=/^(.+)-v(\d+)$/.exec(name);
+ return match?[match[1],BigInt(match[2])]:[name,1n];
+}
+function skillLatest(skills,linked=skillHasLinks(skills)){
+ if(linked){
+  const replaced=new Set(skills.filter(s=>s.replaces!=null&&s.replaces!==s.id).map(s=>s.replaces));
+  return skills.filter(s=>!replaced.has(s.id));
+ }
+ const latest=new Map();
+ for(const skill of skills){
+  const[stem,version]=skillNameVersion(skill.name),current=latest.get(stem);
+  if(!current||version>current.version)latest.set(stem,{skill,version});
+ }
+ const chosen=new Set([...latest.values()].map(x=>x.skill));
+ return skills.filter(s=>chosen.has(s));
+}
+function skillDefaultStatus(skills){
+ const states=new Set(skills.filter(s=>s.live).map(s=>s.status));
+ return states.size===1?[...states][0]??null:null;
+}
+function skillView(skills,{status=null,latest=true,page=1,size=10}={}){
+ let matches=status===null?skills:skills.filter(s=>s.status===status);
+ if(latest)matches=skillLatest(matches,skillHasLinks(skills));
+ const offset=(Math.max(1,Math.min(page,Math.ceil(matches.length/size)))-1)*size;
+ return{rows:matches.slice(offset,offset+size),offset,total:matches.length};
+}
+function skillPickerOptions(skills){
+ const linked=skillHasLinks(skills),offered=skillLatest(skills.filter(s=>s.live),linked);
+ const byName=new Map(skills.map(s=>[s.name,s])),available=new Set(offered.map(s=>s.name));
+ const newer=new Map();
+ if(linked){
+  const byId=new Map(skills.map(s=>[s.id,s]));
+  for(const skill of offered){
+   const seen=new Set([skill.id]);
+   for(let id=skill.replaces;id!=null&&!seen.has(id);id=byId.get(id)?.replaces){
+    seen.add(id);
+    if(!newer.has(id))newer.set(id,skill.name);
+   }
+  }
+ }else{
+  for(const skill of offered){
+   const[stem,version]=skillNameVersion(skill.name);
+   newer.set(stem,{name:skill.name,version});
+  }
+ }
+ const assignment=name=>{
+  if(available.has(name))return{hint:null,suggestion:null};
+  const skill=byName.get(name);
+  let suggestion=null;
+  if(linked)suggestion=newer.get(skill?.id);
+  else{
+   const[stem,version]=skillNameVersion(name),next=newer.get(stem);
+   if(next?.version>version)suggestion=next.name;
+  }
+  // a skill with a newer live version reads as an older version, whatever its own status
+  let hint='not found';
+  if(skill)hint=skill.live||suggestion?'older version':'not published';
+  return{hint,suggestion:suggestion??null};
+ };
+ return{offered,assignment};
+}
+function empSkillPicker(skills,assigned){
+ const{offered,assignment}=skillPickerOptions(skills);
+ let chosen=[...assigned];
+ const search=ui.input({type:'search',autocomplete:'off'}),field=ui.field({label:uiText('Search skills'),control:search});
+ const chips=ui.el('div','skill-chips'),matches=ui.el('ul','skill-matches',[],{'aria-label':uiText('Matching skills')}),empty=ui.el('p','field-hint',uiText('No matching skills.'),{role:'status'});
+ const add=name=>{chosen.push(name);paint();search.focus()};
+ const paintMatches=()=>{
+  const query=search.value.trim().toLowerCase();
+  const found=offered.filter(s=>!chosen.includes(s.name)&&(s.name.toLowerCase().includes(query)||s.description.toLowerCase().includes(query)));
+  matches.replaceChildren(...found.map(s=>{
+   const button=ui.el('button','menu-item',[s.name,s.description?ui.el('span','field-hint',s.description):null],{type:'button'});
+   button.onclick=()=>add(s.name);
+   return ui.el('li','',button);
+  }));
+  const none=found.length===0;matches.hidden=none;empty.hidden=!none;
+ };
+ const replace=(i,name)=>{
+  if(name&&!chosen.includes(name))chosen[i]=name;
+  else chosen.splice(i,1);
+  paint();search.focus();
+ };
+ const paint=()=>{
+  chips.replaceChildren(...chosen.map((name,i)=>{
+   const{hint,suggestion}=assignment(name);
+   const chip=ui.chip({label:ui.el('span','',[name,hint?ui.el('span','field-hint',[' (',uiText(hint),')']):null])});
+   if(suggestion)chip.append(ui.button({label:uiText('Use {name}',suggestion),kind:'ghost',size:'sm',onClick:()=>replace(i,suggestion)}));
+   chip.append(ui.iconButton({icon:'close',label:uiText('Remove {name}',name),onClick:()=>replace(i)}));
+   return chip;
+  }));
+  chips.hidden=!chosen.length;
+  paintMatches();
+ };
+ search.oninput=paintMatches;
+ search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();matches.querySelector('button')?.click()}};
+ paint();
+ return{el:ui.el('fieldset','field',[ui.el('legend','field-label',uiText('Skills')),chips,field.el,matches,empty]),value:()=>[...chosen]};
+}
+
+function empAccountId(text){
+ const id=text.toLowerCase().replace(/[^a-z0-9._-]+/g,'-');
+ let start=0,end=id.length;
+ while(id[start]==='-')start++;
+ while(end>start&&id[end-1]==='-')end--;
+ return id.slice(start,Math.min(end,start+64));
+}
+function empAccountError(name,id,taken){
+ if(!name.trim())return 'Enter a name';
+ if(!id||id.length>64||/[^A-Za-z0-9._-]/.test(id))return 'Account id: use 1-64 letters, numbers, - _ or . (no spaces)';
+ return taken.has(id)?'That account id is already taken':null;
+}
 function empModel(value,{suggestions=true,showDefault=false}={}){
  const control=ui.input({value:value??'',autocomplete:'off'});
  const defaultHint=showDefault?ui.el('span',''):null;
@@ -6929,8 +7048,24 @@ function providerDialog(o,old){
 
 
 function employeeDialog(o,old){
- const name=old?null:empText('Account name','',{required:true,hint:'Its account, such as owner-pm. Nobody can sign in to it.'});
- const title=empText('Job title',old?.title,{placeholder:'Owner PM'});
+ const name=old?null:empText('Name','',{required:true}),title=empText('Job title',old?.title);
+ const account=ui.field({label:uiText('Account id'),control:ui.input({value:old?.name??'',readOnly:!!old,autocomplete:'off',autocapitalize:'none',spellcheck:false})});
+ if(name){
+  name.control.required=false; // Show the inline error on submit.
+  const label=account.el.querySelector('label');
+  label.hidden=account.control.hidden=true;
+  const preview=ui.el('span','',[],{id:name.control.id+'-account'});
+  const edit=ui.el('button','link',uiText('Edit'),{type:'button','aria-expanded':false,'aria-controls':account.control.id});
+  const hint=ui.el('div','field-hint emp-account-preview',[preview,edit]),described=name.control.getAttribute('aria-describedby');
+  const paint=()=>{const id=empAccountId(name.control.value);account.control.value=id;preview.textContent=uiText('Account id: {name}',id||'—')};
+  edit.onclick=()=>{label.hidden=account.control.hidden=false;hint.hidden=true;name.control.setAttribute('aria-describedby',described);account.control.focus()};
+  name.control.oninput=()=>{name.setError(null);if(account.control.hidden){account.setError(null);paint()}};
+  account.control.oninput=()=>account.setError(null);
+  name.control.setAttribute('aria-describedby',[described,preview.id,account.control.getAttribute('aria-describedby')].join(' '));
+  account.el.prepend(hint);
+  paint();
+ }
+ title.control.oninput=()=>title.setError(null);
  const manager=empPick('Manager',o.people.map(n=>[n,n]),old?.manager||me.actor,{hint:'The person it asks when unsure, and who reviews its work.'});
  const provider=empPick('Model provider',o.providers.map(p=>[p.name,(p.title||p.name)+' · '+EMP_MODE[p.mode]]),old?.provider||o.providers[0]?.name);
  const model=empModel(old?.model,{showDefault:true});
@@ -6938,14 +7073,26 @@ function employeeDialog(o,old){
  const roles=empChecks('Roles',o.roles.map(r=>r.name),old?.roles||[],'It can do only what these roles allow, like any person with them.',n=>o.roles.find(r=>r.name===n)?.title||n);
  const instructions=empText('Instructions',old?.instructions,{rows:5,hint:'What the job is and how you want it done.'});
  const mustAsk=empText('Always ask first',old?.must_ask,{rows:2,hint:'Things it must ask its manager about before doing, such as giving a discount.'});
- const skills=empChecks('Skills',o.skills.map(s=>s.name),old?.skills||[]);
+ const skills=empSkillPicker(o.skills,old?.skills||[]);
  const tools=old?.available_tools?empChecks('Tools',old.available_tools,old.tools||old.available_tools,'Untick what it should not use. It always keeps ask_manager, remember, forget and load_skill.'):null;
  const steps=empText('Steps per task',old?.max_steps??20,{type:'number',min:1,hint:'It stops and tells its manager when a task needs more.'});
  const tokens=empText('Tokens per month',old?.monthly_tokens||'',{type:'number',hint:'Empty for no limit.'}),budget=empText('Budget per month (US$)',old?.monthly_budget||'',{type:'number',step:'any',hint:'Empty for no limit. New work waits once the month’s spend reaches it.'});
- return empForm({title:old?'Edit employee':'Add employee',size:'lg',fields:[name,title,manager,provider,model,roles,instructions,mustAsk,skills,tools,steps,tokens,budget],save:()=>{
-  const b={title:title.control.value.trim(),manager:manager.control.value,provider:provider.control.value,model:model.control.value.trim(),roles:roles.value(),instructions:instructions.control.value,must_ask:mustAsk.control.value,skills:skills.value(),max_steps:Number(steps.control.value)||20,monthly_tokens:Number(tokens.control.value)||0,monthly_budget:Number(budget.control.value)||0};
+ const taken=new Set([...o.people,...o.employees.map(e=>e.name)]);
+ const fieldError=(field,message,focus=field.control)=>{field.setError(uiText(message));focus.focus();return true};
+ const accountError=message=>fieldError(account,message,account.control.hidden?name.control:account.control);
+ return empForm({title:old?'Edit employee':'Add employee',size:'lg',fields:[name||title,account,name?title:null,manager,provider,model,roles,instructions,mustAsk,skills,tools,steps,tokens,budget],validate:()=>{
+  if(old)return true;
+  name.setError(null);account.setError(null);
+  const message=empAccountError(name.control.value,account.control.value,taken);
+  if(message){if(name.control.value.trim())accountError(message);else fieldError(name,message)}
+  return !message;
+ },onError:e=>{
+  if(e.err?.code==='invalid_name'||e.err?.code==='name_taken'||e.err?.field==='name')return accountError(e.message);
+  if(e.err?.field==='title')return fieldError(title.control.value.trim()||old?title:name,e.message);
+ },save:()=>{
+  const b={title:title.control.value.trim()||name?.control.value.trim()||'',manager:manager.control.value,provider:provider.control.value,model:model.control.value.trim(),roles:roles.value(),instructions:instructions.control.value,must_ask:mustAsk.control.value,skills:skills.value(),max_steps:Number(steps.control.value)||20,monthly_tokens:Number(tokens.control.value)||0,monthly_budget:Number(budget.control.value)||0};
   if(tools){const chosen=tools.value();b.tools=chosen.length===old.available_tools.length?null:chosen}
-  return api('PUT','/agents/employees/'+encodeURIComponent(old?old.name:name.control.value.trim()),b)}})}
+  return api('PUT','/agents/employees/'+encodeURIComponent(account.control.value),b)}})}
 
 function employeeJobDialog(o,agent,old){
  const title=empText('Title',old?.title),kind=empPick('Starts',[['watch','When a record is added or changed'],['schedule','On a schedule']],old?.kind||'watch');
@@ -6967,6 +7114,44 @@ function employeeQuestionsCard(questions,titles,again){
  return ui.card({title:[uiText('Waiting for your answer'),' ',ui.counter(questions.length,{tone:'accent'})],body:questions.map(q=>ui.el('div','read-item',[
   ui.el('dt','read-label',[titles[q.agent]||q.agent,' · ',ago(q.asked_at)]),ui.el('dd','read-value',q.question),
   empActions([ui.button({label:'Answer',kind:'primary',size:'sm',onClick:async()=>{if(await employeeAnswerDialog(q,titles[q.agent]))again()}}),ui.button({label:'Open the task',kind:'ghost',size:'sm',href:empHref(q.agent,q.run)})])]))})}
+
+function employeeSkillsCard(o){
+ const states=o.skill_states||[],size=10;
+ const labels=new Map(states.map(({value,label})=>[value,uiText(label===value?humanEnum(value):label)]));
+ const skillAt=o.skill_entity?'#/'+encodeURIComponent(o.skill_entity):null;
+ let status=skillDefaultStatus(o.skills),latest=true,page=1;
+ const filters=ui.el('div','toolbar skill-filters'),paging=ui.el('div','');
+ // segmented keeps values in dataset (strings), so "All" is the sentinel 'all', never null
+ if(states.length)filters.append(ui.segmented({label:uiText('Skill status'),options:[['all',uiText('All')],...labels],value:status??'all',onChange:v=>{status=v==='all'?null:v;page=1;paint()}}));
+ const toggle=ui.checkbox({label:uiText('Latest version only'),checked:latest});
+ toggle.control.onchange=()=>{latest=toggle.control.checked;page=1;paint()};
+ filters.append(toggle);
+ let empty;
+ if(!skillAt)empty='This app keeps no skill records yet. Add an entity with `skills: { name, description, body }` to the contract, and its records become the skills employees and other AI agents use.';
+ else if(o.skills.length)empty='No skills match this filter.';
+ else empty='A skill is a set of instructions an employee opens when a task needs it, such as how to write a quote.';
+ const table=ui.table({cardsOnPhone:true,columns:[['name','Skill'],['description','When to use it'],['status','Status']].map(([key,title])=>({key,title:uiText(title)})),
+  empty:ui.el('p','field-hint',uiText(empty)),
+  cell:(r,c)=>{
+   if(c.key==='name')return skillAt?ui.link({href:skillAt+'/'+encodeURIComponent(r.id),label:r.name}):r.name;
+   if(c.key==='status')return ui.chip({label:labels.get(r.status)??uiText(r.status??(r.live?'Live':'Not published')),tone:r.live?'success':'neutral',dot:true});
+   return r[c.key];
+  }});
+ const turn=delta=>{
+  page+=delta;paint();
+  const[prev,next]=paging.querySelectorAll('button');
+  let target=delta<0?prev:next;
+  if(target?.disabled)target=delta<0?next:prev;
+  target?.focus();
+ };
+ function paint(){
+  const{rows,offset,total}=skillView(o.skills,{status,latest,page,size});
+  table.setRows(rows);
+  paging.replaceChildren(...(total>size?[ui.pager({offset,count:rows.length,total,pageSize:size,onPrev:()=>turn(-1),onNext:()=>turn(1)})]:[]));
+ }
+ paint();
+ return ui.card({title:uiText('Skills'),actions:skillAt?[ui.button({label:uiText('Add skill'),size:'sm',icon:'plus',href:skillAt+'/new'})]:[],body:[skillAt?filters:null,table.el,paging]});
+}
 
 async function employeesPage(id){
  const p=screen;
@@ -7000,11 +7185,7 @@ async function employeesPage(id){
      return empActions([check,ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await providerDialog(o,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this model provider?'),message:r.title||r.name,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE','/agents/providers/'+encodeURIComponent(r.name));again()}catch(e){ui.toast(uiText(e.message),{tone:'danger'})}}})])}
     return r[c.key]||'—'}});
   parts.push(ui.card({title:uiText('Model providers'),actions:[ui.button({label:'Add provider',size:'sm',icon:'plus',disabled:!o.available,onClick:async()=>{if(await providerDialog(o))again()}})],body:providers.el}));
-  const skillAt=o.skill_entity?'#/'+encodeURIComponent(o.skill_entity):null;
-  const skills=ui.table({cardsOnPhone:true,columns:[['name','Skill'],['description','When to use it']].map(([key,title])=>({key,title:uiText(title)})),rows:o.skills,
-   empty:ui.el('p','field-hint',uiText(skillAt?'A skill is a set of instructions an employee opens when a task needs it, such as how to write a quote.':'This app keeps no skill records yet. Add an entity with `skills: { name, description, body }` to the contract, and its records become the skills employees and other AI agents use.')),
-   cell:(r,c)=>c.key==='name'?ui.link({href:skillAt+'/'+encodeURIComponent(r.id),label:r.name}):r[c.key]});
-  parts.push(ui.card({title:uiText('Skills'),actions:skillAt?[ui.button({label:'Add skill',size:'sm',icon:'plus',href:skillAt+'/new'})]:[],body:skills.el}));
+  parts.push(employeeSkillsCard(o));
  }
  main.replaceChildren(...parts.filter(Boolean));
 }
