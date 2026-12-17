@@ -1352,3 +1352,17 @@ fn ui_summaries_use_views_and_record_lists_only() {
     assert_eq!(page.matches(".style.").count(), 1);
     assert!(page.contains(".style.setProperty('--share',"));
 }
+
+#[test]
+fn ui_spreadsheet_attachments_open_in_the_sheet_viewer_without_a_library() {
+    // a spreadsheet link (an email attachment, a file field, the Files page) opens the sheet viewer
+    assert!(UI.contains("else if(isSheet(x)){e.preventDefault();viewSheet(url,x.name,x.size,x.mime)}"));
+    // read in the page: the browser's own unzip and XML parser, no DOCTYPE, capped sizes
+    assert!(UI.contains("new DecompressionStream('deflate-raw')") && UI.contains("if(/<!DOCTYPE/i.test(s))throw sheetUnreadable()"));
+    assert!(UI.contains("const SHEET_MAX=20*1024*1024,SHEET_UNZIPPED=200*1024*1024"));
+    // its helpers keep their own names: a second `colName` would replace the list column titles
+    assert_eq!(UI.matches("function colName(").count(), 1);
+    // number formats, CSV and the zip reader are checked by `node --test ui/sheet-view.test.cjs`
+    let test = include_str!("../../../ui/sheet-view.test.cjs");
+    assert!(test.contains("numbers show as their format does"));
+}
