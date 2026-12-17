@@ -20,6 +20,11 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str], read_only: bool
     })
 }
 
+/// The names of the tools this caller is offered.
+pub(crate) fn tool_names(actor: &Actor, contract: &Value) -> Vec<String> {
+    tools(actor, contract).iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()
+}
+
 fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
     let scope = actor.scope;
     // records of a connector entity come from its connector: no create or delete here
@@ -690,6 +695,21 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
     Ok(out)
 }
 
+/// One tool call, answered as an MCP result.
+fn handle_call(app: &mut App, actor: &Actor, name: &str, args: &Value, write_gate: Option<WriteGate<'_>>, ok: &dyn Fn(Value) -> Option<Value>) -> Option<Value> {
+    if matches!(name, "read_file" | "get_document" | "workspace_html_document") {
+        let got = if name == "read_file" { read_file(app, actor, args) } else { get_document(app, actor, args, name == "get_document") };
+        return match got {
+            Ok(content) => ok(json!({ "content": content, "isError": false })),
+            Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+        };
+    }
+    match call(app, actor, name, args, write_gate) {
+        Ok(v) => ok(apps::result(app, actor, name, args, v)),
+        Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+    }
+}
+
 /// Handle one JSON-RPC message. `None` = notification, nothing to send back.
 pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
     handle_with_write_gate(app, actor, msg, None)
@@ -705,6 +725,7 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
         _ => return None, // notifications (e.g. notifications/initialized) and responses
     };
     let ok = |result: Value| Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+    let employee = crate::agents::current();
     let err = |code: i64, message: &str| Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}));
     match method {
         "initialize" => {
@@ -719,24 +740,48 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
             }))
         }
         "ping" => ok(json!({})),
-        "tools/list" => ok(json!({ "tools": tools(actor, &app.contract) })),
+        // a digital employee sees the tools on its allowlist and its own (agents.rs)
+        "tools/list" => ok(json!({ "tools": match &employee {
+            Some(cur) => crate::agents::mcp_tools(&app.contract, &app.db, cur, tools(actor, &app.contract)),
+            None => tools(actor, &app.contract),
+        } })),
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            // an employee's save_skill is a write to the app's skill records, as its own account
+            if let Some(cur) = employee.as_ref().filter(|_| name == "save_skill") {
+                let answer = match crate::agents::skill_write(&app.contract, &app.db, cur, &args) {
+                    Ok((tool, record)) => handle_call(app, actor, tool, &record, write_gate, &ok),
+                    Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                };
+                let failed = answer.as_ref().is_none_or(|a| a["result"]["isError"] == true);
+                let note = if failed { answer.as_ref().and_then(|a| a["result"]["content"][0]["text"].as_str()).unwrap_or("") } else { "" };
+                if !failed {
+                    crate::agents::skill_saved(&app.db, cur, args["name"].as_str().unwrap_or("").trim());
+                }
+                crate::agents::log_call(&app.db, cur, name, &args, !failed, note);
+                return answer;
+            }
+            if let Some(cur) = &employee {
+                if let Some(own) = crate::agents::mcp_call(&app.contract, &app.db, cur, name, &args) {
+                    crate::agents::log_call(&app.db, cur, name, &args, own.is_ok(), own.as_ref().err().map_or("", |e| e));
+                    return match own {
+                        Ok(v) => ok(json!({ "content": [{ "type": "text", "text": v.to_string() }], "isError": false })),
+                        Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                    };
+                }
+            }
             if !tools(actor, &app.contract).iter().any(|t| t["name"] == name) {
                 return err(-32602, &format!("unknown tool `{}`", name));
             }
-            let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            if matches!(name, "read_file" | "get_document" | "workspace_html_document") {
-                let got = if name == "read_file" { read_file(app, actor, &args) } else { get_document(app, actor, &args, name == "get_document") };
-                return match got {
-                    Ok(content) => ok(json!({ "content": content, "isError": false })),
-                    Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
-                };
+            if let Some(cur) = &employee {
+                let answer = handle_call(app, actor, name, &args, write_gate, &ok);
+                let failed = answer.as_ref().is_some_and(|a| a["result"]["isError"] == true);
+                let note = if failed { answer.as_ref().and_then(|a| a["result"]["content"][0]["text"].as_str()).unwrap_or("") } else { "" };
+                crate::agents::log_call(&app.db, cur, name, &args, !failed, note);
+                return answer;
             }
-            match call(app, actor, name, &args, write_gate) {
-                Ok(v) => ok(apps::result(app, actor, name, &args, v)),
-                Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
-            }
+            handle_call(app, actor, name, &args, write_gate, &ok)
         }
         // the guides, for any MCP client (guides.rs)
         "resources/list" => {

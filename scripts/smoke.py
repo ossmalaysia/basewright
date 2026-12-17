@@ -84,6 +84,15 @@ import atexit
 atexit.register(lambda: srv.kill())
 # no Wrangler on this test server, whatever the machine has
 os.environ["KEELSON_WRANGLER"] = os.path.join(d, "no-wrangler")
+# a stand-in for the `claude` command, so a digital employee's task can run here
+FAKE_CLAUDE = os.path.join(d, "claude")
+open(FAKE_CLAUDE, "w").write("""#!/bin/sh
+[ "$1" = "--version" ] && exit 0
+cat > /dev/null
+echo '{"type":"result","is_error":false,"result":"Counted the companies.","session_id":"s-1","total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":2}}'
+""")
+os.chmod(FAKE_CLAUDE, 0o700)
+os.environ["KEELSON_CLAUDE_BIN"] = FAKE_CLAUDE
 srv = subprocess.Popen([BIN, "serve", "--contract", CONTRACT, *dbargs("main", DB), "--port", str(PORT)], stdout=subprocess.DEVNULL)
 for _ in range(50):
     try:
@@ -111,10 +120,10 @@ check("login gives a session", st == 200 and "keelson_session=" in hd.get("set-c
 c, r = http("GET", "/api/v1/meta"); check("setup mode", c == 200 and r.get("setup") is True)
 c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"accounting", "crm", "distribution", "empty", "hr", "wms"})
 check("distribution combines order, stock and ledger workflows", any(t["id"] == "distribution" and {"SalesOrder", "Delivery", "PurchaseOrder", "Item", "Posting"} <= set(t["entities"]) for t in r["items"]), str(r))
-check("the HR template is offered", any(t["id"] == "hr" and t["title"] == "Human Resources" and len(t["entities"]) == 7 for t in r["items"]), str(r))
+check("the HR template is offered", any(t["id"] == "hr" and t["title"] == "Human Resources" and len(t["entities"]) == 8 for t in r["items"]), str(r))
 c, picture = http("GET", "/assets/template-hr.jpg"); check("HR gallery image served", c == 200 and picture[:2] == bytes([255, 216]))
-check("the warehouse template is offered", any(t["id"] == "wms" and t["title"] == "Warehouse" and len(t["entities"]) == 17 for t in r["items"]), str(r))
-check("the accounting template is offered", any(t["id"] == "accounting" and t["title"] == "Accounting" and len(t["entities"]) == 21 for t in r["items"]), str(r))
+check("the warehouse template is offered", any(t["id"] == "wms" and t["title"] == "Warehouse" and len(t["entities"]) == 18 for t in r["items"]), str(r))
+check("the accounting template is offered", any(t["id"] == "accounting" and t["title"] == "Accounting" and len(t["entities"]) == 22 for t in r["items"]), str(r))
 c, r = http("GET", "/assets/icon.png"); check("icon served", c == 200 and r[1:4] == b"PNG")
 c, r = http("POST", "/api/v1/workspace", {"template": "empty"}); check("empty workspace created", c == 201)
 c, r = http("POST", "/api/v1/workspace", {"template": "crm"}); check("workspace not overwritten", c == 409)
@@ -366,6 +375,29 @@ check("and their browser session", http("GET", "/api/v1/whoami", session=member_
 c, r = http("POST", "/api/v1/users", {"name": "test-member", "password": MEMBER_OTHER_PW, "role": "use"})
 check("a new person with the same name does not inherit the old AI client", c == 201 and token(grant_type="refresh_token", refresh_token=t5["refresh_token"], client_id=cl["client_id"])[0] == 400 and mcp("tools/list", key=t5["access_token"])[0] == 401)
 http("DELETE", "/api/v1/users/test-member")
+
+# --- digital employees: a model provider, an employee, and a task through the command-line mode
+AG = "/api/v1/agents"
+PLAIN_HTTP = "http" + "://"  # the address this check expects to be refused
+c, r = http("PUT", AG + "/providers/main", {"mode": "api", "kind": "openai", "base_url": PLAIN_HTTP + "203.0.113.5/v1", "model": "m", "api_key": "sk-smoke-secret"})
+check("employees: a model on the open internet must use https", c == 422, str(r))
+c, r = http("PUT", AG + "/providers/main", {"mode": "api", "kind": "anthropic", "model": "claude-opus-5-5", "api_key": "sk-smoke-secret"})
+check("employees: provider saved and its key is not returned", c == 200 and r["has_key"] is True and "sk-smoke-secret" not in json.dumps(r), str(r))
+c, r = http("GET", AG); check("employees: the list never shows a key", c == 200 and "sk-smoke-secret" not in json.dumps(r) and r["available"] is True)
+c, r = http("PUT", AG + "/providers/cli", {"mode": "claude_code"}); check("employees: Claude Code provider saved", c == 200 and r["mode"] == "claude_code", str(r))
+c, r = http("PUT", AG + "/employees/owner-pm", {"title": "Owner PM", "manager": "jazz", "provider": "cli"})
+check("employees: created with a manager", c == 200 and r["manager"] == "jazz", str(r))
+c, r = http("POST", "/api/v1/auth/login", {"name": "owner-pm", "password": "any password at all"}, anon=True); check("employees: its account cannot sign in", c == 401)
+c, r = http("POST", AG + "/employees/owner-pm/runs", {"task": "Count the companies"}); check("employees: task handed over", c == 201, str(r))
+run_id = r["id"]
+for _ in range(100):
+    c, r = http("GET", AG + "/runs/" + run_id)
+    if r.get("status") not in ("queued", "running"):
+        break
+    time.sleep(0.1)
+check("employees: the task ran through the command line", r.get("status") == "done" and r.get("result") == "Counted the companies." and r.get("mode") == "claude_code", str(r))
+c, r = http("DELETE", AG + "/providers/cli"); check("employees: a provider in use cannot be removed", c == 409, str(r))
+c, r = http("DELETE", AG + "/employees/owner-pm"); check("employees: removed", c == 200, str(r))
 
 # --- stdio MCP against the same workspace
 msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "s", "version": "0"}}},

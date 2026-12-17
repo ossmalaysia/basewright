@@ -25,7 +25,7 @@ Taken on this template with sample data (receiver, picker, supervisor and manage
 | Area | Entities |
 |---|---|
 | Layout | Warehouse, Zone, Bin |
-| Master data | Product (SKU, barcode, unit cost), Supplier, Customer |
+| Master data | Product (SKU, barcode, unit cost), Supplier, Customer, AgentSkill (skills for digital employees and AI agents) |
 | Stock | BinStock (one per product and bin), StockMovement (the ledger), StockTransfer |
 | Inbound | Receipt, ReceiptLine (expected vs received, discrepancies) |
 | Outbound | OutboundOrder, OrderLine, PickTask (scan the bin and item to confirm) |

@@ -220,6 +220,8 @@ pub struct Server {
     pub performance: Option<std::sync::Arc<dyn crate::performance::Host>>,
     /// Connector settings, status and sync, kept and run by the native host.
     pub connectors: Option<std::sync::Arc<dyn crate::connectors::service::Host>>,
+    /// Digital employees: the native host's model providers and runner (agents.rs).
+    pub agents: Option<std::sync::Arc<dyn crate::agents::Host>>,
     /// Remote access (a tunnel run beside the server), when the host has it.
     pub remote_access: Option<std::sync::Arc<dyn crate::remote_access::Host>>,
     /// What was noticed about a sign-in gate in front (memory only); share one
@@ -234,7 +236,7 @@ type AcceptStream<'a> = &'a mut dyn FnMut(live::Subscription) -> Result<(), ApiE
 impl Server {
     pub fn new(app: App, public_url: &str, dev: bool, follow_database: bool) -> Server {
         let loaded_version = changes::current_version(&app.db);
-        Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, loaded_version, live_contract: Default::default() }
+        Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, agents: None, loaded_version, live_contract: Default::default() }
     }
 
     /// The server's public base URL: explicit --public-url, else what the proxy/tunnel reports.
@@ -274,6 +276,7 @@ impl Server {
         crate::backups::set_host(self.backups.clone());
         crate::performance::set_host(self.performance.clone());
         crate::connectors::service::set_host(self.connectors.clone());
+        crate::agents::set_host(self.agents.clone());
         crate::calendars::service::set_host(self.calendars.clone());
         let mut out = self.answer(req, accept, message, write_gate);
         let meta = req.path == "/api/v1/meta";
@@ -307,6 +310,7 @@ impl Server {
         crate::backups::set_host(None);
         crate::performance::set_host(None);
         crate::connectors::service::set_host(None);
+        crate::agents::set_host(None);
         crate::calendars::service::set_host(None);
         add_security_headers(&mut out.headers, self.base_url(req).starts_with("https://"));
         out
@@ -518,6 +522,7 @@ impl Server {
             }
         } else if req.path == "/mcp" || req.path.starts_with("/api/") {
             // A bearer credential (OAuth token or API key) wins; otherwise the browser session.
+            crate::agents::clear_current();
             let actor = match bearer.as_deref() {
                 Some(b) => auth::bearer_actor(&self.app.db, b).ok_or(()),
                 None if self.dev && local && session_actor.is_none() && !screen_report => Ok(auth::dev_actor()),

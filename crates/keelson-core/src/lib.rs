@@ -3,6 +3,7 @@
 //! Cloudflare Worker build both sit on top of this crate, so the rules, access
 //! checks, change flow, MCP and sign-in behave identically on each.
 pub mod access;
+pub mod agents;
 pub mod approvals;
 pub mod assets;
 pub mod auth;
@@ -297,6 +298,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     if db.transactional() { ddl.push_str(jobs::DDL); }
     ddl.push_str(stored_rollups::DDL);
     ddl.push_str(merge::DDL);
+    ddl.push_str(agents::DDL);
     if let Some(ents) = contract.get("entities").and_then(|e| e.as_object()) {
         for name in ents.keys() {
             ddl.push_str(&format!(
@@ -2207,12 +2209,16 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             "setup": setup, "contract_version": changes::current_version(&app.db), "version": env!("CARGO_PKG_VERSION"),
             // the screen's build now served (pwa.rs): an open screen with another one offers a refresh
             "build": http::ui_build(),
+            // a person who manages a digital employee sees the Employees page (admins always do)
+            "manages_employees": !setup && agents::manages_any(&app.db, actor),
         }))),
         ("GET", ["templates"]) => Ok((200, template_list())),
         // ---- remote access: the status, read only on this surface (MCP, batch). Changes are
         // answered by http.rs, only for an admin's UI session on this machine (remote_access.rs).
         ("GET", ["remote-access"]) => Ok((200, remote_access::status(actor, false).map_err(|(c, code, m)| (c, code, m, None))?)),
         (_, ["remote-access", ..]) => Err((403, "local_only", remote_access::LOCAL_ONLY.to_string(), None)),
+        // ---- digital employees: model providers, employees, their runs and questions (agents.rs)
+        (method, ["agents", rest @ ..]) if !setup => agents::route(app, actor, method, rest, full.split_once('?').map(|x| x.1).unwrap_or(""), body),
         (method, ["calendars", rest @ ..]) => {
             let query = full.split_once('?').map(|(_, query)| query).unwrap_or("");
             Ok((200, calendars::service::route(app, actor, method, rest, query, body)?))
@@ -2282,7 +2288,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("GET", ["users"]) => {
             need(actor, Scope::Owner)?;
             let suspended = users::suspension::names(&app.db)?;
-            let items: Vec<Value> = users::list(&app.db).into_iter().map(|(n, r, c, roles)| json!({"name": n, "role": r, "created_at": c, "roles": roles, "suspended": suspended.contains(&n)})).collect();
+            let bots = agents::bots(&app.db);
+            let items: Vec<Value> = users::list(&app.db).into_iter().map(|(n, r, c, roles)| json!({"name": n, "role": r, "created_at": c, "roles": roles, "suspended": suspended.contains(&n), "bot": bots.contains(&n)})).collect();
             Ok((200, json!({ "items": items })))
         }
         ("POST", ["users"]) => {
@@ -2301,12 +2308,14 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         }
         ("DELETE", ["users", name]) => {
             need_people_owner(actor)?;
+            agents::not_a_bot(&app.db, name)?;
             users::remove(&app.db, name).map_err(|e| (422, "cannot_remove", e, None))?;
             audit(&app.db, "_user", name, "remove");
             Ok((200, json!({"removed": name})))
         }
         ("POST", ["users", name, "role"]) => {
             need_people_owner(actor)?;
+            agents::not_a_bot(&app.db, name)?;
             let b = parse_body(body)?;
             let role = Scope::parse(b.get("role").and_then(|v| v.as_str()).unwrap_or("")).ok_or((422, "invalid_role", "role must be use, build or owner".to_string(), Some("role".to_string())))?;
             users::set_role(&app.db, name, role).map_err(|e| (422, "cannot_change", e, None))?;
@@ -2315,6 +2324,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         }
         ("POST", ["users", name, "roles"]) => {
             need_people_owner(actor)?;
+            agents::not_a_bot(&app.db, name)?;
             let roles = roles_from(&app.contract, &parse_body(body)?)?;
             users::set_roles(&app.db, name, &roles).map_err(|e| (404, "not_found", e, None))?;
             audit(&app.db, "_user", name, &format!("set roles [{}]", roles.join(", ")));
@@ -2432,6 +2442,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         }
         ("POST", ["users", name, "password"]) => {
             need_people_owner(actor)?;
+            agents::not_a_bot(&app.db, name)?;
             let b = parse_body(body)?;
             users::set_password(&app.db, name, b.get("password").and_then(|v| v.as_str()).unwrap_or("")).map_err(|e| (422, "invalid_password", e, Some("password".to_string())))?;
             audit(&app.db, "_user", name, "reset password");

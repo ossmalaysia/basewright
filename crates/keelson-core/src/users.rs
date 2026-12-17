@@ -100,6 +100,18 @@ pub fn create(db: &Connection, name: &str, password: &str, role: Scope) -> Resul
     Ok(())
 }
 
+/// An account for a digital employee: it has roles like a person, and no
+/// password can match its hash, so nobody signs in as it.
+pub fn create_bot(db: &Connection, name: &str) -> Result<(), String> {
+    check_name(name)?;
+    db.execute(
+        "INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, 'use', '', '!', 1, ?2)",
+        params![name, crate::now()],
+    )
+    .map_err(|_| format!("a user named `{}` already exists", name))?;
+    Ok(())
+}
+
 /// Create the very first account as admin. Atomic: fails if any user exists.
 pub fn create_first_admin(db: &Connection, name: &str, password: &str) -> Result<(), String> {
     check_name(name)?;
