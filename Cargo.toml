@@ -4,7 +4,7 @@ members = ["crates/keelson-expr", "crates/keelson-engine", "crates/keelson-core"
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.0.17"
+version = "0.0.18"
 edition = "2021"
 license = "FSL-1.1-ALv2"
 

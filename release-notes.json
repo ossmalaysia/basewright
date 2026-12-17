@@ -1,14 +1,20 @@
 {
   "$comment": "The one source of Keelson's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
-  "next": {
-    "summary": "Keelson moves to the Functional Source License: still free to use, change and self-host.",
-    "changes": [
-      "Excel and CSV files (`.xlsx`, `.xlsm`, `.csv`) open in a preview over the page instead of downloading, from an email attachment, a file field or the Files page. Each sheet has its own tab, with dates, money and percentages shown as formatted in the file and merged cells kept. Download is one click away for the full file; old `.xls` and password-protected workbooks still download.",
-      "List filters for a linked record or a person, such as Customer, are now a box you type in to search instead of a long dropdown. Typing narrows the choices across every record, not just the first 200, and the arrow still shows the full list. This applies on every record list, in the Export dialog and on calendar pages.",
-      "**Licence change.** New versions are released under the [Functional Source License 1.1 with an Apache-2.0 future licence](https://github.com/ossmalaysia/keelson/blob/main/LICENSE) (FSL-1.1-ALv2). You can still use, change and self-host Keelson for free, for your own business and for client work. Offering Keelson as a competing commercial service, such as a hosted Keelson, is not allowed. Each version becomes Apache-2.0 two years after its release, and versions up to 0.0.17 stay Apache-2.0."
-    ]
-  },
   "releases": [
+    {
+      "version": "0.0.18",
+      "date": "2026-12-18",
+      "summary": "Keelson moves to the Functional Source License, and adds digital employees that work through a model under a human manager, Excel previews and searchable list filters.",
+      "changes": [
+        "**Licence change.** New versions are released under the [Functional Source License 1.1 with an Apache-2.0 future licence](https://github.com/ossmalaysia/keelson/blob/main/LICENSE) (FSL-1.1-ALv2). You can still use, change and self-host Keelson for free, for your own business and for client work. Offering Keelson as a competing commercial service, such as a hosted Keelson, is not allowed. Each version becomes Apache-2.0 two years after its release, and versions up to 0.0.17 stay Apache-2.0.",
+        "**Digital employees** are bot accounts a model works through, added by an admin under **Account → Digital employees**. Each has a job title, roles, a human manager, instructions, skills, a tool allowlist and monthly token and budget limits; nobody can sign in to it. Connect a model provider in one of three modes: an API (Anthropic, or any OpenAI-compatible service including a local model), **Claude Code** or **Codex**. Hand it a task, or give it jobs that start when a record is added or changed or on a schedule. [Guide](https://github.com/ossmalaysia/keelson/blob/v0.0.18/docs/digital-employees.md)",
+        "A digital employee asks its manager when it is unsure: the task waits, the manager is notified and the answer continues it. Each employee has a **Chat** tab where its manager briefs it like new staff; it saves what it is told to memory, and after a yes it can write its own skills and jobs. Answers, feedback and corrections become memory it reads before each task, so it learns without retraining.",
+        "The **Model** field on providers and employees suggests the models the provider offers, or known Claude and Codex models before the first save, and still accepts any model id. The skills list has a status filter, a latest-version toggle and paging, and the employee form picks skills from a searchable list.",
+        "In the chat workspace, the light or dark theme you pick is saved on your account and restored in new chat panels; **Follow chat** stays the default. **Ask AI** on a record prepares a request, such as drafting an email, that you check before it is sent to the chat; it never sends email or saves the record. Hosts that support app tools can read the selection, navigate, filter and open records in the open panel. [Guide](https://github.com/ossmalaysia/keelson/blob/v0.0.18/docs/mcp-apps.md)",
+        "Excel and CSV files (`.xlsx`, `.xlsm`, `.csv`) open in a preview over the page instead of downloading, from an email attachment, a file field or the Files page. Each sheet has its own tab, with dates, money and percentages shown as formatted in the file and merged cells kept. Download is one click away for the full file; old `.xls` and password-protected workbooks still download.",
+        "List filters for a linked record or a person, such as Customer, are now a box you type in to search instead of a long dropdown. Typing narrows the choices across every record, not just the first 200, and the arrow still shows the full list. This applies on every record list, in the Export dialog and on calendar pages."
+      ]
+    },
     {
       "version": "0.0.17",
       "date": "2026-12-16",
