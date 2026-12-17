@@ -132,3 +132,15 @@ test('provider suggestions load only when editing a saved provider', async () =>
   assert.equal(listOf(edited).children[0].value, 'saved');
   assert.equal(edited.control.value, 'saved');
 });
+
+test('provider dialog identifies the provider on edit and keeps the name editable on add', () => {
+  const ctx = dialogs(async () => ({models: [], default: 'claude-opus-5-5'}));
+  const edit = ctx.providerDialog(overview, {name: 'claude-code-main', mode: 'claude_code', title: '', model: ''});
+  assert.equal(edit.title, 'Edit model provider · claude-code-main');
+  assert.equal(field(edit, 'Name').control.value, 'claude-code-main');
+  assert.equal(field(edit, 'Name').control.readOnly, true);
+  assert.equal(field(edit, 'Title').control.placeholder, 'claude-code-main');
+  const add = ctx.providerDialog(overview);
+  assert.equal(add.title, 'Add model provider');
+  assert.equal(!!field(add, 'Name').control.readOnly, false);
+});

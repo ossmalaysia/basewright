@@ -7028,11 +7028,13 @@ function empModel(value,{suggestions=true,showDefault=false}={}){
  return field}
 
 function providerDialog(o,old){
- const name=old?null:empText('Name','',{required:true,hint:'A short name such as main or local. It cannot be changed later.'});
+ const name=old?empText('Name',old.name,{hint:'The name cannot be changed.'}):empText('Name','',{required:true,hint:'A short name such as main or local. It cannot be changed later.'});
+ if(old)name.control.readOnly=true;
  const title=empText('Title',old?.title),mode=empPick('Runs with',Object.entries(EMP_MODE),old?.mode||'api');
+ if(old)title.control.placeholder=old.name;
  const kind=empPick('Service',Object.entries(EMP_KIND),old?.kind||'anthropic',{hint:'OpenAI-compatible covers OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others that speak the same API.'});
  const base=empText('Address',old?.base_url,{placeholder:'https://',hint:'Leave empty for the service’s own address. Use https, or http only for a model on this server or your private network.'});
- const model=empModel(old?.model,{suggestions:!!old});
+ const model=empModel(old?.model,{suggestions:!!old,showDefault:!!old});
  if(old)model.load(old.name);
  const key=empText('API key','',{type:'password',hint:old?.has_key?'A key is saved. Leave empty to keep it.':'Kept on this server in a private file. It is never shown again.'});
  const pin=empText('Price in',old?.price_in||'',{type:'number',step:'any',hint:'US dollars per million tokens. Used for the spend limit when the provider does not report a cost.'}),pout=empText('Price out',old?.price_out||'',{type:'number',step:'any'});
@@ -7041,7 +7043,7 @@ function providerDialog(o,old){
   const found=o.commands?.[m];
   note.textContent=cli?uiText(m==='codex'?'Keelson starts the codex command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.':'Keelson starts the claude command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.')+(found===false?' '+uiText('The command was not found on this server.'):''):uiText('Keelson calls the model itself and runs every step.')};
  mode.control.onchange=paint;paint();
- return empForm({title:old?'Edit model provider':'Add model provider',fields:[name,title,mode,note,kind,base,model,key,pin,pout],save:()=>{
+ return empForm({title:old?uiText('Edit model provider · {name}').replace('{name}',()=>old.name):'Add model provider',fields:[name,title,mode,note,kind,base,model,key,pin,pout],save:()=>{
   const b={title:title.control.value.trim(),mode:mode.control.value,kind:kind.control.value,base_url:base.control.value.trim(),model:model.control.value.trim(),price_in:Number(pin.control.value)||0,price_out:Number(pout.control.value)||0};
   if(key.control.value)b.api_key=key.control.value;
   return api('PUT','/agents/providers/'+encodeURIComponent(old?old.name:name.control.value.trim()),b)}})}
