@@ -60,12 +60,20 @@ impl Drop for Rig {
 }
 
 fn rig() -> Rig {
+    rig_with(CONTRACT)
+}
+
+fn rig_with(contract: &str) -> Rig {
     let dir = std::env::temp_dir().join(format!("keelson-agents-{}-{}", std::process::id(), keelson_core::new_id()));
-    rig_in(dir)
+    rig_in_with(dir, contract)
 }
 
 fn rig_in(dir: std::path::PathBuf) -> Rig {
-    let (db, contract) = crate::test_support::open(CONTRACT);
+    rig_in_with(dir, CONTRACT)
+}
+
+fn rig_in_with(dir: std::path::PathBuf, contract: &str) -> Rig {
+    let (db, contract) = crate::test_support::open(contract);
     users::ensure(&db).unwrap();
     for (name, role) in [("root", "owner"), ("jazz", "use"), ("mei", "use")] {
         db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, ?2, '', '', 1, '')", params![name, role]).unwrap();
@@ -156,6 +164,8 @@ fn a_provider_keeps_its_key_to_itself() {
     }
     // only an admin manages providers
     assert_eq!(call(&mut r, &jazz(), "PUT", "agents/providers/other", json!({"mode": "api", "model": "m"})).unwrap_err().0, 403);
+    assert_eq!(call(&mut r, &root(), "PUT", "agents/providers/main%20model", json!({})).unwrap_err(),
+        (422, "invalid_name", "Provider name: use 1-64 letters, numbers, - _ or . (no spaces)".into(), Some("name".into())));
     // plain http only for a model on this machine or network
     assert_eq!(call(&mut r, &root(), "PUT", "agents/providers/x", json!({"mode": "api", "kind": "openai", "model": "m", "base_url": "http://example.com/v1"})).unwrap_err().1, "invalid_url");
     ok(&mut r, &root(), "PUT", "agents/providers/local", json!({"mode": "api", "kind": "openai", "model": "llama", "base_url": "http://localhost:11434/v1"}));
@@ -168,6 +178,10 @@ fn a_provider_keeps_its_key_to_itself() {
 fn an_employee_is_an_account_nobody_can_sign_in_to() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
+    assert_eq!(call(&mut r, &root(), "PUT", "agents/employees/review%20lead", json!({})).unwrap_err(),
+        (422, "invalid_name", "Account id: use 1-64 letters, numbers, - _ or . (no spaces)".into(), Some("name".into())));
+    assert_eq!(call(&mut r, &root(), "PUT", "agents/employees/jazz", json!({})).unwrap_err(),
+        (422, "name_taken", "That account id is already taken".into(), Some("name".into())));
     assert!(users::exists(&r.app.db, "pm"));
     assert_eq!(users::roles_of(&r.app.db, "pm"), vec!["clerk".to_string()]);
     for guess in ["", "!", "password-123"] {
@@ -761,6 +775,7 @@ fn in_a_chat_an_employee_sets_up_its_own_jobs_and_skills() {
         calls("save_job", json!({"kind": "watch", "entity": "Ticket", "event": "created", "title": "Greet", "task": "Load the greeting skill and greet the ticket."})),
         calls("save_job", json!({"kind": "watch", "entity": "Nothing", "task": "x"})),
         calls("list_jobs", json!({})),
+        calls("save_skill", json!({"name": "bad name", "description": "d", "body": "b"})),
         says("Set up: a greeting skill and a job on every new ticket."),
     ]);
     // the job and skill tools are offered in a chat, and the instructions say to ask first
@@ -781,6 +796,7 @@ fn in_a_chat_an_employee_sets_up_its_own_jobs_and_skills() {
     let jobs = detail["jobs"].as_array().unwrap();
     assert_eq!((jobs.len(), jobs[0]["title"].as_str(), jobs[0]["entity"].as_str()), (1, Some("Greet"), Some("Ticket")));
     assert!(asked[4]["messages"].to_string().contains("Pick one of the app's entities"));
+    assert!(asked[6]["messages"].to_string().contains("Skill name: use 1-64 letters, numbers, - _ or . (no spaces)"));
     // it can change and remove its own job in the same chat
     let id = jobs[0]["id"].as_str().unwrap().to_string();
     ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Only greet changed tickets, then drop the job."}));
@@ -822,4 +838,52 @@ fn skills_follow_the_contract() {
     assert!(!asked[0]["system"].as_str().unwrap().contains("triage") && asked[1]["messages"].to_string().contains("not available to you now"), "{}", asked[1]);
     // the admin screen names the entity that holds the skills
     assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["skill_entity"], "AgentSkill");
+}
+
+#[test]
+fn agents_overview_describes_skill_versions_and_lifecycle() {
+    let contract = CONTRACT.replace(
+        "    skills: { name: slug, description: summary, body: steps }",
+        r#"    skills: { name: slug, description: summary, body: steps }
+    lifecycle:
+      field: stage
+      initial: DRAFT
+      states: [DRAFT, PUBLISHED, RETIRED]
+      transitions:
+        - { name: publish, from: [DRAFT], to: PUBLISHED }"#,
+    ).replace(
+        "      steps: { type: text, required: true }",
+        "      steps: { type: text, required: true }\n      stage: { type: enum, values: [PUBLISHED, RETIRED, DRAFT], default: DRAFT }\n      previous: { type: ref, entity: AgentSkill }",
+    );
+    let mut r = rig_with(&contract);
+    r.app.contract_path = r.dir.join("contract.yaml").to_string_lossy().into_owned();
+    std::fs::create_dir(r.dir.join("i18n")).unwrap();
+    std::fs::write(r.dir.join("i18n/ms.json"), r#"{"enum.PUBLISHED":"Diterbitkan"}"#).unwrap();
+    let insert = |r: &mut Rig, slug: &str, previous: Value| {
+        ok(r, &root(), "POST", "records/AgentSkill", json!({"slug": slug, "summary": "Sort items", "steps": "Urgent first.", "previous": previous}))["id"].clone()
+    };
+    let first = insert(&mut r, "triage", Value::Null);
+    ok(&mut r, &root(), "PATCH", &format!("records/AgentSkill/{}", first.as_str().unwrap()), json!({"stage": "PUBLISHED"}));
+    let second = insert(&mut r, "triage-v2", first.clone());
+    let overview = ok(&mut r, &root(), "GET", "agents?lang=ms", Value::Null);
+    assert_eq!(overview["skill_states"], json!([
+        {"value": "DRAFT", "label": "DRAFT"},
+        {"value": "PUBLISHED", "label": "Diterbitkan"},
+        {"value": "RETIRED", "label": "RETIRED"}
+    ]));
+    assert_eq!(overview["skills"], json!([
+        {"id": first, "name": "triage", "description": "Sort items", "body": "Urgent first.", "status": "PUBLISHED", "live": true, "replaces": null},
+        {"id": second, "name": "triage-v2", "description": "Sort items", "body": "Urgent first.", "status": "DRAFT", "live": true, "replaces": first}
+    ]));
+}
+
+#[test]
+fn agents_overview_describes_skills_without_a_lifecycle() {
+    let mut r = rig();
+    let id = ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug": "triage", "summary": "Sort items", "steps": "Urgent first."}))["id"].clone();
+    let overview = ok(&mut r, &root(), "GET", "agents", Value::Null);
+    assert_eq!(overview["skill_states"], json!([]));
+    assert_eq!(overview["skills"], json!([
+        {"id": id, "name": "triage", "description": "Sort items", "body": "Urgent first.", "status": null, "live": true}
+    ]));
 }

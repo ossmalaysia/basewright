@@ -170,7 +170,8 @@ fn text<'a>(b: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
 }
 fn check_name(name: &str, what: &str) -> Result<(), ApiErr> {
     if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-        return Err(field_err("invalid_name", format!("{what} name must be 1-64 letters, digits, '-', '_' or '.'"), "name"));
+        let subject = if what == "Employee" { "Account id".to_string() } else { format!("{what} name") };
+        return Err(field_err("invalid_name", format!("{subject}: use 1-64 letters, numbers, - _ or . (no spaces)"), "name"));
     }
     Ok(())
 }
@@ -446,7 +447,7 @@ fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     let db = &app.db;
     let old = employee(db, name)?;
     if old.is_none() && users::exists(db, name) {
-        return Err(field_err("name_taken", format!("`{name}` is already a person's account. Pick another name."), "name"));
+        return Err(field_err("name_taken", "That account id is already taken", "name"));
     }
     let get = |key: &str| text(b, key).map(String::from).or_else(|| old.as_ref().and_then(|o| o[key].as_str().map(String::from)));
     let manager = get("manager").unwrap_or_else(|| actor.name.clone());
@@ -661,6 +662,10 @@ fn skills(contract: &Value, db: &Connection) -> Result<Vec<Value>, ApiErr> {
 /// own account can read it (a draft it may not see is not used).
 fn skills_as(contract: &Value, db: &Connection, reader: Option<&Actor>) -> Result<Vec<Value>, ApiErr> {
     let Some(map) = skill_map(contract) else { return Ok(vec![]) };
+    skill_records(contract, db, &map, reader, None)
+}
+
+fn skill_records(contract: &Value, db: &Connection, map: &SkillMap, reader: Option<&Actor>, admin: Option<&Actor>) -> Result<Vec<Value>, ApiErr> {
     let def = &contract["entities"][&map.entity];
     if let Some(actor) = reader {
         let hide = crate::access::hidden(contract, def, actor);
@@ -671,6 +676,10 @@ fn skills_as(contract: &Value, db: &Connection, reader: Option<&Actor>) -> Resul
     let mut st = db.prepare(&format!("SELECT id, version, created_at, updated_at, data FROM \"{}\"", map.entity)).map_err(dberr)?;
     let rows = st.query_map(params![], |r| Ok(crate::record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))).map_err(dberr)?;
     let links = crate::access::Links::new(db, contract);
+    let status = def["lifecycle"]["field"].as_str();
+    let mut self_refs = def["fields"].as_object().into_iter().flatten()
+        .filter(|(_, field)| field["type"] == "ref" && field["entity"].as_str() == Some(map.entity.as_str()));
+    let replaces = self_refs.next().filter(|_| self_refs.next().is_none()).map(|(name, _)| name);
     let mut out = vec![];
     for row in rows {
         let rec = row.map_err(dberr)?;
@@ -678,11 +687,36 @@ fn skills_as(contract: &Value, db: &Connection, reader: Option<&Actor>) -> Resul
             continue;
         }
         if let Some(name) = rec[&map.name].as_str().filter(|n| !n.is_empty()) {
-            out.push(json!({"id": rec["id"], "name": name, "description": rec[&map.description].as_str().unwrap_or(""), "body": rec[&map.body].as_str().unwrap_or("")}));
+            let mut item = json!({"id": rec["id"], "name": name, "description": rec[&map.description].as_str().unwrap_or(""), "body": rec[&map.body].as_str().unwrap_or("")});
+            if admin.is_some() {
+                item["status"] = status.map_or(Value::Null, |field| rec[field].clone());
+                // every readable skill is in use; `live` lets a client tell apart skills held back from AI agents
+                item["live"] = json!(true);
+                // A null value marks a root; an absent key means version links are unavailable.
+                if let Some(field) = replaces {
+                    item["replaces"] = json!(rec[field].as_str());
+                }
+            }
+            out.push(item);
         }
     }
     out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     Ok(out)
+}
+
+fn skill_states(app: &App, entity: &str, query: &str) -> Vec<Value> {
+    let def = &app.contract["entities"][entity];
+    let lifecycle = &def["lifecycle"];
+    let Some(field) = lifecycle["field"].as_str() else { return vec![] };
+    let status = &def["fields"][field];
+    let mut meta = json!({"app": app.contract["app"], "entities": {entity: {"fields": {field: status}}}});
+    if let Some(lang) = query.split('&').find_map(|pair| pair.strip_prefix("lang=")) {
+        crate::i18n::localize(&mut meta, &app.contract_path, lang);
+    }
+    lifecycle["states"].as_array().or_else(|| status["values"].as_array()).into_iter().flatten()
+        .filter_map(Value::as_str)
+        .map(|value| json!({"value": value, "label": meta["enum_labels"][value].as_str().unwrap_or(value)}))
+        .collect()
 }
 
 fn skill(contract: &Value, db: &Connection, name: &str) -> Result<Option<Value>, ApiErr> {
@@ -1629,7 +1663,7 @@ pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
 
 // ---- REST ----------------------------------------------------------------
 
-fn overview(app: &App, actor: &Actor) -> Result<Value, ApiErr> {
+fn overview(app: &App, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
     let db = &app.db;
     let mine = employees(db, actor)?;
     let admin = is_admin(actor);
@@ -1643,8 +1677,11 @@ fn overview(app: &App, actor: &Actor) -> Result<Value, ApiErr> {
     });
     if admin {
         out["providers"] = json!(providers(db)?);
-        out["skills"] = json!(skills(&app.contract, db)?);
-        out["skill_entity"] = json!(skill_map(&app.contract).map(|m| m.entity));
+        let map = skill_map(&app.contract);
+        let skills = map.as_ref().map(|m| skill_records(&app.contract, db, m, None, Some(actor))).transpose()?.unwrap_or_default();
+        out["skills"] = json!(skills);
+        out["skill_states"] = json!(map.as_ref().map(|m| skill_states(app, &m.entity, query)).unwrap_or_default());
+        out["skill_entity"] = json!(map.map(|m| m.entity));
         out["commands"] = host.map(|h| h.commands()).unwrap_or(json!({}));
         out["roles"] = json!(app.contract["roles"].as_object().map(|r| r.iter().map(|(k, v)| json!({"name": k, "title": v["title"].as_str().unwrap_or(k)})).collect::<Vec<_>>()).unwrap_or_default());
         out["entities"] = json!(app.contract["entities"].as_object().map(|e| e.keys().cloned().collect::<Vec<_>>()).unwrap_or_default());
@@ -1664,7 +1701,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
     let b = || if body.trim().is_empty() { Ok(Map::new()) } else { parse_body(body) };
     let ok = |v: Value| Ok((200, v));
     match (method, path) {
-        ("GET", []) => ok(overview(app, actor)?),
+        ("GET", []) => ok(overview(app, actor, query)?),
         ("PUT", ["providers", name]) => ok(put_provider(app, actor, name, &b()?)?),
         ("DELETE", ["providers", name]) => ok(delete_provider(app, actor, name)?),
         ("POST", ["providers", name, "check"]) => ok(check_provider(app, actor, name)?),

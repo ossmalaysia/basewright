@@ -149,6 +149,15 @@ AgentSkill:
 - An app with no such entity has no skills. The employee says so when asked to write
   one, and keeps the steps in the job's task or its memory instead.
 
+The admin `GET /agents` lists every skill. Each includes `status` (its lifecycle
+value, or `null`), `live` (whether AI agents use it; always `true` for now), and `replaces` (the previous record's ID, or `null`) when
+exactly one `ref` field points back to the skill entity. Without a unique self-reference,
+the screen groups names by their `-v<N>` suffix, with the bare name as version 1.
+`skill_states` lists lifecycle values and labels in order as `{value, label}` and
+is empty without a lifecycle. Use `?lang=ms` or `?lang=zh-CN` for localized enum labels.
+The Skills card finds the latest versions within the selected status. The employee
+picker offers the latest live versions and keeps existing assignments visible.
+
 ## Learning
 
 Nothing is retrained. The employee improves because it reads its memory at the start of
@@ -169,7 +178,7 @@ Employees themselves are refused.
 
 | Route | Does |
 | --- | --- |
-| `GET /agents` | Employees you manage, open questions, and for admins providers and skills |
+| `GET /agents` | Employees you manage, open questions, and for admins providers, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states` |
 | `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin) |
 | `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen) |
 | `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }` |
