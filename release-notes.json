@@ -3,7 +3,8 @@
   "next": {
     "summary": "Merged and tested; included in the next release.",
     "changes": [
-      "Excel and CSV files (`.xlsx`, `.xlsm`, `.csv`) open in a preview over the page instead of downloading, from an email attachment, a file field or the Files page. Each sheet has its own tab, with dates, money and percentages shown as formatted in the file and merged cells kept. Download is one click away for the full file; old `.xls` and password-protected workbooks still download."
+      "Excel and CSV files (`.xlsx`, `.xlsm`, `.csv`) open in a preview over the page instead of downloading, from an email attachment, a file field or the Files page. Each sheet has its own tab, with dates, money and percentages shown as formatted in the file and merged cells kept. Download is one click away for the full file; old `.xls` and password-protected workbooks still download.",
+      "List filters for a linked record or a person, such as Customer, are now a box you type in to search instead of a long dropdown. Typing narrows the choices across every record, not just the first 200, and the arrow still shows the full list. This applies on every record list, in the Export dialog and on calendar pages."
     ]
   },
   "releases": [

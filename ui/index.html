@@ -1008,7 +1008,7 @@ const ui={
 };
 // primitives:end
 // Optional records/searchRecords let the developer gallery exercise local data.
-ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=false,disabled=false,onChange,records,searchRecords,getFilters,filter=false,browseAll=false,inline=false,placeholder=filter?'All':''}){
+ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=false,disabled=false,onChange,records,searchRecords,getFilters,filter=false,searchable=false,browseAll=false,inline=false,placeholder=filter?'All':''}){
  const el=ui.el('div','ref-picker'+(inline?' ref-picker-inline':'')),input=ui.input({id,disabled,placeholder:placeholder||undefined}),list=ui.el('ul','ref-list',[],{id:id+'-list',role:'listbox',hidden:''});let selected=value,choices=[],active=-1,seq=0,timer,clearButton,openButton,term='',sentFilters='';
  const label=v=>records?.find(r=>r.id===v)?.label||(labs[entity]||{})[v]||v;
  const updateOpen=()=>{if(openButton){openButton.disabled=disabled||!selected;openButton.setAttribute('aria-label','Open '+label(selected));openButton.title='Open '+label(selected)}};
@@ -1020,7 +1020,7 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
  const refresh=()=>{if(!getFilters||list.hidden)return;const params=getFilters();if(params.toString()!==sentFilters){clearTimeout(timer);search(term,params)}};
  const browse=()=>{clearTimeout(timer);return search(browseAll||getFilters?'':input.value)};
  const setupCombobox=()=>{input.value=label(selected);for(const[k,v]of Object.entries({role:'combobox','aria-expanded':'false','aria-controls':id+'-list','aria-autocomplete':'list'}))input.setAttribute(k,v);input.oninput=()=>{clearTimeout(timer);seq++;term=input.value;timer=setTimeout(search,parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-debounce')))};input.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();input.value=label(selected)}else if(e.key==='Tab'){close();input.value=label(selected)}else if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active)}else if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();if(list.hidden){browse();return}if(!choices.length)return;active=(active+(e.key==='ArrowDown'?1:choices.length-1)+choices.length)%choices.length;paint()}};const b=ui.iconButton({icon:'chevron-down',label:'Choose '+entity,onClick:browse});b.disabled=disabled;b.classList.add('ref-browse');el.prepend(input,b,list);el.control=input};
- if(getFilters||searchRecords||refMore[entity])setupCombobox();else{
+ if(searchable||getFilters||searchRecords||refMore[entity])setupCombobox();else{
   const options=(records||refs[entity]||[]).map(r=>[r.id,label(r.id)]);
   if(value&&!options.some(o=>o[0]===value))options.unshift([value,label(value)]);
   const select=ui.select({id,options,value,blank:!required,blankLabel:placeholder,disabled});
@@ -1047,7 +1047,7 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
   const name=r._labels?.[entity]?.[value];if(!name)return;(labs[entity]??={})[value]=name;
   if(selected===value){if(input.value===value)input.value=name;updateOpen()}
  }).catch(()=>{});
- el.onfocusout=e=>{if(!el.contains(e.relatedTarget)){close();if(getFilters)input.value=label(selected)}};
+ el.onfocusout=e=>{if(!el.contains(e.relatedTarget)){close();if(getFilters||searchable)input.value=label(selected)}};
  return{el,refresh,get control(){return el.control},get value(){return selected}}
 };
 // mcp-shared:end
@@ -1799,9 +1799,15 @@ async function filterChoices(){const e=meta.entities[cur],lc=e.lifecycle,out=[];
  for(const k of ks){const f=(e.fields||{})[k];if(!f)continue;
   if(f.type==='enum')out.push([k,(f.values||[]).map(v=>[v,humanEnum(v)])]);
   else if(f.type==='bool')out.push([k,[['true','Yes'],['false','No']]]);
-  else if(f.type==='user')out.push([k,filters[k]?[[filters[k],filters[k]]]:[],async()=>{await peopleList();return people.map(p=>[p,p])}]);
-  else if(f.type==='ref')out.push([k,filters[k]?[[filters[k],lab(f.entity,filters[k])]]:[],async()=>{await refList(f.entity);const opts=refs[f.entity].map(r=>[r.id,lab(f.entity,r.id)]).sort((a,b)=>a[1].localeCompare(b[1]));if(refMore[f.entity])opts.push(['','First 200 shown',true]);return opts}])}
+  else if(f.type==='user')out.push([k,filters[k]?[[filters[k],filters[k]]]:[],async()=>{await peopleList();return people.map(p=>[p,p])},{entity:'person',searchRecords:async q=>{await peopleList();q=q.trim().toLowerCase();return people.filter(p=>p.toLowerCase().includes(q)).map(p=>({id:p,label:p}))}}]);
+  else if(f.type==='ref')out.push([k,filters[k]?[[filters[k],lab(f.entity,filters[k])]]:[],async()=>{await refList(f.entity);const opts=refs[f.entity].map(r=>[r.id,lab(f.entity,r.id)]).sort((a,b)=>a[1].localeCompare(b[1]));if(refMore[f.entity])opts.push(['','First 200 shown',true]);return opts},{entity:f.entity}])}
  return out}
+// One list filter's control. A person or a linked record is a box you type in to search, so a long
+// customer list does not mean scrolling a dropdown; a choice or yes/no stays a plain dropdown.
+function filterControl(k,opts,loadOpts,search){const apply=v=>{if(v)filters[k]=v;else delete filters[k];off=0;relist()};
+ if(search){const value=filters[k]||'';if(value&&!search.searchRecords&&!(labs[search.entity]||{})[value])(labs[search.entity]??={})[value]=opts.find(o=>o[0]===value)?.[1]||value;
+  return ui.refPicker({entity:search.entity,value,filter:true,searchable:true,browseAll:true,searchRecords:search.searchRecords,onChange:apply})}
+ const sl=ui.select({options:opts,value:filters[k]||'',blank:true,blankLabel:'All'});lazyOptions(sl.control,loadOpts);sl.control.onchange=()=>apply(sl.control.value);return sl}
 const refLoads={};
 async function refList(E){if(refs[E])return;if(refLoads[E])return refLoads[E];refLoads[E]=(async()=>{const j=await api('GET','/records/'+E+'?labels=1&limit=200&fields=id');refs[E]=j.items||[];refMore[E]=j.next_offset!=null;for(const[e,m]of Object.entries(j._labels||{}))labs[e]=Object.assign(labs[e]||{},m)})();try{await refLoads[E]}finally{delete refLoads[E]}}
 async function loadRecordLabels(entity,id){
@@ -1837,9 +1843,8 @@ function cardEl(sp,x,href){const c=cardOf(sp,x),a=$(href?'a':'div',{className:'r
  m.append($('span',{className:'rt',title:c.t},c.t));if(c.s)m.append($('span',{className:'rs'},c.s));if(c.a)r.append($('b',{className:'ra'},c.a));if(c.b)r.append($('span',{className:'chip'},humanEnum(c.b)));
  a.append(m);if(r.children.length)a.append(r);return a}
 // Filters and sorting on a phone: one sheet from the "Filter" button (each choice applies at once).
-function filterSheet(choices){const fm=$('form'),close=()=>dialog.close();
- for(const[k,opts,loadOpts]of choices){const sl=ui.select({options:opts,value:filters[k]||'',blank:true,blankLabel:'All'});lazyOptions(sl.control,loadOpts);
-  sl.control.onchange=()=>{if(sl.control.value)filters[k]=sl.control.value;else delete filters[k];off=0;relist()};fm.append(ui.field({id:'sf_'+k,label:ftitle(cur,k),control:sl}).el)}
+function filterSheet(choices){const fm=$('form'),close=()=>dialog.close();fm.onsubmit=e=>e.preventDefault();
+ for(const[k,opts,loadOpts,search]of choices)fm.append(ui.field({id:'sf_'+k,label:ftitle(cur,k),control:filterControl(k,opts,loadOpts,search)}).el);
  const options=[['',uiText('Newest first')]];for(const c of cols()){const f=fdef(cur,c);if(f&&f.type==='file')continue;options.push([c,colName(c)+' (A to Z)'],['-'+c,colName(c)+' (Z to A)'])}
  const so=ui.select({options,value:sort?(sort.d<0?'-':'')+sort.c:''});so.control.onchange=()=>{const v=so.control.value;sort=v?{c:v.replace(/^-/,''),d:v[0]==='-'?-1:1}:null;off=0;relist()};
  fm.append(ui.field({id:'sf_sort',label:'Sort by',control:so}).el);
@@ -1866,12 +1871,11 @@ function exportDialog(entity,definitions,defaults=filters){
     const options=f.type==='bool'?[['true','Yes'],['false','No']]:(f.values||[]).map(v=>[v,humanEnum(v)]);
     control=ui.select({options,value,blank:true,blankLabel:'All'});
    }else if(f.type==='ref'||f.type==='user'){
-    control=ui.select({options:value?[[value,f.type==='ref'?lab(f.entity,value):value]]:[],value,blank:true,blankLabel:'All'});
-    lazyOptions(control.control,async()=>{
-     if(f.type==='user'){await peopleList();return people.map(p=>[p,p])}
-     await refList(f.entity);const opts=refs[f.entity].map(r=>[r.id,lab(f.entity,r.id)]);
-     if(refMore[f.entity])opts.push(['','First 200 shown',true]);return opts;
-    });
+    const search=f.type==='user'?{entity:'person',searchRecords:async q=>{await peopleList();q=q.trim().toLowerCase();return people.filter(p=>p.toLowerCase().includes(q)).map(p=>({id:p,label:p}))}}:{entity:f.entity};
+    if(value&&f.type==='ref')(labs[f.entity]??={})[value]=lab(f.entity,value);
+    const picker=ui.refPicker({entity:search.entity,value,filter:true,searchable:true,browseAll:true,searchRecords:search.searchRecords});
+    fields.append(ui.field({label:ftitle(entity,key),control:picker}).el);
+    inputs.set(key,{get value(){return picker.value},set disabled(v){picker.control.disabled=v}});continue;
    }else control=ui.input({type:f.type==='date'?'date':'text',value,placeholder:'All'});
    inputs.set(key,control.control||control);fields.append(ui.field({label:ftitle(entity,key),control}).el);
   }
@@ -2271,8 +2275,7 @@ async function render(){const aud=cur==='Audit',e=meta.entities[cur],phone=isPho
  const choices=aud?[]:await filterChoices(),controls=[],n=Object.keys(filters).length;
  if(!p.active()||hash!==location.hash)return false;
  if((phone||workspace)&&!aud){const fbt=ui.button({label:workspace?'Filters':'Filter',icon:workspace?'erp-settings':'filter',onClick:()=>filterSheet(choices)});fbt.classList.add('fbtn');fbt.append(ui.counter(n,{tone:'accent'}));fbt.setAttribute('aria-label',uiText('Filter')+(n?', '+n+' active':''));controls.push(fbt)}
- else if(!phone){for(const[k,opts,loadOpts]of choices){const sl=ui.select({options:opts,value:filters[k]||'',blank:true,blankLabel:'All'});lazyOptions(sl.control,loadOpts);
-  sl.control.onchange=()=>{if(sl.control.value)filters[k]=sl.control.value;else delete filters[k];off=0;relist()};controls.push(ui.field({label:ftitle(cur,k),control:sl}).el)}if(n)controls.push(ui.chip({label:n+(n===1?' filter':' filters'),tone:'accent'}))}
+ else if(!phone){for(const[k,opts,loadOpts,search]of choices)controls.push(ui.field({label:ftitle(cur,k),control:filterControl(k,opts,loadOpts,search)}).el);if(n)controls.push(ui.chip({label:n+(n===1?' filter':' filters'),tone:'accent'}))}
  const active=Object.entries(filters).map(([k,v])=>{const opts=choices.find(c=>c[0]===k)?.[1]||[],label=ftitle(cur,k)+': '+(opts.find(o=>o[0]===v)?.[1]||v),chip=ui.chip({label,tone:'accent'});chip.append(ui.iconButton({icon:'close',label:'Remove '+label,onClick:()=>{delete filters[k];off=0;relist()}}));return chip});
  const actions=aud?[]:[layoutPicker(cur,layout)],definitions=aud?[]:exportDefinitions('entity_list',cur);
  if(definitions.length)actions.push(ui.button({label:'Export',icon:modernDesign()&&!phone?'erp-download':null,onClick:()=>exportDialog(cur,definitions)}));
@@ -2626,7 +2629,7 @@ async function calendarPage(v,q){
   if(f.type==='ref'){
    await refList(f.entity).catch(()=>{});
    if(value&&!labs[f.entity]?.[value])await loadRecordLabels(f.entity,value).catch(()=>{});
-   control=ui.refPicker({entity:f.entity,value,filter:true,onChange:value=>filter(k,value)});
+   control=ui.refPicker({entity:f.entity,value,filter:true,searchable:true,browseAll:true,onChange:value=>filter(k,value)});
   }else{const options=(f.values||[]).map(o=>[o,humanEnum(o)]);if(value&&!options.some(o=>o[0]===value))options.push([value,humanEnum(value)]);
    control=ui.select({options,value,blank:true,blankLabel:'All'});control.control.onchange=()=>filter(k,control.control.value)}
   return ui.field({label:ftitle(ent,k),control}).el}));
