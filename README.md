@@ -366,6 +366,10 @@ backups and recovery are in [docs/operations.md](docs/operations.md).
 An entity can also be filled from an outside source (first: a Microsoft 365 mailbox); see
 [docs/connectors.md](docs/connectors.md).
 
+An admin can also add **digital employees**: accounts a model works through, each with
+roles, a manager, jobs and a memory, running on a model API, Claude Code or Codex; see
+[docs/digital-employees.md](docs/digital-employees.md).
+
 ## Sharing it with your company
 
 Keelson listens only on the local machine by default.

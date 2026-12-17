@@ -13,6 +13,31 @@ const HTML: &str = include_str!("workspace.html");
 
 const THIN: &str = include_str!("../../../../ui/index.html");
 
+// Keep discovery distinguishable from opening the workspace and its subsequent
+// data calls. Never copy a client name, URL or other request data into timings.
+pub(crate) fn discovery_label(message: &Value) -> Option<&'static str> {
+    let params = &message["params"];
+    match message["method"].as_str()? {
+        "initialize" => {
+            let ui = &params["capabilities"]["extensions"]["io.modelcontextprotocol/ui"];
+            let supported = ui["mimeTypes"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|t| t == MIME));
+            Some(if supported {
+                "MCP initialize (Apps)"
+            } else {
+                "MCP initialize"
+            })
+        }
+        "tools/list" => Some("MCP tools/list"),
+        "resources/read" if params["uri"] == URI => Some("MCP workspace resource"),
+        "resources/read" if params["uri"].as_str()?.starts_with("ui://") => {
+            Some("MCP unknown UI resource")
+        }
+        _ => None,
+    }
+}
+
 // The screen and the MCP resource ship from the same sources. Only marked
 // components are embedded. Login, administration, persistence and network
 // transports stay in the browser shell.
@@ -37,6 +62,7 @@ fn html() -> String {
             .replace("/*embedded-style*/", include_str!("embedded.css"))
             .replace("/*embedded-adapter*/", include_str!("embedded.js"))
             .replace("/*thin-components*/", &js)
+            .replace("/*chat-controls*/", include_str!("chat.js"))
             .replace(
                 "@PDF_SHA@",
                 &digest(include_bytes!("../../../../vendor/pdfjs/pdf.min.mjs")),
@@ -52,10 +78,11 @@ fn html() -> String {
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        super::tool("open_workspace", "Open the interactive Keelson workspace. Use records with entity and optional id or layout, new for an empty form, or calendar with a view name. Opening never changes data.",
+        super::tool("open_workspace", "Open the interactive Keelson workspace. Use records with entity and optional id or layout, new for an empty form, or calendar with a view name. If a workspace is already open and its app tools are available, prefer navigate, filter, select_record or refresh there. Opening never changes data. The result acknowledges the request only. It cannot tell whether the host displayed the workspace.",
             json!({"page":{"type":"string","enum":["overview","records","new","calendar","summaries","approvals","notifications","files","downloads"]},
                 "entity":{"type":"string"},"id":{"type":"string"},"view":{"type":"string"},"q":{"type":"string"},"at":{"type":"string","format":"date"},
                 "layout":{"type":"string","enum":["auto","table","cards","board","grid","timeline"]}}), &[], true, false),
+        super::tool("workspace_theme", "Remember a chat appearance for the signed-in account.", json!({"theme":{"type":"string","enum":["host","light","dark"]}}), &["theme"],false,false),
         super::tool("workspace_read", "Read a permitted workspace screen.", json!({"path":{"type":"string"}}), &["path"],true,false),
         super::tool("workspace_action", "Run a permitted export, download or notification action.", json!({"path":{"type":"string"},"body":{"type":"object"}}), &["path"],false,false),
         super::tool("workspace_pdf_module", "Load a bundled PDF viewer module.", json!({"worker":{"type":"boolean"}}), &["worker"],true,false),
@@ -118,7 +145,15 @@ fn renders(name: &str) -> bool {
 pub(super) fn link(tool: &mut Value) {
     let name = tool["name"].as_str().unwrap_or_default();
     if renders(name) {
-        tool["_meta"] = json!({"ui":{"resourceUri":URI, "visibility":["model","app"]}});
+        // Match registerAppTool, including the key used by older host versions.
+        let mut meta =
+            json!({"ui":{"resourceUri":URI, "visibility":["model","app"]}, "ui/resourceUri":URI});
+        if name == "open_workspace" {
+            // Hosts with a direct launcher can call this tool with no arguments.
+            meta["openai/ui"] = json!({"entrypoints":[{"type":"global"}]});
+            tool["title"] = json!("Keelson workspace");
+        }
+        tool["_meta"] = meta;
     } else if name.starts_with("workspace_") {
         tool["_meta"] = json!({"ui":{"visibility":["app"]}});
     } else if name == "update_record" {
@@ -226,8 +261,52 @@ fn fields(app: &App, actor: &Actor, ent: &str, rows: &[&Value], detail: bool) ->
     json!({"title":e["title"].as_str().unwrap_or(&display::humanise(ent)), "fields":defs, "list":list})
 }
 
+fn signed_in(actor: &Actor) -> bool {
+    !actor.key && actor.owner.as_deref() == Some(actor.name.as_str())
+}
+
+fn theme(app: &App, actor: &Actor) -> Option<String> {
+    if !signed_in(actor) {
+        return None;
+    }
+    app.db
+        .query_row(
+            "SELECT COALESCE(mcp_theme, 'host') FROM _users WHERE name = ?1",
+            crate::params![actor.name],
+            |r| r.get(0),
+        )
+        .ok()
+}
+
+pub(super) fn set_theme(app: &App, actor: &Actor, args: &Value) -> Result<Value, String> {
+    if !signed_in(actor) {
+        return Err("Sign in to remember your theme.".into());
+    }
+    let choice = match args["theme"].as_str() {
+        Some(t @ ("host" | "light" | "dark")) if args.as_object().is_some_and(|o| o.len() == 1) => {
+            t
+        }
+        _ => return Err("Choose host, light or dark.".into()),
+    };
+    match app.db.execute(
+        "UPDATE _users SET mcp_theme = ?1 WHERE name = ?2",
+        crate::params![choice, actor.name],
+    ) {
+        Ok(1) => Ok(json!({"theme":choice})),
+        _ => Err("Unable to remember this theme.".into()),
+    }
+}
+
 pub(super) fn result(app: &App, actor: &Actor, name: &str, args: &Value, data: Value) -> Value {
     if name.starts_with("workspace_") {
+        // Some hosts drop metadata from the initial model tool result. Such
+        // panels can recover their preference with the existing identity call.
+        let mut data = data;
+        if name == "workspace_read" && args["path"] == "/whoami?theme=1" {
+            if let Some(choice) = theme(app, actor) {
+                data["mcp_theme"] = json!(choice);
+            }
+        }
         return json!({"content":[], "_meta":{"keelsonData":data}, "isError":false});
     }
     // Preserve the existing machine-readable text for clients without Apps.
@@ -301,8 +380,43 @@ pub(super) fn result(app: &App, actor: &Actor, name: &str, args: &Value, data: V
                 meta["entity"] = app.contract["views"][view]["on"].clone();
             }
         }
+        if let Some(choice) = theme(app, actor) {
+            meta["theme"] = json!(choice);
+        }
         out["_meta"] = json!({"keelson":meta});
         out["structuredContent"] = data;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_timings_distinguish_ui_support_and_stale_links_without_logging_input() {
+        let check = |method, params| {
+            let msg = json!({"method":method, "params":params});
+            crate::performance::label("POST", "/mcp", Some(&msg), &Value::Null)
+                .unwrap()
+                .name
+        };
+        let init = |mime| json!({"capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":[mime]}}}});
+        assert_eq!(check("initialize", init(MIME)), "MCP initialize (Apps)");
+        assert_eq!(check("initialize", init("text/plain")), "MCP initialize");
+        assert_eq!(check("initialize", json!({})), "MCP initialize");
+        assert_eq!(check("tools/list", json!({})), "MCP tools/list");
+        assert_eq!(
+            check("resources/read", json!({"uri":URI})),
+            "MCP workspace resource"
+        );
+        assert_eq!(
+            check("resources/read", json!({"uri":"ui://secret/old"})),
+            "MCP unknown UI resource"
+        );
+        assert_eq!(
+            check("resources/read", json!({"uri":"file:///private"})),
+            "MCP other"
+        );
+    }
 }

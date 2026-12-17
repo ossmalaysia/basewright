@@ -158,7 +158,7 @@
 .input[data-ui]::placeholder{color:var(--color-text-muted)}.input[aria-invalid=true]{border-color:var(--color-danger-text)}.input[data-ui]:disabled{background:var(--color-surface-sunken);color:var(--color-text-disabled);cursor:not-allowed;opacity:1}.input[data-ui]:read-only:not(select){background:var(--color-surface-sunken)}.input[type=search]::-webkit-search-cancel-button{display:none}
 .input[data-ui]:focus-visible{outline:var(--focus-w) solid var(--color-focus);outline-offset:calc(-1*var(--focus-w));border-color:var(--color-focus)}
 .input.textarea{height:auto;max-width:100%;min-height:calc(var(--text-md)*var(--leading-normal)*3 + 2*var(--space-2));padding:var(--space-2) var(--control-pad-x);resize:vertical}.input.textarea-code{font:var(--text-sm)/var(--leading-relaxed) var(--mono);height:52vh;max-width:var(--measure-text)}
-.select-wrap{display:block;position:relative}.input.select{appearance:none;padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2));cursor:pointer;text-overflow:ellipsis}.input.select:disabled{cursor:not-allowed}.select-wrap>.icon{position:absolute;right:var(--space-3);top:50%;transform:translateY(-50%);pointer-events:none;color:var(--color-text-muted)}
+.select-wrap{display:block;position:relative}.model-pick>.icon{pointer-events:auto;cursor:pointer}.model-pick>.model-input{padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2))}.input.select{appearance:none;padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2));cursor:pointer;text-overflow:ellipsis}.input.select:disabled{cursor:not-allowed}.select-wrap>.icon{position:absolute;right:var(--space-3);top:50%;transform:translateY(-50%);pointer-events:none;color:var(--color-text-muted)}
 @media (hover:hover){.input.select:hover:not(:disabled):not(:focus-visible){border-color:var(--color-text-muted)}}
 .check-label,.toggle-label{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-md);cursor:pointer}.check[data-ui]{width:var(--size-check);height:var(--size-check);min-height:0;padding:0;margin:0;accent-color:var(--color-accent)}
 .toggle[data-ui]{width:var(--size-toggle-w);height:var(--size-toggle-h);min-height:0;padding:var(--border-w);border:0;border-radius:var(--radius-full);background:var(--color-border-input);flex:none}.toggle::before{content:'';display:block;width:calc(var(--size-toggle-h) - 2*var(--border-w));height:calc(var(--size-toggle-h) - 2*var(--border-w));background:var(--color-surface);border-radius:var(--radius-full);box-shadow:var(--shadow-1);transition:transform var(--dur-fast) var(--ease-out)}.toggle[aria-checked=true]{background:var(--color-accent)}.toggle[aria-checked=true]::before{transform:translateX(calc(var(--size-toggle-w) - var(--size-toggle-h)))}
@@ -251,6 +251,13 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .pdf-loading progress{display:block;width:100%;height:var(--space-3);accent-color:var(--color-accent)}
 .pdf-drawing{display:block;padding:var(--space-4);text-align:center;color:var(--color-text-muted);background:var(--color-surface-sunken);font-size:var(--text-sm)}
 @media (max-width:768px){.pdf-view{height:auto}.pdf-pages{padding:var(--space-2)}}
+.dialog-body:has(>.sheet-view){overflow:hidden;display:flex}.sheet-view{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;height:72dvh;gap:var(--space-2)}.sheet-tabs{flex:none;overflow-x:auto}.sheet-body{flex:1;min-height:0;display:flex;flex-direction:column;gap:var(--space-2)}
+.sheet-scroll{flex:1;min-height:0;overflow:auto;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);background:var(--color-surface)}
+.sheet-grid{width:max-content;min-width:0;border-collapse:separate;border-spacing:0;font-size:var(--text-sm);font-variant-numeric:tabular-nums}
+.sheet-grid td,.sheet-grid th{padding:var(--space-1) var(--space-2);border-right:var(--border-w) solid var(--color-border);border-bottom:var(--border-w) solid var(--color-border);white-space:nowrap;max-width:32rem;overflow:hidden;text-overflow:ellipsis;text-align:left;vertical-align:top}
+.sheet-grid td.num{text-align:right}
+.sheet-grid th{position:sticky;background:var(--color-surface-sunken);color:var(--color-text-muted);font-weight:var(--weight-medium);text-align:center}
+.sheet-grid thead th{top:0;z-index:1}.sheet-grid tbody th{left:0;min-width:3ch}.sheet-grid .sheet-corner{left:0;z-index:var(--z-sticky)}
 /* Inbox metadata, notification rows, and palette dialog subparts (3.23). */
 .page-header-title .counter{margin-left:var(--space-2);vertical-align:middle}
 .meta-list{display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-4);margin:var(--space-3) 0;font-size:var(--text-sm)}.meta-list>div{min-width:0}.meta-list dt{color:var(--color-text-muted)}.meta-list dd{margin:0;overflow-wrap:anywhere}
@@ -267,6 +274,14 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .dialog{animation:ui-dialog var(--dur-base) var(--ease-out)}.sheet{animation:ui-sheet var(--dur-base) var(--ease-out)}.toast{animation:ui-dialog var(--dur-base) var(--ease-out)}
 @keyframes ui-dialog{from{opacity:0;transform:scale(.98)}to{opacity:1;transform:scale(1)}}@keyframes ui-sheet{from{transform:translateY(100%)}to{transform:translateY(0)}}
 /* Read list: labels above values, with contract sections. */
+.run-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.emp-tabs{margin:0 0 var(--space-4)}.emp-chat{display:flex;flex-direction:column;gap:var(--space-3);max-height:60vh;overflow:auto;margin:0 0 var(--space-4)}.emp-msg{max-width:min(46rem,85%);padding:var(--space-2) var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);align-self:flex-start}.emp-msg-mine{align-self:flex-end;background:var(--color-surface-sunken)}.emp-msg-who{font-size:var(--text-sm);color:var(--color-text-muted)}.emp-chat-form{display:flex;flex-direction:column;gap:var(--space-2)}
+.skill-filters,.skill-chips,.emp-account-preview{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.skill-filters .segmented{max-width:100%;flex-wrap:wrap}.skill-filters .btn,.skill-chips .btn{height:auto;white-space:normal;overflow-wrap:anywhere}
+.skill-chips .chip[data-ui]{max-width:100%;height:auto;min-height:var(--size-chip-h);white-space:normal;overflow-wrap:anywhere;flex-wrap:wrap}.skill-chips .btn-icon{flex:none}
+.skill-matches{max-height:12rem;overflow:auto;margin:0;padding:var(--space-1);list-style:none;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm)}
+.skill-matches .menu-item{display:block;width:100%;padding-block:var(--space-1);overflow-wrap:anywhere;cursor:pointer}.skill-matches .menu-item:hover{background:var(--color-surface-sunken)}
+.skill-matches .field-hint{display:block}.emp-account-preview{overflow-wrap:anywhere}.emp-account-preview .link{padding:0;border:0;background:transparent;font-size:inherit;cursor:pointer}
 .read-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--measure-read)),1fr));gap:var(--space-3) var(--space-6);margin:0 0 var(--space-3)}
 .read-item{min-width:0}.read-item-full{grid-column:1/-1}.read-label{margin-bottom:var(--space-1);color:var(--color-text-muted);font-size:var(--text-sm)}.read-value{margin:0;min-width:0;overflow-wrap:anywhere}.read-item-full .read-value{white-space:pre-wrap}
 .email-message{position:relative}
@@ -999,7 +1014,7 @@ const ui={
 };
 // primitives:end
 // Optional records/searchRecords let the developer gallery exercise local data.
-ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=false,disabled=false,onChange,records,searchRecords,getFilters,filter=false,browseAll=false,inline=false,placeholder=filter?'All':''}){
+ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=false,disabled=false,onChange,records,searchRecords,getFilters,filter=false,searchable=false,browseAll=false,inline=false,placeholder=filter?'All':''}){
  const el=ui.el('div','ref-picker'+(inline?' ref-picker-inline':'')),input=ui.input({id,disabled,placeholder:placeholder||undefined}),list=ui.el('ul','ref-list',[],{id:id+'-list',role:'listbox',hidden:''});let selected=value,choices=[],active=-1,seq=0,timer,clearButton,openButton,term='',sentFilters='';
  const label=v=>records?.find(r=>r.id===v)?.label||(labs[entity]||{})[v]||v;
  const updateOpen=()=>{if(openButton){openButton.disabled=disabled||!selected;openButton.setAttribute('aria-label','Open '+label(selected));openButton.title='Open '+label(selected)}};
@@ -1011,7 +1026,7 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
  const refresh=()=>{if(!getFilters||list.hidden)return;const params=getFilters();if(params.toString()!==sentFilters){clearTimeout(timer);search(term,params)}};
  const browse=()=>{clearTimeout(timer);return search(browseAll||getFilters?'':input.value)};
  const setupCombobox=()=>{input.value=label(selected);for(const[k,v]of Object.entries({role:'combobox','aria-expanded':'false','aria-controls':id+'-list','aria-autocomplete':'list'}))input.setAttribute(k,v);input.oninput=()=>{clearTimeout(timer);seq++;term=input.value;timer=setTimeout(search,parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-debounce')))};input.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();input.value=label(selected)}else if(e.key==='Tab'){close();input.value=label(selected)}else if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active)}else if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();if(list.hidden){browse();return}if(!choices.length)return;active=(active+(e.key==='ArrowDown'?1:choices.length-1)+choices.length)%choices.length;paint()}};const b=ui.iconButton({icon:'chevron-down',label:'Choose '+entity,onClick:browse});b.disabled=disabled;b.classList.add('ref-browse');el.prepend(input,b,list);el.control=input};
- if(getFilters||searchRecords||refMore[entity])setupCombobox();else{
+ if(searchable||getFilters||searchRecords||refMore[entity])setupCombobox();else{
   const options=(records||refs[entity]||[]).map(r=>[r.id,label(r.id)]);
   if(value&&!options.some(o=>o[0]===value))options.unshift([value,label(value)]);
   const select=ui.select({id,options,value,blank:!required,blankLabel:placeholder,disabled});
@@ -1038,7 +1053,7 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
   const name=r._labels?.[entity]?.[value];if(!name)return;(labs[entity]??={})[value]=name;
   if(selected===value){if(input.value===value)input.value=name;updateOpen()}
  }).catch(()=>{});
- el.onfocusout=e=>{if(!el.contains(e.relatedTarget)){close();if(getFilters)input.value=label(selected)}};
+ el.onfocusout=e=>{if(!el.contains(e.relatedTarget)){close();if(getFilters||searchable)input.value=label(selected)}};
  return{el,refresh,get control(){return el.control},get value(){return selected}}
 };
 // mcp-shared:end
@@ -1233,7 +1248,7 @@ document.getElementById('burger').onclick=()=>{const open=document.body.classLis
 {const top=document.getElementById('top');let seen=null;const io=new IntersectionObserver(es=>{for(const e of es)top.classList.toggle('big',e.isIntersecting)});
  new MutationObserver(()=>{const h=main.querySelector('h2');if(h===seen)return;if(seen)io.unobserve(seen);seen=h;top.classList.remove('big');if(h)io.observe(h)}).observe(main,{childList:true,subtree:true})}document.getElementById('bk').onclick=closeMenu;
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});matchMedia('(min-width:769px)').addEventListener('change',e=>{if(e.matches)closeMenu()});
-const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Workflows:id=>workflowsPage(id),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:()=>settingsPage(),Backups:()=>backupsPage(),Performance:()=>performancePage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Files:()=>filesPage(),Downloads:id=>downloadsPage(id)};
+const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Workflows:id=>workflowsPage(id),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:()=>settingsPage(),Backups:()=>backupsPage(),Performance:()=>performancePage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Employees:id=>employeesPage(id),Files:()=>filesPage(),Downloads:id=>downloadsPage(id)};
 function head(t){const h=$('h1'),b=ui.iconButton({icon:'collapse',label:'Collapse menu'});b.classList.add('nav-collapse','cbtn');
  const lab=()=>{const rail=root.classList.contains('rail'),label=rail?'Expand menu':'Collapse menu';b.title=uiText(label);b.setAttribute('aria-label',uiText(label));b.replaceChildren(ui.icon(rail?'expand':'collapse'))};lab();
  b.onclick=()=>{const r=root.classList.toggle('rail');ls.set('keelson.menu',r?'rail':'full');lab()};
@@ -1254,10 +1269,10 @@ function workspaceHeader(){
  top.prepend(path);
 
  top.append(ui.el('a','workspace-user',ui.user(me.actor,{role:ROLE[me.scope]||me.scope}),{href:'#/Settings',title:uiText('Settings')}))}
-function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});person.title='Signed in';if((me.roles||[]).length)person.append($('small',0,me.roles.join(', ')));
- side.replaceChildren(head(modernDesign()?'Keelson':(meta.app&&(meta.app.title||meta.app.name))||'Keelson'),person);
+// mcp-shared:start
+function workspaceNavigation(side){
  // Every item remains a link to its address, including in the rail.
- const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Downloads:'download',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
+ const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Downloads:'download',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Employees:'user',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
  if(modernDesign())Object.assign(icons,{Approvals:'erp-approvals',Notifications:'erp-bell',Files:'erp-files',Downloads:'erp-download',Summaries:'erp-chart',Settings:'erp-gear',Calendars:'erp-date',Performance:'erp-chart'});
  const item=(n,p,fn,t)=>{t=meta.entities[n]?(t||n):uiText(t||n);const a=ui.navItem({label:t,href:fn?'#':'#/'+n,icon:icons[n],current:n===cur&&!fn&&location.hash!=='#/Summaries/overview',count:['Approvals','Notifications'].includes(n)?0:undefined,onClick:e=>{closeMenu();if(fn){e.preventDefault();fn()}}});
   // Retain the initials as unique targets when the sidebar collapses.
@@ -1273,7 +1288,7 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
  const holds=(it,n=menuCur)=>it.some(x=>x.entity?x.entity===n:x.items&&holds(x.items,n));
  const calItem=(v,p)=>p.append(ui.navItem({label:v.label||v.name,href:calHref(v),icon:modernDesign()?'erp-date':'calendar',current:v===currentCal,onClick:closeMenu}));
  const sb=ui.button({label:'Search…',icon:'search',title:'Search and go to (/ or Ctrl+K)',onClick:()=>{closeMenu();palette()}});sb.classList.add('nav-search');sb.append($('kbd',0,'/'));side.append(sb);
- if(modernDesign())side.append(ui.navItem({label:uiText('Overview'),href:'#/Summaries/overview',icon:'erp-grid',current:location.hash==='#/Summaries/overview',onClick:closeMenu}));
+ if(embedded||modernDesign())side.append(ui.navItem({label:uiText('Overview'),href:'#/Summaries/overview',icon:'erp-grid',current:location.hash==='#/Summaries/overview',onClick:closeMenu}));
  const ab=item('Approvals',side,null,'Approvals');ab.id='nva';ab.hidden=!inbox.can;paintInbox();
  const nb=item('Notifications',side,null,'Notifications');nb.id='nvn';paintCount();item('Files',side);if(canSeeDownloads())item('Downloads',side);if(summaryViews.length)item('Summaries',side);
  // the menu as /meta gives it (`menu`: a tree, already in order); an older server: entities by `order`
@@ -1283,8 +1298,14 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
   for(const x of items){if(x.entity){if(p===side)for(const v of calendarViews)if(v.on===x.entity)calItem(v,p);item(x.entity,p,null,x.title||etitle(x.entity))}
    else if(x.items&&x.items.length)grp('m:'+(x.path||[x.group]).join('/'),x.title||x.group,b=>walk(x.items,b),p,holds(x.items))}};
  walk(tree,side);
+ return {item,grp}
+}
+// mcp-shared:end
+function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});person.title='Signed in';if((me.roles||[]).length)person.append($('small',0,me.roles.join(', ')));
+ side.replaceChildren(head(modernDesign()?'Keelson':(meta.app&&(meta.app.title||meta.app.name))||'Keelson'),person);
+ const {item,grp}=workspaceNavigation(side);
  grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Workflows',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Workflows','Tests','Automations','Assets','Connect','Audit'].includes(cur));
- grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
+ grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(canSeeEmployees())item('Employees',b,null,'Digital employees');item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
   item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;screenTiming.session(false);stopLive();
    // this device stops getting this person's notifications: the next person here must not see them
    try{const r='serviceWorker' in navigator&&await navigator.serviceWorker.getRegistration(),s=r&&r.pushManager&&await r.pushManager.getSubscription();if(s){await api('DELETE','/push/subscriptions',{endpoint:s.endpoint});await s.unsubscribe()}}catch(e){}
@@ -1363,7 +1384,7 @@ function firstEntity(){const f=x=>{for(const i of x){if(i.entity)return i.entity
 async function show(n,q,pageId){q=q||new URLSearchParams();cur=n;filt=q.get('q')||'';off=isPhone()?0:Number(q.get('offset'))||0;lim=Math.min(1000,Math.max(0,Math.floor(Number(q.get('limit')))||0));const s=q.get('sort');sort=s?{c:s.replace(/^-/,''),d:s.startsWith('-')?-1:1}:null;
  const p=liveScreen(PAGES[n]||n==='Audit'?[]:[n],3000,!PAGES[n]);
  filters={};for(const[k,v]of q)if(!['q','sort','offset','limit'].includes(k))filters[k]=v;
- nav();ttl.textContent=n==='Remote'?uiText('Remote access'):PAGES[n]||n==='Audit'?uiText(n):etitle(n);document.title=ttl.textContent+' \u00b7 '+((meta.app&&(meta.app.title||meta.app.name))||'Keelson');main.replaceChildren($('p',{className:'mut'},'Loading…'));
+ nav();ttl.textContent=n==='Remote'?uiText('Remote access'):n==='Employees'?uiText('Digital employees'):PAGES[n]||n==='Audit'?uiText(n):etitle(n);document.title=ttl.textContent+' \u00b7 '+((meta.app&&(meta.app.title||meta.app.name))||'Keelson');main.replaceChildren($('p',{className:'mut'},'Loading…'));
  if(PAGES[n]){try{if(n==='Summaries'&&(embedded||modernDesign())&&pageId==='overview'){ttl.textContent=uiText('Overview');return await workspaceOverview()}return await PAGES[n](pageId)}catch(e){if(p.active())main.replaceChildren($('p',{className:'er'},e.message));return false}}
  main.replaceChildren(ui.skeleton({kind:isPhone()&&n!=='Audit'?'cards':'rows'}));
  try{if(await load()===undefined)return false}catch(e){if(!p.active())return false;const errors=$('div');main.replaceChildren(errors);ui.formError(errors).set(e.message);return false}
@@ -1403,10 +1424,361 @@ function cell(c,v){const td=$('td');td.dataset.l=colName(c);const f=cur!=='Audit
 function htmlText(s){const t=$('template');t.innerHTML=s;t.content.querySelectorAll('script,style,template').forEach(n=>n.remove());
  t.content.querySelectorAll('br,p,div,td,th,li,tr,h1,h2,h3,h4,h5,h6,blockquote').forEach(n=>n.after(' '));return t.content.textContent.replace(/\s+/g,' ').trim()}
 function fileLink(x){const a=$('a',{href:A+'/files/'+x.id,download:x.name,rel:'noopener'},x.name);a.onclick=e=>{e.stopPropagation();openFile(e,a.href,x)};return a}
-// A file link: a PDF opens in the PDF viewer over the page, any other file downloads. A click with
-// ctrl, cmd or shift keeps the browser's own behaviour (a new tab or window).
+// A file link: a PDF opens in the PDF viewer over the page, a spreadsheet in the sheet viewer, any
+// other file downloads. A click with ctrl, cmd or shift keeps the browser's own behaviour (a new tab or window).
 const isPdf=x=>/^application\/pdf$/i.test(x?.mime||'')||/\.pdf$/i.test(x?.name||'');
-function openFile(e,url,x){if(!isPdf(x)||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button)return;e.preventDefault();viewPdf(url,x.name,null,x.size)}
+function openFile(e,url,x){if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button)return;
+ if(isPdf(x)){e.preventDefault();viewPdf(url,x.name,null,x.size)}else if(isSheet(x)){e.preventDefault();viewSheet(url,x.name,x.size,x.mime)}}
+// The sheet viewer: a spreadsheet attachment (.xlsx, .xlsm, .csv) opens as a read-only grid over
+// the page instead of downloading. The file is fetched here with the session, from this origin only,
+// and read in the page: an .xlsx is a zip of XML, unzipped with the browser's own DecompressionStream
+// and parsed with DOMParser (a DOCTYPE is refused, so no entity can expand). Nothing in the file runs:
+// formulas show their last saved value, macros are never read. Values are shown with their number
+// format (dates, percentages, decimals, currency text) and merged cells are kept. A large sheet shows
+// its first SHEET_ROWS rows and SHEET_COLS columns; the footer's Download has the whole file.
+// An old binary .xls, an .ods or a password-protected workbook still downloads.
+const isSheet=x=>/^(application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|application\/vnd\.ms-excel\.sheet\.macroenabled\.12|text\/csv)$/i.test(x?.mime||'')||/\.(xlsx|xlsm|csv)$/i.test(x?.name||'');
+const SHEET_MAX=20*1024*1024,SHEET_UNZIPPED=200*1024*1024,SHEET_ROWS=1000,SHEET_COLS=60;
+const sheetUnreadable=()=>new Error(uiText('This file is not a workbook Keelson can read.'));
+const sheetTooLarge=()=>new Error(uiText('This workbook is too large to preview.'));
+// The central directory of a zip: each entry's name, flags, method, packed size and header offset.
+function zipEntries(b,v){
+ let end=-1;
+ for(let i=b.length-22;i>=Math.max(0,b.length-65557);i--){
+  if(v.getUint32(i,true)===0x06054b50){end=i;break}
+ }
+ if(end<0)throw sheetUnreadable();
+ const entries=new Map(),n=v.getUint16(end+10,true),names=new TextDecoder();
+ let p=v.getUint32(end+16,true);
+ for(let k=0;k<n;k++){
+  if(p+46>b.length||v.getUint32(p,true)!==0x02014b50)throw sheetUnreadable();
+  const nl=v.getUint16(p+28,true),extra=v.getUint16(p+30,true),comment=v.getUint16(p+32,true);
+  entries.set(names.decode(b.subarray(p+46,p+46+nl)),{flags:v.getUint16(p+8,true),method:v.getUint16(p+10,true),size:v.getUint32(p+20,true),off:v.getUint32(p+42,true)});
+  p+=46+nl+extra+comment;
+ }
+ return entries;
+}
+// Inflates deflated bytes, stopping as soon as the running total would pass the budget.
+async function inflateCapped(data,budget){
+ const reader=new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(),parts=[];
+ let len=0;
+ for(;;){
+  const {done,value}=await reader.read();
+  if(done)break;
+  len+=value.length;
+  if(!budget.take(value.length)){reader.cancel().catch(()=>{});throw sheetTooLarge()}
+  parts.push(value);
+ }
+ const out=new Uint8Array(len);let at=0;
+ for(const part of parts){out.set(part,at);at+=part.length}
+ return out;
+}
+// The entries of a zip, by name; `read(name)` unpacks one, refusing more than `cap` bytes in all.
+function unzip(buf,cap=SHEET_UNZIPPED){
+ const b=new Uint8Array(buf),v=new DataView(b.buffer,b.byteOffset,b.byteLength),entries=zipEntries(b,v);
+ let used=0;
+ const budget={take:n=>(used+=n)<=cap};
+ async function read(name){
+  const x=entries.get(name);
+  if(!x)return null;
+  if(x.flags&1)throw new Error(uiText('This workbook is protected. Download it to open it.'));
+  if(x.off+30>b.length||v.getUint32(x.off,true)!==0x04034b50)throw sheetUnreadable();
+  const start=x.off+30+v.getUint16(x.off+26,true)+v.getUint16(x.off+28,true),data=b.subarray(start,start+x.size);
+  if(x.method===8)return inflateCapped(data,budget);
+  if(x.method!==0)throw sheetUnreadable();
+  if(!budget.take(data.length))throw sheetTooLarge();
+  return data;
+ }
+ return {names:[...entries.keys()],read};
+}
+function sheetXml(bytes){
+ if(!bytes)return null;
+ const s=new TextDecoder().decode(bytes);
+ if(/<!DOCTYPE/i.test(s))throw sheetUnreadable();
+ const d=new DOMParser().parseFromString(s,'application/xml');
+ if(d.getElementsByTagName('parsererror').length)throw sheetUnreadable();
+ return d;
+}
+const xmlAll=(n,name)=>n?[...n.getElementsByTagNameNS('*',name)]:[];
+const xmlChild=(n,name)=>n?[...n.children].find(c=>c.localName===name):undefined;
+const xmlText=n=>xmlAll(n,'t').filter(t=>t.parentNode.localName!=='rPh').map(t=>t.textContent).join('');
+// "C12" -> [11,2] (zero-based row, column)
+function cellRef(r){
+ const m=/^\$?([A-Z]{1,3})\$?(\d+)$/i.exec(r||'');
+ if(!m)return null;
+ let c=0;
+ for(const ch of m[1].toUpperCase())c=c*26+ch.codePointAt(0)-64;
+ return [Number(m[2])-1,c-1];
+}
+// 0 -> "A", 27 -> "AB": a sheet's column letters
+function sheetColumn(c){
+ let s='';
+ for(let n=c+1;n>0;n=Math.floor((n-1)/26))s=String.fromCodePoint(65+(n-1)%26)+s;
+ return s;
+}
+// Excel's built-in number formats, by id; the rest of a workbook's are in styles.xml
+const SHEET_FORMATS={1:'0',2:'0.00',3:'#,##0',4:'#,##0.00',9:'0%',10:'0.00%',11:'0.00E+00',12:'# ?/?',13:'# ??/??',14:'d mmm yyyy',15:'d-mmm-yy',16:'d-mmm',17:'mmm-yy',18:'h:mm AM/PM',19:'h:mm:ss AM/PM',20:'h:mm',21:'h:mm:ss',22:'d mmm yyyy h:mm',
+ 37:'#,##0 ;(#,##0)',38:'#,##0 ;[Red](#,##0)',39:'#,##0.00;(#,##0.00)',40:'#,##0.00;[Red](#,##0.00)',45:'mm:ss',46:'[h]:mm:ss',47:'mmss.0',48:'##0.0E+0',49:'@'};
+// A format code's sections (positive;negative;zero;text), split at semicolons outside quotes.
+function formatSections(code){
+ const out=[];let cur='',quoted=false;
+ for(const ch of code){
+  if(ch==='"')quoted=!quoted;
+  if(ch===';'&&!quoted){out.push(cur);cur=''}else cur+=ch;
+ }
+ out.push(cur);
+ return out;
+}
+// One section as tokens: {lit} is text shown as it is, {code} one character of the pattern.
+// Quotes, \x, _x (a space), *x (fill), [$RM-43E] (currency) and [Red] (colour) are handled here.
+function formatToken(sec,i){
+ const ch=sec[i];
+ if(ch==='\\')return [{lit:sec[i+1]||''},i+2];
+ if(ch==='_')return [{lit:' '},i+2];
+ if(ch==='*')return [null,i+2];
+ if(ch!=='"'&&ch!=='[')return [{code:ch},i+1];
+ const end=sec.indexOf(ch==='"'?'"':']',i+1),stop=end<0?sec.length:end,inner=sec.slice(i+1,stop);
+ if(ch==='"')return [{lit:inner},stop+1];
+ if(inner.startsWith('$'))return [{lit:inner.slice(1).split('-')[0]},stop+1];
+ return [/^[hms]+$/i.test(inner)?{code:'['+inner+']'}:null,stop+1];
+}
+function formatTokens(sec){
+ const out=[];
+ for(let i=0;i<sec.length;){
+  const [token,next]=formatToken(sec,i);
+  if(token)out.push(token);
+  i=next;
+ }
+ return out;
+}
+// The parts of a date or time a format shows, as Intl options.
+function dateOptions(p){
+ const time=p.includes('h')||p.includes('s'),o={timeZone:'UTC'};
+ if(p.includes('d')||p.includes('y')||!time)Object.assign(o,{year:p.includes('y')?'numeric':undefined,month:p.includes('mmmm')?'long':'short',day:p.includes('d')?'numeric':undefined});
+ if(!time)return o;
+ const twelve=p.includes('am/pm')||p.includes('a/p');
+ return Object.assign(o,{hour:'numeric',minute:'2-digit',second:p.includes('s')?'2-digit':undefined},twelve?{hour12:true}:{hourCycle:'h23'});
+}
+// Elapsed hours, as [h]:mm(:ss) shows them.
+function elapsedTime(v,seconds){
+ const t=Math.round(v*86400),mm=String(Math.floor(t%3600/60)).padStart(2,'0');
+ return Math.floor(t/3600)+':'+mm+(seconds?':'+String(t%60).padStart(2,'0'):'');
+}
+// A date or time serial in the reader's locale; the format says which parts to show.
+function sheetDate(v,pattern,date1904){
+ const p=pattern.toLowerCase();
+ if(p.includes('[h]'))return elapsedTime(v,p.includes('s'));
+ const d=new Date(Math.round(((date1904?v+1462:v)-25569)*864e5));
+ return Number.isNaN(d.getTime())?String(v):d.toLocaleString(locale,dateOptions(p));
+}
+// The digits of a pattern such as "#,##0.00" or "0.0E+00": decimals, grouping, scaling, exponent.
+function numberPattern(pattern){
+ const [int,frac='']=pattern.split(/[eE]/)[0].split('.');
+ let trail=0;
+ while(int.endsWith(','.repeat(trail+1)))trail++;
+ const count=(s,set)=>[...s].filter(c=>set.includes(c)).length;
+ return {dec:count(frac,'#0?'),min:count(frac,'0'),group:int.slice(0,int.length-trail).includes(','),scale:1000**trail,exp:/[eE]/.test(pattern)};
+}
+const isPlaceholder=c=>c!==undefined&&'#0?'.includes(c);
+// The end of the digit run that starts at `i`, with any exponent ("0.00E+00").
+function patternEnd(codes,i){
+ while(codes[i]!==undefined&&'#0?,.'.includes(codes[i]))i++;
+ if((codes[i]==='E'||codes[i]==='e')&&(codes[i+1]==='+'||codes[i+1]==='-')){i+=2;while(isPlaceholder(codes[i]))i++}
+ return i;
+}
+// A number with a numeric format: the literal text around the first run of digit placeholders.
+function sheetFixed(v,tokens,signed){
+ const codes=tokens.map(t=>t.code),text=list=>list.map(t=>t.lit??t.code).join('');
+ const start=codes.findIndex((c,i)=>isPlaceholder(c)||c==='.'&&isPlaceholder(codes[i+1]));
+ if(start<0)return text(tokens);
+ const end=patternEnd(codes,start),f=numberPattern(codes.slice(start,end).join(''));
+ const x=Math.abs(v)*(codes.includes('%')?100:1)/f.scale;
+ const num=f.exp?x.toExponential(f.dec).toUpperCase():x.toLocaleString(locale,{minimumFractionDigits:f.min,maximumFractionDigits:f.dec,useGrouping:f.group});
+ return (v<0&&!signed?'-':'')+text(tokens.slice(0,start))+num+text(tokens.slice(end));
+}
+// A number as its format shows it. Dates follow the reader's locale rather than the file's pattern.
+function sheetNumber(v,code,date1904){
+ const secs=formatSections(code||'General');
+ let sec=secs[0];
+ if(v<0&&secs[1]!==undefined)sec=secs[1];
+ else if(v===0&&secs[2]!==undefined)sec=secs[2];
+ const tokens=formatTokens(sec),pattern=tokens.map(t=>t.code||'').join('').trim();
+ if(pattern===''||pattern.toLowerCase()==='general'){
+  const lits=tokens.map(t=>t.lit||'').join('');
+  return lits&&pattern===''?lits:String(Number(v.toPrecision(11)));
+ }
+ if(pattern==='@')return String(v);
+ if(/[dmyhs]/i.test(pattern.replaceAll(/e[+-]/gi,'')))return sheetDate(v,pattern,date1904);
+ return sheetFixed(v,tokens,v<0&&secs[1]!==undefined);
+}
+// One cell as text, or null when it holds nothing.
+function sheetCell(cell,book){
+ const t=cell.getAttribute('t')||'n';
+ if(t==='inlineStr')return xmlText(xmlChild(cell,'is'));
+ const raw=xmlChild(cell,'v')?.textContent;
+ if(raw==null)return null;
+ if(t==='s')return book.strings[Number(raw)]??'';
+ if(t==='b')return raw==='1'?'TRUE':'FALSE';
+ if(t==='str'||t==='e')return raw;
+ const n=Number(raw);
+ return Number.isNaN(n)?raw:sheetNumber(n,book.formats[Number(cell.getAttribute('s')||0)],book.date1904);
+}
+// A worksheet's cells, row by row, the first SHEET_ROWS x SHEET_COLS of them, with merges.
+function sheetCells(name,doc,book){
+ const rows=[];let rowCount=0,colCount=0,r=-1;
+ for(const row of xmlAll(doc,'row')){
+  r=row.getAttribute('r')?Number(row.getAttribute('r'))-1:r+1;
+  let c=-1;
+  for(const cell of [...row.children].filter(n=>n.localName==='c')){
+   c=cellRef(cell.getAttribute('r'))?.[1]??c+1;
+   const text=sheetCell(cell,book);
+   if(text===null||text==='')continue;
+   rowCount=Math.max(rowCount,r+1);colCount=Math.max(colCount,c+1);
+   if(r>=SHEET_ROWS||c>=SHEET_COLS)continue;
+   rows[r]??=[];
+   rows[r][c]={text,num:(cell.getAttribute('t')||'n')==='n'};
+  }
+ }
+ const merges=xmlAll(doc,'mergeCell').map(m=>(m.getAttribute('ref')||'').split(':').map(cellRef)).filter(([a,b])=>a&&b);
+ return {name,rows,rowCount,colCount,merges};
+}
+const RELS_NS='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+// A path inside the zip, from a relationship's target and the folder of the part that names it.
+function zipPath(dir,target){
+ if(target.startsWith('/'))return target.slice(1);
+ const out=dir.split('/').filter(Boolean);
+ for(const s of target.split('/')){
+  if(s==='..')out.pop();
+  else if(s!=='.')out.push(s);
+ }
+ return out.join('/');
+}
+async function zipRels(z,path){
+ const m=new Map();
+ for(const r of xmlAll(sheetXml(await z.read(path)),'Relationship'))m.set(r.getAttribute('Id'),{type:r.getAttribute('Type')||'',target:r.getAttribute('Target')||''});
+ return m;
+}
+// What every sheet needs from the workbook: shared strings, number formats and the date system.
+async function sheetBook(z,dir,wb,rels){
+ const part=async type=>{const r=[...rels.values()].find(x=>x.type.endsWith('/'+type));return r?sheetXml(await z.read(zipPath(dir,r.target))):null};
+ const styles=await part('styles'),custom={};
+ for(const f of xmlAll(styles,'numFmt'))custom[f.getAttribute('numFmtId')]=f.getAttribute('formatCode');
+ const formats=xmlAll(xmlAll(styles,'cellXfs')[0],'xf').map(x=>{const id=x.getAttribute('numFmtId')||'0';return custom[id]||SHEET_FORMATS[id]||'General'});
+ return {strings:xmlAll(await part('sharedStrings'),'si').map(xmlText),formats,
+  date1904:xmlAll(wb,'workbookPr').some(p=>['1','true'].includes(p.getAttribute('date1904')))};
+}
+// Every visible sheet of an .xlsx (every sheet, if all are hidden).
+async function readXlsx(buf){
+ const z=unzip(buf),top=[...(await zipRels(z,'_rels/.rels')).values()].find(r=>r.type.endsWith('/officeDocument'));
+ const wbPath=top?zipPath('',top.target):'xl/workbook.xml',dir=wbPath.slice(0,wbPath.lastIndexOf('/')+1);
+ const wb=sheetXml(await z.read(wbPath));
+ if(!wb)throw sheetUnreadable();
+ const rels=await zipRels(z,dir+'_rels/'+wbPath.slice(dir.length)+'.rels'),book=await sheetBook(z,dir,wb,rels);
+ const all=xmlAll(wb,'sheet').map(s=>({name:s.getAttribute('name')||'',hidden:/hidden/i.test(s.getAttribute('state')||''),rel:rels.get(s.getAttributeNS(RELS_NS,'id'))}));
+ const visible=all.filter(s=>!s.hidden),out=[];
+ for(const s of visible.length?visible:all){
+  const doc=s.rel?.type.endsWith('/worksheet')?sheetXml(await z.read(zipPath(dir,s.rel.target))):null;
+  out.push(sheetCells(s.name,doc,book));
+ }
+ return out;
+}
+// A quoted CSV field from the opening quote at `i`: its text and where it ends.
+function csvQuoted(text,i){
+ let field='';
+ for(i++;i<text.length;i++){
+  if(text[i]!=='"')field+=text[i];
+  else if(text[i+1]==='"'){field+='"';i++}
+  else return [field,i+1];
+ }
+ return [field,i];
+}
+// CSV rows as RFC 4180 reads them, with the given separator.
+function csvRows(text,sep){
+ const rows=[];let row=[],field='',i=0;
+ while(i<text.length){
+  const ch=text[i];
+  if(ch==='"'){const [quoted,next]=csvQuoted(text,i);field+=quoted;i=next;continue}
+  if(ch===sep)row.push(field);
+  else if(ch==='\n'||ch==='\r'){row.push(field);rows.push(row);row=[];if(ch==='\r'&&text[i+1]==='\n')i++}
+  else{field+=ch;i++;continue}
+  field='';i++;
+ }
+ if(field!==''||row.length){row.push(field);rows.push(row)}
+ return rows;
+}
+// A .csv as one sheet: comma, semicolon or tab, whichever the first line uses most.
+function readCsv(text,name){
+ text=text.replace(/^\uFEFF/,'');
+ const first=text.split('\n',1)[0],count=s=>first.split(s).length,sep=[';','\t'].reduce((a,b)=>count(b)>count(a)?b:a,',');
+ const all=csvRows(text,sep);
+ let rowCount=0,colCount=0;
+ all.forEach((row,i)=>{if(row.some(x=>x!=='')){rowCount=i+1;colCount=Math.max(colCount,row.length)}});
+ const isNum=s=>s.trim()!==''&&!Number.isNaN(Number(s.replaceAll(',','')));
+ const rows=all.slice(0,Math.min(rowCount,SHEET_ROWS)).map(row=>row.slice(0,SHEET_COLS).map(text=>text===''?undefined:{text,num:isNum(text)}));
+ return [{name:name.replace(/\.csv$/i,''),rows,rowCount,colCount,merges:[]}];
+}
+// Where merged cells start (their row and column span) and which cells they cover.
+function sheetMerges(merges,nr,nc){
+ const span=new Map(),covered=new Set();
+ for(const [[r0,c0],[r1,c1]] of merges){
+  if(r0>=nr||c0>=nc)continue;
+  const r2=Math.min(r1,nr-1),c2=Math.min(c1,nc-1);
+  span.set(r0+','+c0,[r2-r0+1,c2-c0+1]);
+  for(let r=r0;r<=r2;r++)for(let c=c0;c<=c2;c++)if(r!==r0||c!==c0)covered.add(r+','+c);
+ }
+ return {span,covered};
+}
+function sheetRow(s,r,nc,m){
+ const tr=ui.el('tr','',ui.el('th','',String(r+1),{scope:'row'}));
+ for(let c=0;c<nc;c++){
+  const k=r+','+c;
+  if(m.covered.has(k))continue;
+  const x=s.rows[r]?.[c],td=ui.el('td',x?.num?'num':'',x?.text??''),sp=m.span.get(k);
+  if(x&&x.text.length>40)td.title=x.text;
+  if(sp){td.rowSpan=sp[0];td.colSpan=sp[1]}
+  tr.append(td);
+ }
+ return tr;
+}
+// One sheet as a grid with column letters and row numbers, like the spreadsheet it came from.
+function sheetGrid(s){
+ if(!s.rowCount)return [ui.empty({title:'This sheet is empty'})];
+ const nr=Math.min(s.rowCount,SHEET_ROWS),nc=Math.min(s.colCount,SHEET_COLS),m=sheetMerges(s.merges,nr,nc);
+ const head=ui.el('tr','',[ui.el('th','sheet-corner','',{scope:'col'}),...Array.from({length:nc},(_,c)=>ui.el('th','',sheetColumn(c),{scope:'col'}))]);
+ const body=Array.from({length:nr},(_,r)=>sheetRow(s,r,nc,m));
+ const grid=ui.el('div','sheet-scroll',ui.el('table','sheet-grid',[ui.el('thead','',head),ui.el('tbody','',body)]),{tabindex:0,role:'region','aria-label':s.name});
+ return s.rowCount>SHEET_ROWS||s.colCount>SHEET_COLS?[ui.el('p','field-hint',uiText('Showing part of this sheet. Download the file for the rest.')),grid]:[grid];
+}
+// The file's sheets, read in the page; refuses another origin, a large file or an unknown format.
+async function loadSheets(url,name,size,mime){
+ const u=new URL(url,location.href);
+ if(u.origin!==location.origin)throw new Error(uiText('This file is not in the app.'));
+ if(size>SHEET_MAX)throw new Error(uiText('This file is too large to preview.'));
+ const r=await fetch(u,{credentials:'same-origin',redirect:'error'});
+ if(!r.ok)throw new Error(uiText('The file could not be loaded.'));
+ const buf=await r.arrayBuffer();
+ if(buf.byteLength>SHEET_MAX)throw new Error(uiText('This file is too large to preview.'));
+ const head=new Uint8Array(buf,0,Math.min(2,buf.byteLength));
+ if(head[0]===0x50&&head[1]===0x4b)return readXlsx(buf);
+ if(/\.csv$/i.test(name||'')||/^text\/csv$/i.test(mime||''))return readCsv(new TextDecoder().decode(buf),name||'');
+ throw new Error(uiText('This workbook is protected or in an older format.'));
+}
+async function viewSheet(url,name,size,mime){closeDoc();
+ const view=ui.el('div','sheet-view',ui.skeleton({lines:6}));
+ const save=ui.button({href:url,label:'Download',kind:'primary',icon:'download'});save.download=name||'';
+ ui.dialog({id:'dv',title:name||uiText('Spreadsheet'),size:'lg',layer:'nested',body:view,actions:[save]});
+ let sheets;
+ try{sheets=await loadSheets(url,name,size,mime)}
+ catch(e){
+  if(view.isConnected)view.replaceChildren(ui.banner({tone:'danger',title:uiText('The spreadsheet could not be shown'),text:e.message+' '+uiText('Download it to open it on this device.')}));
+  return;
+ }
+ if(!view.isConnected)return;
+ const grid=ui.el('div','sheet-body'),show=i=>grid.replaceChildren(...sheetGrid(sheets[i]));
+ const options=sheets.map((s,i)=>[String(i),s.name||uiText('Sheet')+' '+(i+1)]);
+ view.replaceChildren(...(sheets.length>1?[ui.el('div','sheet-tabs',ui.segmented({label:uiText('Sheets'),options,value:'0',onChange:v=>show(Number(v))}))]:[]),grid);
+ show(0);
+}
 function cols(){if(cur==='Audit')return['at','actor','ip','surface','entity','id','action'];const l=meta.entities[cur].list;return l&&l.length?l:Object.keys(meta.entities[cur].fields)}
 function lab(e,id){const r=(labs[e]||{})[id];if(r)return r;const x=(refs[e]||[]).find(y=>y.id===id);return x&&(x.title||x.name)||String(id)}
 function money(v){return (Object.is(v,-0)?0:v).toLocaleString(locale,{minimumFractionDigits:2,maximumFractionDigits:2})}
@@ -1433,9 +1805,15 @@ async function filterChoices(){const e=meta.entities[cur],lc=e.lifecycle,out=[];
  for(const k of ks){const f=(e.fields||{})[k];if(!f)continue;
   if(f.type==='enum')out.push([k,(f.values||[]).map(v=>[v,humanEnum(v)])]);
   else if(f.type==='bool')out.push([k,[['true','Yes'],['false','No']]]);
-  else if(f.type==='user')out.push([k,filters[k]?[[filters[k],filters[k]]]:[],async()=>{await peopleList();return people.map(p=>[p,p])}]);
-  else if(f.type==='ref')out.push([k,filters[k]?[[filters[k],lab(f.entity,filters[k])]]:[],async()=>{await refList(f.entity);const opts=refs[f.entity].map(r=>[r.id,lab(f.entity,r.id)]).sort((a,b)=>a[1].localeCompare(b[1]));if(refMore[f.entity])opts.push(['','First 200 shown',true]);return opts}])}
+  else if(f.type==='user')out.push([k,filters[k]?[[filters[k],filters[k]]]:[],async()=>{await peopleList();return people.map(p=>[p,p])},{entity:'person',searchRecords:async q=>{await peopleList();q=q.trim().toLowerCase();return people.filter(p=>p.toLowerCase().includes(q)).map(p=>({id:p,label:p}))}}]);
+  else if(f.type==='ref')out.push([k,filters[k]?[[filters[k],lab(f.entity,filters[k])]]:[],async()=>{await refList(f.entity);const opts=refs[f.entity].map(r=>[r.id,lab(f.entity,r.id)]).sort((a,b)=>a[1].localeCompare(b[1]));if(refMore[f.entity])opts.push(['','First 200 shown',true]);return opts},{entity:f.entity}])}
  return out}
+// One list filter's control. A person or a linked record is a box you type in to search, so a long
+// customer list does not mean scrolling a dropdown; a choice or yes/no stays a plain dropdown.
+function filterControl(k,opts,loadOpts,search){const apply=v=>{if(v)filters[k]=v;else delete filters[k];off=0;relist()};
+ if(search){const value=filters[k]||'';if(value&&!search.searchRecords&&!(labs[search.entity]||{})[value])(labs[search.entity]??={})[value]=opts.find(o=>o[0]===value)?.[1]||value;
+  return ui.refPicker({entity:search.entity,value,filter:true,searchable:true,browseAll:true,searchRecords:search.searchRecords,onChange:apply})}
+ const sl=ui.select({options:opts,value:filters[k]||'',blank:true,blankLabel:'All'});lazyOptions(sl.control,loadOpts);sl.control.onchange=()=>apply(sl.control.value);return sl}
 const refLoads={};
 async function refList(E){if(refs[E])return;if(refLoads[E])return refLoads[E];refLoads[E]=(async()=>{const j=await api('GET','/records/'+E+'?labels=1&limit=200&fields=id');refs[E]=j.items||[];refMore[E]=j.next_offset!=null;for(const[e,m]of Object.entries(j._labels||{}))labs[e]=Object.assign(labs[e]||{},m)})();try{await refLoads[E]}finally{delete refLoads[E]}}
 async function loadRecordLabels(entity,id){
@@ -1471,9 +1849,8 @@ function cardEl(sp,x,href){const c=cardOf(sp,x),a=$(href?'a':'div',{className:'r
  m.append($('span',{className:'rt',title:c.t},c.t));if(c.s)m.append($('span',{className:'rs'},c.s));if(c.a)r.append($('b',{className:'ra'},c.a));if(c.b)r.append($('span',{className:'chip'},humanEnum(c.b)));
  a.append(m);if(r.children.length)a.append(r);return a}
 // Filters and sorting on a phone: one sheet from the "Filter" button (each choice applies at once).
-function filterSheet(choices){const fm=$('form'),close=()=>dialog.close();
- for(const[k,opts,loadOpts]of choices){const sl=ui.select({options:opts,value:filters[k]||'',blank:true,blankLabel:'All'});lazyOptions(sl.control,loadOpts);
-  sl.control.onchange=()=>{if(sl.control.value)filters[k]=sl.control.value;else delete filters[k];off=0;relist()};fm.append(ui.field({id:'sf_'+k,label:ftitle(cur,k),control:sl}).el)}
+function filterSheet(choices){const fm=$('form'),close=()=>dialog.close();fm.onsubmit=e=>e.preventDefault();
+ for(const[k,opts,loadOpts,search]of choices)fm.append(ui.field({id:'sf_'+k,label:ftitle(cur,k),control:filterControl(k,opts,loadOpts,search)}).el);
  const options=[['',uiText('Newest first')]];for(const c of cols()){const f=fdef(cur,c);if(f&&f.type==='file')continue;options.push([c,colName(c)+' (A to Z)'],['-'+c,colName(c)+' (Z to A)'])}
  const so=ui.select({options,value:sort?(sort.d<0?'-':'')+sort.c:''});so.control.onchange=()=>{const v=so.control.value;sort=v?{c:v.replace(/^-/,''),d:v[0]==='-'?-1:1}:null;off=0;relist()};
  fm.append(ui.field({id:'sf_sort',label:'Sort by',control:so}).el);
@@ -1500,12 +1877,11 @@ function exportDialog(entity,definitions,defaults=filters){
     const options=f.type==='bool'?[['true','Yes'],['false','No']]:(f.values||[]).map(v=>[v,humanEnum(v)]);
     control=ui.select({options,value,blank:true,blankLabel:'All'});
    }else if(f.type==='ref'||f.type==='user'){
-    control=ui.select({options:value?[[value,f.type==='ref'?lab(f.entity,value):value]]:[],value,blank:true,blankLabel:'All'});
-    lazyOptions(control.control,async()=>{
-     if(f.type==='user'){await peopleList();return people.map(p=>[p,p])}
-     await refList(f.entity);const opts=refs[f.entity].map(r=>[r.id,lab(f.entity,r.id)]);
-     if(refMore[f.entity])opts.push(['','First 200 shown',true]);return opts;
-    });
+    const search=f.type==='user'?{entity:'person',searchRecords:async q=>{await peopleList();q=q.trim().toLowerCase();return people.filter(p=>p.toLowerCase().includes(q)).map(p=>({id:p,label:p}))}}:{entity:f.entity};
+    if(value&&f.type==='ref')(labs[f.entity]??={})[value]=lab(f.entity,value);
+    const picker=ui.refPicker({entity:search.entity,value,filter:true,searchable:true,browseAll:true,searchRecords:search.searchRecords});
+    fields.append(ui.field({label:ftitle(entity,key),control:picker}).el);
+    inputs.set(key,{get value(){return picker.value},set disabled(v){picker.control.disabled=v}});continue;
    }else control=ui.input({type:f.type==='date'?'date':'text',value,placeholder:'All'});
    inputs.set(key,control.control||control);fields.append(ui.field({label:ftitle(entity,key),control}).el);
   }
@@ -1776,6 +2152,7 @@ function workspaceDirectory({header,toolbar,errors,content,paging,active,choices
   const all=checkbox(uiText('Select this page'),checked=>{for(const x of r)checked?chosen.add(x.id):chosen.delete(x.id);redraw()});
   table.querySelector('thead tr').prepend(ui.el('th','directory-check',all,{scope:'col'}));
   function update(){
+   if(typeof embedded!=='undefined'&&embedded)chat.selection(chosen.size?[...chosen]:selected?[selected]:[]);
    all.checked=chosen.size===r.length;all.indeterminate=chosen.size>0&&!all.checked;
    selection.replaceChildren();
    if(chosen.size)selection.append(chosen.size+' '+uiText('selected'),ui.button({label:'Show selected',size:'sm',onClick:()=>{
@@ -1883,7 +2260,7 @@ function editGrid(ent,items,href,sp){
   if(!k){
    const check=ui.checkbox({label:'',disabled:!editable(x)});
    check.control.setAttribute('aria-label',label(x));
-   check.control.onchange=()=>{if(check.control.checked)selected.add(x);else selected.delete(x);edit.disabled=!selected.size;edit.textContent=uiText('Edit')+' · '+selected.size};
+   check.control.onchange=()=>{if(check.control.checked)selected.add(x);else selected.delete(x);if(typeof embedded!=='undefined'&&embedded)chat.selection([...selected].map(row=>row.id));edit.disabled=!selected.size;edit.textContent=uiText('Edit')+' · '+selected.size};
    return ui.el('td','',[check,ui.link({label:uiText('Open'),href:href(x)})]);
   }
   if(!keys.includes(k)||!editable(x))return cell(k,x[k]);
@@ -1904,8 +2281,7 @@ async function render(){const aud=cur==='Audit',e=meta.entities[cur],phone=isPho
  const choices=aud?[]:await filterChoices(),controls=[],n=Object.keys(filters).length;
  if(!p.active()||hash!==location.hash)return false;
  if((phone||workspace)&&!aud){const fbt=ui.button({label:workspace?'Filters':'Filter',icon:workspace?'erp-settings':'filter',onClick:()=>filterSheet(choices)});fbt.classList.add('fbtn');fbt.append(ui.counter(n,{tone:'accent'}));fbt.setAttribute('aria-label',uiText('Filter')+(n?', '+n+' active':''));controls.push(fbt)}
- else if(!phone){for(const[k,opts,loadOpts]of choices){const sl=ui.select({options:opts,value:filters[k]||'',blank:true,blankLabel:'All'});lazyOptions(sl.control,loadOpts);
-  sl.control.onchange=()=>{if(sl.control.value)filters[k]=sl.control.value;else delete filters[k];off=0;relist()};controls.push(ui.field({label:ftitle(cur,k),control:sl}).el)}if(n)controls.push(ui.chip({label:n+(n===1?' filter':' filters'),tone:'accent'}))}
+ else if(!phone){for(const[k,opts,loadOpts,search]of choices)controls.push(ui.field({label:ftitle(cur,k),control:filterControl(k,opts,loadOpts,search)}).el);if(n)controls.push(ui.chip({label:n+(n===1?' filter':' filters'),tone:'accent'}))}
  const active=Object.entries(filters).map(([k,v])=>{const opts=choices.find(c=>c[0]===k)?.[1]||[],label=ftitle(cur,k)+': '+(opts.find(o=>o[0]===v)?.[1]||v),chip=ui.chip({label,tone:'accent'});chip.append(ui.iconButton({icon:'close',label:'Remove '+label,onClick:()=>{delete filters[k];off=0;relist()}}));return chip});
  const actions=aud?[]:[layoutPicker(cur,layout)],definitions=aud?[]:exportDefinitions('entity_list',cur);
  if(definitions.length)actions.push(ui.button({label:'Export',icon:modernDesign()&&!phone?'erp-download':null,onClick:()=>exportDialog(cur,definitions)}));
@@ -1920,6 +2296,7 @@ async function render(){const aud=cur==='Audit',e=meta.entities[cur],phone=isPho
  else{main.replaceChildren(header,toolbar);if(active.length)main.append(ui.toolbar({filters:active}));main.append(errors,content,paging)}
  function empty(){return ui.empty({title:filt||Object.keys(filters).length?'Nothing matches.':aud?'The log is empty.':'No '+etitle(cur).toLowerCase()+' yet.',action:filt||Object.keys(filters).length?ui.button({label:'Clear search and filters',onClick:clear}):canNew?ui.button({label:'New '+etitle(cur).toLowerCase(),href:'#/'+cur+'/new'}):null})}
  function body(){const r=rows;content.replaceChildren();recordCount.textContent=String(total);
+  if(typeof embedded!=='undefined'&&embedded&&!aud)chat.list(p,r,cols());
   if(custom&&layout.mode!=='table')content.append(layoutBody(cur,r,layout,empty));
   else if(directory)directory.render(r,empty,c=>{sort=sort&&sort.c===c?{c,d:-sort.d}:{c,d:1};off=0;re()});
   else if(sp&&!custom){const list=ui.el('ul','list card-flush');for(const x of r){const c=cardOf(sp,x),href='#/'+cur+'/'+encodeURIComponent(x.id)+(modernDesign()?'?preview=1':'');list.append(ui.el('li','',ui.listItem({title:c.t,subtitle:c.s,meta:c.m,amount:c.a,chip:c.b?{label:humanEnum(c.b),tone:ui.toneFor(cur,sp.badge,x[sp.badge]),dot:e.lifecycle?.field===sp.badge}:null,href}),{'data-focus-item':href}))}content.append(r.length?list:empty())}
@@ -2258,7 +2635,7 @@ async function calendarPage(v,q){
   if(f.type==='ref'){
    await refList(f.entity).catch(()=>{});
    if(value&&!labs[f.entity]?.[value])await loadRecordLabels(f.entity,value).catch(()=>{});
-   control=ui.refPicker({entity:f.entity,value,filter:true,onChange:value=>filter(k,value)});
+   control=ui.refPicker({entity:f.entity,value,filter:true,searchable:true,browseAll:true,onChange:value=>filter(k,value)});
   }else{const options=(f.values||[]).map(o=>[o,humanEnum(o)]);if(value&&!options.some(o=>o[0]===value))options.push([value,humanEnum(value)]);
    control=ui.select({options,value,blank:true,blankLabel:'All'});control.control.onchange=()=>filter(k,control.control.value)}
   return ui.field({label:ftitle(ent,k),control}).el}));
@@ -2430,6 +2807,7 @@ async function summariesPage(){
   const paint=data=>{
    const {as_of,...shownData}=data;if(liveEqual(snapshot,shownData))return;
    snapshot=shownData;
+   if(typeof embedded!=='undefined'&&embedded)chat.report(livePage,v,data,card);
    const groups=data.group_by||[],measures=(data.measures||[]).filter(m=>!m.hidden),rows=data.rows||[],first=measures[0];
    const field=m=>fdef(v.on,/^sum\(([^)]+)\)$/.exec(m.of||'')?.[1]),currency=m=>{const f=field(m);return f?.type==='money'&&groups.includes(f.currency)?f.currency:null};
    // Partition even count bars by every grouped money currency before finding maxima.
@@ -4565,7 +4943,9 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
    })});
    td2.append(restore,' ');
   }
-  td2.append(rp,' ',u.name===me.actor?'':rm);tr.append(userName,td1);tr.append(td3);tr.append(td2);peopleRows.push([...tr.children])}
+  // a digital employee's account is looked after on its own page
+  if(u.bot){userName.append(' ',ui.chip({label:uiText('Digital employee'),tone:'info'}));rs.control.disabled=true;for(const toggle of td3.querySelectorAll('input,button'))toggle.disabled=true;td2.append(ui.button({label:'Manage',href:empHref(u.name)}))}
+  else td2.append(rp,' ',u.name===me.actor?'':rm);tr.append(userName,td1);tr.append(td3);tr.append(td2);peopleRows.push([...tr.children])}
  const r1=ui.el('div','form-row'),un=ui.input({placeholder:'User name'}),up=ui.input({type:'password',placeholder:'Temporary password (10+ characters)',autocomplete:'new-password'}),ur=sel(roles,'use'),ua=ui.button({label:'Add person',kind:'primary',size:'md'});
  ua.onclick=()=>ui.busy(ua,()=>run(()=>api('POST','/users',{name:un.value.trim(),password:up.value,role:ur.control.value})));r1.append(ui.field({label:'User name',control:un}).el,ui.field({label:'Temporary password (10+ characters)',control:up}).el,ui.field({label:'Access',control:ur}).el,ua);ub.append(ui.table({columns:['Name','Access','Roles','Actions'].map((title,key)=>({title,key})),rows:peopleRows,empty:$('span'),cell:(r,c)=>r[c.key],cardsOnPhone:true}).el,r1);
  if(croles.length)ub.append(ui.el('p','field-hint','Roles are defined in this app\'s contract. They decide which records and fields a person can see and change. Admins see everything.'));main.append(ubCard);
@@ -5615,7 +5995,15 @@ function recordFields(ent,rec,{fixed,keys,computed,sections,sources,labelKeys,ed
   fields.get(first)?.button?.focus();onChange();
  }
  for(const k of fields.keys())paint(k);
- return{el,main,open,discard,changedValues,updateLayout,keep:()=>close(!active?.phone),editing:()=>!!(active||sheet),sheetOpen:()=>!!sheet};
+ // Apply a validated draft through the same property rows and save bar as manual edits.
+ function prefill(values){
+  for(const [k,v] of values){
+   const item=fields.get(k);
+   if(!sameFormValue(item.f,rec[k],v)){drafts.set(k,v);paint(k);if(item.group.tagName==='DETAILS')item.group.open=true}
+  }
+  onChange();
+ }
+ return{el,main,open,discard,changedValues,updateLayout,prefill,keep:()=>close(!active?.phone),editing:()=>!!(active||sheet),sheetOpen:()=>!!sheet};
 }
 async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=opts||{};const E=meta.entities[ent],fields=E.fields,lc=E.lifecycle,cando=E.can||{create:true,update:true,delete:true};
  // a record opens on its own page; a header's line (`back`) opens over its header
@@ -5845,6 +6233,21 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
  }else{
   if(opts.keep&&related){const old=main.querySelector('[data-related]');if(old)related.el.style.setProperty('--related-height',old.getBoundingClientRect().height+'px')}
   if(opts.keep)keepView(main,()=>main.replaceChildren(fm));else main.replaceChildren(fm);
+  if(typeof embedded!=='undefined'&&embedded)chat.form(page,ent,rec,{
+   sources,visible:[...editKeys.filter(k=>!onlyIn(k)),...order(comp,true)],
+   editable:editKeys.filter(k=>canSave&&!lockedField(k,fields[k])&&!mvin.has(k)&&!sources.has(k)&&(live||enabled(k))),
+   busy:()=>writing||!!liveFields?.editing()||!fm.isConnected,
+   prefill(values){
+    if(live)return liveFields.prefill(values);
+    for(const [k,v] of values){
+     const [input,f]=inp[k];
+     if(f.type==='bool')input.checked=v;else input.value=v;
+     const section=wrap[k].closest('.edit-section');if(section)section.open=true;
+     input.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    refreshChanges();
+   }
+  });
   email?.load();preview?.load();ttl.textContent=rec?etitle(ent):name;document.title=name+' · '+etitle(ent);
  }
  const relatedLoad=related?.load().finally(()=>{
@@ -6459,6 +6862,448 @@ const inboxRefresh=liveQueue(async()=>{
  if(stamp!==inboxRevision||onPage&&cursor!==p.approvalCursor)return;
  if(onPage){if(!liveEqual(p.inbox,j))await approvalsPage(true,j,cursor)}else setInbox(j);
 },()=>15000,()=>!liveVisible()||cur===undefined?null:!(inboxSeed||approvalDeciding||approvalReading||(cur==='Approvals'&&liveInteraction())));
+// ---- digital employees (agents.rs): model providers, employees, their jobs, runs, questions and memory
+const canSeeEmployees=()=>can('owner')||(!!me.is_user&&!!me.manages_employees);
+const EMP_RUN={queued:['Queued','neutral'],running:['Working','info'],waiting:['Waiting for an answer','warning'],done:['Done','success'],failed:['Failed','danger'],stopped:['Stopped','neutral']};
+const EMP_MODE={api:'API',claude_code:'Claude Code',codex:'Codex'},EMP_KIND={anthropic:'Anthropic',openai:'OpenAI-compatible'};
+const empUsd=n=>'$'+(Number(n)||0).toFixed(2),empHref=(name,run)=>'#/Employees/'+encodeURIComponent(name)+(run?'/'+encodeURIComponent(run):'');
+const empFacts=rows=>ui.el('dl','read-list',rows.filter(([,v])=>v!=null&&v!=='').map(([l,v])=>ui.el('div','read-item',[ui.el('dt','read-label',uiText(l)),ui.el('dd','read-value',v)])));
+const empRunChip=s=>{const[label,tone]=EMP_RUN[s]||[s,'neutral'];return ui.chip({label:uiText(label),tone,dot:true})};
+const empActions=buttons=>ui.el('div','toolbar-actions',buttons.filter(Boolean));
+function empChecks(label,names,chosen,hint,labelOf=n=>n){
+ const boxes=names.map(n=>ui.checkbox({label:labelOf(n),checked:chosen.includes(n)}));
+ const el=ui.el('fieldset','field',[ui.el('legend','field-label',uiText(label)),hint?ui.el('p','field-hint',uiText(hint)):null,ui.el('div','field-stack',boxes.length?boxes:ui.el('p','field-hint',uiText('None yet.')))]);
+ return{el,value:()=>names.filter((n,i)=>boxes[i].control.checked)}}
+function empForm({title,fields,save,validate,onError,saveLabel='Save',size='md'}){
+ const form=$('form'),errors=ui.el('div',''),error=ui.formError(errors);
+ const ok=ui.button({label:saveLabel,kind:'primary',type:'submit'}),cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)});
+ const d=ui.dialog({title:uiText(title),body:[errors,ui.el('div','field-stack',fields.filter(Boolean).map(f=>f.el||f))],actions:[cancel,ok],form,size});
+ form.onsubmit=e=>{e.preventDefault();error.clear();if(validate&&!validate())return;return ui.busy(ok,async()=>{try{d.close((await save())??true)}catch(x){if(!onError?.(x))error.set(uiText(x.message))}})};
+ return d.result}
+const empText=(label,value,o={})=>{const control=o.rows?ui.textarea({value:value??'',rows:o.rows}):ui.input({value:value??'',type:o.type||'text',placeholder:o.placeholder,autocomplete:'off'});if(o.type==='number'){control.min=o.min??0;control.step=o.step||'1'}return ui.field({label:uiText(label),hint:o.hint&&uiText(o.hint),required:!!o.required,control})};
+const empPick=(label,options,value,o={})=>ui.field({label:uiText(label),hint:o.hint&&uiText(o.hint),control:ui.select({options,value})});
+
+function skillHasLinks(skills){return skills.some(s=>Object.hasOwn(s,'replaces'))}
+function skillNameVersion(name){
+ const match=/^(.+)-v(\d+)$/.exec(name);
+ return match?[match[1],BigInt(match[2])]:[name,1n];
+}
+function skillLatest(skills,linked=skillHasLinks(skills)){
+ if(linked){
+  const replaced=new Set(skills.filter(s=>s.replaces!=null&&s.replaces!==s.id).map(s=>s.replaces));
+  return skills.filter(s=>!replaced.has(s.id));
+ }
+ const latest=new Map();
+ for(const skill of skills){
+  const[stem,version]=skillNameVersion(skill.name),current=latest.get(stem);
+  if(!current||version>current.version)latest.set(stem,{skill,version});
+ }
+ const chosen=new Set([...latest.values()].map(x=>x.skill));
+ return skills.filter(s=>chosen.has(s));
+}
+function skillDefaultStatus(skills){
+ const states=new Set(skills.filter(s=>s.live).map(s=>s.status));
+ return states.size===1?[...states][0]??null:null;
+}
+function skillView(skills,{status=null,latest=true,page=1,size=10}={}){
+ let matches=status===null?skills:skills.filter(s=>s.status===status);
+ if(latest)matches=skillLatest(matches,skillHasLinks(skills));
+ const offset=(Math.max(1,Math.min(page,Math.ceil(matches.length/size)))-1)*size;
+ return{rows:matches.slice(offset,offset+size),offset,total:matches.length};
+}
+function skillPickerOptions(skills){
+ const linked=skillHasLinks(skills),offered=skillLatest(skills.filter(s=>s.live),linked);
+ const byName=new Map(skills.map(s=>[s.name,s])),available=new Set(offered.map(s=>s.name));
+ const newer=new Map();
+ if(linked){
+  const byId=new Map(skills.map(s=>[s.id,s]));
+  for(const skill of offered){
+   const seen=new Set([skill.id]);
+   for(let id=skill.replaces;id!=null&&!seen.has(id);id=byId.get(id)?.replaces){
+    seen.add(id);
+    if(!newer.has(id))newer.set(id,skill.name);
+   }
+  }
+ }else{
+  for(const skill of offered){
+   const[stem,version]=skillNameVersion(skill.name);
+   newer.set(stem,{name:skill.name,version});
+  }
+ }
+ const assignment=name=>{
+  if(available.has(name))return{hint:null,suggestion:null};
+  const skill=byName.get(name);
+  let suggestion=null;
+  if(linked)suggestion=newer.get(skill?.id);
+  else{
+   const[stem,version]=skillNameVersion(name),next=newer.get(stem);
+   if(next?.version>version)suggestion=next.name;
+  }
+  // a skill with a newer live version reads as an older version, whatever its own status
+  let hint='not found';
+  if(skill)hint=skill.live||suggestion?'older version':'not published';
+  return{hint,suggestion:suggestion??null};
+ };
+ return{offered,assignment};
+}
+function empSkillPicker(skills,assigned){
+ const{offered,assignment}=skillPickerOptions(skills);
+ let chosen=[...assigned];
+ const search=ui.input({type:'search',autocomplete:'off'}),field=ui.field({label:uiText('Search skills'),control:search});
+ const chips=ui.el('div','skill-chips'),matches=ui.el('ul','skill-matches',[],{'aria-label':uiText('Matching skills')}),empty=ui.el('p','field-hint',uiText('No matching skills.'),{role:'status'});
+ const add=name=>{chosen.push(name);paint();search.focus()};
+ const paintMatches=()=>{
+  const query=search.value.trim().toLowerCase();
+  const found=offered.filter(s=>!chosen.includes(s.name)&&(s.name.toLowerCase().includes(query)||s.description.toLowerCase().includes(query)));
+  matches.replaceChildren(...found.map(s=>{
+   const button=ui.el('button','menu-item',[s.name,s.description?ui.el('span','field-hint',s.description):null],{type:'button'});
+   button.onclick=()=>add(s.name);
+   return ui.el('li','',button);
+  }));
+  const none=found.length===0;matches.hidden=none;empty.hidden=!none;
+ };
+ const replace=(i,name)=>{
+  if(name&&!chosen.includes(name))chosen[i]=name;
+  else chosen.splice(i,1);
+  paint();search.focus();
+ };
+ const paint=()=>{
+  chips.replaceChildren(...chosen.map((name,i)=>{
+   const{hint,suggestion}=assignment(name);
+   const chip=ui.chip({label:ui.el('span','',[name,hint?ui.el('span','field-hint',[' (',uiText(hint),')']):null])});
+   if(suggestion)chip.append(ui.button({label:uiText('Use {name}',suggestion),kind:'ghost',size:'sm',onClick:()=>replace(i,suggestion)}));
+   chip.append(ui.iconButton({icon:'close',label:uiText('Remove {name}',name),onClick:()=>replace(i)}));
+   return chip;
+  }));
+  chips.hidden=!chosen.length;
+  paintMatches();
+ };
+ search.oninput=paintMatches;
+ search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();matches.querySelector('button')?.click()}};
+ paint();
+ return{el:ui.el('fieldset','field',[ui.el('legend','field-label',uiText('Skills')),chips,field.el,matches,empty]),value:()=>[...chosen]};
+}
+
+function empAccountId(text){
+ const id=text.toLowerCase().replace(/[^a-z0-9._-]+/g,'-');
+ let start=0,end=id.length;
+ while(id[start]==='-')start++;
+ while(end>start&&id[end-1]==='-')end--;
+ return id.slice(start,Math.min(end,start+64));
+}
+function empAccountError(name,id,taken){
+ if(!name.trim())return 'Enter a name';
+ if(!id||id.length>64||/[^A-Za-z0-9._-]/.test(id))return 'Account id: use 1-64 letters, numbers, - _ or . (no spaces)';
+ return taken.has(id)?'That account id is already taken':null;
+}
+const EMP_KNOWN_MODELS={claude:['claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5','claude-fable-5-2'],codex:['gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6-luna']};
+function empKnownModels(mode,kind){
+ if(mode==='claude_code'||(mode==='api'&&kind==='anthropic'))return EMP_KNOWN_MODELS.claude;
+ if(mode==='codex')return EMP_KNOWN_MODELS.codex;
+ return []}
+function empNoAutofill(input){
+ for(const attr of ['data-1p-ignore','data-lpignore','data-bwignore'])input.setAttribute(attr,'true');
+ input.setAttribute('data-form-type','other')}
+function empModel(value,{suggestions=true,showDefault=false}={}){
+ const control=ui.input({value:value??'',autocomplete:'off'});
+ control.setAttribute('autocomplete','off');empNoAutofill(control);
+ control.className=(control.className||'input')+' model-input';
+ const chev=ui.icon('chevron-down');
+ const wrap=ui.el('span','select-wrap model-pick',[control,chev]);
+ chev.onclick=()=>{control.focus();try{control.showPicker()}catch{}};
+ const defaultHint=showDefault?ui.el('span',''):null;
+ const status=ui.el('span','',[],{role:'status'});
+ const field=ui.field({label:uiText('Model'),hint:[uiText('Pick from the list or type a model id'),defaultHint,status],control:{el:wrap,control}});
+ if(field.control!==control){control.id=control.id||field.control.id;field.control=control}
+ let defaultModel=null;
+ const paintDefault=()=>{
+  if(!defaultHint)return;
+  defaultHint.hidden=!!control.value.trim();
+  defaultHint.textContent=' · '+(defaultModel?uiText('Default: {model}').replace('{model}',()=>defaultModel):uiText('Default: the provider’s model'));
+ };
+ if(defaultHint){control.oninput=paintDefault;paintDefault()}
+ const list=ui.el('datalist','',[],{id:control.id+'-models'});
+ control.setAttribute('list',list.id);field.el.append(list);
+ let revision=0,known=[],fetched=[];
+ const paintModels=()=>{
+  const seen=new Set(),options=[];
+  for(const m of [...fetched,...known.map(id=>({id,label:id}))]){
+   if(seen.has(m.id))continue;
+   seen.add(m.id);options.push(ui.el('option','',m.label,{value:m.id}));
+  }
+  list.replaceChildren(...options);
+ };
+ field.known=ids=>{known=ids;paintModels()};
+ field.load=async provider=>{
+  const current=++revision;
+  fetched=[];paintModels();status.textContent=provider?' · '+uiText('Loading models…'):'';
+  defaultModel=null;paintDefault();
+  if(!provider)return;
+  let result;
+  try{result=await api('GET','/agents/providers/'+encodeURIComponent(provider)+'/models')}
+  catch(e){result={error:e.message||'Could not load models.'}}
+  if(current!==revision)return;
+  fetched=result?.models||[];paintModels();
+  status.textContent=result?.error?' · '+uiText(result.error):'';
+  defaultModel=result?.default;paintDefault();
+ };
+ return field}
+function providerDialog(o,old){
+ const name=old?empText('Name',old.name,{hint:'The name cannot be changed.'}):empText('Name','',{required:true,hint:'A short name such as main or local. It cannot be changed later.'});
+ if(old)name.control.readOnly=true;
+ const title=empText('Title',old?.title),mode=empPick('Runs with',Object.entries(EMP_MODE),old?.mode||'api');
+ if(old)title.control.placeholder=old.name;
+ const kind=empPick('Service',Object.entries(EMP_KIND),old?.kind||'anthropic',{hint:'OpenAI-compatible covers OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others that speak the same API.'});
+ const base=empText('Address',old?.base_url,{placeholder:'https://',hint:'Leave empty for the service’s own address. Use https, or http only for a model on this server or your private network.'});
+ const model=empModel(old?.model,{suggestions:!!old,showDefault:!!old});
+ if(old)model.load(old.name);
+ const key=empText('API key','',{type:'password',hint:old?.has_key?'A key is saved. Leave empty to keep it.':'Kept on this server in a private file. It is never shown again.'});
+ key.control.autocomplete='new-password';empNoAutofill(key.control);
+ const pin=empText('Price in',old?.price_in||'',{type:'number',step:'any',hint:'US dollars per million tokens. Used for the spend limit when the provider does not report a cost.'}),pout=empText('Price out',old?.price_out||'',{type:'number',step:'any'});
+ const note=ui.el('p','field-hint','');
+ const paint=()=>{const m=mode.control.value,cli=m!=='api';kind.el.hidden=base.el.hidden=cli;model.known(empKnownModels(mode.control.value,kind.control.value));
+  const found=o.commands?.[m];
+  note.textContent=cli?uiText(m==='codex'?'Keelson starts the codex command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.':'Keelson starts the claude command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.')+(found===false?' '+uiText('The command was not found on this server.'):''):uiText('Keelson calls the model itself and runs every step.')};
+ mode.control.onchange=kind.control.onchange=paint;paint();
+ return empForm({title:old?uiText('Edit model provider · {name}').replace('{name}',()=>old.name):'Add model provider',fields:[name,title,mode,note,kind,base,model,key,pin,pout],save:()=>{
+  const b={title:title.control.value.trim(),mode:mode.control.value,kind:kind.control.value,base_url:base.control.value.trim(),model:model.control.value.trim(),price_in:Number(pin.control.value)||0,price_out:Number(pout.control.value)||0};
+  if(key.control.value)b.api_key=key.control.value;
+  return api('PUT','/agents/providers/'+encodeURIComponent(old?old.name:name.control.value.trim()),b)}})}
+
+
+function employeeDialog(o,old){
+ const name=old?null:empText('Name','',{required:true}),title=empText('Job title',old?.title);
+ const account=ui.field({label:uiText('Account id'),control:ui.input({value:old?.name??'',readOnly:!!old,autocomplete:'off',autocapitalize:'none',spellcheck:false})});
+ if(name){
+  name.control.required=false; // Show the inline error on submit.
+  const label=account.el.querySelector('label');
+  label.hidden=account.control.hidden=true;
+  const preview=ui.el('span','',[],{id:name.control.id+'-account'});
+  const edit=ui.el('button','link',uiText('Edit'),{type:'button','aria-expanded':false,'aria-controls':account.control.id});
+  const hint=ui.el('div','field-hint emp-account-preview',[preview,edit]),described=name.control.getAttribute('aria-describedby');
+  const paint=()=>{const id=empAccountId(name.control.value);account.control.value=id;preview.textContent=uiText('Account id: {name}',id||'—')};
+  edit.onclick=()=>{label.hidden=account.control.hidden=false;hint.hidden=true;name.control.setAttribute('aria-describedby',described);account.control.focus()};
+  name.control.oninput=()=>{name.setError(null);if(account.control.hidden){account.setError(null);paint()}};
+  account.control.oninput=()=>account.setError(null);
+  name.control.setAttribute('aria-describedby',[described,preview.id,account.control.getAttribute('aria-describedby')].join(' '));
+  account.el.prepend(hint);
+  paint();
+ }
+ title.control.oninput=()=>title.setError(null);
+ const manager=empPick('Manager',o.people.map(n=>[n,n]),old?.manager||me.actor,{hint:'The person it asks when unsure, and who reviews its work.'});
+ const provider=empPick('Model provider',o.providers.map(p=>[p.name,(p.title||p.name)+' · '+EMP_MODE[p.mode]]),old?.provider||o.providers[0]?.name);
+ const model=empModel(old?.model,{showDefault:true});
+ provider.control.onchange=()=>{const p=o.providers.find(x=>x.name===provider.control.value);model.known(empKnownModels(p?.mode,p?.kind));return model.load(provider.control.value)};provider.control.onchange();
+ const roles=empChecks('Roles',o.roles.map(r=>r.name),old?.roles||[],'It can do only what these roles allow, like any person with them.',n=>o.roles.find(r=>r.name===n)?.title||n);
+ const instructions=empText('Instructions',old?.instructions,{rows:5,hint:'What the job is and how you want it done.'});
+ const mustAsk=empText('Always ask first',old?.must_ask,{rows:2,hint:'Things it must ask its manager about before doing, such as giving a discount.'});
+ const skills=empSkillPicker(o.skills,old?.skills||[]);
+ const tools=old?.available_tools?empChecks('Tools',old.available_tools,old.tools||old.available_tools,'Untick what it should not use. It always keeps ask_manager, remember, forget and load_skill.'):null;
+ const steps=empText('Steps per task',old?.max_steps??20,{type:'number',min:1,hint:'It stops and tells its manager when a task needs more.'});
+ const tokens=empText('Tokens per month',old?.monthly_tokens||'',{type:'number',hint:'Empty for no limit.'}),budget=empText('Budget per month (US$)',old?.monthly_budget||'',{type:'number',step:'any',hint:'Empty for no limit. New work waits once the month’s spend reaches it.'});
+ const taken=new Set([...o.people,...o.employees.map(e=>e.name)]);
+ const fieldError=(field,message,focus=field.control)=>{field.setError(uiText(message));focus.focus();return true};
+ const accountError=message=>fieldError(account,message,account.control.hidden?name.control:account.control);
+ return empForm({title:old?'Edit employee':'Add employee',size:'lg',fields:[name||title,account,name?title:null,manager,provider,model,roles,instructions,mustAsk,skills,tools,steps,tokens,budget],validate:()=>{
+  if(old)return true;
+  name.setError(null);account.setError(null);
+  const message=empAccountError(name.control.value,account.control.value,taken);
+  if(message){if(name.control.value.trim())accountError(message);else fieldError(name,message)}
+  return !message;
+ },onError:e=>{
+  if(e.err?.code==='invalid_name'||e.err?.code==='name_taken'||e.err?.field==='name')return accountError(e.message);
+  if(e.err?.field==='title')return fieldError(title.control.value.trim()||old?title:name,e.message);
+ },save:()=>{
+  const b={title:title.control.value.trim()||name?.control.value.trim()||'',manager:manager.control.value,provider:provider.control.value,model:model.control.value.trim(),roles:roles.value(),instructions:instructions.control.value,must_ask:mustAsk.control.value,skills:skills.value(),max_steps:Number(steps.control.value)||20,monthly_tokens:Number(tokens.control.value)||0,monthly_budget:Number(budget.control.value)||0};
+  if(tools){const chosen=tools.value();b.tools=chosen.length===old.available_tools.length?null:chosen}
+  return api('PUT','/agents/employees/'+encodeURIComponent(account.control.value),b)}})}
+
+function employeeJobDialog(o,agent,old){
+ const title=empText('Title',old?.title),kind=empPick('Starts',[['watch','When a record is added or changed'],['schedule','On a schedule']],old?.kind||'watch');
+ const entity=empPick('Record',o.entities.map(e=>[e,etitle(e)]),old?.entity||o.entities[0]),event=empPick('When it is',[['created','Added'],['changed','Changed']],old?.event||'created');
+ const every=empText('Every (minutes)',old?.every_minutes||60,{type:'number',min:5,hint:'5 minutes or more.'});
+ const task=empText('What to do',old?.task,{rows:4,required:true,hint:'For a record job, the record is named in the task it gets.'});
+ const on=ui.checkbox({label:uiText('Switched on'),checked:old?old.enabled:true});
+ const paint=()=>{const watch=kind.control.value==='watch';entity.el.hidden=event.el.hidden=!watch;every.el.hidden=watch};kind.control.onchange=paint;paint();
+ return empForm({title:old?'Edit job':'Add job',fields:[title,kind,entity,event,every,task,on],save:()=>{
+  const b={title:title.control.value.trim(),kind:kind.control.value,task:task.control.value,enabled:on.control.checked};
+  if(b.kind==='watch')Object.assign(b,{entity:entity.control.value,event:event.control.value});else b.every_minutes=Number(every.control.value)||0;
+  return api(old?'PUT':'POST','/agents/employees/'+encodeURIComponent(agent)+'/jobs'+(old?'/'+encodeURIComponent(old.id):''),b)}})}
+
+function employeeAnswerDialog(q,title){
+ const answer=empText('Your answer','',{rows:4,required:true}),keep=ui.checkbox({label:uiText('Remember this answer for next time'),checked:true});
+ return empForm({title:(title||q.agent)+' '+uiText('asks'),saveLabel:'Send answer',fields:[ui.el('p','',q.question),answer,keep],save:()=>api('POST','/agents/questions/'+encodeURIComponent(q.id)+'/answer',{answer:answer.control.value,remember:keep.control.checked})})}
+function employeeQuestionsCard(questions,titles,again){
+ if(!questions.length)return null;
+ return ui.card({title:[uiText('Waiting for your answer'),' ',ui.counter(questions.length,{tone:'accent'})],body:questions.map(q=>ui.el('div','read-item',[
+  ui.el('dt','read-label',[titles[q.agent]||q.agent,' · ',ago(q.asked_at)]),ui.el('dd','read-value',q.question),
+  empActions([ui.button({label:'Answer',kind:'primary',size:'sm',onClick:async()=>{if(await employeeAnswerDialog(q,titles[q.agent]))again()}}),ui.button({label:'Open the task',kind:'ghost',size:'sm',href:empHref(q.agent,q.run)})])]))})}
+
+function employeeSkillsCard(o){
+ const states=o.skill_states||[],size=10;
+ const labels=new Map(states.map(({value,label})=>[value,uiText(label===value?humanEnum(value):label)]));
+ const skillAt=o.skill_entity?'#/'+encodeURIComponent(o.skill_entity):null;
+ let status=skillDefaultStatus(o.skills),latest=true,page=1;
+ const filters=ui.el('div','toolbar skill-filters'),paging=ui.el('div','');
+ // segmented keeps values in dataset (strings), so "All" is the sentinel 'all', never null
+ if(states.length)filters.append(ui.segmented({label:uiText('Skill status'),options:[['all',uiText('All')],...labels],value:status??'all',onChange:v=>{status=v==='all'?null:v;page=1;paint()}}));
+ const toggle=ui.checkbox({label:uiText('Latest version only'),checked:latest});
+ toggle.control.onchange=()=>{latest=toggle.control.checked;page=1;paint()};
+ filters.append(toggle);
+ let empty;
+ if(!skillAt)empty='This app keeps no skill records yet. Add an entity with `skills: { name, description, body }` to the contract, and its records become the skills employees and other AI agents use.';
+ else if(o.skills.length)empty='No skills match this filter.';
+ else empty='A skill is a set of instructions an employee opens when a task needs it, such as how to write a quote.';
+ const table=ui.table({cardsOnPhone:true,columns:[['name','Skill'],['description','When to use it'],['status','Status']].map(([key,title])=>({key,title:uiText(title)})),
+  empty:ui.el('p','field-hint',uiText(empty)),
+  cell:(r,c)=>{
+   if(c.key==='name')return skillAt?ui.link({href:skillAt+'/'+encodeURIComponent(r.id),label:r.name}):r.name;
+   if(c.key==='status')return ui.chip({label:labels.get(r.status)??uiText(r.status??(r.live?'Live':'Not published')),tone:r.live?'success':'neutral',dot:true});
+   return r[c.key];
+  }});
+ const turn=delta=>{
+  page+=delta;paint();
+  const[prev,next]=paging.querySelectorAll('button');
+  let target=delta<0?prev:next;
+  if(target?.disabled)target=delta<0?next:prev;
+  target?.focus();
+ };
+ function paint(){
+  const{rows,offset,total}=skillView(o.skills,{status,latest,page,size});
+  table.setRows(rows);
+  paging.replaceChildren(...(total>size?[ui.pager({offset,count:rows.length,total,pageSize:size,onPrev:()=>turn(-1),onNext:()=>turn(1)})]:[]));
+ }
+ paint();
+ return ui.card({title:uiText('Skills'),actions:skillAt?[ui.button({label:uiText('Add skill'),size:'sm',icon:'plus',href:skillAt+'/new'})]:[],body:[skillAt?filters:null,table.el,paging]});
+}
+
+async function employeesPage(id){
+ const p=screen;
+ if(!canSeeEmployees()){main.replaceChildren(ui.empty({title:uiText('Digital employees'),text:uiText('Your access does not include digital employees.')}));return}
+ if(id){const[name,run]=id.split('/');return run&&!['chat','memory'].includes(run)?employeeRunPage(p,name,run):employeePage(p,name,run||'overview')}
+ const o=await api('GET','/agents');if(!p.active())return;
+ const again=()=>{if(p.active())employeesPage()},admin=o.admin,titles=Object.fromEntries(o.employees.map(e=>[e.name,e.title]));
+ const add=admin?ui.button({label:'Add employee',kind:'primary',icon:'plus',disabled:!o.available||!o.providers.length,onClick:async()=>{const made=await employeeDialog(o);if(made)go(empHref(made.name))}}):null;
+ const bar=ui.pageHeader({title:uiText('Digital employees'),actions:add?[add]:[]}),parts=[bar];
+ if(!o.available)parts.push(ui.banner({tone:'warning',text:uiText('Digital employees work on a Keelson server you run yourself. This one cannot run them.')}));
+ parts.push(employeeQuestionsCard(o.questions,titles,again));
+ const employees=ui.table({cardsOnPhone:true,columns:[['title','Employee'],['manager','Manager'],['provider','Model provider'],['status','Status'],['month','This month']].map(([key,title])=>({key,title:uiText(title)})),rows:o.employees,onRowHref:r=>empHref(r.name),
+  empty:ui.empty({icon:'user',title:uiText('No digital employees yet'),text:uiText(admin?(o.providers.length?'Add one, give it a role and a manager, then hand it a task.':'Add a model provider first, then add an employee.'):'An admin adds them.')}),
+  cell:(r,c)=>c.key==='title'?[r.title,' ',ui.el('span','field-hint',r.name)]:c.key==='status'?(!r.enabled?ui.chip({label:uiText('Paused'),tone:'neutral',dot:true}):r.waiting?ui.chip({label:r.waiting+' '+uiText('waiting for an answer'),tone:'warning',dot:true}):ui.chip({label:uiText('On'),tone:'success',dot:true})):c.key==='month'?r.month.tokens.toLocaleString(locale)+' '+uiText('tokens')+' · '+empUsd(r.month.cost):c.key==='provider'?r.provider+(r.model?' · '+r.model:''):r[c.key]});
+ parts.push(ui.card({title:uiText('Employees'),body:employees.el}));
+ if(admin){
+  const run=(b,work)=>ui.busy(b,async()=>{try{await work()}catch(e){ui.toast(e.message,{tone:'danger'})}});
+  const providers=ui.table({cardsOnPhone:true,columns:[['title','Provider'],['mode','Runs with'],['model','Model'],['key','API key'],['actions','']].map(([key,title])=>({key,title:uiText(title)})),rows:o.providers,
+   empty:ui.empty({title:uiText('No model providers yet'),text:uiText('A provider is where an employee’s thinking runs: a model API, Claude Code or Codex.')}),
+   cell:(r,c)=>{
+    if(c.key==='title')return[r.title||r.name,' ',ui.el('span','field-hint',r.name)];
+    if(c.key==='mode')return EMP_MODE[r.mode]+(r.mode==='api'?' · '+EMP_KIND[r.kind]:o.commands?.[r.mode]===false?' · '+uiText('command not found'):'');
+    if(c.key==='key')return r.has_key?uiText('Saved'):r.mode==='api'?ui.chip({label:uiText('Missing'),tone:'warning'}):uiText('Uses the command’s sign-in');
+    if(c.key==='actions'){const check=ui.button({label:'Check',size:'sm',onClick:()=>run(check,async()=>{
+     const v=await api('POST','/agents/providers/'+encodeURIComponent(r.name)+'/check',{});
+     if(!v.ok){ui.toast(v.error||uiText('The provider did not answer.'),{tone:'danger'});return}
+     const model=r.mode==='claude_code'?v.detail?.default_model:null;
+     const message=[uiText('The provider answered.'),model&&uiText('Default model: {model}').replace('{model}',()=>model),v.detail?.note&&uiText(v.detail.note)];
+     ui.toast(message.filter(Boolean).join(' '))
+    })});
+     return empActions([check,ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await providerDialog(o,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this model provider?'),message:r.title||r.name,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE','/agents/providers/'+encodeURIComponent(r.name));again()}catch(e){ui.toast(uiText(e.message),{tone:'danger'})}}})])}
+    return r[c.key]||'—'}});
+  parts.push(ui.card({title:uiText('Model providers'),actions:[ui.button({label:'Add provider',size:'sm',icon:'plus',disabled:!o.available,onClick:async()=>{if(await providerDialog(o))again()}})],body:providers.el}));
+  parts.push(employeeSkillsCard(o));
+ }
+ main.replaceChildren(...parts.filter(Boolean));
+}
+
+async function employeePage(p,name,tab='overview'){
+ const base='/agents/employees/'+encodeURIComponent(name);
+ const[a,o]=await Promise.all([api('GET',base),api('GET','/agents')]);if(!p.active())return;
+ const again=()=>{if(p.active())employeePage(p,name,tab)},admin=o.admin,fail=e=>ui.toast(e.message,{tone:'danger'});
+ const hand=ui.button({label:'Hand over a task',kind:'primary',disabled:!a.enabled||!o.available,onClick:async()=>{
+  const task=empText('What do you want done?','',{rows:5,required:true});
+  const made=await empForm({title:uiText('Hand over a task'),saveLabel:'Hand over',fields:[task],save:()=>api('POST',base+'/runs',{task:task.control.value})});
+  if(made)go(empHref(name,made.id))}});
+ const actions=[hand];
+ if(admin)actions.push(ui.button({label:'Edit',onClick:async()=>{if(await employeeDialog(o,a))again()}}),
+  ui.button({label:a.enabled?'Pause':'Resume',kind:'ghost',onClick:async()=>{try{await api('PUT',base,{enabled:!a.enabled});again()}catch(e){fail(e)}}}),
+  ui.button({label:'Remove',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this employee?'),message:uiText('Its account, jobs and memory are removed. What it did stays in the audit log.'),confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE',base);go('#/Employees')}catch(e){fail(e)}}}));
+ const bar=ui.pageHeader({crumbs:[{href:'#/Employees',label:uiText('Digital employees')},{label:a.title}],title:a.title,chip:a.enabled?{label:uiText('On'),tone:'success',dot:true}:{label:uiText('Paused'),tone:'neutral',dot:true},actions});
+ const limit=[a.monthly_tokens?a.monthly_tokens.toLocaleString(locale)+' '+uiText('tokens'):null,a.monthly_budget?empUsd(a.monthly_budget):null].filter(Boolean).join(' · ');
+ const about=ui.card({title:uiText('About'),body:[empFacts([['Account',a.name],['Manager',a.manager],['Roles',a.roles.join(', ')||uiText('None')],['Model provider',a.provider+(a.model?' · '+a.model:'')],['Skills',a.skills.length?ui.el('span','',a.skills.flatMap((s,i)=>[i?', ':'',a.skill_links?.[s]?ui.link({href:'#/'+a.skill_links[s],label:s}):s])):''],['Tools',a.tools?a.tools.length+' '+uiText('chosen'):uiText('Everything its roles allow')],['Steps per task',String(a.max_steps)],['This month',a.month.tokens.toLocaleString(locale)+' '+uiText('tokens')+' · '+empUsd(a.month.cost)+(limit?' ('+uiText('limit')+' '+limit+')':'')]]),
+  a.instructions?ui.el('p','',a.instructions):null,a.must_ask?ui.el('p','field-hint',uiText('Always asks first')+': '+a.must_ask):null]});
+ const jobs=ui.table({cardsOnPhone:true,columns:[['title','Job'],['starts','Starts'],['task','What it does'],['enabled','Status'],...(admin?[['actions','']]:[])].map(([key,title])=>({key,title:uiText(title)})),rows:a.jobs,
+  empty:ui.el('p','field-hint',uiText('No jobs yet. A job starts the employee by itself: when a record is added or changed, or on a schedule.')),
+  cell:(r,c)=>c.key==='starts'?(r.kind==='watch'?etitle(r.entity)+' '+uiText(r.event==='changed'?'changed':'added'):uiText('Every')+' '+r.every_minutes+' min'):c.key==='enabled'?ui.chip({label:uiText(r.enabled?'On':'Off'),tone:r.enabled?'success':'neutral',dot:true}):c.key==='task'?(r.task.length>60?r.task.slice(0,60)+'…':r.task):c.key==='actions'?empActions([ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await employeeJobDialog(o,name,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this job?'),message:r.title,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE',base+'/jobs/'+encodeURIComponent(r.id));again()}catch(e){fail(e)}}})]):r[c.key]});
+ const jobsCard=ui.card({title:uiText('Jobs'),actions:admin?[ui.button({label:'Add job',size:'sm',icon:'plus',onClick:async()=>{if(await employeeJobDialog(o,name))again()}})]:[],body:jobs.el});
+ const runs=ui.table({cardsOnPhone:true,columns:[['task','Task'],['status','Status'],['origin','Started by'],['created_at','When'],['cost','Cost']].map(([key,title])=>({key,title:uiText(title)})),rows:a.runs.filter(r=>r.origin!=='chat'),onRowHref:r=>empHref(name,r.id),
+  empty:ui.el('p','field-hint',uiText('Nothing yet. Hand over a task to see it work.')),
+  cell:(r,c)=>c.key==='task'?(r.task.length>90?r.task.slice(0,90)+'…':r.task):c.key==='status'?empRunChip(r.status):c.key==='origin'?(r.origin==='task'?r.requested_by:uiText('Job')):c.key==='created_at'?ago(r.created_at):empUsd(r.cost)});
+ const SOURCE={manager:'From its manager',feedback:'Feedback',answer:'An answer',agent:'Noted by itself'};
+ const memory=ui.table({cardsOnPhone:true,columns:[['fact','What it remembers'],['source','From'],['created_at','When'],['actions','']].map(([key,title])=>({key,title:uiText(title)})),rows:a.memory,
+  empty:ui.el('p','field-hint',uiText('Nothing yet. It remembers your answers and feedback, and what it notes itself. It reads all of this before each task.')),
+  cell:(r,c)=>c.key==='fact'?[ui.el('b','',r.subject),': ',r.fact]:c.key==='source'?uiText(SOURCE[r.source]||r.source):c.key==='created_at'?ago(r.created_at):ui.button({label:'Forget',size:'sm',kind:'ghost',onClick:async()=>{try{await api('DELETE',base+'/memory/'+encodeURIComponent(r.id));again()}catch(e){fail(e)}}})});
+ const teach=ui.button({label:'Teach it something',size:'sm',icon:'plus',onClick:async()=>{const subject=empText('About','',{placeholder:uiText('Quotes')}),fact=empText('What it should know','',{rows:3,required:true});
+  if(await empForm({title:'Teach it something',fields:[subject,fact],save:()=>api('POST',base+'/memory',{subject:subject.control.value.trim()||undefined,fact:fact.control.value})}))again()}});
+ const tabs=ui.segmented({label:uiText('Employee'),options:[['overview',uiText('Overview')],['chat',uiText('Chat')],['memory',uiText('Memory')]],value:tab,onChange:v=>go(empHref(name)+(v==='overview'?'':'/'+v))});
+ const memoryCard=ui.card({title:uiText('Memory'),actions:[teach],body:memory.el});
+ const body=tab==='chat'?[employeeChat(p,name,a)]:tab==='memory'?[memoryCard]:[employeeQuestionsCard(a.questions,{[name]:a.title},again),about,ui.card({title:uiText('Recent work'),body:runs.el}),jobsCard];
+ main.replaceChildren(...[bar,ui.el('div','emp-tabs',tabs),...body].filter(Boolean));
+}
+// A chat between the signed-in person and one employee. What the person teaches it is saved by the employee with `remember`.
+function employeeChat(p,name,a){
+ const base='/agents/employees/'+encodeURIComponent(name)+'/chat',list=ui.el('div','emp-chat',[],{role:'log','aria-live':'polite'}),errors=ui.el('div',''),error=ui.formError(errors);
+ const box=ui.textarea({rows:2}),send=ui.button({label:'Send',kind:'primary',type:'submit'}),fresh=ui.button({label:'New conversation',kind:'ghost'}),stop=ui.button({label:'Stop',kind:'ghost'});
+ box.setAttribute('aria-label',uiText('Message'));box.placeholder=uiText('Ask it something, or tell it how you want things done');
+ const form=$('form');form.className='emp-chat-form';form.append(box,ui.el('div','toolbar-actions',[fresh,stop,send]));
+ let known=null,timer,state={};
+ const bubble=(who,text,mine)=>ui.el('div','emp-msg'+(mine?' emp-msg-mine':''),[ui.el('div','emp-msg-who',who),ui.el('div','run-text',text)]);
+ const paint=c=>{state=c;const busy=['queued','running'].includes(c.status);
+  const rows=c.messages.map(m=>bubble(m.role==='assistant'?a.title:uiText('You'),m.text,m.role!=='assistant'));
+  for(const q of c.questions)rows.push(bubble(a.title,q.question,false));
+  if(busy)rows.push(ui.el('p','field-hint',a.title+' '+uiText('is replying…')));
+  if(c.problem)rows.push(ui.banner({tone:'warning',text:c.problem}));
+  if(!rows.length)rows.push(ui.el('p','field-hint',uiText('Nothing said yet. It answers from the app’s data through its role, and remembers what you teach it.')));
+  list.replaceChildren(...rows);list.scrollTop=list.scrollHeight;
+  send.disabled=busy||!a.enabled;stop.hidden=!busy;fresh.hidden=!c.run||busy;
+  // what it learned since the last look
+  const ids=c.memory.map(m=>m.id);if(known)for(const m of c.memory)if(!known.includes(m.id))ui.toast(uiText('Saved to its memory')+': '+m.fact,{action:{label:'Memory',href:empHref(name)+'/memory'},timeout:8000});known=ids;
+  clearTimeout(timer);if(busy)timer=setTimeout(load,2000)};
+ const load=async()=>{if(!p.active()||!list.isConnected)return;try{paint(await api('GET',base))}catch(e){error.set(e.message)}};
+ const say=extra=>ui.busy(send,async()=>{const message=box.value.trim();if(!message)return;error.clear();try{paint(await api('POST',base,{message,...extra}));box.value=''}catch(e){error.set(e.message)}});
+ form.onsubmit=e=>{e.preventDefault();say({})};
+ box.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();say({})}};
+ fresh.onclick=()=>{if(box.value.trim())say({new:true});else{ui.toast(uiText('Write the first message of the new conversation, then press New conversation.'));box.focus()}};
+ stop.onclick=()=>ui.busy(stop,async()=>{try{await api('POST','/agents/runs/'+encodeURIComponent(state.run)+'/stop',{});await load()}catch(e){error.set(e.message)}});
+ setTimeout(load,0);
+ return ui.card({title:uiText('Chat with')+' '+a.title,body:[list,errors,form,ui.el('p','field-hint',uiText('When you correct it or tell it a preference here, it saves that to its memory and uses it in every later task.'))]});
+}
+
+async function employeeRunPage(p,name,id){
+ const r=await api('GET','/agents/runs/'+encodeURIComponent(id));if(!p.active())return;
+ const again=()=>{if(p.active())employeeRunPage(p,name,id)},live=['queued','running'].includes(r.status),fail=e=>ui.toast(e.message,{tone:'danger'});
+ const actions=[];
+ if(live||r.status==='waiting')actions.push(ui.button({label:'Stop',kind:'ghost',onClick:async()=>{try{await api('POST','/agents/runs/'+encodeURIComponent(id)+'/stop',{});again()}catch(e){fail(e)}}}));
+ if(!live)actions.push(ui.button({label:'Give feedback',onClick:async()=>{const fact=empText('What should it do differently next time?','',{rows:3,required:true});
+  if(await empForm({title:'Give feedback',saveLabel:'Save feedback',fields:[fact,ui.el('p','field-hint',uiText('It is kept in its memory and read before every task.'))],save:()=>api('POST','/agents/runs/'+encodeURIComponent(id)+'/feedback',{fact:fact.control.value})}))ui.toast(uiText('Saved to its memory.'))}}));
+ const[label,tone]=EMP_RUN[r.status]||[r.status,'neutral'];
+ const bar=ui.pageHeader({crumbs:[{href:'#/Employees',label:uiText('Digital employees')},{href:empHref(name),label:name},{label:uiText('Task')}],title:uiText('Task'),chip:{label:uiText(label),tone,dot:true},actions});
+ const record=r.entity&&r.record_id&&meta.entities[r.entity]?ui.link({href:'#/'+r.entity+'/'+encodeURIComponent(r.record_id),label:etitle(r.entity)+' '+r.record_id}):null;
+ const parts=[bar];
+ if(r.problem)parts.push(ui.banner({tone:r.status==='failed'?'danger':'warning',text:r.problem}));
+ parts.push(ui.card({title:uiText('Task'),body:[ui.el('p','',r.task),empFacts([['Started by',r.origin==='task'?r.requested_by:uiText('Job')],['Started',when(r.created_at)],['Finished',r.finished_at&&when(r.finished_at)],['Record',record],['Model',EMP_MODE[r.mode]+' · '+r.model],['Steps',String(r.steps)],['Tokens',(r.tokens_in+r.tokens_out).toLocaleString(locale)],['Cost',empUsd(r.cost)]])]}));
+ const open=r.questions.filter(q=>q.answer==null);
+ parts.push(employeeQuestionsCard(open,{[name]:name},again));
+ if(r.result)parts.push(ui.card({title:uiText('Result'),body:ui.el('p','run-text',r.result)}));
+ const answered=r.questions.filter(q=>q.answer!=null);
+ if(answered.length)parts.push(ui.card({title:uiText('Questions and answers'),body:answered.map(q=>ui.el('div','read-item',[ui.el('dt','read-label',q.question),ui.el('dd','read-value',[q.answer,' ',ui.el('span','field-hint','— '+q.answered_by)])]))}));
+ const log=ui.table({cardsOnPhone:true,columns:[['at','When'],['tool','Tool'],['args','With'],['ok','Result']].map(([key,title])=>({key,title:uiText(title)})),rows:r.log,
+  empty:ui.el('p','field-hint',uiText(live?'Nothing yet.':'It used no tools.')),
+  cell:(l,c)=>c.key==='at'?when(l.at):c.key==='ok'?ui.chip({label:uiText(l.ok?'OK':'Refused'),tone:l.ok?'success':'danger'}):c.key==='args'?[ui.el('code','',l.args||''),l.ok||!l.note?null:ui.el('p','field-hint',l.note)]:l[c.key]??''});
+ parts.push(ui.card({title:uiText('What it did'),body:log.el}));
+ if(r.messages.length)parts.push(ui.card({title:uiText('Conversation'),body:r.messages.map(m=>ui.el('div','read-item',[ui.el('dt','read-label',uiText(m.role==='assistant'?'Employee':'Task')),ui.el('dd','read-value run-text',m.text)]))}));
+ main.replaceChildren(...parts.filter(Boolean));
+ if(live)setTimeout(again,3000);
+}
+
 async function approvalsPage(again,quiet,cursor=''){
  const p=screen;let j=quiet;
  if(!j){approvalReading++;try{j=await api('GET','/inbox?limit=200'+(cursor?'&cursor='+encodeURIComponent(cursor):''))}finally{approvalReading--}}
@@ -6519,7 +7364,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
   inp.setAttribute('aria-activedescendant',items.length?'pr'+sel:'');const c=ul.children[sel];if(c)c.scrollIntoView({block:'nearest'})}
  async function pickIt(){const x=items[sel];if(!x)return;const waited=dirty;close();if(await leaveOk()){dirty=false;go(x.h,waited)}}
  const menu=[];const walk=(a,p)=>{for(const x of a){if(x.entity)menu.push({t:x.title,k:p||'List',h:'#/'+x.entity});else walk(x.items||[],(p?p+' / ':'')+x.title)}};walk(meta.menu||menuEntities().map(([n])=>({entity:n,title:etitle(n)})),'');
- for(const p of embedded?Object.keys(PAGES).filter(p=>p!=='Downloads'||canSeeDownloads()):(inbox.can?['Approvals']:[]).concat(['Notifications','Files',...(canSeeDownloads()?['Downloads']:[]),'Settings','Assets','Connect','Remote'],can('owner')?['Performance']:[]).concat(can('build')?['Changes','Contract','Workflows','Backups']:[],canSeeConnectors()?['Connectors']:[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
+ for(const p of embedded?Object.keys(PAGES).filter(p=>p!=='Downloads'||canSeeDownloads()):(inbox.can?['Approvals']:[]).concat(['Notifications','Files',...(canSeeDownloads()?['Downloads']:[]),'Settings','Assets','Connect','Remote'],can('owner')?['Performance']:[]).concat(can('build')?['Changes','Contract','Workflows','Backups']:[],canSeeConnectors()?['Connectors']:[],canSeeCalendars()?['Calendars']:[],canSeeEmployees()?['Employees']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p==='Employees'?'Digital employees':p,k:'Page',h:'#/'+p});
  for(const v of calendarViews)menu.push({t:v.label||v.name,k:'Calendar',h:calHref(v)});
  async function find(){const q=inp.value.trim().toLowerCase(),my=++seq;items=menu.filter(m=>!q||m.t.toLowerCase().includes(q)).slice(0,q?8:12);sel=0;draw();
   if(q.length<2)return;clearTimeout(tm);tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;

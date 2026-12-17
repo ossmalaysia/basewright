@@ -1245,7 +1245,9 @@ fn ui_calendar_views_have_their_own_route_and_use_the_view_endpoint() {
     assert!(calendar < route.find("Object.hasOwn(meta.entities,n)").unwrap());
     assert!(route.contains("view?calendarPage(view,q)"));
     assert!(route.contains("id?openRecord(n,id==='new'?null:id)"));
-    let nav = UI.split_once("function nav(){").unwrap().1.split_once("// Lists come one page").unwrap().0;
+    let (nav, shell) = UI.split_once("function workspaceNavigation(side){").unwrap().1.split_once("function nav(){").unwrap();
+    assert!(shell.split_once("// Lists come one page").unwrap().0.contains("workspaceNavigation(side)"));
+    assert!(include_str!("../../keelson-core/src/mcp/embedded.js").contains("workspaceNavigation(side)"));
     assert!(nav.contains("current:v===currentCal") && nav.contains("holds(x.items)"));
     assert!(nav.contains("if(!holds(tree,v.on))calItem(v,side)"));
     let palette = UI.split_once("function palette(){").unwrap().1.split_once("document.addEventListener('keydown'").unwrap().0;
@@ -1349,4 +1351,18 @@ fn ui_summaries_use_views_and_record_lists_only() {
     }
     assert_eq!(page.matches(".style.").count(), 1);
     assert!(page.contains(".style.setProperty('--share',"));
+}
+
+#[test]
+fn ui_spreadsheet_attachments_open_in_the_sheet_viewer_without_a_library() {
+    // a spreadsheet link (an email attachment, a file field, the Files page) opens the sheet viewer
+    assert!(UI.contains("else if(isSheet(x)){e.preventDefault();viewSheet(url,x.name,x.size,x.mime)}"));
+    // read in the page: the browser's own unzip and XML parser, no DOCTYPE, capped sizes
+    assert!(UI.contains("new DecompressionStream('deflate-raw')") && UI.contains("if(/<!DOCTYPE/i.test(s))throw sheetUnreadable()"));
+    assert!(UI.contains("const SHEET_MAX=20*1024*1024,SHEET_UNZIPPED=200*1024*1024"));
+    // its helpers keep their own names: a second `colName` would replace the list column titles
+    assert_eq!(UI.matches("function colName(").count(), 1);
+    // number formats, CSV and the zip reader are checked by `node --test ui/sheet-view.test.cjs`
+    let test = include_str!("../../../ui/sheet-view.test.cjs");
+    assert!(test.contains("numbers show as their format does"));
 }

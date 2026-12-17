@@ -200,6 +200,9 @@ pub fn apply(loader: &Loader, ent: &str, edef: &Value, id: Option<&str>, old: Op
     if !may_move_for(contract, edef, actor, t) {
         return Err((403, "not_allowed", refusal(contract, edef, t), field));
     }
+    if !crate::agents::may_decide(t) {
+        return Err((403, "not_allowed", crate::agents::NO_DECISION.into(), field));
+    }
     let now = crate::now();
     let set: Vec<(&String, &str)> = t.get("set").and_then(|s| s.as_object()).into_iter().flatten().map(|(k, v)| (k, v.as_str().unwrap_or(""))).collect();
     // the record's own values as they are just before the move: this save's

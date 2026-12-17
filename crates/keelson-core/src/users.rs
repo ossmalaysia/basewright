@@ -22,6 +22,14 @@ pub fn ensure(db: &Connection) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     db.execute_batch(suspension::DDL).map_err(|e| e.to_string())?;
     let _ = db.execute("ALTER TABLE _users ADD COLUMN roles TEXT", params![]); // databases from before roles
+    // The preference belongs to this account and disappears with it. Existing
+    // accounts and accounts without a choice follow the chat host.
+    let sql = if db.is_postgres() {
+        "ALTER TABLE _users ADD COLUMN IF NOT EXISTS mcp_theme TEXT"
+    } else {
+        "ALTER TABLE _users ADD COLUMN mcp_theme TEXT"
+    };
+    let _ = db.execute(sql, params![]);
     Ok(())
 }
 
@@ -87,6 +95,18 @@ pub fn create(db: &Connection, name: &str, password: &str, role: Scope) -> Resul
     db.execute(
         "INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![name, role.as_str(), salt, derive(password, &salt, ROUNDS), ROUNDS, crate::now()],
+    )
+    .map_err(|_| format!("a user named `{}` already exists", name))?;
+    Ok(())
+}
+
+/// An account for a digital employee: it has roles like a person, and no
+/// password can match its hash, so nobody signs in as it.
+pub fn create_bot(db: &Connection, name: &str) -> Result<(), String> {
+    check_name(name)?;
+    db.execute(
+        "INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, 'use', '', '!', 1, ?2)",
+        params![name, crate::now()],
     )
     .map_err(|_| format!("a user named `{}` already exists", name))?;
     Ok(())

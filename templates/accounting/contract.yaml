@@ -134,6 +134,25 @@ entities:
       - { roles: [auditor, acct_bot], allow: [read] }
       - { roles: [accountant], allow: [all] }
 
+  AgentSkill:
+    title: Skill
+    description: Instructions that digital employees and AI agents open when a job needs them.
+    menu: { group: Setup, order: 940 }
+    label: name
+    skills: { name: name, description: description, body: body }
+    fields:
+      name: { type: text, label: Name, required: true, unique: true }
+      description: { type: text, label: When to use it, required: true }
+      body: { type: text, label: Instructions, required: true }
+    invariants:
+      - { id: skill_name, expr: "len(name) <= 64 && matches(name, '^[a-z0-9]+(-[a-z0-9]+)*$')", message: "Use up to 64 lowercase letters or digits with single hyphens between words" }
+      - { id: skill_description, expr: "len(description) <= 300", message: "Describe when to use the skill in 300 characters or fewer" }
+      - { id: skill_body, expr: "len(body) <= 20000", message: "Limit instructions to 20000 characters" }
+    access:
+      - { roles: [clerk, accountant, finance_manager, auditor, acct_bot], allow: [read] }
+      - { roles: [clerk, accountant, acct_bot], allow: [create] }
+      - { roles: [finance_manager], allow: [create, update] }
+
   Customer:
     description: Someone we invoice. Their balance is the sum of their postings to the receivables account.
     menu: { group: Sales, order: 140 }

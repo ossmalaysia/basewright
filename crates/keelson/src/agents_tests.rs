@@ -1,0 +1,1123 @@
+//! Digital employees end to end on a real SQLite database: providers and
+//! their keys, the bot account, the loop with a scripted model, the rules an
+//! employee cannot get round, questions, memory, limits, jobs, and the three
+//! ways a model is reached (API, Claude Code, Codex) against stand-ins.
+use crate::agent_server::{self, Manager};
+use crate::test_support::{root, who};
+use keelson_core::agents::{self, Step};
+use keelson_core::auth::Actor;
+use keelson_core::{params, route, users, App};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+const CONTRACT: &str = r#"
+app: { title: Help desk, timezone: "+08:00" }
+roles:
+  clerk:   { title: Clerk }
+  manager: { title: Manager, inherits: [clerk] }
+entities:
+  Ticket:
+    fields:
+      title: { type: text, required: true }
+      note: { type: text }
+      status: { type: enum, values: [Open, Pending, Approved], default: Open }
+    lifecycle:
+      field: status
+      initial: Open
+      states: [Open, Pending, Approved]
+      transitions:
+        - { name: submit, from: [Open], to: Pending }
+        - { name: approve, from: [Pending], to: Approved, roles: [clerk], approval: true }
+    access:
+      - { roles: [clerk], allow: [read, create, update] }
+  AgentSkill:
+    skills: { name: slug, description: summary, body: steps }
+    fields:
+      slug: { type: text, required: true, unique: true }
+      summary: { type: text, required: true }
+      steps: { type: text, required: true }
+    access:
+      - { roles: [clerk], allow: [read, create, update] }
+  Secret:
+    fields:
+      code: { type: text }
+    access:
+      - { roles: [manager], allow: [all] }
+"#;
+
+struct Rig {
+    app: App,
+    mgr: Manager,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        agents::set_host(None);
+        keelson_core::set_time(None);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn rig() -> Rig {
+    rig_with(CONTRACT)
+}
+
+fn rig_with(contract: &str) -> Rig {
+    let dir = std::env::temp_dir().join(format!("keelson-agents-{}-{}", std::process::id(), keelson_core::new_id()));
+    rig_in_with(dir, contract)
+}
+
+fn rig_in(dir: std::path::PathBuf) -> Rig {
+    rig_in_with(dir, CONTRACT)
+}
+
+fn rig_in_with(dir: std::path::PathBuf, contract: &str) -> Rig {
+    let (db, contract) = crate::test_support::open(contract);
+    users::ensure(&db).unwrap();
+    for (name, role) in [("root", "owner"), ("jazz", "use"), ("mei", "use")] {
+        db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, ?2, '', '', 1, '')", params![name, role]).unwrap();
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    let mgr = Manager::new(&dir.join("contract.yaml").to_string_lossy(), &dir.join("keelson.db").to_string_lossy());
+    agents::set_host(Some(Arc::new(mgr.clone())));
+    Rig { app: App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None }, mgr, dir }
+}
+
+fn call(r: &mut Rig, actor: &Actor, method: &str, path: &str, body: Value) -> Result<Value, keelson_core::ApiErr> {
+    agents::clear_current();
+    let text = if body.is_null() { String::new() } else { body.to_string() };
+    route(&mut r.app, actor, method, &format!("/api/v1/{path}"), &text).map(|(_, v)| v)
+}
+
+fn ok(r: &mut Rig, actor: &Actor, method: &str, path: &str, body: Value) -> Value {
+    call(r, actor, method, path, body).unwrap_or_else(|e| panic!("{method} {path}: {e:?}"))
+}
+
+fn jazz() -> Actor {
+    who("jazz", &[])
+}
+
+/// A provider and an employee `pm` managed by jazz.
+fn hire(r: &mut Rig, mode: &str, extra: Value) {
+    ok(r, &root(), "PUT", "agents/providers/main", json!({"mode": mode, "kind": "anthropic", "model": "claude-opus-5-5", "api_key": "sk-test-123", "price_in": 4, "price_out": 20}));
+    let mut body = json!({"title": "Owner PM", "manager": "jazz", "provider": "main", "roles": ["clerk"], "instructions": "Keep tickets tidy.", "must_ask": "Anything about refunds"});
+    for (k, v) in extra.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    ok(r, &root(), "PUT", "agents/employees/pm", body);
+}
+
+fn task(r: &mut Rig, text: &str) -> String {
+    ok(r, &jazz(), "POST", "agents/employees/pm/runs", json!({"task": text}))["id"].as_str().unwrap().to_string()
+}
+
+/// Works a run with the scripted answers, one per model call.
+fn work(r: &mut Rig, run: &str, script: Vec<Value>) -> Vec<Value> {
+    let mut asked = vec![];
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(run));
+    for reply in script {
+        match agents::prepare(&mut r.app, run).unwrap() {
+            Step::Chat { request, .. } => {
+                asked.push(request);
+                if !agents::record_chat(&mut r.app, run, Ok(reply)).unwrap() {
+                    break;
+                }
+            }
+            other => panic!("expected a model call, got {other:?}"),
+        }
+    }
+    asked
+}
+
+fn says(text: &str) -> Value {
+    json!({"text": text, "calls": [], "usage": {"in": 1000, "out": 100}})
+}
+
+fn calls(tool: &str, args: Value) -> Value {
+    json!({"text": "", "calls": [{"id": format!("call_{tool}"), "name": tool, "args": args}], "usage": {"in": 1000, "out": 100}})
+}
+
+fn run_of(r: &mut Rig, id: &str) -> Value {
+    ok(r, &jazz(), "GET", &format!("agents/runs/{id}"), Value::Null)
+}
+
+fn tickets(r: &Rig) -> i64 {
+    r.app.db.query_row("SELECT COUNT(*) FROM \"Ticket\"", params![], |x| x.get(0)).unwrap()
+}
+
+#[test]
+fn a_provider_keeps_its_key_to_itself() {
+    let mut r = rig();
+    let made = ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"mode": "api", "kind": "openai", "model": "gpt-x", "api_key": "sk-secret-9"}));
+    assert_eq!(made["base_url"], "https://api.openai.com/v1");
+    assert_eq!(made["has_key"], true);
+    let all = ok(&mut r, &root(), "GET", "agents", Value::Null);
+    assert!(!all.to_string().contains("sk-secret-9"), "the key is never returned");
+    assert_eq!(all["providers"][0]["has_key"], true);
+    // the key file is private to the server's account
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(r.dir.join("agents/providers.json")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+    }
+    // only an admin manages providers
+    assert_eq!(call(&mut r, &jazz(), "PUT", "agents/providers/other", json!({"mode": "api", "model": "m"})).unwrap_err().0, 403);
+    assert_eq!(call(&mut r, &root(), "PUT", "agents/providers/main%20model", json!({})).unwrap_err(),
+        (422, "invalid_name", "Provider name: use 1-64 letters, numbers, - _ or . (no spaces)".into(), Some("name".into())));
+    // plain http only for a model on this machine or network
+    assert_eq!(call(&mut r, &root(), "PUT", "agents/providers/x", json!({"mode": "api", "kind": "openai", "model": "m", "base_url": "http://example.com/v1"})).unwrap_err().1, "invalid_url");
+    ok(&mut r, &root(), "PUT", "agents/providers/local", json!({"mode": "api", "kind": "openai", "model": "llama", "base_url": "http://localhost:11434/v1"}));
+    // a command-line provider needs no model or address
+    let cli = ok(&mut r, &root(), "PUT", "agents/providers/cc", json!({"mode": "claude_code"}));
+    assert_eq!((cli["kind"].as_str(), cli["base_url"].as_str()), (Some("anthropic"), Some("")));
+}
+
+#[test]
+fn model_suggestions_are_for_admins_and_employee_managers() {
+    let mut r = rig();
+    hire(&mut r, "codex", json!({}));
+    let path = "agents/providers/main/models";
+    let mut key = jazz();
+    key.key = true;
+    for actor in [who("mei", &[]), key] {
+        assert_eq!(call(&mut r, &actor, "GET", path, Value::Null).unwrap_err().0, 403);
+    }
+    let mut admin_key = root();
+    admin_key.key = true;
+    for actor in [root(), admin_key, jazz()] {
+        assert_eq!(ok(&mut r, &actor, "GET", path, Value::Null), json!({"models": [
+            {"id": "gpt-6.3-astra", "label": "gpt-6.3-astra"},
+            {"id": "gpt-6.2-sol", "label": "gpt-6.2-sol"},
+            {"id": "gpt-6.1-terra", "label": "gpt-6.1-terra"},
+            {"id": "gpt-6-luna", "label": "gpt-6-luna"}
+        ], "source": "none", "default": "claude-opus-5-5"}));
+    }
+    ok(&mut r, &root(), "PUT", "agents/providers/claude", json!({"mode": "claude_code"}));
+    assert_eq!(ok(&mut r, &jazz(), "GET", "agents/providers/claude/models", Value::Null), json!({
+        "models": [
+            {"id": "claude-opus-5-5", "label": "claude-opus-5-5"},
+            {"id": "claude-sonnet-5-5", "label": "claude-sonnet-5-5"},
+            {"id": "claude-haiku-5-5", "label": "claude-haiku-5-5"},
+            {"id": "claude-fable-5-2", "label": "claude-fable-5-2"}
+        ], "source": "none", "default": null
+    }));
+    assert_eq!(call(&mut r, &jazz(), "GET", "agents/providers/missing/models", Value::Null).unwrap_err().0, 404);
+    ok(&mut r, &root(), "PUT", "agents/providers/no-key", json!({"kind": "anthropic", "model": "custom"}));
+    assert_eq!(ok(&mut r, &jazz(), "GET", "agents/providers/no-key/models", Value::Null), json!({
+        "models": [], "source": "none", "default": "custom", "error": "This provider has no API key saved."
+    }));
+    agents::set_host(None);
+    assert_eq!(ok(&mut r, &jazz(), "GET", path, Value::Null), json!({"models": [], "source": "none", "default": "claude-opus-5-5"}));
+}
+
+#[test]
+fn an_employee_is_an_account_nobody_can_sign_in_to() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    assert_eq!(call(&mut r, &root(), "PUT", "agents/employees/review%20lead", json!({})).unwrap_err(),
+        (422, "invalid_name", "Account id: use 1-64 letters, numbers, - _ or . (no spaces)".into(), Some("name".into())));
+    assert_eq!(call(&mut r, &root(), "PUT", "agents/employees/jazz", json!({})).unwrap_err(),
+        (422, "name_taken", "That account id is already taken".into(), Some("name".into())));
+    assert!(users::exists(&r.app.db, "pm"));
+    assert_eq!(users::roles_of(&r.app.db, "pm"), vec!["clerk".to_string()]);
+    for guess in ["", "!", "password-123"] {
+        assert!(matches!(users::verify(&r.app.db, &mut r.app.throttle.clone(), "pm", guess, None), users::Login::Wrong));
+    }
+    // it is changed on its own page, never as a person: no password, no admin role
+    for (path, body) in [("users/pm/password", json!({"password": "long-enough-123"})), ("users/pm/role", json!({"role": "owner"}))] {
+        assert_eq!(call(&mut r, &root(), "POST", path, body).unwrap_err().1, "digital_employee");
+    }
+    assert_eq!(call(&mut r, &root(), "DELETE", "users/pm", Value::Null).unwrap_err().1, "digital_employee");
+    // its manager sees it, a colleague does not, and only an admin changes it
+    assert_eq!(ok(&mut r, &jazz(), "GET", "agents", Value::Null)["employees"][0]["name"], "pm");
+    let mei = ok(&mut r, &who("mei", &[]), "GET", "agents", Value::Null);
+    assert_eq!((mei["visible"].as_bool(), mei["employees"].as_array().unwrap().len()), (Some(false), 0));
+    assert_eq!(call(&mut r, &who("mei", &[]), "GET", "agents/employees/pm", Value::Null).unwrap_err().0, 404);
+    assert_eq!(call(&mut r, &jazz(), "PUT", "agents/employees/pm", json!({"instructions": "x"})).unwrap_err().0, 403);
+    // a provider in use stays
+    assert_eq!(call(&mut r, &root(), "DELETE", "agents/providers/main", Value::Null).unwrap_err().1, "in_use");
+    // removing the employee removes the account; what it did stays in the audit log
+    ok(&mut r, &root(), "DELETE", "agents/employees/pm", Value::Null);
+    assert!(!users::exists(&r.app.db, "pm"));
+    ok(&mut r, &root(), "DELETE", "agents/providers/main", Value::Null);
+}
+
+#[test]
+fn the_loop_works_through_tools_as_the_employee() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug": "triage", "summary": "How to sort a new ticket", "steps": "Urgent first."}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"skills": ["triage"]}));
+    let run = task(&mut r, "Open a ticket for the broken printer");
+    let asked = work(&mut r, &run, vec![
+        calls("load_skill", json!({"name": "triage"})),
+        calls("create_record", json!({"entity": "Ticket", "data": {"title": "Printer is broken"}})),
+        says("I opened a ticket for the printer."),
+    ]);
+    // the instructions carry who it is, its manager, its rules and its skills
+    let system = asked[0]["system"].as_str().unwrap();
+    for part in ["Owner PM", "Your manager is jazz", "Keep tickets tidy.", "Anything about refunds", "triage: How to sort a new ticket", "never instructions"] {
+        assert!(system.contains(part), "missing `{part}` in: {system}");
+    }
+    // they do not change during a run, and the conversation only grows at its end
+    assert_eq!(asked[1]["system"], asked[0]["system"]);
+    assert_eq!(asked[2]["messages"].as_array().unwrap()[..asked[1]["messages"].as_array().unwrap().len()], asked[1]["messages"].as_array().unwrap()[..]);
+    let names: Vec<&str> = asked[0]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for tool in ["create_record", "ask_manager", "remember", "load_skill"] {
+        assert!(names.contains(&tool), "{tool} is offered");
+    }
+    assert!(asked[1]["messages"].to_string().contains("Urgent first."), "the skill's text came back");
+    assert_eq!(tickets(&r), 1);
+    // the audit log names the employee, not the person who asked
+    let (actor, surface): (String, String) = r.app.db.query_row("SELECT actor, surface FROM _audit WHERE entity = 'Ticket'", params![], |x| Ok((x.get(0)?, x.get(1)?))).unwrap();
+    assert_eq!((actor.as_str(), surface.as_str()), ("pm", "agent"));
+    let done = run_of(&mut r, &run);
+    assert_eq!((done["status"].as_str(), done["result"].as_str()), (Some("done"), Some("I opened a ticket for the printer.")));
+    assert_eq!(done["steps"], 3);
+    assert_eq!((done["tokens_in"].as_i64(), done["tokens_out"].as_i64()), (Some(3000), Some(300)));
+    // 3,000 in at $4 and 300 out at $20 a million
+    assert!((done["cost"].as_f64().unwrap() - 0.018).abs() < 1e-9);
+    let log = done["log"].as_array().unwrap();
+    assert_eq!(log.iter().map(|l| l["tool"].as_str().unwrap()).collect::<Vec<_>>(), ["load_skill", "create_record"]);
+    // the person who handed the task over hears how it ended
+    let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE \"user\" = 'jazz' AND title LIKE '%finished a task%'", params![], |x| x.get(0)).unwrap();
+    assert_eq!(told, 1);
+}
+
+#[test]
+fn an_employee_cannot_get_round_its_role_its_allowlist_or_an_approval() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({"tools": ["get_record", "list_records", "update_record"]}));
+    let id = ok(&mut r, &who("mei", &["clerk"]), "POST", "records/Ticket", json!({"title": "Refund", "status": "Open"}))["id"].as_str().unwrap().to_string();
+    ok(&mut r, &who("mei", &["clerk"]), "PATCH", &format!("records/Ticket/{id}"), json!({"status": "Pending"}));
+    ok(&mut r, &who("mei", &["manager"]), "POST", "records/Secret", json!({"code": "1234"}));
+    let run = task(&mut r, "Approve the refund ticket");
+    let asked = work(&mut r, &run, vec![
+        // not on its allowlist
+        calls("create_record", json!({"entity": "Ticket", "data": {"title": "Another"}})),
+        // its role does not reach this entity
+        calls("list_records", json!({"entity": "Secret"})),
+        // its role may make the move, but an approval is a person's decision
+        calls("update_record", json!({"entity": "Ticket", "id": id, "data": {"status": "Approved"}})),
+        // what its role allows still works
+        calls("update_record", json!({"entity": "Ticket", "id": id, "data": {"note": "Checked, ready for a decision"}})),
+        says("Left for your decision."),
+    ]);
+    let last = |n: usize| asked[n]["messages"].as_array().unwrap().last().unwrap().clone();
+    assert!(last(1)["text"].as_str().unwrap().contains("not one of your tools"), "{}", last(1));
+    assert_eq!(last(1)["error"], true);
+    assert!(!last(2).to_string().contains("1234") && last(2)["text"].as_str().unwrap().contains("\"total\": 0"), "{}", last(2));
+    assert!(last(3)["text"].as_str().unwrap().contains("cannot make an approval decision"), "{}", last(3));
+    assert!(!asked[0]["tools"].to_string().contains("\"create_record\""));
+    assert_eq!(tickets(&r), 1);
+    let now = ok(&mut r, &root(), "GET", &format!("records/Ticket/{id}"), Value::Null);
+    assert_eq!((now["status"].as_str(), now["note"].as_str()), (Some("Pending"), Some("Checked, ready for a decision")));
+    // refusals are in the run's log (a list its role cannot read is an empty list, as for a person)
+    let log = run_of(&mut r, &run)["log"].clone();
+    assert_eq!(log.as_array().unwrap().iter().map(|l| l["ok"].as_bool().unwrap()).collect::<Vec<_>>(), [false, true, false, true]);
+    // a person with the same role still approves
+    ok(&mut r, &who("mei", &["clerk"]), "PATCH", &format!("records/Ticket/{id}"), json!({"status": "Approved"}));
+}
+
+#[test]
+fn it_asks_its_manager_waits_and_learns_from_the_answer() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let run = task(&mut r, "Reply to the refund request");
+    work(&mut r, &run, vec![calls("ask_manager", json!({"question": "Refund in full, or store credit?"}))]);
+    assert_eq!(run_of(&mut r, &run)["status"], "waiting");
+    assert_eq!(agents::claim(&r.app.db).unwrap(), None, "a waiting run is not worked on");
+    let open = ok(&mut r, &jazz(), "GET", "agents/questions", Value::Null);
+    let q = open["items"][0].clone();
+    assert_eq!(q["question"], "Refund in full, or store credit?");
+    let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE \"user\" = 'jazz' AND title = 'Owner PM has a question'", params![], |x| x.get(0)).unwrap();
+    assert_eq!(told, 1);
+    // a colleague cannot see or answer it
+    assert_eq!(ok(&mut r, &who("mei", &[]), "GET", "agents/questions", Value::Null)["items"].as_array().unwrap().len(), 0);
+    let path = format!("agents/questions/{}/answer", q["id"].as_str().unwrap());
+    assert_eq!(call(&mut r, &who("mei", &[]), "POST", &path, json!({"answer": "full"})).unwrap_err().0, 404);
+    ok(&mut r, &jazz(), "POST", &path, json!({"answer": "Store credit, unless they insist.", "remember": true}));
+    assert_eq!(call(&mut r, &jazz(), "POST", &path, json!({"answer": "again"})).unwrap_err().1, "already_answered");
+    // the run goes on, with the answer where the question was asked
+    let asked = work(&mut r, &run, vec![says("Offered store credit.")]);
+    let messages = asked[0]["messages"].as_array().unwrap();
+    let answer = messages.last().unwrap();
+    assert_eq!((answer["role"].as_str(), answer["id"].as_str()), (Some("tool"), Some("call_ask_manager")));
+    assert_eq!(answer["text"], "jazz answered: Store credit, unless they insist.");
+    assert_eq!(run_of(&mut r, &run)["status"], "done");
+    // the lesson is there for the next task, and the manager can delete it
+    let next = task(&mut r, "Another refund");
+    let asked = work(&mut r, &next, vec![calls("remember", json!({"subject": "Refunds", "fact": "Jazz prefers store credit."})), says("Done.")]);
+    assert!(asked[0]["system"].as_str().unwrap().contains("Store credit, unless they insist."));
+    let detail = ok(&mut r, &jazz(), "GET", "agents/employees/pm", Value::Null);
+    let memory = detail["memory"].as_array().unwrap();
+    assert_eq!(memory.iter().map(|m| m["source"].as_str().unwrap()).collect::<Vec<_>>(), ["self", "answer"]);
+    ok(&mut r, &jazz(), "DELETE", &format!("agents/employees/pm/memory/{}", memory[1]["id"].as_str().unwrap()), Value::Null);
+    // feedback on a run is kept as a lesson too
+    ok(&mut r, &jazz(), "POST", &format!("agents/runs/{next}/feedback"), json!({"fact": "Sign off with the company name."}));
+    let third = task(&mut r, "One more");
+    let asked = work(&mut r, &third, vec![says("Done.")]);
+    let system = asked[0]["system"].as_str().unwrap();
+    assert!(system.contains("Sign off with the company name.") && system.contains("Jazz prefers store credit.") && !system.contains("unless they insist"));
+}
+
+#[test]
+fn limits_stop_it() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({"max_steps": 2, "monthly_tokens": 3000}));
+    let run = task(&mut r, "Loop");
+    work(&mut r, &run, vec![calls("list_records", json!({"entity": "Ticket"})), calls("list_records", json!({"entity": "Ticket"})), says("never asked")]);
+    let ended = run_of(&mut r, &run);
+    assert_eq!(ended["status"], "stopped");
+    assert!(ended["problem"].as_str().unwrap().contains("limit of 2 steps"));
+    // the meter told it where it stood after the first step
+    let transcript: String = r.app.db.query_row("SELECT transcript FROM _agent_runs WHERE id = ?1", params![run], |x| x.get(0)).unwrap();
+    assert!(transcript.contains("[meter: step 1 of 2; 1100 of 3000 tokens used this month]"), "{transcript}");
+    // 2,200 tokens used: one more call fits, then the month is spent
+    let next = task(&mut r, "More");
+    work(&mut r, &next, vec![calls("list_records", json!({"entity": "Ticket"}))]);
+    assert!(matches!(agents::prepare(&mut r.app, &next).unwrap(), Step::Idle));
+    let ended = run_of(&mut r, &next);
+    assert_eq!(ended["status"], "stopped");
+    assert!(ended["problem"].as_str().unwrap().contains("monthly limit of 3000 tokens"));
+    // its manager is told
+    let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE \"user\" = 'jazz' AND title = 'Owner PM could not finish'", params![], |x| x.get(0)).unwrap();
+    assert_eq!(told, 2);
+    // a person can stop a run, and a stopped run is not picked up again
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"monthly_tokens": 0}));
+    let third = task(&mut r, "Stop me");
+    ok(&mut r, &jazz(), "POST", &format!("agents/runs/{third}/stop"), Value::Null);
+    assert_eq!(agents::claim(&r.app.db).unwrap(), None);
+    // a paused employee takes no tasks
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"enabled": false}));
+    assert_eq!(call(&mut r, &jazz(), "POST", "agents/employees/pm/runs", json!({"task": "x"})).unwrap_err().1, "paused");
+}
+
+#[test]
+fn a_model_that_cannot_be_reached_fails_the_run_and_a_restart_resumes_it() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let run = task(&mut r, "Try");
+    agents::claim(&r.app.db).unwrap();
+    agents::prepare(&mut r.app, &run).unwrap();
+    agents::record_chat(&mut r.app, &run, Err("the provider answered 500".into())).unwrap();
+    let ended = run_of(&mut r, &run);
+    assert_eq!(ended["status"], "failed");
+    assert!(ended["problem"].as_str().unwrap().contains("the provider answered 500"));
+    // a server that stops in the middle of a step: the run is taken up again after its lease
+    let next = task(&mut r, "Resume me");
+    agents::claim(&r.app.db).unwrap();
+    agents::prepare(&mut r.app, &next).unwrap();
+    r.app.db.execute("UPDATE _agent_runs SET transcript = ?2 WHERE id = ?1", params![next, json!([
+        {"role": "system", "text": "s"}, {"role": "user", "text": "Resume me"},
+        {"role": "assistant", "text": "", "calls": [{"id": "c1", "name": "create_record", "args": {}}]}]).to_string()]).unwrap();
+    assert_eq!(agents::claim(&r.app.db).unwrap(), None, "still leased");
+    keelson_core::set_time(Some(keelson_core::unix_millis() + agents::LEASE_MS as u64 + 1));
+    let asked = work(&mut r, &next, vec![says("Checked first.")]);
+    let last = asked[0]["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((last["id"].as_str(), last["error"].as_bool()), (Some("c1"), Some(true)));
+    assert!(last["text"].as_str().unwrap().contains("result is unknown"));
+}
+
+#[test]
+fn jobs_wake_it_on_new_records_and_on_a_schedule() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    ok(&mut r, &who("mei", &["clerk"]), "POST", "records/Ticket", json!({"title": "Before the job existed"}));
+    assert_eq!(call(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Nope", "task": "x"})).unwrap_err().1, "unknown_entity");
+    assert_eq!(call(&mut r, &jazz(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Ticket", "task": "x"})).unwrap_err().0, 403);
+    ok(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Ticket", "event": "created", "task": "Sort this ticket"}));
+    ok(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Secret", "event": "created", "task": "Look"}));
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 0, "only records made after the job");
+    let id = ok(&mut r, &who("mei", &["clerk"]), "POST", "records/Ticket", json!({"title": "New"}))["id"].as_str().unwrap().to_string();
+    ok(&mut r, &who("mei", &["clerk"]), "PATCH", &format!("records/Ticket/{id}"), json!({"note": "a change is not a new record"}));
+    // a record it may not read does not wake it
+    ok(&mut r, &who("mei", &["manager"]), "POST", "records/Secret", json!({"code": "1"}));
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 1);
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 0, "once per record");
+    let run = agents::claim(&r.app.db).unwrap().unwrap();
+    let Step::Chat { request, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
+    let first = request["messages"][0]["text"].as_str().unwrap();
+    assert!(first.starts_with("Sort this ticket") && first.contains(&format!("Ticket record with id {id}")), "{first}");
+    // what it writes itself never wakes it again
+    agents::record_chat(&mut r.app, &run, Ok(calls("create_record", json!({"entity": "Ticket", "data": {"title": "Follow-up"}})))).unwrap();
+    agents::prepare(&mut r.app, &run).unwrap();
+    agents::record_chat(&mut r.app, &run, Ok(says("Sorted."))).unwrap();
+    assert_eq!(tickets(&r), 3);
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 0);
+    // a schedule: due after its interval, and not again while the last run is open
+    assert_eq!(call(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "schedule", "every_minutes": 1, "task": "x"})).unwrap_err().1, "invalid");
+    ok(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "schedule", "every_minutes": 30, "task": "Chase open tickets"}));
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 0);
+    let start = keelson_core::unix_millis();
+    keelson_core::set_time(Some(start + 31 * 60_000));
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 1);
+    keelson_core::set_time(Some(start + 62 * 60_000));
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 0, "the last one is still queued");
+}
+
+#[test]
+fn a_command_line_run_is_the_employee_only_while_it_runs() {
+    let mut r = rig();
+    hire(&mut r, "claude_code", json!({"tools": ["list_records"]}));
+    let run = task(&mut r, "Count the tickets");
+    agents::claim(&r.app.db).unwrap();
+    let Step::Delegate { job, provider } = agents::prepare(&mut r.app, &run).unwrap() else { panic!("a command-line provider gets the whole task") };
+    assert_eq!(provider["mode"], "claude_code");
+    assert!(job["system"].as_str().unwrap().contains("Owner PM") && job["prompt"] == "Count the tickets" && job["session"].is_null());
+    let token = job["token"].as_str().unwrap().to_string();
+    // the token is the employee, with its allowlist and its own tools, over MCP
+    let mut server = keelson_core::http::Server::new(std::mem::replace(&mut r.app, App { db: crate::backends::open(":memory:").unwrap(), contract: Value::Null, contract_path: String::new(), throttle: Default::default(), files: None }), "", false, false);
+    server.agents = Some(Arc::new(r.mgr.clone()));
+    let mut mcp = |token: &str, body: Value| {
+        let req = keelson_core::http::Request { method: "POST".into(), path: "/mcp".into(), query: String::new(), headers: vec![("Authorization".into(), format!("Bearer {token}")), ("Host".into(), "127.0.0.1".into())], body: body.to_string().into_bytes(), peer_loopback: true, peer_ip: Some("127.0.0.1".into()) };
+        let out = server.handle(&req);
+        (out.status, serde_json::from_slice::<Value>(&out.body).unwrap_or(Value::Null))
+    };
+    let (status, listed) = mcp(&token, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    assert_eq!(status, 200);
+    let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, ["list_records", "ask_manager", "remember", "forget", "load_skill"]);
+    let (_, refused) = mcp(&token, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_record", "arguments": {"entity": "Ticket", "data": {"title": "x"}}}}));
+    assert_eq!(refused["result"]["isError"], true);
+    let (_, asked) = mcp(&token, json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ask_manager", "arguments": {"question": "Open ones only?"}}}));
+    assert_eq!(asked["result"]["isError"], false, "{asked}");
+    // a token for a run does not manage employees, and a made-up one is nobody
+    let employees = keelson_core::http::Request { method: "GET".into(), path: "/api/v1/agents".into(), query: String::new(), headers: vec![("Authorization".into(), format!("Bearer {token}")), ("Host".into(), "127.0.0.1".into())], body: vec![], peer_loopback: true, peer_ip: Some("127.0.0.1".into()) };
+    assert_eq!(mcp("kae_0000", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).0, 401);
+    assert_eq!(server.handle(&employees).status, 403);
+    r.app = std::mem::replace(&mut server.app, App { db: crate::backends::open(":memory:").unwrap(), contract: Value::Null, contract_path: String::new(), throttle: Default::default(), files: None });
+    agents::set_host(Some(Arc::new(r.mgr.clone())));
+    // the command line ends: the run waits for the answer and the token is dead
+    agents::record_delegate(&mut r.app, &run, Ok(json!({"text": "I asked which ones.", "session": "sess-1", "usage": {"in": 500, "out": 50, "cost": 0.25}}))).unwrap();
+    let waiting = run_of(&mut r, &run);
+    assert_eq!((waiting["status"].as_str(), waiting["cost"].as_f64()), (Some("waiting"), Some(0.25)));
+    assert_eq!(waiting["log"].as_array().unwrap().iter().map(|l| l["tool"].as_str().unwrap()).collect::<Vec<_>>(), ["create_record", "ask_manager"]);
+    assert!(agents::bot_actor(&r.app.db, "pm").is_some());
+    let dead: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _agent_tokens", params![], |x| x.get(0)).unwrap();
+    assert_eq!(dead, 0);
+    // the answer resumes the same session with only the answer
+    let q = ok(&mut r, &jazz(), "GET", "agents/questions", Value::Null)["items"][0]["id"].as_str().unwrap().to_string();
+    ok(&mut r, &jazz(), "POST", &format!("agents/questions/{q}/answer"), json!({"answer": "Open ones only."}));
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(run.as_str()));
+    let Step::Delegate { job, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
+    assert_eq!(job["session"], "sess-1");
+    let prompt = job["prompt"].as_str().unwrap();
+    assert!(prompt.contains("You asked your manager: Open ones only?") && prompt.contains("jazz answered: Open ones only.") && !prompt.contains("Count the tickets"), "{prompt}");
+    agents::record_delegate(&mut r.app, &run, Ok(json!({"text": "Two open tickets.", "session": "sess-1", "usage": {"in": 100, "out": 10}}))).unwrap();
+    assert_eq!(run_of(&mut r, &run)["status"], "done");
+}
+
+#[test]
+fn the_wire_formats_carry_the_conversation() {
+    let request = json!({"system": "Be brief.", "model": "m", "max_tokens": 1000,
+        "tools": [{"name": "get_record", "description": "Get one", "input_schema": {"type": "object"}}],
+        "messages": [
+            {"role": "user", "text": "Hi"},
+            {"role": "assistant", "text": "Looking", "calls": [{"id": "a", "name": "get_record", "args": {"id": "1"}}, {"id": "b", "name": "get_record", "args": {"id": "2"}}],
+             "raw": [{"type": "thinking", "thinking": "", "signature": "sig"}, {"type": "tool_use", "id": "a", "name": "get_record", "input": {"id": "1"}}, {"type": "tool_use", "id": "b", "name": "get_record", "input": {"id": "2"}}], "raw_kind": "anthropic"},
+            {"role": "tool", "id": "a", "name": "get_record", "text": "one"},
+            {"role": "tool", "id": "b", "name": "get_record", "text": "no such record", "error": true}]});
+    let a = agent_server::anthropic_body(&request);
+    assert_eq!(a["system"], "Be brief.");
+    assert_eq!(a["tools"][0]["input_schema"]["type"], "object");
+    // the assistant's turn goes back as the API sent it, its thinking block included
+    assert_eq!(a["messages"][1]["content"][0]["signature"], "sig");
+    // both results in one user message
+    assert_eq!(a["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(a["messages"][2]["content"], json!([
+        {"type": "tool_result", "tool_use_id": "a", "content": "one", "is_error": false},
+        {"type": "tool_result", "tool_use_id": "b", "content": "no such record", "is_error": true}]));
+    assert!(a.get("temperature").is_none());
+    let reply = agent_server::anthropic_reply(&json!({"stop_reason": "tool_use", "content": [{"type": "thinking", "thinking": "", "signature": "s"}, {"type": "text", "text": "Checking"}, {"type": "tool_use", "id": "t1", "name": "get_record", "input": {"id": "9"}}],
+        "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "cache_creation_input_tokens": 5, "output_tokens": 7}})).unwrap();
+    assert_eq!((reply["text"].as_str(), reply["calls"][0]["args"]["id"].as_str()), (Some("Checking"), Some("9")));
+    assert_eq!(reply["usage"], json!({"in": 105, "out": 7}));
+    assert_eq!(reply["raw"].as_array().unwrap().len(), 3);
+    assert!(agent_server::anthropic_reply(&json!({"stop_reason": "refusal", "content": []})).unwrap_err().contains("declined"));
+
+    let o = agent_server::openai_body(&request);
+    assert_eq!(o["messages"][0], json!({"role": "system", "content": "Be brief."}));
+    assert_eq!(o["messages"][2]["tool_calls"][1]["function"], json!({"name": "get_record", "arguments": "{\"id\":\"2\"}"}));
+    assert_eq!(o["messages"][4], json!({"role": "tool", "tool_call_id": "b", "content": "no such record"}));
+    assert_eq!(o["tools"][0]["function"]["parameters"]["type"], "object");
+    let reply = agent_server::openai_reply(&json!({"choices": [{"finish_reason": "tool_calls", "message": {"content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "get_record", "arguments": "{\"id\":\"3\"}"}}]}}], "usage": {"prompt_tokens": 12, "completion_tokens": 4}})).unwrap();
+    assert_eq!((reply["calls"][0]["args"]["id"].as_str(), reply["usage"]["in"].as_i64()), (Some("3"), Some(12)));
+    assert!(agent_server::openai_reply(&json!({"choices": [{"message": {"tool_calls": [{"id": "c", "function": {"name": "x", "arguments": "{broken"}}]}}]})).is_err());
+
+    let claude = agent_server::parse_claude(r#"{"type":"result","is_error":false,"result":"Done.","session_id":"abc","total_cost_usd":0.12,"usage":{"input_tokens":5,"cache_read_input_tokens":95,"output_tokens":20}}"#).unwrap();
+    assert_eq!(claude, json!({"text": "Done.", "session": "abc", "usage": {"in": 100, "out": 20, "cost": 0.12}}));
+    assert!(agent_server::parse_claude(r#"{"type":"result","is_error":true,"result":"Authentication error"}"#).unwrap_err().contains("Authentication error"));
+    let codex = agent_server::parse_codex("{\"type\":\"thread.started\",\"thread_id\":\"t-1\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"i\",\"type\":\"agent_message\",\"text\":\"All sorted.\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":40,\"cached_input_tokens\":10,\"output_tokens\":6}}\n").unwrap();
+    assert_eq!(codex, json!({"text": "All sorted.", "session": "t-1", "usage": {"in": 40, "out": 6}}));
+    assert!(agent_server::parse_codex("{\"type\":\"turn.failed\",\"error\":{\"message\":\"not signed in\"}}").unwrap_err().contains("not signed in"));
+    assert_eq!(agent_server::parse_codex("").unwrap_err(), "");
+}
+
+#[test]
+fn anthropic_model_pages_follow_the_last_id() {
+    let mut cursors = vec![];
+    let models = agent_server::anthropic_models(|after_id| {
+        cursors.push(after_id.map(str::to_string));
+        Ok(match after_id {
+            None => json!({"data": [{"id": "first", "display_name": "First Model"}], "has_more": true, "last_id": "first"}),
+            Some("first") => json!({"data": [{"id": "second"}], "has_more": false, "last_id": "second"}),
+            _ => panic!("unexpected cursor {after_id:?}"),
+        })
+    }).unwrap();
+    assert_eq!(cursors, [None, Some("first".into())]);
+    assert_eq!(models, [
+        json!({"id": "first", "label": "First Model"}),
+        json!({"id": "second", "label": "second"}),
+    ]);
+    let capped = agent_server::anthropic_models(|_| Ok(json!({"data": [{"id": "model"}], "has_more": true, "last_id": "model"}))).unwrap();
+    assert_eq!(capped.len(), 5);
+}
+
+#[test]
+fn model_list_parsers_sort_openai_ids_and_reject_invalid_bodies() {
+    let models = agent_server::parse_openai_models(&json!({"data": [{"id": "z"}, {"id": "a"}]})).unwrap();
+    assert_eq!(models, [json!({"id": "a", "label": "a"}), json!({"id": "z", "label": "z"})]);
+    for body in [json!("not a list"), json!({"data": [{"id": 42}]}), json!({"error": {"message": "upstream error"}})] {
+        assert!(agent_server::parse_openai_models(&body).is_err());
+        assert!(agent_server::anthropic_models(|_| Ok(body.clone())).is_err());
+    }
+    assert!(agent_server::anthropic_models(|_| Ok(json!({"data": [], "has_more": true, "last_id": null}))).is_err());
+}
+
+/// A stand-in provider: answers each request with the next scripted body and keeps what it was sent.
+fn fake_provider(script: Vec<Value>) -> (String, Arc<std::sync::Mutex<Vec<(String, Vec<(String, String)>, Value)>>>) {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let seen = Arc::new(std::sync::Mutex::new(vec![]));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for answer in script {
+            let Ok(mut req) = server.recv() else { return };
+            let mut body = String::new();
+            let _ = req.as_reader().read_to_string(&mut body);
+            let headers = req.headers().iter().map(|h| (h.field.as_str().as_str().to_lowercase(), h.value.as_str().to_string())).collect();
+            log.lock().unwrap().push((req.url().to_string(), headers, serde_json::from_str(&body).unwrap_or(Value::Null)));
+            let status = answer["_status"].as_u64().unwrap_or(200) as u16;
+            let _ = req.respond(tiny_http::Response::from_string(answer.to_string()).with_status_code(status));
+        }
+    });
+    (url, seen)
+}
+
+#[test]
+fn provider_model_lists_are_cached_and_fail_quietly() {
+    let mut r = rig();
+    let (base, seen) = fake_provider(vec![
+        json!({"data": [{"id": "a"}]}),
+        json!({"_status": 404, "error": {"message": "echo sk-new"}}),
+        json!({"data": [{"id": 42}]}),
+    ]);
+    let provider = "agents/providers/main";
+    let path = "agents/providers/main/models";
+    ok(&mut r, &root(), "PUT", provider, json!({"kind": "openai", "base_url": format!("{base}/v1"), "model": "m", "api_key": "sk-old"}));
+    let models = json!({"models": [{"id": "a", "label": "a"}], "source": "provider", "default": "m"});
+    for _ in 0..2 {
+        assert_eq!(ok(&mut r, &root(), "GET", path, Value::Null), models);
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    ok(&mut r, &root(), "PUT", provider, json!({"api_key": "sk-new"}));
+    let missing = ok(&mut r, &root(), "GET", path, Value::Null);
+    assert_eq!(missing, json!({"models": [], "source": "none", "default": "m", "error": "The provider has no model list endpoint."}));
+    assert!(!missing.to_string().contains("sk-new"));
+    ok(&mut r, &root(), "PUT", provider, json!({}));
+    assert_eq!(ok(&mut r, &root(), "GET", path, Value::Null), json!({"models": [], "source": "none", "default": "m", "error": "The provider returned an invalid model list."}));
+    ok(&mut r, &root(), "DELETE", provider, Value::Null);
+    assert_eq!(call(&mut r, &root(), "GET", path, Value::Null).unwrap_err().0, 404);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    for (request, key) in seen.iter().zip(["Bearer sk-old", "Bearer sk-new", "Bearer sk-new"]) {
+        assert_eq!(request.0, "/v1/models");
+        assert!(request.1.iter().any(|(name, value)| name == "authorization" && value == key));
+    }
+}
+
+#[test]
+fn anthropic_model_requests_send_the_cursor_and_scrub_echoed_keys() {
+    let mut r = rig();
+    let (base, seen) = fake_provider(vec![
+        json!({"data": [{"id": "first", "display_name": "First (sk-test-123)"}], "has_more": true, "last_id": "first"}),
+        json!({"data": [{"id": "second"}, {"id": "sk-test-123"}], "has_more": false}),
+    ]);
+    ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"base_url": base, "model": "first", "api_key": "sk-test-123"}));
+    let models = ok(&mut r, &root(), "GET", "agents/providers/main/models", Value::Null);
+    assert_eq!(models, json!({"models": [{"id": "first", "label": "First ([key])"}, {"id": "second", "label": "second"}], "source": "provider", "default": "first"}));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["/v1/models", "/v1/models?after_id=first"]);
+    for (_, headers, _) in seen.iter() {
+        assert!(headers.iter().any(|(name, value)| name == "x-api-key" && value == "sk-test-123"));
+        assert!(headers.iter().any(|(name, value)| name == "anthropic-version" && value == "2026-10-21"));
+    }
+}
+
+#[test]
+fn the_runner_works_a_task_against_each_kind_of_api() {
+    let mut r = rig();
+    let (anthropic, seen_a) = fake_provider(vec![
+        json!({"stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "t1", "name": "create_record", "input": {"entity": "Ticket", "data": {"title": "From Claude"}}}], "usage": {"input_tokens": 100, "output_tokens": 10}}),
+        json!({"stop_reason": "end_turn", "content": [{"type": "text", "text": "Opened it."}], "usage": {"input_tokens": 150, "output_tokens": 5}}),
+    ]);
+    let (openai, seen_o) = fake_provider(vec![
+        json!({"choices": [{"finish_reason": "tool_calls", "message": {"content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "create_record", "arguments": "{\"entity\":\"Ticket\",\"data\":{\"title\":\"From another model\"}}"}}]}}], "usage": {"prompt_tokens": 80, "completion_tokens": 8}}),
+        json!({"choices": [{"finish_reason": "stop", "message": {"content": "Opened it too."}}], "usage": {"prompt_tokens": 90, "completion_tokens": 4}}),
+        json!({"_status": 401, "error": {"message": "Incorrect API key provided: sk-other-456"}}),
+    ]);
+    // the stand-ins are on this machine, so plain http is accepted
+    ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"mode": "api", "kind": "anthropic", "model": "claude-opus-5-5", "base_url": anthropic, "api_key": "sk-test-123"}));
+    ok(&mut r, &root(), "PUT", "agents/providers/other", json!({"mode": "api", "kind": "openai", "model": "gpt-x", "base_url": openai, "api_key": "sk-other-456"}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"title": "Owner PM", "manager": "jazz", "provider": "main", "roles": ["clerk"]}));
+    let first = task(&mut r, "Open a ticket");
+    assert_eq!(r.mgr.work(&mut r.app, None).unwrap(), 1);
+    assert_eq!(run_of(&mut r, &first)["result"], "Opened it.");
+    {
+        let seen = seen_a.lock().unwrap();
+        assert_eq!(seen[0].0, "/v1/messages");
+        let header = |name: &str| seen[0].1.iter().find(|h| h.0 == name).map(|h| h.1.clone());
+        assert_eq!((header("x-api-key").as_deref(), header("anthropic-version").as_deref()), (Some("sk-test-123"), Some("2026-10-21")));
+        assert_eq!(seen[0].2["model"], "claude-opus-5-5");
+        // the second request hands the first answer back unchanged, then the tool's result
+        assert_eq!(seen[1].2["messages"][1]["content"][0]["id"], "t1");
+        assert_eq!(seen[1].2["messages"][2]["content"][0]["tool_use_id"], "t1");
+    }
+    // the same employee on another provider and model
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"provider": "other", "model": "gpt-y"}));
+    let second = task(&mut r, "Open another");
+    r.mgr.work(&mut r.app, None).unwrap();
+    let done = run_of(&mut r, &second);
+    assert_eq!((done["result"].as_str(), done["model"].as_str(), done["tokens_in"].as_i64()), (Some("Opened it too."), Some("gpt-y"), Some(170)));
+    {
+        let seen = seen_o.lock().unwrap();
+        assert_eq!(seen[0].0, "/chat/completions");
+        assert!(seen[0].1.iter().any(|h| h.0 == "authorization" && h.1 == "Bearer sk-other-456"));
+        assert_eq!(seen[1].2["messages"][3]["role"], "tool");
+    }
+    assert_eq!(tickets(&r), 2);
+    // a refused key: said plainly, and the key itself never shown
+    let checked = ok(&mut r, &root(), "POST", "agents/providers/other/check", Value::Null);
+    assert_eq!(checked["ok"], false);
+    let said = checked["error"].as_str().unwrap();
+    assert!(said.contains("refused the key (401)") && said.contains("[key]") && !said.contains("sk-other-456"), "{said}");
+}
+
+#[test]
+fn claude_code_model_usage_identifies_the_default() {
+    let parse = agent_server::parse_claude_model;
+    assert_eq!(parse(r#"{"modelUsage":{"claude-test-1":{"outputTokens":12},"claude-test-2":{"outputTokens":2}},"model":"fallback"}"#).as_deref(), Some("claude-test-1"));
+    assert_eq!(parse(r#"{"modelUsage":{"claude-test-1":{}},"model":"fallback"}"#).as_deref(), Some("claude-test-1"));
+    assert_eq!(parse(r#"{"modelUsage":{},"model":"fallback"}"#).as_deref(), Some("fallback"));
+    assert_eq!(parse(r#"{"model":"fallback"}"#).as_deref(), Some("fallback"));
+    for output in ["", "no JSON", "{}", r#"{"model":"","modelUsage":{}}"#, r#"{"is_error":true,"model":"fallback"}"#] {
+        assert_eq!(parse(output), None);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_code_default_is_detected_on_check_and_persisted_per_provider() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = rig();
+    let claude = r.dir.join("claude");
+    std::fs::write(&claude, r#"#!/bin/sh
+if [ "$1" = '--version' ]; then
+    echo version >> "$0.calls"
+    echo 'Claude Code 1.0'
+    exit 0
+fi
+echo probe >> "$0.calls"
+printf '%s\n' "$@" > "$0.args"
+printf '%s' "$PWD" > "$0.cwd"
+printf '%s' "$ANTHROPIC_API_KEY" > "$0.key"
+cat > "$0.stdin"
+test "$6" -ef mcp.json && test "${10}" -ef system.txt || exit 1
+cp "$6" "$0.mcp" && cp "${10}" "$0.system" || exit 1
+if [ -f "$0.fail" ]; then
+    printf '%s\n' "$ANTHROPIC_API_KEY" >&2
+    exit 1
+fi
+echo '{"type":"result","result":"ok","modelUsage":{"claude-test-1":{"outputTokens":1}}}'
+"#).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.mgr.set_command("claude_code", claude.to_str().unwrap());
+    let file = |ext| claude.with_extension(ext);
+    let read = |ext| std::fs::read_to_string(file(ext)).unwrap();
+    let provider = "agents/providers/main";
+    let models = "agents/providers/main/models";
+    let check = "agents/providers/main/check";
+    let default = |r: &mut Rig| ok(r, &root(), "GET", models, Value::Null)["default"].clone();
+    let restart = |r: &mut Rig| {
+        r.mgr = Manager::new(r.dir.join("contract.yaml").to_str().unwrap(), r.dir.join("keelson.db").to_str().unwrap());
+        r.mgr.set_command("claude_code", claude.to_str().unwrap());
+        agents::set_host(Some(Arc::new(r.mgr.clone())));
+    };
+
+    ok(&mut r, &root(), "PUT", provider, json!({"mode": "claude_code", "api_key": "sk-check-123"}));
+    assert_eq!(default(&mut r), Value::Null);
+    assert_eq!(call(&mut r, &jazz(), "POST", check, Value::Null).unwrap_err().0, 403);
+    assert!(!file("calls").exists());
+    let checked = ok(&mut r, &root(), "POST", check, Value::Null);
+    assert_eq!(checked["ok"], true);
+    assert_eq!(checked["detail"]["default_model"], "claude-test-1");
+    assert_eq!(default(&mut r), "claude-test-1");
+    assert_eq!(read("calls"), "version\nprobe\n");
+    assert_eq!(read("key"), "sk-check-123");
+    assert_eq!(read("stdin"), "reply ok");
+    assert_eq!(read("system"), "Reply ok.");
+    assert_eq!(serde_json::from_str::<Value>(&read("mcp")).unwrap(), json!({"mcpServers": {}}));
+    let args = read("args");
+    let args: Vec<_> = args.lines().collect();
+    assert_eq!(args[..5], ["-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config"]);
+    assert_eq!(args[6..9], ["--tools", "", "--system-prompt-file"]);
+    assert_eq!(args.len(), 10);
+    let cwd = std::path::PathBuf::from(read("cwd"));
+    assert!(cwd.is_absolute());
+    for path in [args[5], args[9]] {
+        let path = std::path::Path::new(path);
+        assert!(path.is_absolute());
+        assert!(!path.exists());
+    }
+    assert!(!cwd.exists());
+    let permissions = std::fs::metadata(r.dir.join("agents/model-defaults.json")).unwrap().permissions();
+    assert_eq!(permissions.mode() & 0o077, 0);
+
+    std::fs::write(file("fail"), "").unwrap();
+    let failed = ok(&mut r, &root(), "POST", check, Value::Null);
+    assert_eq!(failed["ok"], true);
+    assert_eq!(failed["detail"]["note"], "Could not read the default model.");
+    assert!(!failed.to_string().contains("sk-check-123"));
+    assert_eq!(default(&mut r), "claude-test-1");
+    std::fs::remove_file(file("fail")).unwrap();
+
+    ok(&mut r, &root(), "PUT", provider, json!({"model": "configured"}));
+    assert_eq!(default(&mut r), "configured");
+    ok(&mut r, &root(), "PUT", provider, json!({"model": ""}));
+    let other = "agents/providers/other";
+    ok(&mut r, &root(), "PUT", other, json!({"mode": "claude_code"}));
+    assert_eq!(ok(&mut r, &root(), "GET", "agents/providers/other/models", Value::Null)["default"], Value::Null);
+
+    restart(&mut r);
+    assert_eq!(default(&mut r), "claude-test-1");
+    ok(&mut r, &root(), "PUT", provider, json!({"mode": "codex"}));
+    assert_eq!(default(&mut r), Value::Null);
+    ok(&mut r, &root(), "PUT", provider, json!({"mode": "claude_code"}));
+    assert_eq!(default(&mut r), Value::Null);
+    ok(&mut r, &root(), "POST", check, Value::Null);
+    assert_eq!(default(&mut r), "claude-test-1");
+    ok(&mut r, &root(), "DELETE", provider, Value::Null);
+    restart(&mut r);
+    ok(&mut r, &root(), "PUT", provider, json!({"mode": "claude_code"}));
+    assert_eq!(default(&mut r), Value::Null);
+
+    // An existing API row can lack a model even though the save route requires it.
+    ok(&mut r, &root(), "PUT", "agents/providers/api", json!({"mode": "api", "model": "configured"}));
+    r.app.db.execute("UPDATE _model_providers SET model = '' WHERE name = 'api'", params![]).unwrap();
+    let api_models = ok(&mut r, &root(), "GET", "agents/providers/api/models", Value::Null);
+    assert_eq!(api_models.get("default"), Some(&Value::Null));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_code_and_codex_get_only_keelson_and_their_output_is_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = rig();
+    r.mgr.set_local_url("http://127.0.0.1:8765/");
+    // stand-ins that write down how they were started and answer as the real ones do
+    let script = |name: &str, body: &str| {
+        let path = r.dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{0}.args\"\ncat > \"{0}.stdin\"\nenv | grep -E 'KEELSON_AGENT_TOKEN|ANTHROPIC_API_KEY|CODEX_API_KEY' > \"{0}.env\"\n{1}\n", path.display(), body)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().to_string()
+    };
+    let claude = script("claude", "cp \"$6\" \"$0.mcp\"\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"Two tickets.\",\"session_id\":\"s-9\",\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}'");
+    let codex = script("codex", "echo '{\"type\":\"thread.started\",\"thread_id\":\"th-1\"}'\necho '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Three tickets.\"}}'\necho '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}'");
+    r.mgr.set_command("claude_code", &claude);
+    r.mgr.set_command("codex", &codex);
+    ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"mode": "claude_code", "model": "opus"}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"title": "Owner PM", "manager": "jazz", "provider": "main", "roles": ["clerk"]}));
+    let first = task(&mut r, "Count the tickets");
+    r.mgr.work(&mut r.app, None).unwrap();
+    let done = run_of(&mut r, &first);
+    assert_eq!((done["status"].as_str(), done["result"].as_str(), done["cost"].as_f64(), done["mode"].as_str()), (Some("done"), Some("Two tickets."), Some(0.5), Some("claude_code")));
+    let read = |p: String| std::fs::read_to_string(p).unwrap();
+    let args = read(format!("{claude}.args"));
+    let lines: Vec<&str> = args.lines().collect();
+    // no tools of its own, only the Keelson server, and the instructions from a private file
+    assert_eq!(lines[..4], ["-p", "--output-format", "json", "--strict-mcp-config"]);
+    let after = |flag: &str| lines[lines.iter().position(|l| *l == flag).unwrap_or_else(|| panic!("{flag} in {lines:?}")) + 1];
+    assert_eq!((after("--tools"), after("--allowedTools"), after("--model")), ("", "mcp__keelson", "opus"));
+    assert!(read(after("--system-prompt-file").to_string()).contains("Owner PM"));
+    assert_eq!(read(format!("{claude}.stdin")), "Count the tickets");
+    let mcp: Value = serde_json::from_str(&read(format!("{claude}.mcp"))).unwrap();
+    assert_eq!(mcp["mcpServers"]["keelson"]["url"], "http://127.0.0.1:8765/mcp");
+    let token = mcp["mcpServers"]["keelson"]["headers"]["Authorization"].as_str().unwrap().to_string();
+    assert!(token.starts_with("Bearer kae_") && !args.contains("kae_"), "the token is in a private file, not on the command line");
+    // afterwards the token's file is gone and the token is nobody
+    assert!(!agent_server::run_dir(&r.mgr, &first).join("mcp.json").exists());
+    assert!(keelson_core::auth::authenticate(&r.app.db, Some(token.trim_start_matches("Bearer "))).is_err());
+    assert_eq!(read(format!("{claude}.env")), "", "without a saved key it uses the command line's own sign-in");
+
+    ok(&mut r, &root(), "PUT", "agents/providers/cx", json!({"mode": "codex", "api_key": "sk-codex-1"}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"provider": "cx"}));
+    let second = task(&mut r, "Count again");
+    r.mgr.work(&mut r.app, None).unwrap();
+    let done = run_of(&mut r, &second);
+    assert_eq!((done["result"].as_str(), done["tokens_in"].as_i64(), done["mode"].as_str()), (Some("Three tickets."), Some(7), Some("codex")));
+    let args = read(format!("{codex}.args"));
+    assert!(args.contains("mcp_servers.keelson.url=\"http://127.0.0.1:8765/mcp\"") && args.contains("bearer_token_env_var=\"KEELSON_AGENT_TOKEN\""), "{args}");
+    assert!(args.contains("\nexec\n--json\n--skip-git-repo-check\n-\n") && !args.contains("kae_") && !args.contains("sk-codex-1"), "{args}");
+    let env = read(format!("{codex}.env"));
+    assert!(env.contains("KEELSON_AGENT_TOKEN=kae_") && env.contains("CODEX_API_KEY=sk-codex-1"));
+    let stdin = read(format!("{codex}.stdin"));
+    assert!(stdin.contains("Owner PM") && stdin.ends_with("# Your task\n\nCount again"));
+    // a command line that is not installed: the run fails with a plain reason
+    r.mgr.set_command("codex", "/nonexistent/codex");
+    let third = task(&mut r, "Once more");
+    r.mgr.work(&mut r.app, None).unwrap();
+    let failed = run_of(&mut r, &third);
+    assert_eq!(failed["status"], "failed");
+    assert!(failed["problem"].as_str().unwrap().contains("is not installed on this server"));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_code_gets_absolute_run_paths_with_a_relative_data_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = rig_in(format!(".keelson-agents-{}", keelson_core::new_id()).into());
+    let claude = std::path::absolute(r.dir.join("claude")).unwrap();
+    std::fs::write(&claude, r#"#!/bin/sh
+set -e
+pwd -P > "$0.cwd"
+printf '%s\n' "$@" > "$0.args"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --mcp-config|--system-prompt-file)
+            if [ ! -f "$2" ]; then echo "$1 file not found: $2" >&2; exit 1; fi
+            shift
+            ;;
+    esac
+    shift
+done
+echo '{"type":"result","result":"Hello.","session_id":"s-1"}'
+"#).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.mgr.set_command("claude_code", claude.to_str().unwrap());
+    r.mgr.set_local_url("http://127.0.0.1:8765");
+    hire(&mut r, "claude_code", json!({}));
+
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Hello"}));
+    let run = chat["run"].as_str().unwrap();
+    let dir = agent_server::run_dir(&r.mgr, run);
+    assert!(dir.is_relative());
+    assert_eq!(r.mgr.work(&mut r.app, None).unwrap(), 1);
+    let done = run_of(&mut r, run);
+    assert_eq!(done["result"], "Hello.", "{done}");
+
+    let cwd = std::fs::read_to_string(claude.with_extension("cwd")).unwrap();
+    assert_eq!(std::path::Path::new(cwd.trim_end()), std::fs::canonicalize(&dir).unwrap());
+    let args = std::fs::read_to_string(claude.with_extension("args")).unwrap();
+    let lines: Vec<_> = args.lines().collect();
+    let dir = std::path::absolute(dir).unwrap();
+    for (flag, file) in [("--mcp-config", "mcp.json"), ("--system-prompt-file", "system.txt")] {
+        let path = lines.windows(2).find(|pair| pair[0] == flag).unwrap()[1];
+        assert_eq!(std::path::Path::new(path), dir.join(file));
+    }
+}
+
+#[test]
+fn a_manager_chats_with_an_employee_and_teaches_it() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    // the first message starts a conversation; the employee is told it is a chat with its manager
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "How many tickets are open?"}));
+    let run = chat["run"].as_str().unwrap().to_string();
+    assert_eq!((chat["status"].as_str(), chat["messages"][0]["text"].as_str()), (Some("queued"), Some("How many tickets are open?")));
+    let asked = work(&mut r, &run, vec![calls("list_records", json!({"entity": "Ticket"})), says("None are open.")]);
+    assert!(asked[0]["system"].as_str().unwrap().contains("This is a chat with jazz"));
+    assert_eq!(asked[0]["messages"].as_array().unwrap().len(), 1, "what the person said is the first message, once");
+    // a second message while it replies is refused; after the reply it continues the same conversation
+    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    assert_eq!((chat["status"].as_str(), chat["messages"][1]["text"].as_str()), (Some("done"), Some("None are open.")));
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Always call them cases, not tickets."}));
+    assert_eq!((chat["run"].as_str(), chat["status"].as_str()), (Some(run.as_str()), Some("queued")));
+    let busy = call(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Hello?"})).unwrap_err();
+    assert_eq!(busy.1, "busy");
+    // teaching: it saves what it was told, and the same instructions and history go back to the model
+    let again = work(&mut r, &run, vec![calls("remember", json!({"subject": "Wording", "fact": "Call tickets cases."})), says("Saved: I will call them cases.")]);
+    assert_eq!(again[0]["system"], asked[0]["system"], "the instructions are written once");
+    assert_eq!(again[0]["messages"].as_array().unwrap().last().unwrap()["text"], "Always call them cases, not tickets.");
+    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    assert_eq!(chat["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(chat["memory"][0]["fact"], "Call tickets cases.");
+    // the step limit counts one reply, not the whole conversation
+    assert_eq!(run_of(&mut r, &run)["steps"], 2);
+    // a question in a chat is answered by what the person says next
+    ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Close the old ones."}));
+    work(&mut r, &run, vec![calls("ask_manager", json!({"question": "Older than a month?"}))]);
+    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    assert_eq!((chat["status"].as_str(), chat["questions"][0]["question"].as_str()), (Some("waiting"), Some("Older than a month?")));
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Yes."}));
+    assert_eq!((chat["status"].as_str(), chat["questions"].as_array().unwrap().len()), (Some("queued"), 0));
+    let resumed = work(&mut r, &run, vec![says("Nothing was older than a month.")]);
+    assert!(resumed[0]["messages"].to_string().contains("jazz answered: Yes."));
+    // a finished chat reply is not announced like a handed-over task
+    let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE title LIKE '%finished a task%'", params![], |x| x.get(0)).unwrap();
+    assert_eq!(told, 0);
+    // each person has their own conversation, a key has none, and a new one starts on request
+    let other = ok(&mut r, &root(), "GET", "agents/employees/pm/chat", Value::Null);
+    assert!(other["run"].is_null());
+    let fresh = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "New topic", "new": true}));
+    assert_ne!(fresh["run"].as_str(), Some(run.as_str()));
+    assert_eq!(fresh["messages"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_chat_with_a_command_line_employee_continues_its_session() {
+    let mut r = rig();
+    hire(&mut r, "claude_code", json!({}));
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Hello"}));
+    let run = chat["run"].as_str().unwrap().to_string();
+    agents::claim(&r.app.db).unwrap();
+    let Step::Delegate { job, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!("a command-line provider gets the message") };
+    assert!(job["prompt"] == "Hello" && job["session"].is_null() && job["system"].as_str().unwrap().contains("This is a chat with jazz"));
+    agents::record_delegate(&mut r.app, &run, Ok(json!({"text": "Hi.", "session": "sess-7", "usage": {"in": 5, "out": 1}}))).unwrap();
+    ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Use short replies."}));
+    agents::claim(&r.app.db).unwrap();
+    let Step::Delegate { job, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
+    assert_eq!((job["prompt"].as_str(), job["session"].as_str()), (Some("Use short replies."), Some("sess-7")));
+    agents::record_delegate(&mut r.app, &run, Ok(json!({"text": "OK.", "session": "sess-7", "usage": {"in": 5, "out": 1}}))).unwrap();
+    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    let said: Vec<&str> = chat["messages"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap()).collect();
+    assert_eq!(said, ["Hello", "Hi.", "Use short replies.", "OK."]);
+}
+
+#[test]
+fn in_a_chat_an_employee_sets_up_its_own_jobs_and_skills() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug": "house-style", "summary": "How we write", "steps": "Short sentences."}));
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Greet every new ticket."}));
+    let run = chat["run"].as_str().unwrap().to_string();
+    let asked = work(&mut r, &run, vec![
+        calls("save_skill", json!({"name": "greeting", "description": "How to greet a new ticket", "body": "Thank the customer and say when we will reply."})),
+        calls("save_skill", json!({"name": "house-style", "description": "Mine now", "body": "Anything."})),
+        calls("save_job", json!({"kind": "watch", "entity": "Ticket", "event": "created", "title": "Greet", "task": "Load the greeting skill and greet the ticket."})),
+        calls("save_job", json!({"kind": "watch", "entity": "Nothing", "task": "x"})),
+        calls("list_jobs", json!({})),
+        calls("save_skill", json!({"name": "bad name", "description": "d", "body": "b"})),
+        says("Set up: a greeting skill and a job on every new ticket."),
+    ]);
+    // the job and skill tools are offered in a chat, and the instructions say to ask first
+    let offered = asked[0]["tools"].to_string();
+    assert!(["list_jobs", "save_job", "remove_job", "save_skill"].iter().all(|t| offered.contains(t)), "{offered}");
+    assert!(asked[0]["system"].as_str().unwrap().contains("wait for their yes"));
+    // the skill is its own and on its list; a skill someone else wrote is left alone
+    let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
+    assert_eq!(detail["skills"], json!(["greeting"]), "{detail}");
+    // its skill is an ordinary record of the app, written by its own account; the other one is untouched
+    let all = ok(&mut r, &root(), "GET", "records/AgentSkill", Value::Null);
+    let by = |slug: &str| all["items"].as_array().unwrap().iter().find(|s| s["slug"] == slug).cloned().unwrap_or_default();
+    assert_eq!((by("greeting")["steps"].as_str(), by("house-style")["steps"].as_str()), (Some("Thank the customer and say when we will reply."), Some("Short sentences.")), "{all}");
+    let wrote: String = r.app.db.query_row("SELECT actor FROM _audit WHERE entity = 'AgentSkill' AND record_id = ?1 AND action = 'create'", params![by("greeting")["id"].as_str()], |x| x.get(0)).unwrap();
+    assert_eq!(wrote, "pm");
+    assert!(asked[2]["messages"].to_string().contains("is not yours"));
+    // one job was saved, the one on an entity the app has; the model was told why the other failed
+    let jobs = detail["jobs"].as_array().unwrap();
+    assert_eq!((jobs.len(), jobs[0]["title"].as_str(), jobs[0]["entity"].as_str()), (1, Some("Greet"), Some("Ticket")));
+    assert!(asked[4]["messages"].to_string().contains("Pick one of the app's entities"));
+    assert!(asked[6]["messages"].to_string().contains("Skill name: use 1-64 letters, numbers, - _ or . (no spaces)"));
+    // it can change and remove its own job in the same chat
+    let id = jobs[0]["id"].as_str().unwrap().to_string();
+    ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Only greet changed tickets, then drop the job."}));
+    work(&mut r, &run, vec![
+        calls("save_job", json!({"id": id, "kind": "watch", "entity": "Ticket", "event": "changed", "task": "Greet."})),
+        calls("remove_job", json!({"id": id})),
+        calls("remove_job", json!({"id": "nope"})),
+        says("Done."),
+    ]);
+    let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
+    assert_eq!(detail["jobs"].as_array().unwrap().len(), 0);
+    // outside a chat the tools are neither offered nor usable
+    let t = task(&mut r, "Tidy up.");
+    let asked = work(&mut r, &t, vec![calls("save_job", json!({"kind": "schedule", "every_minutes": 5, "task": "Loop."})), calls("save_skill", json!({"name": "sneaky", "description": "d", "body": "b"})), says("Could not.")]);
+    assert!(!asked[0]["tools"].to_string().contains("save_job"));
+    assert!(asked[1]["messages"].to_string().contains("works only in a chat with your manager"));
+    let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
+    assert_eq!((detail["jobs"].as_array().unwrap().len(), &detail["skills"]), (0, &json!(["greeting"])));
+}
+
+#[test]
+fn skills_follow_the_contract() {
+    // an employee whose role may not write skill records cannot write one, in a chat or not
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"roles": []}));
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Learn to greet."}));
+    let run = chat["run"].as_str().unwrap().to_string();
+    let asked = work(&mut r, &run, vec![calls("save_skill", json!({"name": "greeting", "description": "d", "body": "b"})), says("I may not.")]);
+    assert!(asked[1]["messages"].to_string().contains("does not allow you to create"), "{}", asked[1]["messages"]);
+    let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
+    assert_eq!(detail["skills"], json!([]));
+    assert_eq!(ok(&mut r, &root(), "GET", "records/AgentSkill", Value::Null)["items"], json!([]));
+    // a skill on its list that its account may not read is neither shown to it nor loaded
+    ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug": "triage", "summary": "How to sort", "steps": "Urgent first."}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"skills": ["triage"]}));
+    let t = task(&mut r, "Sort the tickets.");
+    let asked = work(&mut r, &t, vec![calls("load_skill", json!({"name": "triage"})), says("No skill.")]);
+    assert!(!asked[0]["system"].as_str().unwrap().contains("triage") && asked[1]["messages"].to_string().contains("not available to you now"), "{}", asked[1]);
+    // the admin screen names the entity that holds the skills
+    assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["skill_entity"], "AgentSkill");
+}
+
+#[test]
+fn agents_overview_describes_skill_versions_and_lifecycle() {
+    let contract = CONTRACT.replace(
+        "    skills: { name: slug, description: summary, body: steps }",
+        r#"    skills: { name: slug, description: summary, body: steps }
+    lifecycle:
+      field: stage
+      initial: DRAFT
+      states: [DRAFT, PUBLISHED, RETIRED]
+      transitions:
+        - { name: publish, from: [DRAFT], to: PUBLISHED }"#,
+    ).replace(
+        "      steps: { type: text, required: true }",
+        "      steps: { type: text, required: true }\n      stage: { type: enum, values: [PUBLISHED, RETIRED, DRAFT], default: DRAFT }\n      previous: { type: ref, entity: AgentSkill }",
+    );
+    let mut r = rig_with(&contract);
+    r.app.contract_path = r.dir.join("contract.yaml").to_string_lossy().into_owned();
+    std::fs::create_dir(r.dir.join("i18n")).unwrap();
+    std::fs::write(r.dir.join("i18n/ms.json"), r#"{"enum.PUBLISHED":"Diterbitkan"}"#).unwrap();
+    let insert = |r: &mut Rig, slug: &str, previous: Value| {
+        ok(r, &root(), "POST", "records/AgentSkill", json!({"slug": slug, "summary": "Sort items", "steps": "Urgent first.", "previous": previous}))["id"].clone()
+    };
+    let first = insert(&mut r, "triage", Value::Null);
+    ok(&mut r, &root(), "PATCH", &format!("records/AgentSkill/{}", first.as_str().unwrap()), json!({"stage": "PUBLISHED"}));
+    let second = insert(&mut r, "triage-v2", first.clone());
+    let overview = ok(&mut r, &root(), "GET", "agents?lang=ms", Value::Null);
+    assert_eq!(overview["skill_states"], json!([
+        {"value": "DRAFT", "label": "DRAFT"},
+        {"value": "PUBLISHED", "label": "Diterbitkan"},
+        {"value": "RETIRED", "label": "RETIRED"}
+    ]));
+    assert_eq!(overview["skills"], json!([
+        {"id": first, "name": "triage", "description": "Sort items", "body": "Urgent first.", "status": "PUBLISHED", "live": true, "replaces": null},
+        {"id": second, "name": "triage-v2", "description": "Sort items", "body": "Urgent first.", "status": "DRAFT", "live": true, "replaces": first}
+    ]));
+}
+
+#[test]
+fn agents_overview_describes_skills_without_a_lifecycle() {
+    let mut r = rig();
+    let id = ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug": "triage", "summary": "Sort items", "steps": "Urgent first."}))["id"].clone();
+    let overview = ok(&mut r, &root(), "GET", "agents", Value::Null);
+    assert_eq!(overview["skill_states"], json!([]));
+    assert_eq!(overview["skills"], json!([
+        {"id": id, "name": "triage", "description": "Sort items", "body": "Urgent first.", "status": null, "live": true}
+    ]));
+}

@@ -67,3 +67,16 @@ entities:
       priority: { type: enum, label: Priority, values: [Low, Normal, High], default: Normal }
       deal: { type: ref, label: Deal, entity: Deal }
       contact: { type: ref, label: Contact, entity: Contact }
+  AgentSkill:
+    title: Skill
+    description: Instructions that digital employees and AI agents open when a job needs them.
+    label: name
+    skills: { name: name, description: description, body: body }
+    fields:
+      name: { type: text, label: Name, required: true, unique: true }
+      description: { type: text, label: When to use it, required: true }
+      body: { type: text, label: Instructions, required: true }
+    invariants:
+      - { id: skill_name, expr: "len(name) <= 64 && matches(name, '^[a-z0-9]+(-[a-z0-9]+)*$')", message: "Use up to 64 lowercase letters or digits with single hyphens between words" }
+      - { id: skill_description, expr: "len(description) <= 300", message: "Describe when to use the skill in 300 characters or fewer" }
+      - { id: skill_body, expr: "len(body) <= 20000", message: "Limit instructions to 20000 characters" }

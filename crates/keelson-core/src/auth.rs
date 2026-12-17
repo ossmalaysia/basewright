@@ -142,7 +142,7 @@ pub(crate) fn authenticate_hash(db: &Connection, digest: &str) -> Result<Actor, 
 }
 
 pub(crate) fn bearer_actor(db: &Connection, bearer: &str) -> Option<Actor> {
-    crate::oauth::lookup(db, bearer).or_else(|| authenticate(db, Some(bearer)).ok())
+    crate::oauth::lookup(db, bearer).or_else(|| authenticate(db, Some(bearer)).ok()).or_else(|| crate::agents::token_actor(db, bearer))
 }
 
 pub(crate) fn dev_actor() -> Actor {

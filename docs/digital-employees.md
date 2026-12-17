@@ -1,0 +1,217 @@
+# Digital employees
+
+A digital employee is an account in your app that a model works through. An admin creates
+it, gives it roles and a manager, and hands it work. It does that work with the same tools
+an AI client gets over MCP, so every rule in the contract applies to it exactly as it does
+to a person: roles, required fields, lifecycle moves, approvals and the audit log.
+
+It runs on a Keelson server you host yourself (the native server). The Cloudflare Worker
+host does not run employees.
+
+## The parts
+
+| Part | What it is |
+| --- | --- |
+| Model provider | Where the thinking runs: a model API, Claude Code or Codex. Admins add these. |
+| Employee | An account nobody can sign in to, with a job title, roles, a manager and instructions. |
+| Task | One piece of work handed over by a person. |
+| Job | Work that starts by itself: when a record is added or changed, or on a schedule. |
+| Question | The employee asks its manager and waits. The answer continues the task. |
+| Memory | Short facts it reads before every task: answers, feedback and its own notes. |
+| Skill | Instructions it opens when a task needs them, such as how to write a quote. A skill is a record of the app. |
+
+Everything is under **Account → Digital employees**. Admins see all of it. A manager who is
+not an admin sees their own employees, hands over tasks, answers questions, gives feedback
+and edits memory.
+
+## Model providers
+
+A provider has one of three modes.
+
+| Mode | Who runs the loop | What you need |
+| --- | --- | --- |
+| API | Keelson calls the model and runs every step itself. | An API key. Service is **Anthropic** (Messages API) or **OpenAI-compatible** (chat completions: OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others). |
+| Claude Code | Keelson starts `claude -p` on the server for each task. | The `claude` command installed on the server, signed in there or with an API key saved on the provider. |
+| Codex | Keelson starts `codex exec` on the server for each task. | The `codex` command installed on the server, signed in there or with an API key saved on the provider. |
+
+In the two command-line modes the command gets no tools of its own: no shell, no files, no
+web. It is given only this app's MCP server and a token that is the employee for that one
+task. The token stops working when the task ends, pauses or is stopped.
+
+For an API provider:
+
+- The address defaults to the service's own. Set it for a compatible service or a local
+  model. It must be `https`; `http` is accepted only for this machine or a private network.
+- The key is kept in a private file in the data directory (`agents/`), never in the
+  database, never returned by the API and removed from error messages.
+- Prices (US dollars per million tokens) are used for the monthly budget when the provider
+  does not report a cost.
+
+For an API provider, **Check** sends one small request and says whether the provider
+answered. For a Claude Code provider, **Check** verifies the CLI version and sends one
+small prompt in a private temporary folder with tools and MCP servers disabled. This
+uses the saved API key when present and can incur a small model charge. Keelson keeps
+the last model ID reported by the CLI across server restarts. A failed probe leaves the
+previous detection in place and reports that the default model could not be read.
+Changing the provider's mode or deleting it clears the detection.
+
+When editing a saved provider or configuring an employee, pick a model from the dropdown
+or type any model ID. For a new provider, type the model ID. The employee's model can be
+left blank to use the provider's default. The Model field shows the provider's configured
+model, or the last detected Claude Code model if the provider has no configured model.
+Changing the employee's provider reloads its suggestions and default. You can still type
+an ID if the model list is unavailable.
+
+Keelson loads API model suggestions from the saved provider settings and caches them for
+10 minutes. Saving or deleting a provider clears its cache. Claude Code offers the built-in
+suggestions `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. Codex accepts
+typed IDs. Both command-line modes use `source: "none"`.
+
+The commands are found on the server's `PATH`. To point at another location, set
+`KEELSON_CLAUDE_BIN` or `KEELSON_CODEX_BIN` before starting Keelson. The path is never
+taken from a request.
+
+## Creating an employee
+
+Only an admin signed in on the screen can create one (the same rule as adding a person).
+
+- **Roles** decide what it can read and change. Give it the narrowest roles that do the job.
+- **Manager** is the person it asks, and who is told when a task fails.
+- **Instructions** describe the job. **Always ask first** lists what it must check with its
+  manager before doing.
+- **Tools** can be narrowed further. It always keeps `ask_manager`, `remember`, `forget`
+  and `load_skill`.
+- **Steps per task** (default 20, at most 100), **tokens per month** and **budget per
+  month** are enforced by the engine. When a limit is reached the task stops and the
+  manager is told.
+
+An employee's account appears in People marked as a digital employee. Its password,
+roles and removal are managed from the Digital employees page.
+
+## What it can never do
+
+- Sign in, or be used with a password.
+- Go beyond its roles or its tool list.
+- Make an approval decision. A move marked `approval:` is refused for an employee even
+  when its role is listed, so a person always decides.
+- Manage employees, providers or skills.
+
+Every tool call it makes is in the task's log, and every change it makes is in the audit
+log under its own account with the surface `agent`.
+
+## Tasks, jobs and questions
+
+Hand over a task from the employee's page. Tasks run one at a time on the server, in the
+order they were queued.
+
+A job is one of:
+
+- **When a record is added or changed**: the employee gets one task per record. The
+  employee's own changes do not start its own job.
+- **On a schedule**: every N minutes, five or more.
+
+When it is unsure it calls `ask_manager`. The task waits, the manager gets a notification,
+and the answer continues the task where it stopped. Tick **Remember this answer** to save
+it to memory.
+
+A task that cannot reach its model fails with the reason. A server restart does not lose
+work: queued tasks stay queued and a task that was mid-step is picked up again.
+
+## Chat and onboarding
+
+Open an employee and choose **Chat**. Its manager, or an admin, talks to it the way you
+would brief a new member of staff. Each person has their own conversation with it; it
+keeps going until you press **New conversation**. A chat is the employee working as its
+own account, with the same roles, tools and limits as any task.
+
+You do not have to fill in jobs and skills by hand. Tell it what it is responsible for,
+and in the chat it can:
+
+- save what you said to its memory with `remember`,
+- write a skill for the work with `save_skill`,
+- give itself a job with `save_job`, and list or remove its jobs with `list_jobs` and
+  `remove_job`.
+
+It is told to say what it will set up and wait for your yes before saving. These job and
+skill tools exist only inside a chat with a person: a task or a job cannot give the
+employee more work. It may change only the skills on its own list, never one somebody
+else wrote, and it keeps at most 20 jobs. Everything it sets up shows on the **Overview**
+tab, where you can edit or remove it.
+
+## Skills
+
+Skills are not a separate store. They are the records of one entity of your app: the one
+that declares `skills:` in the contract. The same records are what the app publishes to
+outside AI agents as skills, so a skill is written once and used by both.
+
+```yaml
+AgentSkill:
+  skills: { name: slug, description: summary, body: steps }
+  fields:
+    slug:    { type: text, required: true, unique: true }
+    summary: { type: text, required: true }
+    steps:   { type: text, required: true }
+```
+
+- People add and edit skills on that entity's own pages, under its access rules.
+- Each employee has a list of the skills it uses. It sees their names and one-line
+  descriptions at the start of a task and reads one in full with `load_skill`.
+- A skill an employee writes in a chat is saved as one of these records by its own
+  account, so its role must be allowed to create them, and the write is in the audit
+  log. The new skill goes on that employee's list only. Add it to another employee's
+  list to share it.
+- An employee uses a skill only while its own account may read that record. Where the
+  app publishes skills through a lifecycle (draft, published), a skill the employee
+  drafts is not used until a person publishes it.
+- Every gallery template except the empty one ships this entity as `AgentSkill`.
+- An app with no such entity has no skills. The employee says so when asked to write
+  one, and keeps the steps in the job's task or its memory instead.
+
+The admin `GET /agents` lists every skill. Each includes `status` (its lifecycle
+value, or `null`), `live` (whether AI agents use it; always `true` for now), and `replaces` (the previous record's ID, or `null`) when
+exactly one `ref` field points back to the skill entity. Without a unique self-reference,
+the screen groups names by their `-v<N>` suffix, with the bare name as version 1.
+`skill_states` lists lifecycle values and labels in order as `{value, label}` and
+is empty without a lifecycle. Use `?lang=ms` or `?lang=zh-CN` for localized enum labels.
+The Skills card finds the latest versions within the selected status. The employee
+picker offers the latest live versions and keeps existing assignments visible.
+
+## Learning
+
+Nothing is retrained. The employee improves because it reads its memory at the start of
+every task:
+
+- answers its manager chose to keep,
+- feedback given on a finished task,
+- corrections and preferences its manager gives it in a chat,
+- facts added by the manager under **Teach it something**,
+- notes it saves itself with `remember`.
+
+Memory is plain records you can read and delete. The newest 40 are given to the model.
+
+## API
+
+All routes are under `/api/v1/agents` and need a signed-in person or an admin key.
+Employees themselves are refused.
+
+| Route | Does |
+| --- | --- |
+| `GET /agents` | Employees you manage, open questions, and for admins providers, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states` |
+| `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin). For Claude Code, Check probes the CLI's default and returns it in `detail.default_model` when detected. |
+| `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
+| `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen) |
+| `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }` |
+| `GET /agents/employees/{name}/chat`, `POST` | Your conversation with it; say something with `{ "message": "…" }`, add `"new": true` to start again (screen only) |
+| `POST /agents/employees/{name}/jobs`, `PUT …/jobs/{id}`, `DELETE` | Jobs (admin) |
+| `POST /agents/employees/{name}/memory`, `DELETE …/memory/{id}` | Memory |
+| `GET /agents/runs`, `GET /agents/runs/{id}` | Tasks and their logs |
+| `POST /agents/runs/{id}/stop`, `POST …/feedback` | Stop a task, give feedback |
+| `GET /agents/questions`, `POST /agents/questions/{id}/answer` | Questions |
+
+## Limits to know
+
+- One task runs at a time per server.
+- A command-line task that is already running is not killed by **Stop**. Its token is
+  cancelled, so it can do nothing more, and it ends within ten minutes.
+- Cost is an estimate from token counts and your prices unless the provider reports one.
+- The employee's data goes to the provider you chose. Pick a provider your data may go to.

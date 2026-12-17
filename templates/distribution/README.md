@@ -1,6 +1,6 @@
 # Distribution ERP
 
-A pilot for a Malaysian distributor selling physical goods in MYR. Sales, purchasing, dispatch and accounts share one contract, one Keelson instance and one database. The 27 entities include the accounting workflows and the order and stock rules. English labels are in the contract, with Bahasa Melayu and Simplified Chinese translations under `i18n/`.
+A pilot for a Malaysian distributor selling physical goods in MYR. Sales, purchasing, dispatch and accounts share one contract, one Keelson instance and one database. The 28 entities include the accounting workflows and the order and stock rules. English labels are in the contract, with Bahasa Melayu and Simplified Chinese translations under `i18n/`.
 
 ## Start a new workspace
 
