@@ -1473,7 +1473,7 @@ function unzip(buf,cap=SHEET_UNZIPPED){
  async function read(name){
   const x=entries.get(name);
   if(!x)return null;
-  if(x.flags&1)throw new Error(uiText('This workbook is password-protected. Download it to open it.'));
+  if(x.flags&1)throw new Error(uiText('This workbook is protected. Download it to open it.'));
   if(x.off+30>b.length||v.getUint32(x.off,true)!==0x04034b50)throw sheetUnreadable();
   const start=x.off+30+v.getUint16(x.off+26,true)+v.getUint16(x.off+28,true),data=b.subarray(start,start+x.size);
   if(x.method===8)return inflateCapped(data,budget);
@@ -1523,39 +1523,45 @@ function formatSections(code){
 }
 // One section as tokens: {lit} is text shown as it is, {code} one character of the pattern.
 // Quotes, \x, _x (a space), *x (fill), [$RM-43E] (currency) and [Red] (colour) are handled here.
+function formatToken(sec,i){
+ const ch=sec[i];
+ if(ch==='\\')return [{lit:sec[i+1]||''},i+2];
+ if(ch==='_')return [{lit:' '},i+2];
+ if(ch==='*')return [null,i+2];
+ if(ch!=='"'&&ch!=='[')return [{code:ch},i+1];
+ const end=sec.indexOf(ch==='"'?'"':']',i+1),stop=end<0?sec.length:end,inner=sec.slice(i+1,stop);
+ if(ch==='"')return [{lit:inner},stop+1];
+ if(inner.startsWith('$'))return [{lit:inner.slice(1).split('-')[0]},stop+1];
+ return [/^[hms]+$/i.test(inner)?{code:'['+inner+']'}:null,stop+1];
+}
 function formatTokens(sec){
- const out=[],lit=s=>out.push({lit:s});
- let i=0;
- while(i<sec.length){
-  const ch=sec[i];
-  if(ch==='"'||ch==='['){
-   const end=sec.indexOf(ch==='"'?'"':']',i+1),stop=end<0?sec.length:end,inner=sec.slice(i+1,stop);
-   if(ch==='"')lit(inner);
-   else if(inner.startsWith('$'))lit(inner.slice(1).split('-')[0]);
-   else if(/^[hms]+$/i.test(inner))out.push({code:'['+inner+']'});
-   i=stop+1;
-  }else if(ch==='\\'||ch==='_'||ch==='*'){
-   if(ch==='\\')lit(sec[i+1]||'');
-   else if(ch==='_')lit(' ');
-   i+=2;
-  }else{out.push({code:ch});i++}
+ const out=[];
+ for(let i=0;i<sec.length;){
+  const [token,next]=formatToken(sec,i);
+  if(token)out.push(token);
+  i=next;
  }
  return out;
+}
+// The parts of a date or time a format shows, as Intl options.
+function dateOptions(p){
+ const time=p.includes('h')||p.includes('s'),o={timeZone:'UTC'};
+ if(p.includes('d')||p.includes('y')||!time)Object.assign(o,{year:p.includes('y')?'numeric':undefined,month:p.includes('mmmm')?'long':'short',day:p.includes('d')?'numeric':undefined});
+ if(!time)return o;
+ const twelve=p.includes('am/pm')||p.includes('a/p');
+ return Object.assign(o,{hour:'numeric',minute:'2-digit',second:p.includes('s')?'2-digit':undefined},twelve?{hour12:true}:{hourCycle:'h23'});
+}
+// Elapsed hours, as [h]:mm(:ss) shows them.
+function elapsedTime(v,seconds){
+ const t=Math.round(v*86400),mm=String(Math.floor(t%3600/60)).padStart(2,'0');
+ return Math.floor(t/3600)+':'+mm+(seconds?':'+String(t%60).padStart(2,'0'):'');
 }
 // A date or time serial in the reader's locale; the format says which parts to show.
 function sheetDate(v,pattern,date1904){
  const p=pattern.toLowerCase();
- if(p.includes('[h]')){
-  const t=Math.round(v*86400),mm=String(Math.floor(t%3600/60)).padStart(2,'0'),ss=String(t%60).padStart(2,'0');
-  return Math.floor(t/3600)+':'+mm+(p.includes('s')?':'+ss:'');
- }
+ if(p.includes('[h]'))return elapsedTime(v,p.includes('s'));
  const d=new Date(Math.round(((date1904?v+1462:v)-25569)*864e5));
- if(Number.isNaN(d.getTime()))return String(v);
- const time=p.includes('h')||p.includes('s'),date=p.includes('d')||p.includes('y')||!time,o={timeZone:'UTC'};
- if(date){o.year=p.includes('y')?'numeric':undefined;o.month=p.includes('mmmm')?'long':'short';o.day=p.includes('d')?'numeric':undefined}
- if(time){o.hour='numeric';o.minute='2-digit';o.second=p.includes('s')?'2-digit':undefined;
-  if(p.includes('am/pm')||p.includes('a/p'))o.hour12=true;else o.hourCycle='h23'}
- return d.toLocaleString(locale,o);
+ return Number.isNaN(d.getTime())?String(v):d.toLocaleString(locale,dateOptions(p));
 }
 // The digits of a pattern such as "#,##0.00" or "0.0E+00": decimals, grouping, scaling, exponent.
 function numberPattern(pattern){
@@ -1668,28 +1674,34 @@ async function readXlsx(buf){
  }
  return out;
 }
+// A quoted CSV field from the opening quote at `i`: its text and where it ends.
+function csvQuoted(text,i){
+ let field='';
+ for(i++;i<text.length;i++){
+  if(text[i]!=='"')field+=text[i];
+  else if(text[i+1]==='"'){field+='"';i++}
+  else return [field,i+1];
+ }
+ return [field,i];
+}
 // CSV rows as RFC 4180 reads them, with the given separator.
 function csvRows(text,sep){
- const rows=[];let row=[],field='',quoted=false;
- const endRow=()=>{row.push(field);rows.push(row);row=[];field=''};
- for(let i=0;i<text.length;i++){
+ const rows=[];let row=[],field='',i=0;
+ while(i<text.length){
   const ch=text[i];
-  if(quoted){
-   if(ch!=='"')field+=ch;
-   else if(text[i+1]==='"'){field+='"';i++}
-   else quoted=false;
-  }else if(ch==='"')quoted=true;
-  else if(ch===sep){row.push(field);field=''}
-  else if(ch==='\n')endRow();
-  else if(ch!=='\r'||text[i+1]!=='\n'){if(ch==='\r')endRow();else field+=ch}
+  if(ch==='"'){const [quoted,next]=csvQuoted(text,i);field+=quoted;i=next;continue}
+  if(ch===sep)row.push(field);
+  else if(ch==='\n'||ch==='\r'){row.push(field);rows.push(row);row=[];if(ch==='\r'&&text[i+1]==='\n')i++}
+  else{field+=ch;i++;continue}
+  field='';i++;
  }
- if(field!==''||row.length)endRow();
+ if(field!==''||row.length){row.push(field);rows.push(row)}
  return rows;
 }
 // A .csv as one sheet: comma, semicolon or tab, whichever the first line uses most.
 function readCsv(text,name){
  text=text.replace(/^\uFEFF/,'');
- const first=text.split('\n',1)[0],count=s=>first.split(s).length,sep=[',',';','\t'].reduce((a,b)=>count(b)>count(a)?b:a);
+ const first=text.split('\n',1)[0],count=s=>first.split(s).length,sep=[';','\t'].reduce((a,b)=>count(b)>count(a)?b:a,',');
  const all=csvRows(text,sep);
  let rowCount=0,colCount=0;
  all.forEach((row,i)=>{if(row.some(x=>x!=='')){rowCount=i+1;colCount=Math.max(colCount,row.length)}});
@@ -1741,7 +1753,7 @@ async function loadSheets(url,name,size,mime){
  const head=new Uint8Array(buf,0,Math.min(2,buf.byteLength));
  if(head[0]===0x50&&head[1]===0x4b)return readXlsx(buf);
  if(/\.csv$/i.test(name||'')||/^text\/csv$/i.test(mime||''))return readCsv(new TextDecoder().decode(buf),name||'');
- throw new Error(uiText('This workbook is password-protected or in an older format.'));
+ throw new Error(uiText('This workbook is protected or in an older format.'));
 }
 async function viewSheet(url,name,size,mime){closeDoc();
  const view=ui.el('div','sheet-view',ui.skeleton({lines:6}));

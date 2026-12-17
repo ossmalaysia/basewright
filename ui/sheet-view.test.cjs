@@ -7,7 +7,7 @@ const {section} = require('./record-test-support.cjs');
 const context = vm.createContext({locale: 'en-US', uiText: s => s, TextDecoder, Blob, DecompressionStream});
 vm.runInContext(section('const isSheet=', 'function sheetXml('), context);
 vm.runInContext(section('const xmlAll=', 'function sheetCell('), context);
-vm.runInContext(section('function csvRows(', 'function sheetMerges('), context);
+vm.runInContext(section('function csvQuoted(', 'function sheetMerges('), context);
 const isSheet = vm.runInContext('isSheet', context);
 
 // a zip with one stored and one deflated entry, as an .xlsx holds them
@@ -76,4 +76,10 @@ test('reads a CSV with quotes, its own separator and a byte-order mark', () => {
   assert.equal(s.rowCount, 3);assert.equal(s.colCount, 2);
   assert.equal(s.rows[1][0].text, 'Server, 2U');assert.equal(s.rows[1][1].num, true);
   assert.equal(s.rows[2][0].text, 'Say "hi"');assert.equal(s.rows[2][1], undefined);
+});
+
+test('reads CRLF and lone CR line ends, and a quoted line break', () => {
+  const [s] = context.readCsv('a,b\r\n"x\ny",2\rlast,3', 'f.csv');
+  assert.equal(s.rowCount, 3);
+  assert.equal(s.rows[1][0].text, 'x\ny');assert.equal(s.rows[2][0].text, 'last');
 });
