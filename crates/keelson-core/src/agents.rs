@@ -68,10 +68,6 @@ CREATE TABLE IF NOT EXISTS _agent_memory (
     source TEXT NOT NULL, run TEXT, created_at TEXT NOT NULL, created_by TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS _agent_memory_agent ON _agent_memory(agent);
-CREATE TABLE IF NOT EXISTS _agent_skills (
-    name TEXT PRIMARY KEY, description TEXT NOT NULL, body TEXT NOT NULL,
-    updated_at TEXT NOT NULL, updated_by TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS _agent_tokens (hash TEXT PRIMARY KEY, run TEXT NOT NULL, agent TEXT NOT NULL, expires BIGINT NOT NULL);
 ";
 
@@ -471,7 +467,7 @@ fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     }
     let skills = if b.contains_key("skills") { names_json(b.get("skills"), "skills")?.unwrap_or_default() } else { old.as_ref().and_then(|o| serde_json::from_value(o["skills"].clone()).ok()).unwrap_or_default() };
     for s in &skills {
-        if skill(db, s)?.is_none() {
+        if skill(&app.contract, db, s)?.is_none() {
             return Err(field_err("unknown_skill", format!("There is no skill named `{s}`"), "skills"));
         }
     }
@@ -540,6 +536,12 @@ fn detail(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
     a["memory"] = json!(memory(db, name, 200)?);
     a["runs"] = runs(db, actor, &format!("agent={name}&limit=20"))?["items"].take();
     a["questions"] = json!(questions(db, actor, Some(name), true)?);
+    // where each of its skills can be opened: the app's own record page
+    if let Some(map) = skill_map(&app.contract) {
+        let links: Map<String, Value> = skills(&app.contract, db)?.into_iter().filter(|s| a["skills"].as_array().is_some_and(|m| m.contains(&s["name"])))
+            .map(|s| (s["name"].as_str().unwrap_or("").to_string(), json!(format!("{}/{}", map.entity, s["id"].as_str().unwrap_or(""))))).collect();
+        a["skill_links"] = json!(links);
+    }
     if is_admin(actor) {
         a["available_tools"] = json!(crate::mcp::tool_names(&bot_actor_with(name, &users::roles_of(db, name)), &app.contract));
     }
@@ -633,46 +635,77 @@ fn delete_job(db: &Connection, actor: &Actor, agent: &str, id: &str) -> Result<V
 
 // ---- skills and memory ---------------------------------------------------
 
-fn skill(db: &Connection, name: &str) -> Result<Option<Value>, ApiErr> {
-    db.query_row("SELECT name,description,body,updated_at FROM _agent_skills WHERE name = ?1", params![name], |r| Ok(json!({
-        "name": r.get::<_, String>(0)?, "description": r.get::<_, String>(1)?, "body": r.get::<_, String>(2)?, "updated_at": r.get::<_, String>(3)?,
-    }))).optional().map_err(dberr)
+/// Skills are the app's own records: the entity that declares `skills:
+/// { name, description, body }` in the contract, the same records the app
+/// publishes to outside agents. An employee's `skills` list names the ones it
+/// uses. Without such an entity there are no skills.
+struct SkillMap {
+    entity: String,
+    name: String,
+    description: String,
+    body: String,
 }
 
-fn skills(db: &Connection) -> Result<Vec<Value>, ApiErr> {
-    let mut st = db.prepare("SELECT name,description,body,updated_at FROM _agent_skills ORDER BY name").map_err(dberr)?;
-    let rows = st.query_map(params![], |r| Ok(json!({
-        "name": r.get::<_, String>(0)?, "description": r.get::<_, String>(1)?, "body": r.get::<_, String>(2)?, "updated_at": r.get::<_, String>(3)?,
-    }))).map_err(dberr)?;
-    rows.map(|r| r.map_err(dberr)).collect()
+fn skill_map(contract: &Value) -> Option<SkillMap> {
+    let (entity, def) = contract["entities"].as_object()?.iter().find(|(_, d)| d.get("skills").is_some())?;
+    let field = |k: &str| def["skills"][k].as_str().filter(|f| def["fields"].get(*f).is_some()).map(str::to_string);
+    Some(SkillMap { entity: entity.clone(), name: field("name")?, description: field("description")?, body: field("body")? })
 }
 
-fn put_skill(db: &Connection, actor: &Actor, name: &str, b: &Map<String, Value>) -> Result<Value, ApiErr> {
-    crate::need(actor, Scope::Owner)?;
-    save_skill(db, name, b, &actor.name)
+fn skills(contract: &Value, db: &Connection) -> Result<Vec<Value>, ApiErr> {
+    let Some(map) = skill_map(contract) else { return Ok(vec![]) };
+    let mut st = db.prepare(&format!("SELECT id, data FROM \"{}\"", map.entity)).map_err(dberr)?;
+    let rows = st.query_map(params![], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(dberr)?;
+    let mut out = vec![];
+    for row in rows {
+        let (id, data) = row.map_err(dberr)?;
+        let data: Value = serde_json::from_str(&data).unwrap_or_default();
+        if let Some(name) = data[&map.name].as_str().filter(|n| !n.is_empty()) {
+            out.push(json!({"id": id, "name": name, "description": data[&map.description].as_str().unwrap_or(""), "body": data[&map.body].as_str().unwrap_or("")}));
+        }
+    }
+    out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(out)
 }
 
-fn save_skill(db: &Connection, name: &str, b: &Map<String, Value>, by: &str) -> Result<Value, ApiErr> {
-    check_name(name, "Skill")?;
-    let description = bounded(text(b, "description").unwrap_or(""), 300, "description")?;
-    let body = bounded(text(b, "body").unwrap_or(""), 20_000, "body")?;
+fn skill(contract: &Value, db: &Connection, name: &str) -> Result<Option<Value>, ApiErr> {
+    Ok(skills(contract, db)?.into_iter().find(|s| s["name"] == name))
+}
+
+/// `save_skill` from an employee in a chat, turned into the ordinary record
+/// write it is: the employee's account creates or updates a skill record, so
+/// the contract's access rules, checks and audit apply. Returns the tool to
+/// call and its arguments.
+pub(crate) fn skill_write(contract: &Value, db: &Connection, cur: &Current, args: &Value) -> Result<(&'static str, Value), String> {
+    if !in_chat(db, cur) {
+        return Err("`save_skill` works only in a chat with your manager.".into());
+    }
+    let map = skill_map(contract).ok_or("This app keeps no skill records yet. Tell your manager: an admin adds an entity with `skills: { name, description, body }` to the contract. Until then, keep the steps in the job's task or with remember.")?;
+    let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let (name, description, body) = (s("name"), s("description"), s("body"));
+    check_name(&name, "Skill").map_err(|e| e.2)?;
     if description.is_empty() || body.is_empty() {
-        return Err(field_err("required", "A skill needs a one-line description of when to use it, and its text", if description.is_empty() { "description" } else { "body" }));
+        return Err("A skill needs a one-line description of when to use it, and its text".into());
     }
-    if db.execute("UPDATE _agent_skills SET description=?2, body=?3, updated_at=?4, updated_by=?5 WHERE name=?1", params![name, description, body, now(), by]).map_err(dberr)? == 0 {
-        db.execute("INSERT INTO _agent_skills (name,description,body,updated_at,updated_by) VALUES (?1,?2,?3,?4,?5)", params![name, description, body, now(), by]).map_err(dberr)?;
+    let agent = employee(db, &cur.agent).map_err(|e| e.2)?.ok_or("no such employee")?;
+    let mine = agent["skills"].as_array().is_some_and(|a| a.iter().any(|x| x == name.as_str()));
+    let data = json!({&map.name: name, &map.description: description, &map.body: body});
+    match skill(contract, db, &name).map_err(|e| e.2)? {
+        // a skill someone else set up is not this employee's to rewrite
+        Some(_) if !mine => Err(format!("A skill named `{name}` already exists and is not yours. Pick another name.")),
+        Some(old) => Ok(("update_record", json!({"entity": map.entity, "id": old["id"], "data": data}))),
+        None => Ok(("create_record", json!({"entity": map.entity, "data": data}))),
     }
-    audit(db, "_agent_skill", name, "save");
-    Ok(json!({"skills": skills(db)?}))
 }
 
-fn delete_skill(db: &Connection, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
-    crate::need(actor, Scope::Owner)?;
-    if db.execute("DELETE FROM _agent_skills WHERE name = ?1", params![name]).map_err(dberr)? == 0 {
-        return Err(missing("skill"));
+/// The skill record was saved: it goes on the employee's own list, and only there.
+pub(crate) fn skill_saved(db: &Connection, cur: &Current, name: &str) {
+    let Ok(Some(agent)) = employee(db, &cur.agent) else { return };
+    let mut mine: Vec<String> = serde_json::from_value(agent["skills"].clone()).unwrap_or_default();
+    if !mine.iter().any(|m| m == name) {
+        mine.push(name.to_string());
+        let _ = db.execute("UPDATE _agents SET skills = ?2 WHERE name = ?1", params![cur.agent, json!(mine).to_string()]);
     }
-    audit(db, "_agent_skill", name, "remove");
-    Ok(json!({"skills": skills(db)?}))
 }
 
 fn memory(db: &Connection, agent: &str, limit: usize) -> Result<Vec<Value>, ApiErr> {
@@ -1088,7 +1121,7 @@ fn in_chat(db: &Connection, cur: &Current) -> bool {
     db.query_row("SELECT origin FROM _agent_runs WHERE id = ?1", params![cur.run], |r| r.get::<_, String>(0)).is_ok_and(|o| o == "chat")
 }
 
-fn chat_call(contract: &Value, db: &Connection, cur: &Current, agent: &Value, name: &str, args: &Value) -> Result<Value, String> {
+fn chat_call(contract: &Value, db: &Connection, cur: &Current, name: &str, args: &Value) -> Result<Value, String> {
     let b = args.as_object().cloned().unwrap_or_default();
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
     match name {
@@ -1105,20 +1138,6 @@ fn chat_call(contract: &Value, db: &Connection, cur: &Current, agent: &Value, na
             }
             Err(e) => Err(e.to_string()),
         },
-        "save_skill" => {
-            let skill_name = s("name");
-            let mut mine: Vec<String> = serde_json::from_value(agent["skills"].clone()).unwrap_or_default();
-            // a skill someone else set up is not this employee's to rewrite
-            if !mine.contains(&skill_name) && skill(db, &skill_name).map_err(|e| e.2)?.is_some() {
-                return Err(format!("A skill named `{skill_name}` already exists and is not yours. Pick another name."));
-            }
-            save_skill(db, &skill_name, &b, &cur.agent).map_err(|e| e.2)?;
-            if !mine.contains(&skill_name) {
-                mine.push(skill_name.clone());
-                db.execute("UPDATE _agents SET skills = ?2 WHERE name = ?1", params![cur.agent, json!(mine).to_string()]).map_err(|e| e.to_string())?;
-            }
-            Ok(json!({"saved": skill_name, "your_skills": mine}))
-        }
         _ => Err("no such tool".to_string()),
     }
 }
@@ -1146,7 +1165,7 @@ pub(crate) fn mcp_call(contract: &Value, db: &Connection, cur: &Current, name: &
         _ => return Some(Err("no such employee".into())),
     };
     if CHAT_TOOLS.contains(&name) {
-        return Some(if in_chat(db, cur) { chat_call(contract, db, cur, &agent, name, args) } else { Err(format!("`{name}` works only in a chat with your manager.")) });
+        return Some(if in_chat(db, cur) { chat_call(contract, db, cur, name, args) } else { Err(format!("`{name}` works only in a chat with your manager.")) });
     }
     if !allowed(&agent, name) {
         return Some(Err(format!("`{name}` is not one of your tools. Ask your manager if the task needs it.")));
@@ -1165,7 +1184,7 @@ pub(crate) fn mcp_call(contract: &Value, db: &Connection, cur: &Current, name: &
             if !agent["skills"].as_array().is_some_and(|a| a.iter().any(|x| x == name.as_str())) {
                 Err(format!("`{name}` is not one of your skills"))
             } else {
-                skill(db, &name).map_err(|e| e.2).and_then(|sk| sk.map(|sk| json!({"name": name, "text": sk["body"]})).ok_or_else(|| "that skill no longer exists".to_string()))
+                skill(contract, db, &name).map_err(|e| e.2).and_then(|sk| sk.map(|sk| json!({"name": name, "text": sk["body"]})).ok_or_else(|| "that skill no longer exists".to_string()))
             }
         }
         _ => return None,
@@ -1246,7 +1265,7 @@ fn system_prompt(app: &App, agent: &Value) -> Result<String, ApiErr> {
         s.push('\n');
     }
     let mine: Vec<Value> = agent["skills"].as_array().cloned().unwrap_or_default();
-    let known: Vec<Value> = skills(db)?.into_iter().filter(|k| mine.contains(&k["name"])).collect();
+    let known: Vec<Value> = skills(&app.contract, db)?.into_iter().filter(|k| mine.contains(&k["name"])).collect();
     if !known.is_empty() {
         s.push_str("\nYour skills (read one with load_skill before the work it covers):\n");
         for k in known {
@@ -1607,7 +1626,8 @@ fn overview(app: &App, actor: &Actor) -> Result<Value, ApiErr> {
     });
     if admin {
         out["providers"] = json!(providers(db)?);
-        out["skills"] = json!(skills(db)?);
+        out["skills"] = json!(skills(&app.contract, db)?);
+        out["skill_entity"] = json!(skill_map(&app.contract).map(|m| m.entity));
         out["commands"] = host.map(|h| h.commands()).unwrap_or(json!({}));
         out["roles"] = json!(app.contract["roles"].as_object().map(|r| r.iter().map(|(k, v)| json!({"name": k, "title": v["title"].as_str().unwrap_or(k)})).collect::<Vec<_>>()).unwrap_or_default());
         out["entities"] = json!(app.contract["entities"].as_object().map(|e| e.keys().cloned().collect::<Vec<_>>()).unwrap_or_default());
@@ -1661,8 +1681,6 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
         ("POST", ["runs", id, "feedback"]) => ok(feedback(&app.db, actor, id, &b()?)?),
         ("GET", ["questions"]) => ok(json!({"items": questions(&app.db, actor, None, !query.contains("all=1"))?})),
         ("POST", ["questions", id, "answer"]) => ok(answer(&app.db, actor, id, &b()?)?),
-        ("PUT", ["skills", name]) => ok(put_skill(&app.db, actor, name, &b()?)?),
-        ("DELETE", ["skills", name]) => ok(delete_skill(&app.db, actor, name)?),
         _ => Err(err(404, "not_found", "No such digital employee route")),
     }
 }

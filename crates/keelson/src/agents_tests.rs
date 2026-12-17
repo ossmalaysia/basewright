@@ -30,6 +30,14 @@ entities:
         - { name: approve, from: [Pending], to: Approved, roles: [clerk], approval: true }
     access:
       - { roles: [clerk], allow: [read, create, update] }
+  AgentSkill:
+    skills: { name: slug, description: summary, body: steps }
+    fields:
+      slug: { type: text, required: true, unique: true }
+      summary: { type: text, required: true }
+      steps: { type: text, required: true }
+    access:
+      - { roles: [clerk], allow: [read, create, update] }
   Secret:
     fields:
       code: { type: text }
@@ -184,7 +192,7 @@ fn an_employee_is_an_account_nobody_can_sign_in_to() {
 fn the_loop_works_through_tools_as_the_employee() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
-    ok(&mut r, &root(), "PUT", "agents/skills/triage", json!({"description": "How to sort a new ticket", "body": "Urgent first."}));
+    ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug": "triage", "summary": "How to sort a new ticket", "steps": "Urgent first."}));
     ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"skills": ["triage"]}));
     let run = task(&mut r, "Open a ticket for the broken printer");
     let asked = work(&mut r, &run, vec![
@@ -695,7 +703,7 @@ fn a_chat_with_a_command_line_employee_continues_its_session() {
 fn in_a_chat_an_employee_sets_up_its_own_jobs_and_skills() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
-    ok(&mut r, &root(), "PUT", "agents/skills/house-style", json!({"description": "How we write", "body": "Short sentences."}));
+    ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug": "house-style", "summary": "How we write", "steps": "Short sentences."}));
     let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Greet every new ticket."}));
     let run = chat["run"].as_str().unwrap().to_string();
     let asked = work(&mut r, &run, vec![
@@ -713,8 +721,12 @@ fn in_a_chat_an_employee_sets_up_its_own_jobs_and_skills() {
     // the skill is its own and on its list; a skill someone else wrote is left alone
     let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
     assert_eq!(detail["skills"], json!(["greeting"]), "{detail}");
-    let kept: String = r.app.db.query_row("SELECT body FROM _agent_skills WHERE name = 'house-style'", params![], |x| x.get(0)).unwrap();
-    assert_eq!(kept, "Short sentences.");
+    // its skill is an ordinary record of the app, written by its own account; the other one is untouched
+    let all = ok(&mut r, &root(), "GET", "records/AgentSkill", Value::Null);
+    let by = |slug: &str| all["items"].as_array().unwrap().iter().find(|s| s["slug"] == slug).cloned().unwrap_or_default();
+    assert_eq!((by("greeting")["steps"].as_str(), by("house-style")["steps"].as_str()), (Some("Thank the customer and say when we will reply."), Some("Short sentences.")), "{all}");
+    let wrote: String = r.app.db.query_row("SELECT actor FROM _audit WHERE entity = 'AgentSkill' AND record_id = ?1 AND action = 'create'", params![by("greeting")["id"].as_str()], |x| x.get(0)).unwrap();
+    assert_eq!(wrote, "pm");
     assert!(asked[2]["messages"].to_string().contains("is not yours"));
     // one job was saved, the one on an entity the app has; the model was told why the other failed
     let jobs = detail["jobs"].as_array().unwrap();
@@ -738,4 +750,21 @@ fn in_a_chat_an_employee_sets_up_its_own_jobs_and_skills() {
     assert!(asked[1]["messages"].to_string().contains("works only in a chat with your manager"));
     let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
     assert_eq!((detail["jobs"].as_array().unwrap().len(), &detail["skills"]), (0, &json!(["greeting"])));
+}
+
+#[test]
+fn skills_follow_the_contract() {
+    // an employee whose role may not write skill records cannot write one, in a chat or not
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"roles": []}));
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Learn to greet."}));
+    let run = chat["run"].as_str().unwrap().to_string();
+    let asked = work(&mut r, &run, vec![calls("save_skill", json!({"name": "greeting", "description": "d", "body": "b"})), says("I may not.")]);
+    assert!(asked[1]["messages"].to_string().contains("does not allow you to create"), "{}", asked[1]["messages"]);
+    let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
+    assert_eq!(detail["skills"], json!([]));
+    assert_eq!(ok(&mut r, &root(), "GET", "records/AgentSkill", Value::Null)["items"], json!([]));
+    // the admin screen names the entity that holds the skills
+    assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["skill_entity"], "AgentSkill");
 }

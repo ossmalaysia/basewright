@@ -748,6 +748,20 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            // an employee's save_skill is a write to the app's skill records, as its own account
+            if let Some(cur) = employee.as_ref().filter(|_| name == "save_skill") {
+                let answer = match crate::agents::skill_write(&app.contract, &app.db, cur, &args) {
+                    Ok((tool, record)) => handle_call(app, actor, tool, &record, write_gate, &ok),
+                    Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                };
+                let failed = answer.as_ref().is_none_or(|a| a["result"]["isError"] == true);
+                let note = if failed { answer.as_ref().and_then(|a| a["result"]["content"][0]["text"].as_str()).unwrap_or("") } else { "" };
+                if !failed {
+                    crate::agents::skill_saved(&app.db, cur, args["name"].as_str().unwrap_or("").trim());
+                }
+                crate::agents::log_call(&app.db, cur, name, &args, !failed, note);
+                return answer;
+            }
             if let Some(cur) = &employee {
                 if let Some(own) = crate::agents::mcp_call(&app.contract, &app.db, cur, name, &args) {
                     crate::agents::log_call(&app.db, cur, name, &args, own.is_ok(), own.as_ref().err().map_or("", |e| e));

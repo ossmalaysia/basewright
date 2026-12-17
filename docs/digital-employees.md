@@ -18,7 +18,7 @@ host does not run employees.
 | Job | Work that starts by itself: when a record is added or changed, or on a schedule. |
 | Question | The employee asks its manager and waits. The answer continues the task. |
 | Memory | Short facts it reads before every task: answers, feedback and its own notes. |
-| Skill | Instructions it opens when a task needs them, such as how to write a quote. |
+| Skill | Instructions it opens when a task needs them, such as how to write a quote. A skill is a record of the app. |
 
 Everything is under **Account → Digital employees**. Admins see all of it. A manager who is
 not an admin sees their own employees, hands over tasks, answers questions, gives feedback
@@ -120,6 +120,31 @@ employee more work. It may change only the skills on its own list, never one som
 else wrote, and it keeps at most 20 jobs. Everything it sets up shows on the **Overview**
 tab, where you can edit or remove it.
 
+## Skills
+
+Skills are not a separate store. They are the records of one entity of your app: the one
+that declares `skills:` in the contract. The same records are what the app publishes to
+outside AI agents as skills, so a skill is written once and used by both.
+
+```yaml
+AgentSkill:
+  skills: { name: slug, description: summary, body: steps }
+  fields:
+    slug:    { type: text, required: true, unique: true }
+    summary: { type: text, required: true }
+    steps:   { type: text, required: true }
+```
+
+- People add and edit skills on that entity's own pages, under its access rules.
+- Each employee has a list of the skills it uses. It sees their names and one-line
+  descriptions at the start of a task and reads one in full with `load_skill`.
+- A skill an employee writes in a chat is saved as one of these records by its own
+  account, so its role must be allowed to create them, and the write is in the audit
+  log. The new skill goes on that employee's list only. Add it to another employee's
+  list to share it.
+- An app with no such entity has no skills. The employee says so when asked to write
+  one, and keeps the steps in the job's task or its memory instead.
+
 ## Learning
 
 Nothing is retrained. The employee improves because it reads its memory at the start of
@@ -150,7 +175,6 @@ Employees themselves are refused.
 | `GET /agents/runs`, `GET /agents/runs/{id}` | Tasks and their logs |
 | `POST /agents/runs/{id}/stop`, `POST …/feedback` | Stop a task, give feedback |
 | `GET /agents/questions`, `POST /agents/questions/{id}/answer` | Questions |
-| `PUT /agents/skills/{name}`, `DELETE` | Skills (admin) |
 
 ## Limits to know
 

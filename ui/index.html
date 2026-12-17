@@ -6534,11 +6534,6 @@ function providerDialog(o,old){
   if(key.control.value)b.api_key=key.control.value;
   return api('PUT','/agents/providers/'+encodeURIComponent(old?old.name:name.control.value.trim()),b)}})}
 
-function skillDialog(old){
- const name=old?null:empText('Name','',{required:true,hint:'A short name such as quote-rules.'});
- const description=empText('When to use it',old?.description,{required:true,hint:'One line. The employee reads this to decide when to open the skill.'});
- const body=empText('Instructions',old?.body,{rows:8,required:true});
- return empForm({title:old?'Edit skill':'Add skill',size:'lg',fields:[name,description,body],save:()=>api('PUT','/agents/skills/'+encodeURIComponent(old?old.name:name.control.value.trim()),{description:description.control.value,body:body.control.value})})}
 
 function employeeDialog(o,old){
  const name=old?null:empText('Account name','',{required:true,hint:'Its account, such as owner-pm. Nobody can sign in to it.'});
@@ -6605,10 +6600,11 @@ async function employeesPage(id){
      return empActions([check,ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await providerDialog(o,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this model provider?'),message:r.title||r.name,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE','/agents/providers/'+encodeURIComponent(r.name));again()}catch(e){ui.toast(e.message,{tone:'danger'})}}})])}
     return r[c.key]||'—'}});
   parts.push(ui.card({title:uiText('Model providers'),actions:[ui.button({label:'Add provider',size:'sm',icon:'plus',disabled:!o.available,onClick:async()=>{if(await providerDialog(o))again()}})],body:providers.el}));
-  const skills=ui.table({cardsOnPhone:true,columns:[['name','Skill'],['description','When to use it'],['actions','']].map(([key,title])=>({key,title:uiText(title)})),rows:o.skills,
-   empty:ui.el('p','field-hint',uiText('A skill is a set of instructions an employee opens when a task needs it, such as how to write a quote.')),
-   cell:(r,c)=>c.key==='actions'?empActions([ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await skillDialog(r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this skill?'),message:r.name,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE','/agents/skills/'+encodeURIComponent(r.name));again()}catch(e){ui.toast(e.message,{tone:'danger'})}}})]):r[c.key]});
-  parts.push(ui.card({title:uiText('Skills'),actions:[ui.button({label:'Add skill',size:'sm',icon:'plus',onClick:async()=>{if(await skillDialog())again()}})],body:skills.el}));
+  const skillAt=o.skill_entity?'#/'+encodeURIComponent(o.skill_entity):null;
+  const skills=ui.table({cardsOnPhone:true,columns:[['name','Skill'],['description','When to use it']].map(([key,title])=>({key,title:uiText(title)})),rows:o.skills,
+   empty:ui.el('p','field-hint',uiText(skillAt?'A skill is a set of instructions an employee opens when a task needs it, such as how to write a quote.':'This app keeps no skill records yet. Add an entity with `skills: { name, description, body }` to the contract, and its records become the skills employees and other AI agents use.')),
+   cell:(r,c)=>c.key==='name'?ui.link({href:skillAt+'/'+encodeURIComponent(r.id),label:r.name}):r[c.key]});
+  parts.push(ui.card({title:uiText('Skills'),actions:skillAt?[ui.button({label:'Add skill',size:'sm',icon:'plus',href:skillAt+'/new'})]:[],body:skills.el}));
  }
  main.replaceChildren(...parts.filter(Boolean));
 }
@@ -6627,7 +6623,7 @@ async function employeePage(p,name,tab='overview'){
   ui.button({label:'Remove',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this employee?'),message:uiText('Its account, jobs and memory are removed. What it did stays in the audit log.'),confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE',base);go('#/Employees')}catch(e){fail(e)}}}));
  const bar=ui.pageHeader({crumbs:[{href:'#/Employees',label:uiText('Digital employees')},{label:a.title}],title:a.title,chip:a.enabled?{label:uiText('On'),tone:'success',dot:true}:{label:uiText('Paused'),tone:'neutral',dot:true},actions});
  const limit=[a.monthly_tokens?a.monthly_tokens.toLocaleString(locale)+' '+uiText('tokens'):null,a.monthly_budget?empUsd(a.monthly_budget):null].filter(Boolean).join(' · ');
- const about=ui.card({title:uiText('About'),body:[empFacts([['Account',a.name],['Manager',a.manager],['Roles',a.roles.join(', ')||uiText('None')],['Model provider',a.provider+(a.model?' · '+a.model:'')],['Skills',a.skills.join(', ')],['Tools',a.tools?a.tools.length+' '+uiText('chosen'):uiText('Everything its roles allow')],['Steps per task',String(a.max_steps)],['This month',a.month.tokens.toLocaleString(locale)+' '+uiText('tokens')+' · '+empUsd(a.month.cost)+(limit?' ('+uiText('limit')+' '+limit+')':'')]]),
+ const about=ui.card({title:uiText('About'),body:[empFacts([['Account',a.name],['Manager',a.manager],['Roles',a.roles.join(', ')||uiText('None')],['Model provider',a.provider+(a.model?' · '+a.model:'')],['Skills',a.skills.length?ui.el('span','',a.skills.flatMap((s,i)=>[i?', ':'',a.skill_links?.[s]?ui.link({href:'#/'+a.skill_links[s],label:s}):s])):''],['Tools',a.tools?a.tools.length+' '+uiText('chosen'):uiText('Everything its roles allow')],['Steps per task',String(a.max_steps)],['This month',a.month.tokens.toLocaleString(locale)+' '+uiText('tokens')+' · '+empUsd(a.month.cost)+(limit?' ('+uiText('limit')+' '+limit+')':'')]]),
   a.instructions?ui.el('p','',a.instructions):null,a.must_ask?ui.el('p','field-hint',uiText('Always asks first')+': '+a.must_ask):null]});
  const jobs=ui.table({cardsOnPhone:true,columns:[['title','Job'],['starts','Starts'],['task','What it does'],['enabled','Status'],...(admin?[['actions','']]:[])].map(([key,title])=>({key,title:uiText(title)})),rows:a.jobs,
   empty:ui.el('p','field-hint',uiText('No jobs yet. A job starts the employee by itself: when a record is added or changed, or on a schedule.')),
