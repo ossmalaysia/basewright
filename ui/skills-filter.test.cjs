@@ -154,11 +154,11 @@ test('account ids derive from a name and overrides mirror the server rule', () =
   assert.equal(empAccountId('-- / ! --'), '');
   assert.equal(empAccountId('A'.repeat(70)), 'a'.repeat(64));
   assert.equal(empAccountId('A'.repeat(63)+'-b--'), 'a'.repeat(63)+'-');
-  assert.equal(empAccountError('','',taken), 'Enter a name');
-  assert.equal(empAccountError('Review Lead','review-lead',taken), takenAccount);
-  assert.equal(empAccountError('Review Lead','Review Lead',taken), invalidAccount);
-  assert.equal(empAccountError('Review Lead','A'.repeat(65),taken), invalidAccount);
-  assert.equal(empAccountError('Review Lead','Review_Lead.2',taken), null);
+  assert.equal(empAccountError('',taken), invalidAccount);
+  assert.equal(empAccountError('review-lead',taken), takenAccount);
+  assert.equal(empAccountError('Review Lead',taken), invalidAccount);
+  assert.equal(empAccountError('A'.repeat(65),taken), invalidAccount);
+  assert.equal(empAccountError('Review_Lead.2',taken), null);
 });
 
 test('Add employee saves the display name and shows account errors inline', async () => {
@@ -170,13 +170,16 @@ test('Add employee saves the display name and shows account errors inline', asyn
   });
   employeeDialog({people:['manager'], employees:[{name:'review-lead'}], roles:[], providers:[{name:'model',mode:'api'}], skills:[]});
   const form = document.body.querySelector('form');
-  const [name, account] = form.querySelectorAll('input');
+  const [name, title, account] = form.querySelectorAll('input');
   const accountLine = form.querySelector('.emp-account-preview');
   const accountError = account.parentElement.querySelector('.field-error');
   const banner = form.querySelector('.banner');
   const submit = () => form.dispatch('submit');
   await submit();
-  assert.match(name.parentElement.querySelector('.field-error').textContent, /Enter a name/);
+  assert.match(title.parentElement.querySelector('.field-error').textContent, /Enter a job title/);
+  title.value = 'Support Specialist';
+  title.dispatch('input');
+  assert.match(accountLine.textContent, /Account id: support-specialist/);
   name.value = 'Review Lead';
   name.dispatch('input');
   assert.match(accountLine.textContent, /Account id: review-lead/);
@@ -199,7 +202,8 @@ test('Add employee saves the display name and shows account errors inline', asyn
   account.value = 'review-lead-2';
   await submit();
   assert.deepEqual(writes[1].slice(0, 2), ['PUT', '/agents/employees/review-lead-2']);
-  assert.equal(writes[1][2].title, 'Review Lead Two');
+  assert.equal(writes[1][2].display_name, 'Review Lead Two');
+  assert.equal(writes[1][2].title, 'Support Specialist');
   assert.equal(accountError.textContent.trim(), invalidAccount);
   assert.equal(banner.hidden, true);
 });
@@ -210,12 +214,14 @@ test('Edit employee shows the fixed account id and submits existing skill chips'
   employeeDialog({people:['manager'], employees:[], roles:[], providers:[{name:'model',mode:'api'}], skills:chain},
     {name:'review-lead',title:'Review Lead',manager:'manager',provider:'model',skills:['review','missing']});
   const form = document.body.querySelector('form');
-  const [title, account] = form.querySelectorAll('input');
+  const [name, title, account] = form.querySelectorAll('input');
+  assert.equal(name.value, '');
   assert.equal(title.value, 'Review Lead');
   assert.equal(account.parentElement.querySelector('label').textContent, 'Account id');
   assert.equal(account.readOnly, true);
   assert.equal(account.value, 'review-lead');
   await form.dispatch('submit');
   assert.deepEqual(writes[0].slice(0, 2), ['PUT', '/agents/employees/review-lead']);
+  assert.equal(writes[0][2].display_name, '');
   assert.deepEqual(Array.from(writes[0][2].skills), ['review','missing']);
 });

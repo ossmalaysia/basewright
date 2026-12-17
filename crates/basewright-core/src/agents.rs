@@ -25,6 +25,7 @@ use crate::{audit, dberr, new_id, now, params, parse_body, push, unix_millis, us
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 pub mod training;
@@ -41,7 +42,7 @@ CREATE TABLE IF NOT EXISTS _agents (
     model TEXT NOT NULL, instructions TEXT NOT NULL, must_ask TEXT NOT NULL, tools TEXT,
     skills TEXT NOT NULL, max_steps BIGINT NOT NULL, monthly_tokens BIGINT NOT NULL DEFAULT 0,
     monthly_budget BIGINT NOT NULL DEFAULT 0, enabled BIGINT NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL, created_by TEXT NOT NULL, effort TEXT
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, effort TEXT, display_name TEXT
 );
 CREATE TABLE IF NOT EXISTS _agent_jobs (
     id TEXT PRIMARY KEY, agent TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL,
@@ -99,6 +100,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<(), crate::db::DbErr> {
     };
     add("_model_providers", "supports_effort BIGINT NOT NULL DEFAULT 1")?;
     add("_agents", "effort TEXT")?;
+    add("_agents", "display_name TEXT")?;
     for column in ["title TEXT", "active BIGINT", "hidden_at TEXT", "effort TEXT", "requested_model TEXT",
         "turn BIGINT NOT NULL DEFAULT 0", "progress_at BIGINT NOT NULL DEFAULT 0"] {
         add("_agent_runs", column)?;
@@ -489,7 +491,7 @@ pub fn effective_default_model(provider: &Value, host: Option<&dyn Host>) -> Opt
 
 // ---- employees -----------------------------------------------------------
 
-const AGENT_COLS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,effort";
+const AGENT_COLS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,effort,display_name";
 
 fn agent_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
     Ok(json!({
@@ -498,11 +500,25 @@ fn agent_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
         "must_ask": r.get::<_, String>(6)?, "tools": parse_list(r.get(7)?), "skills": parse_list(Some(r.get(8)?)).unwrap_or_default(),
         "max_steps": r.get::<_, i64>(9)?, "monthly_tokens": r.get::<_, i64>(10)?, "monthly_budget": dollars(r.get(11)?),
         "enabled": r.get::<_, i64>(12)? != 0, "created_at": r.get::<_, String>(13)?, "effort": r.get::<_, Option<String>>(14)?,
+        "display_name": r.get::<_, Option<String>>(15)?,
     }))
 }
 
 pub fn employee(db: &Connection, name: &str) -> Result<Option<Value>, ApiErr> {
     db.query_row(&format!("SELECT {AGENT_COLS} FROM _agents WHERE name = ?1"), params![name], agent_from).optional().map_err(dberr)
+}
+
+fn employee_label<'a>(agent: &'a Value, fallback: &'a str) -> &'a str {
+    agent["display_name"].as_str().or_else(|| agent["title"].as_str()).unwrap_or(fallback)
+}
+
+/// Public labels for named employee accounts in user fields and account lists.
+pub(crate) fn employee_names(db: &Connection) -> Result<Map<String, Value>, ApiErr> {
+    let mut st = db.prepare("SELECT name,title,display_name FROM _agents WHERE display_name IS NOT NULL").map_err(dberr)?;
+    st.query_map([], |r| {
+        let name: String = r.get(0)?;
+        Ok((name, json!({"title": r.get::<_, String>(1)?, "display_name": r.get::<_, String>(2)?})))
+    }).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)
 }
 
 /// Is this account a digital employee? False when the tables are not there yet.
@@ -587,6 +603,17 @@ fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     let p = provider(db, &provider_name)?.ok_or_else(|| field_err("invalid_provider", "Pick a model provider", "provider"))?;
     let model = bounded(&get("model").unwrap_or_default(), 100, "model")?;
     let title = bounded(&get("title").filter(|t| !t.is_empty()).unwrap_or_else(|| name.to_string()), 80, "title")?;
+    let display_name = match b.get("display_name") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.contains(['\n', '\r', '\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}']) => {
+            let trimmed = s.trim();
+            if trimmed.chars().count() > 40 {
+                return Err(field_err("too_long", "Name must be 40 characters or fewer", "display_name"));
+            }
+            Some(trimmed.to_string()).filter(|s| !s.is_empty())
+        }
+        _ => return Err(field_err("invalid", "Enter a name on one line", "display_name")),
+    };
     let instructions = bounded(&get("instructions").unwrap_or_default(), 8000, "instructions")?;
     let must_ask = bounded(&get("must_ask").unwrap_or_default(), 4000, "must_ask")?;
     let roles = if b.contains_key("roles") { crate::roles_from(&app.contract, b)? } else { users::roles_of(db, name) };
@@ -616,13 +643,14 @@ fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     let saved: Result<(), ApiErr> = db.transaction(|| {
         if old.is_none() {
             users::create_bot(db, name).map_err(|e| field_err("invalid_user", e, "name"))?;
-            db.execute(&format!("INSERT INTO _agents ({AGENT_COLS},created_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"),
+            db.execute(&format!("INSERT INTO _agents ({AGENT_COLS},created_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"),
                 params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
-                    max_steps, monthly_tokens, monthly_budget, enabled as i64, now(), effort, actor.name]).map_err(dberr)?;
+                    max_steps, monthly_tokens, monthly_budget, enabled as i64, now(), effort, display_name, actor.name]).map_err(dberr)?;
         } else {
-            db.execute("UPDATE _agents SET title=?2, manager=?3, provider=?4, model=?5, instructions=?6, must_ask=?7, tools=?8, skills=?9, max_steps=?10, monthly_tokens=?11, monthly_budget=?12, enabled=?13, effort=?14 WHERE name=?1",
+            db.execute("UPDATE _agents SET title=?2, manager=?3, provider=?4, model=?5, instructions=?6, must_ask=?7, tools=?8, skills=?9, max_steps=?10, monthly_tokens=?11, monthly_budget=?12, enabled=?13, effort=?14,
+                display_name=CASE WHEN CAST(?16 AS BIGINT)=1 THEN ?15 ELSE display_name END WHERE name=?1",
                 params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
-                    max_steps, monthly_tokens, monthly_budget, enabled as i64, effort]).map_err(dberr)?;
+                    max_steps, monthly_tokens, monthly_budget, enabled as i64, effort, display_name, b.contains_key("display_name") as i64]).map_err(dberr)?;
         }
         users::set_roles(db, name, &roles).map_err(|e| err(422, "cannot_change", e))?;
         Ok(())
@@ -1165,7 +1193,9 @@ fn run_summary(db: &Connection, actor: &Actor, id: &str) -> Result<Value, ApiErr
 
 fn run_detail(db: &Connection, contract: &Value, actor: &Actor, id: &str) -> Result<Value, ApiErr> {
     let mut v = run_summary(db, actor, id)?;
-    managed(db, actor, v["agent"].as_str().unwrap_or("")).map_err(|_| missing("run"))?;
+    let agent = managed(db, actor, v["agent"].as_str().unwrap_or("")).map_err(|_| missing("run"))?;
+    v["agent_title"] = agent["title"].clone();
+    v["agent_display_name"] = agent["display_name"].clone();
     v["can_hand_over_task"] = json!(need_hand_over_person(actor).is_ok());
     let (transcript, log, turn): (String, String, i64) = db.query_row("SELECT transcript, log, turn FROM _agent_runs WHERE id = ?1",
         params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(dberr)?;
@@ -1302,30 +1332,63 @@ fn chat_title(title: Option<String>, task: &str) -> String {
     title.unwrap_or_else(|| task.chars().take(80).collect())
 }
 
-fn topic_words(text: &str) -> impl Iterator<Item = (&str, bool)> {
-    let filler = ["hi", "hello", "hey", "test", "testing", "please", "can", "could", "would",
-        "there", "you", "tell", "show", "give", "me", "about", "the", "a", "an", "i", "i'm", "here",
-        "to", "help", "with", "sure", "of", "course", "what", "is", "are"];
-    text.split_whitespace()
-        .map(|token| {
-            let token = token.trim_start_matches(|c: char| !c.is_alphanumeric());
+const GREETINGS: [&str; 3] = ["hi", "hello", "hey"];
+
+fn chat_words(text: &str) -> impl Iterator<Item = (&str, &str, bool)> {
+    text.split_inclusive(|c: char| c.is_whitespace() || [',', ';', ':', '?', '!'].contains(&c))
+        .map(|raw| {
+            let token = raw.trim_start_matches(|c: char| !c.is_alphanumeric());
             let word = token.trim_end_matches(|c: char| !c.is_alphanumeric());
             let sentence_break = token[word.len()..].starts_with(['.', ',', ';', ':', '?', '!']);
-            (word, sentence_break)
+            (raw, word, sentence_break)
         })
-        .filter(|(word, _)| !word.is_empty())
-        .skip_while(move |(word, _)| filler.contains(&word.to_ascii_lowercase().as_str()))
 }
 
-fn automatic_title(first: &str, reply: &str) -> Option<String> {
-    let mut topic = topic_words(first).peekable();
-    if topic.peek().is_none() {
-        topic = topic_words(reply).peekable();
+fn chat_people(db: &Connection) -> Result<HashSet<String>, crate::db::DbErr> {
+    let mut st = db.prepare("SELECT u.name FROM _users u WHERE NOT EXISTS (SELECT 1 FROM _agents a WHERE a.name = u.name)")?;
+    st.query_map([], |r| Ok(r.get::<_, String>(0)?.to_ascii_lowercase()))?.collect()
+}
+
+fn person_word(word: &str, requester: &str, people: &HashSet<String>) -> bool {
+    let word = word.to_ascii_lowercase();
+    let name = word.strip_suffix("'s").or_else(|| word.strip_suffix("’s")).unwrap_or(&word);
+    people.contains(&word) || people.contains(name) || word.eq_ignore_ascii_case(requester) || name.eq_ignore_ascii_case(requester)
+}
+
+fn reply_topic<'a>(mut reply: &'a str, requester: &str, people: &HashSet<String>) -> &'a str {
+    loop {
+        reply = reply.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let Some((raw, first, _)) = chat_words(reply).next() else { return reply };
+        if person_word(first, requester, people) {
+            reply = &reply[raw.len()..];
+            continue;
+        }
+        let lower = reply.to_ascii_lowercase().replace('’', "'");
+        let starts = |prefix: &str| lower.strip_prefix(prefix)
+            .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
+        let breaks = if GREETINGS.contains(&first.to_ascii_lowercase().as_str()) {
+            &['.', '!', '?', ','][..]
+        } else if ["i'm", "i am", "here as your", "as your", "my name is"].into_iter().any(starts) {
+            &['.', '!', '?', '…'][..]
+        } else {
+            return reply;
+        };
+        reply = reply.split_once(breaks).map_or("", |(_, rest)| rest);
     }
+}
+
+fn topic_title(text: &str, requester: &str, people: &HashSet<String>, from_reply: bool) -> Option<String> {
+    let filler = ["hi", "hello", "hey", "test", "testing", "please", "can", "could", "would",
+        "there", "you", "tell", "show", "give", "me", "about", "the", "a", "an", "i", "i'm", "here",
+        "to", "with", "sure", "of", "course", "what", "is", "are"];
     let mut words = Vec::new();
-    for (word, sentence_break) in topic.take(6) {
-        words.push(word);
-        if words.len() >= 2 && sentence_break {
+    for (_, word, sentence_break) in chat_words(text) {
+        let lower = word.to_ascii_lowercase();
+        if !word.is_empty() && !person_word(word, requester, people)
+            && !(words.is_empty() && (filler.contains(&lower.as_str()) || (!from_reply && lower == "help"))) {
+            words.push(word);
+        }
+        if words.len() == 6 || (words.len() >= 2 && sentence_break) {
             break;
         }
     }
@@ -1334,25 +1397,41 @@ fn automatic_title(first: &str, reply: &str) -> Option<String> {
     while words.last().is_some_and(|word| trailing.contains(&word.to_ascii_lowercase().as_str())) {
         words.pop();
     }
+    if words.len() == 1 && words[0].eq_ignore_ascii_case("help") { return None; }
     let title = words.join(" ");
     let mut chars = title.chars();
     let initial: String = chars.next()?.to_uppercase().collect();
     Some(format!("{initial}{}", chars.take(79).collect::<String>()))
 }
 
+fn automatic_title(first: &str, reply: &str, requester: &str, people: &HashSet<String>) -> Option<String> {
+    topic_title(first, requester, people, false)
+        .or_else(|| topic_title(reply_topic(reply, requester, people), requester, people, true))
+}
+
 fn backfill_chat_titles(db: &Connection) -> Result<(), crate::db::DbErr> {
-    let mut st = db.prepare("SELECT id,task FROM _agent_runs WHERE origin = 'chat' AND renamed = 0 AND title IS NULL")?;
-    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-        let (id, first) = row?;
-        if topic_words(&first).next().is_some() { continue; }
-        let transcript: String = db.query_row("SELECT transcript FROM _agent_runs WHERE id = ?1", params![id], |r| r.get(0))?;
-        let transcript: Vec<Value> = serde_json::from_str(&transcript).unwrap_or_default();
-        let title = transcript.iter().filter(|m| m["role"] == "assistant")
-            .filter_map(|m| m["text"].as_str()).find_map(|reply| automatic_title(&first, reply));
-        if let Some(title) = title {
-            db.execute("UPDATE _agent_runs SET title = ?2 WHERE id = ?1 AND renamed = 0 AND title IS NULL",
-                params![id, title])?;
+    let mut st = db.prepare("SELECT id,requested_by,title FROM _agent_runs WHERE origin = 'chat' AND renamed = 0")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if rows.is_empty() { return Ok(()); }
+    let people = chat_people(db)?;
+    for (id, requester, old_title) in rows {
+        if let Some(title) = &old_title {
+            let starts_badly = chat_words(title).find(|(_, word, _)| !word.is_empty()).is_some_and(|(_, word, _)| {
+                GREETINGS.contains(&word.to_ascii_lowercase().as_str()) || person_word(word, &requester, &people)
+            });
+            if !starts_badly { continue; }
         }
+        let (first, transcript): (String, String) = db.query_row("SELECT task,transcript FROM _agent_runs WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if old_title.is_none() && topic_title(&first, &requester, &people, false).is_some() { continue; }
+        let transcript: Vec<Value> = serde_json::from_str(&transcript).unwrap_or_default();
+        let mut replies = transcript.iter().filter(|m| spoken(m) && m["role"] == "assistant")
+            .filter_map(|m| m["text"].as_str()).peekable();
+        if old_title.is_none() && replies.peek().is_none() { continue; }
+        let title = replies.find_map(|reply| automatic_title(&first, reply, &requester, &people))
+            .or_else(|| automatic_title(&first, "", &requester, &people)).unwrap_or_else(|| "New chat".into());
+        db.execute("UPDATE _agent_runs SET title = ?2 WHERE id = ?1 AND renamed = 0 AND COALESCE(title, '') = ?3",
+            params![id, title, old_title.unwrap_or_default()])?;
     }
     Ok(())
 }
@@ -1507,14 +1586,20 @@ fn chat_note(run: &Run) -> String {
 }
 
 fn finish(db: &Connection, run: &Run, status: &str, result: Option<&str>, problem: Option<&str>) -> Result<(), ApiErr> {
-    let title = (run.origin == "chat" && run.title.is_none()).then(|| result.and_then(|r| automatic_title(&run.task, r))).flatten();
+    let title = match result {
+        Some(reply) if run.origin == "chat" && run.title.is_none() => {
+            let people = chat_people(db).map_err(dberr)?;
+            Some(automatic_title(&run.task, reply, &run.requested_by, &people).unwrap_or_else(|| "New chat".into()))
+        }
+        _ => None,
+    };
     db.execute("UPDATE _agent_runs SET status=?2, result=?3, problem=?4, finished_at=?5, lease=0, progress_at=?6,
         title = CASE WHEN title IS NULL AND renamed = 0 THEN ?7 ELSE title END WHERE id=?1",
         params![run.id, status, result.map(|r| clip(r, 8000)), problem.map(|p| clip(p, 2000)), now(), unix_millis() as i64, title]).map_err(dberr)?;
     db.execute("DELETE FROM _agent_tokens WHERE run = ?1", params![run.id]).map_err(dberr)?;
     if training::practice_active() { return Ok(()); }
     let Some(agent) = employee(db, &run.agent)? else { return Ok(()) };
-    let title = agent["title"].as_str().unwrap_or(&run.agent);
+    let title = employee_label(&agent, &run.agent);
     let recipient = run_recipient(&run.origin, &run.requested_by, agent["manager"].as_str().unwrap_or(""));
     let url = format!("#/Employees/{}/{}", run.agent, run.id);
     match status {
@@ -1591,7 +1676,7 @@ fn ask(db: &Connection, cur: &Current, question: &str, call_id: Option<&str>) ->
     let id = new_id();
     db.execute("INSERT INTO _agent_questions (id,run,agent,manager,question,call_id,asked_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
         params![id, cur.run, cur.agent, recipient, clip(question, 4000), call_id, now()]).map_err(|e| e.to_string())?;
-    let title = format!("{} has a question", agent["title"].as_str().unwrap_or(&cur.agent));
+    let title = format!("{} has a question", employee_label(&agent, &cur.agent));
     if training::practice_active() { return Ok(id); }
     push::enqueue(db, recipient, &format!("agent-question-{id}"), (&title, Some(&clip(question, 300)), Some(&format!("#/Employees/{}/{}", cur.agent, cur.run))), None, None).map_err(|e| e.2)?;
     Ok(id)
@@ -1917,9 +2002,14 @@ fn system_prompt(app: &App, agent: &Value) -> Result<String, ApiErr> {
     let db = &app.db;
     let name = agent["name"].as_str().unwrap_or("");
     let app_title = app.contract["app"]["title"].as_str().unwrap_or("this app");
+    let title = agent["title"].as_str().unwrap_or(name);
+    let identity = match agent["display_name"].as_str() {
+        Some(display_name) => format!("{display_name}, the {title}, a digital employee"),
+        None => format!("{title}, a digital employee"),
+    };
     let mut s = format!(
-        "You are {}, a digital employee working in {} (account `{}`). Your manager is {}.\n\n",
-        agent["title"].as_str().unwrap_or(name), app_title, name, agent["manager"].as_str().unwrap_or("the admin"));
+        "You are {identity} working in {app_title} (account `{name}`). Your manager is {}.\n\n",
+        agent["manager"].as_str().unwrap_or("the admin"));
     if let Some(i) = agent["instructions"].as_str().filter(|i| !i.is_empty()) {
         s.push_str(i);
         s.push_str("\n\n");

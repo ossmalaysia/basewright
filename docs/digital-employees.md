@@ -13,7 +13,7 @@ host does not run employees.
 | Part | What it is |
 | --- | --- |
 | Model provider | Where the thinking runs: a model API, Claude Code or Codex. Admins add these. |
-| Employee | An account nobody can sign in to, with a job title, roles, a manager and instructions. |
+| Employee | An account nobody can sign in to, with a job title, an optional personal name, roles, a manager and instructions. |
 | Task | One piece of work handed over by a person. |
 | Job | Work that starts by itself: when a record is added or changed, or on a schedule. |
 | Question | The employee asks its manager and waits. The answer continues the task. |
@@ -124,6 +124,11 @@ system does not enforce its use.
 
 Only an admin signed in on the screen can create one (the same rule as adding a person).
 
+- **Name** is an optional personal name. When supplied, it appears first, with the
+  **Job title** shown alongside it. With no name, the job title remains the main label.
+- **Account id** is suggested from the personal name, or from the job title when the name
+  is blank. Choose **Edit** to set the ID before saving. Later changes to the personal
+  name or job title leave the account ID and existing assignments intact.
 - **Roles** decide what it can read and change. Give it the narrowest roles that do the job.
 - **Manager** is the person it asks, and who is told when a task fails.
 - **Instructions** describe the job. **Always ask first** lists what it must check with its
@@ -172,11 +177,13 @@ Open an employee and choose **Chat**. Its manager or an admin can talk to the em
 which works through its own account with the same roles, tools and limits as any task.
 **New chat** starts a separate conversation. Your past conversations are listed by
 most recent activity. On a phone, open the list with **Chats**. The first exchange
-supplies a short title. A greeting uses the topic of the first reply. Select a
-conversation to reopen and continue it, or use the controls next to it to rename
-or remove it from your list. Your renamed titles are preserved. Only the person who
-started a conversation can see it and answer its questions. Removing a conversation
-keeps its run for audit and cost history.
+supplies a short title. A greeting uses the topic of the reply, skipping greetings
+and self-introductions and omitting known people’s names. If neither message supplies
+a topic, the title is **New chat**. Existing automatic titles that begin with a greeting
+or a known person’s name are refreshed on upgrade. Select a conversation to reopen it
+or use the controls next to it to rename or remove it from your list. Your renamed titles
+are preserved. Only the person who started a conversation can see it and answer its
+questions. Removing a conversation keeps its run for audit and cost history.
 
 The header shows the employee's current model. Replies show the provider-reported
 model, with the requested or default model and then the provider title as fallbacks.
@@ -262,7 +269,7 @@ Employees themselves are refused. The shared live feed uses `/api/v1/live`.
 | `GET /agents` | Employees you manage, open questions, and for admins providers, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states`. Each provider includes `supports_effort`. |
 | `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin). For Claude Code, Check probes the CLI's default and returns it in `detail.default_model` when detected. |
 | `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default, supports_effort}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
-| `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen). The nullable `effort` setting takes `off`, `low`, `medium`, or `high`. Empty or null uses the provider default. Employee detail includes `default_model`, `provider_title`, and `supports_effort`. |
+| `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen). `name` is the account ID, `title` is the job title, and `display_name` is an optional personal name of 1–40 characters on one line after trimming. Empty or null clears it. Omission on update keeps the saved name. The nullable `effort` setting takes `off`, `low`, `medium`, or `high`. Empty or null uses the provider default. Employee detail includes `default_model`, `provider_title`, and `supports_effort`. |
 | `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }` |
 | `GET /agents/employees/{name}/chats` | List up to 100 of your conversations, most recent activity first |
 | `GET /agents/employees/{name}/chat?conversation={id}` | Open one of your conversations. Omit `conversation` for the most recent visible one. Assistant messages have `model`, `provider_title`, `effort`, and `turn`. The response includes safe `progress` steps and `job_proposals`. |
@@ -278,6 +285,10 @@ Employees themselves are refused. The shared live feed uses `/api/v1/live`.
 | `POST /agents/runs/{id}/retry` | Retry a failed task or job run as a new task with the same text and record link. Available to the employee's manager or a signed-in admin. Returns `201` with the new run's `id` and `status: "queued"`. Ineligible runs return `409`, and runs outside the caller's view return `404`. |
 | `POST /agents/runs/{id}/stop`, `POST …/feedback` | Stop a task, give feedback |
 | `GET /agents/questions`, `POST /agents/questions/{id}/answer` | Questions |
+
+MCP `describe_app` includes `employee_names` when personal names are set. It maps
+account IDs to `display_name` and `title`, so clients can refer to employees by name
+while still using their account IDs for record fields.
 
 The chat-only `propose_job` tool accepts `job` (the existing job ID for an update),
 `title`, `kind` (`watch` or `schedule`), `entity`, `event` (`added` or

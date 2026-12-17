@@ -1633,6 +1633,51 @@ fn live_agent_progress_is_safe_and_private_to_each_chat_owner() {
 }
 
 #[test]
+fn employee_personal_names_round_trip_and_follow_the_account() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({"display_name": "  Riley  ", "title": "Support Specialist"}));
+    let path = "agents/employees/pm";
+    let employee = ok(&mut r, &alex(), "GET", path, Value::Null);
+    assert_eq!(employee["name"], "pm");
+    assert_eq!(employee["title"], "Support Specialist");
+    assert_eq!(employee["display_name"], "Riley");
+    let overview = ok(&mut r, &alex(), "GET", "agents", Value::Null);
+    assert_eq!(overview["employees"][0]["display_name"], "Riley");
+
+    let response = basewright_core::mcp::handle(&mut r.app, &alex(), &json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "describe_app", "arguments": {}}
+    })).unwrap();
+    let description: Value = serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(description["employee_names"]["pm"], json!({"title": "Support Specialist", "display_name": "Riley"}));
+
+    let run = task(&mut r, "Check the open tickets");
+    let asked = work(&mut r, &run, vec![says("I checked the open tickets.")]);
+    assert!(asked[0]["system"].as_str().unwrap().starts_with("You are Riley, the Support Specialist"));
+    assert_eq!(run_of(&mut r, &run)["agent_display_name"], "Riley");
+    let notice: String = r.app.db.query_row("SELECT title FROM _notifications", [], |row| row.get(0)).unwrap();
+    assert_eq!(notice, "Riley finished a task");
+    let run = task(&mut r, "Check before closing the ticket");
+    work(&mut r, &run, vec![calls("ask_manager", json!({"question": "May I close the ticket?"}))]);
+    let notice: String = r.app.db.query_row("SELECT title FROM _notifications WHERE title LIKE '%has a question'", [], |row| row.get(0)).unwrap();
+    assert_eq!(notice, "Riley has a question");
+    assert_eq!(ok(&mut r, &root(), "PUT", path, json!({"max_steps": 10}))["display_name"], "Riley");
+
+    let forty = "界".repeat(40);
+    for bad in [json!("x".repeat(41)), json!("Riley\nReed"), json!("Riley\r"), json!("Riley\u{2028}Reed"), json!(42)] {
+        let err = call(&mut r, &root(), "PUT", path, json!({"display_name": bad})).unwrap_err();
+        assert_eq!((err.0, err.3.as_deref()), (422, Some("display_name")));
+    }
+    assert_eq!(ok(&mut r, &alex(), "GET", path, Value::Null)["display_name"], "Riley");
+    for (name, expected) in [(json!(&forty), json!(&forty)), (json!("  "), Value::Null), (json!("T"), json!("T")), (Value::Null, Value::Null)] {
+        assert_eq!(ok(&mut r, &root(), "PUT", path, json!({"display_name": name}))["display_name"], expected);
+    }
+    let employee = ok(&mut r, &alex(), "GET", path, Value::Null);
+    assert_eq!(employee["name"], "pm");
+    assert_eq!(employee["title"], "Support Specialist");
+    assert!(employee["display_name"].is_null());
+}
+
+#[test]
 fn automatic_chat_titles_stop_at_breaks_and_trim_trailing_words() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
@@ -1640,6 +1685,11 @@ fn automatic_chat_titles_stop_at_breaks_and_trim_trailing_words() {
         ("What can you help me with?", "I can look up records, draft follow-ups and keep track of open work.", "Look up records"),
         ("hi", "Three follow-ups are overdue this week", "Three follow-ups are overdue this week"),
         ("hi", "Review the open records in your queue", "Review the open records"),
+        ("hi", "Hi Alex! I'm here as your support specialist. I can help with quotes…", "Help with quotes"),
+        ("hi", "Hello, Alex! I’m Riley, the support specialist. Review Sam’s open tickets.", "Review open tickets"),
+        ("hi", "Hey everyone, as your specialist I am here to help. I can check open tickets.", "Check open tickets"),
+        ("hi", "Hello Alex! I am here as your support specialist.", "New chat"),
+        ("Please check Alex's open tickets", "I can do that.", "Check open tickets"),
     ] {
         let chat = ok(&mut r, &alex(), "POST", CHAT, json!({"new": true, "message": message}));
         let id = chat["conversation"].as_str().unwrap();
@@ -1652,7 +1702,8 @@ fn automatic_chat_titles_stop_at_breaks_and_trim_trailing_words() {
 fn migration_backfills_greeting_chats_and_preserves_manual_titles() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
-    r.app.db.execute_batch("ALTER TABLE _agents DROP COLUMN effort; ALTER TABLE _model_providers DROP COLUMN supports_effort;
+    r.app.db.execute_batch("ALTER TABLE _agents DROP COLUMN effort; ALTER TABLE _agents DROP COLUMN display_name;
+        ALTER TABLE _model_providers DROP COLUMN supports_effort;
         ALTER TABLE _agent_runs DROP COLUMN effort; ALTER TABLE _agent_runs DROP COLUMN requested_model;
         ALTER TABLE _agent_runs DROP COLUMN renamed;").unwrap();
     let transcript = json!([{"role": "user", "text": "hello!"}, {"role": "assistant", "text": "Ticket triage and approval status."}]).to_string();
@@ -1665,6 +1716,7 @@ fn migration_backfills_greeting_chats_and_preserves_manual_titles() {
     for _ in 0..2 {
         basewright_core::ensure_tables(&r.app.db, &r.app.contract).unwrap();
     }
+    assert!(ok(&mut r, &alex(), "GET", "agents/employees/pm", Value::Null)["display_name"].is_null());
     let chat = ok(&mut r, &alex(), "GET", &format!("{CHAT}?conversation=greeting-chat"), Value::Null);
     assert_eq!(chat["title"], "Ticket triage and approval status");
     let chat = ok(&mut r, &alex(), "GET", &format!("{CHAT}?conversation=manual-chat"), Value::Null);
@@ -1676,6 +1728,29 @@ fn migration_backfills_greeting_chats_and_preserves_manual_titles() {
     ok(&mut r, &alex(), "PATCH", &format!("{CHATS}/{id}"), json!({"title": "My manual title"}));
     work(&mut r, id, vec![says("A reply about ticket triage.")]);
     assert_eq!(ok(&mut r, &alex(), "GET", CHAT, Value::Null)["title"], "My manual title");
+}
+
+#[test]
+fn migration_replaces_only_greeting_or_name_prefixed_automatic_titles() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let transcript = json!([{"role": "user", "text": "hi"}, {"role": "assistant", "text": "Hi Alex! I am here as your support specialist. I can review open tickets."}]).to_string();
+    for (id, title, renamed) in [
+        ("requester", "Alex I'm here as your support", 0), ("other-person", "Sam open tickets", 0),
+        ("greeting", "Hello from support", 0), ("keep-topic", "New tickets", 0), ("keep-manual", "Hi Alex", 1),
+    ] {
+        r.app.db.execute("INSERT INTO _agent_runs (id,agent,origin,task,status,provider,mode,model,transcript,log,created,created_at,requested_by,title,renamed)
+            VALUES (?1,'pm','chat','hi','done','main','api','model',?2,'[]',1,?3,'alex',?4,?5)",
+            params![id, transcript, basewright_core::now(), title, renamed]).unwrap();
+    }
+    for _ in 0..2 {
+        basewright_core::ensure_tables(&r.app.db, &r.app.contract).unwrap();
+    }
+    for (id, title) in [("requester", "Review open tickets"), ("other-person", "Review open tickets"),
+        ("greeting", "Review open tickets"), ("keep-topic", "New tickets"), ("keep-manual", "Hi Alex")] {
+        let chat = ok(&mut r, &alex(), "GET", &format!("{CHAT}?conversation={id}"), Value::Null);
+        assert_eq!(chat["title"], title);
+    }
 }
 
 #[test]

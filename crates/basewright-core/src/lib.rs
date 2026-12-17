@@ -2313,7 +2313,15 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             need(actor, Scope::Owner)?;
             let suspended = users::suspension::names(&app.db)?;
             let bots = agents::bots(&app.db);
-            let items: Vec<Value> = users::list(&app.db).into_iter().map(|(n, r, c, roles)| json!({"name": n, "role": r, "created_at": c, "roles": roles, "suspended": suspended.contains(&n), "bot": bots.contains(&n)})).collect();
+            let names = agents::employee_names(&app.db)?;
+            let items: Vec<Value> = users::list(&app.db).into_iter().map(|(n, r, c, roles)| {
+                let mut user = json!({"name": n, "role": r, "created_at": c, "roles": roles, "suspended": suspended.contains(&n), "bot": bots.contains(&n)});
+                if let Some(employee) = names.get(&n) {
+                    user["display_name"] = employee["display_name"].clone();
+                    user["title"] = employee["title"].clone();
+                }
+                user
+            }).collect();
             Ok((200, json!({ "items": items })))
         }
         ("POST", ["users"]) => {
@@ -2545,6 +2553,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
                 "SELECT COALESCE((SELECT design FROM _workspace_appearance WHERE singleton=1),'classic')",
                 [], |row| row.get(0)).map_err(dberr)?;
             m["appearance"] = json!({"design":design});
+            let employee_names = agents::employee_names(&app.db)?;
+            if !employee_names.is_empty() { m["employee_names"] = json!(employee_names); }
             m["background_exports"] = json!(jobs::supported(&app.db, actor));
             if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
                 entities.values().any(|e| e.get("calendar_push").is_some())) {

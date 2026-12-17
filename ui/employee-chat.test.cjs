@@ -22,6 +22,34 @@ const {employeeChat, employeeChatMessage, employeeChatKeydown, employeeJobCard, 
 const who = () => $('span', {}, 'Employee');
 const payload = '**Bold**\n<img src=x onerror=alert(1)>\n[x](javascript:alert(1))\n[notes](https://example.test/notes)';
 
+test('chat names and initials use the personal name with the role as a subtitle', async () => {
+  let start;
+  Object.assign(context, {
+    setTimeout: callback => { start = callback; },
+    clearTimeout() {},
+    getComputedStyle: () => ({paddingLeft: '12px', paddingRight: '56px', fontSize: '14px'}),
+    api: async (_method, path) => path.endsWith('/chats') ? {items: []} : {
+      conversation: 'current', enabled: true, status: 'done', questions: [],
+      messages: [{role: 'assistant', text: 'Ready.'}],
+    },
+  });
+  const page = employeeChat({active: () => true}, 'helper', {
+    name: 'helper', display_name: 'Riley Ortiz', title: 'Support Specialist', enabled: true,
+  });
+  main.replaceChildren(page);
+  const header = page.querySelector('.emp-chat-header');
+  assert.equal(header.querySelector('.emp-chat-name').textContent, 'Riley Ortiz');
+  assert.equal(header.querySelector('.emp-role').textContent, 'Support Specialist');
+  assert.equal(header.querySelector('.emp-chat-avatar').textContent, 'RO');
+  start();
+  await new Promise(resolve => setImmediate(resolve));
+  const author = page.querySelector('.emp-chat-who');
+  assert.equal(author.querySelector('.emp-msg-who').textContent, 'Riley Ortiz Support Specialist');
+  assert.equal(author.querySelector('.emp-chat-avatar').textContent, 'RO');
+  assert.equal(vm.runInContext("empInitials({display_name:'Riley',title:'Support Specialist'})", context), 'R');
+  assert.equal(employeeSteps([], {working: true, workingName: 'Riley'}).querySelector('summary').textContent, 'Riley is working…');
+});
+
 test('employee replies render safe Markdown', () => {
   const reply = employeeChatMessage({role: 'assistant', text: payload}, who);
   assert.equal(reply.querySelector('strong').textContent, 'Bold');
@@ -191,6 +219,9 @@ test('history reopens by ID, sending continues it, and an unchanged poll keeps t
   assert.equal(oldButton.getAttribute('aria-current'), 'true');
 
   assert.match(page.querySelector('.emp-chat-header').textContent, /Default: model-a/);
+  assert.equal(page.querySelector('.emp-chat-name').textContent, 'Helper');
+  assert.equal(page.querySelector('.emp-chat-avatar').textContent, 'H');
+  assert.equal(page.querySelector('.emp-role'), null);
   const effort = page.querySelector('select');
   assert.equal(effort.value, 'medium');
   effort.value = 'high';
