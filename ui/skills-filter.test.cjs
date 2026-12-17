@@ -3,9 +3,13 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const {section, recordDom} = require('./record-test-support.cjs');
 
-function setup(api) {
+function setup(write) {
   const dom = recordDom();
   function Option(label,value) { return dom.$('option',{value},label); }
+  const api = async (method, path, body) => {
+    if (method === 'GET' && path === '/agents/providers/model/models') return {models: []};
+    return write(method, path, body);
+  };
   const context = vm.createContext({...dom, Option, api});
   vm.runInContext([
     "const catalogs={}, language='en', locale=undefined, me={actor:'manager'}, EMP_MODE={api:'API'}, ICONS={}; let uiId=0;",
@@ -117,7 +121,9 @@ test('account ids derive from a name and overrides mirror the server rule', () =
   const taken = new Set(['review-lead']);
   assert.equal(empAccountId('  Review Lead! '), 'review-lead');
   assert.equal(empAccountId('--A._B / c--'), 'a._b-c');
+  assert.equal(empAccountId('-- / ! --'), '');
   assert.equal(empAccountId('A'.repeat(70)), 'a'.repeat(64));
+  assert.equal(empAccountId('A'.repeat(63)+'-b--'), 'a'.repeat(63)+'-');
   assert.equal(empAccountError('','',taken), 'Enter a name');
   assert.equal(empAccountError('Review Lead','review-lead',taken), takenAccount);
   assert.equal(empAccountError('Review Lead','Review Lead',taken), invalidAccount);
@@ -162,7 +168,7 @@ test('Add employee saves the display name and shows account errors inline', asyn
   assert.equal(writes.length, 1);
   account.value = 'review-lead-2';
   await submit();
-  assert.equal(writes[1][1], '/agents/employees/review-lead-2');
+  assert.deepEqual(writes[1].slice(0, 2), ['PUT', '/agents/employees/review-lead-2']);
   assert.equal(writes[1][2].title, 'Review Lead Two');
   assert.equal(accountError.textContent.trim(), invalidAccount);
   assert.equal(banner.hidden, true);
@@ -180,6 +186,6 @@ test('Edit employee shows the fixed account id and submits existing skill chips'
   assert.equal(account.readOnly, true);
   assert.equal(account.value, 'review-lead');
   await form.dispatch('submit');
-  assert.equal(writes[0][1], '/agents/employees/review-lead');
+  assert.deepEqual(writes[0].slice(0, 2), ['PUT', '/agents/employees/review-lead']);
   assert.deepEqual(Array.from(writes[0][2].skills), ['review','missing']);
 });

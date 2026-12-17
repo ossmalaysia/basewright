@@ -1,0 +1,134 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const {section} = require('./record-test-support.cjs');
+
+function el(tag, _, children = [], attrs = {}) {
+  return {
+    tag, children: [children].flat().filter(c => c != null), ...attrs,
+    getAttribute(name) { return this[name] ?? null; },
+    setAttribute(name, value) { this[name] = value; },
+    querySelector(tag) { return this.children.find(child => child.tag === tag) ?? null; },
+    append(...items) { this.children.push(...items); },
+    prepend(...items) { this.children.unshift(...items); },
+    replaceChildren(...items) { this.children = items; },
+  };
+}
+
+function dialogs(api) {
+  let id = 0;
+  const ui = {
+    el,
+    input: ({type = 'text', value = ''}) => el('input', '', [], {type, value}),
+    textarea: ({value}) => el('textarea', '', [], {value}),
+    select: ({value}) => el('select', '', [], {value}),
+    field: ({label, hint, control}) => {
+      control.id = 'field-' + (++id);
+      return {label, hint, control, el: el('div', '', [el('label', '', label), control])};
+    },
+  };
+  const ctx = vm.createContext({api, ui, uiText: text => text, me: {actor: 'owner'}});
+  vm.runInContext(section('const EMP_MODE=', 'function employeeJobDialog(') + '\nempForm = form => form;', ctx);
+  return ctx;
+}
+
+const field = (dialog, label) => dialog.fields.find(f => f?.label === label);
+const listOf = model => model.el.children.find(el => el.tag === 'datalist');
+const statusOf = model => model.hint.find(el => el?.role === 'status');
+const providers = [{name: 'first', mode: 'api'}, {name: 'second', mode: 'api'}, {name: 'third', mode: 'codex'}];
+const overview = {people: ['owner'], employees: [], providers, roles: [], skills: []};
+
+test('employee suggestions follow the provider and a typed model is saved', async () => {
+  let resolveFirst;
+  const first = new Promise(resolve => { resolveFirst = resolve; });
+  const requests = [];
+  const ctx = dialogs((method, path, body) => {
+    requests.push({method, path, body});
+    if (path.endsWith('/first/models')) return first;
+    if (path.endsWith('/second/models')) return Promise.resolve({models: [{id: 'second-model', label: 'Second Model'}]});
+    return Promise.resolve({models: [], error: 'The provider has no model list endpoint.'});
+  });
+  const dialog = ctx.employeeDialog(overview, {name: 'worker', provider: 'first', model: 'saved'});
+  const model = field(dialog, 'Model');
+  const provider = field(dialog, 'Model provider').control;
+  const list = listOf(model);
+  const status = statusOf(model);
+  assert.equal(model.control.type, 'text');
+  assert.equal(model.control.list, list.id);
+  assert.equal(model.control.value, 'saved');
+  assert.match(status.textContent, /Loading models…/);
+  model.control.value = 'custom/model-v2';
+
+  provider.value = 'second';
+  await provider.onchange();
+  assert.equal(list.children[0].value, 'second-model');
+  assert.equal(list.children[0].children[0], 'Second Model');
+  assert.equal(status.textContent, '');
+  resolveFirst({models: [{id: 'outdated', label: 'Outdated'}]});
+  await new Promise(setImmediate);
+  assert.equal(list.children[0].value, 'second-model');
+
+  provider.value = 'third';
+  await provider.onchange();
+  assert.equal(list.children.length, 0);
+  assert.match(status.textContent, /no model list endpoint/);
+  await dialog.save();
+  assert.deepEqual(requests.map(({method, path}) => [method, path]), [
+    ['GET', '/agents/providers/first/models'],
+    ['GET', '/agents/providers/second/models'],
+    ['GET', '/agents/providers/third/models'],
+    ['PUT', '/agents/employees/worker'],
+  ]);
+  assert.equal(requests[3].body.model, 'custom/model-v2');
+  assert.equal(requests[3].body.provider, 'third');
+});
+
+test('the empty employee model shows the selected provider’s default', async () => {
+  const ctx = dialogs(async (_, path) => ({
+    models: [],
+    default: path.endsWith('/first/models') ? 'x' : path.endsWith('/second/models') ? 'y' : null,
+  }));
+  const dialog = ctx.employeeDialog(overview);
+  const model = field(dialog, 'Model');
+  const provider = field(dialog, 'Model provider').control;
+  const hint = model.hint[1];
+  await new Promise(setImmediate);
+  assert.equal(model.control.value, '');
+  assert.equal(model.hint[0], 'Pick from the list or type a model id');
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, ' · Default: x');
+
+  model.control.value = 'custom';
+  model.control.oninput();
+  assert.equal(hint.hidden, true);
+  provider.value = 'second';
+  await provider.onchange();
+  assert.equal(hint.hidden, true);
+  model.control.value = '';
+  model.control.oninput();
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, ' · Default: y');
+
+  provider.value = 'third';
+  await provider.onchange();
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, ' · Default: the provider’s model');
+});
+
+test('provider suggestions load only when editing a saved provider', async () => {
+  const requests = [];
+  const ctx = dialogs(async (method, path) => {
+    requests.push([method, path]);
+    return {models: [{id: 'saved', label: 'Saved Model'}]};
+  });
+  const added = field(ctx.providerDialog({}), 'Model');
+  assert.equal(added.hint[0], 'Pick from the list or type a model id');
+  assert.equal(listOf(added), undefined);
+  assert.deepEqual(requests, []);
+
+  const edited = field(ctx.providerDialog({}, {...providers[0], model: 'saved'}), 'Model');
+  await new Promise(setImmediate);
+  assert.deepEqual(requests, [['GET', '/agents/providers/first/models']]);
+  assert.equal(listOf(edited).children[0].value, 'saved');
+  assert.equal(edited.control.value, 'saved');
+});
