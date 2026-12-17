@@ -429,10 +429,11 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-steps>summary{cursor:pointer}.emp-steps ol{padding-inline-start:var(--space-6);margin-block:var(--space-1)}
 .emp-steps-latest{display:block;margin-inline-start:var(--space-4)}
 .emp-job-proposal{width:min(100%,var(--measure-text));align-self:flex-start;overflow-wrap:anywhere}
-.emp-job-proposal .emp-facts,.emp-job-proposal p{margin-block:0}
-.emp-job-proposal .emp-facts{margin-bottom:var(--space-2)}
+.emp-job-proposal p{margin-block:0}
+.emp-job-changes{display:grid;gap:var(--space-1);margin:0 0 var(--space-2);font-size:var(--text-sm)}
+.emp-job-change>:is(dt,dd){display:inline;margin:0}
+.emp-job-change del{color:var(--color-text-muted)}
 .emp-job-proposal .toolbar-actions{flex-wrap:wrap;margin-top:var(--space-2)}
-.emp-job-change{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:var(--space-2);white-space:pre-wrap}
 .emp-job-task{white-space:pre-wrap}
 .emp-chat-effort{align-self:flex-start;display:flex;align-items:center;gap:var(--space-2);max-width:100%;color:var(--color-text-muted);font-size:var(--text-sm)}
 .emp-chat-effort .select[data-ui]{width:auto;height:var(--control-h-sm);min-height:var(--control-h-sm);font-size:inherit}
@@ -8094,18 +8095,20 @@ function employeeJobCard(card,action,{working=false}={}){
   const b=ui.button({label,kind,size:'sm',disabled:key==='refresh'&&working,onClick:()=>ui.busy(b,()=>action(key,card))});
   return b;
  };
- const fieldLabels={title:'Title',kind:'Starts',entity:'Record',event:'When it is',every_minutes:'Every (minutes)',task:'What to do',enabled:'Status'};
+ const fieldLabels={title:'Title',kind:'Starts',entity:'Record',event:'When it is',every_minutes:'Every',task:'What it does',enabled:'Status'};
  const value=(field,v)=>{
   if(v==null)return '—';
   if(field==='entity')return etitle(v);
   if(field==='event')return uiText(v==='changed'?'Changed':'Added');
   if(field==='kind')return uiText(v==='watch'?'When a record is added or changed':'On a schedule');
   if(field==='enabled')return uiText(v?'On':'Off');
-  return String(v);
+  if(field==='every_minutes')return uiText('{name} min',v);
+  const text=String(v),chars=Array.from(text);
+  return chars.length>80?chars.slice(0,79).join('').trimEnd()+'…':text;
  };
- const changes=(card.changes||[]).map(({field,before,after})=>ui.el('div','read-item',[
-  ui.el('dt','read-label',uiText(fieldLabels[field])),
-  ui.el('dd','emp-job-change',[ui.el('span','',value(field,before)),ui.el('span','','→'),ui.el('span','',value(field,after))])
+ const changes=(card.changes||[]).map(({field,before,after})=>ui.el('div','emp-job-change',[
+  ui.el('dt','',uiText(fieldLabels[field])+': '),
+  ui.el('dd','',[ui.el('del','',value(field,before)),' → ',value(field,after)])
  ]));
  const decided=card.status==='applied'?uiText(update?'Updated by {name}':'Created by {name}',card.decided_by):
   card.status==='dismissed'?uiText('Dismissed by {name}',card.decided_by):'';
@@ -8113,7 +8116,7 @@ function employeeJobCard(card,action,{working=false}={}){
  return ui.el('div','emp-job-proposal',ui.card({title:job.title,body:[
   ui.el('p','field-hint',employeeJobTrigger(job)+' · '+uiText(job.enabled?'On':'Off')),
   ui.el('p','emp-job-task',job.task),
-  changes.length?ui.el('dl','read-list emp-facts',changes):null,
+  changes.length?ui.el('dl','emp-job-changes',changes):null,
   decided?ui.el('p','field-hint',[decided,link?' · ':null,link?ui.link({label:uiText('Open job'),href:'#/Employees/'+encodeURIComponent(card.agent)+'?job='+encodeURIComponent(link)}):null]):null,
   card.status==='stale'?ui.el('p','field-hint',uiText('This job changed after the proposal.')):null,
   actions.length?ui.el('div','toolbar-actions',[button('apply',update?'Update':'Create','primary'),button('edit','Edit'),button('refresh','Refresh','primary'),button('dismiss','Dismiss')]):null,

@@ -1633,6 +1633,22 @@ fn live_agent_progress_is_safe_and_private_to_each_chat_owner() {
 }
 
 #[test]
+fn automatic_chat_titles_stop_at_breaks_and_trim_trailing_words() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    for (message, reply, title) in [
+        ("What can you help me with?", "I can look up records, draft follow-ups and keep track of open work.", "Look up records"),
+        ("hi", "Three follow-ups are overdue this week", "Three follow-ups are overdue this week"),
+        ("hi", "Review the open records in your queue", "Review the open records"),
+    ] {
+        let chat = ok(&mut r, &alex(), "POST", CHAT, json!({"new": true, "message": message}));
+        let id = chat["conversation"].as_str().unwrap();
+        work(&mut r, id, vec![says(reply)]);
+        assert_eq!(ok(&mut r, &alex(), "GET", CHAT, Value::Null)["title"], title);
+    }
+}
+
+#[test]
 fn migration_backfills_greeting_chats_and_preserves_manual_titles() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));

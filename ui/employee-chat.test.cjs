@@ -7,9 +7,10 @@ const {document, main, $} = recordDom();
 document.createElement = tag => $(tag);
 document.createTextNode = text => text;
 const context = vm.createContext({
+  catalogs: {ms: require('./i18n/ms.json'), 'zh-CN': require('./i18n/zh-CN.json')}, language: 'en',
   document, $, etitle: entity => entity, Option: function(label,value){return $('option',{value},label)}, meta: {app: {labels: {employee: 'workspace assistant'}}}});
 vm.runInContext([
-  "const catalogs={}, language='en',locale=undefined;",
+  'const locale=undefined;',
   section('function uiText(', 'function languagePicker('),
   section('const ICONS={', '// built-in templates'),
   section('const ui={', '// Optional records/searchRecords'),
@@ -77,12 +78,45 @@ test('an update card lists only its changed fields and links to the decided job'
   const card = employeeJobCard(update);
   assert.match(card.textContent, /Ticket · Changed · Off/);
   assert.deepEqual(buttons(card), ['Update', 'Edit', 'Dismiss']);
-  assert.deepEqual(card.querySelectorAll('dt').map(n => n.textContent), ['When it is', 'Status']);
-  assert.deepEqual(card.querySelectorAll('.emp-job-change').map(n => n.textContent), ['Added→Changed','On→Off']);
+  assert.deepEqual(card.querySelectorAll('.emp-job-change').map(n => n.textContent), ['When it is: Added → Changed', 'Status: On → Off']);
+  assert.deepEqual(card.querySelectorAll('del').map(n => n.textContent), ['Added', 'On']);
   const applied = employeeJobCard({...update, status: 'applied', decided_by: 'owner', applied_job: 'job-id', actions: []});
   assert.match(applied.textContent, /Updated by owner/);
   assert.equal(applied.querySelector('a').getAttribute('href'), '#/Employees/helper?job=job-id');
   assert.deepEqual(buttons(employeeJobCard({...update, status: 'stale', actions: ['refresh','dismiss']})), ['Refresh','Dismiss']);
+});
+
+test('update rows show minute units and clip long task values', () => {
+  const oldExcerpt = `${'a'.repeat(78)}📋`;
+  const newExcerpt = 'b'.repeat(79);
+  const before = `${oldExcerpt} old task`;
+  const after = `${newExcerpt} new task`;
+  const card = employeeJobCard({...proposal, job: 'job-id', proposal: {...proposal.proposal, every_minutes: 720, task: after},
+    changes: [{field: 'every_minutes', before: 1440, after: 720}, {field: 'task', before, after}]});
+  assert.deepEqual(card.querySelectorAll('.emp-job-change').map(n => n.textContent), [
+    'Every: 1440 min → 720 min',
+    `What it does: ${oldExcerpt}… → ${newExcerpt}…`,
+  ]);
+  assert.deepEqual(card.querySelectorAll('del').map(n => n.textContent), ['1440 min', `${oldExcerpt}…`]);
+  assert.equal(card.querySelector('.emp-job-task').textContent, after);
+});
+
+test('update rows localize the field labels and minute units', t => {
+  t.after(() => { context.language = 'en'; });
+  const update = {...proposal, job: 'job-id', changes: [
+    {field: 'every_minutes', before: 1440, after: 720},
+    {field: 'task', before: 'Review tickets.', after: 'Review open tickets.'},
+  ]};
+  for (const [language, every, task] of [
+    ['ms', 'Setiap: 1440 min → 720 min', 'Perkara yang dilakukan:'],
+    ['zh-CN', '间隔: 1440 分钟 → 720 分钟', '工作内容:'],
+  ]) {
+    context.language = language;
+    const card = employeeJobCard(update);
+    assert.deepEqual(card.querySelectorAll('.emp-job-change').map(n => n.textContent), [
+      every, `${task} Review tickets. → Review open tickets.`,
+    ]);
+  }
 });
 
 test('the person’s message stays plain text', () => {

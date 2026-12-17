@@ -1302,22 +1302,39 @@ fn chat_title(title: Option<String>, task: &str) -> String {
     title.unwrap_or_else(|| task.chars().take(80).collect())
 }
 
-fn topic_words(text: &str) -> Vec<&str> {
-    let words: Vec<_> = text.split_whitespace()
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-        .filter(|w| !w.is_empty()).collect();
+fn topic_words(text: &str) -> impl Iterator<Item = (&str, bool)> {
     let filler = ["hi", "hello", "hey", "test", "testing", "please", "can", "could", "would",
         "there", "you", "tell", "show", "give", "me", "about", "the", "a", "an", "i", "i'm", "here",
         "to", "help", "with", "sure", "of", "course", "what", "is", "are"];
-    words.into_iter().skip_while(|w| filler.contains(&w.to_ascii_lowercase().as_str())).collect()
+    text.split_whitespace()
+        .map(|token| {
+            let token = token.trim_start_matches(|c: char| !c.is_alphanumeric());
+            let word = token.trim_end_matches(|c: char| !c.is_alphanumeric());
+            let sentence_break = token[word.len()..].starts_with(['.', ',', ';', ':', '?', '!']);
+            (word, sentence_break)
+        })
+        .filter(|(word, _)| !word.is_empty())
+        .skip_while(move |(word, _)| filler.contains(&word.to_ascii_lowercase().as_str()))
 }
 
 fn automatic_title(first: &str, reply: &str) -> Option<String> {
-    let mut words = topic_words(first);
-    if words.is_empty() {
-        words = topic_words(reply);
+    let mut topic = topic_words(first).peekable();
+    if topic.peek().is_none() {
+        topic = topic_words(reply).peekable();
     }
-    let title = words.into_iter().take(6).collect::<Vec<_>>().join(" ");
+    let mut words = Vec::new();
+    for (word, sentence_break) in topic.take(6) {
+        words.push(word);
+        if words.len() >= 2 && sentence_break {
+            break;
+        }
+    }
+    let trailing = ["and", "or", "but", "to", "of", "for", "with", "the", "a", "an",
+        "in", "on", "at", "by", "from", "my", "your", "our"];
+    while words.last().is_some_and(|word| trailing.contains(&word.to_ascii_lowercase().as_str())) {
+        words.pop();
+    }
+    let title = words.join(" ");
     let mut chars = title.chars();
     let initial: String = chars.next()?.to_uppercase().collect();
     Some(format!("{initial}{}", chars.take(79).collect::<String>()))
@@ -1327,7 +1344,7 @@ fn backfill_chat_titles(db: &Connection) -> Result<(), crate::db::DbErr> {
     let mut st = db.prepare("SELECT id,task FROM _agent_runs WHERE origin = 'chat' AND renamed = 0 AND title IS NULL")?;
     for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
         let (id, first) = row?;
-        if !topic_words(&first).is_empty() { continue; }
+        if topic_words(&first).next().is_some() { continue; }
         let transcript: String = db.query_row("SELECT transcript FROM _agent_runs WHERE id = ?1", params![id], |r| r.get(0))?;
         let transcript: Vec<Value> = serde_json::from_str(&transcript).unwrap_or_default();
         let title = transcript.iter().filter(|m| m["role"] == "assistant")
