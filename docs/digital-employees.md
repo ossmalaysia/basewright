@@ -142,6 +142,9 @@ AgentSkill:
   account, so its role must be allowed to create them, and the write is in the audit
   log. The new skill goes on that employee's list only. Add it to another employee's
   list to share it.
+- An employee uses a skill only while its own account may read that record. Where the
+  app publishes skills through a lifecycle (draft, published), a skill the employee
+  drafts is not used until a person publishes it.
 - An app with no such entity has no skills. The employee says so when asked to write
   one, and keeps the steps in the job's task or its memory instead.
 

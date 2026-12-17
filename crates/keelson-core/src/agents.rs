@@ -653,15 +653,32 @@ fn skill_map(contract: &Value) -> Option<SkillMap> {
 }
 
 fn skills(contract: &Value, db: &Connection) -> Result<Vec<Value>, ApiErr> {
+    skills_as(contract, db, None)
+}
+
+/// The skill records, or with `reader` only the ones that account may read
+/// under the contract's access rules: an employee uses a skill only while its
+/// own account can read it (a draft it may not see is not used).
+fn skills_as(contract: &Value, db: &Connection, reader: Option<&Actor>) -> Result<Vec<Value>, ApiErr> {
     let Some(map) = skill_map(contract) else { return Ok(vec![]) };
-    let mut st = db.prepare(&format!("SELECT id, data FROM \"{}\"", map.entity)).map_err(dberr)?;
-    let rows = st.query_map(params![], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(dberr)?;
+    let def = &contract["entities"][&map.entity];
+    if let Some(actor) = reader {
+        let hide = crate::access::hidden(contract, def, actor);
+        if !crate::access::may_ever(contract, def, actor, "read") || [&map.name, &map.description, &map.body].iter().any(|f| hide.contains(*f)) {
+            return Ok(vec![]);
+        }
+    }
+    let mut st = db.prepare(&format!("SELECT id, version, created_at, updated_at, data FROM \"{}\"", map.entity)).map_err(dberr)?;
+    let rows = st.query_map(params![], |r| Ok(crate::record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))).map_err(dberr)?;
+    let links = crate::access::Links::new(db, contract);
     let mut out = vec![];
     for row in rows {
-        let (id, data) = row.map_err(dberr)?;
-        let data: Value = serde_json::from_str(&data).unwrap_or_default();
-        if let Some(name) = data[&map.name].as_str().filter(|n| !n.is_empty()) {
-            out.push(json!({"id": id, "name": name, "description": data[&map.description].as_str().unwrap_or(""), "body": data[&map.body].as_str().unwrap_or("")}));
+        let rec = row.map_err(dberr)?;
+        if reader.is_some_and(|actor| !crate::access::can_with(&links, def, actor, "read", &rec)) {
+            continue;
+        }
+        if let Some(name) = rec[&map.name].as_str().filter(|n| !n.is_empty()) {
+            out.push(json!({"id": rec["id"], "name": name, "description": rec[&map.description].as_str().unwrap_or(""), "body": rec[&map.body].as_str().unwrap_or("")}));
         }
     }
     out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
@@ -1184,7 +1201,7 @@ pub(crate) fn mcp_call(contract: &Value, db: &Connection, cur: &Current, name: &
             if !agent["skills"].as_array().is_some_and(|a| a.iter().any(|x| x == name.as_str())) {
                 Err(format!("`{name}` is not one of your skills"))
             } else {
-                skill(contract, db, &name).map_err(|e| e.2).and_then(|sk| sk.map(|sk| json!({"name": name, "text": sk["body"]})).ok_or_else(|| "that skill no longer exists".to_string()))
+                skills_as(contract, db, bot_actor(db, &cur.agent).as_ref()).map_err(|e| e.2).and_then(|all| all.into_iter().find(|sk| sk["name"] == name.as_str()).map(|sk| json!({"name": name, "text": sk["body"]})).ok_or_else(|| "That skill is not available to you now: it may be a draft waiting to be published, or removed.".to_string()))
             }
         }
         _ => return None,
@@ -1265,7 +1282,7 @@ fn system_prompt(app: &App, agent: &Value) -> Result<String, ApiErr> {
         s.push('\n');
     }
     let mine: Vec<Value> = agent["skills"].as_array().cloned().unwrap_or_default();
-    let known: Vec<Value> = skills(&app.contract, db)?.into_iter().filter(|k| mine.contains(&k["name"])).collect();
+    let known: Vec<Value> = skills_as(&app.contract, db, bot_actor(db, agent["name"].as_str().unwrap_or("")).as_ref())?.into_iter().filter(|k| mine.contains(&k["name"])).collect();
     if !known.is_empty() {
         s.push_str("\nYour skills (read one with load_skill before the work it covers):\n");
         for k in known {

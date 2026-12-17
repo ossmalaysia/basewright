@@ -765,6 +765,12 @@ fn skills_follow_the_contract() {
     let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
     assert_eq!(detail["skills"], json!([]));
     assert_eq!(ok(&mut r, &root(), "GET", "records/AgentSkill", Value::Null)["items"], json!([]));
+    // a skill on its list that its account may not read is neither shown to it nor loaded
+    ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug": "triage", "summary": "How to sort", "steps": "Urgent first."}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"skills": ["triage"]}));
+    let t = task(&mut r, "Sort the tickets.");
+    let asked = work(&mut r, &t, vec![calls("load_skill", json!({"name": "triage"})), says("No skill.")]);
+    assert!(!asked[0]["system"].as_str().unwrap().contains("triage") && asked[1]["messages"].to_string().contains("not available to you now"), "{}", asked[1]);
     // the admin screen names the entity that holds the skills
     assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["skill_entity"], "AgentSkill");
 }
