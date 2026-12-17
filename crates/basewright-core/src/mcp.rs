@@ -854,7 +854,7 @@ automations:
 "#).unwrap();
 
         for scope in [Scope::Use, Scope::Build, Scope::Owner] {
-            let actor = Actor { via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
+            let actor = Actor { mailbox: None, via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
                 name: "admin".into(), scope, roles: vec![], all_data: true, key: false };
             for tool in tools(&actor, &contract) {
                 let name = tool["name"].as_str().unwrap();

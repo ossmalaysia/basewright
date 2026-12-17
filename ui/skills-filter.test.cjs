@@ -225,3 +225,27 @@ test('Edit employee shows the fixed account id and submits existing skill chips'
   assert.equal(writes[0][2].display_name, '');
   assert.deepEqual(Array.from(writes[0][2].skills), ['review','missing']);
 });
+
+test('the employee form offers connected mailboxes and can clear the assignment', async () => {
+  const writes = [];
+  const {employeeDialog, document} = setup((...args)=>writes.push(args));
+  const overview = {people:['manager'], employees:[], roles:[], providers:[{name:'model',mode:'api'}], skills:[]};
+  const old = {name:'review-lead',title:'Review Lead',manager:'manager',provider:'model',mailbox:'support@example.test'};
+
+  employeeDialog(overview, old);
+  const hiddenForm = document.body.querySelector('form');
+  assert.ok(!hiddenForm.querySelectorAll('label').some(label=>label.textContent==='Mailbox'));
+  await hiddenForm.dispatch('submit');
+  assert.ok(!Object.hasOwn(writes[0][2],'mailbox'));
+
+  employeeDialog({...overview,mailboxes:['billing@example.test','support@example.test']}, old);
+  const form = document.body.querySelectorAll('form')[1];
+  const field = form.querySelectorAll('label').find(label=>label.textContent==='Mailbox').parentElement;
+  const select = field.querySelector('select');
+  assert.deepEqual(select.querySelectorAll('option').map(option=>option.textContent), ['None','billing@example.test','support@example.test']);
+  assert.equal(select.value, old.mailbox);
+  assert.equal(field.querySelector('.field-hint').textContent, 'It reads only mail that reached this mailbox. Sending still goes through approval.');
+  select.value = '';
+  await form.dispatch('submit');
+  assert.equal(writes[1][2].mailbox, null);
+});

@@ -13,7 +13,7 @@ pub const USAGE: &str = "usage: basewright asset put <name> <file> [--contract c
 
 /// Whoever can open the database file is its operator: the same trust as `basewright user add`.
 fn operator() -> Actor {
-    Actor { via: basewright_core::auth::Via::Api, client: None, owner: None, name: "local operator (cli)".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false }
+    Actor { mailbox: None, via: basewright_core::auth::Via::Api, client: None, owner: None, name: "local operator (cli)".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false }
 }
 
 /// Positional arguments, skipping `--flag value` pairs.

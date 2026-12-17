@@ -181,7 +181,7 @@ pub fn trigger_label(def: &Value) -> String {
 /// admin.
 pub fn actor(name: &str, def: &Value) -> Actor {
     let roles = def.get("run_as").and_then(|r| r.as_str()).map(|r| vec![r.to_string()]).unwrap_or_default();
-    Actor { via: crate::auth::Via::System, client: Some(name.to_string()), owner: None, name: format!("automation:{}", name), scope: Scope::Use, roles, all_data: false, key: true }
+    Actor { mailbox: None, via: crate::auth::Via::System, client: Some(name.to_string()), owner: None, name: format!("automation:{}", name), scope: Scope::Use, roles, all_data: false, key: true }
 }
 
 // ---- what a write fires

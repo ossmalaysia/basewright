@@ -270,6 +270,14 @@ pub fn source_of(edef: &Value) -> Option<&str> {
     edef.get("source").and_then(|s| s.get("connector")).and_then(|c| c.as_str())
 }
 
+pub(crate) fn mail_source(edef: &Value) -> bool {
+    source_of(edef).and_then(find).is_some_and(|connector| connector.is_mail())
+}
+
+pub(crate) fn mailbox_address(address: &str) -> bool {
+    crate::is_email(address) && !address.chars().any(|c| c.is_control() || ",;<>".contains(c))
+}
+
 /// The `from:` fields of an entity: (field, its definition, the fact).
 pub fn from_fields(edef: &Value) -> Vec<(&String, &Value, &str)> {
     edef.get("fields")
@@ -283,7 +291,7 @@ pub fn from_fields(edef: &Value) -> Vec<(&String, &Value, &str)> {
 /// The app itself, acting for a connector. Key and user names cannot hold
 /// ':', so no person or key can be this actor.
 pub fn actor(connector: &str) -> Actor {
-    Actor { via: crate::auth::Via::System, client: Some(connector.to_string()), owner: None, name: format!("connector:{}", connector), scope: Scope::Use, roles: vec![], all_data: true, key: true }
+    Actor { mailbox: None, via: crate::auth::Via::System, client: Some(connector.to_string()), owner: None, name: format!("connector:{}", connector), scope: Scope::Use, roles: vec![], all_data: true, key: true }
 }
 
 /// Is this the connector that fills the entity?

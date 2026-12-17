@@ -7374,6 +7374,17 @@ function employeeDialog(o,old){
   paint();
  }
  const manager=empPick('Manager',o.people.map(n=>[n,n]),old?.manager||me.actor,{hint:'The person it asks when unsure, and who reviews its work.'});
+ const addresses=o.mailboxes||[];
+ const assigned=old?.mailbox??'';
+ const missingMailbox=assigned&&!addresses.includes(assigned);
+ const mailbox=addresses.length?empPick('Mailbox',[
+  ['',uiText('None')],...addresses.map(address=>[address,address]),
+  ...(missingMailbox?[[assigned,assigned]]:[])
+ ],assigned,{hint:'It reads only mail that reached this mailbox. Sending still goes through approval.'}):null;
+ if(mailbox){
+  if(missingMailbox)mailbox.control.lastElementChild.disabled=true;
+  mailbox.control.onchange=()=>mailbox.setError(null);
+ }
  const provider=empPick('Model provider',o.providers.map(p=>[p.name,(p.title||p.name)+' · '+EMP_MODE[p.mode]]),old?.provider||o.providers[0]?.name);
  const model=empModel(old?.model,{showDefault:true});
  const effort=empPick('Thinking effort',employeeEffortOptions(),old?.effort??'');
@@ -7388,7 +7399,7 @@ function employeeDialog(o,old){
  const taken=new Set([...o.people,...o.employees.map(e=>e.name)]);
  const fieldError=(field,message,focus=field.control)=>{field.setError(uiText(message));focus.focus();return true};
  const accountError=message=>fieldError(account,message,account.control.hidden?(name.control.value.trim()?name.control:title.control):account.control);
- return empForm({title:old?'Edit {name}':'Add {name}',titleName:empLabel(false,true),size:'lg',fields:[name,title,account,manager,provider,model,effort,roles,instructions,mustAsk,skills,tools,steps,tokens,budget],validate:()=>{
+ return empForm({title:old?'Edit {name}':'Add {name}',titleName:empLabel(false,true),size:'lg',fields:[name,title,account,manager,mailbox,provider,model,effort,roles,instructions,mustAsk,skills,tools,steps,tokens,budget],validate:()=>{
   name.setError(null);title.setError(null);account.setError(null);
   if(/[\r\n\u000b\u000c\u0085\u2028\u2029]/.test(name.control.value))return !fieldError(name,'Enter a name on one line');
   if(Array.from(name.control.value.trim()).length>40)return !fieldError(name,'Name must be 40 characters or fewer');
@@ -7399,10 +7410,12 @@ function employeeDialog(o,old){
   return !message;
  },onError:e=>{
   if(e.err?.field==='display_name')return fieldError(name,e.message);
+  if(e.err?.field==='mailbox'&&mailbox)return fieldError(mailbox,e.message);
   if(e.err?.code==='invalid_name'||e.err?.code==='name_taken'||e.err?.field==='name')return accountError(e.message);
   if(e.err?.field==='title')return fieldError(title,e.message);
  },save:async()=>{
   const b={display_name:name.control.value.trim(),title:title.control.value.trim(),manager:manager.control.value,provider:provider.control.value,model:model.control.value.trim(),effort:effort.control.value,roles:roles.value(),instructions:instructions.control.value,must_ask:mustAsk.control.value,skills:skills.value(),max_steps:Number(steps.control.value)||20,monthly_tokens:Number(tokens.control.value)||0,monthly_budget:Number(budget.control.value)||0};
+  if(mailbox&&mailbox.control.value!==assigned)b.mailbox=mailbox.control.value||null;
   if(tools){const chosen=tools.value();b.tools=chosen.length===old.available_tools.length?null:chosen}
   const saved=await api('PUT','/agents/employees/'+encodeURIComponent(account.control.value),b);
   rememberEmployeeLabel(saved);
@@ -7519,7 +7532,7 @@ async function employeesPage(id){
  const shortTokens=new Intl.NumberFormat(locale,{notation:'compact'});
  const employees=ui.table({cardsOnPhone:true,columns:[{key:'title',title:empLabel()},...[['manager','Manager'],['provider','Model provider'],['status','Status'],['month','This month']].map(([key,title])=>({key,title:uiText(title)}))],rows:o.employees,onRowHref:r=>empHref(r.name),
   phoneCard:r=>({title:empName(r),sub:subtitle(r),chip:status(r),
-   meta:[r.manager,providerTitles.get(r.provider)||r.provider,shortTokens.format(r.month.tokens)+' '+uiText('tokens')+' ('+empUsd(r.month.cost)+')'].filter(Boolean).join(' · ')}),
+   meta:[r.manager,r.mailbox,providerTitles.get(r.provider)||r.provider,shortTokens.format(r.month.tokens)+' '+uiText('tokens')+' ('+empUsd(r.month.cost)+')'].filter(Boolean).join(' · ')}),
   empty:ui.empty({icon:'user',title:uiText('No {name} yet',empLabel(true,true)),text:admin&&!o.providers.length?uiText('Add a model provider first so you can add {name}.',empLabel(true,true)):uiText(admin?'Add one, give it a role and a manager, then hand it a task.':'An admin adds them.')}),
   cell:(r,c)=>c.key==='title'?titleCell(r):c.key==='status'?status(r):c.key==='month'?r.month.tokens.toLocaleString(locale)+' '+uiText('tokens')+' · '+empUsd(r.month.cost):c.key==='provider'?r.provider+(r.model?' · '+r.model:''):r[c.key]});
  parts.push(ui.card({title:empLabel(true),body:employees.el}));
@@ -7575,7 +7588,7 @@ async function employeePage(p,name,tab='overview',caseId,practiceId){
  document.title=(a.display_name?empName(a):empLabel(true))+' · '+(meta.app?.title||meta.app?.name||'Basewright');
  bar.classList.add('emp-page-header');
  const limit=[a.monthly_tokens?a.monthly_tokens.toLocaleString(locale)+' '+uiText('tokens'):null,a.monthly_budget?empUsd(a.monthly_budget):null].filter(Boolean).join(' · ');
- const about=ui.card({title:uiText('About'),body:[empFacts([['Account',a.name],['Manager',a.manager],['Roles',a.roles.join(', ')||uiText('None')],['Model provider',a.provider+(a.model?' · '+a.model:'')],['Skills',a.skills.length?ui.el('span','',a.skills.flatMap((s,i)=>[i?', ':'',a.skill_links?.[s]?ui.link({href:'#/'+a.skill_links[s],label:s}):s])):''],['Tools',a.tools?a.tools.length+' '+uiText('chosen'):uiText('Everything its roles allow')],['Steps per task',String(a.max_steps)],['This month',a.month.tokens.toLocaleString(locale)+' '+uiText('tokens')+' · '+empUsd(a.month.cost)+(limit?' ('+uiText('limit')+' '+limit+')':'')]]),
+ const about=ui.card({title:uiText('About'),body:[empFacts([['Account',a.name],['Manager',a.manager],['Mailbox',a.mailbox],['Roles',a.roles.join(', ')||uiText('None')],['Model provider',a.provider+(a.model?' · '+a.model:'')],['Skills',a.skills.length?ui.el('span','',a.skills.flatMap((s,i)=>[i?', ':'',a.skill_links?.[s]?ui.link({href:'#/'+a.skill_links[s],label:s}):s])):''],['Tools',a.tools?a.tools.length+' '+uiText('chosen'):uiText('Everything its roles allow')],['Steps per task',String(a.max_steps)],['This month',a.month.tokens.toLocaleString(locale)+' '+uiText('tokens')+' · '+empUsd(a.month.cost)+(limit?' ('+uiText('limit')+' '+limit+')':'')]]),
   a.instructions?ui.el('p','',a.instructions):null,a.must_ask?ui.el('p','field-hint',uiText('Always asks first')+': '+a.must_ask):null]});
  const jobs=ui.table({cardsOnPhone:true,columns:[['title','Job'],['starts','Starts'],['task','What it does'],['enabled','Status'],...(admin?[['actions','']]:[])].map(([key,title])=>({key,title:uiText(title)})),rows:a.jobs,
   empty:ui.el('p','field-hint',uiText('No jobs yet. A job starts this {name} automatically when a record is added or changed, or on a schedule.',empLabel(false,true))),
@@ -8519,8 +8532,7 @@ async function approvalsPage(again,quiet,cursor=''){
   if(!E){const t=(it.label||it.entity+' '+it.id);add(it,ui.card({title:t,body:[ui.el('p','field-hint',it.entity+' waiting since '+ago(it.waiting_since)+'. Refresh the app to decide it here.')],footer:[ui.button({label:'Refresh',onClick:refresh})]}));continue}
   const name=E.sends?(it.subject||'Email with no subject'):it.label||etitle(it.entity)+' '+it.id,a=ui.link({href:'#/'+it.entity+'/'+encodeURIComponent(it.id),label:name});a.title='Open '+name;
   const sub=ui.el('dl','meta-list');
-  for(const[k,v]of Object.entries(it.summary||{})){
-   if(E.sends&&k==='created_at')continue;
+  for(const[k,v]of Object.entries(it.summary||{})){if(E.sends&&k==='created_at')continue;
    const employee=E.fields?.[k]?.type==='user'?meta.employee_names?.[v]:null;
    const value=employee?.display_name?empIdentity(employee):fmt(k,v,it.entity);
    if(value)sub.append(ui.el('div','',[ui.el('dt','',ftitle(it.entity,k)),ui.el('dd','',value)]));

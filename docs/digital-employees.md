@@ -131,6 +131,9 @@ Only an admin signed in on the screen can create one (the same rule as adding a 
   name or job title leave the account ID and existing assignments intact.
 - **Roles** decide what it can read and change. Give it the narrowest roles that do the job.
 - **Manager** is the person it asks, and who is told when a task fails.
+- **Mailbox** lets an admin choose one address from the mail connector's configured read
+  mailboxes, or **None**. The field appears when there are mailboxes to choose from, and
+  the assigned address appears under **About** and on the employee's phone card.
 - **Instructions** describe the job. **Always ask first** lists what it must check with its
   manager before doing.
 - **Tools** can be narrowed further. It always keeps `ask_manager`, `remember`, `forget`
@@ -141,6 +144,33 @@ Only an admin signed in on the screen can create one (the same rule as adding a 
 
 An employee's account appears in People marked as a digital employee. Its password,
 roles and removal are managed from the Digital employees page.
+
+## Reading and drafting mail
+
+For a mail-sourced entity with a field mapped as `{ type: text, from: mailboxes }`,
+an employee with an assigned mailbox can read a record only if that address is in the
+record's comma-separated mailbox list. Addresses are matched individually, ignoring
+case and surrounding whitespace. The employee's role rules still apply. Lists, search,
+related sections, summaries, views and MCP use the same restriction. Direct reads of
+out-of-scope records return `not_found`. People and employees with **None** keep their
+usual access.
+
+An admin sets the assignment when creating or updating an employee with
+`PUT /api/v1/agents/employees/<name>`. Omit `mailbox` to preserve the assignment on
+update, or send `"mailbox": null` to clear it. Employee detail and the employee list
+include the saved address. The employee, its run token and API keys cannot set it.
+
+To require an employee's draft to use the sender profile for its assigned address,
+add the following condition to the draft role's create and update rules. Here
+`profile` is a reference to the sender profile and `mailbox` is its stored email field.
+
+```yaml
+where: "user.mailbox != null && lower(profile.mailbox) == lower(user.mailbox)"
+```
+
+Use a separate grant for human drafters, and keep the existing approval rules.
+`user.mailbox` belongs to the caller, so on the approval move it reflects the person
+approving. Sending still goes through approval.
 
 ## What it can never do
 

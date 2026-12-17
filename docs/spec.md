@@ -424,7 +424,7 @@ lifecycle:
 
 A `state` field can only change through a transition's command. Guards are CEL. Failed guard returns a structured error with trace (§13).
 
-Basewright move guards can use `user.name`, `user.roles` and `user.via`. `user.via` is
+Basewright move guards can use `user.name`, `user.roles`, `user.mailbox` and `user.via`. `user.via` is
 `screen` for a browser session, `mcp` for any MCP request, `api` for REST using a key or an
 OAuth token, or `system` for automations and connectors.
 Permissions depend on the caller's identity, scope and roles. A move's `set:` can fill a user
@@ -1247,11 +1247,24 @@ What Basewright builds on top (the crate does not provide these):
 |---|---|
 | fields of the current record (bare names), `self` | computed, invariants, guards, preconditions, effects |
 | `input` | commands |
-| `user.name`, `user.roles`, `user.via` | move guards and access conditions |
+| `user.name`, `user.roles`, `user.via`, `user.mailbox` | move guards and access conditions |
 | `principal` (`user_id`, `roles`, `team_ids`, `managed_team_member_ids`) | everywhere except stored computed |
 | `now`, `today` | everywhere except stored computed; fixed once per request |
 | `event`, `item` | automations |
 | ref traversal `company.tier` | one hop in v1 (planner preloads) |
+
+`user.mailbox` is the caller's assigned digital employee mailbox, or `null` for
+people and unassigned employees. An admin sets the optional `mailbox` field on the
+employee using a read address configured in the app's mail connector. For an entity
+with a mail `source.connector` and a field mapped `from: mailboxes`, employees with
+an assignment can only read records with that address in the comma-separated list,
+ignoring case and whitespace around each address. This filter also applies to MCP,
+related records, searches, summaries and views. Contract conditions can restrict
+an employee's draft to the matching sender profile with
+`user.mailbox != null && lower(profile.mailbox) == lower(user.mailbox)` when the
+draft links via `profile` to a profile with a stored `mailbox` field. Apply it to
+employee draft writes so the check uses the drafter's identity. Sending remains
+subject to its approval rules. See [Digital employees](digital-employees.md#reading-and-drafting-mail).
 
 ### 5.3 Function library v1
 

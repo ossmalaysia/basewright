@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS _agents (
     model TEXT NOT NULL, instructions TEXT NOT NULL, must_ask TEXT NOT NULL, tools TEXT,
     skills TEXT NOT NULL, max_steps BIGINT NOT NULL, monthly_tokens BIGINT NOT NULL DEFAULT 0,
     monthly_budget BIGINT NOT NULL DEFAULT 0, enabled BIGINT NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL, created_by TEXT NOT NULL, effort TEXT, display_name TEXT
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, effort TEXT, display_name TEXT, mailbox TEXT
 );
 CREATE TABLE IF NOT EXISTS _agent_jobs (
     id TEXT PRIMARY KEY, agent TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL,
@@ -101,6 +101,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<(), crate::db::DbErr> {
     add("_model_providers", "supports_effort BIGINT NOT NULL DEFAULT 1")?;
     add("_agents", "effort TEXT")?;
     add("_agents", "display_name TEXT")?;
+    add("_agents", "mailbox TEXT")?;
     for column in ["title TEXT", "active BIGINT", "hidden_at TEXT", "effort TEXT", "requested_model TEXT",
         "turn BIGINT NOT NULL DEFAULT 0", "progress_at BIGINT NOT NULL DEFAULT 0"] {
         add("_agent_runs", column)?;
@@ -491,7 +492,7 @@ pub fn effective_default_model(provider: &Value, host: Option<&dyn Host>) -> Opt
 
 // ---- employees -----------------------------------------------------------
 
-const AGENT_COLS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,effort,display_name";
+const AGENT_COLS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,effort,display_name,mailbox";
 
 fn agent_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
     Ok(json!({
@@ -500,7 +501,7 @@ fn agent_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
         "must_ask": r.get::<_, String>(6)?, "tools": parse_list(r.get(7)?), "skills": parse_list(Some(r.get(8)?)).unwrap_or_default(),
         "max_steps": r.get::<_, i64>(9)?, "monthly_tokens": r.get::<_, i64>(10)?, "monthly_budget": dollars(r.get(11)?),
         "enabled": r.get::<_, i64>(12)? != 0, "created_at": r.get::<_, String>(13)?, "effort": r.get::<_, Option<String>>(14)?,
-        "display_name": r.get::<_, Option<String>>(15)?,
+        "display_name": r.get::<_, Option<String>>(15)?, "mailbox": r.get::<_, Option<String>>(16)?,
     }))
 }
 
@@ -614,6 +615,16 @@ fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
         }
         _ => return Err(field_err("invalid", "Enter a name on one line", "display_name")),
     };
+    let mailbox = match b.get("mailbox") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let address = value.as_str().map(str::trim).filter(|s| crate::connectors::mailbox_address(s))
+                .ok_or_else(|| field_err("invalid_mailbox", "Enter one email address", "mailbox"))?;
+            Some(crate::connectors::service::employee_mailboxes(&app.contract).into_iter()
+                .find(|known| known.eq_ignore_ascii_case(address))
+                .ok_or_else(|| field_err("unknown_mailbox", "Choose a mailbox configured for reading in this app", "mailbox"))?)
+        }
+    };
     let instructions = bounded(&get("instructions").unwrap_or_default(), 8000, "instructions")?;
     let must_ask = bounded(&get("must_ask").unwrap_or_default(), 4000, "must_ask")?;
     let roles = if b.contains_key("roles") { crate::roles_from(&app.contract, b)? } else { users::roles_of(db, name) };
@@ -643,14 +654,16 @@ fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     let saved: Result<(), ApiErr> = db.transaction(|| {
         if old.is_none() {
             users::create_bot(db, name).map_err(|e| field_err("invalid_user", e, "name"))?;
-            db.execute(&format!("INSERT INTO _agents ({AGENT_COLS},created_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"),
+            db.execute(&format!("INSERT INTO _agents ({AGENT_COLS},created_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"),
                 params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
-                    max_steps, monthly_tokens, monthly_budget, enabled as i64, now(), effort, display_name, actor.name]).map_err(dberr)?;
+                    max_steps, monthly_tokens, monthly_budget, enabled as i64, now(), effort, display_name, mailbox, actor.name]).map_err(dberr)?;
         } else {
             db.execute("UPDATE _agents SET title=?2, manager=?3, provider=?4, model=?5, instructions=?6, must_ask=?7, tools=?8, skills=?9, max_steps=?10, monthly_tokens=?11, monthly_budget=?12, enabled=?13, effort=?14,
-                display_name=CASE WHEN CAST(?16 AS BIGINT)=1 THEN ?15 ELSE display_name END WHERE name=?1",
+                display_name=CASE WHEN CAST(?16 AS BIGINT)=1 THEN ?15 ELSE display_name END,
+                mailbox=CASE WHEN CAST(?18 AS BIGINT)=1 THEN ?17 ELSE mailbox END WHERE name=?1",
                 params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
-                    max_steps, monthly_tokens, monthly_budget, enabled as i64, effort, display_name, b.contains_key("display_name") as i64]).map_err(dberr)?;
+                    max_steps, monthly_tokens, monthly_budget, enabled as i64, effort, display_name, b.contains_key("display_name") as i64,
+                    mailbox, b.contains_key("mailbox") as i64]).map_err(dberr)?;
         }
         users::set_roles(db, name, &roles).map_err(|e| err(422, "cannot_change", e))?;
         Ok(())
@@ -670,6 +683,7 @@ fn delete_employee(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr
         for table in ["_agent_jobs", "_agent_tokens", "_agent_memory", "_agent_case_runs", "_agent_cases", "_agents"] {
             db.execute(&format!("DELETE FROM {table} WHERE {} = ?1", if table == "_agents" { "name" } else { "agent" }), params![name]).map_err(dberr)?;
         }
+        db.execute("DELETE FROM _keys WHERE created_by = ?1", params![name]).map_err(dberr)?;
         Ok(())
     }).map_err(dberr)?;
     done?;
@@ -679,12 +693,13 @@ fn delete_employee(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr
 }
 
 fn bot_actor_with(name: &str, roles: &[String]) -> Actor {
-    Actor { via: Via::Mcp, client: Some("digital employee".into()), owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.to_vec(), all_data: false }
+    Actor { mailbox: None, via: Via::Mcp, client: Some("digital employee".into()), owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.to_vec(), all_data: false }
 }
 
 /// The employee as it acts: its own roles, never more than use scope.
 pub fn bot_actor(db: &Connection, name: &str) -> Option<Actor> {
-    is_bot(db, name).then(|| bot_actor_with(name, &users::roles_of(db, name)))
+    let mailbox = db.query_row("SELECT mailbox FROM _agents WHERE name = ?1", params![name], |r| r.get(0)).ok()?;
+    Some(Actor { mailbox, ..bot_actor_with(name, &users::roles_of(db, name)) })
 }
 
 fn detail(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
@@ -2470,6 +2485,9 @@ fn overview(app: &App, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
         out["roles"] = json!(app.contract["roles"].as_object().map(|r| r.iter().map(|(k, v)| json!({"name": k, "title": v["title"].as_str().unwrap_or(k)})).collect::<Vec<_>>()).unwrap_or_default());
         out["entities"] = json!(app.contract["entities"].as_object().map(|e| e.keys().cloned().collect::<Vec<_>>()).unwrap_or_default());
         out["people"] = json!(users::list(db).into_iter().map(|u| u.0).filter(|n| !is_bot(db, n)).collect::<Vec<_>>());
+        if !actor.key {
+            out["mailboxes"] = json!(crate::connectors::service::employee_mailboxes(&app.contract));
+        }
     }
     Ok(out)
 }

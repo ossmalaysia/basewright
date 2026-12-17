@@ -142,10 +142,15 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
             truncated = true;
             break;
         }
-        let ors: Vec<String> = fields.iter().map(|f| format!("LOWER(CAST({} AS TEXT)) LIKE ?1 ESCAPE '\\'", db.data_field(f))).collect();
-        let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{}\" WHERE {} ORDER BY updated_at DESC LIMIT {}", ent, ors.join(" OR "), SCAN);
+        let (access_predicate, mut binds) = access::mailbox_read_sql(db, edef, actor)
+            .map_or_else(|| (String::new(), vec![]), |(sql, binds)| (format!(" AND ({sql})"), binds));
+        let mark = binds.len() + 1;
+        binds.push(db::ToParam::to_param(&like));
+        let ors: Vec<String> = fields.iter().map(|f| format!("LOWER(CAST({} AS TEXT)) LIKE ?{mark} ESCAPE '\\'", db.data_field(f))).collect();
+        let predicate = format!("({}){access_predicate}", ors.join(" OR "));
+        let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {predicate} ORDER BY updated_at DESC LIMIT {SCAN}");
         let Ok(mut st) = db.prepare(&sql) else { continue };
-        let rows: Vec<Value> = match st.query_map(vec![db::ToParam::to_param(&like)], |r| Ok(record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))) {
+        let rows: Vec<Value> = match st.query_map(binds, |r| Ok(record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))) {
             Ok(rows) => rows.flatten().collect(),
             Err(_) => continue,
         };

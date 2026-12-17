@@ -54,6 +54,7 @@ struct Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         agents::set_host(None);
+        basewright_core::connectors::service::set_host(None);
         basewright_core::set_time(None);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -74,6 +75,7 @@ fn rig_in(dir: std::path::PathBuf) -> Rig {
 
 fn rig_in_with(dir: std::path::PathBuf, contract: &str) -> Rig {
     let (db, contract) = crate::test_support::open(contract);
+    basewright_core::auth::ensure(&db).unwrap();
     users::ensure(&db).unwrap();
     for (name, role) in [("root", "owner"), ("alex", "use"), ("sam", "use")] {
         db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, ?2, '', '', 1, '')", params![name, role]).unwrap();
@@ -106,6 +108,172 @@ fn hire(r: &mut Rig, mode: &str, extra: Value) {
         body[k] = v.clone();
     }
     ok(r, &root(), "PUT", "agents/employees/pm", body);
+}
+
+const MAILBOX_CONTRACT: &str = r#"
+app: { title: Mail desk }
+roles:
+  clerk: { title: Clerk }
+entities:
+  Account:
+    fields:
+      name: { type: text }
+    related:
+      mail: { entity: Mail, via: account }
+  Mail:
+    label: subject
+    source: { connector: microsoft365.mail }
+    fields:
+      subject: { type: text, from: subject, searchable: true }
+      delivered_to: { type: text, from: mailboxes }
+      account: { type: ref, entity: Account }
+    access:
+      - { roles: [clerk], allow: [read] }
+  EmailProfile:
+    fields:
+      mailbox: { type: email, required: true }
+  Draft:
+    fields:
+      profile: { type: ref, entity: EmailProfile, required: true }
+    access:
+      - { roles: [clerk], allow: [read, create, update], where: "user.mailbox != null && lower(profile.mailbox) == lower(user.mailbox)" }
+views:
+  mail_count: { on: Mail, measures: { count: "count()" } }
+"#;
+
+const EMPLOYEE_PATH: &str = "agents/employees/pm";
+const ASSIGNED_MAILBOX: &str = "support@example.test";
+const OTHER_MAILBOX: &str = "billing@example.test";
+
+fn mailbox_rig() -> Rig {
+    let r = rig_with(MAILBOX_CONTRACT);
+    let path = r.dir.join("contract.yaml");
+    std::fs::write(&path, MAILBOX_CONTRACT).unwrap();
+    let connector = crate::connector_server::Manager::new(path.to_str().unwrap(), r.dir.join("basewright.db").to_str().unwrap());
+    basewright_core::connectors::service::set_host(Some(Arc::new(connector)));
+    r
+}
+
+fn configure_mailboxes(r: &Rig) {
+    let path = crate::connector_m365::settings_path(&r.dir, "Mail");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    crate::remote_access::write_private(&path, &json!({
+        "auth": "app", "tenant_id": "test-tenant", "client_id": "test-client", "client_secret": "test-secret",
+        "mailboxes": [{"address": ASSIGNED_MAILBOX}, {"address": OTHER_MAILBOX}]
+    }).to_string()).unwrap();
+}
+
+#[test]
+fn assigned_mailbox_uses_employee_edit_permission_and_connected_choices() {
+    let mut r = mailbox_rig();
+    hire(&mut r, "api", json!({}));
+    assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["mailboxes"], json!([]));
+    assert_eq!(call(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"mailbox": ASSIGNED_MAILBOX})).unwrap_err().1, "unknown_mailbox");
+    configure_mailboxes(&r);
+    assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["mailboxes"], json!([OTHER_MAILBOX, ASSIGNED_MAILBOX]));
+    assert_eq!(ok(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"mailbox": "  SUPPORT@Example.Test  "}))["mailbox"], ASSIGNED_MAILBOX);
+    assert_eq!(ok(&mut r, &alex(), "GET", EMPLOYEE_PATH, Value::Null)["mailbox"], ASSIGNED_MAILBOX);
+
+    let key = basewright_core::auth::create_for(&r.app.db, "worker-key", basewright_core::auth::Scope::Use, &[], Some("pm")).unwrap();
+    let key_actor = basewright_core::auth::authenticate(&r.app.db, Some(&key)).unwrap();
+    assert_eq!(key_actor.mailbox.as_deref(), Some(ASSIGNED_MAILBOX));
+    let employee = agents::bot_actor(&r.app.db, "pm").unwrap();
+    for actor in [employee, key_actor, alex(), who("mei", &[])] {
+        for mailbox in [json!(OTHER_MAILBOX), Value::Null] {
+            assert_eq!(call(&mut r, &actor, "PUT", EMPLOYEE_PATH, json!({ "mailbox": mailbox })).unwrap_err().0, 403);
+        }
+    }
+    for (value, code) in [
+        (json!("unknown@example.test"), "unknown_mailbox"),
+        (json!("not an address"), "invalid_mailbox"),
+        (json!("support@example.test,billing@example.test"), "invalid_mailbox"),
+        (json!([ASSIGNED_MAILBOX]), "invalid_mailbox"),
+    ] {
+        let err = call(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"mailbox": value})).unwrap_err();
+        assert_eq!((err.0, err.1, err.3.as_deref()), (422, code, Some("mailbox")));
+    }
+    assert_eq!(ok(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"max_steps": 10}))["mailbox"], ASSIGNED_MAILBOX);
+    assert!(ok(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"mailbox": null}))["mailbox"].is_null());
+}
+
+#[test]
+fn assigned_mailbox_scopes_reads_and_is_bound_in_where() {
+    let mut r = mailbox_rig();
+    configure_mailboxes(&r);
+    hire(&mut r, "claude_code", json!({"mailbox": ASSIGNED_MAILBOX}));
+    let person = who("mei", &["clerk"]);
+    let employee = agents::bot_actor(&r.app.db, "pm").unwrap();
+    let account = ok(&mut r, &root(), "POST", "records/Account", json!({"name": "Example"}))["id"].as_str().unwrap().to_owned();
+    for (id, delivered_to) in [
+        ("visible", json!("shared@example.test,\u{00a0}SUPPORT@EXAMPLE.TEST\t, outside@example.test")),
+        ("other", json!(OTHER_MAILBOX)),
+        ("substring", json!("xsupport@example.test, support@example.test.example")),
+        ("unknown", Value::Null),
+    ] {
+        let at = "2026-01-01T00:00:00.000Z";
+        crate::test_support::insert_raw(&r.app.db, "Mail", id, Some(at), Some(at),
+            &json!({"subject": "Mail about a ticket", "delivered_to": delivered_to, "account": account}).to_string());
+    }
+    let list = ok(&mut r, &employee, "GET", "records/Mail?limit=1", Value::Null);
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["items"][0]["id"], "visible");
+    assert_eq!(ok(&mut r, &person, "GET", "records/Mail", Value::Null)["total"], 4);
+    assert_eq!(ok(&mut r, &employee, "GET", "records/Mail/visible", Value::Null)["id"], "visible");
+    for id in ["other", "substring", "unknown"] {
+        let err = call(&mut r, &employee, "GET", &format!("records/Mail/{id}"), Value::Null).unwrap_err();
+        assert_eq!((err.0, err.1), (404, "not_found"));
+    }
+    assert_eq!(ok(&mut r, &person, "GET", "records/Mail/other", Value::Null)["id"], "other");
+    let without_role = Actor { roles: vec![], ..employee.clone() };
+    assert_eq!(ok(&mut r, &without_role, "GET", "records/Mail", Value::Null)["total"], 0);
+    let search = ok(&mut r, &employee, "GET", "search?q=ticket", Value::Null);
+    assert_eq!(search["items"].as_array().unwrap().len(), 1, "{search}");
+    assert_eq!(search["items"][0]["id"], "visible");
+    let related = ok(&mut r, &employee, "GET", &format!("records/Account/{account}/related/mail"), Value::Null);
+    assert_eq!(related["items"].as_array().unwrap().len(), 1, "{related}");
+    assert_eq!(related["items"][0]["id"], "visible");
+    assert_eq!(ok(&mut r, &employee, "GET", "views/mail_count", Value::Null)["records"], 1);
+    let summary = json!({"entity": "Mail", "group_by": [], "measures": {"count": "count()"}});
+    assert_eq!(ok(&mut r, &employee, "POST", "summarize", summary)["records"], 1);
+
+    let own_profile = ok(&mut r, &root(), "POST", "records/EmailProfile", json!({"mailbox": "SUPPORT@example.test"}))["id"].clone();
+    let other_profile = ok(&mut r, &root(), "POST", "records/EmailProfile", json!({"mailbox": OTHER_MAILBOX}))["id"].clone();
+    let draft = ok(&mut r, &employee, "POST", "records/Draft", json!({"profile": own_profile}));
+    let wrong_profile = json!({"profile": other_profile});
+    assert_eq!(call(&mut r, &employee, "POST", "records/Draft", wrong_profile.clone()).unwrap_err().0, 403);
+    let draft_path = format!("records/Draft/{}", draft["id"].as_str().unwrap());
+    assert_eq!(call(&mut r, &employee, "PUT", &draft_path, wrong_profile).unwrap_err().0, 403);
+    assert_eq!(ok(&mut r, &employee, "GET", "records/Draft", Value::Null)["total"], 1);
+    assert!(basewright_core::access::user_binding(&r.app.contract, &person)["mailbox"].is_null());
+
+    let run = task(&mut r, "Check mail");
+    agents::claim(&r.app.db).unwrap();
+    let Step::Delegate { job, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!("expected a CLI run") };
+    let token = job["token"].as_str().unwrap();
+    let placeholder = App { db: crate::backends::open(":memory:").unwrap(), contract: Value::Null,
+        contract_path: String::new(), throttle: Default::default(), files: None };
+    let mut server = basewright_core::http::Server::new(std::mem::replace(&mut r.app, placeholder), "", false, false);
+    server.agents = Some(Arc::new(r.mgr.clone()));
+    let mut request = |method: &str, path: &str, body: Value| {
+        server.handle(&basewright_core::http::Request {
+            method: method.into(), path: path.into(), query: String::new(),
+            headers: vec![("Authorization".into(), format!("Bearer {token}")), ("Host".into(), "127.0.0.1".into())],
+            body: body.to_string().into_bytes(), peer_loopback: true, peer_ip: None,
+        })
+    };
+    assert_eq!(request("PUT", "/api/v1/agents/employees/pm", json!({"mailbox": OTHER_MAILBOX})).status, 403);
+    assert_eq!(request("GET", "/api/v1/records/Mail/other", Value::Null).status, 404);
+    for (id, is_error) in [("visible", false), ("other", true)] {
+        let reply = request("POST", "/mcp", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "get_record", "arguments": {"entity": "Mail", "id": id}}}));
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["result"]["isError"], is_error, "{body}");
+    }
+    r.app = server.app;
+    agents::set_host(Some(Arc::new(r.mgr.clone())));
+    ok(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"mailbox": null}));
+    let unassigned = agents::bot_actor(&r.app.db, "pm").unwrap();
+    assert_eq!(ok(&mut r, &unassigned, "GET", "records/Mail", Value::Null)["total"], 4);
 }
 
 fn task(r: &mut Rig, text: &str) -> String {
@@ -1702,7 +1870,7 @@ fn automatic_chat_titles_stop_at_breaks_and_trim_trailing_words() {
 fn migration_backfills_greeting_chats_and_preserves_manual_titles() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
-    r.app.db.execute_batch("ALTER TABLE _agents DROP COLUMN effort; ALTER TABLE _agents DROP COLUMN display_name;
+    r.app.db.execute_batch("ALTER TABLE _agents DROP COLUMN effort; ALTER TABLE _agents DROP COLUMN display_name; ALTER TABLE _agents DROP COLUMN mailbox;
         ALTER TABLE _model_providers DROP COLUMN supports_effort;
         ALTER TABLE _agent_runs DROP COLUMN effort; ALTER TABLE _agent_runs DROP COLUMN requested_model;
         ALTER TABLE _agent_runs DROP COLUMN renamed;").unwrap();
@@ -1716,7 +1884,9 @@ fn migration_backfills_greeting_chats_and_preserves_manual_titles() {
     for _ in 0..2 {
         basewright_core::ensure_tables(&r.app.db, &r.app.contract).unwrap();
     }
-    assert!(ok(&mut r, &alex(), "GET", "agents/employees/pm", Value::Null)["display_name"].is_null());
+    let migrated = ok(&mut r, &alex(), "GET", "agents/employees/pm", Value::Null);
+    assert!(migrated["display_name"].is_null());
+    assert!(migrated["mailbox"].is_null());
     let chat = ok(&mut r, &alex(), "GET", &format!("{CHAT}?conversation=greeting-chat"), Value::Null);
     assert_eq!(chat["title"], "Ticket triage and approval status");
     let chat = ok(&mut r, &alex(), "GET", &format!("{CHAT}?conversation=manual-chat"), Value::Null);
