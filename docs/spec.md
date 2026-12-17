@@ -195,6 +195,24 @@ settings:
 
 Every element (entity, field, command, rule, policy, view) MAY carry `description` and `why`. These are REQUIRED for elements created through Build mode, because AI relies on them to extend correctly.
 
+`app.labels` optionally sets the names shown for [digital employees](digital-employees.md).
+
+```yaml
+app:
+  name: crm
+  title: Example Co CRM
+  labels:
+    employee: workspace assistant
+    employees: Workspace assistants
+```
+
+Set `employee` for singular uses such as **Add workspace assistant**. Set `employees` for plural uses
+such as the page title and side menu. Either key can be omitted independently. The UI then
+uses the localized default, **Digital employee** or **Digital employees**. Each supplied
+value must be 1–40 characters of text with at least one non-whitespace character and no
+newlines. The UI preserves the supplied wording and case. Configured labels are
+available under `app.labels` in `/api/v1/meta` and MCP `describe_app`.
+
 ### 4.3 Entities and fields
 
 ```yaml

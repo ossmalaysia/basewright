@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS _agent_runs (
     model TEXT NOT NULL, transcript TEXT NOT NULL, log TEXT NOT NULL, result TEXT, problem TEXT,
     steps BIGINT NOT NULL DEFAULT 0, tokens_in BIGINT NOT NULL DEFAULT 0, tokens_out BIGINT NOT NULL DEFAULT 0,
     cost BIGINT NOT NULL DEFAULT 0, session TEXT, lease BIGINT NOT NULL DEFAULT 0,
-    created BIGINT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT, requested_by TEXT NOT NULL
+    created BIGINT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT, requested_by TEXT NOT NULL,
+    title TEXT, active BIGINT, hidden_at TEXT
 );
 CREATE INDEX IF NOT EXISTS _agent_runs_queue ON _agent_runs(status,created);
 CREATE INDEX IF NOT EXISTS _agent_runs_agent ON _agent_runs(agent,created);
@@ -72,6 +73,14 @@ CREATE TABLE IF NOT EXISTS _agent_memory (
 CREATE INDEX IF NOT EXISTS _agent_memory_agent ON _agent_memory(agent);
 CREATE TABLE IF NOT EXISTS _agent_tokens (hash TEXT PRIMARY KEY, run TEXT NOT NULL, agent TEXT NOT NULL, expires BIGINT NOT NULL);
 ";
+
+pub(crate) fn migrate(db: &Connection) {
+    let guard = if db.is_postgres() { "IF NOT EXISTS " } else { "" };
+    for column in ["title TEXT", "active BIGINT", "hidden_at TEXT"] {
+        let sql = format!("ALTER TABLE _agent_runs ADD COLUMN {guard}{column}");
+        let _ = db.execute(&sql, params![]);
+    }
+}
 
 pub const MODES: [&str; 3] = ["api", "claude_code", "codex"];
 pub const KINDS: [&str; 2] = ["anthropic", "openai"];
@@ -483,24 +492,33 @@ fn managed(db: &Connection, actor: &Actor, name: &str) -> Result<Value, ApiErr> 
     employee(db, name)?.filter(|a| manages(actor, a)).ok_or_else(|| missing("digital employee"))
 }
 
+// Once the caller can manage the employee, only a signed-in person may hand over tasks.
+fn need_hand_over_person(actor: &Actor) -> Result<(), ApiErr> {
+    if actor.key {
+        return Err(err(403, "screen_only", "A task is handed over by a signed-in person, not with an API key"));
+    }
+    Ok(())
+}
+
 fn usage(db: &Connection, agent: &str) -> Result<(i64, i64), ApiErr> {
     db.query_row("SELECT CAST(COALESCE(SUM(tokens_in + tokens_out),0) AS BIGINT), CAST(COALESCE(SUM(cost),0) AS BIGINT) FROM _agent_runs WHERE agent = ?1 AND created_at >= ?2",
         params![agent, month_start()], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)
 }
 
-fn with_usage(db: &Connection, mut a: Value) -> Result<Value, ApiErr> {
+fn with_usage(db: &Connection, actor: &Actor, mut a: Value) -> Result<Value, ApiErr> {
     let name = a["name"].as_str().unwrap_or("").to_string();
     let (tokens, cost) = usage(db, &name)?;
     a["month"] = json!({"tokens": tokens, "cost": dollars(cost)});
     a["roles"] = json!(users::roles_of(db, &name));
-    a["waiting"] = json!(db.query_row("SELECT COUNT(*) FROM _agent_questions WHERE agent = ?1 AND answer IS NULL", params![name], |r| r.get::<_, i64>(0)).map_err(dberr)?);
+    a["waiting"] = json!(db.query_row(&format!("SELECT COUNT(*) FROM _agent_questions WHERE agent = ?1 AND answer IS NULL AND {QUESTION_RUN_VISIBLE}"),
+        params![name, chat_person(actor)], |r| r.get::<_, i64>(0)).map_err(dberr)?);
     Ok(a)
 }
 
 fn employees(db: &Connection, actor: &Actor) -> Result<Vec<Value>, ApiErr> {
     let mut st = db.prepare(&format!("SELECT {AGENT_COLS} FROM _agents ORDER BY name")).map_err(dberr)?;
     let rows: Vec<Value> = st.query_map(params![], agent_from).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
-    rows.into_iter().filter(|a| manages(actor, a)).map(|a| with_usage(db, a)).collect()
+    rows.into_iter().filter(|a| manages(actor, a)).map(|a| with_usage(db, actor, a)).collect()
 }
 
 fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Result<Value, ApiErr> {
@@ -596,7 +614,8 @@ pub fn bot_actor(db: &Connection, name: &str) -> Option<Actor> {
 
 fn detail(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
     let db = &app.db;
-    let mut a = with_usage(db, managed(db, actor, name)?)?;
+    let mut a = with_usage(db, actor, managed(db, actor, name)?)?;
+    a["can_hand_over_task"] = json!(need_hand_over_person(actor).is_ok());
     a["jobs"] = json!(jobs(db, name)?);
     a["memory"] = json!(memory(db, name, 200)?);
     a["runs"] = runs(db, actor, &format!("agent={name}&limit=20"))?["items"].take();
@@ -859,6 +878,15 @@ fn run_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
     }))
 }
 
+fn chat_person(actor: &Actor) -> Option<&str> {
+    // API keys can have the same name as a person.
+    (!actor.key).then_some(actor.name.as_str())
+}
+
+fn run_recipient<'a>(origin: &str, requested_by: &'a str, manager: &'a str) -> &'a str {
+    if origin == "chat" { requested_by } else { manager }
+}
+
 fn runs(db: &Connection, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
     let (mut agent, mut status, mut limit): (Option<String>, Option<String>, i64) = (None, None, 50);
     for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
@@ -870,9 +898,9 @@ fn runs(db: &Connection, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
         }
     }
     let mine: Vec<String> = employees(db, actor)?.iter().filter_map(|a| a["name"].as_str().map(String::from)).collect();
-    let mut st = db.prepare(&format!("SELECT {RUN_COLS} FROM _agent_runs WHERE (?1 = '' OR agent = ?1) AND (?2 = '' OR status = ?2) ORDER BY created DESC, id DESC LIMIT ?3")).map_err(dberr)?;
+    let mut st = db.prepare(&format!("SELECT {RUN_COLS} FROM _agent_runs WHERE (?1 = '' OR agent = ?1) AND (?2 = '' OR status = ?2) AND (origin != 'chat' OR requested_by = ?3) ORDER BY created DESC, id DESC LIMIT ?4")).map_err(dberr)?;
     // an empty text means "any": PostgreSQL cannot type a parameter that is only tested for NULL
-    let rows: Vec<Value> = st.query_map(params![agent.unwrap_or_default(), status.unwrap_or_default(), limit.clamp(1, 200) * 4], run_from).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+    let rows: Vec<Value> = st.query_map(params![agent.unwrap_or_default(), status.unwrap_or_default(), chat_person(actor), limit.clamp(1, 200) * 4], run_from).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
     let items: Vec<Value> = rows.into_iter().filter(|r| mine.iter().any(|m| r["agent"] == m.as_str())).take(limit.clamp(1, 200) as usize).collect();
     Ok(json!({"items": items}))
 }
@@ -891,25 +919,55 @@ struct Run {
     session: Option<String>,
     requested_by: String,
     origin: String,
+    title: Option<String>,
+}
+
+const RUN_STATE_COLS: &str = "id,agent,task,entity,record_id,status,provider,model,transcript,steps,session,requested_by,origin,title";
+
+fn run_state_from(r: &crate::db::Row) -> Result<Run, crate::db::DbErr> {
+    Ok(Run {
+        id: r.get(0)?, agent: r.get(1)?, task: r.get(2)?, entity: r.get(3)?, record_id: r.get(4)?, status: r.get(5)?, provider: r.get(6)?,
+        model: r.get(7)?, transcript: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(), steps: r.get(9)?, session: r.get(10)?,
+        requested_by: r.get(11)?, origin: r.get(12)?, title: r.get(13)?,
+    })
 }
 
 fn load_run(db: &Connection, id: &str) -> Result<Option<Run>, ApiErr> {
-    db.query_row("SELECT id,agent,task,entity,record_id,status,provider,model,transcript,steps,session,requested_by,origin FROM _agent_runs WHERE id = ?1", params![id], |r| Ok(Run {
-        id: r.get(0)?, agent: r.get(1)?, task: r.get(2)?, entity: r.get(3)?, record_id: r.get(4)?, status: r.get(5)?, provider: r.get(6)?,
-        model: r.get(7)?, transcript: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(), steps: r.get(9)?, session: r.get(10)?,
-        requested_by: r.get(11)?, origin: r.get(12)?,
-    })).optional().map_err(dberr)
+    db.query_row(&format!("SELECT {RUN_STATE_COLS} FROM _agent_runs WHERE id = ?1"), params![id], run_state_from).optional().map_err(dberr)
+}
+
+fn managed_run(db: &Connection, actor: &Actor, id: &str) -> Result<Run, ApiErr> {
+    let run = load_run(db, id)?.filter(|run| run.origin != "chat" || chat_person(actor) == Some(run.requested_by.as_str()))
+        .ok_or_else(|| missing("run"))?;
+    managed(db, actor, &run.agent).map_err(|_| missing("run"))?;
+    Ok(run)
+}
+
+fn spoken(m: &Value) -> bool {
+    m["role"] != "tool" && m["role"] != "system" && m["text"].as_str().is_some_and(|t| !t.is_empty())
+}
+
+fn run_summary(db: &Connection, actor: &Actor, id: &str) -> Result<Value, ApiErr> {
+    db.query_row(&format!("SELECT {RUN_COLS} FROM _agent_runs WHERE id = ?1 AND (origin != 'chat' OR requested_by = ?2)"),
+        params![id, chat_person(actor)], run_from).optional().map_err(dberr)?.ok_or_else(|| missing("run"))
 }
 
 fn run_detail(db: &Connection, actor: &Actor, id: &str) -> Result<Value, ApiErr> {
-    let mut v = db.query_row(&format!("SELECT {RUN_COLS} FROM _agent_runs WHERE id = ?1"), params![id], run_from).optional().map_err(dberr)?.ok_or_else(|| missing("run"))?;
+    let mut v = run_summary(db, actor, id)?;
     managed(db, actor, v["agent"].as_str().unwrap_or("")).map_err(|_| missing("run"))?;
+    v["can_hand_over_task"] = json!(need_hand_over_person(actor).is_ok());
     let (transcript, log): (String, String) = db.query_row("SELECT transcript, log FROM _agent_runs WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?;
     v["log"] = serde_json::from_str(&log).unwrap_or(json!([]));
     // what was said, without the full tool results (they can be long and hold record data the log already names)
     let said: Vec<Value> = serde_json::from_str::<Vec<Value>>(&transcript).unwrap_or_default().into_iter()
-        .filter(|m| m["role"] != "tool" && m["role"] != "system" && m["text"].as_str().is_some_and(|t| !t.is_empty()))
-        .map(|m| json!({"role": m["role"], "text": clip(m["text"].as_str().unwrap_or(""), 4000)})).collect();
+        .filter(spoken).map(|m| {
+            let limit = if v["origin"] == "chat" && m["role"] == "user" { 8000 } else { 4000 };
+            let mut message = json!({"role": m["role"], "text": clip(m["text"].as_str().unwrap_or(""), limit)});
+            if let Some(at) = m.get("at") {
+                message["at"] = at.clone();
+            }
+            message
+        }).collect();
     v["messages"] = json!(said);
     v["questions"] = json!(questions_of(db, id)?);
     Ok(v)
@@ -926,21 +984,35 @@ fn queue_run(db: &Connection, agent: &Value, job: Option<&str>, origin: &str, ta
         return Err(err(429, "queue_full", "This employee already has a full queue of work. Try again when it has caught up."));
     }
     let id = new_id();
-    db.execute("INSERT INTO _agent_runs (id,agent,job,origin,task,entity,record_id,status,provider,mode,model,transcript,log,created,created_at,requested_by) VALUES (?1,?2,?3,?4,?5,?6,?7,'queued',?8,?9,?10,'[]','[]',?11,?12,?13)",
-        params![id, name, job, origin, task, record.map(|r| r.0), record.map(|r| r.1), p["name"].as_str(), p["mode"].as_str(), model, unix_millis() as i64, now(), by]).map_err(dberr)?;
+    let created = unix_millis();
+    let created_at = crate::iso(created);
+    let active = (origin == "chat").then_some(created as i64);
+    let transcript = if active.is_some() { json!([{"role": "user", "text": task, "at": created_at}]) } else { json!([]) };
+    db.execute("INSERT INTO _agent_runs (id,agent,job,origin,task,entity,record_id,status,provider,mode,model,transcript,log,created,created_at,requested_by,active) VALUES (?1,?2,?3,?4,?5,?6,?7,'queued',?8,?9,?10,?11,'[]',?12,?13,?14,?15)",
+        params![id, name, job, origin, task, record.map(|r| r.0), record.map(|r| r.1), p["name"].as_str(), p["mode"].as_str(), model, transcript.to_string(), created as i64, created_at, by, active]).map_err(dberr)?;
     Ok(id)
+}
+
+fn need_ready_for_task(agent: &Value) -> Result<(), ApiErr> {
+    need_host()?;
+    if agent["enabled"] != true {
+        return Err(err(409, "paused", "This employee is paused"));
+    }
+    Ok(())
+}
+
+fn hand_over_task(db: &Connection, actor: &Actor, agent: &Value, task: &str, record: Option<(&str, &str)>) -> Result<Value, ApiErr> {
+    let id = queue_run(db, agent, None, "task", task, record, &actor.name)?;
+    audit(db, "_agent", agent["name"].as_str().unwrap_or(""), &format!("hand over task (run {id})"));
+    kick();
+    Ok(json!({"id": id, "status": "queued"}))
 }
 
 fn start_run(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Result<Value, ApiErr> {
     let db = &app.db;
     let agent = managed(db, actor, name)?;
-    if actor.key {
-        return Err(err(403, "screen_only", "A task is handed over by a signed-in person, not with an API key"));
-    }
-    need_host()?;
-    if agent["enabled"] != true {
-        return Err(err(409, "paused", "This employee is paused"));
-    }
+    need_hand_over_person(actor)?;
+    need_ready_for_task(&agent)?;
     let task = bounded(text(b, "task").unwrap_or(""), 8000, "task")?;
     if task.is_empty() {
         return Err(field_err("required", "Say what you want done", "task"));
@@ -949,29 +1021,61 @@ fn start_run(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Re
         (Some(e), Some(i)) => Some((e, i)),
         _ => None,
     };
-    let id = queue_run(db, &agent, None, "task", &task, record, &actor.name)?;
-    audit(db, "_agent", name, &format!("hand over task (run {id})"));
-    kick();
-    Ok(json!({"id": id, "status": "queued"}))
+    hand_over_task(db, actor, &agent, &task, record)
+}
+
+fn retry_run(db: &Connection, actor: &Actor, id: &str) -> Result<Value, ApiErr> {
+    let run = run_summary(db, actor, id)?;
+    let agent = managed(db, actor, run["agent"].as_str().unwrap_or("")).map_err(|_| missing("run"))?;
+    need_hand_over_person(actor)?;
+    if run["status"] != "failed" || !matches!(run["origin"].as_str(), Some("task" | "watch" | "schedule")) {
+        return Err(err(409, "cannot_retry", "Only failed tasks and job runs can be retried"));
+    }
+    need_ready_for_task(&agent)?;
+    let record = run["entity"].as_str().zip(run["record_id"].as_str());
+    hand_over_task(db, actor, &agent, run["task"].as_str().unwrap_or(""), record)
 }
 
 // ---- chat: a manager talks to an employee, and teaches it ------------------
 
-/// The newest conversation this person has with the employee.
-fn chat_run(db: &Connection, agent: &str, person: &str) -> Result<Option<Run>, ApiErr> {
-    let id: Option<String> = db.query_row("SELECT id FROM _agent_runs WHERE agent = ?1 AND origin = 'chat' AND requested_by = ?2 ORDER BY created DESC, id DESC LIMIT 1", params![agent, person], |r| r.get(0)).optional().map_err(dberr)?;
-    match id {
-        Some(id) => load_run(db, &id),
-        None => Ok(None),
-    }
+fn chat_run(db: &Connection, actor: &Actor, agent: &str, conversation: Option<&str>) -> Result<Option<Run>, ApiErr> {
+    let person = chat_person(actor);
+    let lock = if db.is_postgres() && db.in_transaction() { " FOR UPDATE" } else { "" };
+    let Some(id) = conversation else {
+        return db.query_row(&format!("SELECT {RUN_STATE_COLS} FROM _agent_runs WHERE agent = ?1 AND origin = 'chat' AND requested_by = ?2 AND hidden_at IS NULL ORDER BY COALESCE(active, created) DESC, id DESC LIMIT 1{lock}"),
+            params![agent, person], run_state_from).optional().map_err(dberr);
+    };
+    let run = db.query_row(&format!("SELECT {RUN_STATE_COLS} FROM _agent_runs WHERE id = ?1 AND agent = ?2 AND origin = 'chat' AND requested_by = ?3 AND hidden_at IS NULL{lock}"),
+        params![id, agent, person], run_state_from).optional().map_err(dberr)?.ok_or_else(|| missing("conversation"))?;
+    Ok(Some(run))
 }
 
-fn chat(db: &Connection, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
+fn chat_title(title: Option<String>, task: &str) -> String {
+    title.unwrap_or_else(|| task.chars().take(80).collect())
+}
+
+fn chats(db: &Connection, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
+    managed(db, actor, name)?;
+    let mut st = db.prepare("SELECT id,title,task,created_at,COALESCE(active, created),status,transcript FROM _agent_runs WHERE agent = ?1 AND origin = 'chat' AND requested_by = ?2 AND hidden_at IS NULL ORDER BY COALESCE(active, created) DESC, id DESC LIMIT 100").map_err(dberr)?;
+    let items = st.query_map(params![name, chat_person(actor)], |r| {
+        let title = chat_title(r.get(1)?, &r.get::<_, String>(2)?);
+        let created_at: String = r.get(3)?;
+        let updated_at = crate::iso(r.get::<_, i64>(4)? as u64);
+        let transcript: Vec<Value> = serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default();
+        Ok(json!({"id": r.get::<_, String>(0)?, "title": title, "created_at": created_at, "updated_at": updated_at,
+            "status": r.get::<_, String>(5)?, "messages": transcript.iter().filter(|m| spoken(m)).count()}))
+    }).map_err(dberr)?.collect::<Result<Vec<_>, _>>().map_err(dberr)?;
+    Ok(json!({"items": items}))
+}
+
+fn chat(db: &Connection, actor: &Actor, name: &str, conversation: Option<&str>) -> Result<Value, ApiErr> {
     let agent = managed(db, actor, name)?;
-    let mut out = json!({"agent": name, "title": agent["title"], "enabled": agent["enabled"], "run": null, "status": null, "messages": [], "questions": [], "problem": null});
-    if let Some(run) = chat_run(db, name, &actor.name)? {
+    let mut out = json!({"agent": name, "title": null, "enabled": agent["enabled"], "run": null, "conversation": null, "status": null, "messages": [], "questions": [], "problem": null});
+    if let Some(run) = chat_run(db, actor, name, conversation)? {
         let detail = run_detail(db, actor, &run.id)?;
         out["run"] = json!(run.id);
+        out["conversation"] = out["run"].clone();
+        out["title"] = json!(chat_title(run.title, &run.task));
         for key in ["status", "messages", "problem", "log"] {
             out[key] = detail[key].clone();
         }
@@ -981,49 +1085,92 @@ fn chat(db: &Connection, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
     Ok(out)
 }
 
+fn managed_chat_write(db: &Connection, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
+    if actor.key {
+        return Err(err(403, "screen_only", "Sign in as a person to change a conversation"));
+    }
+    managed(db, actor, name)
+}
+
+fn chat_busy() -> ApiErr {
+    err(409, "busy", "It is still replying. Wait for its answer, or stop it.")
+}
+
+fn rename_chat(db: &Connection, actor: &Actor, name: &str, id: &str, b: &Map<String, Value>) -> Result<Value, ApiErr> {
+    managed_chat_write(db, actor, name)?;
+    db.transaction(|| -> Result<(), ApiErr> {
+        chat_run(db, actor, name, Some(id))?;
+        let title = b.get("title").and_then(Value::as_str).ok_or_else(|| field_err("required", "Enter a title", "title"))?;
+        let title = bounded(title.trim(), 120, "title")?;
+        db.execute("UPDATE _agent_runs SET title = ?2 WHERE id = ?1", params![id, Some(title).filter(|t| !t.is_empty())]).map_err(dberr)?;
+        audit(db, "_agent", name, &format!("rename chat (run {id})"));
+        Ok(())
+    }).map_err(dberr)??;
+    chats(db, actor, name)
+}
+
+fn hide_chat(db: &Connection, actor: &Actor, name: &str, id: &str) -> Result<Value, ApiErr> {
+    managed_chat_write(db, actor, name)?;
+    db.transaction(|| {
+        if chat_run(db, actor, name, Some(id))?.is_some_and(|run| ["queued", "running"].contains(&run.status.as_str())) {
+            return Err(chat_busy());
+        }
+        db.execute("UPDATE _agent_runs SET hidden_at = ?2 WHERE id = ?1", params![id, now()]).map_err(dberr)?;
+        audit(db, "_agent", name, &format!("remove chat from list (run {id})"));
+        Ok(())
+    }).map_err(dberr)??;
+    chats(db, actor, name)
+}
+
 /// The person says something. It continues their conversation, answers the
 /// question the employee is waiting on, or starts a new conversation.
 fn chat_say(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Result<Value, ApiErr> {
     let db = &app.db;
-    let agent = managed(db, actor, name)?;
-    if actor.key {
-        return Err(err(403, "screen_only", "A chat is between a signed-in person and the employee, not an API key"));
-    }
-    need_host()?;
-    if agent["enabled"] != true {
-        return Err(err(409, "paused", "This employee is paused"));
-    }
-    let said = bounded(text(b, "message").unwrap_or(""), 8000, "message")?;
-    if said.is_empty() {
-        return Err(field_err("required", "Write a message", "message"));
-    }
+    let agent = managed_chat_write(db, actor, name)?;
+    let conversation = b.get("conversation").filter(|v| !v.is_null()).map(|v| v.as_str().ok_or_else(|| missing("conversation"))).transpose()?;
     let fresh = b.get("new").and_then(Value::as_bool) == Some(true);
-    match chat_run(db, name, &actor.name)?.filter(|_| !fresh) {
-        Some(run) if run.status == "queued" || run.status == "running" => return Err(err(409, "busy", "It is still replying. Wait for its answer, or stop it.")),
-        Some(run) if run.status == "waiting" => {
-            // what the person says next is the answer it is waiting for
-            let open: Vec<String> = questions_of(db, &run.id)?.into_iter().filter(|q| q["answer"].is_null()).filter_map(|q| q["id"].as_str().map(String::from)).collect();
-            for q in open {
-                let mut reply = Map::new();
-                reply.insert("answer".into(), json!(said));
-                answer(db, actor, &q, &reply)?;
+    let response = db.transaction(|| {
+        let previous = if fresh && conversation.is_none() { None } else { chat_run(db, actor, name, conversation)? };
+        need_host()?;
+        if agent["enabled"] != true {
+            return Err(err(409, "paused", "This employee is paused"));
+        }
+        let said = bounded(text(b, "message").unwrap_or(""), 8000, "message")?;
+        if said.is_empty() {
+            return Err(field_err("required", "Write a message", "message"));
+        }
+        let id = match previous.filter(|_| !fresh) {
+            Some(run) if ["queued", "running"].contains(&run.status.as_str()) => return Err(chat_busy()),
+            Some(mut run) if run.status == "waiting" => {
+                // The answer goes to the tools as before and is also visible in the chat.
+                let open = questions_of(db, &run.id)?;
+                let reply = Map::from_iter([("answer".into(), json!(bounded(&said, 4000, "answer")?))]);
+                let at = unix_millis();
+                run.transcript.push(json!({"role": "user", "text": said, "at": crate::iso(at), "chat_answer": true}));
+                save_transcript(db, &run, Some(at as i64))?;
+                for q in open.iter().filter(|q| q["answer"].is_null()).filter_map(|q| q["id"].as_str()) {
+                    answer(db, actor, q, &reply)?;
+                }
+                run.id
             }
-        }
-        Some(mut run) if run.status == "done" => {
-            run.transcript.push(json!({"role": "user", "text": said}));
-            // the step limit is for one reply, not for the whole conversation
-            run.steps = 0;
-            save_transcript(db, &run)?;
-            db.execute("UPDATE _agent_runs SET status = 'queued', lease = 0, finished_at = NULL, result = NULL, problem = NULL WHERE id = ?1", params![run.id]).map_err(dberr)?;
-        }
-        _ => {
-            let id = queue_run(db, &agent, None, "chat", &said, None, &actor.name)?;
-            db.execute("UPDATE _agent_runs SET transcript = ?2 WHERE id = ?1", params![id, json!([{"role": "user", "text": said}]).to_string()]).map_err(dberr)?;
-            audit(db, "_agent", name, &format!("start chat (run {id})"));
-        }
-    }
+            Some(mut run) if run.status == "done" || conversation.is_some() => {
+                let at = unix_millis();
+                run.transcript.push(json!({"role": "user", "text": said, "at": crate::iso(at)}));
+                // The step limit is for one reply, and the session and usage stay with the run.
+                db.execute("UPDATE _agent_runs SET transcript = ?2, active = ?3, steps = 0, status = 'queued', lease = 0, finished_at = NULL, result = NULL, problem = NULL WHERE id = ?1",
+                    params![run.id, json!(run.transcript).to_string(), at as i64]).map_err(dberr)?;
+                run.id
+            }
+            _ => {
+                let id = queue_run(db, &agent, None, "chat", &said, None, &actor.name)?;
+                audit(db, "_agent", name, &format!("start chat (run {id})"));
+                id
+            }
+        };
+        chat(db, actor, name, Some(&id))
+    }).map_err(dberr)??;
     kick();
-    chat(db, actor, name)
+    Ok(response)
 }
 
 /// What an employee is told about a chat, on top of its usual instructions.
@@ -1042,14 +1189,14 @@ fn finish(db: &Connection, run: &Run, status: &str, result: Option<&str>, proble
     if training::practice_active() { return Ok(()); }
     let Some(agent) = employee(db, &run.agent)? else { return Ok(()) };
     let title = agent["title"].as_str().unwrap_or(&run.agent);
-    let manager = agent["manager"].as_str().unwrap_or("");
+    let recipient = run_recipient(&run.origin, &run.requested_by, agent["manager"].as_str().unwrap_or(""));
     let url = format!("#/Employees/{}/{}", run.agent, run.id);
     match status {
         // a person who handed over a task hears how it ended; routine jobs stay quiet when they go well
         "done" if run.origin == "task" && users::exists(db, &run.requested_by) =>
             push::enqueue(db, &run.requested_by, &format!("agent-run-{}", run.id), (&format!("{title} finished a task"), result.map(|r| clip(r, 300)).as_deref(), Some(&url)), None, None)?,
-        "failed" | "stopped" if !manager.is_empty() && problem != Some(STOPPED_BY_PERSON) =>
-            push::enqueue(db, manager, &format!("agent-run-{}", run.id), (&format!("{title} could not finish"), problem.map(|p| clip(p, 300)).as_deref(), Some(&url)), None, None)?,
+        "failed" | "stopped" if !recipient.is_empty() && problem != Some(STOPPED_BY_PERSON) =>
+            push::enqueue(db, recipient, &format!("agent-run-{}", run.id), (&format!("{title} could not finish"), problem.map(|p| clip(p, 300)).as_deref(), Some(&url)), None, None)?,
         _ => {}
     }
     Ok(())
@@ -1058,8 +1205,7 @@ fn finish(db: &Connection, run: &Run, status: &str, result: Option<&str>, proble
 const STOPPED_BY_PERSON: &str = "Stopped by a person";
 
 fn stop_run(db: &Connection, actor: &Actor, id: &str) -> Result<Value, ApiErr> {
-    let run = load_run(db, id)?.ok_or_else(|| missing("run"))?;
-    managed(db, actor, &run.agent).map_err(|_| missing("run"))?;
+    let run = managed_run(db, actor, id)?;
     if !["queued", "running", "waiting"].contains(&run.status.as_str()) {
         return Err(err(409, "already_ended", "This run has already ended"));
     }
@@ -1070,8 +1216,7 @@ fn stop_run(db: &Connection, actor: &Actor, id: &str) -> Result<Value, ApiErr> {
 
 /// A correction from the manager, kept as a lesson for next time.
 fn feedback(db: &Connection, actor: &Actor, id: &str, b: &Map<String, Value>) -> Result<Value, ApiErr> {
-    let run = load_run(db, id)?.ok_or_else(|| missing("run"))?;
-    managed(db, actor, &run.agent).map_err(|_| missing("run"))?;
+    let run = managed_run(db, actor, id)?;
     let lesson = add_memory(db, &run.agent, text(b, "subject").unwrap_or("Feedback from my manager"), text(b, "fact").or(text(b, "text")).unwrap_or(""), "feedback", Some(id), &actor.name)?;
     audit(db, "_agent", &run.agent, &format!("feedback on run {id}"));
     Ok(json!({"memory": lesson}))
@@ -1087,6 +1232,7 @@ fn question_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
     }))
 }
 const QUESTION_COLS: &str = "id,run,agent,manager,question,answer,asked_at,answered_at,answered_by";
+const QUESTION_RUN_VISIBLE: &str = "EXISTS (SELECT 1 FROM _agent_runs r WHERE r.id = _agent_questions.run AND (r.origin != 'chat' OR r.requested_by = ?2))";
 
 fn questions_of(db: &Connection, run: &str) -> Result<Vec<Value>, ApiErr> {
     let mut st = db.prepare(&format!("SELECT {QUESTION_COLS} FROM _agent_questions WHERE run = ?1 ORDER BY id")).map_err(dberr)?;
@@ -1094,10 +1240,10 @@ fn questions_of(db: &Connection, run: &str) -> Result<Vec<Value>, ApiErr> {
     rows.map(|r| r.map_err(dberr)).collect()
 }
 
-/// Questions the caller may answer: an employee's manager, or an admin.
+/// Questions on runs the caller can see.
 fn questions(db: &Connection, actor: &Actor, agent: Option<&str>, open_only: bool) -> Result<Vec<Value>, ApiErr> {
-    let mut st = db.prepare(&format!("SELECT {QUESTION_COLS} FROM _agent_questions WHERE (?1 = '' OR agent = ?1){} ORDER BY id DESC LIMIT 200", if open_only { " AND answer IS NULL" } else { "" })).map_err(dberr)?;
-    let rows: Vec<Value> = st.query_map(params![agent.unwrap_or("")], question_from).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+    let mut st = db.prepare(&format!("SELECT {QUESTION_COLS} FROM _agent_questions WHERE (?1 = '' OR agent = ?1) AND {QUESTION_RUN_VISIBLE}{} ORDER BY id DESC LIMIT 200", if open_only { " AND answer IS NULL" } else { "" })).map_err(dberr)?;
+    let rows: Vec<Value> = st.query_map(params![agent.unwrap_or(""), chat_person(actor)], question_from).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
     let mine: Vec<String> = employees(db, actor)?.iter().filter_map(|a| a["name"].as_str().map(String::from)).collect();
     Ok(rows.into_iter().filter(|q| mine.iter().any(|m| q["agent"] == m.as_str())).collect())
 }
@@ -1109,17 +1255,19 @@ fn ask(db: &Connection, cur: &Current, question: &str, call_id: Option<&str>) ->
         return Err("`question` is required: say what you need to know, with the choices if there are any".into());
     }
     let agent = employee(db, &cur.agent).map_err(|e| e.2)?.ok_or("no such employee")?;
-    let manager = agent["manager"].as_str().unwrap_or("");
+    let (origin, requested_by): (String, String) = db.query_row("SELECT origin, requested_by FROM _agent_runs WHERE id = ?1",
+        params![cur.run], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+    let recipient = run_recipient(&origin, &requested_by, agent["manager"].as_str().unwrap_or(""));
     let open: i64 = db.query_row("SELECT COUNT(*) FROM _agent_questions WHERE run = ?1 AND answer IS NULL", params![cur.run], |r| r.get(0)).map_err(|e| e.to_string())?;
     if open >= 3 {
         return Err("You already have questions waiting for your manager on this task. Stop and wait for the answers.".into());
     }
     let id = new_id();
     db.execute("INSERT INTO _agent_questions (id,run,agent,manager,question,call_id,asked_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        params![id, cur.run, cur.agent, manager, clip(question, 4000), call_id, now()]).map_err(|e| e.to_string())?;
+        params![id, cur.run, cur.agent, recipient, clip(question, 4000), call_id, now()]).map_err(|e| e.to_string())?;
     let title = format!("{} has a question", agent["title"].as_str().unwrap_or(&cur.agent));
     if training::practice_active() { return Ok(id); }
-    push::enqueue(db, manager, &format!("agent-question-{id}"), (&title, Some(&clip(question, 300)), Some(&format!("#/Employees/{}/{}", cur.agent, cur.run))), None, None).map_err(|e| e.2)?;
+    push::enqueue(db, recipient, &format!("agent-question-{id}"), (&title, Some(&clip(question, 300)), Some(&format!("#/Employees/{}/{}", cur.agent, cur.run))), None, None).map_err(|e| e.2)?;
     Ok(id)
 }
 
@@ -1140,7 +1288,8 @@ fn answer(db: &Connection, actor: &Actor, id: &str, b: &Map<String, Value>) -> R
     if actor.key {
         return Err(err(403, "screen_only", "A question is answered by a signed-in person, not with an API key"));
     }
-    let q = db.query_row(&format!("SELECT {QUESTION_COLS} FROM _agent_questions WHERE id = ?1"), params![id], question_from).optional().map_err(dberr)?.ok_or_else(|| missing("question"))?;
+    let q = db.query_row(&format!("SELECT {QUESTION_COLS} FROM _agent_questions WHERE id = ?1 AND {QUESTION_RUN_VISIBLE}"),
+        params![id, chat_person(actor)], question_from).optional().map_err(dberr)?.ok_or_else(|| missing("question"))?;
     let agent = q["agent"].as_str().unwrap_or("");
     managed(db, actor, agent).map_err(|_| missing("question"))?;
     if !q["answer"].is_null() {
@@ -1470,8 +1619,8 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         let answers: Vec<(String, String, String, Option<String>)> = st.query_map(params![run.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
         let mut prompt = String::new();
         // in a chat, what the person said last; otherwise the task
-        let latest = run.transcript.last().filter(|m| chatting && m["role"] == "user").and_then(|m| m["text"].as_str()).map(String::from);
-        if let Some(said) = &latest {
+        let latest = run.transcript.last().filter(|m| chatting && m["role"] == "user" && m["chat_answer"] != true).and_then(|m| m["text"].as_str());
+        if let Some(said) = latest {
             prompt.push_str(said);
         } else if run.session.is_none() || answers.is_empty() {
             prompt.push_str(&first_message(&run));
@@ -1502,7 +1651,9 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         run.transcript.insert(0, json!({"role": "system", "text": system}));
         // a chat starts with what the person said; a task with its brief
         if run.transcript.len() == 1 {
-            run.transcript.push(json!({"role": "user", "text": first_message(&run)}));
+            let mut message = json!({"role": "user", "text": first_message(&run)});
+            if run.origin == "chat" { message["at"] = json!(now()); }
+            run.transcript.push(message);
         }
     }
     // a restart in the middle of a step: say so instead of doing the calls again blindly
@@ -1512,7 +1663,7 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         run.transcript.push(json!({"role": "tool", "id": c["id"], "name": c["name"], "error": true,
             "text": "The server restarted while this call was running, so its result is unknown. Check what is there before doing it again."}));
     }
-    save_transcript(&app.db, &run)?;
+    save_transcript(&app.db, &run, None)?;
     let actor = bot_actor(&app.db, &run.agent).ok_or_else(|| missing("digital employee"))?;
     let tools = {
         let _acting = acting(&run.id, &run.agent);
@@ -1521,13 +1672,25 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
     };
     let tools: Vec<Value> = tools.into_iter().map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["inputSchema"]})).collect();
     let system = run.transcript.first().filter(|m| m["role"] == "system").and_then(|m| m["text"].as_str()).unwrap_or("").to_string();
-    let messages: Vec<&Value> = run.transcript.iter().filter(|m| m["role"] != "system").collect();
+    let messages: Vec<Value> = run.transcript.into_iter().filter(|m| m["role"] != "system" && m["chat_answer"] != true).map(|mut m| {
+        if let Some(fields) = m.as_object_mut() { fields.remove("at"); }
+        m
+    }).collect();
     Ok(Step::Chat { provider: p, request: json!({"system": system, "messages": messages, "tools": tools, "model": run.model, "max_tokens": 16000}) })
 }
 
-fn save_transcript(db: &Connection, run: &Run) -> Result<(), ApiErr> {
-    db.execute("UPDATE _agent_runs SET transcript = ?2, steps = ?3 WHERE id = ?1", params![run.id, json!(run.transcript).to_string(), run.steps]).map_err(dberr)?;
+fn save_transcript(db: &Connection, run: &Run, active: Option<i64>) -> Result<(), ApiErr> {
+    db.execute("UPDATE _agent_runs SET transcript = ?2, steps = ?3, active = COALESCE(?4, active) WHERE id = ?1",
+        params![run.id, json!(run.transcript).to_string(), run.steps, active]).map_err(dberr)?;
     Ok(())
+}
+
+fn save_reply(db: &Connection, run: &mut Run, mut turn: Value) -> Result<(), ApiErr> {
+    let active = (run.origin == "chat").then(unix_millis);
+    if let Some(at) = active { turn["at"] = json!(crate::iso(at)); }
+    run.transcript.push(turn);
+    run.steps += 1;
+    save_transcript(db, run, active.map(|at| at as i64))
 }
 
 fn reply_usage(p: &Value, reply: &Value) -> (i64, i64, i64) {
@@ -1580,9 +1743,7 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
         turn["raw"] = raw.clone();
         turn["raw_kind"] = reply["raw_kind"].clone();
     }
-    run.transcript.push(turn);
-    run.steps += 1;
-    save_transcript(&app.db, &run)?;
+    save_reply(&app.db, &mut run, turn)?;
     if calls.is_empty() {
         finish(&app.db, &run, "done", Some(&said), None)?;
         return Ok(false);
@@ -1637,7 +1798,7 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
             }
         }
         run.transcript.push(msg);
-        save_transcript(&app.db, &run)?;
+        save_transcript(&app.db, &run, None)?;
         if waiting && training::practice_active() { break; }
     }
     crate::set_ctx(&prev_actor, &prev_surface);
@@ -1663,7 +1824,7 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
             format!("; {tokens} of {limit} tokens used this month")
         } else { String::new() };
         last["text"] = json!(format!("{}\n[meter: step {} of {max}{month}]", last["text"].as_str().unwrap_or(""), run.steps));
-        save_transcript(&app.db, &run)?;
+        save_transcript(&app.db, &run, None)?;
     }
     Ok(true)
 }
@@ -1685,9 +1846,7 @@ pub fn record_delegate(app: &mut App, run_id: &str, outcome: Result<Value, Strin
     let p = provider(db, &run.provider)?.unwrap_or(Value::Null);
     add_usage(db, &run, &p, &reply)?;
     let said = reply["text"].as_str().unwrap_or("").to_string();
-    run.transcript.push(json!({"role": "assistant", "text": said}));
-    run.steps += 1;
-    save_transcript(db, &run)?;
+    save_reply(db, &mut run, json!({"role": "assistant", "text": said}))?;
     if let Some(s) = reply["session"].as_str().filter(|s| !s.is_empty()) {
         db.execute("UPDATE _agent_runs SET session = ?2 WHERE id = ?1", params![run.id, s]).map_err(dberr)?;
     }
@@ -1831,7 +1990,13 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
         ("PUT", ["employees", name]) => ok(put_employee(app, actor, name, &b()?)?),
         ("DELETE", ["employees", name]) => ok(delete_employee(app, actor, name)?),
         ("POST", ["employees", name, "runs"]) => Ok((201, start_run(app, actor, name, &b()?)?)),
-        ("GET", ["employees", name, "chat"]) => ok(chat(&app.db, actor, name)?),
+        ("GET", ["employees", name, "chats"]) => ok(chats(&app.db, actor, name)?),
+        ("PATCH", ["employees", name, "chats", id]) => ok(rename_chat(&app.db, actor, name, id, &b()?)?),
+        ("DELETE", ["employees", name, "chats", id]) => ok(hide_chat(&app.db, actor, name, id)?),
+        ("GET", ["employees", name, "chat"]) => {
+            let conversation = url::form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key == "conversation").map(|(_, id)| id);
+            ok(chat(&app.db, actor, name, conversation.as_deref())?)
+        }
         ("POST", ["employees", name, "chat"]) => ok(chat_say(app, actor, name, &b()?)?),
         ("POST", ["employees", name, "jobs"]) => Ok((201, put_job(app, actor, name, None, &b()?)?)),
         ("PUT", ["employees", name, "jobs", id]) => ok(put_job(app, actor, name, Some(id), &b()?)?),
@@ -1853,6 +2018,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
         }
         ("GET", ["runs"]) => ok(runs(&app.db, actor, query)?),
         ("GET", ["runs", id]) => ok(run_detail(&app.db, actor, id)?),
+        ("POST", ["runs", id, "retry"]) => Ok((201, retry_run(&app.db, actor, id)?)),
         ("POST", ["runs", id, "stop"]) => ok(stop_run(&app.db, actor, id)?),
         ("POST", ["runs", id, "feedback"]) => ok(feedback(&app.db, actor, id, &b()?)?),
         ("GET", ["questions"]) => ok(json!({"items": questions(&app.db, actor, None, !query.contains("all=1"))?})),

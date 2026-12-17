@@ -10,7 +10,7 @@ function setup(write) {
     if (method === 'GET' && path === '/agents/providers/model/models') return {models: []};
     return write(method, path, body);
   };
-  const context = vm.createContext({...dom, Option, api});
+  const context = vm.createContext({...dom, Option, api, meta: {}});
   vm.runInContext([
     "const catalogs={}, language='en', locale=undefined, me={actor:'manager'}, EMP_MODE={api:'API'}, ICONS={}; let uiId=0;",
     section('function uiText(', 'function languagePicker('),
@@ -56,28 +56,57 @@ test('uses numeric suffixes as versions only when version links are unavailable'
   assert.deepEqual(names(skillLatest(records.map(s=>({...s,replaces:null})))), names(records));
 });
 
+test('the Skills phone card shows the name, status and description and links to the record', () => {
+  const {employeeSkillsCard} = setup();
+  const record = skill('quote review', 'review-v2', 'PUBLISHED', 'Review quotes before sending them to customers.');
+  const view = employeeSkillsCard({skills:[record], skill_entity:'Agent Skill', skill_states:[{value:'PUBLISHED',label:'Ready to use'}]});
+  const card = view.querySelector('.table-phone-card-body');
+  const href = '#/Agent%20Skill/quote%20review';
+  assert.equal(card.tagName, 'A');
+  assert.equal(card.getAttribute('href'), href);
+  assert.equal(card.querySelector('.table-phone-card-title').textContent, record.name);
+  assert.equal(card.querySelector('.table-phone-card-meta').textContent, record.description);
+  assert.equal(card.querySelector('.table-phone-card-sub'), null);
+  const chip = card.querySelector('.chip');
+  assert.equal(chip.textContent, 'Ready to use');
+  assert.equal(chip.className, view.querySelector('table').querySelector('.chip').className);
+  assert.ok(chip.querySelector('.chip-dot'));
+
+  const row = view.querySelector('tbody').querySelector('tr');
+  assert.equal(row.dataset.focusItem, href);
+  const nameLink = row.querySelectorAll('a').find(link => link.textContent === record.name);
+  assert.equal(nameLink.getAttribute('href'), href);
+});
+
 test('the card pages by ten and resets both controls to page one', async () => {
   const {employeeSkillsCard} = setup();
   const skills = [...chain, ...Array.from({length:20}, (_,i) => linked(`item-${i}`,`item-${i}`,null))];
   const view = employeeSkillsCard({skills, skill_entity:'Skill', skill_states:['DRAFT','PUBLISHED','RETIRED'].map(value=>({value,label:value}))});
   const table = view.querySelector('table');
+  const phoneNames = () => view.querySelectorAll('.table-phone-card-title').map(title => title.textContent);
   const range = () => view.querySelector('.pager-range').textContent;
   const pagerButtons = () => view.querySelector('.pager').querySelectorAll('button');
   const buttons = view.querySelector('.segmented').querySelectorAll('button');
   const toggle = view.querySelector('.check');
   assert.match(range(), /1–10 of 21/);
+  assert.equal(phoneNames()[0], 'review-v3');
   await pagerButtons()[1].click();
   assert.match(range(), /11–20 of 21/);
+  assert.equal(phoneNames()[0], 'item-9');
   await pagerButtons()[1].click();
   assert.match(range(), /21–21 of 21/);
+  assert.deepEqual(phoneNames(), ['item-19']);
   toggle.checked=false;
   toggle.dispatch('change');
   assert.match(range(), /1–10 of 23/);
+  assert.deepEqual(phoneNames().slice(0,3), ['review','review-v2','review-v3']);
   await pagerButtons()[1].click();
   buttons[0].click();
   assert.match(range(), /1–10 of 24/);
+  assert.equal(phoneNames()[3], 'review-v4');
   buttons[3].click();
   assert.match(table.textContent, /No skills match this filter\./);
+  assert.deepEqual(phoneNames(), []);
   assert.equal(view.querySelector('table'), table);
   assert.equal(employeeSkillsCard({skills:[],skill_entity:'Skill',skill_states:[]}).querySelector('.segmented'), null);
 });

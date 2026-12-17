@@ -1,5 +1,16 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+  "next": {
+    "summary": "Merged and tested; included in the next release.",
+    "changes": [
+      "**Employee chat** keeps a history so you can reopen and continue a past conversation, rename it or remove it from your list.",
+      "**Chat visibility** is limited to the person who started the conversation, including when viewing employee run logs.",
+      "**Employee labels** can be customized with `app.labels.employee` and `app.labels.employees` in the workspace contract.",
+      "**Phone cards** show the key details and actions for digital employees, model providers and skills in compact lists.",
+      "**Retry** on a failed task or job run starts a new task with the same instructions and linked record. The original run stays in the history.",
+      "**Banners** wrap long messages and move actions onto a new line when space is tight."
+    ]
+  },
   "releases": [
     {
       "version": "0.0.20",

@@ -28,8 +28,12 @@ function dialogs(api) {
       return {label, hint, control, el: el('div', '', [el('label', '', label), control])};
     },
   };
-  const ctx = vm.createContext({api, ui, uiText: text => text, me: {actor: 'owner'}});
-  vm.runInContext(section('const EMP_MODE=', 'function employeeJobDialog(') + '\nempForm = form => form;', ctx);
+  const ctx = vm.createContext({api, ui, uiText: text => text, me: {actor: 'owner'}, meta: {}});
+  vm.runInContext([
+    section('function empLabel(', '// mcp-shared:end'),
+    section('const EMP_MODE=', 'function employeeJobDialog('),
+    'empForm = form => form;',
+  ].join('\n'), ctx);
   return ctx;
 }
 
@@ -171,7 +175,7 @@ test('the provider list and check show CLI sign-in details', async () => {
   const messages = [];
   const requests = [];
   const context = vm.createContext({
-    document, main, $, screen: {active: () => true}, can: () => true,
+    document, main, $, meta: {}, screen: {active: () => true}, can: () => true,
     async api(method, path) {
       requests.push([method, path]);
       return method === 'GET' ? overview : {ok: true, detail: {cli_sign_in: codexSignIn}};

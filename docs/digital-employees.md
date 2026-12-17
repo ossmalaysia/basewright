@@ -24,6 +24,20 @@ Everything is under **Account → Digital employees**. Admins see all of it. A m
 not an admin sees their own employees, hands over tasks, answers questions, gives feedback
 and edits memory.
 
+## Naming in the workspace
+
+Use [`app.labels`](spec.md#42-top-level) to choose what the workspace calls digital employees.
+
+```yaml
+app:
+  labels: { employee: workspace assistant, employees: Workspace assistants }
+```
+
+With these labels, the menu shows **Workspace assistants** and the add button says **Add workspace assistant**.
+Each label is optional. The workspace uses **Digital employee** and **Digital employees**
+as the localized defaults. Use single-line text of at most 40 characters with at least
+one non-whitespace character. The workspace displays custom labels as written.
+
 ## Model providers
 
 A provider has one of three modes.
@@ -145,10 +159,13 @@ work: queued tasks stay queued and a task that was mid-step is picked up again.
 
 ## Chat and onboarding
 
-Open an employee and choose **Chat**. Its manager, or an admin, talks to it the way you
-would brief a new member of staff. Each person has their own conversation with it; it
-keeps going until you press **New conversation**. A chat is the employee working as its
-own account, with the same roles, tools and limits as any task.
+Open an employee and choose **Chat**. Its manager or an admin can talk to the employee,
+which works through its own account with the same roles, tools and limits as any task.
+**New chat** starts a separate conversation. Your past conversations are listed by
+most recent activity. On a phone, open the list with **Chats**. Select a conversation
+to reopen and continue it, or use the controls next to it to rename or remove it from
+your list. Only the person who started a conversation can see it and answer its questions.
+Removing a conversation keeps its run for audit and cost history.
 
 You do not have to fill in jobs and skills by hand. Tell it what it is responsible for,
 and in the chat it can:
@@ -227,10 +244,15 @@ Employees themselves are refused.
 | `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
 | `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen) |
 | `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }` |
-| `GET /agents/employees/{name}/chat`, `POST` | Your conversation with it; say something with `{ "message": "…" }`, add `"new": true` to start again (screen only) |
+| `GET /agents/employees/{name}/chats` | List up to 100 of your conversations, most recent activity first |
+| `GET /agents/employees/{name}/chat?conversation={id}` | Open one of your conversations. Omit `conversation` for the most recent visible one. |
+| `POST /agents/employees/{name}/chat` | Send `{ "message": "…", "conversation": "…" }` to continue a conversation, or send `"new": true` to start one. Omit both to use the most recent visible conversation, starting a new one if there is no conversation or the last one failed or was stopped. Signed-in screen only. |
+| `PATCH /agents/employees/{name}/chats/{id}` | Rename one of your conversations with `{ "title": "…" }`. Use an empty title to restore the first message as its title. Returns the updated list. Signed-in screen only. |
+| `DELETE /agents/employees/{name}/chats/{id}` | Remove one of your conversations from the list and return the updated list. Queued or running conversations return `409`. The run stays in audit and cost history. Signed-in screen only. |
 | `POST /agents/employees/{name}/jobs`, `PUT …/jobs/{id}`, `DELETE` | Jobs (admin) |
 | `POST /agents/employees/{name}/memory`, `DELETE …/memory/{id}` | Memory |
-| `GET /agents/runs`, `GET /agents/runs/{id}` | Tasks and their logs |
+| `GET /agents/runs`, `GET /agents/runs/{id}` | Runs and their logs. Chat runs are visible only to the person who started them. |
+| `POST /agents/runs/{id}/retry` | Retry a failed task or job run as a new task with the same text and record link. Available to the employee's manager or a signed-in admin. Returns `201` with the new run's `id` and `status: "queued"`. Ineligible runs return `409`, and runs outside the caller's view return `404`. |
 | `POST /agents/runs/{id}/stop`, `POST …/feedback` | Stop a task, give feedback |
 | `GET /agents/questions`, `POST /agents/questions/{id}/answer` | Questions |
 
