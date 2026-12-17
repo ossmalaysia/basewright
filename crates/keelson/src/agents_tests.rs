@@ -60,12 +60,16 @@ impl Drop for Rig {
 }
 
 fn rig() -> Rig {
+    let dir = std::env::temp_dir().join(format!("keelson-agents-{}-{}", std::process::id(), keelson_core::new_id()));
+    rig_in(dir)
+}
+
+fn rig_in(dir: std::path::PathBuf) -> Rig {
     let (db, contract) = crate::test_support::open(CONTRACT);
     users::ensure(&db).unwrap();
     for (name, role) in [("root", "owner"), ("jazz", "use"), ("mei", "use")] {
         db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, ?2, '', '', 1, '')", params![name, role]).unwrap();
     }
-    let dir = std::env::temp_dir().join(format!("keelson-agents-{}-{}", std::process::id(), keelson_core::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mgr = Manager::new(&dir.join("contract.yaml").to_string_lossy(), &dir.join("keelson.db").to_string_lossy());
     agents::set_host(Some(Arc::new(mgr.clone())));
@@ -630,6 +634,51 @@ fn claude_code_and_codex_get_only_keelson_and_their_output_is_read() {
     let failed = run_of(&mut r, &third);
     assert_eq!(failed["status"], "failed");
     assert!(failed["problem"].as_str().unwrap().contains("is not installed on this server"));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_code_gets_absolute_run_paths_with_a_relative_data_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = rig_in(format!(".keelson-agents-{}", keelson_core::new_id()).into());
+    let claude = std::path::absolute(r.dir.join("claude")).unwrap();
+    std::fs::write(&claude, r#"#!/bin/sh
+set -e
+pwd -P > "$0.cwd"
+printf '%s\n' "$@" > "$0.args"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --mcp-config|--system-prompt-file)
+            if [ ! -f "$2" ]; then echo "$1 file not found: $2" >&2; exit 1; fi
+            shift
+            ;;
+    esac
+    shift
+done
+echo '{"type":"result","result":"Hello.","session_id":"s-1"}'
+"#).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.mgr.set_command("claude_code", claude.to_str().unwrap());
+    r.mgr.set_local_url("http://127.0.0.1:8765");
+    hire(&mut r, "claude_code", json!({}));
+
+    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Hello"}));
+    let run = chat["run"].as_str().unwrap();
+    let dir = agent_server::run_dir(&r.mgr, run);
+    assert!(dir.is_relative());
+    assert_eq!(r.mgr.work(&mut r.app, None).unwrap(), 1);
+    let done = run_of(&mut r, run);
+    assert_eq!(done["result"], "Hello.", "{done}");
+
+    let cwd = std::fs::read_to_string(claude.with_extension("cwd")).unwrap();
+    assert_eq!(std::path::Path::new(cwd.trim_end()), std::fs::canonicalize(&dir).unwrap());
+    let args = std::fs::read_to_string(claude.with_extension("args")).unwrap();
+    let lines: Vec<_> = args.lines().collect();
+    let dir = std::path::absolute(dir).unwrap();
+    for (flag, file) in [("--mcp-config", "mcp.json"), ("--system-prompt-file", "system.txt")] {
+        let path = lines.windows(2).find(|pair| pair[0] == flag).unwrap()[1];
+        assert_eq!(std::path::Path::new(path), dir.join(file));
+    }
 }
 
 #[test]

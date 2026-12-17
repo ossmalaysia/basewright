@@ -121,6 +121,7 @@ impl Manager {
         // and a later answer from the manager resumes the same session from it
         let dir = self.0.dir.join("runs").join(run);
         remote_access::ensure_dir(&dir)?;
+        let dir = std::path::absolute(dir).map_err(|e| format!("cannot resolve run directory: {e}"))?;
         let token = job["token"].as_str().unwrap_or("");
         let model = job["model"].as_str().unwrap_or("");
         let session = job["session"].as_str().filter(|s| !s.is_empty());
