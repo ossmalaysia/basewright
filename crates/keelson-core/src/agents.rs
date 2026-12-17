@@ -145,6 +145,9 @@ pub trait Host: Send + Sync {
     fn models(&self, _provider: &Value) -> Result<Value, String> {
         Ok(json!({"models": [], "source": "none"}))
     }
+    /// The last default reported by Claude Code for this provider.
+    fn detected_model(&self, _provider: &str) -> Option<String> { None }
+    fn clear_detected_model(&self, _provider: &str) -> Result<(), String> { Ok(()) }
     fn invalidate_models(&self, _provider: &str) {}
     /// Which command lines this server can run: `{claude_code, codex}`.
     fn commands(&self) -> Value;
@@ -331,6 +334,9 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
         }
         _ => {}
     }
+    if old.as_ref().is_some_and(|p| p["mode"] != mode.as_str()) {
+        host.clear_detected_model(name).map_err(|e| err(500, "state_unwritable", e))?;
+    }
     let changed = app.db.execute(
         "UPDATE _model_providers SET title=?2, mode=?3, kind=?4, base_url=?5, model=?6, price_in=?7, price_out=?8, enabled=?9 WHERE name=?1",
         params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64]).map_err(dberr)?;
@@ -352,10 +358,14 @@ fn delete_provider(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr
     if used > 0 {
         return Err(err(409, "in_use", format!("{used} digital employee{} use this provider. Move them to another one first.", if used == 1 { "" } else { "s" })));
     }
+    let host = host();
+    if let Some(h) = host.as_deref() {
+        h.clear_detected_model(name).map_err(|e| err(500, "state_unwritable", e))?;
+    }
     if app.db.execute("DELETE FROM _model_providers WHERE name = ?1", params![name]).map_err(dberr)? == 0 {
         return Err(missing("model provider"));
     }
-    if let Some(h) = host() {
+    if let Some(h) = host {
         let _ = h.set_secret(name, None);
         h.invalidate_models(name);
     }
@@ -378,11 +388,26 @@ fn provider_models(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr
         return Err(err(403, "forbidden", "Only admins and digital employee managers can list models"));
     }
     let p = provider(&app.db, name)?.ok_or_else(|| missing("model provider"))?;
-    Ok(match host().map(|h| h.models(&p)) {
+    let host = host();
+    let mut result = match host.as_deref().map(|h| h.models(&p)) {
         Some(Ok(v)) => v,
         Some(Err(e)) => json!({"models": [], "source": "none", "error": e}),
         None => json!({"models": [], "source": "none"}),
-    })
+    };
+    if result.get("default").is_none() {
+        result["default"] = json!(effective_default_model(&p, host.as_deref()));
+    }
+    Ok(result)
+}
+
+pub fn effective_default_model(provider: &Value, host: Option<&dyn Host>) -> Option<String> {
+    if let Some(model) = provider["model"].as_str().filter(|m| !m.is_empty()) {
+        return Some(model.to_string());
+    }
+    if provider["mode"] == "claude_code" {
+        return host?.detected_model(provider["name"].as_str()?);
+    }
+    None
 }
 
 // ---- employees -----------------------------------------------------------

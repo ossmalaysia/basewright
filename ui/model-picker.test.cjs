@@ -80,6 +80,38 @@ test('employee suggestions follow the provider and a typed model is saved', asyn
   assert.equal(requests[3].body.provider, 'third');
 });
 
+test('the empty employee model shows the selected provider’s default', async () => {
+  const ctx = dialogs(async (_, path) => ({
+    models: [],
+    default: path.endsWith('/first/models') ? 'x' : path.endsWith('/second/models') ? 'y' : null,
+  }));
+  const dialog = ctx.employeeDialog(overview);
+  const model = field(dialog, 'Model');
+  const provider = field(dialog, 'Model provider').control;
+  const hint = model.hint[1];
+  await new Promise(setImmediate);
+  assert.equal(model.control.value, '');
+  assert.equal(model.hint[0], 'Pick from the list or type a model id');
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, ' · Default: x');
+
+  model.control.value = 'custom';
+  model.control.oninput();
+  assert.equal(hint.hidden, true);
+  provider.value = 'second';
+  await provider.onchange();
+  assert.equal(hint.hidden, true);
+  model.control.value = '';
+  model.control.oninput();
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, ' · Default: y');
+
+  provider.value = 'third';
+  await provider.onchange();
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, ' · Default: the provider’s model');
+});
+
 test('provider suggestions load only when editing a saved provider', async () => {
   const requests = [];
   const ctx = dialogs(async (method, path) => {

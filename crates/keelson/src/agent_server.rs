@@ -18,7 +18,8 @@ use keelson_core::App;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,9 @@ use std::time::{Duration, Instant};
 const CHAT_TIMEOUT: Duration = Duration::from_secs(300);
 /// A command line may work on one task this long.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
+const CLAUDE_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_MODEL_UNREADABLE: &str = "Could not read the default model.";
+const DEFAULT_MODEL_UNWRITABLE: &str = "Could not save the default model.";
 /// The runner looks for due jobs this often when nothing wakes it.
 pub const POLL: Duration = Duration::from_secs(10);
 const ANTHROPIC_VERSION: &str = "2026-10-21";
@@ -35,7 +39,7 @@ const MODELS_TTL: Duration = Duration::from_secs(600);
 struct CachedModels {
     provider: Value,
     until: Instant,
-    result: Result<Value, String>,
+    result: Value,
 }
 
 struct Inner {
@@ -44,6 +48,7 @@ struct Inner {
     local_url: Mutex<String>,
     wake: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     secrets: Mutex<()>,
+    model_defaults: Mutex<()>,
     models: Mutex<HashMap<String, Arc<Mutex<Option<CachedModels>>>>>,
     /// Stand-in addresses for tests of the command-line modes.
     commands: Mutex<Map<String, Value>>,
@@ -59,7 +64,7 @@ fn clip(s: &str, max: usize) -> String {
 impl Manager {
     pub fn new(contract: &str, db: &str) -> Manager {
         let data = remote_access::Paths::for_server(contract, db).dir;
-        Manager(Arc::new(Inner { dir: data.join("agents"), local_url: Mutex::default(), wake: Mutex::default(), secrets: Mutex::default(), models: Mutex::default(), commands: Mutex::default() }))
+        Manager(Arc::new(Inner { dir: data.join("agents"), local_url: Mutex::default(), wake: Mutex::default(), secrets: Mutex::default(), model_defaults: Mutex::default(), models: Mutex::default(), commands: Mutex::default() }))
     }
 
     pub fn set_local_url(&self, url: &str) {
@@ -92,6 +97,32 @@ impl Manager {
 
     fn secret(&self, provider: &str) -> Option<String> {
         self.read_secrets().get(provider).and_then(Value::as_str).map(String::from)
+    }
+
+    fn model_defaults_path(&self) -> PathBuf {
+        self.0.dir.join("model-defaults.json")
+    }
+
+    fn read_model_defaults(&self) -> Result<HashMap<String, String>, String> {
+        match std::fs::read_to_string(self.model_defaults_path()) {
+            Ok(text) => serde_json::from_str(&text).map_err(|_| DEFAULT_MODEL_UNREADABLE.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(_) => Err(DEFAULT_MODEL_UNREADABLE.into()),
+        }
+    }
+
+    fn set_detected_model(&self, provider: &str, model: Option<&str>) -> Result<(), String> {
+        let _one = self.0.model_defaults.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut defaults = self.read_model_defaults()?;
+        if defaults.get(provider).map(String::as_str) == model {
+            return Ok(());
+        }
+        match model {
+            Some(model) => defaults.insert(provider.to_string(), model.to_string()),
+            None => defaults.remove(provider),
+        };
+        remote_access::write_private(&self.model_defaults_path(), &json!(defaults).to_string())
+            .map_err(|_| DEFAULT_MODEL_UNWRITABLE.into())
     }
 
     /// Never show a key, whatever a provider or a command line echoes back.
@@ -159,8 +190,7 @@ impl Manager {
         let model = job["model"].as_str().unwrap_or("");
         let session = job["session"].as_str().filter(|s| !s.is_empty());
         let key = self.secret(name);
-        let mut cmd = std::process::Command::new(self.command(mode));
-        cmd.current_dir(&dir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut cmd = piped_command(&self.command(mode), &dir);
         let mut cleanup = vec![];
         let input = if mode == "codex" {
             for (k, v) in codex_config(&url) {
@@ -185,17 +215,13 @@ impl Manager {
             let (config, system) = (dir.join("mcp.json"), dir.join("system.txt"));
             remote_access::write_private(&config, &claude_mcp_config(&url, token).to_string())?;
             remote_access::write_private(&system, job["system"].as_str().unwrap_or(""))?;
-            cmd.args(["-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config"]).arg(&config)
-                // none of its own tools (no shell, no files, no web): only Keelson's
-                .args(["--tools", "", "--allowedTools", "mcp__keelson", "--system-prompt-file"]).arg(&system);
+            configure_claude(&mut cmd, &config, &system, key.as_deref());
+            cmd.args(["--allowedTools", "mcp__keelson"]);
             if !model.is_empty() {
                 cmd.arg("--model").arg(model);
             }
             if let Some(s) = session {
                 cmd.arg("--resume").arg(s);
-            }
-            if let Some(k) = &key {
-                cmd.env("ANTHROPIC_API_KEY", k);
             }
             cleanup.push(config);
             job["prompt"].as_str().unwrap_or("").to_string()
@@ -289,13 +315,35 @@ impl agents::Host for Manager {
             let reply = self.chat(provider, &request)?;
             return Ok(json!({"model": provider["model"], "said": clip(reply["text"].as_str().unwrap_or(""), 80)}));
         }
-        // the command line is there; whether it is signed in shows on its first task
+        let name = provider["name"].as_str().unwrap_or("");
+        let key = self.secret(name);
+        let key = key.as_deref().filter(|k| !k.is_empty());
         let program = self.command(mode);
-        let out = std::process::Command::new(&program).arg("--version").output().map_err(|_| format!("`{program}` is not installed on this server, or not on the server's PATH"))?;
+        let out = Command::new(&program).arg("--version").output()
+            .map_err(|_| Self::scrub(key, &format!("`{program}` is not installed on this server, or not on the server's PATH")))?;
         if !out.status.success() {
-            return Err(format!("`{program} --version` failed on this server"));
+            return Err(Self::scrub(key, &format!("`{program} --version` failed on this server")));
         }
-        Ok(json!({"command": program, "version": clip(String::from_utf8_lossy(&out.stdout).trim(), 80), "signed_in": self.has_secret(provider["name"].as_str().unwrap_or("")).then_some("with the saved key")}))
+        let mut detail = json!({
+            "command": Self::scrub(key, &program),
+            "version": clip(&Self::scrub(key, String::from_utf8_lossy(&out.stdout).trim()), 80),
+            "signed_in": key.map(|_| "with the saved key"),
+        });
+        if mode == "claude_code" {
+            detail["default_model"] = Value::Null;
+            match probe_claude_model(&program, key) {
+                Some(model) => {
+                    detail["default_model"] = json!(model);
+                    if self.set_detected_model(name, Some(&model)).is_ok() {
+                        self.invalidate_models(name);
+                    } else {
+                        detail["note"] = json!(DEFAULT_MODEL_UNWRITABLE);
+                    }
+                }
+                None => detail["note"] = json!(DEFAULT_MODEL_UNREADABLE),
+            }
+        }
+        Ok(detail)
     }
 
     fn models(&self, provider: &Value) -> Result<Value, String> {
@@ -304,11 +352,21 @@ impl agents::Host for Manager {
             .entry(name.into()).or_default().clone();
         let mut entry = entry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(cached) = entry.as_ref().filter(|c| c.until > Instant::now() && c.provider == *provider) {
-            return cached.result.clone();
+            return Ok(cached.result.clone());
         }
-        let result = self.list_models(provider, name);
+        let mut result = self.list_models(provider, name)
+            .unwrap_or_else(|error| json!({"models": [], "source": "none", "error": error}));
+        result["default"] = json!(agents::effective_default_model(provider, Some(self)));
         *entry = Some(CachedModels { provider: provider.clone(), until: Instant::now() + MODELS_TTL, result: result.clone() });
-        result
+        Ok(result)
+    }
+
+    fn detected_model(&self, provider: &str) -> Option<String> {
+        self.read_model_defaults().ok()?.remove(provider)
+    }
+
+    fn clear_detected_model(&self, provider: &str) -> Result<(), String> {
+        self.set_detected_model(provider, None)
     }
 
     fn invalidate_models(&self, provider: &str) {
@@ -549,6 +607,46 @@ fn openai_chat(base: &str, key: Option<&str>, request: &Value) -> Result<Value, 
 
 // ---- the command lines ------------------------------------------------------
 
+fn piped_command(program: &str, dir: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd
+}
+
+fn configure_claude(cmd: &mut Command, config: &Path, system: &Path, key: Option<&str>) {
+    cmd.args(["-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config"]).arg(config)
+        .args(["--tools", "", "--system-prompt-file"]).arg(system);
+    if let Some(key) = key {
+        cmd.env("ANTHROPIC_API_KEY", key);
+    }
+}
+
+fn probe_claude_model(program: &str, key: Option<&str>) -> Option<String> {
+    let dir = std::path::absolute(std::env::temp_dir()).ok()?
+        .join(format!("keelson-claude-check-{}", keelson_core::new_id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir).ok()?;
+    let model = (|| {
+        let (config, system) = (dir.join("mcp.json"), dir.join("system.txt"));
+        remote_access::write_private(&config, r#"{"mcpServers":{}}"#).ok()?;
+        remote_access::write_private(&system, "Reply ok.").ok()?;
+        let mut cmd = piped_command(program, &dir);
+        configure_claude(&mut cmd, &config, &system, key);
+        let (stdout, _, ok) = run_command(cmd, "reply ok", CLAUDE_CHECK_TIMEOUT).ok()?;
+        if !ok {
+            return None;
+        }
+        parse_claude_model(&stdout).filter(|model| !key.is_some_and(|key| model.contains(key)))
+    })();
+    let _ = std::fs::remove_dir_all(dir);
+    model
+}
+
 /// Claude Code's only MCP server for the run: Keelson, as the employee.
 pub(crate) fn claude_mcp_config(url: &str, token: &str) -> Value {
     json!({"mcpServers": {"keelson": {"type": "http", "url": format!("{url}/mcp"), "headers": {"Authorization": format!("Bearer {token}")}}}})
@@ -565,10 +663,27 @@ pub(crate) fn codex_config(url: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// `claude -p --output-format json` prints one object. An empty error means
-/// there was nothing to read.
+/// `claude -p --output-format json` prints one object.
+fn claude_result(stdout: &str) -> Option<Value> {
+    stdout.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok().filter(|v| v["type"] == "result"))
+        .or_else(|| serde_json::from_str(stdout.trim()).ok())
+}
+
+pub(crate) fn parse_claude_model(stdout: &str) -> Option<String> {
+    let result = claude_result(stdout)?;
+    if result["is_error"] == true {
+        return None;
+    }
+    let used = result["modelUsage"].as_object().and_then(|models| models.iter()
+        .filter(|(id, _)| !id.trim().is_empty())
+        .max_by_key(|(_, usage)| usage["outputTokens"].as_u64().unwrap_or(0))
+        .map(|(id, _)| id.as_str()));
+    used.or_else(|| result["model"].as_str().filter(|id| !id.trim().is_empty())).map(String::from)
+}
+
+/// An empty error means there was nothing to read.
 pub(crate) fn parse_claude(stdout: &str) -> Result<Value, String> {
-    let v: Value = stdout.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok().filter(|v| v["type"] == "result")).or_else(|| serde_json::from_str(stdout.trim()).ok()).ok_or_else(String::new)?;
+    let v = claude_result(stdout).ok_or_else(String::new)?;
     let said = v["result"].as_str().unwrap_or("").to_string();
     if v["is_error"] == true {
         return Err(format!("Claude Code could not do the task: {}", clip(&said, 400)));

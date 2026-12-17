@@ -177,7 +177,7 @@ fn model_suggestions_are_for_admins_and_employee_managers() {
     let mut admin_key = root();
     admin_key.key = true;
     for actor in [root(), admin_key, jazz()] {
-        assert_eq!(ok(&mut r, &actor, "GET", path, Value::Null), json!({"models": [], "source": "none"}));
+        assert_eq!(ok(&mut r, &actor, "GET", path, Value::Null), json!({"models": [], "source": "none", "default": "claude-opus-5-5"}));
     }
     ok(&mut r, &root(), "PUT", "agents/providers/claude", json!({"mode": "claude_code"}));
     assert_eq!(ok(&mut r, &jazz(), "GET", "agents/providers/claude/models", Value::Null), json!({
@@ -185,15 +185,15 @@ fn model_suggestions_are_for_admins_and_employee_managers() {
             {"id": "claude-opus-5-5", "label": "claude-opus-5-5"},
             {"id": "claude-sonnet-5-5", "label": "claude-sonnet-5-5"},
             {"id": "claude-haiku-5-5", "label": "claude-haiku-5-5"}
-        ], "source": "none"
+        ], "source": "none", "default": null
     }));
     assert_eq!(call(&mut r, &jazz(), "GET", "agents/providers/missing/models", Value::Null).unwrap_err().0, 404);
     ok(&mut r, &root(), "PUT", "agents/providers/no-key", json!({"kind": "anthropic", "model": "custom"}));
     assert_eq!(ok(&mut r, &jazz(), "GET", "agents/providers/no-key/models", Value::Null), json!({
-        "models": [], "source": "none", "error": "This provider has no API key saved."
+        "models": [], "source": "none", "default": "custom", "error": "This provider has no API key saved."
     }));
     agents::set_host(None);
-    assert_eq!(ok(&mut r, &jazz(), "GET", path, Value::Null), json!({"models": [], "source": "none"}));
+    assert_eq!(ok(&mut r, &jazz(), "GET", path, Value::Null), json!({"models": [], "source": "none", "default": "claude-opus-5-5"}));
 }
 
 #[test]
@@ -598,17 +598,17 @@ fn provider_model_lists_are_cached_and_fail_quietly() {
     let provider = "agents/providers/main";
     let path = "agents/providers/main/models";
     ok(&mut r, &root(), "PUT", provider, json!({"kind": "openai", "base_url": format!("{base}/v1"), "model": "m", "api_key": "sk-old"}));
-    let models = json!({"models": [{"id": "a", "label": "a"}], "source": "provider"});
+    let models = json!({"models": [{"id": "a", "label": "a"}], "source": "provider", "default": "m"});
     for _ in 0..2 {
         assert_eq!(ok(&mut r, &root(), "GET", path, Value::Null), models);
     }
     assert_eq!(seen.lock().unwrap().len(), 1);
     ok(&mut r, &root(), "PUT", provider, json!({"api_key": "sk-new"}));
     let missing = ok(&mut r, &root(), "GET", path, Value::Null);
-    assert_eq!(missing, json!({"models": [], "source": "none", "error": "The provider has no model list endpoint."}));
+    assert_eq!(missing, json!({"models": [], "source": "none", "default": "m", "error": "The provider has no model list endpoint."}));
     assert!(!missing.to_string().contains("sk-new"));
     ok(&mut r, &root(), "PUT", provider, json!({}));
-    assert_eq!(ok(&mut r, &root(), "GET", path, Value::Null), json!({"models": [], "source": "none", "error": "The provider returned an invalid model list."}));
+    assert_eq!(ok(&mut r, &root(), "GET", path, Value::Null), json!({"models": [], "source": "none", "default": "m", "error": "The provider returned an invalid model list."}));
     ok(&mut r, &root(), "DELETE", provider, Value::Null);
     assert_eq!(call(&mut r, &root(), "GET", path, Value::Null).unwrap_err().0, 404);
     let seen = seen.lock().unwrap();
@@ -628,7 +628,7 @@ fn anthropic_model_requests_send_the_cursor_and_scrub_echoed_keys() {
     ]);
     ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"base_url": base, "model": "first", "api_key": "sk-test-123"}));
     let models = ok(&mut r, &root(), "GET", "agents/providers/main/models", Value::Null);
-    assert_eq!(models, json!({"models": [{"id": "first", "label": "First ([key])"}, {"id": "second", "label": "second"}], "source": "provider"}));
+    assert_eq!(models, json!({"models": [{"id": "first", "label": "First ([key])"}, {"id": "second", "label": "second"}], "source": "provider", "default": "first"}));
     let seen = seen.lock().unwrap();
     assert_eq!(seen.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["/v1/models", "/v1/models?after_id=first"]);
     for (_, headers, _) in seen.iter() {
@@ -684,6 +684,121 @@ fn the_runner_works_a_task_against_each_kind_of_api() {
     assert_eq!(checked["ok"], false);
     let said = checked["error"].as_str().unwrap();
     assert!(said.contains("refused the key (401)") && said.contains("[key]") && !said.contains("sk-other-456"), "{said}");
+}
+
+#[test]
+fn claude_code_model_usage_identifies_the_default() {
+    let parse = agent_server::parse_claude_model;
+    assert_eq!(parse(r#"{"modelUsage":{"claude-test-1":{"outputTokens":12},"claude-test-2":{"outputTokens":2}},"model":"fallback"}"#).as_deref(), Some("claude-test-1"));
+    assert_eq!(parse(r#"{"modelUsage":{"claude-test-1":{}},"model":"fallback"}"#).as_deref(), Some("claude-test-1"));
+    assert_eq!(parse(r#"{"modelUsage":{},"model":"fallback"}"#).as_deref(), Some("fallback"));
+    assert_eq!(parse(r#"{"model":"fallback"}"#).as_deref(), Some("fallback"));
+    for output in ["", "no JSON", "{}", r#"{"model":"","modelUsage":{}}"#, r#"{"is_error":true,"model":"fallback"}"#] {
+        assert_eq!(parse(output), None);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_code_default_is_detected_on_check_and_persisted_per_provider() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = rig();
+    let claude = r.dir.join("claude");
+    std::fs::write(&claude, r#"#!/bin/sh
+if [ "$1" = '--version' ]; then
+    echo version >> "$0.calls"
+    echo 'Claude Code 1.0'
+    exit 0
+fi
+echo probe >> "$0.calls"
+printf '%s\n' "$@" > "$0.args"
+printf '%s' "$PWD" > "$0.cwd"
+printf '%s' "$ANTHROPIC_API_KEY" > "$0.key"
+cat > "$0.stdin"
+test "$6" -ef mcp.json && test "${10}" -ef system.txt || exit 1
+cp "$6" "$0.mcp" && cp "${10}" "$0.system" || exit 1
+if [ -f "$0.fail" ]; then
+    printf '%s\n' "$ANTHROPIC_API_KEY" >&2
+    exit 1
+fi
+echo '{"type":"result","result":"ok","modelUsage":{"claude-test-1":{"outputTokens":1}}}'
+"#).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.mgr.set_command("claude_code", claude.to_str().unwrap());
+    let file = |ext| claude.with_extension(ext);
+    let read = |ext| std::fs::read_to_string(file(ext)).unwrap();
+    let provider = "agents/providers/main";
+    let models = "agents/providers/main/models";
+    let check = "agents/providers/main/check";
+    let default = |r: &mut Rig| ok(r, &root(), "GET", models, Value::Null)["default"].clone();
+    let restart = |r: &mut Rig| {
+        r.mgr = Manager::new(r.dir.join("contract.yaml").to_str().unwrap(), r.dir.join("keelson.db").to_str().unwrap());
+        r.mgr.set_command("claude_code", claude.to_str().unwrap());
+        agents::set_host(Some(Arc::new(r.mgr.clone())));
+    };
+
+    ok(&mut r, &root(), "PUT", provider, json!({"mode": "claude_code", "api_key": "sk-check-123"}));
+    assert_eq!(default(&mut r), Value::Null);
+    assert_eq!(call(&mut r, &jazz(), "POST", check, Value::Null).unwrap_err().0, 403);
+    assert!(!file("calls").exists());
+    let checked = ok(&mut r, &root(), "POST", check, Value::Null);
+    assert_eq!(checked["ok"], true);
+    assert_eq!(checked["detail"]["default_model"], "claude-test-1");
+    assert_eq!(default(&mut r), "claude-test-1");
+    assert_eq!(read("calls"), "version\nprobe\n");
+    assert_eq!(read("key"), "sk-check-123");
+    assert_eq!(read("stdin"), "reply ok");
+    assert_eq!(read("system"), "Reply ok.");
+    assert_eq!(serde_json::from_str::<Value>(&read("mcp")).unwrap(), json!({"mcpServers": {}}));
+    let args = read("args");
+    let args: Vec<_> = args.lines().collect();
+    assert_eq!(args[..5], ["-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config"]);
+    assert_eq!(args[6..9], ["--tools", "", "--system-prompt-file"]);
+    assert_eq!(args.len(), 10);
+    let cwd = std::path::PathBuf::from(read("cwd"));
+    assert!(cwd.is_absolute());
+    for path in [args[5], args[9]] {
+        let path = std::path::Path::new(path);
+        assert!(path.is_absolute());
+        assert!(!path.exists());
+    }
+    assert!(!cwd.exists());
+    let permissions = std::fs::metadata(r.dir.join("agents/model-defaults.json")).unwrap().permissions();
+    assert_eq!(permissions.mode() & 0o077, 0);
+
+    std::fs::write(file("fail"), "").unwrap();
+    let failed = ok(&mut r, &root(), "POST", check, Value::Null);
+    assert_eq!(failed["ok"], true);
+    assert_eq!(failed["detail"]["note"], "Could not read the default model.");
+    assert!(!failed.to_string().contains("sk-check-123"));
+    assert_eq!(default(&mut r), "claude-test-1");
+    std::fs::remove_file(file("fail")).unwrap();
+
+    ok(&mut r, &root(), "PUT", provider, json!({"model": "configured"}));
+    assert_eq!(default(&mut r), "configured");
+    ok(&mut r, &root(), "PUT", provider, json!({"model": ""}));
+    let other = "agents/providers/other";
+    ok(&mut r, &root(), "PUT", other, json!({"mode": "claude_code"}));
+    assert_eq!(ok(&mut r, &root(), "GET", "agents/providers/other/models", Value::Null)["default"], Value::Null);
+
+    restart(&mut r);
+    assert_eq!(default(&mut r), "claude-test-1");
+    ok(&mut r, &root(), "PUT", provider, json!({"mode": "codex"}));
+    assert_eq!(default(&mut r), Value::Null);
+    ok(&mut r, &root(), "PUT", provider, json!({"mode": "claude_code"}));
+    assert_eq!(default(&mut r), Value::Null);
+    ok(&mut r, &root(), "POST", check, Value::Null);
+    assert_eq!(default(&mut r), "claude-test-1");
+    ok(&mut r, &root(), "DELETE", provider, Value::Null);
+    restart(&mut r);
+    ok(&mut r, &root(), "PUT", provider, json!({"mode": "claude_code"}));
+    assert_eq!(default(&mut r), Value::Null);
+
+    // An existing API row can lack a model even though the save route requires it.
+    ok(&mut r, &root(), "PUT", "agents/providers/api", json!({"mode": "api", "model": "configured"}));
+    r.app.db.execute("UPDATE _model_providers SET model = '' WHERE name = 'api'", params![]).unwrap();
+    let api_models = ok(&mut r, &root(), "GET", "agents/providers/api/models", Value::Null);
+    assert_eq!(api_models.get("default"), Some(&Value::Null));
 }
 
 #[cfg(unix)]
