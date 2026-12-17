@@ -423,6 +423,16 @@ See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
 
 ## Licence
 
-[Apache-2.0](LICENSE). Copyright 2026 Anchor Sprint Sdn Bhd.
+[Functional Source License 1.1, Apache 2.0 future licence](LICENSE)
+(FSL-1.1-ALv2). Copyright 2026 Anchor Sprint Sdn Bhd.
+
+In short: you may use, change and self-host Keelson for free, for your own
+business and when you set it up for a client. You may not offer Keelson, or a
+product built mainly from it, as a competing commercial service, such as a
+hosted Keelson. Two years after each version is released, that version also
+becomes available under Apache-2.0 with no such limit.
+
+Versions up to and including 0.0.17 were released under Apache-2.0 and stay
+under it.
 
 Contributions are welcome under the [Developer Certificate of Origin](DCO); see [CONTRIBUTING.md](CONTRIBUTING.md).

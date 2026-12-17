@@ -31,7 +31,8 @@ Small and focused. Say what changed for a user, and how you tested it.
 Keelson uses the [Developer Certificate of Origin](DCO) instead of a
 contributor licence agreement. By signing off a commit you certify that you
 wrote it, or otherwise have the right to submit it, under the project's
-[Apache-2.0 licence](LICENSE).
+[licence](LICENSE)
+(FSL-1.1-ALv2, which becomes Apache-2.0 two years after each release).
 
 Add the sign-off with `-s`:
 
