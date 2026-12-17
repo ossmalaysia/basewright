@@ -47,7 +47,25 @@ For an API provider:
 - Prices (US dollars per million tokens) are used for the monthly budget when the provider
   does not report a cost.
 
-**Check** sends one small request and says whether the provider answered.
+For an API provider, **Check** sends one small request and says whether the provider
+answered. For a Claude Code provider, **Check** verifies the CLI version and sends one
+small prompt in a private temporary folder with tools and MCP servers disabled. This
+uses the saved API key when present and can incur a small model charge. Keelson keeps
+the last model ID reported by the CLI across server restarts. A failed probe leaves the
+previous detection in place and reports that the default model could not be read.
+Changing the provider's mode or deleting it clears the detection.
+
+When editing a saved provider or configuring an employee, pick a model from the dropdown
+or type any model ID. For a new provider, type the model ID. The employee's model can be
+left blank to use the provider's default. The Model field shows the provider's configured
+model, or the last detected Claude Code model if the provider has no configured model.
+Changing the employee's provider reloads its suggestions and default. You can still type
+an ID if the model list is unavailable.
+
+Keelson loads API model suggestions from the saved provider settings and caches them for
+10 minutes. Saving or deleting a provider clears its cache. Claude Code offers the built-in
+suggestions `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. Codex accepts
+typed IDs. Both command-line modes use `source: "none"`.
 
 The commands are found on the server's `PATH`. To point at another location, set
 `KEELSON_CLAUDE_BIN` or `KEELSON_CODEX_BIN` before starting Keelson. The path is never
@@ -170,7 +188,8 @@ Employees themselves are refused.
 | Route | Does |
 | --- | --- |
 | `GET /agents` | Employees you manage, open questions, and for admins providers and skills |
-| `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin) |
+| `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin). For Claude Code, Check probes the CLI's default and returns it in `detail.default_model` when detected. |
+| `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
 | `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen) |
 | `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }` |
 | `GET /agents/employees/{name}/chat`, `POST` | Your conversation with it; say something with `{ "message": "…" }`, add `"new": true` to start again (screen only) |
