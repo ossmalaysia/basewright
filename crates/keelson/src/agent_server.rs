@@ -16,6 +16,7 @@ use crate::remote_access;
 use keelson_core::agents::{self, Step};
 use keelson_core::App;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,14 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
 /// The runner looks for due jobs this often when nothing wakes it.
 pub const POLL: Duration = Duration::from_secs(10);
 const ANTHROPIC_VERSION: &str = "2026-10-21";
+const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
+const MODELS_TTL: Duration = Duration::from_secs(600);
+
+struct CachedModels {
+    provider: Value,
+    until: Instant,
+    result: Result<Value, String>,
+}
 
 struct Inner {
     dir: PathBuf,
@@ -35,6 +44,7 @@ struct Inner {
     local_url: Mutex<String>,
     wake: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     secrets: Mutex<()>,
+    models: Mutex<HashMap<String, Arc<Mutex<Option<CachedModels>>>>>,
     /// Stand-in addresses for tests of the command-line modes.
     commands: Mutex<Map<String, Value>>,
 }
@@ -49,7 +59,7 @@ fn clip(s: &str, max: usize) -> String {
 impl Manager {
     pub fn new(contract: &str, db: &str) -> Manager {
         let data = remote_access::Paths::for_server(contract, db).dir;
-        Manager(Arc::new(Inner { dir: data.join("agents"), local_url: Mutex::default(), wake: Mutex::default(), secrets: Mutex::default(), commands: Mutex::default() }))
+        Manager(Arc::new(Inner { dir: data.join("agents"), local_url: Mutex::default(), wake: Mutex::default(), secrets: Mutex::default(), models: Mutex::default(), commands: Mutex::default() }))
     }
 
     pub fn set_local_url(&self, url: &str) {
@@ -85,9 +95,9 @@ impl Manager {
     }
 
     /// Never show a key, whatever a provider or a command line echoes back.
-    fn scrub(&self, provider: &str, text: &str) -> String {
-        match self.secret(provider) {
-            Some(k) if !k.is_empty() => text.replace(&k, "[key]"),
+    fn scrub(key: Option<&str>, text: &str) -> String {
+        match key {
+            Some(k) if !k.is_empty() => text.replace(k, "[key]"),
             _ => text.to_string(),
         }
     }
@@ -101,7 +111,30 @@ impl Manager {
         let key = self.secret(name);
         let base = provider["base_url"].as_str().unwrap_or("");
         let out = if provider["kind"] == "openai" { openai_chat(base, key.as_deref(), request) } else { anthropic_chat(base, key.as_deref(), request) };
-        out.map_err(|e| self.scrub(name, &e))
+        out.map_err(|e| Self::scrub(key.as_deref(), &e))
+    }
+
+    fn list_models(&self, provider: &Value, name: &str) -> Result<Value, String> {
+        if provider["mode"] == "claude_code" {
+            let models: Vec<_> = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].into_iter()
+                .map(|id| json!({"id": id, "label": id})).collect();
+            return Ok(json!({"models": models, "source": "none"}));
+        }
+        if provider["mode"] != "api" {
+            return Ok(json!({"models": [], "source": "none"}));
+        }
+        let key = self.secret(name);
+        let key = key.as_deref().filter(|k| !k.is_empty());
+        let base = provider["base_url"].as_str().unwrap_or("");
+        let result = api_models(base, key, provider["kind"] == "openai");
+        let mut models = result.map_err(|e| Self::scrub(key, &e))?;
+        if let Some(key) = key {
+            models.retain(|model| !model["id"].as_str().unwrap_or("").contains(key));
+            for model in &mut models {
+                model["label"] = json!(Self::scrub(Some(key), model["label"].as_str().unwrap_or("")));
+            }
+        }
+        Ok(json!({"models": models, "source": "provider"}))
     }
 
     // ---- command-line modes ----------------------------------------------
@@ -171,12 +204,13 @@ impl Manager {
         for f in cleanup {
             let _ = std::fs::remove_file(f);
         }
-        let (stdout, stderr, ok) = out.map_err(|e| self.scrub(name, &e))?;
+        let key = key.as_deref();
+        let (stdout, stderr, ok) = out.map_err(|e| Self::scrub(key, &e))?;
         let parsed = if mode == "codex" { parse_codex(&stdout) } else { parse_claude(&stdout) };
         match parsed {
             Ok(v) => Ok(v),
-            Err(e) if e.is_empty() => Err(self.scrub(name, &format!("The command line {} and said: {}", if ok { "gave no answer" } else { "failed" }, clip(stderr.trim(), 400)))),
-            Err(e) => Err(self.scrub(name, &e)),
+            Err(e) if e.is_empty() => Err(Self::scrub(key, &format!("The command line {} and said: {}", if ok { "gave no answer" } else { "failed" }, clip(stderr.trim(), 400)))),
+            Err(e) => Err(Self::scrub(key, &e)),
         }
     }
 
@@ -264,6 +298,24 @@ impl agents::Host for Manager {
         Ok(json!({"command": program, "version": clip(String::from_utf8_lossy(&out.stdout).trim(), 80), "signed_in": self.has_secret(provider["name"].as_str().unwrap_or("")).then_some("with the saved key")}))
     }
 
+    fn models(&self, provider: &Value) -> Result<Value, String> {
+        let name = provider["name"].as_str().unwrap_or("");
+        let entry = self.0.models.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(name.into()).or_default().clone();
+        let mut entry = entry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = entry.as_ref().filter(|c| c.until > Instant::now() && c.provider == *provider) {
+            return cached.result.clone();
+        }
+        let result = self.list_models(provider, name);
+        *entry = Some(CachedModels { provider: provider.clone(), until: Instant::now() + MODELS_TTL, result: result.clone() });
+        result
+    }
+
+    fn invalidate_models(&self, provider: &str) {
+        // An in-flight fetch can only fill the slot we just removed.
+        self.0.models.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(provider);
+    }
+
     fn commands(&self) -> Value {
         let found = |mode: &str| std::process::Command::new(self.command(mode)).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
         json!({"claude_code": found("claude_code"), "codex": found("codex")})
@@ -278,12 +330,12 @@ impl agents::Host for Manager {
 
 // ---- the two wire formats -------------------------------------------------
 
-fn http() -> ureq::Agent {
-    ureq::AgentBuilder::new().redirects(0).timeout_connect(Duration::from_secs(15)).timeout(CHAT_TIMEOUT).build()
+fn http(timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new().redirects(0).timeout_connect(Duration::from_secs(15).min(timeout)).timeout(timeout).build()
 }
 
 fn post(url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value, String> {
-    let mut req = http().post(url).set("content-type", "application/json");
+    let mut req = http(CHAT_TIMEOUT).post(url).set("content-type", "application/json");
     for (k, v) in headers {
         req = req.set(k, v);
     }
@@ -301,6 +353,76 @@ fn post(url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value, St
         }
         Err(ureq::Error::Transport(t)) => Err(format!("the provider could not be reached ({})", t.kind())),
     }
+}
+
+const INVALID_MODELS: &str = "The provider returned an invalid model list.";
+
+fn parse_models(body: &Value, label: &str) -> Result<Vec<Value>, String> {
+    if body.get("error").is_some_and(|error| !error.is_null()) {
+        return Err(INVALID_MODELS.into());
+    }
+    body["data"].as_array().ok_or(INVALID_MODELS)?.iter().map(|model| {
+        let id = model["id"].as_str().filter(|id| !id.is_empty()).ok_or(INVALID_MODELS)?;
+        let label = model[label].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+        Ok(json!({"id": id, "label": label}))
+    }).collect()
+}
+
+pub(crate) fn parse_openai_models(body: &Value) -> Result<Vec<Value>, String> {
+    let mut models = parse_models(body, "id")?;
+    models.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    Ok(models)
+}
+
+fn parse_anthropic_model_page(body: &Value) -> Result<(Vec<Value>, Option<&str>), String> {
+    let models = parse_models(body, "display_name")?;
+    let next = if body["has_more"].as_bool().ok_or(INVALID_MODELS)? {
+        Some(body["last_id"].as_str().filter(|s| !s.is_empty()).ok_or(INVALID_MODELS)?)
+    } else {
+        None
+    };
+    Ok((models, next))
+}
+
+pub(crate) fn anthropic_models(mut get: impl FnMut(Option<&str>) -> Result<Value, String>) -> Result<Vec<Value>, String> {
+    let (mut models, mut after_id) = (vec![], None);
+    for _ in 0..5 {
+        let body = get(after_id.as_deref())?;
+        let (page, next) = parse_anthropic_model_page(&body)?;
+        models.extend(page);
+        let Some(next) = next else { break };
+        after_id = Some(next.to_string());
+    }
+    Ok(models)
+}
+
+fn get_models(req: ureq::Request) -> Result<Value, String> {
+    match req.call() {
+        Ok(r) if (200..300).contains(&r.status()) => r.into_json().map_err(|_| INVALID_MODELS.into()),
+        Err(ureq::Error::Status(404 | 405 | 501, _)) => Err("The provider has no model list endpoint.".into()),
+        Err(ureq::Error::Status(401 | 403, _)) => Err("The provider refused the model list request.".into()),
+        Err(ureq::Error::Transport(_)) => Err("The provider could not be reached.".into()),
+        _ => Err("The provider did not return a model list.".into()),
+    }
+}
+
+fn api_models(base: &str, key: Option<&str>, openai: bool) -> Result<Vec<Value>, String> {
+    let http = http(MODELS_TIMEOUT);
+    if openai {
+        let mut req = http.get(&format!("{base}/models"));
+        if let Some(key) = key {
+            req = req.set("authorization", &format!("Bearer {key}"));
+        }
+        return parse_openai_models(&get_models(req)?);
+    }
+    let key = key.ok_or("This provider has no API key saved.")?;
+    anthropic_models(|after_id| {
+        let mut req = http.get(&format!("{base}/v1/models")).set("x-api-key", key).set("anthropic-version", ANTHROPIC_VERSION);
+        if let Some(after_id) = after_id {
+            req = req.query("after_id", after_id);
+        }
+        get_models(req)
+    })
 }
 
 /// Keelson's conversation as Anthropic Messages. An assistant turn goes back

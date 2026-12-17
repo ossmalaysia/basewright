@@ -165,6 +165,38 @@ fn a_provider_keeps_its_key_to_itself() {
 }
 
 #[test]
+fn model_suggestions_are_for_admins_and_employee_managers() {
+    let mut r = rig();
+    hire(&mut r, "codex", json!({}));
+    let path = "agents/providers/main/models";
+    let mut key = jazz();
+    key.key = true;
+    for actor in [who("mei", &[]), key] {
+        assert_eq!(call(&mut r, &actor, "GET", path, Value::Null).unwrap_err().0, 403);
+    }
+    let mut admin_key = root();
+    admin_key.key = true;
+    for actor in [root(), admin_key, jazz()] {
+        assert_eq!(ok(&mut r, &actor, "GET", path, Value::Null), json!({"models": [], "source": "none"}));
+    }
+    ok(&mut r, &root(), "PUT", "agents/providers/claude", json!({"mode": "claude_code"}));
+    assert_eq!(ok(&mut r, &jazz(), "GET", "agents/providers/claude/models", Value::Null), json!({
+        "models": [
+            {"id": "claude-opus-5-5", "label": "claude-opus-5-5"},
+            {"id": "claude-sonnet-5-5", "label": "claude-sonnet-5-5"},
+            {"id": "claude-haiku-5-5", "label": "claude-haiku-5-5"}
+        ], "source": "none"
+    }));
+    assert_eq!(call(&mut r, &jazz(), "GET", "agents/providers/missing/models", Value::Null).unwrap_err().0, 404);
+    ok(&mut r, &root(), "PUT", "agents/providers/no-key", json!({"kind": "anthropic", "model": "custom"}));
+    assert_eq!(ok(&mut r, &jazz(), "GET", "agents/providers/no-key/models", Value::Null), json!({
+        "models": [], "source": "none", "error": "This provider has no API key saved."
+    }));
+    agents::set_host(None);
+    assert_eq!(ok(&mut r, &jazz(), "GET", path, Value::Null), json!({"models": [], "source": "none"}));
+}
+
+#[test]
 fn an_employee_is_an_account_nobody_can_sign_in_to() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
@@ -504,6 +536,37 @@ fn the_wire_formats_carry_the_conversation() {
     assert_eq!(agent_server::parse_codex("").unwrap_err(), "");
 }
 
+#[test]
+fn anthropic_model_pages_follow_the_last_id() {
+    let mut cursors = vec![];
+    let models = agent_server::anthropic_models(|after_id| {
+        cursors.push(after_id.map(str::to_string));
+        Ok(match after_id {
+            None => json!({"data": [{"id": "first", "display_name": "First Model"}], "has_more": true, "last_id": "first"}),
+            Some("first") => json!({"data": [{"id": "second"}], "has_more": false, "last_id": "second"}),
+            _ => panic!("unexpected cursor {after_id:?}"),
+        })
+    }).unwrap();
+    assert_eq!(cursors, [None, Some("first".into())]);
+    assert_eq!(models, [
+        json!({"id": "first", "label": "First Model"}),
+        json!({"id": "second", "label": "second"}),
+    ]);
+    let capped = agent_server::anthropic_models(|_| Ok(json!({"data": [{"id": "model"}], "has_more": true, "last_id": "model"}))).unwrap();
+    assert_eq!(capped.len(), 5);
+}
+
+#[test]
+fn model_list_parsers_sort_openai_ids_and_reject_invalid_bodies() {
+    let models = agent_server::parse_openai_models(&json!({"data": [{"id": "z"}, {"id": "a"}]})).unwrap();
+    assert_eq!(models, [json!({"id": "a", "label": "a"}), json!({"id": "z", "label": "z"})]);
+    for body in [json!("not a list"), json!({"data": [{"id": 42}]}), json!({"error": {"message": "upstream error"}})] {
+        assert!(agent_server::parse_openai_models(&body).is_err());
+        assert!(agent_server::anthropic_models(|_| Ok(body.clone())).is_err());
+    }
+    assert!(agent_server::anthropic_models(|_| Ok(json!({"data": [], "has_more": true, "last_id": null}))).is_err());
+}
+
 /// A stand-in provider: answers each request with the next scripted body and keeps what it was sent.
 fn fake_provider(script: Vec<Value>) -> (String, Arc<std::sync::Mutex<Vec<(String, Vec<(String, String)>, Value)>>>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -522,6 +585,56 @@ fn fake_provider(script: Vec<Value>) -> (String, Arc<std::sync::Mutex<Vec<(Strin
         }
     });
     (url, seen)
+}
+
+#[test]
+fn provider_model_lists_are_cached_and_fail_quietly() {
+    let mut r = rig();
+    let (base, seen) = fake_provider(vec![
+        json!({"data": [{"id": "a"}]}),
+        json!({"_status": 404, "error": {"message": "echo sk-new"}}),
+        json!({"data": [{"id": 42}]}),
+    ]);
+    let provider = "agents/providers/main";
+    let path = "agents/providers/main/models";
+    ok(&mut r, &root(), "PUT", provider, json!({"kind": "openai", "base_url": format!("{base}/v1"), "model": "m", "api_key": "sk-old"}));
+    let models = json!({"models": [{"id": "a", "label": "a"}], "source": "provider"});
+    for _ in 0..2 {
+        assert_eq!(ok(&mut r, &root(), "GET", path, Value::Null), models);
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    ok(&mut r, &root(), "PUT", provider, json!({"api_key": "sk-new"}));
+    let missing = ok(&mut r, &root(), "GET", path, Value::Null);
+    assert_eq!(missing, json!({"models": [], "source": "none", "error": "The provider has no model list endpoint."}));
+    assert!(!missing.to_string().contains("sk-new"));
+    ok(&mut r, &root(), "PUT", provider, json!({}));
+    assert_eq!(ok(&mut r, &root(), "GET", path, Value::Null), json!({"models": [], "source": "none", "error": "The provider returned an invalid model list."}));
+    ok(&mut r, &root(), "DELETE", provider, Value::Null);
+    assert_eq!(call(&mut r, &root(), "GET", path, Value::Null).unwrap_err().0, 404);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    for (request, key) in seen.iter().zip(["Bearer sk-old", "Bearer sk-new", "Bearer sk-new"]) {
+        assert_eq!(request.0, "/v1/models");
+        assert!(request.1.iter().any(|(name, value)| name == "authorization" && value == key));
+    }
+}
+
+#[test]
+fn anthropic_model_requests_send_the_cursor_and_scrub_echoed_keys() {
+    let mut r = rig();
+    let (base, seen) = fake_provider(vec![
+        json!({"data": [{"id": "first", "display_name": "First (sk-test-123)"}], "has_more": true, "last_id": "first"}),
+        json!({"data": [{"id": "second"}, {"id": "sk-test-123"}], "has_more": false}),
+    ]);
+    ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"base_url": base, "model": "first", "api_key": "sk-test-123"}));
+    let models = ok(&mut r, &root(), "GET", "agents/providers/main/models", Value::Null);
+    assert_eq!(models, json!({"models": [{"id": "first", "label": "First ([key])"}, {"id": "second", "label": "second"}], "source": "provider"}));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["/v1/models", "/v1/models?after_id=first"]);
+    for (_, headers, _) in seen.iter() {
+        assert!(headers.iter().any(|(name, value)| name == "x-api-key" && value == "sk-test-123"));
+        assert!(headers.iter().any(|(name, value)| name == "anthropic-version" && value == "2026-10-21"));
+    }
 }
 
 #[test]
