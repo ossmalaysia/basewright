@@ -145,6 +145,7 @@ AgentSkill:
 - An employee uses a skill only while its own account may read that record. Where the
   app publishes skills through a lifecycle (draft, published), a skill the employee
   drafts is not used until a person publishes it.
+- Every gallery template except the empty one ships this entity as `AgentSkill`.
 - An app with no such entity has no skills. The employee says so when asked to write
   one, and keeps the steps in the job's task or its memory instead.
 

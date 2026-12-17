@@ -32,7 +32,7 @@ and auditor users). Retake them when the template or the screens change.
 
 | Area | Entities |
 |---|---|
-| Setup | CompanyProfile, Account (chart of accounts), TaxCode, Item |
+| Setup | CompanyProfile, Account (chart of accounts), TaxCode, Item, AgentSkill (skills for digital employees and AI agents) |
 | Sales (receivables) | Customer, SalesInvoice (invoice, debit note, credit note), SalesInvoiceLine |
 | Purchases (payables) | Supplier, PurchaseBill (bill, credit note), PurchaseBillLine |
 | Cash and bank | Receipt, ReceiptLine, Payment, PaymentLine, BankReconciliation, ReconLine |
