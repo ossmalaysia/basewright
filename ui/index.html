@@ -1871,12 +1871,11 @@ function exportDialog(entity,definitions,defaults=filters){
     const options=f.type==='bool'?[['true','Yes'],['false','No']]:(f.values||[]).map(v=>[v,humanEnum(v)]);
     control=ui.select({options,value,blank:true,blankLabel:'All'});
    }else if(f.type==='ref'||f.type==='user'){
-    control=ui.select({options:value?[[value,f.type==='ref'?lab(f.entity,value):value]]:[],value,blank:true,blankLabel:'All'});
-    lazyOptions(control.control,async()=>{
-     if(f.type==='user'){await peopleList();return people.map(p=>[p,p])}
-     await refList(f.entity);const opts=refs[f.entity].map(r=>[r.id,lab(f.entity,r.id)]);
-     if(refMore[f.entity])opts.push(['','First 200 shown',true]);return opts;
-    });
+    const search=f.type==='user'?{entity:'person',searchRecords:async q=>{await peopleList();q=q.trim().toLowerCase();return people.filter(p=>p.toLowerCase().includes(q)).map(p=>({id:p,label:p}))}}:{entity:f.entity};
+    if(value&&f.type==='ref')(labs[f.entity]??={})[value]=lab(f.entity,value);
+    const picker=ui.refPicker({entity:search.entity,value,filter:true,searchable:true,browseAll:true,searchRecords:search.searchRecords});
+    fields.append(ui.field({label:ftitle(entity,key),control:picker}).el);
+    inputs.set(key,{get value(){return picker.value},set disabled(v){picker.control.disabled=v}});continue;
    }else control=ui.input({type:f.type==='date'?'date':'text',value,placeholder:'All'});
    inputs.set(key,control.control||control);fields.append(ui.field({label:ftitle(entity,key),control}).el);
   }
@@ -2630,7 +2629,7 @@ async function calendarPage(v,q){
   if(f.type==='ref'){
    await refList(f.entity).catch(()=>{});
    if(value&&!labs[f.entity]?.[value])await loadRecordLabels(f.entity,value).catch(()=>{});
-   control=ui.refPicker({entity:f.entity,value,filter:true,onChange:value=>filter(k,value)});
+   control=ui.refPicker({entity:f.entity,value,filter:true,searchable:true,browseAll:true,onChange:value=>filter(k,value)});
   }else{const options=(f.values||[]).map(o=>[o,humanEnum(o)]);if(value&&!options.some(o=>o[0]===value))options.push([value,humanEnum(value)]);
    control=ui.select({options,value,blank:true,blankLabel:'All'});control.control.onchange=()=>filter(k,control.control.value)}
   return ui.field({label:ftitle(ent,k),control}).el}));
