@@ -83,6 +83,15 @@ Basewright loads API model suggestions from the saved provider settings and cach
 suggestions `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. Codex accepts
 typed IDs. Both command-line modes use `source: "none"`.
 
+**Supports thinking settings** lets the administrator disable effort controls for a
+provider endpoint or CLI that does not accept them. The employee's **Thinking effort**
+defaults to the provider setting. Choose **Off**, **Low**, **Medium** or **High** to
+override it. A chat message can override the employee's setting for its reply.
+**Off** and **Provider default** both omit the effort parameter on the provider
+request. Anthropic uses extended thinking with budgets of 2,000, 8,000 and 24,000
+tokens. OpenAI-compatible APIs receive `reasoning_effort`. Claude Code receives
+`--effort` and Codex receives `-c model_reasoning_effort=<level>`.
+
 The commands are found on the server's `PATH`. To point at another location, set
 `BASEWRIGHT_CLAUDE_BIN` or `BASEWRIGHT_CODEX_BIN` before starting Basewright. The path is never
 taken from a request.
@@ -162,24 +171,35 @@ work: queued tasks stay queued and a task that was mid-step is picked up again.
 Open an employee and choose **Chat**. Its manager or an admin can talk to the employee,
 which works through its own account with the same roles, tools and limits as any task.
 **New chat** starts a separate conversation. Your past conversations are listed by
-most recent activity. On a phone, open the list with **Chats**. Select a conversation
-to reopen and continue it, or use the controls next to it to rename or remove it from
-your list. Only the person who started a conversation can see it and answer its questions.
-Removing a conversation keeps its run for audit and cost history.
+most recent activity. On a phone, open the list with **Chats**. The first exchange
+supplies a short title. A greeting uses the topic of the first reply. Select a
+conversation to reopen and continue it, or use the controls next to it to rename
+or remove it from your list. Your renamed titles are preserved. Only the person who
+started a conversation can see it and answer its questions. Removing a conversation
+keeps its run for audit and cost history.
 
-You do not have to fill in jobs and skills by hand. Tell it what it is responsible for,
-and in the chat it can:
+The header shows the employee's current model. Replies show the provider-reported
+model, with the requested or default model and then the provider title as fallbacks.
+Replies also show a selected low, medium or high effort. While a reply is running,
+the chat shows the newest step and a count. Expand the steps to read earlier
+ones from that reply. The list starts collapsed under a finished reply and is
+also available on the task page. Chat runs and their live steps are private to
+the person who started the chat.
 
-- save what you said to its memory with `remember`,
-- write a skill for the work with `save_skill`,
-- give itself a job with `save_job`, and list or remove its jobs with `list_jobs` and
-  `remove_job`.
+In chat the employee can use `remember` to save a preference, `save_skill` to
+draft a procedure, and `list_jobs` and `remove_job` to list or remove its own jobs.
+When you ask it to do recurring work, `propose_job` displays a card with the
+trigger, task, and whether the job is on. An update shows the changed fields
+with their previous and proposed values.
 
-It is told to say what it will set up and wait for your yes before saving. These job and
-skill tools exist only inside a chat with a person: a task or a job cannot give the
-employee more work. It may change only the skills on its own list, never one somebody
-else wrote, and it keeps at most 20 jobs. Everything it sets up shows on the **Overview**
-tab, where you can edit or remove it.
+A signed-in admin can choose **Create** or **Update**, open the usual job dialog
+with **Edit**, or choose **Dismiss**. The card is read-only for other people.
+The job changes when an administrator applies the card. If the job changed since
+the proposal, **Refresh** asks the employee to make a new proposal. Applied cards
+show who decided and link to the job on the employee's **Overview** tab.
+
+Job and skill setup tools are available only in chat. The employee may change
+only the skills on its own list and can have up to 20 jobs.
 
 ## Skills
 
@@ -234,27 +254,38 @@ Memory is plain records you can read and delete. The newest 40 are given to the 
 
 ## API
 
-All routes are under `/api/v1/agents` and need a signed-in person or an admin key.
-Employees themselves are refused.
+Employee routes under `/api/v1/agents` need a signed-in person or an admin key.
+Employees themselves are refused. The shared live feed uses `/api/v1/live`.
 
 | Route | Does |
 | --- | --- |
-| `GET /agents` | Employees you manage, open questions, and for admins providers, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states` |
+| `GET /agents` | Employees you manage, open questions, and for admins providers, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states`. Each provider includes `supports_effort`. |
 | `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin). For Claude Code, Check probes the CLI's default and returns it in `detail.default_model` when detected. |
-| `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
-| `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen) |
+| `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default, supports_effort}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
+| `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen). The nullable `effort` setting takes `off`, `low`, `medium`, or `high`. Empty or null uses the provider default. Employee detail includes `default_model`, `provider_title`, and `supports_effort`. |
 | `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }` |
 | `GET /agents/employees/{name}/chats` | List up to 100 of your conversations, most recent activity first |
-| `GET /agents/employees/{name}/chat?conversation={id}` | Open one of your conversations. Omit `conversation` for the most recent visible one. |
-| `POST /agents/employees/{name}/chat` | Send `{ "message": "…", "conversation": "…" }` to continue a conversation, or send `"new": true` to start one. Omit both to use the most recent visible conversation, starting a new one if there is no conversation or the last one failed or was stopped. Signed-in screen only. |
+| `GET /agents/employees/{name}/chat?conversation={id}` | Open one of your conversations. Omit `conversation` for the most recent visible one. Assistant messages have `model`, `provider_title`, `effort`, and `turn`. The response includes safe `progress` steps and `job_proposals`. |
+| `POST /agents/employees/{name}/chat` | Send `{ "message": "…", "conversation": "…" }` to continue a conversation, or send `"new": true` to start one. Omit both to use the most recent visible conversation, starting a new one if there is no conversation or the last one failed or was stopped. An optional `effort` overrides the employee setting. An explicit empty string or null uses the provider default. Signed-in screen only. |
 | `PATCH /agents/employees/{name}/chats/{id}` | Rename one of your conversations with `{ "title": "…" }`. Use an empty title to restore the first message as its title. Returns the updated list. Signed-in screen only. |
 | `DELETE /agents/employees/{name}/chats/{id}` | Remove one of your conversations from the list and return the updated list. Queued or running conversations return `409`. The run stays in audit and cost history. Signed-in screen only. |
 | `POST /agents/employees/{name}/jobs`, `PUT …/jobs/{id}`, `DELETE` | Jobs (admin) |
+| `POST /agents/job-proposals/{id}/apply` | Apply one of your chat's proposals with jobs API permissions. An optional body supplies edited job fields. Returns the applied card with `applied_job`, `decided_by`, and `decided_at`. A repeated decision returns `409 job_proposal_decided`. A changed or deleted job returns `409 stale_job_proposal`. |
+| `POST /agents/job-proposals/{id}/dismiss` | Dismiss a proposal in your chat with jobs API permissions. Returns the dismissed card and its decision metadata. |
+| `GET /live/stream`, `GET /live` | Shared live updates include `agent_runs` when the caller has recent visible progress. Each item includes `id`, `status`, `turn`, `revision`, and safe `progress` for the current turn. Poll the run or chat endpoint to recover its full progress. |
 | `POST /agents/employees/{name}/memory`, `DELETE …/memory/{id}` | Memory |
-| `GET /agents/runs`, `GET /agents/runs/{id}` | Runs and their logs. Chat runs are visible only to the person who started them. |
+| `GET /agents/runs`, `GET /agents/runs/{id}` | Runs with `model` and nullable `effort`. Run detail includes the log and its safe `progress` list. Chat runs are visible only to the person who started them. |
 | `POST /agents/runs/{id}/retry` | Retry a failed task or job run as a new task with the same text and record link. Available to the employee's manager or a signed-in admin. Returns `201` with the new run's `id` and `status: "queued"`. Ineligible runs return `409`, and runs outside the caller's view return `404`. |
 | `POST /agents/runs/{id}/stop`, `POST …/feedback` | Stop a task, give feedback |
 | `GET /agents/questions`, `POST /agents/questions/{id}/answer` | Questions |
+
+The chat-only `propose_job` tool accepts `job` (the existing job ID for an update),
+`title`, `kind` (`watch` or `schedule`), `entity`, `event` (`added` or
+`changed`), `every_minutes`, `task`, and `enabled`. An update may supply
+only the fields it wants to change. Watch jobs use the jobs API's stored
+`created` value for `added`. The chat's proposal payload includes `changes`
+as `{field, before, after}` entries and only includes `actions` when the
+caller may make a decision.
 
 ## Limits to know
 

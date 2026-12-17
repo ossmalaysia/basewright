@@ -317,7 +317,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     connectors::migrate(db).map_err(|e| format!("schema: {}", e))?;
     connectors::sending::migrate(db);
     push::migrate(db);
-    agents::migrate(db);
+    agents::migrate(db).map_err(|e| format!("schema: {}", e))?;
     // databases created by an earlier build of automations
     for m in automations::MIGRATIONS {
         let _ = db.execute(m, params![]);

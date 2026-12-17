@@ -16,6 +16,7 @@ function setup(write) {
     section('function uiText(', 'function languagePicker('),
     section('const ui={', '// Optional records/searchRecords'),
     section('function humanEnum(', '\n'),
+    section('const EMP_EFFORT=', 'const empUsd='),
     section('function empChecks(', 'function providerDialog('),
     section('function employeeDialog(', 'function employeeJobDialog('),
     section('function employeeSkillsCard(', 'async function employeesPage('),

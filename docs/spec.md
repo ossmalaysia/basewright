@@ -1650,13 +1650,14 @@ Base: `/api/v1`. One deployment serves one environment (environment is bound by 
 | `GET /meta/ui` | UI metadata for renderer |
 | `GET /openapi.json` | OpenAPI 3.1, regenerated per version |
 | `GET /workflows` | live contract `version`, lifecycle graphs, role titles and inheritance, and entity titles (Build scope) |
-| `GET /live?since=<cursor>` | read-only invalidation hints for visible entity types, own unread notifications, contract version and build |
+| `GET /live?since=<cursor>` | read-only hints for visible entity types, own unread notifications, contract version, build and recent employee progress |
 | `GET /live/stream` | native Server-Sent Events with the same live payload |
 | `GET /notifications` | caller's inbox and read and unread counts |
 | `POST /notifications/{id}/read`, `POST /notifications/read-all` | mark one or all notifications read |
 | `POST /notifications/{id}/clear`, `POST /notifications/clear-read` | clear one notification or all read notifications from the inbox |
 | `/changes/*` | Change requests (build scope to read or propose, owner to decide). `GET /changes` returns `{items, total, limit, offset, next_offset?}` with proposed changes first, each group newest first with id as the tie-breaker. `limit` defaults to 25 (1–200), `offset` to 0. Light items include the applied version, change class and test counts when known. `report=1` includes full reports with viewer redaction. `GET /changes/{id}` includes the report, proposed contract and test cases. Use `contract=0` to read just the change and its report. |
 | `/approvals/*` | pending operations + CR approvals |
+| `/agents/*` | Native [digital employee API](digital-employees.md#api), including chat, jobs, runs and job proposals |
 
 `GET /api/v1/workflows` uses the same Build gate as `GET /api/v1/contract`.
 Signed-in people and credentials with Build scope or above may read the declared
@@ -1671,7 +1672,7 @@ Barcode and QR rectangles in layout blocks and table cells count toward the
 in both PDF and HTML with `422 render_failed` and the "too large to draw" message.
 
 Both live routes accept a session cookie or bearer credential with Use scope.
-`GET /live` returns `{cursor, reset, types, unread, contract_version, build}`.
+`GET /live` returns `{cursor, reset, types, unread, contract_version, build, agent_runs?}`.
 Keep the opaque cursor for the next call. A missing or invalid cursor resets
 to the log head. A check reads up to 4,096 new audit rows. PostgreSQL also
 checks the previous 64 sequence slots for late commits. A transaction that
@@ -1685,13 +1686,33 @@ API keys receive an empty inbox, `unread: 0` on `GET /live`, and 403
 AI apps act as the person who authorized them.
 
 The stream sends an initial `live` event, then events for visible type
-changes, resets, unread counts or new contract versions. Its event ID is the
+changes, resets, unread counts, new contract versions or changed employee
+progress. Its event ID is the
 cursor. Send `Last-Event-ID` or `?since=` to resume, with the header taking
 precedence. A heartbeat comment arrives every 15 seconds. Revoked
 credentials end the stream. The server closes streams after about an hour
 so clients reconnect through any sign-in gate. Use
 `GET /live` when the stream is unavailable, including 501
 `stream_not_supported` on the Worker or 429 `too_many_streams`.
+
+`agent_runs` contains recent snapshots of visible employee runs, each with
+`id`, `status`, `turn`, `revision` and a `progress` list. Progress contains
+short labels with an optional record display name checked against the caller's
+read permissions. For chat runs both the live snapshot and run detail are
+visible only to the person who started the chat. The audit cursor can stay
+the same across progress updates. Use the chat or run detail endpoint to
+recover older steps.
+
+Employee runs store the model reported by the provider when available, with
+the requested or provider default model as a fallback. Nullable `effort`
+records the selected thinking setting. Chat transcripts keep attribution for
+each reply and preserve manually renamed conversation titles.
+
+The chat-only `propose_job` tool stores a proposal and its base job definition.
+The native server applies job proposals in a transaction only after a signed-in
+caller with jobs API permissions applies their card. The transaction checks
+that the proposal is still open and that the existing job matches its saved
+base. The proposal records its decision status, actor and timestamp.
 
 #### Current and kept documents
 

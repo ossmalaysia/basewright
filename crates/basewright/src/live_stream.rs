@@ -65,6 +65,7 @@ struct Subscriber {
     expires: Instant,
     heartbeat: Instant,
     last: Option<(i64, i64)>,
+    agent_runs: serde_json::Value,
 }
 
 pub(crate) struct Pending {
@@ -139,7 +140,7 @@ impl Streams {
         let expires = now + Duration::from_secs(55 * 60 + u64::from(u16::from_ne_bytes(jitter)) % 601);
         let abort_socket = socket.clone();
         let abort = Box::new(move || { let _ = abort_socket.shutdown(Shutdown::Both); });
-        let subscriber = Subscriber { id, abort, subscription, frames, expires, heartbeat: now, last: None };
+        let subscriber = Subscriber { id, abort, subscription, frames, expires, heartbeat: now, last: None, agent_runs: serde_json::Value::Null };
         Ok(Pending { subscriber, socket, receiver, lease: Lease { streams: self.clone(), id } })
     }
 }
@@ -275,15 +276,25 @@ fn poll(db: &Db, contract: &mut live::Contract, clients: &mut HashMap<u64, Subsc
             let unread = counts[&who];
             let changed = client.last != Some((unread, version));
             let heartbeat = client.last.is_some() && now >= client.heartbeat;
+            let runs = live::agent_runs(db, contract, &sub.actor)?;
             let mut keep = true;
-            if changed || delta.has_changes() || heartbeat {
+            if changed || delta.has_changes() || heartbeat || runs != client.agent_runs {
                 let actor = sub.credentials.actor(db).filter(|a| a.scope >= Scope::Use && a.name == sub.actor.name && principal(a) == principal(&sub.actor));
                 if let Some(actor) = actor {
                     let types = delta.visible_types(contract, &actor);
-                    if changed || delta.reset || !types.is_empty() {
+                    let same_access = actor.scope == sub.actor.scope && actor.key == sub.actor.key
+                        && actor.roles == sub.actor.roles && actor.all_data == sub.actor.all_data;
+                    let runs = if same_access { runs } else { live::agent_runs(db, contract, &actor)? };
+                    if changed || delta.reset || !types.is_empty() || runs != client.agent_runs {
                         let build = build.get_or_insert_with(http::ui_build);
-                        keep = client.send(Frame::Live { id: delta.cursor.clone(), data: delta.answer(types, unread, version, build) });
+                        let mut data = delta.answer(types, unread, version, build);
+                        if runs.as_array().is_some_and(|runs| !runs.is_empty()) {
+                            data["agent_runs"] = runs.clone();
+                        }
+                        keep = client.send(Frame::Live { id: delta.cursor.clone(), data });
                     }
+                    client.agent_runs = runs;
+                    client.subscription.actor = actor;
                     if keep && heartbeat { keep = client.send(Frame::Heartbeat); }
                 } else {
                     client.send(Frame::End);

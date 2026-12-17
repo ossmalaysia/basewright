@@ -50,7 +50,7 @@ fn subscribe(commands: &mpsc::Sender<Command>, id: u64, db: &Db, credentials: li
     let now = Instant::now();
     let subscription = live::Subscription { actor, credentials, since: None };
     commands.send(Command::Open(Box::new(Subscriber { id, abort, subscription, frames,
-        expires: now + Duration::from_secs(60), heartbeat: now, last: None }))).unwrap();
+        expires: now + Duration::from_secs(60), heartbeat: now, last: None, agent_runs: Value::Null }))).unwrap();
     (receiver, aborted)
 }
 
@@ -125,6 +125,37 @@ fn live_watcher_filters_changes_and_never_waits_for_a_full_mailbox() {
         }
     }
     reset.join().unwrap();
+    commands.send(Command::Stop).unwrap();
+    watcher.join().unwrap();
+}
+
+#[test]
+fn live_stream_delivers_agents_progress_only_to_the_chat_owner() {
+    let dir = Dir::new("live-agent-progress");
+    let app = test_app(&dir);
+    let db = &app.db;
+    users::create(db, "requester", "requester password", Scope::Owner).unwrap();
+    users::create(db, "manager", "manager password", Scope::Use).unwrap();
+    let person = users::start_session(db, "requester").unwrap();
+    let manager = users::start_session(db, "manager").unwrap();
+    db.execute_batch("INSERT INTO _agents (name,title,manager,provider,model,instructions,must_ask,skills,max_steps,created_at,created_by)
+        VALUES ('helper','Helper','manager','provider','','','','[]',20,'','requester')").unwrap();
+    let timing = Timing { poll: Duration::from_millis(30), heartbeat: Duration::from_millis(500) };
+    let (commands, rx) = mpsc::channel();
+    let path = dir.s("data.db");
+    let watcher = std::thread::spawn(move || watch(&path, rx, timing));
+    let (own, _) = subscribe(&commands, 0, db, live::Credentials::session(&person));
+    let (other, _) = subscribe(&commands, 1, db, live::Credentials::session(&manager));
+    let baseline = next_live(&own);
+    assert!(next_live(&other).get("agent_runs").is_none());
+    db.execute("INSERT INTO _agent_runs (id,agent,origin,task,status,provider,mode,model,transcript,log,created,created_at,requested_by,progress_at)
+        VALUES ('chat','helper','chat','Find a record','running','provider','api','','[]',?1,?2,'','requester',?2)",
+        basewright_core::params![json!([{"tool": "search_records", "args": "private text"}]).to_string(), basewright_core::unix_millis() as i64]).unwrap();
+    let frame = next_live(&own);
+    assert_eq!(frame["cursor"], baseline["cursor"]);
+    assert_eq!(frame["agent_runs"][0]["progress"][0]["label"], "Searching records…");
+    assert!(!frame.to_string().contains("private text"));
+    assert!(matches!(next(&other), Frame::Heartbeat));
     commands.send(Command::Stop).unwrap();
     watcher.join().unwrap();
 }

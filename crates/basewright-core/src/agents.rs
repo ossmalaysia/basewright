@@ -34,14 +34,14 @@ CREATE TABLE IF NOT EXISTS _model_providers (
     name TEXT PRIMARY KEY, title TEXT NOT NULL, mode TEXT NOT NULL, kind TEXT NOT NULL,
     base_url TEXT NOT NULL, model TEXT NOT NULL, price_in BIGINT NOT NULL DEFAULT 0,
     price_out BIGINT NOT NULL DEFAULT 0, enabled BIGINT NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL, created_by TEXT NOT NULL
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, supports_effort BIGINT NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS _agents (
     name TEXT PRIMARY KEY, title TEXT NOT NULL, manager TEXT NOT NULL, provider TEXT NOT NULL,
     model TEXT NOT NULL, instructions TEXT NOT NULL, must_ask TEXT NOT NULL, tools TEXT,
     skills TEXT NOT NULL, max_steps BIGINT NOT NULL, monthly_tokens BIGINT NOT NULL DEFAULT 0,
     monthly_budget BIGINT NOT NULL DEFAULT 0, enabled BIGINT NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL, created_by TEXT NOT NULL
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, effort TEXT
 );
 CREATE TABLE IF NOT EXISTS _agent_jobs (
     id TEXT PRIMARY KEY, agent TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL,
@@ -56,10 +56,17 @@ CREATE TABLE IF NOT EXISTS _agent_runs (
     steps BIGINT NOT NULL DEFAULT 0, tokens_in BIGINT NOT NULL DEFAULT 0, tokens_out BIGINT NOT NULL DEFAULT 0,
     cost BIGINT NOT NULL DEFAULT 0, session TEXT, lease BIGINT NOT NULL DEFAULT 0,
     created BIGINT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT, requested_by TEXT NOT NULL,
-    title TEXT, active BIGINT, hidden_at TEXT
+    title TEXT, active BIGINT, hidden_at TEXT, effort TEXT, requested_model TEXT,
+    renamed BIGINT NOT NULL DEFAULT 0, turn BIGINT NOT NULL DEFAULT 0, progress_at BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS _agent_runs_queue ON _agent_runs(status,created);
 CREATE INDEX IF NOT EXISTS _agent_runs_agent ON _agent_runs(agent,created);
+CREATE TABLE IF NOT EXISTS _agent_job_proposals (
+    id TEXT PRIMARY KEY, run TEXT NOT NULL, agent TEXT NOT NULL, turn BIGINT NOT NULL,
+    job TEXT, applied_job TEXT, proposal TEXT NOT NULL, base TEXT,
+    status TEXT NOT NULL DEFAULT 'open', decided_by TEXT, decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS _agent_job_proposals_run ON _agent_job_proposals(run,id);
 CREATE TABLE IF NOT EXISTS _agent_questions (
     id TEXT PRIMARY KEY, run TEXT NOT NULL, agent TEXT NOT NULL, manager TEXT NOT NULL,
     question TEXT NOT NULL, answer TEXT, call_id TEXT, delivered BIGINT NOT NULL DEFAULT 0,
@@ -74,12 +81,38 @@ CREATE INDEX IF NOT EXISTS _agent_memory_agent ON _agent_memory(agent);
 CREATE TABLE IF NOT EXISTS _agent_tokens (hash TEXT PRIMARY KEY, run TEXT NOT NULL, agent TEXT NOT NULL, expires BIGINT NOT NULL);
 ";
 
-pub(crate) fn migrate(db: &Connection) {
-    let guard = if db.is_postgres() { "IF NOT EXISTS " } else { "" };
-    for column in ["title TEXT", "active BIGINT", "hidden_at TEXT"] {
-        let sql = format!("ALTER TABLE _agent_runs ADD COLUMN {guard}{column}");
-        let _ = db.execute(&sql, params![]);
+pub(crate) fn migrate(db: &Connection) -> Result<(), crate::db::DbErr> {
+    let add = |table: &str, column: &str| -> Result<bool, crate::db::DbErr> {
+        let name = column.split_whitespace().next().unwrap();
+        let exists = if db.is_postgres() {
+            db.query_row("SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?1 AND column_name = ?2",
+                params![table, name], |_| Ok(())).optional()?.is_some()
+        } else {
+            db.query_row(&format!("SELECT {name} FROM {table} WHERE 1 = 0"), [], |_| Ok(())).optional().is_ok()
+        };
+        if exists {
+            return Ok(false);
+        }
+        let guard = if db.is_postgres() { "IF NOT EXISTS " } else { "" };
+        db.execute(&format!("ALTER TABLE {table} ADD COLUMN {guard}{column}"), params![])?;
+        Ok(true)
+    };
+    add("_model_providers", "supports_effort BIGINT NOT NULL DEFAULT 1")?;
+    add("_agents", "effort TEXT")?;
+    for column in ["title TEXT", "active BIGINT", "hidden_at TEXT", "effort TEXT", "requested_model TEXT",
+        "turn BIGINT NOT NULL DEFAULT 0", "progress_at BIGINT NOT NULL DEFAULT 0"] {
+        add("_agent_runs", column)?;
     }
+    if add("_agent_runs", "renamed BIGINT NOT NULL DEFAULT 0")? {
+        // Before automatic titles, a non-null title always came from a person.
+        // The audit entry also covers people who cleared a title.
+        db.execute("UPDATE _agent_runs SET renamed = 1 WHERE origin = 'chat' AND (title IS NOT NULL OR id IN (
+            SELECT SUBSTR(action, LENGTH('rename chat (run ') + 1, LENGTH(action) - LENGTH('rename chat (run ') - 1)
+            FROM _audit WHERE entity = '_agent' AND action LIKE 'rename chat (run %)'
+        ))", params![])?;
+    }
+    db.execute("CREATE INDEX IF NOT EXISTS _agent_runs_progress ON _agent_runs(progress_at)", params![])?;
+    backfill_chat_titles(db)
 }
 
 pub const MODES: [&str; 3] = ["api", "claude_code", "codex"];
@@ -251,15 +284,25 @@ fn parse_list(stored: Option<String>) -> Option<Vec<String>> {
 
 // ---- model providers -----------------------------------------------------
 
+fn effort_input<'a>(input: Option<&'a Value>, default: Option<&'a str>) -> Result<Option<&'a str>, ApiErr> {
+    match input {
+        None => Ok(default),
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.is_empty() => Ok(None),
+        Some(Value::String(s)) if ["off", "low", "medium", "high"].contains(&s.as_str()) => Ok(Some(s)),
+        _ => Err(field_err("invalid_effort", "Thinking effort must be off, low, medium or high", "effort")),
+    }
+}
+
 fn provider_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
     Ok(json!({
         "name": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "mode": r.get::<_, String>(2)?,
         "kind": r.get::<_, String>(3)?, "base_url": r.get::<_, String>(4)?, "model": r.get::<_, String>(5)?,
         "price_in": dollars(r.get(6)?), "price_out": dollars(r.get(7)?), "enabled": r.get::<_, i64>(8)? != 0,
-        "created_at": r.get::<_, String>(9)?,
+        "created_at": r.get::<_, String>(9)?, "supports_effort": r.get::<_, i64>(10)? != 0,
     }))
 }
-const PROVIDER_COLS: &str = "name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at";
+const PROVIDER_COLS: &str = "name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,supports_effort";
 
 pub fn provider(db: &Connection, name: &str) -> Result<Option<Value>, ApiErr> {
     db.query_row(&format!("SELECT {PROVIDER_COLS} FROM _model_providers WHERE name = ?1"), params![name], provider_from).optional().map_err(dberr)
@@ -345,6 +388,8 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     };
     let (price_in, price_out) = (price("price_in")?, price("price_out")?);
     let enabled = b.get("enabled").and_then(Value::as_bool).or_else(|| old.as_ref().and_then(|o| o["enabled"].as_bool())).unwrap_or(true);
+    let supports_effort = b.get("supports_effort").and_then(Value::as_bool)
+        .or_else(|| old.as_ref().and_then(|o| o["supports_effort"].as_bool())).unwrap_or(true);
     let key_update = match b.get("api_key") {
         Some(Value::String(k)) if !k.trim().is_empty() => {
             if k.len() > 4096 || k.chars().any(char::is_control) {
@@ -369,12 +414,12 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
         host.clear_detected_model(name).map_err(|e| err(500, "state_unwritable", e))?;
     }
     let changed = app.db.execute(
-        "UPDATE _model_providers SET title=?2, mode=?3, kind=?4, base_url=?5, model=?6, price_in=?7, price_out=?8, enabled=?9 WHERE name=?1",
-        params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64]).map_err(dberr)?;
+        "UPDATE _model_providers SET title=?2, mode=?3, kind=?4, base_url=?5, model=?6, price_in=?7, price_out=?8, enabled=?9, supports_effort=?10 WHERE name=?1",
+        params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64, supports_effort as i64]).map_err(dberr)?;
     if changed == 0 {
         app.db.execute(
-            "INSERT INTO _model_providers (name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,created_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64, now(), actor.name]).map_err(dberr)?;
+            "INSERT INTO _model_providers (name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,created_by,supports_effort) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64, now(), actor.name, supports_effort as i64]).map_err(dberr)?;
     }
     host.invalidate_models(name);
     audit(&app.db, "_model_provider", name, &format!("{} ({mode})", if old.is_some() { "update" } else { "create" }));
@@ -425,6 +470,7 @@ fn provider_models(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr
         Some(Err(e)) => json!({"models": [], "source": "none", "error": e}),
         None => json!({"models": [], "source": "none"}),
     };
+    result["supports_effort"] = p["supports_effort"].clone();
     if result.get("default").is_none() {
         result["default"] = json!(effective_default_model(&p, host.as_deref()));
     }
@@ -443,7 +489,7 @@ pub fn effective_default_model(provider: &Value, host: Option<&dyn Host>) -> Opt
 
 // ---- employees -----------------------------------------------------------
 
-const AGENT_COLS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at";
+const AGENT_COLS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,effort";
 
 fn agent_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
     Ok(json!({
@@ -451,7 +497,7 @@ fn agent_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
         "provider": r.get::<_, String>(3)?, "model": r.get::<_, String>(4)?, "instructions": r.get::<_, String>(5)?,
         "must_ask": r.get::<_, String>(6)?, "tools": parse_list(r.get(7)?), "skills": parse_list(Some(r.get(8)?)).unwrap_or_default(),
         "max_steps": r.get::<_, i64>(9)?, "monthly_tokens": r.get::<_, i64>(10)?, "monthly_budget": dollars(r.get(11)?),
-        "enabled": r.get::<_, i64>(12)? != 0, "created_at": r.get::<_, String>(13)?,
+        "enabled": r.get::<_, i64>(12)? != 0, "created_at": r.get::<_, String>(13)?, "effort": r.get::<_, Option<String>>(14)?,
     }))
 }
 
@@ -536,6 +582,7 @@ fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     if !users::exists(db, &manager) || is_bot(db, &manager) || manager == name {
         return Err(field_err("invalid_manager", "The manager must be a person with an account here", "manager"));
     }
+    let effort = effort_input(b.get("effort"), old.as_ref().and_then(|o| o["effort"].as_str()))?;
     let provider_name = get("provider").unwrap_or_default();
     let p = provider(db, &provider_name)?.ok_or_else(|| field_err("invalid_provider", "Pick a model provider", "provider"))?;
     let model = bounded(&get("model").unwrap_or_default(), 100, "model")?;
@@ -569,13 +616,13 @@ fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     let saved: Result<(), ApiErr> = db.transaction(|| {
         if old.is_none() {
             users::create_bot(db, name).map_err(|e| field_err("invalid_user", e, "name"))?;
-            db.execute(&format!("INSERT INTO _agents ({AGENT_COLS},created_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"),
+            db.execute(&format!("INSERT INTO _agents ({AGENT_COLS},created_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"),
                 params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
-                    max_steps, monthly_tokens, monthly_budget, enabled as i64, now(), actor.name]).map_err(dberr)?;
+                    max_steps, monthly_tokens, monthly_budget, enabled as i64, now(), effort, actor.name]).map_err(dberr)?;
         } else {
-            db.execute("UPDATE _agents SET title=?2, manager=?3, provider=?4, model=?5, instructions=?6, must_ask=?7, tools=?8, skills=?9, max_steps=?10, monthly_tokens=?11, monthly_budget=?12, enabled=?13 WHERE name=?1",
+            db.execute("UPDATE _agents SET title=?2, manager=?3, provider=?4, model=?5, instructions=?6, must_ask=?7, tools=?8, skills=?9, max_steps=?10, monthly_tokens=?11, monthly_budget=?12, enabled=?13, effort=?14 WHERE name=?1",
                 params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
-                    max_steps, monthly_tokens, monthly_budget, enabled as i64]).map_err(dberr)?;
+                    max_steps, monthly_tokens, monthly_budget, enabled as i64, effort]).map_err(dberr)?;
         }
         users::set_roles(db, name, &roles).map_err(|e| err(422, "cannot_change", e))?;
         Ok(())
@@ -615,6 +662,10 @@ pub fn bot_actor(db: &Connection, name: &str) -> Option<Actor> {
 fn detail(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
     let db = &app.db;
     let mut a = with_usage(db, actor, managed(db, actor, name)?)?;
+    let p = provider(db, a["provider"].as_str().unwrap_or(""))?.unwrap_or(Value::Null);
+    a["provider_title"] = p["title"].clone();
+    a["default_model"] = json!(effective_default_model(&p, host().as_deref()));
+    a["supports_effort"] = json!(p["supports_effort"] == true);
     a["can_hand_over_task"] = json!(need_hand_over_person(actor).is_ok());
     a["jobs"] = json!(jobs(db, name)?);
     a["memory"] = json!(memory(db, name, 200)?);
@@ -634,15 +685,30 @@ fn detail(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
 
 // ---- jobs ----------------------------------------------------------------
 
-fn jobs(db: &Connection, agent: &str) -> Result<Vec<Value>, ApiErr> {
-    let mut st = db.prepare("SELECT id,title,kind,entity,event,every_minutes,task,enabled,next_due FROM _agent_jobs WHERE agent = ?1 ORDER BY id").map_err(dberr)?;
-    let rows = st.query_map(params![agent], |r| Ok(json!({
+const JOB_FIELDS: [&str; 7] = ["title", "kind", "entity", "event", "every_minutes", "task", "enabled"];
+const JOB_COLS: &str = "id,title,kind,entity,event,every_minutes,task,enabled,next_due";
+
+fn job_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
+    Ok(json!({
         "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?,
         "entity": r.get::<_, Option<String>>(3)?, "event": r.get::<_, Option<String>>(4)?, "every_minutes": r.get::<_, Option<i64>>(5)?,
         "task": r.get::<_, String>(6)?, "enabled": r.get::<_, i64>(7)? != 0,
         "next_at": r.get::<_, i64>(8).ok().filter(|n| *n > 0).map(|n| crate::iso(n as u64)),
-    }))).map_err(dberr)?;
+    }))
+}
+
+fn jobs(db: &Connection, agent: &str) -> Result<Vec<Value>, ApiErr> {
+    let mut st = db.prepare(&format!("SELECT {JOB_COLS} FROM _agent_jobs WHERE agent = ?1 ORDER BY id")).map_err(dberr)?;
+    let rows = st.query_map(params![agent], job_from).map_err(dberr)?;
     rows.map(|r| r.map_err(dberr)).collect()
+}
+
+fn job_base(db: &Connection, agent: &str, id: &str) -> Result<Option<Value>, ApiErr> {
+    let lock = if db.is_postgres() && db.in_transaction() { " FOR UPDATE" } else { "" };
+    let job = db.query_row(&format!("SELECT {JOB_COLS} FROM _agent_jobs WHERE agent = ?1 AND id = ?2{lock}"),
+        params![agent, id], job_from).optional().map_err(dberr)?;
+    // The scheduler can change next_at and position without changing the job definition.
+    Ok(job.map(|j| Value::Object(JOB_FIELDS.into_iter().map(|field| (field.into(), j[field].clone())).collect())))
 }
 
 fn audit_position(db: &Connection) -> i64 {
@@ -657,11 +723,7 @@ fn put_job(app: &App, actor: &Actor, agent: &str, id: Option<&str>, b: &Map<Stri
 /// The most jobs one employee may have.
 const JOB_LIMIT: i64 = 20;
 
-fn save_job(contract: &Value, db: &Connection, agent: &str, id: Option<&str>, b: &Map<String, Value>) -> Result<Value, ApiErr> {
-    employee(db, agent)?.ok_or_else(|| missing("digital employee"))?;
-    if id.is_none() && db.query_row("SELECT COUNT(*) FROM _agent_jobs WHERE agent = ?1", params![agent], |r| r.get::<_, i64>(0)).map_err(dberr)? >= JOB_LIMIT {
-        return Err(err(409, "too_many_jobs", format!("An employee has at most {JOB_LIMIT} jobs. Change or remove one instead.")));
-    }
+fn job_definition(contract: &Value, b: &Map<String, Value>) -> Result<Value, ApiErr> {
     let kind = text(b, "kind").unwrap_or("");
     let task = bounded(text(b, "task").unwrap_or(""), 4000, "task")?;
     if task.is_empty() {
@@ -669,24 +731,59 @@ fn save_job(contract: &Value, db: &Connection, agent: &str, id: Option<&str>, b:
     }
     let title = bounded(text(b, "title").filter(|t| !t.is_empty()).unwrap_or(match kind { "schedule" => "Scheduled", _ => "Always on" }), 80, "title")?;
     let enabled = b.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-    let (entity, event, every, next_due) = match kind {
+    let (entity, event, every) = match kind {
         "schedule" => {
             let every = whole(b.get("every_minutes")).filter(|n| (5..=525_600).contains(n)).ok_or_else(|| field_err("invalid", "Repeat every 5 minutes or more", "every_minutes"))?;
-            (None, None, Some(every), unix_millis() as i64 + every * 60_000)
+            (None, None, Some(every))
         }
         "watch" => {
             let entity = text(b, "entity").unwrap_or("");
             if contract.pointer(&format!("/entities/{}", entity.replace('~', "~0").replace('/', "~1"))).is_none() {
                 return Err(field_err("unknown_entity", "Pick one of the app's entities", "entity"));
             }
-            let event = text(b, "event").unwrap_or("created");
+            let event = match text(b, "event") { None | Some("added") => "created", Some(event) => event };
             if !["created", "changed"].contains(&event) {
                 return Err(field_err("invalid", "event must be created or changed", "event"));
             }
-            (Some(entity.to_string()), Some(event.to_string()), None, 0)
+            (Some(entity), Some(event), None)
         }
         _ => return Err(field_err("invalid_kind", "kind must be schedule or watch", "kind")),
     };
+    Ok(json!({"title": title, "kind": kind, "entity": entity, "event": event, "every_minutes": every, "task": task, "enabled": enabled}))
+}
+
+fn lock_job_owner(db: &Connection, agent: &str) -> Result<(), ApiErr> {
+    let lock = if db.is_postgres() { " FOR UPDATE" } else { "" };
+    db.query_row(&format!("SELECT name FROM _agents WHERE name = ?1{lock}"), params![agent], |_| Ok(()))
+        .optional().map_err(dberr)?.ok_or_else(|| missing("digital employee"))
+}
+
+fn save_job(contract: &Value, db: &Connection, agent: &str, id: Option<&str>, b: &Map<String, Value>) -> Result<Value, ApiErr> {
+    db.transaction(|| {
+        lock_job_owner(db, agent)?;
+        let id = write_job(db, agent, id, &job_definition(contract, b)?)?;
+        Ok(json!({"id": id, "jobs": jobs(db, agent)?}))
+    }).map_err(dberr)?
+}
+
+fn need_job_slot(db: &Connection, agent: &str) -> Result<(), ApiErr> {
+    let count = db.query_row("SELECT COUNT(*) FROM _agent_jobs WHERE agent = ?1",
+        params![agent], |r| r.get::<_, i64>(0)).map_err(dberr)?;
+    if count >= JOB_LIMIT {
+        return Err(err(409, "too_many_jobs", format!("An employee has at most {JOB_LIMIT} jobs. Change or remove one instead.")));
+    }
+    Ok(())
+}
+
+fn write_job(db: &Connection, agent: &str, id: Option<&str>, job: &Value) -> Result<String, ApiErr> {
+    if id.is_none() {
+        need_job_slot(db, agent)?;
+    }
+    let (title, kind, entity, event, every, task, enabled) = (
+        job["title"].as_str(), job["kind"].as_str(), job["entity"].as_str(), job["event"].as_str(),
+        job["every_minutes"].as_i64(), job["task"].as_str(), job["enabled"] == true,
+    );
+    let next_due = every.map_or(0, |n| unix_millis() as i64 + n * 60_000);
     let id = match id {
         Some(id) => {
             // a changed job starts watching from now, as a new one does
@@ -704,8 +801,8 @@ fn save_job(contract: &Value, db: &Connection, agent: &str, id: Option<&str>, b:
             id
         }
     };
-    audit(db, "_agent", agent, &format!("save job {title} ({kind})"));
-    Ok(json!({"id": id, "jobs": jobs(db, agent)?}))
+    audit(db, "_agent", agent, &format!("save job {} ({})", title.unwrap_or(""), kind.unwrap_or("")));
+    Ok(id)
 }
 
 fn delete_job(db: &Connection, actor: &Actor, agent: &str, id: &str) -> Result<Value, ApiErr> {
@@ -715,6 +812,117 @@ fn delete_job(db: &Connection, actor: &Actor, agent: &str, id: &str) -> Result<V
     }
     audit(db, "_agent", agent, "remove job");
     Ok(json!({"jobs": jobs(db, agent)?}))
+}
+
+// ---- chat job proposals --------------------------------------------------
+
+fn propose_job(contract: &Value, db: &Connection, cur: &Current, b: &Map<String, Value>) -> Result<Value, ApiErr> {
+    let run = load_run(db, &cur.run)?.filter(|r| r.status == "running").ok_or_else(|| missing("run"))?;
+    let job = b.get("job").or_else(|| b.get("id")).filter(|v| !v.is_null()).map(|v| {
+        v.as_str().filter(|id| !id.is_empty()).ok_or_else(|| field_err("invalid_job", "Give the id of an existing job, or leave it empty to create one", "job"))
+    }).transpose()?;
+    let base = job.map(|id| job_base(db, &cur.agent, id)?.ok_or_else(|| missing("job"))).transpose()?;
+    let mut fields = base.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+    for key in JOB_FIELDS {
+        if let Some(value) = b.get(key) {
+            fields.insert(key.into(), value.clone());
+        }
+    }
+    let proposal = job_definition(contract, &fields)?;
+    if job.is_none() {
+        need_job_slot(db, &cur.agent)?;
+    }
+    let id = new_id();
+    db.execute("INSERT INTO _agent_job_proposals (id,run,agent,turn,job,proposal,base) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![id, cur.run, cur.agent, run.turn, job, proposal.to_string(), base.map(|b| b.to_string())]).map_err(dberr)?;
+    Ok(json!({"proposal": id, "message": "Shown to the person as a card; nothing changes until they press Create/Update."}))
+}
+
+const PROPOSAL_COLS: &str = "id,run,agent,turn,job,proposal,base,status,applied_job,decided_by,decided_at";
+
+fn proposal_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
+    let parse = |i| -> Result<Value, crate::db::DbErr> {
+        Ok(r.get::<_, Option<String>>(i)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null))
+    };
+    let (proposal, base) = (parse(5)?, parse(6)?);
+    let changes: Vec<Value> = JOB_FIELDS.into_iter().filter(|key| !base.is_null() && base[key] != proposal[key])
+        .map(|key| json!({"field": key, "before": base[key], "after": proposal[key]})).collect();
+    Ok(json!({
+        "id": r.get::<_, String>(0)?, "run": r.get::<_, String>(1)?, "agent": r.get::<_, String>(2)?,
+        "turn": r.get::<_, i64>(3)?, "job": r.get::<_, Option<String>>(4)?, "proposal": proposal,
+        "changes": changes, "status": r.get::<_, String>(7)?, "applied_job": r.get::<_, Option<String>>(8)?,
+        "decided_by": r.get::<_, Option<String>>(9)?, "decided_at": r.get::<_, Option<String>>(10)?,
+    }))
+}
+
+fn job_proposals(db: &Connection, actor: &Actor, run: &str) -> Result<Vec<Value>, ApiErr> {
+    let mut st = db.prepare(&format!("SELECT {PROPOSAL_COLS} FROM _agent_job_proposals WHERE run = ?1 ORDER BY id")).map_err(dberr)?;
+    let rows = st.query_map(params![run], proposal_from).map_err(dberr)?;
+    rows.map(|row| {
+        let mut card = row.map_err(dberr)?;
+        if is_admin(actor) {
+            match card["status"].as_str() {
+                Some("open") => card["actions"] = json!(["apply", "edit", "dismiss"]),
+                Some("stale") => card["actions"] = json!(["refresh", "dismiss"]),
+                _ => {}
+            }
+        }
+        Ok(card)
+    }).collect()
+}
+
+fn decide_job_proposal(app: &App, actor: &Actor, id: &str, apply: bool, b: &Map<String, Value>) -> Result<Value, ApiErr> {
+    crate::need(actor, Scope::Owner)?;
+    let db = &app.db;
+    if !db.transactional() {
+        return Err(err(409, "workers_unavailable", "Job proposals require a native Basewright server"));
+    }
+    let lock = if db.is_postgres() { " FOR UPDATE" } else { "" };
+    let outcome = db.transaction(|| -> Result<_, ApiErr> {
+        let (run, agent, job, proposal, base, status): (String, String, Option<String>, String, Option<String>, String) =
+            db.query_row(&format!("SELECT p.run,p.agent,p.job,p.proposal,p.base,p.status FROM _agent_job_proposals p
+                JOIN _agent_runs r ON r.id = p.run WHERE p.id = ?1 AND r.origin = 'chat' AND r.requested_by = ?2 AND r.hidden_at IS NULL{lock}"),
+                params![id, chat_person(actor)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+                .optional().map_err(dberr)?.ok_or_else(|| missing("job proposal"))?;
+        lock_job_owner(db, &agent)?;
+        let stale = || err(409, "stale_job_proposal", "This job changed after the proposal. Refresh the proposal before applying it.");
+        if apply && status == "stale" {
+            return Err(stale());
+        }
+        if status != "open" && !(status == "stale" && !apply) {
+            return Err(err(409, "job_proposal_decided", "This job proposal has already been applied or dismissed."));
+        }
+        let mut applied_job = None;
+        let status = if apply {
+            if let Some(job) = job.as_deref() {
+                let current = job_base(db, &agent, job)?.map(|v| v.to_string());
+                if current.is_none() || current != base {
+                    db.execute("UPDATE _agent_job_proposals SET status = 'stale', decided_by = ?2, decided_at = ?3 WHERE id = ?1",
+                        params![id, actor.name, now()]).map_err(dberr)?;
+                    touch_progress(db, &run)?;
+                    return Ok(Err(stale()));
+                }
+            }
+            let mut edited: Map<String, Value> = serde_json::from_str(&proposal)
+                .map_err(|_| err(500, "invalid_proposal", "The stored job proposal could not be read"))?;
+            for key in JOB_FIELDS {
+                if let Some(value) = b.get(key) {
+                    edited.insert(key.into(), value.clone());
+                }
+            }
+            let definition = job_definition(&app.contract, &edited)?;
+            applied_job = Some(write_job(db, &agent, job.as_deref(), &definition)?);
+            db.execute("UPDATE _agent_job_proposals SET proposal = ?2 WHERE id = ?1", params![id, definition.to_string()]).map_err(dberr)?;
+            "applied"
+        } else {
+            "dismissed"
+        };
+        db.execute("UPDATE _agent_job_proposals SET status = ?2, decided_by = ?3, decided_at = ?4, applied_job = ?5 WHERE id = ?1",
+            params![id, status, actor.name, now(), applied_job]).map_err(dberr)?;
+        touch_progress(db, &run)?;
+        Ok(Ok(job_proposals(db, actor, &run)?.into_iter().find(|p| p["id"] == id).unwrap_or(Value::Null)))
+    }).map_err(dberr)??;
+    outcome
 }
 
 // ---- skills and memory ---------------------------------------------------
@@ -865,7 +1073,7 @@ fn add_memory(db: &Connection, agent: &str, subject: &str, fact: &str, source: &
 
 // ---- runs ----------------------------------------------------------------
 
-const RUN_COLS: &str = "id,agent,job,origin,task,entity,record_id,status,provider,mode,model,result,problem,steps,tokens_in,tokens_out,cost,created_at,finished_at,requested_by";
+const RUN_COLS: &str = "id,agent,job,origin,task,entity,record_id,status,provider,mode,model,result,problem,steps,tokens_in,tokens_out,cost,created_at,finished_at,requested_by,effort";
 
 fn run_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
     Ok(json!({
@@ -874,7 +1082,7 @@ fn run_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
         "status": r.get::<_, String>(7)?, "provider": r.get::<_, String>(8)?, "mode": r.get::<_, String>(9)?, "model": r.get::<_, String>(10)?,
         "result": r.get::<_, Option<String>>(11)?, "problem": r.get::<_, Option<String>>(12)?, "steps": r.get::<_, i64>(13)?,
         "tokens_in": r.get::<_, i64>(14)?, "tokens_out": r.get::<_, i64>(15)?, "cost": dollars(r.get(16)?),
-        "created_at": r.get::<_, String>(17)?, "finished_at": r.get::<_, Option<String>>(18)?, "requested_by": r.get::<_, String>(19)?,
+        "created_at": r.get::<_, String>(17)?, "finished_at": r.get::<_, Option<String>>(18)?, "requested_by": r.get::<_, String>(19)?, "effort": r.get::<_, Option<String>>(20)?,
     }))
 }
 
@@ -914,6 +1122,9 @@ struct Run {
     status: String,
     provider: String,
     model: String,
+    requested_model: Option<String>,
+    effort: Option<String>,
+    turn: i64,
     transcript: Vec<Value>,
     steps: i64,
     session: Option<String>,
@@ -922,13 +1133,13 @@ struct Run {
     title: Option<String>,
 }
 
-const RUN_STATE_COLS: &str = "id,agent,task,entity,record_id,status,provider,model,transcript,steps,session,requested_by,origin,title";
+const RUN_STATE_COLS: &str = "id,agent,task,entity,record_id,status,provider,model,transcript,steps,session,requested_by,origin,title,requested_model,effort,turn";
 
 fn run_state_from(r: &crate::db::Row) -> Result<Run, crate::db::DbErr> {
     Ok(Run {
         id: r.get(0)?, agent: r.get(1)?, task: r.get(2)?, entity: r.get(3)?, record_id: r.get(4)?, status: r.get(5)?, provider: r.get(6)?,
         model: r.get(7)?, transcript: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(), steps: r.get(9)?, session: r.get(10)?,
-        requested_by: r.get(11)?, origin: r.get(12)?, title: r.get(13)?,
+        requested_by: r.get(11)?, origin: r.get(12)?, title: r.get(13)?, requested_model: r.get(14)?, effort: r.get(15)?, turn: r.get(16)?,
     })
 }
 
@@ -952,12 +1163,18 @@ fn run_summary(db: &Connection, actor: &Actor, id: &str) -> Result<Value, ApiErr
         params![id, chat_person(actor)], run_from).optional().map_err(dberr)?.ok_or_else(|| missing("run"))
 }
 
-fn run_detail(db: &Connection, actor: &Actor, id: &str) -> Result<Value, ApiErr> {
+fn run_detail(db: &Connection, contract: &Value, actor: &Actor, id: &str) -> Result<Value, ApiErr> {
     let mut v = run_summary(db, actor, id)?;
     managed(db, actor, v["agent"].as_str().unwrap_or("")).map_err(|_| missing("run"))?;
     v["can_hand_over_task"] = json!(need_hand_over_person(actor).is_ok());
-    let (transcript, log): (String, String) = db.query_row("SELECT transcript, log FROM _agent_runs WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?;
+    let (transcript, log, turn): (String, String, i64) = db.query_row("SELECT transcript, log, turn FROM _agent_runs WHERE id = ?1",
+        params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(dberr)?;
     v["log"] = serde_json::from_str(&log).unwrap_or(json!([]));
+    v["progress"] = json!(progress_steps(db, contract, actor, &v["log"], None));
+    v["turn"] = json!(turn);
+    let provider_name = v["provider"].as_str().unwrap_or("");
+    let provider = provider(db, provider_name)?.unwrap_or(Value::Null);
+    v["provider_title"] = json!(provider["title"].as_str().unwrap_or(provider_name));
     // what was said, without the full tool results (they can be long and hold record data the log already names)
     let said: Vec<Value> = serde_json::from_str::<Vec<Value>>(&transcript).unwrap_or_default().into_iter()
         .filter(spoken).map(|m| {
@@ -966,11 +1183,40 @@ fn run_detail(db: &Connection, actor: &Actor, id: &str) -> Result<Value, ApiErr>
             if let Some(at) = m.get("at") {
                 message["at"] = at.clone();
             }
+            if m["role"] == "assistant" {
+                for key in ["model", "provider_title", "effort"] {
+                    message[key] = m.get(key).unwrap_or(&v[key]).clone();
+                }
+                message["turn"] = json!(m["turn"].as_i64().unwrap_or(0));
+            } else if let Some(turn) = m["turn"].as_i64().filter(|turn| *turn > 0) {
+                message["turn"] = json!(turn);
+            }
             message
         }).collect();
     v["messages"] = json!(said);
     v["questions"] = json!(questions_of(db, id)?);
+    if v["origin"] == "chat" {
+        v["job_proposals"] = json!(job_proposals(db, actor, id)?);
+    }
     Ok(v)
+}
+
+fn requested_model<'a>(agent: &'a Value, provider: &'a Value) -> &'a str {
+    agent["model"].as_str().filter(|m| !m.is_empty()).or(provider["model"].as_str()).unwrap_or("")
+}
+
+fn model_fallback(requested: &str, provider: &Value) -> String {
+    if requested.is_empty() {
+        effective_default_model(provider, host().as_deref()).unwrap_or_default()
+    } else {
+        requested.to_string()
+    }
+}
+
+fn touch_progress(db: &Connection, id: &str) -> Result<(), ApiErr> {
+    db.execute("UPDATE _agent_runs SET progress_at = CASE WHEN progress_at >= ?2 THEN progress_at + 1 ELSE ?2 END WHERE id = ?1",
+        params![id, unix_millis() as i64]).map_err(dberr)?;
+    Ok(())
 }
 
 /// A new run in the queue. `by`: the person, or the job, that asked for it.
@@ -978,7 +1224,9 @@ fn run_detail(db: &Connection, actor: &Actor, id: &str) -> Result<Value, ApiErr>
 fn queue_run(db: &Connection, agent: &Value, job: Option<&str>, origin: &str, task: &str, record: Option<(&str, &str)>, by: &str) -> Result<String, ApiErr> {
     let name = agent["name"].as_str().unwrap_or("");
     let p = provider(db, agent["provider"].as_str().unwrap_or(""))?.ok_or_else(|| err(409, "no_provider", "This employee's model provider no longer exists"))?;
-    let model = agent["model"].as_str().filter(|m| !m.is_empty()).or(p["model"].as_str()).unwrap_or("").to_string();
+    let requested = requested_model(agent, &p);
+    let model = model_fallback(requested, &p);
+    let effort = agent["effort"].as_str().filter(|_| p["supports_effort"] == true);
     let queued: i64 = db.query_row("SELECT COUNT(*) FROM _agent_runs WHERE agent = ?1 AND status = 'queued'", params![name], |r| r.get(0)).map_err(dberr)?;
     if queued >= QUEUE_LIMIT {
         return Err(err(429, "queue_full", "This employee already has a full queue of work. Try again when it has caught up."));
@@ -988,8 +1236,8 @@ fn queue_run(db: &Connection, agent: &Value, job: Option<&str>, origin: &str, ta
     let created_at = crate::iso(created);
     let active = (origin == "chat").then_some(created as i64);
     let transcript = if active.is_some() { json!([{"role": "user", "text": task, "at": created_at}]) } else { json!([]) };
-    db.execute("INSERT INTO _agent_runs (id,agent,job,origin,task,entity,record_id,status,provider,mode,model,transcript,log,created,created_at,requested_by,active) VALUES (?1,?2,?3,?4,?5,?6,?7,'queued',?8,?9,?10,?11,'[]',?12,?13,?14,?15)",
-        params![id, name, job, origin, task, record.map(|r| r.0), record.map(|r| r.1), p["name"].as_str(), p["mode"].as_str(), model, transcript.to_string(), created as i64, created_at, by, active]).map_err(dberr)?;
+    db.execute("INSERT INTO _agent_runs (id,agent,job,origin,task,entity,record_id,status,provider,mode,model,transcript,log,created,created_at,requested_by,active,requested_model,effort,progress_at) VALUES (?1,?2,?3,?4,?5,?6,?7,'queued',?8,?9,?10,?11,'[]',?12,?13,?14,?15,?16,?17,?12)",
+        params![id, name, job, origin, task, record.map(|r| r.0), record.map(|r| r.1), p["name"].as_str(), p["mode"].as_str(), model, transcript.to_string(), created as i64, created_at, by, active, requested, effort]).map_err(dberr)?;
     Ok(id)
 }
 
@@ -1054,6 +1302,44 @@ fn chat_title(title: Option<String>, task: &str) -> String {
     title.unwrap_or_else(|| task.chars().take(80).collect())
 }
 
+fn topic_words(text: &str) -> Vec<&str> {
+    let words: Vec<_> = text.split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty()).collect();
+    let filler = ["hi", "hello", "hey", "test", "testing", "please", "can", "could", "would",
+        "there", "you", "tell", "show", "give", "me", "about", "the", "a", "an", "i", "i'm", "here",
+        "to", "help", "with", "sure", "of", "course", "what", "is", "are"];
+    words.into_iter().skip_while(|w| filler.contains(&w.to_ascii_lowercase().as_str())).collect()
+}
+
+fn automatic_title(first: &str, reply: &str) -> Option<String> {
+    let mut words = topic_words(first);
+    if words.is_empty() {
+        words = topic_words(reply);
+    }
+    let title = words.into_iter().take(6).collect::<Vec<_>>().join(" ");
+    let mut chars = title.chars();
+    let initial: String = chars.next()?.to_uppercase().collect();
+    Some(format!("{initial}{}", chars.take(79).collect::<String>()))
+}
+
+fn backfill_chat_titles(db: &Connection) -> Result<(), crate::db::DbErr> {
+    let mut st = db.prepare("SELECT id,task FROM _agent_runs WHERE origin = 'chat' AND renamed = 0 AND title IS NULL")?;
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, first) = row?;
+        if !topic_words(&first).is_empty() { continue; }
+        let transcript: String = db.query_row("SELECT transcript FROM _agent_runs WHERE id = ?1", params![id], |r| r.get(0))?;
+        let transcript: Vec<Value> = serde_json::from_str(&transcript).unwrap_or_default();
+        let title = transcript.iter().filter(|m| m["role"] == "assistant")
+            .filter_map(|m| m["text"].as_str()).find_map(|reply| automatic_title(&first, reply));
+        if let Some(title) = title {
+            db.execute("UPDATE _agent_runs SET title = ?2 WHERE id = ?1 AND renamed = 0 AND title IS NULL",
+                params![id, title])?;
+        }
+    }
+    Ok(())
+}
+
 fn chats(db: &Connection, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
     managed(db, actor, name)?;
     let mut st = db.prepare("SELECT id,title,task,created_at,COALESCE(active, created),status,transcript FROM _agent_runs WHERE agent = ?1 AND origin = 'chat' AND requested_by = ?2 AND hidden_at IS NULL ORDER BY COALESCE(active, created) DESC, id DESC LIMIT 100").map_err(dberr)?;
@@ -1068,15 +1354,15 @@ fn chats(db: &Connection, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
     Ok(json!({"items": items}))
 }
 
-fn chat(db: &Connection, actor: &Actor, name: &str, conversation: Option<&str>) -> Result<Value, ApiErr> {
+fn chat(db: &Connection, contract: &Value, actor: &Actor, name: &str, conversation: Option<&str>) -> Result<Value, ApiErr> {
     let agent = managed(db, actor, name)?;
-    let mut out = json!({"agent": name, "title": null, "enabled": agent["enabled"], "run": null, "conversation": null, "status": null, "messages": [], "questions": [], "problem": null});
+    let mut out = json!({"agent": name, "title": null, "enabled": agent["enabled"], "run": null, "conversation": null, "status": null, "messages": [], "questions": [], "progress": [], "job_proposals": [], "problem": null});
     if let Some(run) = chat_run(db, actor, name, conversation)? {
-        let detail = run_detail(db, actor, &run.id)?;
+        let detail = run_detail(db, contract, actor, &run.id)?;
         out["run"] = json!(run.id);
         out["conversation"] = out["run"].clone();
         out["title"] = json!(chat_title(run.title, &run.task));
-        for key in ["status", "messages", "problem", "log"] {
+        for key in ["status", "messages", "problem", "progress", "turn", "job_proposals"] {
             out[key] = detail[key].clone();
         }
         out["questions"] = json!(detail["questions"].as_array().into_iter().flatten().filter(|q| q["answer"].is_null()).cloned().collect::<Vec<_>>());
@@ -1102,7 +1388,7 @@ fn rename_chat(db: &Connection, actor: &Actor, name: &str, id: &str, b: &Map<Str
         chat_run(db, actor, name, Some(id))?;
         let title = b.get("title").and_then(Value::as_str).ok_or_else(|| field_err("required", "Enter a title", "title"))?;
         let title = bounded(title.trim(), 120, "title")?;
-        db.execute("UPDATE _agent_runs SET title = ?2 WHERE id = ?1", params![id, Some(title).filter(|t| !t.is_empty())]).map_err(dberr)?;
+        db.execute("UPDATE _agent_runs SET title = ?2, renamed = 1 WHERE id = ?1", params![id, Some(title).filter(|t| !t.is_empty())]).map_err(dberr)?;
         audit(db, "_agent", name, &format!("rename chat (run {id})"));
         Ok(())
     }).map_err(dberr)??;
@@ -1129,6 +1415,11 @@ fn chat_say(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Res
     let agent = managed_chat_write(db, actor, name)?;
     let conversation = b.get("conversation").filter(|v| !v.is_null()).map(|v| v.as_str().ok_or_else(|| missing("conversation"))).transpose()?;
     let fresh = b.get("new").and_then(Value::as_bool) == Some(true);
+    let effort = effort_input(b.get("effort"), agent["effort"].as_str())?;
+    let p = provider(db, agent["provider"].as_str().unwrap_or(""))?.ok_or_else(|| missing("model provider"))?;
+    let effort = effort.filter(|_| p["supports_effort"] == true);
+    let requested = requested_model(&agent, &p);
+    let model = model_fallback(requested, &p);
     let response = db.transaction(|| {
         let previous = if fresh && conversation.is_none() { None } else { chat_run(db, actor, name, conversation)? };
         need_host()?;
@@ -1146,8 +1437,11 @@ fn chat_say(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Res
                 let open = questions_of(db, &run.id)?;
                 let reply = Map::from_iter([("answer".into(), json!(bounded(&said, 4000, "answer")?))]);
                 let at = unix_millis();
-                run.transcript.push(json!({"role": "user", "text": said, "at": crate::iso(at), "chat_answer": true}));
+                run.transcript.push(json!({"role": "user", "text": said, "at": crate::iso(at), "chat_answer": true, "turn": run.turn}));
                 save_transcript(db, &run, Some(at as i64))?;
+                if b.contains_key("effort") {
+                    db.execute("UPDATE _agent_runs SET effort = ?2 WHERE id = ?1", params![run.id, effort]).map_err(dberr)?;
+                }
                 for q in open.iter().filter(|q| q["answer"].is_null()).filter_map(|q| q["id"].as_str()) {
                     answer(db, actor, q, &reply)?;
                 }
@@ -1155,36 +1449,51 @@ fn chat_say(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Res
             }
             Some(mut run) if run.status == "done" || conversation.is_some() => {
                 let at = unix_millis();
-                run.transcript.push(json!({"role": "user", "text": said, "at": crate::iso(at)}));
-                // The step limit is for one reply, and the session and usage stay with the run.
-                db.execute("UPDATE _agent_runs SET transcript = ?2, active = ?3, steps = 0, status = 'queued', lease = 0, finished_at = NULL, result = NULL, problem = NULL WHERE id = ?1",
-                    params![run.id, json!(run.transcript).to_string(), at as i64]).map_err(dberr)?;
+                let old_provider = provider(db, &run.provider)?.unwrap_or(Value::Null);
+                let title = old_provider["title"].as_str().unwrap_or(&run.provider);
+                for m in run.transcript.iter_mut().filter(|m| m["role"] == "assistant" && m.get("model").is_none()) {
+                    m["model"] = json!(run.model);
+                    m["provider_title"] = json!(title);
+                    m["effort"] = json!(run.effort);
+                }
+                run.transcript.push(json!({"role": "user", "text": said, "at": crate::iso(at), "turn": run.turn + 1}));
+                // Keep a CLI session only when the provider and mode are unchanged.
+                db.execute("UPDATE _agent_runs SET transcript = ?2, active = ?3, progress_at = ?3, steps = 0, turn = turn + 1,
+                    status = 'queued', lease = 0, finished_at = NULL, result = NULL, problem = NULL,
+                    session = CASE WHEN provider = ?4 AND mode = ?5 THEN session ELSE NULL END,
+                    provider = ?4, mode = ?5, model = ?6, requested_model = ?7, effort = ?8 WHERE id = ?1",
+                    params![run.id, json!(run.transcript).to_string(), at as i64, p["name"].as_str(), p["mode"].as_str(),
+                        model, requested, effort]).map_err(dberr)?;
                 run.id
             }
             _ => {
                 let id = queue_run(db, &agent, None, "chat", &said, None, &actor.name)?;
+                db.execute("UPDATE _agent_runs SET effort = ?2 WHERE id = ?1", params![id, effort]).map_err(dberr)?;
                 audit(db, "_agent", name, &format!("start chat (run {id})"));
                 id
             }
         };
-        chat(db, actor, name, Some(&id))
+        chat(db, &app.contract, actor, name, Some(&id))
     }).map_err(dberr)??;
     kick();
     Ok(response)
 }
+
+const CHAT_JOB_GUIDE: &str = "When they ask for recurring work (such as every time a record changes or each morning), use propose_job to show a job card instead of describing the job in chat. Tell them to use the card to create or update the job.";
 
 /// What an employee is told about a chat, on top of its usual instructions.
 fn chat_note(run: &Run) -> String {
     format!("\n\nThis is a chat with {}, who manages you. Answer plainly and briefly. \
         When they teach you something, correct you or state a preference, save it with remember before you reply, and say in one line what you saved. \
         Change records only when they ask you to. \
-        When they give you recurring work, set it up yourself: write a skill for how to do it with save_skill, then a job that starts you with save_job. \
-        Say what you will set up and wait for their yes before you save it.", run.requested_by)
+        {CHAT_JOB_GUIDE} Say what you will set up and wait for their yes before saving a skill.", run.requested_by)
 }
 
 fn finish(db: &Connection, run: &Run, status: &str, result: Option<&str>, problem: Option<&str>) -> Result<(), ApiErr> {
-    db.execute("UPDATE _agent_runs SET status=?2, result=?3, problem=?4, finished_at=?5, lease=0 WHERE id=?1",
-        params![run.id, status, result.map(|r| clip(r, 8000)), problem.map(|p| clip(p, 2000)), now()]).map_err(dberr)?;
+    let title = (run.origin == "chat" && run.title.is_none()).then(|| result.and_then(|r| automatic_title(&run.task, r))).flatten();
+    db.execute("UPDATE _agent_runs SET status=?2, result=?3, problem=?4, finished_at=?5, lease=0, progress_at=?6,
+        title = CASE WHEN title IS NULL AND renamed = 0 THEN ?7 ELSE title END WHERE id=?1",
+        params![run.id, status, result.map(|r| clip(r, 8000)), problem.map(|p| clip(p, 2000)), now(), unix_millis() as i64, title]).map_err(dberr)?;
     db.execute("DELETE FROM _agent_tokens WHERE run = ?1", params![run.id]).map_err(dberr)?;
     if training::practice_active() { return Ok(()); }
     let Some(agent) = employee(db, &run.agent)? else { return Ok(()) };
@@ -1317,7 +1626,7 @@ fn answer(db: &Connection, actor: &Actor, id: &str, b: &Map<String, Value>) -> R
             db.execute("UPDATE _agent_questions SET delivered = 1 WHERE id = ?1", params![id]).map_err(dberr)?;
         }
         let open: i64 = db.query_row("SELECT COUNT(*) FROM _agent_questions WHERE run = ?1 AND answer IS NULL", params![run_id], |r| r.get(0)).map_err(dberr)?;
-        db.execute("UPDATE _agent_runs SET transcript=?2, status=?3 WHERE id=?1", params![run_id, json!(run.transcript).to_string(), if open == 0 { "queued" } else { "waiting" }]).map_err(dberr)?;
+        db.execute("UPDATE _agent_runs SET transcript=?2, status=?3, progress_at=?4 WHERE id=?1", params![run_id, json!(run.transcript).to_string(), if open == 0 { "queued" } else { "waiting" }, unix_millis() as i64]).map_err(dberr)?;
         Ok(())
     }).map_err(dberr)?;
     done?;
@@ -1377,7 +1686,7 @@ fn own_tools() -> Vec<Value> {
 
 /// Tools an employee has only while chatting with its manager: it sets up
 /// its own jobs and skills there, with the manager in the conversation.
-const CHAT_TOOLS: [&str; 4] = ["list_jobs", "save_job", "remove_job", "save_skill"];
+const CHAT_TOOLS: [&str; 5] = ["list_jobs", "propose_job", "save_job", "remove_job", "save_skill"];
 
 fn chat_tools(contract: &Value) -> Vec<Value> {
     let t = |name: &str, description: &str, props: Value, required: &[&str]| json!({
@@ -1387,10 +1696,10 @@ fn chat_tools(contract: &Value) -> Vec<Value> {
     let entities: Vec<&String> = contract["entities"].as_object().map(|e| e.keys().collect()).unwrap_or_default();
     vec![
         t("list_jobs", "List your own jobs: the work that starts you without a person asking.", json!({}), &[]),
-        t("save_job", "Create one of your own jobs, or change one by its id, when your manager asks you to take on recurring work. A `watch` job starts you once for each record of an entity that is added or changed; a `schedule` job starts you every so many minutes. `task` is the brief you will get each time, so write it to stand on its own. Tell your manager what you will set up and get a yes before calling this.",
-            json!({"id": {"type": "string", "description": "Only to change an existing job"}, "title": {"type": "string"}, "kind": {"type": "string", "enum": ["watch", "schedule"]},
-                "entity": {"type": "string", "enum": entities, "description": "For watch"}, "event": {"type": "string", "enum": ["created", "changed"], "description": "For watch"},
-                "every_minutes": {"type": "integer", "minimum": 5, "description": "For schedule; 1440 is daily"}, "task": {"type": "string"}, "enabled": {"type": "boolean"}}), &["kind", "task"]),
+        t("propose_job", "Show the person a card for recurring work. For a new job omit job. To change one, use its id from list_jobs and send the fields to change. A watch job starts on a record event. A schedule starts every so many minutes. Write a task that makes sense on its own. The person applies the card.",
+            json!({"job": {"type": "string", "description": "Existing job id, for updates only"}, "title": {"type": "string"}, "kind": {"type": "string", "enum": ["watch", "schedule"]},
+                "entity": {"type": "string", "enum": entities, "description": "For watch"}, "event": {"type": "string", "enum": ["added", "changed"], "description": "For watch"},
+                "every_minutes": {"type": "integer", "minimum": 5, "description": "For schedule; 1440 is daily"}, "task": {"type": "string"}, "enabled": {"type": "boolean"}}), &[]),
         t("remove_job", "Remove one of your own jobs by its id, when your manager asks.", json!({"id": {"type": "string"}}), &["id"]),
         t("save_skill", "Write or rewrite one of your own skills: the steps and rules for a kind of work, as your manager explained them. `description` is one line on when to use it. Use it for a procedure; use remember for a single fact.",
             json!({"name": {"type": "string", "description": "Short, lower case, with dashes"}, "description": {"type": "string"}, "body": {"type": "string"}}), &["name", "description", "body"]),
@@ -1406,10 +1715,7 @@ fn chat_call(contract: &Value, db: &Connection, cur: &Current, name: &str, args:
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
     match name {
         "list_jobs" => jobs(db, &cur.agent).map(|j| json!({"jobs": j})).map_err(|e| e.2),
-        "save_job" => {
-            let id = s("id");
-            save_job(contract, db, &cur.agent, Some(id.as_str()).filter(|i| !i.is_empty()), &b).map(|v| json!({"saved": v["id"], "jobs": v["jobs"]})).map_err(|e| e.2)
-        }
+        "propose_job" | "save_job" => propose_job(contract, db, cur, &b).map_err(|e| e.2),
         "remove_job" => match db.execute("DELETE FROM _agent_jobs WHERE id = ?1 AND agent = ?2", params![s("id"), cur.agent]) {
             Ok(0) => Err("you have no job with that id".to_string()),
             Ok(_) => {
@@ -1473,15 +1779,83 @@ pub(crate) fn mcp_call(contract: &Value, db: &Connection, cur: &Current, name: &
     Some(out)
 }
 
-/// One line in the run's log for a tool call. Arguments are cut short.
-pub(crate) fn log_call(db: &Connection, cur: &Current, name: &str, args: &Value, ok: bool, note: &str) {
-    let Ok(log) = db.query_row("SELECT log FROM _agent_runs WHERE id = ?1", params![cur.run], |r| r.get::<_, String>(0)) else { return };
-    let mut log: Vec<Value> = serde_json::from_str(&log).unwrap_or_default();
-    if log.len() >= 500 {
-        return;
+fn step_label(tool: &str, approval: bool) -> &'static str {
+    match tool {
+        "search_records" | "list_records" | "related" => "Searching records…",
+        "get_record" => "Reading a record…",
+        "create_record" => "Creating a record…",
+        "update_record" if approval => "Sending for approval…",
+        "update_record" | "batch_records" => "Saving changes…",
+        "delete_record" => "Removing a record…",
+        "my_pending_approvals" => "Checking approvals…",
+        "ask_manager" => "Asking a question…",
+        "remember" | "forget" => "Updating memory…",
+        "load_skill" => "Reading a skill…",
+        "save_skill" => "Saving a skill…",
+        "propose_job" | "save_job" => "Proposing a job…",
+        "list_jobs" | "remove_job" => "Checking jobs…",
+        "describe_app" => "Checking the app…",
+        "summarize" | "run_view" => "Preparing a summary…",
+        _ => "Using an app tool…",
     }
-    log.push(json!({"at": now(), "tool": name, "args": clip(&args.to_string(), 600), "ok": ok, "note": clip(note, 300)}));
-    let _ = db.execute("UPDATE _agent_runs SET log = ?2 WHERE id = ?1", params![cur.run, json!(log).to_string()]);
+}
+
+fn step_record_name(db: &Connection, contract: &Value, actor: &Actor, step: &Value) -> Option<String> {
+    let entity = step["record"]["entity"].as_str()?;
+    let id = step["record"]["id"].as_str()?;
+    let edef = contract["entities"].get(entity)?;
+    let template = crate::labels::template_for(contract, edef, actor)?;
+    let fields = crate::labels::fields_of(&template);
+    // Progress names use local display fields. A record key or a sensitive field
+    // should never be used as a fallback.
+    if fields.is_empty() || fields.iter().any(|f| {
+        f == "id" || f.contains('.') || edef["fields"].get(f).is_none_or(|d|
+            d["sensitive"] == true || d["pii"] == true || matches!(d["type"].as_str(), Some("email" | "phone" | "url")))
+            || !crate::access::fill_readable(contract, edef, actor, f)
+    }) { return None; }
+    let record = crate::get_one(db, entity, id).ok()?;
+    let links = crate::access::Links::new(db, contract);
+    let record = crate::access::readable(&links, edef, actor, vec![record]).pop()?;
+    let name = crate::labels::of(&template, &record)?;
+    let title = edef["title"].as_str().unwrap_or(entity);
+    Some(clip(&format!("{title} {name}"), 100))
+}
+
+pub(crate) fn progress_steps(db: &Connection, contract: &Value, actor: &Actor, log: &Value, turn: Option<i64>) -> Vec<Value> {
+    log.as_array().into_iter().flatten().filter_map(|step| {
+        let group = step["turn"].as_i64().unwrap_or(0);
+        if turn.is_some_and(|t| t != group) { return None; }
+        let tool = step["tool"].as_str()?;
+        let name = step_record_name(db, contract, actor, step);
+        let label = if name.is_some() { "Reading {name}…" } else { step_label(tool, step["approval"] == true) };
+        Some(json!({"label": label, "name": name, "turn": group}))
+    }).collect()
+}
+
+/// One line in the run's log for a tool call. Progress never copies its arguments or result.
+pub(crate) fn log_call(app: &App, cur: &Current, name: &str, args: &Value, ok: bool, note: &str) {
+    let db = &app.db;
+    let Ok((log, turn)) = db.query_row("SELECT log, turn FROM _agent_runs WHERE id = ?1", params![cur.run],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) else { return };
+    let mut log: Vec<Value> = serde_json::from_str(&log).unwrap_or_default();
+    // Retain the current reply's calls even after a long-running chat has filled its log.
+    if log.len() >= 500 {
+        log.remove(0);
+    }
+    let mut step = json!({"at": now(), "tool": name, "args": clip(&args.to_string(), 600), "ok": ok, "note": clip(note, 300), "turn": turn});
+    if ok && name == "get_record" {
+        step["record"] = json!({"entity": args["entity"], "id": args["id"]});
+    }
+    if ok && name == "update_record" {
+        if let Some(edef) = args["entity"].as_str().and_then(|e| app.contract["entities"].get(e)) {
+            if let Some(state) = edef["lifecycle"]["field"].as_str().and_then(|f| args["data"][f].as_str()) {
+                step["approval"] = json!(crate::inbox::waiting_states(edef).contains(state));
+            }
+        }
+    }
+    log.push(step);
+    let _ = db.execute("UPDATE _agent_runs SET log = ?2, progress_at = ?3 WHERE id = ?1",
+        params![cur.run, json!(log).to_string(), unix_millis() as i64]);
 }
 
 /// Approval decisions are for people: an acting employee never makes one.
@@ -1496,9 +1870,9 @@ pub(crate) const NO_DECISION: &str = "A digital employee cannot make an approval
 /// What the runner should do next for a run.
 #[derive(Debug)]
 pub enum Step {
-    /// Ask the model: `request` is `{system, messages, tools, model, max_tokens}`.
+    /// Ask the model: `request` is `{system, messages, tools, model, effort, max_tokens}`.
     Chat { provider: Value, request: Value },
-    /// Hand the task to a command line: `job` is `{system, prompt, model, token, session, max_steps}`.
+    /// Hand the task to a command line: `job` is `{run, system, prompt, model, effort, token, session, max_steps}`.
     Delegate { provider: Value, job: Value },
     /// Nothing more to do (the run ended, or waits).
     Idle,
@@ -1514,7 +1888,7 @@ pub fn claim(db: &Connection) -> Result<Option<String>, ApiErr> {
         ORDER BY r.created, r.id LIMIT 5").map_err(dberr)?;
     let ready: Vec<(String, String)> = st.query_map(params![now_ms], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
     for (id, _) in ready {
-        let n = db.execute("UPDATE _agent_runs SET status='running', lease=?2 WHERE id=?1 AND (status='queued' OR (status='running' AND lease < ?3))", params![id, now_ms + LEASE_MS, now_ms]).map_err(dberr)?;
+        let n = db.execute("UPDATE _agent_runs SET status='running', lease=?2, progress_at=?3 WHERE id=?1 AND (status='queued' OR (status='running' AND lease < ?3))", params![id, now_ms + LEASE_MS, now_ms]).map_err(dberr)?;
         if n == 1 {
             return Ok(Some(id));
         }
@@ -1601,11 +1975,15 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         finish(&app.db, &run, "failed", None, Some("The model provider is turned off or no longer exists"))?;
         return Ok(Step::Idle);
     };
+    if p["supports_effort"] != true && run.effort.take().is_some() {
+        app.db.execute("UPDATE _agent_runs SET effort = NULL WHERE id = ?1", params![run.id]).map_err(dberr)?;
+    }
     let limit = if training::practice_active() { None } else { over_limit(&app.db, &agent)? };
     if let Some(why) = limit {
         finish(&app.db, &run, "stopped", None, Some(&why))?;
         return Ok(Step::Idle);
     }
+    let model = if training::practice_active() { run.model.as_str() } else { run.requested_model.as_deref().unwrap_or(&run.model) };
     app.db.execute("UPDATE _agent_runs SET lease = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64 + LEASE_MS]).map_err(dberr)?;
     if p["mode"] != "api" {
         let mut system = system_prompt(app, &agent)?;
@@ -1631,11 +2009,15 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         if !answers.is_empty() {
             prompt.push_str("\n\nContinue the task with these answers.");
         }
+        if chatting && p["mode"] == "codex" && run.session.is_some() {
+            prompt.push_str("\n\n");
+            prompt.push_str(CHAT_JOB_GUIDE);
+        }
         app.db.execute("UPDATE _agent_questions SET delivered = 1 WHERE run = ?1 AND answer IS NOT NULL", params![run.id]).map_err(dberr)?;
         let token = issue_token(&app.db, &run.id, &run.agent, LEASE_MS / 60_000)?;
         return Ok(Step::Delegate { provider: p, job: json!({
             "run": run.id, "system": system, "prompt": prompt.trim(),
-            "model": run.model,
+            "model": model, "effort": run.effort,
             "token": token, "session": if answers.is_empty() && !chatting { Value::Null } else { json!(run.session) },
             "max_steps": agent["max_steps"],
         }) });
@@ -1654,6 +2036,15 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
             let mut message = json!({"role": "user", "text": first_message(&run)});
             if run.origin == "chat" { message["at"] = json!(now()); }
             run.transcript.push(message);
+        }
+    }
+    if run.origin == "chat" {
+        if let Some(instructions) = run.transcript.first_mut().and_then(|m| m["text"].as_str().map(String::from)) {
+            if let Some((system, _)) = instructions.rsplit_once("\n\nThis is a chat with ") {
+                if instructions.contains("a job that starts you with save_job") {
+                    run.transcript[0]["text"] = json!(format!("{system}{}", chat_note(&run)));
+                }
+            }
         }
     }
     // a restart in the middle of a step: say so instead of doing the calls again blindly
@@ -1676,7 +2067,7 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         if let Some(fields) = m.as_object_mut() { fields.remove("at"); }
         m
     }).collect();
-    Ok(Step::Chat { provider: p, request: json!({"system": system, "messages": messages, "tools": tools, "model": run.model, "max_tokens": 16000}) })
+    Ok(Step::Chat { provider: p, request: json!({"system": system, "messages": messages, "tools": tools, "model": model, "effort": run.effort, "max_tokens": 16000}) })
 }
 
 fn save_transcript(db: &Connection, run: &Run, active: Option<i64>) -> Result<(), ApiErr> {
@@ -1685,9 +2076,13 @@ fn save_transcript(db: &Connection, run: &Run, active: Option<i64>) -> Result<()
     Ok(())
 }
 
-fn save_reply(db: &Connection, run: &mut Run, mut turn: Value) -> Result<(), ApiErr> {
+fn save_reply(db: &Connection, run: &mut Run, p: &Value, mut turn: Value) -> Result<(), ApiErr> {
     let active = (run.origin == "chat").then(unix_millis);
     if let Some(at) = active { turn["at"] = json!(crate::iso(at)); }
+    turn["model"] = json!(run.model);
+    turn["provider_title"] = json!(p["title"].as_str().unwrap_or(&run.provider));
+    turn["effort"] = json!(run.effort);
+    turn["turn"] = json!(run.turn);
     run.transcript.push(turn);
     run.steps += 1;
     save_transcript(db, run, active.map(|at| at as i64))
@@ -1704,11 +2099,14 @@ fn reply_usage(p: &Value, reply: &Value) -> (i64, i64, i64) {
     (tin, tout, cost.max(0))
 }
 
-fn add_usage(db: &Connection, run: &Run, p: &Value, reply: &Value) -> Result<(), ApiErr> {
+fn add_usage(db: &Connection, run: &mut Run, p: &Value, reply: &Value) -> Result<(), ApiErr> {
     let (tin, tout, cost) = reply_usage(p, reply);
+    if let Some(model) = reply["model"].as_str().map(str::trim).filter(|model| !model.is_empty()) {
+        run.model = clip(model, 200);
+    }
     if !training::accumulate_usage(tin, tout, cost) {
-        db.execute("UPDATE _agent_runs SET tokens_in = tokens_in + ?2, tokens_out = tokens_out + ?3, cost = cost + ?4 WHERE id = ?1",
-            params![run.id, tin, tout, cost]).map_err(dberr)?;
+        db.execute("UPDATE _agent_runs SET model = ?5, tokens_in = tokens_in + ?2, tokens_out = tokens_out + ?3, cost = cost + ?4 WHERE id = ?1",
+            params![run.id, tin, tout, cost, run.model]).map_err(dberr)?;
     }
     Ok(())
 }
@@ -1734,7 +2132,7 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
         }
     };
     let p = provider(&app.db, &run.provider)?.unwrap_or(Value::Null);
-    add_usage(&app.db, &run, &p, &reply)?;
+    add_usage(&app.db, &mut run, &p, &reply)?;
     let said = reply["text"].as_str().unwrap_or("").to_string();
     let calls = reply["calls"].as_array().cloned().unwrap_or_default();
     let mut turn = json!({"role": "assistant", "text": said, "calls": calls});
@@ -1743,7 +2141,7 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
         turn["raw"] = raw.clone();
         turn["raw_kind"] = reply["raw_kind"].clone();
     }
-    save_reply(&app.db, &mut run, turn)?;
+    save_reply(&app.db, &mut run, &p, turn)?;
     if calls.is_empty() {
         finish(&app.db, &run, "done", Some(&said), None)?;
         return Ok(false);
@@ -1761,10 +2159,10 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
                 Ok(answer) => {
                     waiting = answer["asked"] == true;
                     msg["text"] = json!(answer.to_string());
-                    log_call(&app.db, &cur, name, &args, true, msg["text"].as_str().unwrap_or(""));
+                    log_call(app, &cur, name, &args, true, msg["text"].as_str().unwrap_or(""));
                 }
                 Err(e) => {
-                    log_call(&app.db, &cur, name, &args, false, &e);
+                    log_call(app, &cur, name, &args, false, &e);
                     msg["text"] = json!(e);
                     msg["error"] = json!(true);
                 }
@@ -1776,12 +2174,12 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
                     msg["pending"] = json!(q);
                     msg["text"] = json!("");
                     waiting = true;
-                    log_call(&app.db, &cur, name, &args, true, "");
+                    log_call(app, &cur, name, &args, true, "");
                 }
                 Err(e) => {
                     msg["text"] = json!(e);
                     msg["error"] = json!(true);
-                    log_call(&app.db, &cur, name, &args, false, &e);
+                    log_call(app, &cur, name, &args, false, &e);
                 }
             }
         } else {
@@ -1809,7 +2207,7 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
     let agent = employee(&app.db, &run.agent)?.unwrap_or(Value::Null);
     let max = agent["max_steps"].as_i64().unwrap_or(DEFAULT_STEPS);
     if waiting {
-        app.db.execute("UPDATE _agent_runs SET status = 'waiting', lease = 0 WHERE id = ?1", params![run.id]).map_err(dberr)?;
+        app.db.execute("UPDATE _agent_runs SET status = 'waiting', lease = 0, progress_at = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64]).map_err(dberr)?;
         return Ok(false);
     }
     if run.steps >= max {
@@ -1844,9 +2242,9 @@ pub fn record_delegate(app: &mut App, run_id: &str, outcome: Result<Value, Strin
         Err(e) => return finish(db, &run, "failed", None, Some(&e)),
     };
     let p = provider(db, &run.provider)?.unwrap_or(Value::Null);
-    add_usage(db, &run, &p, &reply)?;
+    add_usage(db, &mut run, &p, &reply)?;
     let said = reply["text"].as_str().unwrap_or("").to_string();
-    save_reply(db, &mut run, json!({"role": "assistant", "text": said}))?;
+    save_reply(db, &mut run, &p, json!({"role": "assistant", "text": said}))?;
     if let Some(s) = reply["session"].as_str().filter(|s| !s.is_empty()) {
         db.execute("UPDATE _agent_runs SET session = ?2 WHERE id = ?1", params![run.id, s]).map_err(dberr)?;
     }
@@ -1856,13 +2254,13 @@ pub fn record_delegate(app: &mut App, run_id: &str, outcome: Result<Value, Strin
     }
     let open: i64 = db.query_row("SELECT COUNT(*) FROM _agent_questions WHERE run = ?1 AND answer IS NULL", params![run.id], |r| r.get(0)).map_err(dberr)?;
     if open > 0 {
-        db.execute("UPDATE _agent_runs SET status = 'waiting', lease = 0 WHERE id = ?1", params![run.id]).map_err(dberr)?;
+        db.execute("UPDATE _agent_runs SET status = 'waiting', lease = 0, progress_at = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64]).map_err(dberr)?;
         return Ok(());
     }
     // an answer that arrived while the command line was still running
     let unseen: i64 = db.query_row("SELECT COUNT(*) FROM _agent_questions WHERE run = ?1 AND answer IS NOT NULL AND delivered = 0", params![run.id], |r| r.get(0)).map_err(dberr)?;
     if unseen > 0 {
-        db.execute("UPDATE _agent_runs SET status = 'queued', lease = 0 WHERE id = ?1", params![run.id]).map_err(dberr)?;
+        db.execute("UPDATE _agent_runs SET status = 'queued', lease = 0, progress_at = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64]).map_err(dberr)?;
         return Ok(());
     }
     finish(db, &run, "done", Some(&said), None)
@@ -1995,7 +2393,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
         ("DELETE", ["employees", name, "chats", id]) => ok(hide_chat(&app.db, actor, name, id)?),
         ("GET", ["employees", name, "chat"]) => {
             let conversation = url::form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key == "conversation").map(|(_, id)| id);
-            ok(chat(&app.db, actor, name, conversation.as_deref())?)
+            ok(chat(&app.db, &app.contract, actor, name, conversation.as_deref())?)
         }
         ("POST", ["employees", name, "chat"]) => ok(chat_say(app, actor, name, &b()?)?),
         ("POST", ["employees", name, "jobs"]) => Ok((201, put_job(app, actor, name, None, &b()?)?)),
@@ -2016,8 +2414,10 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
             audit(&app.db, "_agent", name, "delete memory");
             ok(json!({"memory": memory(&app.db, name, 200)?}))
         }
+        ("POST", ["job-proposals", id, "apply"]) => ok(decide_job_proposal(app, actor, id, true, &b()?)?),
+        ("POST", ["job-proposals", id, "dismiss"]) => ok(decide_job_proposal(app, actor, id, false, &Map::new())?),
         ("GET", ["runs"]) => ok(runs(&app.db, actor, query)?),
-        ("GET", ["runs", id]) => ok(run_detail(&app.db, actor, id)?),
+        ("GET", ["runs", id]) => ok(run_detail(&app.db, &app.contract, actor, id)?),
         ("POST", ["runs", id, "retry"]) => Ok((201, retry_run(&app.db, actor, id)?)),
         ("POST", ["runs", id, "stop"]) => ok(stop_run(&app.db, actor, id)?),
         ("POST", ["runs", id, "feedback"]) => ok(feedback(&app.db, actor, id, &b()?)?),

@@ -425,10 +425,17 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
  .emp-chat-meta{opacity:0}
  .emp-chat-line:hover>.emp-chat-meta,.emp-chat-line:focus-within>.emp-chat-meta{opacity:1}
 }
-.emp-chat-working{display:flex;align-items:center;gap:var(--space-2);color:var(--color-text-muted);font-size:var(--text-sm)}
-.emp-chat-dots{display:flex;gap:var(--space-1)}.emp-chat-dots>span{width:var(--size-dot);height:var(--size-dot);border-radius:var(--radius-full);background:var(--color-accent);animation:emp-chat-pulse calc(6 * var(--dur-base)) ease-in-out infinite}.emp-chat-dots>span:nth-child(2){animation-delay:var(--dur-base)}.emp-chat-dots>span:nth-child(3){animation-delay:calc(2 * var(--dur-base))}
-@keyframes emp-chat-pulse{0%,60%,100%{opacity:.45}30%{opacity:1;transform:translateY(calc(-1 * var(--space-1)))}}
-@media(prefers-reduced-motion:reduce){.emp-chat-dots>span{animation:none}}
+.emp-chat-model,.emp-steps{color:var(--color-text-muted);font-size:var(--text-sm)}
+.emp-steps>summary{cursor:pointer}.emp-steps ol{padding-inline-start:var(--space-6);margin-block:var(--space-1)}
+.emp-steps-latest{display:block;margin-inline-start:var(--space-4)}
+.emp-job-proposal{width:min(100%,var(--measure-text));align-self:flex-start;overflow-wrap:anywhere}
+.emp-job-proposal .emp-facts,.emp-job-proposal p{margin-block:0}
+.emp-job-proposal .emp-facts{margin-bottom:var(--space-2)}
+.emp-job-proposal .toolbar-actions{flex-wrap:wrap;margin-top:var(--space-2)}
+.emp-job-change{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:var(--space-2);white-space:pre-wrap}
+.emp-job-task{white-space:pre-wrap}
+.emp-chat-effort{align-self:flex-start;display:flex;align-items:center;gap:var(--space-2);max-width:100%;color:var(--color-text-muted);font-size:var(--text-sm)}
+.emp-chat-effort .select[data-ui]{width:auto;height:var(--control-h-sm);min-height:var(--control-h-sm);font-size:inherit}
 .emp-chat-empty{display:flex;flex-direction:column;align-items:center;gap:var(--space-2);margin:auto;text-align:center;overflow-wrap:anywhere}
 .emp-chat-empty>h3,.emp-chat-empty>p{margin:0}.emp-chat-empty>.emp-chat-avatar{width:var(--space-8);height:var(--space-8);font-size:var(--text-lg)}
 .emp-chat-suggestions{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--space-2);margin-top:var(--space-1)}
@@ -6683,7 +6690,7 @@ function liveSequence(active){
 const liveDelay=(attempt,random=Math.random())=>Math.round(Math.min(50000,2000*2**attempt)*(.8+.4*random));
 const livePollDelay=idle=>idle>=300000?15000:3000;
 const liveEqual=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-const liveFacts=(a,b)=>!a||a.unread!==b.unread||a.contract_version!==b.contract_version||a.build!==b.build;
+const liveFacts=(a,b)=>!a||a.unread!==b.unread||a.contract_version!==b.contract_version||a.build!==b.build||!liveEqual(a.agent_runs,b.agent_runs);
 const liveChanged=(a,b)=>b.reset||b.types.length>0||liveFacts(a,b);
 const liveQuery=cursor=>cursor?'?since='+encodeURIComponent(cursor):'';
 // mcp-shared:end
@@ -6804,7 +6811,7 @@ function liveConnection({person,locks,channel,Source,get,answer,signedOut,idle})
   return check(s).then(()=>compete(s));
  }
  return{
-  resume,pause,stop(){pause();revoked=false},
+  resume,pause,streaming:()=>!!session?.open,stop(){pause();revoked=false},
   signOut(){if(session)send(session,{signedOut:true});pause()},
   checkNow(){const s=session;if(!s)return;if(s.leader||!s.channel)check(s,s.open);else send(s,{check:true})},
   activity(){const s=session;if(s?.poll&&s.pollDelay===15000){clearTimeout(s.poll);s.poll=null;fallback(s)}},
@@ -6895,6 +6902,7 @@ function liveAnswer(w,prev){
  const newBuild=w.build&&BUILD&&!BUILD.startsWith('__')&&w.build!==BUILD;
  if(newBuild)checkServiceWorker(w.build);
  if((newBuild||(me.contract_version!=null&&w.contract_version!==me.contract_version))&&!document.getElementById('update-bar'))ui.appBanner('update-bar',updateBanner());
+ if(screen?.agentRunChanged)screen.agentRunChanged(w.agent_runs||[],prev?.agent_runs||[]);
  const changed=w.reset||w.types.length||prev?.contract_version!==w.contract_version,advanced=prev?.cursor!==w.cursor;
  if(changed&&prev)inboxRefresh.request();
  if(screen&&(w.reset||w.types.some(t=>screen.types.has(t))||(cur==='Audit'&&advanced)||((cur==='Notifications'||cur==='Downloads')&&(!prev||prev.unread!==w.unread))))screen.work.request();
@@ -7085,6 +7093,8 @@ const inboxRefresh=liveQueue(async()=>{
 const canSeeEmployees=()=>can('owner')||(!!me.is_user&&!!me.manages_employees);
 const EMP_RUN={queued:['Queued','neutral'],running:['Working','info'],waiting:['Waiting for an answer','warning'],done:['Done','success'],failed:['Failed','danger'],stopped:['Stopped','neutral']};
 const EMP_MODE={api:'API',claude_code:'Claude Code',codex:'Codex'},EMP_KIND={anthropic:'Anthropic',openai:'OpenAI-compatible'};
+const EMP_EFFORT=[['','Provider default'],['off','Off'],['low','Low'],['medium','Medium'],['high','High']];
+const employeeEffortOptions=()=>EMP_EFFORT.map(([value,label])=>[value,uiText(label)]);
 const empUsd=n=>'$'+(Number(n)||0).toFixed(2),empHref=(name,run)=>'#/Employees/'+encodeURIComponent(name)+(run?'/'+encodeURIComponent(run):'');
 const empFacts=rows=>ui.el('dl','read-list emp-facts',rows.filter(([,v])=>v!=null&&v!=='').map(([l,v])=>ui.el('div','read-item',[ui.el('dt','read-label',uiText(l)),ui.el('dd','read-value',v)])));
 const empRunChip=s=>{const[label,tone]=EMP_RUN[s]||[s,'neutral'];return ui.chip({label:uiText(label),tone,dot:true})};
@@ -7302,8 +7312,9 @@ function providerDialog(o,old){
   const found=o.commands?.[m];
   note.textContent=cli?uiText(m==='codex'?'Basewright starts the codex command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.':'Basewright starts the claude command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.')+(found===false?' '+uiText('The command was not found on this server.'):''):uiText('Basewright calls the model itself and runs every step.')};
  mode.control.onchange=kind.control.onchange=paint;paint();
- return empForm({title:old?uiText('Edit model provider · {name}').replace('{name}',()=>old.name):'Add model provider',fields:[name,title,mode,note,kind,base,model,key,pin,pout],save:()=>{
-  const b={title:title.control.value.trim(),mode:mode.control.value,kind:kind.control.value,base_url:base.control.value.trim(),model:model.control.value.trim(),price_in:Number(pin.control.value)||0,price_out:Number(pout.control.value)||0};
+ const effort=ui.checkbox({label:uiText('Supports thinking settings'),checked:old?.supports_effort!==false});
+ return empForm({title:old?uiText('Edit model provider · {name}').replace('{name}',()=>old.name):'Add model provider',fields:[name,title,mode,note,kind,base,model,effort,key,pin,pout],save:()=>{
+  const b={title:title.control.value.trim(),mode:mode.control.value,kind:kind.control.value,base_url:base.control.value.trim(),model:model.control.value.trim(),supports_effort:effort.control.checked,price_in:Number(pin.control.value)||0,price_out:Number(pout.control.value)||0};
   if(key.control.value)b.api_key=key.control.value;
   return api('PUT','/agents/providers/'+encodeURIComponent(old?old.name:name.control.value.trim()),b)}})}
 
@@ -7330,7 +7341,8 @@ function employeeDialog(o,old){
  const manager=empPick('Manager',o.people.map(n=>[n,n]),old?.manager||me.actor,{hint:'The person it asks when unsure, and who reviews its work.'});
  const provider=empPick('Model provider',o.providers.map(p=>[p.name,(p.title||p.name)+' · '+EMP_MODE[p.mode]]),old?.provider||o.providers[0]?.name);
  const model=empModel(old?.model,{showDefault:true});
- provider.control.onchange=()=>empLoadModel(model,o.providers.find(p=>p.name===provider.control.value));provider.control.onchange();
+ const effort=empPick('Thinking effort',employeeEffortOptions(),old?.effort??'');
+ provider.control.onchange=()=>{const p=o.providers.find(p=>p.name===provider.control.value);effort.el.hidden=p?.supports_effort===false;return empLoadModel(model,p)};provider.control.onchange();
  const roles=empChecks('Roles',o.roles.map(r=>r.name),old?.roles||[],'It can do only what these roles allow, like any person with them.',n=>o.roles.find(r=>r.name===n)?.title||n);
  const instructions=empText('Instructions',old?.instructions,{rows:5,hint:'What the job is and how you want it done.'});
  const mustAsk=empText('Always ask first',old?.must_ask,{rows:2,hint:'Things it must ask its manager about before doing, such as giving a discount.'});
@@ -7341,7 +7353,7 @@ function employeeDialog(o,old){
  const taken=new Set([...o.people,...o.employees.map(e=>e.name)]);
  const fieldError=(field,message,focus=field.control)=>{field.setError(uiText(message));focus.focus();return true};
  const accountError=message=>fieldError(account,message,account.control.hidden?name.control:account.control);
- return empForm({title:old?'Edit {name}':'Add {name}',titleName:empLabel(false,true),size:'lg',fields:[name||title,account,name?title:null,manager,provider,model,roles,instructions,mustAsk,skills,tools,steps,tokens,budget],validate:()=>{
+ return empForm({title:old?'Edit {name}':'Add {name}',titleName:empLabel(false,true),size:'lg',fields:[name||title,account,name?title:null,manager,provider,model,effort,roles,instructions,mustAsk,skills,tools,steps,tokens,budget],validate:()=>{
   if(old)return true;
   name.setError(null);account.setError(null);
   const message=empAccountError(name.control.value,account.control.value,taken);
@@ -7351,21 +7363,25 @@ function employeeDialog(o,old){
   if(e.err?.code==='invalid_name'||e.err?.code==='name_taken'||e.err?.field==='name')return accountError(e.message);
   if(e.err?.field==='title')return fieldError(title.control.value.trim()||old?title:name,e.message);
  },save:()=>{
-  const b={title:title.control.value.trim()||name?.control.value.trim()||'',manager:manager.control.value,provider:provider.control.value,model:model.control.value.trim(),roles:roles.value(),instructions:instructions.control.value,must_ask:mustAsk.control.value,skills:skills.value(),max_steps:Number(steps.control.value)||20,monthly_tokens:Number(tokens.control.value)||0,monthly_budget:Number(budget.control.value)||0};
+  const b={title:title.control.value.trim()||name?.control.value.trim()||'',manager:manager.control.value,provider:provider.control.value,model:model.control.value.trim(),effort:effort.control.value,roles:roles.value(),instructions:instructions.control.value,must_ask:mustAsk.control.value,skills:skills.value(),max_steps:Number(steps.control.value)||20,monthly_tokens:Number(tokens.control.value)||0,monthly_budget:Number(budget.control.value)||0};
   if(tools){const chosen=tools.value();b.tools=chosen.length===old.available_tools.length?null:chosen}
   return api('PUT','/agents/employees/'+encodeURIComponent(account.control.value),b)}})}
 
-function employeeJobDialog(o,agent,old){
+function employeeJobDialog(o,agent,old,apply){
  const title=empText('Title',old?.title),kind=empPick('Starts',[['watch','When a record is added or changed'],['schedule','On a schedule']],old?.kind||'watch');
  const entity=empPick('Record',o.entities.map(e=>[e,etitle(e)]),old?.entity||o.entities[0]),event=empPick('When it is',[['created','Added'],['changed','Changed']],old?.event||'created');
  const every=empText('Every (minutes)',old?.every_minutes||60,{type:'number',min:5,hint:'5 minutes or more.'});
  const task=empText('What to do',old?.task,{rows:4,required:true,hint:'For a record job, the record is named in the task it gets.'});
  const on=ui.checkbox({label:uiText('Switched on'),checked:old?old.enabled:true});
  const paint=()=>{const watch=kind.control.value==='watch';entity.el.hidden=event.el.hidden=!watch;every.el.hidden=watch};kind.control.onchange=paint;paint();
- return empForm({title:old?'Edit job':'Add job',fields:[title,kind,entity,event,every,task,on],save:()=>{
+ return empForm({title:old?'Edit job':'Add job',saveLabel:apply?.label||'Save',fields:[title,kind,entity,event,every,task,on],save:async()=>{
   const b={title:title.control.value.trim(),kind:kind.control.value,task:task.control.value,enabled:on.control.checked};
   if(b.kind==='watch')Object.assign(b,{entity:entity.control.value,event:event.control.value});else b.every_minutes=Number(every.control.value)||0;
-  return api(old?'PUT':'POST','/agents/employees/'+encodeURIComponent(agent)+'/jobs'+(old?'/'+encodeURIComponent(old.id):''),b)}})}
+  if(apply){
+   try{return await apply.save(b)}catch(e){if(apply.onError(e))return false;throw e}
+  }
+  return api(old?'PUT':'POST','/agents/employees/'+encodeURIComponent(agent)+'/jobs'+(old?'/'+encodeURIComponent(old.id):''),b)
+ }})}
 
 function employeeAnswerDialog(q,title){
  const answer=empText('Your answer','',{rows:4,required:true}),keep=ui.checkbox({label:uiText('Remember this answer for next time'),checked:true});
@@ -7517,7 +7533,7 @@ async function employeePage(p,name,tab='overview',caseId,practiceId){
   a.instructions?ui.el('p','',a.instructions):null,a.must_ask?ui.el('p','field-hint',uiText('Always asks first')+': '+a.must_ask):null]});
  const jobs=ui.table({cardsOnPhone:true,columns:[['title','Job'],['starts','Starts'],['task','What it does'],['enabled','Status'],...(admin?[['actions','']]:[])].map(([key,title])=>({key,title:uiText(title)})),rows:a.jobs,
   empty:ui.el('p','field-hint',uiText('No jobs yet. A job starts this {name} automatically when a record is added or changed, or on a schedule.',empLabel(false,true))),
-  cell:(r,c)=>c.key==='starts'?(r.kind==='watch'?etitle(r.entity)+' '+uiText(r.event==='changed'?'changed':'added'):uiText('Every')+' '+r.every_minutes+' min'):c.key==='enabled'?ui.chip({label:uiText(r.enabled?'On':'Off'),tone:r.enabled?'success':'neutral',dot:true}):c.key==='task'?(r.task.length>60?r.task.slice(0,60)+'…':r.task):c.key==='actions'?empActions([ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await employeeJobDialog(o,name,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this job?'),message:r.title,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE',base+'/jobs/'+encodeURIComponent(r.id));again()}catch(e){fail(e)}}})]):r[c.key]});
+  cell:(r,c)=>c.key==='starts'?employeeJobTrigger(r):c.key==='enabled'?ui.chip({label:uiText(r.enabled?'On':'Off'),tone:r.enabled?'success':'neutral',dot:true}):c.key==='task'?(r.task.length>60?r.task.slice(0,60)+'…':r.task):c.key==='actions'?empActions([ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await employeeJobDialog(o,name,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this job?'),message:r.title,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE',base+'/jobs/'+encodeURIComponent(r.id));again()}catch(e){fail(e)}}})]):c.key==='title'?ui.el('span','',r.title,{'data-employee-job':r.id}):r[c.key]});
  const jobsCard=ui.card({title:uiText('Jobs'),actions:admin?[ui.button({label:'Add job',size:'sm',icon:'plus',onClick:async()=>{if(await employeeJobDialog(o,name))again()}})]:[],body:jobs.el});
  const runs=ui.table({cardsOnPhone:true,columns:[['task','Task'],['status','Status'],['origin','Started by'],['created_at','When'],['cost','Cost']].map(([key,title])=>({key,title:uiText(title)})),rows:a.runs.filter(r=>r.origin!=='chat'),onRowHref:r=>empHref(name,r.id),
   empty:ui.el('p','field-hint',uiText('Nothing yet. Hand over a task to see it work.')),
@@ -7530,8 +7546,14 @@ async function employeePage(p,name,tab='overview',caseId,practiceId){
  const tabs=ui.segmented({label:empLabel(),options:[['overview',uiText('Overview')],['chat',uiText('Chat')],['memory',uiText('Memory')],['training',uiText('Training')]],value:tab,onChange:v=>go(empHref(name)+(v==='overview'?'':'/'+v))});
  const memoryCard=ui.card({title:uiText('Memory'),actions:[teach],body:memory.el});
  const training=tab==='training'?ui.el('div','training-layout',ui.skeleton({kind:'rows'})):null;
- const body=training?[training]:tab==='chat'?[employeeChat(p,name,a)]:tab==='memory'?[memoryCard]:[employeeQuestionsCard(a.questions,{[name]:a.title},again),about,ui.card({title:uiText('Recent work'),body:runs.el}),jobsCard];
+ const body=training?[training]:tab==='chat'?[employeeChat(p,name,a,o)]:tab==='memory'?[memoryCard]:[employeeQuestionsCard(a.questions,{[name]:a.title},again),about,ui.card({title:uiText('Recent work'),body:runs.el}),jobsCard];
  main.replaceChildren(...[bar,ui.el('div','emp-tabs',tabs),...body].filter(Boolean));
+ const job=new URLSearchParams(location.hash.split('?')[1]).get('job');
+ if(tab==='overview'&&job){
+  const target=Array.from(jobsCard.querySelectorAll('[data-employee-job]')).find(el=>el.dataset.employeeJob===job);
+  if(target?.getClientRects().length){target.tabIndex=-1;target.focus()}
+  else jobsCard.scrollIntoView();
+ }
  if(training)await employeeTraining(p,name,a,training,caseId,practiceId).catch(e=>{
   if(p.active())training.replaceChildren(ui.banner({tone:'danger',text:e.message}));
  });
@@ -8044,6 +8066,59 @@ function employeeChatTime(at){
  const shown=d.toDateString()===new Date().toDateString()?time:{...date,...time};
  return ui.el('time','emp-chat-time',d.toLocaleString(locale,shown),{datetime:at,title:d.toLocaleString(locale,{...date,...time,second:'2-digit'})});
 }
+function employeeModelLine(message){
+ const model=message.model?.trim()||message.provider_title?.trim();
+ const effort=['low','medium','high'].includes(message.effort)?uiText(message.effort):'';
+ return model?[model,effort].filter(Boolean).join(' · '):'';
+}
+function employeeSteps(steps,{working=false,open=false,onToggle}={}){
+ if(!working&&!steps.length)return null;
+ const label=step=>uiText(step.label,step.name??undefined);
+ const key=working?(steps.length?'Working… ({name} steps)':'Working…'):'Show {name} steps';
+ const latest=working&&steps.length?ui.el('span','emp-steps-latest',label(steps.at(-1))):null;
+ const el=ui.el('details','emp-steps',[
+  ui.el('summary','',[uiText(key,steps.length),latest]),
+  steps.length?ui.el('ol','',steps.map(step=>ui.el('li','',label(step)))):null,
+ ]);
+ el.open=open;el.ontoggle=()=>onToggle?.(el.open);
+ return el;
+}
+function employeeJobTrigger(job){
+ return job.kind==='watch'?etitle(job.entity)+' · '+uiText(job.event==='changed'?'Changed':'Added'):uiText('Every {name} min',job.every_minutes);
+}
+function employeeJobCard(card,action,{working=false}={}){
+ const job=card.proposal,update=!!card.job;
+ const actions=card.actions||[];
+ const button=(key,label,kind='ghost')=>{
+  if(!actions.includes(key))return null;
+  const b=ui.button({label,kind,size:'sm',disabled:key==='refresh'&&working,onClick:()=>ui.busy(b,()=>action(key,card))});
+  return b;
+ };
+ const fieldLabels={title:'Title',kind:'Starts',entity:'Record',event:'When it is',every_minutes:'Every (minutes)',task:'What to do',enabled:'Status'};
+ const value=(field,v)=>{
+  if(v==null)return '—';
+  if(field==='entity')return etitle(v);
+  if(field==='event')return uiText(v==='changed'?'Changed':'Added');
+  if(field==='kind')return uiText(v==='watch'?'When a record is added or changed':'On a schedule');
+  if(field==='enabled')return uiText(v?'On':'Off');
+  return String(v);
+ };
+ const changes=(card.changes||[]).map(({field,before,after})=>ui.el('div','read-item',[
+  ui.el('dt','read-label',uiText(fieldLabels[field])),
+  ui.el('dd','emp-job-change',[ui.el('span','',value(field,before)),ui.el('span','','→'),ui.el('span','',value(field,after))])
+ ]));
+ const decided=card.status==='applied'?uiText(update?'Updated by {name}':'Created by {name}',card.decided_by):
+  card.status==='dismissed'?uiText('Dismissed by {name}',card.decided_by):'';
+ const link=card.applied_job||(card.status==='dismissed'&&card.job);
+ return ui.el('div','emp-job-proposal',ui.card({title:job.title,body:[
+  ui.el('p','field-hint',employeeJobTrigger(job)+' · '+uiText(job.enabled?'On':'Off')),
+  ui.el('p','emp-job-task',job.task),
+  changes.length?ui.el('dl','read-list emp-facts',changes):null,
+  decided?ui.el('p','field-hint',[decided,link?' · ':null,link?ui.link({label:uiText('Open job'),href:'#/Employees/'+encodeURIComponent(card.agent)+'?job='+encodeURIComponent(link)}):null]):null,
+  card.status==='stale'?ui.el('p','field-hint',uiText('This job changed after the proposal.')):null,
+  actions.length?ui.el('div','toolbar-actions',[button('apply',update?'Update':'Create','primary'),button('edit','Edit'),button('refresh','Refresh','primary'),button('dismiss','Dismiss')]):null,
+ ]}));
+}
 function employeeChatMessage(message,who){
  const mine=message.role!=='assistant',time=employeeChatTime(message.at);
  if(mine)return ui.el('div','emp-chat-line',[ui.el('div','emp-msg emp-msg-mine',message.text),time],{role:'group','aria-label':uiText('You')});
@@ -8053,9 +8128,10 @@ function employeeChatMessage(message,who){
  }});
  copy.classList.add('emp-chat-copy');
  copy.querySelector('path').setAttribute('d','M4 2h12v3h-2V4H6v11h1v2H4zM8 6h12v16H8zm2 2v12h8V8z');
- return ui.el('div','emp-chat-line',[who(),ui.el('div','emp-msg',mdRender(mdParse(message.text))),ui.el('div','emp-chat-meta',[time,copy])]);
+ const model=employeeModelLine(message);
+ return ui.el('div','emp-chat-line',[who(),ui.el('div','emp-msg',mdRender(mdParse(message.text))),model?ui.el('div','emp-chat-model',model):null,ui.el('div','emp-chat-meta',[time,copy])]);
 }
-function employeeChat(p,name,a){
+function employeeChat(p,name,a,o){
  const base='/agents/employees/'+encodeURIComponent(name),chatPath=base+'/chat',chatsPath=base+'/chats';
  const chatUrl=id=>id?chatPath+'?conversation='+encodeURIComponent(id):chatPath;
  const itemUrl=id=>chatsPath+'/'+encodeURIComponent(id);
@@ -8066,14 +8142,18 @@ function employeeChat(p,name,a){
  const chatsButton=ui.button({label:'Chats',size:'sm',icon:'menu',onClick:openHistory});
  const stop=ui.button({label:'Stop',kind:'ghost',size:'sm',onClick:stopReply});
  const status=ui.el('div','emp-chat-status');
+ const model=a.model|| (a.default_model?uiText('Default: {model}').replace('{model}',()=>a.default_model):a.provider_title||a.provider);
+ const effortPicker=a.supports_effort?ui.select({options:employeeEffortOptions(),value:a.effort||''}):null;
+ const effort=effortPicker?.control;
+
  const initials=a.title.trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]||'').join('').toLocaleUpperCase(locale);
  const avatar=()=>ui.el('span','emp-chat-avatar',initials,{'aria-hidden':'true'});
  const who=()=>ui.el('div','emp-chat-who',[avatar(),ui.el('span','emp-msg-who',a.title)]);
  const header=ui.el('header','emp-chat-header',[
-  ui.el('div','emp-chat-identity',[avatar(),ui.el('div','',[ui.el('div','emp-chat-name',a.title,{title:a.title}),status])]),stop,fresh,chatsButton
+  ui.el('div','emp-chat-identity',[avatar(),ui.el('div','',[ui.el('div','emp-chat-name',a.title,{title:a.title}),model?ui.el('div','emp-chat-model',model):null,status])]),stop,fresh,chatsButton
  ]);
  const form=ui.el('form','emp-chat-form',[
-  errors,ui.el('div','emp-chat-composer',[box,send]),
+  errors,ui.el('div','emp-chat-composer',[box,send]),effort?ui.el('label','emp-chat-effort',[uiText('Thinking effort'),effortPicker]):null,
   ui.el('p','field-hint',uiText('When you correct it or tell it a preference here, it saves that to its memory and uses it in every later task.'))
  ]);
  fresh.classList.add('emp-chat-mobile');
@@ -8084,6 +8164,7 @@ function employeeChat(p,name,a){
  const emptyChat=()=>({enabled:a.enabled,conversation:null,messages:[],questions:[]});
  let state=emptyChat(),items=[],drafting=false,loading=true,sending=false,stopping=false;
  let known=null,timer,signature,view=0,historyRequest=0,sheet,sheetNav,retry;
+ const expandedSteps=new Map(),jobDecisions=new Set();
  const active=()=>p.active()&&log.isConnected;
  const busy=c=>['queued','running'].includes(c.status);
  const sidebar=historyNav();
@@ -8095,6 +8176,7 @@ function employeeChat(p,name,a){
   const unavailable=loading||blocked||busy(state)||!state.enabled;
   send.disabled=unavailable||!box.value.trim();
   if(retry)retry.disabled=unavailable;
+  if(effort)effort.disabled=loading||blocked||busy(state);
   stop.hidden=!busy(state);stop.disabled=loading||blocked;
   fresh.disabled=blocked;
   sidebar.update();sheetNav?.update();
@@ -8153,7 +8235,7 @@ function employeeChat(p,name,a){
  function newChat(){
   if(sending||stopping)return;
   closeHistory();clearTimeout(timer);view++;drafting=true;loading=false;
-  error.clear();box.value='';paint({...emptyChat(),enabled:state.enabled},true);updateBox();box.focus();
+  error.clear();box.value='';if(effort)effort.value=a.effort||'';paint({...emptyChat(),enabled:state.enabled},true);updateBox();box.focus();
  }
  async function openChat(id){
   if(sending||stopping)return;
@@ -8201,23 +8283,63 @@ function employeeChat(p,name,a){
    ui.el('div','emp-chat-suggestions',suggestions.map(label=>ui.button({label,size:'sm',onClick:()=>{updateBox(label);box.focus()}})))
   ]);
  }
- function working(){
-  const dots=ui.el('span','emp-chat-dots',Array.from({length:3},()=>ui.el('span','')),{'aria-hidden':'true'});
-  return ui.el('div','emp-chat-line',[who(),ui.el('div','emp-msg emp-chat-working',[dots,uiText('{name} is working…',a.title)])]);
+ function stepsBlock(steps,turn,working=false){
+  const key=JSON.stringify([state.conversation,turn,working]);
+  return employeeSteps(steps,{working,open:expandedSteps.get(key),onToggle:open=>expandedSteps.set(key,open)});
+ }
+ async function jobAction(key,card){
+  const id=state.conversation;
+  if(jobDecisions.has(card.id))return;
+  const path='/agents/job-proposals/'+encodeURIComponent(card.id);
+  const reload=()=>active()&&state.conversation===id&&!drafting?load(id):undefined;
+  if(key==='refresh'){
+   const job=card.proposal;
+   const text=uiText('Propose {name} again using the current job settings.',job.title)+' '+uiText('Use job {name}.',card.job);
+   await say(text,false);return;
+  }
+  jobDecisions.add(card.id);
+  const onError=e=>{
+   if(e.status===409){reload();ui.toast(uiText(e.message),{tone:'warning'});return true}
+   return false;
+  };
+  try{
+   if(key==='edit'){
+    const label=card.job?'Update':'Create';
+    const changed=await employeeJobDialog(o,name,card.proposal,{label,onError,save:fields=>api('POST',path+'/apply',fields)});
+    if(changed)await reload();
+   }else{
+    await api('POST',path+'/'+key,{});
+    await reload();
+   }
+  }catch(e){if(!onError(e)&&active())error.set(uiText(e.message))}
+  finally{jobDecisions.delete(card.id)}
  }
  function schedule(){
   clearTimeout(timer);
-  if(busy(state)&&active())timer=setTimeout(()=>load(state.conversation),2000);
+  if(busy(state)&&active())timer=setTimeout(()=>load(state.conversation),typeof live!=='undefined'&&live?.streaming?.()?10000:2000);
  }
  function paint(c,jump=false){
   const wasBusy=busy(state);
   state=c;
-  const next=JSON.stringify([c.conversation,c.messages,c.status,c.questions,c.problem]);
+  const next=JSON.stringify([c.conversation,c.messages,c.status,c.questions,c.problem,c.progress,c.job_proposals]);
   if(next!==signature){
    const scroll=log.scrollTop,follow=jump||log.scrollHeight-log.clientHeight-scroll<=64;
-   const rows=c.messages.map(message=>employeeChatMessage(message,who));
+   const turn=c.turn??0, progress=c.progress||[], cards=c.job_proposals||[];
+   const groupEnd=new Map();
+   c.messages.forEach((m,i)=>groupEnd.set(m.turn??0,i));
+   const rows=c.messages.flatMap((message,i)=>{
+    const row=employeeChatMessage(message,who),group=message.turn??0;
+    if(groupEnd.get(group)!==i||(group===turn&&busy(c)))return [row];
+    const steps=stepsBlock(progress.filter(s=>s.turn===group),group);
+    if(steps&&message.role==='assistant')row.append(steps);
+    return [row,steps&&message.role!=='assistant'?steps:null,...cards.filter(card=>card.turn===group).map(card=>employeeJobCard(card,jobAction))].filter(Boolean);
+   });
    for(const q of c.questions)rows.push(employeeChatMessage({role:'assistant',text:q.question,at:q.asked_at},who));
-   if(busy(c))rows.push(working());
+   if(busy(c)||!groupEnd.has(turn)){
+    const steps=stepsBlock(progress.filter(s=>s.turn===turn),turn,busy(c));
+    if(steps)rows.push(steps);
+    rows.push(...cards.filter(card=>card.turn===turn).map(card=>employeeJobCard(card,jobAction,{working:busy(c)})));
+   }
    retry=null;
    if(c.problem){
     const last=c.messages.findLast(m=>m.role==='user');
@@ -8228,7 +8350,7 @@ function employeeChat(p,name,a){
    log.scrollTop=follow?log.scrollHeight:scroll;
    signature=next;
   }
-  const label=busy(c)?'Working…':c.status==='waiting'?'Waiting for your answer':c.enabled?'':'Paused';
+  const label=c.status==='waiting'?'Waiting for your answer':c.enabled?'':'Paused';
   if(status.textContent!==uiText(label))status.textContent=uiText(label);
   if(c.memory){
    if(known)for(const m of c.memory)if(!known.has(m.id))ui.toast(uiText('Saved to its memory')+': '+m.fact,{action:{label:'Memory',href:empHref(name)+'/memory'},timeout:8000});
@@ -8245,7 +8367,7 @@ function employeeChat(p,name,a){
   try{
    const c=await api('GET',chatUrl(id));
    if(!active()||request!==view)return;
-   if(switching){box.value='';drafting=false;loading=false}
+   if(switching){box.value='';if(effort)effort.value=a.effort||'';drafting=false;loading=false}
    error.clear();paint(c,switching);if(switching)updateBox();
   }catch(e){
    if(active()&&request===view){loading=false;error.set(e.message);syncControls();schedule()}
@@ -8256,10 +8378,12 @@ function employeeChat(p,name,a){
   if(!message||loading||sending||stopping||busy(state)||!state.enabled)return;
   sending=true;error.clear();syncControls();
   const body=drafting?{message,new:true}:state.conversation?{message,conversation:state.conversation}:{message};
+  if(effort)body.effort=effort.value;
   try{
    const c=await api('POST',chatPath,body);
    if(!active())return;
    if(clearBox&&box.value.trim()===message)box.value='';
+   if(effort)effort.value=a.effort||'';
    drafting=false;paint(c,true);await refreshChats();
   }catch(e){if(active())error.set(e.message)}
   finally{sending=false;if(active())updateBox()}
@@ -8273,6 +8397,16 @@ function employeeChat(p,name,a){
   }catch(e){if(active()){error.set(e.message);schedule()}}
   finally{stopping=false;if(active())syncControls()}
  }
+ p.agentRunChanged=(runs,previous)=>{
+  if(!active()||loading||drafting||sending||stopping||!state.conversation)return;
+  const run=runs.find(r=>r.id===state.conversation);
+  const before=previous.find(r=>r.id===state.conversation);
+  if(!run||JSON.stringify(run)===JSON.stringify(before))return;
+  if(busy(state)&&busy(run)&&run.turn===(state.turn??0)){
+   paint({...state,progress:[...(state.progress||[]).filter(s=>s.turn!==run.turn),...run.progress]});
+  }
+  load(state.conversation);
+ };
  syncControls();
  setTimeout(()=>{if(active()){refreshChats();load(undefined,true)}},0);
  return page;
@@ -8280,8 +8414,10 @@ function employeeChat(p,name,a){
 
 async function employeeRunPage(p,name,id){
  const path='/agents/runs/'+encodeURIComponent(id);
- const r=await api('GET',path);if(!p.active())return;
- const again=()=>{if(p.active())employeeRunPage(p,name,id)},live=['queued','running'].includes(r.status),fail=e=>ui.toast(e.message,{tone:'danger'});
+ clearTimeout(p.employeeRunTimer);
+ const request=p.employeeRunRequest=(p.employeeRunRequest||0)+1;
+ const r=await api('GET',path);if(!p.active()||request!==p.employeeRunRequest)return;
+ const again=()=>{if(p.active())employeeRunPage(p,name,id).catch(fail)},working=['queued','running'].includes(r.status),fail=e=>ui.toast(e.message,{tone:'danger'});
  const actions=[];
  if(r.status==='failed'&&r.can_hand_over_task&&['task','watch','schedule'].includes(r.origin)){
   const retry=ui.button({label:'Retry',kind:'primary',onClick:()=>ui.busy(retry,async()=>{
@@ -8293,27 +8429,29 @@ async function employeeRunPage(p,name,id){
   })});
   actions.push(retry);
  }
- if(live||r.status==='waiting')actions.push(ui.button({label:'Stop',kind:'ghost',onClick:async()=>{try{await api('POST',path+'/stop',{});again()}catch(e){fail(e)}}}));
- if(!live)actions.push(ui.button({label:'Give feedback',onClick:async()=>{const fact=empText('What should it do differently next time?','',{rows:3,required:true});
+ if(working||r.status==='waiting')actions.push(ui.button({label:'Stop',kind:'ghost',onClick:async()=>{try{await api('POST',path+'/stop',{});again()}catch(e){fail(e)}}}));
+ if(!working)actions.push(ui.button({label:'Give feedback',onClick:async()=>{const fact=empText('What should it do differently next time?','',{rows:3,required:true});
   if(await empForm({title:'Give feedback',saveLabel:'Save feedback',fields:[fact,ui.el('p','field-hint',uiText('It is kept in its memory and read before every task.'))],save:()=>api('POST',path+'/feedback',{fact:fact.control.value})}))ui.toast(uiText('Saved to its memory.'))}}));
  const[label,tone]=EMP_RUN[r.status]||[r.status,'neutral'];
  const bar=ui.pageHeader({crumbs:[{href:'#/Employees',label:empLabel(true)},{href:empHref(name),label:name},{label:uiText('Task')}],title:uiText('Task'),chip:{label:uiText(label),tone,dot:true},actions});
  const record=r.entity&&r.record_id&&meta.entities[r.entity]?ui.link({href:'#/'+r.entity+'/'+encodeURIComponent(r.record_id),label:etitle(r.entity)+' '+r.record_id}):null;
  const parts=[bar];
  if(r.problem)parts.push(ui.banner({tone:r.status==='failed'?'danger':'warning',text:r.problem}));
- parts.push(ui.card({title:uiText('Task'),body:[ui.el('p','',r.task),empFacts([['Started by',r.origin==='task'?r.requested_by:uiText('Job')],['Started',when(r.created_at)],['Finished',r.finished_at&&when(r.finished_at)],['Record',record],['Model',[EMP_MODE[r.mode],r.model].filter(Boolean).join(' · ')],['Steps',String(r.steps)],['Tokens',(r.tokens_in+r.tokens_out).toLocaleString(locale)],['Cost',empUsd(r.cost)]])]}));
+ parts.push(ui.card({title:uiText('Task'),body:[ui.el('p','',r.task),empFacts([['Started by',r.origin==='task'?r.requested_by:uiText('Job')],['Started',when(r.created_at)],['Finished',r.finished_at&&when(r.finished_at)],['Record',record],['Model',employeeModelLine({...r,provider_title:r.provider_title||EMP_MODE[r.mode]})],['Steps',String(r.steps)],['Tokens',(r.tokens_in+r.tokens_out).toLocaleString(locale)],['Cost',empUsd(r.cost)]])]}));
  const open=r.questions.filter(q=>q.answer==null);
  parts.push(employeeQuestionsCard(open,{[name]:name},again));
  if(r.result)parts.push(ui.card({title:uiText('Result'),body:ui.el('p','run-text',r.result)}));
  const answered=r.questions.filter(q=>q.answer!=null);
  if(answered.length)parts.push(ui.card({title:uiText('Questions and answers'),body:answered.map(q=>ui.el('div','read-item',[ui.el('dt','read-label',q.question),ui.el('dd','read-value',[q.answer,' ',ui.el('span','field-hint','— '+q.answered_by)])]))}));
- const log=ui.table({cardsOnPhone:true,columns:[['at','When'],['tool','Tool'],['args','With'],['ok','Result']].map(([key,title])=>({key,title:uiText(title)})),rows:r.log,
-  empty:ui.el('p','field-hint',uiText(live?'Nothing yet.':'It used no tools.')),
-  cell:(l,c)=>c.key==='at'?when(l.at):c.key==='ok'?ui.chip({label:uiText(l.ok?'OK':'Refused'),tone:l.ok?'success':'danger'}):c.key==='args'?[ui.el('code','',l.args||''),l.ok||!l.note?null:ui.el('p','field-hint',l.note)]:l[c.key]??''});
- parts.push(ui.card({title:uiText('What it did'),body:log.el}));
+ const steps=employeeSteps(r.progress||[],{working,open:p.employeeStepsOpen,onToggle:open=>{p.employeeStepsOpen=open}});
+ if(steps)parts.push(ui.card({title:uiText('What it did'),body:steps}));
  if(r.messages.length)parts.push(ui.card({title:uiText('Conversation'),body:r.messages.map(m=>ui.el('div','read-item',[ui.el('dt','read-label',m.role==='assistant'?empLabel():uiText('Task')),ui.el('dd','read-value run-text',m.text)]))}));
  main.replaceChildren(...parts.filter(Boolean));
- if(live)setTimeout(again,3000);
+ p.agentRunChanged=(runs,previous)=>{
+  const run=runs.find(x=>x.id===id),before=previous.find(x=>x.id===id);
+  if(run&&JSON.stringify(run)!==JSON.stringify(before))again();
+ };
+ if(working)p.employeeRunTimer=setTimeout(again,typeof live!=='undefined'&&live?.streaming?.()?10000:3000);
 }
 
 async function approvalsPage(again,quiet,cursor=''){

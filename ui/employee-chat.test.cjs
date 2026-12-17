@@ -6,16 +6,18 @@ const {section, recordDom} = require('./record-test-support.cjs');
 const {document, main, $} = recordDom();
 document.createElement = tag => $(tag);
 document.createTextNode = text => text;
-const context = vm.createContext({document, $, meta: {app: {labels: {employee: 'workspace assistant'}}}});
+const context = vm.createContext({
+  document, $, etitle: entity => entity, Option: function(label,value){return $('option',{value},label)}, meta: {app: {labels: {employee: 'workspace assistant'}}}});
 vm.runInContext([
   "const catalogs={}, language='en',locale=undefined;",
   section('function uiText(', 'function languagePicker('),
   section('const ICONS={', '// built-in templates'),
   section('const ui={', '// Optional records/searchRecords'),
   section('function mdHref(', '\n// HTML shown as it renders'),
+  section('const EMP_EFFORT=', 'const empUsd='),
   section('function employeeChatKeydown(', 'async function employeeRunPage('),
 ].join('\n'), context);
-const {employeeChat, employeeChatMessage, employeeChatKeydown} = context;
+const {employeeChat, employeeChatMessage, employeeChatKeydown, employeeJobCard, employeeSteps} = context;
 const who = () => $('span', {}, 'Employee');
 const payload = '**Bold**\n<img src=x onerror=alert(1)>\n[x](javascript:alert(1))\n[notes](https://example.test/notes)';
 
@@ -30,6 +32,57 @@ test('employee replies render safe Markdown', () => {
     assert.doesNotMatch(node.getAttribute('href') ?? '', /^javascript:/i);
   }
   assert.deepEqual(reply.querySelectorAll('a').map(a => a.getAttribute('href')), ['https://example.test/notes']);
+});
+
+test('assistant replies attribute their reported model and effort, with a provider fallback', () => {
+  const reply = message => employeeChatMessage({role: 'assistant', text: 'Done.', ...message}, who).querySelector('.emp-chat-model')?.textContent;
+  assert.equal(reply({model: 'claude-opus-5-5', effort: 'high'}), 'claude-opus-5-5 · high');
+  assert.equal(reply({model: 'claude-opus-5-5', effort: 'off'}), 'claude-opus-5-5');
+  assert.equal(reply({provider_title: 'Local models'}), 'Local models');
+  assert.equal(reply({}), undefined);
+});
+
+test('working steps show the newest label and completed steps start collapsed', () => {
+  const steps = [{label: 'Searching records…'}, {label: 'Reading {name}…', name: 'Ticket T-0012'}];
+  const working = employeeSteps(steps, {working: true});
+  assert.match(working.querySelector('summary').textContent, /Working… \(2 steps\)/);
+  assert.equal(working.querySelector('.emp-steps-latest').textContent, 'Reading Ticket T-0012…');
+  const finished = employeeSteps(steps);
+  assert.equal(finished.querySelector('summary').textContent, 'Show 2 steps');
+  assert.equal(finished.open, false);
+  assert.equal(finished.querySelectorAll('li').length, 2);
+});
+
+const proposal = {
+  id: 'proposal-id', agent: 'helper', status: 'open', actions: ['apply','edit','dismiss'],
+  proposal: {title: 'Triage', kind: 'schedule', every_minutes: 15, task: 'Review open tickets.', enabled: true},
+};
+const buttons = card => card.querySelectorAll('button').map(button => button.textContent);
+
+test('a create card shows the trigger, task, enabled state and actions', async () => {
+  const clicks = [];
+  const card = employeeJobCard(proposal, (action, card) => clicks.push([action,card.id]));
+  assert.equal(card.querySelector('h3').textContent, 'Triage');
+  assert.match(card.textContent, /Every 15 min · On/);
+  assert.match(card.textContent, /Review open tickets[.]/);
+  assert.deepEqual(buttons(card), ['Create', 'Edit', 'Dismiss']);
+  await card.querySelector('button').click();
+  assert.deepEqual(clicks, [['apply','proposal-id']]);
+  assert.deepEqual(buttons(employeeJobCard({...proposal, actions: undefined})), []);
+});
+
+test('an update card lists only its changed fields and links to the decided job', () => {
+  const update = {...proposal, job: 'job-id', proposal: {...proposal.proposal, kind: 'watch', entity: 'Ticket', event: 'changed', enabled: false},
+    changes: [{field: 'event', before: 'created', after: 'changed'}, {field: 'enabled', before: true, after: false}]};
+  const card = employeeJobCard(update);
+  assert.match(card.textContent, /Ticket · Changed · Off/);
+  assert.deepEqual(buttons(card), ['Update', 'Edit', 'Dismiss']);
+  assert.deepEqual(card.querySelectorAll('dt').map(n => n.textContent), ['When it is', 'Status']);
+  assert.deepEqual(card.querySelectorAll('.emp-job-change').map(n => n.textContent), ['Added→Changed','On→Off']);
+  const applied = employeeJobCard({...update, status: 'applied', decided_by: 'owner', applied_job: 'job-id', actions: []});
+  assert.match(applied.textContent, /Updated by owner/);
+  assert.equal(applied.querySelector('a').getAttribute('href'), '#/Employees/helper?job=job-id');
+  assert.deepEqual(buttons(employeeJobCard({...update, status: 'stale', actions: ['refresh','dismiss']})), ['Refresh','Dismiss']);
 });
 
 test('the person’s message stays plain text', () => {
@@ -86,7 +139,9 @@ test('history reopens by ID, sending continues it, and an unchanged poll keeps t
     await flush();
   };
 
-  const page = employeeChat({active: () => true}, 'helper', {title: 'Helper', enabled: true});
+  const page = employeeChat({active: () => true}, 'helper', {
+    title: 'Helper', enabled: true, supports_effort: true, effort: 'medium', default_model: 'model-a',
+  });
   main.replaceChildren(page);
   const log = page.querySelector('[role=log]');
   log.clientHeight = 400;
@@ -101,13 +156,17 @@ test('history reopens by ID, sending continues it, and an unchanged poll keeps t
   assert.match(log.textContent, /Older topic/);
   assert.equal(oldButton.getAttribute('aria-current'), 'true');
 
+  assert.match(page.querySelector('.emp-chat-header').textContent, /Default: model-a/);
+  const effort = page.querySelector('select');
+  assert.equal(effort.value, 'medium');
+  effort.value = 'high';
   const box = page.querySelector('textarea');
   box.value = 'Continue here';
   box.clientWidth = 500;
   box.dispatch('input');
   box.dispatch('keydown', {key: 'Enter'});
   await flush();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(([m]) => m === 'POST')[2])), {message: 'Continue here', conversation: 'old'});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(([m]) => m === 'POST')[2])), {message: 'Continue here', conversation: 'old', effort: 'high'});
   const message = log.firstChild;
   await fireTimer(2000);
   assert.equal(log.firstChild, message);
@@ -121,5 +180,5 @@ test('history reopens by ID, sending continues it, and an unchanged poll keeps t
   box.dispatch('input');
   box.dispatch('keydown', {key: 'Enter'});
   await flush();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([m]) => m === 'POST').at(-1)[2])), {message: 'A fresh start', new: true});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([m]) => m === 'POST').at(-1)[2])), {message: 'A fresh start', new: true, effort: 'medium'});
 });

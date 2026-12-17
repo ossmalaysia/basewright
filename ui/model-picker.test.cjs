@@ -22,6 +22,7 @@ function dialogs(api) {
     icon: name => el('svg', '', [], {name}),
     input: ({type = 'text', value = ''}) => el('input', '', [], {type, value}),
     textarea: ({value}) => el('textarea', '', [], {value}),
+    checkbox: ({checked}) => ({el: el('label'), control: {checked}}),
     select: ({value}) => el('select', '', [], {value}),
     field: ({label, hint, control}) => {
       control.id = 'field-' + (++id);

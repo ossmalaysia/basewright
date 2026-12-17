@@ -9,7 +9,7 @@ function setup() {
     childNodes: {get() { return this.children; }},
     innerHTML: {set() { assert.fail('Table content must use text or DOM nodes'); }},
   });
-  const context = vm.createContext({document, main, $, meta: {app: {labels: {employee: 'workspace assistant', employees: 'Workspace assistants'}}}});
+  const context = vm.createContext({document, main, $, clearTimeout, setTimeout, meta: {app: {labels: {employee: 'workspace assistant', employees: 'Workspace assistants'}}}});
   vm.runInContext([
     "const catalogs={}, language='en', locale='en-US';",
     section('function uiText(', 'function languagePicker('),
@@ -18,6 +18,7 @@ function setup() {
     section('const canSeeEmployees=', 'function empChecks('),
     section('function skillHasLinks(', 'function skillPickerOptions('),
     section('function employeeQuestionsCard(', 'async function employeePage('),
+    section('function employeeModelLine(', 'function employeeJobTrigger('),
     section('async function employeeRunPage(', 'async function approvalsPage('),
     'globalThis.ui = ui;',
   ].join('\n'), context);

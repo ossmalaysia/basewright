@@ -770,12 +770,12 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
                 if !failed {
                     crate::agents::skill_saved(&app.db, cur, args["name"].as_str().unwrap_or("").trim());
                 }
-                crate::agents::log_call(&app.db, cur, name, &args, !failed, note);
+                crate::agents::log_call(app, cur, name, &args, !failed, note);
                 return answer;
             }
             if let Some(cur) = &employee {
                 if let Some(own) = crate::agents::mcp_call(&app.contract, &app.db, cur, name, &args) {
-                    crate::agents::log_call(&app.db, cur, name, &args, own.is_ok(), own.as_ref().err().map_or("", |e| e));
+                    crate::agents::log_call(app, cur, name, &args, own.is_ok(), own.as_ref().err().map_or("", |e| e));
                     return match own {
                         Ok(v) => ok(json!({ "content": [{ "type": "text", "text": v.to_string() }], "isError": false })),
                         Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
@@ -789,7 +789,7 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
                 let answer = handle_call(app, actor, name, &args, write_gate, &ok);
                 let failed = answer.as_ref().is_some_and(|a| a["result"]["isError"] == true);
                 let note = if failed { answer.as_ref().and_then(|a| a["result"]["content"][0]["text"].as_str()).unwrap_or("") } else { "" };
-                crate::agents::log_call(&app.db, cur, name, &args, !failed, note);
+                crate::agents::log_call(app, cur, name, &args, !failed, note);
                 return answer;
             }
             handle_call(app, actor, name, &args, write_gate, &ok)
