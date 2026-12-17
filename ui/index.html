@@ -267,6 +267,8 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .dialog{animation:ui-dialog var(--dur-base) var(--ease-out)}.sheet{animation:ui-sheet var(--dur-base) var(--ease-out)}.toast{animation:ui-dialog var(--dur-base) var(--ease-out)}
 @keyframes ui-dialog{from{opacity:0;transform:scale(.98)}to{opacity:1;transform:scale(1)}}@keyframes ui-sheet{from{transform:translateY(100%)}to{transform:translateY(0)}}
 /* Read list: labels above values, with contract sections. */
+.run-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.emp-tabs{margin:0 0 var(--space-4)}.emp-chat{display:flex;flex-direction:column;gap:var(--space-3);max-height:60vh;overflow:auto;margin:0 0 var(--space-4)}.emp-msg{max-width:min(46rem,85%);padding:var(--space-2) var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);align-self:flex-start}.emp-msg-mine{align-self:flex-end;background:var(--color-surface-sunken)}.emp-msg-who{font-size:var(--text-sm);color:var(--color-text-muted)}.emp-chat-form{display:flex;flex-direction:column;gap:var(--space-2)}
 .read-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--measure-read)),1fr));gap:var(--space-3) var(--space-6);margin:0 0 var(--space-3)}
 .read-item{min-width:0}.read-item-full{grid-column:1/-1}.read-label{margin-bottom:var(--space-1);color:var(--color-text-muted);font-size:var(--text-sm)}.read-value{margin:0;min-width:0;overflow-wrap:anywhere}.read-item-full .read-value{white-space:pre-wrap}
 .email-message{position:relative}
@@ -1233,7 +1235,7 @@ document.getElementById('burger').onclick=()=>{const open=document.body.classLis
 {const top=document.getElementById('top');let seen=null;const io=new IntersectionObserver(es=>{for(const e of es)top.classList.toggle('big',e.isIntersecting)});
  new MutationObserver(()=>{const h=main.querySelector('h2');if(h===seen)return;if(seen)io.unobserve(seen);seen=h;top.classList.remove('big');if(h)io.observe(h)}).observe(main,{childList:true,subtree:true})}document.getElementById('bk').onclick=closeMenu;
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});matchMedia('(min-width:769px)').addEventListener('change',e=>{if(e.matches)closeMenu()});
-const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Workflows:id=>workflowsPage(id),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:()=>settingsPage(),Backups:()=>backupsPage(),Performance:()=>performancePage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Files:()=>filesPage(),Downloads:id=>downloadsPage(id)};
+const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Workflows:id=>workflowsPage(id),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:()=>settingsPage(),Backups:()=>backupsPage(),Performance:()=>performancePage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Employees:id=>employeesPage(id),Files:()=>filesPage(),Downloads:id=>downloadsPage(id)};
 function head(t){const h=$('h1'),b=ui.iconButton({icon:'collapse',label:'Collapse menu'});b.classList.add('nav-collapse','cbtn');
  const lab=()=>{const rail=root.classList.contains('rail'),label=rail?'Expand menu':'Collapse menu';b.title=uiText(label);b.setAttribute('aria-label',uiText(label));b.replaceChildren(ui.icon(rail?'expand':'collapse'))};lab();
  b.onclick=()=>{const r=root.classList.toggle('rail');ls.set('keelson.menu',r?'rail':'full');lab()};
@@ -1257,7 +1259,7 @@ function workspaceHeader(){
 // mcp-shared:start
 function workspaceNavigation(side){
  // Every item remains a link to its address, including in the rail.
- const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Downloads:'download',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
+ const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Downloads:'download',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Employees:'user',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
  if(modernDesign())Object.assign(icons,{Approvals:'erp-approvals',Notifications:'erp-bell',Files:'erp-files',Downloads:'erp-download',Summaries:'erp-chart',Settings:'erp-gear',Calendars:'erp-date',Performance:'erp-chart'});
  const item=(n,p,fn,t)=>{t=meta.entities[n]?(t||n):uiText(t||n);const a=ui.navItem({label:t,href:fn?'#':'#/'+n,icon:icons[n],current:n===cur&&!fn&&location.hash!=='#/Summaries/overview',count:['Approvals','Notifications'].includes(n)?0:undefined,onClick:e=>{closeMenu();if(fn){e.preventDefault();fn()}}});
   // Retain the initials as unique targets when the sidebar collapses.
@@ -1290,7 +1292,7 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
  side.replaceChildren(head(modernDesign()?'Keelson':(meta.app&&(meta.app.title||meta.app.name))||'Keelson'),person);
  const {item,grp}=workspaceNavigation(side);
  grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Workflows',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Workflows','Tests','Automations','Assets','Connect','Audit'].includes(cur));
- grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
+ grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(canSeeEmployees())item('Employees',b,null,'Digital employees');item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
   item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;screenTiming.session(false);stopLive();
    // this device stops getting this person's notifications: the next person here must not see them
    try{const r='serviceWorker' in navigator&&await navigator.serviceWorker.getRegistration(),s=r&&r.pushManager&&await r.pushManager.getSubscription();if(s){await api('DELETE','/push/subscriptions',{endpoint:s.endpoint});await s.unsubscribe()}}catch(e){}
@@ -1369,7 +1371,7 @@ function firstEntity(){const f=x=>{for(const i of x){if(i.entity)return i.entity
 async function show(n,q,pageId){q=q||new URLSearchParams();cur=n;filt=q.get('q')||'';off=isPhone()?0:Number(q.get('offset'))||0;lim=Math.min(1000,Math.max(0,Math.floor(Number(q.get('limit')))||0));const s=q.get('sort');sort=s?{c:s.replace(/^-/,''),d:s.startsWith('-')?-1:1}:null;
  const p=liveScreen(PAGES[n]||n==='Audit'?[]:[n],3000,!PAGES[n]);
  filters={};for(const[k,v]of q)if(!['q','sort','offset','limit'].includes(k))filters[k]=v;
- nav();ttl.textContent=n==='Remote'?uiText('Remote access'):PAGES[n]||n==='Audit'?uiText(n):etitle(n);document.title=ttl.textContent+' \u00b7 '+((meta.app&&(meta.app.title||meta.app.name))||'Keelson');main.replaceChildren($('p',{className:'mut'},'Loading…'));
+ nav();ttl.textContent=n==='Remote'?uiText('Remote access'):n==='Employees'?uiText('Digital employees'):PAGES[n]||n==='Audit'?uiText(n):etitle(n);document.title=ttl.textContent+' \u00b7 '+((meta.app&&(meta.app.title||meta.app.name))||'Keelson');main.replaceChildren($('p',{className:'mut'},'Loading…'));
  if(PAGES[n]){try{if(n==='Summaries'&&(embedded||modernDesign())&&pageId==='overview'){ttl.textContent=uiText('Overview');return await workspaceOverview()}return await PAGES[n](pageId)}catch(e){if(p.active())main.replaceChildren($('p',{className:'er'},e.message));return false}}
  main.replaceChildren(ui.skeleton({kind:isPhone()&&n!=='Audit'?'cards':'rows'}));
  try{if(await load()===undefined)return false}catch(e){if(!p.active())return false;const errors=$('div');main.replaceChildren(errors);ui.formError(errors).set(e.message);return false}
@@ -4574,7 +4576,9 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
    })});
    td2.append(restore,' ');
   }
-  td2.append(rp,' ',u.name===me.actor?'':rm);tr.append(userName,td1);tr.append(td3);tr.append(td2);peopleRows.push([...tr.children])}
+  // a digital employee's account is looked after on its own page
+  if(u.bot){userName.append(' ',ui.chip({label:uiText('Digital employee'),tone:'info'}));rs.control.disabled=true;for(const toggle of td3.querySelectorAll('input,button'))toggle.disabled=true;td2.append(ui.button({label:'Manage',href:empHref(u.name)}))}
+  else td2.append(rp,' ',u.name===me.actor?'':rm);tr.append(userName,td1);tr.append(td3);tr.append(td2);peopleRows.push([...tr.children])}
  const r1=ui.el('div','form-row'),un=ui.input({placeholder:'User name'}),up=ui.input({type:'password',placeholder:'Temporary password (10+ characters)',autocomplete:'new-password'}),ur=sel(roles,'use'),ua=ui.button({label:'Add person',kind:'primary',size:'md'});
  ua.onclick=()=>ui.busy(ua,()=>run(()=>api('POST','/users',{name:un.value.trim(),password:up.value,role:ur.control.value})));r1.append(ui.field({label:'User name',control:un}).el,ui.field({label:'Temporary password (10+ characters)',control:up}).el,ui.field({label:'Access',control:ur}).el,ua);ub.append(ui.table({columns:['Name','Access','Roles','Actions'].map((title,key)=>({title,key})),rows:peopleRows,empty:$('span'),cell:(r,c)=>r[c.key],cardsOnPhone:true}).el,r1);
  if(croles.length)ub.append(ui.el('p','field-hint','Roles are defined in this app\'s contract. They decide which records and fields a person can see and change. Admins see everything.'));main.append(ubCard);
@@ -6491,6 +6495,210 @@ const inboxRefresh=liveQueue(async()=>{
  if(stamp!==inboxRevision||onPage&&cursor!==p.approvalCursor)return;
  if(onPage){if(!liveEqual(p.inbox,j))await approvalsPage(true,j,cursor)}else setInbox(j);
 },()=>15000,()=>!liveVisible()||cur===undefined?null:!(inboxSeed||approvalDeciding||approvalReading||(cur==='Approvals'&&liveInteraction())));
+// ---- digital employees (agents.rs): model providers, employees, their jobs, runs, questions and memory
+const canSeeEmployees=()=>can('owner')||(!!me.is_user&&!!me.manages_employees);
+const EMP_RUN={queued:['Queued','neutral'],running:['Working','info'],waiting:['Waiting for an answer','warning'],done:['Done','success'],failed:['Failed','danger'],stopped:['Stopped','neutral']};
+const EMP_MODE={api:'API',claude_code:'Claude Code',codex:'Codex'},EMP_KIND={anthropic:'Anthropic',openai:'OpenAI-compatible'};
+const empUsd=n=>'$'+(Number(n)||0).toFixed(2),empHref=(name,run)=>'#/Employees/'+encodeURIComponent(name)+(run?'/'+encodeURIComponent(run):'');
+const empFacts=rows=>ui.el('dl','read-list',rows.filter(([,v])=>v!=null&&v!=='').map(([l,v])=>ui.el('div','read-item',[ui.el('dt','read-label',uiText(l)),ui.el('dd','read-value',v)])));
+const empRunChip=s=>{const[label,tone]=EMP_RUN[s]||[s,'neutral'];return ui.chip({label:uiText(label),tone,dot:true})};
+const empActions=buttons=>ui.el('div','toolbar-actions',buttons.filter(Boolean));
+function empChecks(label,names,chosen,hint,labelOf=n=>n){
+ const boxes=names.map(n=>ui.checkbox({label:labelOf(n),checked:chosen.includes(n)}));
+ const el=ui.el('fieldset','field',[ui.el('legend','field-label',uiText(label)),hint?ui.el('p','field-hint',uiText(hint)):null,ui.el('div','field-stack',boxes.length?boxes:ui.el('p','field-hint',uiText('None yet.')))]);
+ return{el,value:()=>names.filter((n,i)=>boxes[i].control.checked)}}
+function empForm({title,fields,save,saveLabel='Save',size='md'}){
+ const form=$('form'),errors=ui.el('div',''),error=ui.formError(errors);
+ const ok=ui.button({label:saveLabel,kind:'primary',type:'submit'}),cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)});
+ const d=ui.dialog({title:uiText(title),body:[errors,ui.el('div','field-stack',fields.filter(Boolean).map(f=>f.el||f))],actions:[cancel,ok],form,size});
+ form.onsubmit=e=>{e.preventDefault();error.clear();ui.busy(ok,async()=>{try{d.close((await save())??true)}catch(x){error.set(x.message)}})};
+ return d.result}
+const empText=(label,value,o={})=>{const control=o.rows?ui.textarea({value:value??'',rows:o.rows}):ui.input({value:value??'',type:o.type||'text',placeholder:o.placeholder,autocomplete:'off'});if(o.type==='number'){control.min=o.min??0;control.step=o.step||'1'}return ui.field({label:uiText(label),hint:o.hint&&uiText(o.hint),required:!!o.required,control})};
+const empPick=(label,options,value,o={})=>ui.field({label:uiText(label),hint:o.hint&&uiText(o.hint),control:ui.select({options,value})});
+
+function providerDialog(o,old){
+ const name=old?null:empText('Name','',{required:true,hint:'A short name such as main or local. It cannot be changed later.'});
+ const title=empText('Title',old?.title),mode=empPick('Runs with',Object.entries(EMP_MODE),old?.mode||'api');
+ const kind=empPick('Service',Object.entries(EMP_KIND),old?.kind||'anthropic',{hint:'OpenAI-compatible covers OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others that speak the same API.'});
+ const base=empText('Address',old?.base_url,{placeholder:'https://',hint:'Leave empty for the service’s own address. Use https, or http only for a model on this server or your private network.'});
+ const model=empText('Model',old?.model,{hint:'As the provider spells it, such as claude-opus-5-5.'});
+ const key=empText('API key','',{type:'password',hint:old?.has_key?'A key is saved. Leave empty to keep it.':'Kept on this server in a private file. It is never shown again.'});
+ const pin=empText('Price in',old?.price_in||'',{type:'number',step:'any',hint:'US dollars per million tokens. Used for the spend limit when the provider does not report a cost.'}),pout=empText('Price out',old?.price_out||'',{type:'number',step:'any'});
+ const note=ui.el('p','field-hint','');
+ const paint=()=>{const m=mode.control.value,cli=m!=='api';kind.el.hidden=base.el.hidden=cli;
+  const found=o.commands?.[m];
+  note.textContent=cli?uiText(m==='codex'?'Keelson starts the codex command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.':'Keelson starts the claude command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.')+(found===false?' '+uiText('The command was not found on this server.'):''):uiText('Keelson calls the model itself and runs every step.')};
+ mode.control.onchange=paint;paint();
+ return empForm({title:old?'Edit model provider':'Add model provider',fields:[name,title,mode,note,kind,base,model,key,pin,pout],save:()=>{
+  const b={title:title.control.value.trim(),mode:mode.control.value,kind:kind.control.value,base_url:base.control.value.trim(),model:model.control.value.trim(),price_in:Number(pin.control.value)||0,price_out:Number(pout.control.value)||0};
+  if(key.control.value)b.api_key=key.control.value;
+  return api('PUT','/agents/providers/'+encodeURIComponent(old?old.name:name.control.value.trim()),b)}})}
+
+
+function employeeDialog(o,old){
+ const name=old?null:empText('Account name','',{required:true,hint:'Its account, such as owner-pm. Nobody can sign in to it.'});
+ const title=empText('Job title',old?.title,{placeholder:'Owner PM'});
+ const manager=empPick('Manager',o.people.map(n=>[n,n]),old?.manager||me.actor,{hint:'The person it asks when unsure, and who reviews its work.'});
+ const provider=empPick('Model provider',o.providers.map(p=>[p.name,(p.title||p.name)+' · '+EMP_MODE[p.mode]]),old?.provider||o.providers[0]?.name);
+ const model=empText('Model',old?.model,{hint:'Leave empty to use the provider’s model.'});
+ const roles=empChecks('Roles',o.roles.map(r=>r.name),old?.roles||[],'It can do only what these roles allow, like any person with them.',n=>o.roles.find(r=>r.name===n)?.title||n);
+ const instructions=empText('Instructions',old?.instructions,{rows:5,hint:'What the job is and how you want it done.'});
+ const mustAsk=empText('Always ask first',old?.must_ask,{rows:2,hint:'Things it must ask its manager about before doing, such as giving a discount.'});
+ const skills=empChecks('Skills',o.skills.map(s=>s.name),old?.skills||[]);
+ const tools=old?.available_tools?empChecks('Tools',old.available_tools,old.tools||old.available_tools,'Untick what it should not use. It always keeps ask_manager, remember, forget and load_skill.'):null;
+ const steps=empText('Steps per task',old?.max_steps??20,{type:'number',min:1,hint:'It stops and tells its manager when a task needs more.'});
+ const tokens=empText('Tokens per month',old?.monthly_tokens||'',{type:'number',hint:'Empty for no limit.'}),budget=empText('Budget per month (US$)',old?.monthly_budget||'',{type:'number',step:'any',hint:'Empty for no limit. New work waits once the month’s spend reaches it.'});
+ return empForm({title:old?'Edit employee':'Add employee',size:'lg',fields:[name,title,manager,provider,model,roles,instructions,mustAsk,skills,tools,steps,tokens,budget],save:()=>{
+  const b={title:title.control.value.trim(),manager:manager.control.value,provider:provider.control.value,model:model.control.value.trim(),roles:roles.value(),instructions:instructions.control.value,must_ask:mustAsk.control.value,skills:skills.value(),max_steps:Number(steps.control.value)||20,monthly_tokens:Number(tokens.control.value)||0,monthly_budget:Number(budget.control.value)||0};
+  if(tools){const chosen=tools.value();b.tools=chosen.length===old.available_tools.length?null:chosen}
+  return api('PUT','/agents/employees/'+encodeURIComponent(old?old.name:name.control.value.trim()),b)}})}
+
+function employeeJobDialog(o,agent,old){
+ const title=empText('Title',old?.title),kind=empPick('Starts',[['watch','When a record is added or changed'],['schedule','On a schedule']],old?.kind||'watch');
+ const entity=empPick('Record',o.entities.map(e=>[e,etitle(e)]),old?.entity||o.entities[0]),event=empPick('When it is',[['created','Added'],['changed','Changed']],old?.event||'created');
+ const every=empText('Every (minutes)',old?.every_minutes||60,{type:'number',min:5,hint:'5 minutes or more.'});
+ const task=empText('What to do',old?.task,{rows:4,required:true,hint:'For a record job, the record is named in the task it gets.'});
+ const on=ui.checkbox({label:uiText('Switched on'),checked:old?old.enabled:true});
+ const paint=()=>{const watch=kind.control.value==='watch';entity.el.hidden=event.el.hidden=!watch;every.el.hidden=watch};kind.control.onchange=paint;paint();
+ return empForm({title:old?'Edit job':'Add job',fields:[title,kind,entity,event,every,task,on],save:()=>{
+  const b={title:title.control.value.trim(),kind:kind.control.value,task:task.control.value,enabled:on.control.checked};
+  if(b.kind==='watch')Object.assign(b,{entity:entity.control.value,event:event.control.value});else b.every_minutes=Number(every.control.value)||0;
+  return api(old?'PUT':'POST','/agents/employees/'+encodeURIComponent(agent)+'/jobs'+(old?'/'+encodeURIComponent(old.id):''),b)}})}
+
+function employeeAnswerDialog(q,title){
+ const answer=empText('Your answer','',{rows:4,required:true}),keep=ui.checkbox({label:uiText('Remember this answer for next time'),checked:true});
+ return empForm({title:(title||q.agent)+' '+uiText('asks'),saveLabel:'Send answer',fields:[ui.el('p','',q.question),answer,keep],save:()=>api('POST','/agents/questions/'+encodeURIComponent(q.id)+'/answer',{answer:answer.control.value,remember:keep.control.checked})})}
+function employeeQuestionsCard(questions,titles,again){
+ if(!questions.length)return null;
+ return ui.card({title:[uiText('Waiting for your answer'),' ',ui.counter(questions.length,{tone:'accent'})],body:questions.map(q=>ui.el('div','read-item',[
+  ui.el('dt','read-label',[titles[q.agent]||q.agent,' · ',ago(q.asked_at)]),ui.el('dd','read-value',q.question),
+  empActions([ui.button({label:'Answer',kind:'primary',size:'sm',onClick:async()=>{if(await employeeAnswerDialog(q,titles[q.agent]))again()}}),ui.button({label:'Open the task',kind:'ghost',size:'sm',href:empHref(q.agent,q.run)})])]))})}
+
+async function employeesPage(id){
+ const p=screen;
+ if(!canSeeEmployees()){main.replaceChildren(ui.empty({title:uiText('Digital employees'),text:uiText('Your access does not include digital employees.')}));return}
+ if(id){const[name,run]=id.split('/');return run&&!['chat','memory'].includes(run)?employeeRunPage(p,name,run):employeePage(p,name,run||'overview')}
+ const o=await api('GET','/agents');if(!p.active())return;
+ const again=()=>{if(p.active())employeesPage()},admin=o.admin,titles=Object.fromEntries(o.employees.map(e=>[e.name,e.title]));
+ const add=admin?ui.button({label:'Add employee',kind:'primary',icon:'plus',disabled:!o.available||!o.providers.length,onClick:async()=>{const made=await employeeDialog(o);if(made)go(empHref(made.name))}}):null;
+ const bar=ui.pageHeader({title:uiText('Digital employees'),actions:add?[add]:[]}),parts=[bar];
+ if(!o.available)parts.push(ui.banner({tone:'warning',text:uiText('Digital employees work on a Keelson server you run yourself. This one cannot run them.')}));
+ parts.push(employeeQuestionsCard(o.questions,titles,again));
+ const employees=ui.table({cardsOnPhone:true,columns:[['title','Employee'],['manager','Manager'],['provider','Model provider'],['status','Status'],['month','This month']].map(([key,title])=>({key,title:uiText(title)})),rows:o.employees,onRowHref:r=>empHref(r.name),
+  empty:ui.empty({icon:'user',title:uiText('No digital employees yet'),text:uiText(admin?(o.providers.length?'Add one, give it a role and a manager, then hand it a task.':'Add a model provider first, then add an employee.'):'An admin adds them.')}),
+  cell:(r,c)=>c.key==='title'?[r.title,' ',ui.el('span','field-hint',r.name)]:c.key==='status'?(!r.enabled?ui.chip({label:uiText('Paused'),tone:'neutral',dot:true}):r.waiting?ui.chip({label:r.waiting+' '+uiText('waiting for an answer'),tone:'warning',dot:true}):ui.chip({label:uiText('On'),tone:'success',dot:true})):c.key==='month'?r.month.tokens.toLocaleString(locale)+' '+uiText('tokens')+' · '+empUsd(r.month.cost):c.key==='provider'?r.provider+(r.model?' · '+r.model:''):r[c.key]});
+ parts.push(ui.card({title:uiText('Employees'),body:employees.el}));
+ if(admin){
+  const run=(b,work)=>ui.busy(b,async()=>{try{await work()}catch(e){ui.toast(e.message,{tone:'danger'})}});
+  const providers=ui.table({cardsOnPhone:true,columns:[['title','Provider'],['mode','Runs with'],['model','Model'],['key','API key'],['actions','']].map(([key,title])=>({key,title:uiText(title)})),rows:o.providers,
+   empty:ui.empty({title:uiText('No model providers yet'),text:uiText('A provider is where an employee’s thinking runs: a model API, Claude Code or Codex.')}),
+   cell:(r,c)=>{
+    if(c.key==='title')return[r.title||r.name,' ',ui.el('span','field-hint',r.name)];
+    if(c.key==='mode')return EMP_MODE[r.mode]+(r.mode==='api'?' · '+EMP_KIND[r.kind]:o.commands?.[r.mode]===false?' · '+uiText('command not found'):'');
+    if(c.key==='key')return r.has_key?uiText('Saved'):r.mode==='api'?ui.chip({label:uiText('Missing'),tone:'warning'}):uiText('Uses the command’s sign-in');
+    if(c.key==='actions'){const check=ui.button({label:'Check',size:'sm',onClick:()=>run(check,async()=>{const v=await api('POST','/agents/providers/'+encodeURIComponent(r.name)+'/check',{});v.ok?ui.toast(uiText('The provider answered.')):ui.toast(v.error||uiText('The provider did not answer.'),{tone:'danger'})})});
+     return empActions([check,ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await providerDialog(o,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this model provider?'),message:r.title||r.name,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE','/agents/providers/'+encodeURIComponent(r.name));again()}catch(e){ui.toast(e.message,{tone:'danger'})}}})])}
+    return r[c.key]||'—'}});
+  parts.push(ui.card({title:uiText('Model providers'),actions:[ui.button({label:'Add provider',size:'sm',icon:'plus',disabled:!o.available,onClick:async()=>{if(await providerDialog(o))again()}})],body:providers.el}));
+  const skillAt=o.skill_entity?'#/'+encodeURIComponent(o.skill_entity):null;
+  const skills=ui.table({cardsOnPhone:true,columns:[['name','Skill'],['description','When to use it']].map(([key,title])=>({key,title:uiText(title)})),rows:o.skills,
+   empty:ui.el('p','field-hint',uiText(skillAt?'A skill is a set of instructions an employee opens when a task needs it, such as how to write a quote.':'This app keeps no skill records yet. Add an entity with `skills: { name, description, body }` to the contract, and its records become the skills employees and other AI agents use.')),
+   cell:(r,c)=>c.key==='name'?ui.link({href:skillAt+'/'+encodeURIComponent(r.id),label:r.name}):r[c.key]});
+  parts.push(ui.card({title:uiText('Skills'),actions:skillAt?[ui.button({label:'Add skill',size:'sm',icon:'plus',href:skillAt+'/new'})]:[],body:skills.el}));
+ }
+ main.replaceChildren(...parts.filter(Boolean));
+}
+
+async function employeePage(p,name,tab='overview'){
+ const base='/agents/employees/'+encodeURIComponent(name);
+ const[a,o]=await Promise.all([api('GET',base),api('GET','/agents')]);if(!p.active())return;
+ const again=()=>{if(p.active())employeePage(p,name,tab)},admin=o.admin,fail=e=>ui.toast(e.message,{tone:'danger'});
+ const hand=ui.button({label:'Hand over a task',kind:'primary',disabled:!a.enabled||!o.available,onClick:async()=>{
+  const task=empText('What do you want done?','',{rows:5,required:true});
+  const made=await empForm({title:uiText('Hand over a task'),saveLabel:'Hand over',fields:[task],save:()=>api('POST',base+'/runs',{task:task.control.value})});
+  if(made)go(empHref(name,made.id))}});
+ const actions=[hand];
+ if(admin)actions.push(ui.button({label:'Edit',onClick:async()=>{if(await employeeDialog(o,a))again()}}),
+  ui.button({label:a.enabled?'Pause':'Resume',kind:'ghost',onClick:async()=>{try{await api('PUT',base,{enabled:!a.enabled});again()}catch(e){fail(e)}}}),
+  ui.button({label:'Remove',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this employee?'),message:uiText('Its account, jobs and memory are removed. What it did stays in the audit log.'),confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE',base);go('#/Employees')}catch(e){fail(e)}}}));
+ const bar=ui.pageHeader({crumbs:[{href:'#/Employees',label:uiText('Digital employees')},{label:a.title}],title:a.title,chip:a.enabled?{label:uiText('On'),tone:'success',dot:true}:{label:uiText('Paused'),tone:'neutral',dot:true},actions});
+ const limit=[a.monthly_tokens?a.monthly_tokens.toLocaleString(locale)+' '+uiText('tokens'):null,a.monthly_budget?empUsd(a.monthly_budget):null].filter(Boolean).join(' · ');
+ const about=ui.card({title:uiText('About'),body:[empFacts([['Account',a.name],['Manager',a.manager],['Roles',a.roles.join(', ')||uiText('None')],['Model provider',a.provider+(a.model?' · '+a.model:'')],['Skills',a.skills.length?ui.el('span','',a.skills.flatMap((s,i)=>[i?', ':'',a.skill_links?.[s]?ui.link({href:'#/'+a.skill_links[s],label:s}):s])):''],['Tools',a.tools?a.tools.length+' '+uiText('chosen'):uiText('Everything its roles allow')],['Steps per task',String(a.max_steps)],['This month',a.month.tokens.toLocaleString(locale)+' '+uiText('tokens')+' · '+empUsd(a.month.cost)+(limit?' ('+uiText('limit')+' '+limit+')':'')]]),
+  a.instructions?ui.el('p','',a.instructions):null,a.must_ask?ui.el('p','field-hint',uiText('Always asks first')+': '+a.must_ask):null]});
+ const jobs=ui.table({cardsOnPhone:true,columns:[['title','Job'],['starts','Starts'],['task','What it does'],['enabled','Status'],...(admin?[['actions','']]:[])].map(([key,title])=>({key,title:uiText(title)})),rows:a.jobs,
+  empty:ui.el('p','field-hint',uiText('No jobs yet. A job starts the employee by itself: when a record is added or changed, or on a schedule.')),
+  cell:(r,c)=>c.key==='starts'?(r.kind==='watch'?etitle(r.entity)+' '+uiText(r.event==='changed'?'changed':'added'):uiText('Every')+' '+r.every_minutes+' min'):c.key==='enabled'?ui.chip({label:uiText(r.enabled?'On':'Off'),tone:r.enabled?'success':'neutral',dot:true}):c.key==='task'?(r.task.length>60?r.task.slice(0,60)+'…':r.task):c.key==='actions'?empActions([ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await employeeJobDialog(o,name,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this job?'),message:r.title,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE',base+'/jobs/'+encodeURIComponent(r.id));again()}catch(e){fail(e)}}})]):r[c.key]});
+ const jobsCard=ui.card({title:uiText('Jobs'),actions:admin?[ui.button({label:'Add job',size:'sm',icon:'plus',onClick:async()=>{if(await employeeJobDialog(o,name))again()}})]:[],body:jobs.el});
+ const runs=ui.table({cardsOnPhone:true,columns:[['task','Task'],['status','Status'],['origin','Started by'],['created_at','When'],['cost','Cost']].map(([key,title])=>({key,title:uiText(title)})),rows:a.runs.filter(r=>r.origin!=='chat'),onRowHref:r=>empHref(name,r.id),
+  empty:ui.el('p','field-hint',uiText('Nothing yet. Hand over a task to see it work.')),
+  cell:(r,c)=>c.key==='task'?(r.task.length>90?r.task.slice(0,90)+'…':r.task):c.key==='status'?empRunChip(r.status):c.key==='origin'?(r.origin==='task'?r.requested_by:uiText('Job')):c.key==='created_at'?ago(r.created_at):empUsd(r.cost)});
+ const SOURCE={manager:'From its manager',feedback:'Feedback',answer:'An answer',agent:'Noted by itself'};
+ const memory=ui.table({cardsOnPhone:true,columns:[['fact','What it remembers'],['source','From'],['created_at','When'],['actions','']].map(([key,title])=>({key,title:uiText(title)})),rows:a.memory,
+  empty:ui.el('p','field-hint',uiText('Nothing yet. It remembers your answers and feedback, and what it notes itself. It reads all of this before each task.')),
+  cell:(r,c)=>c.key==='fact'?[ui.el('b','',r.subject),': ',r.fact]:c.key==='source'?uiText(SOURCE[r.source]||r.source):c.key==='created_at'?ago(r.created_at):ui.button({label:'Forget',size:'sm',kind:'ghost',onClick:async()=>{try{await api('DELETE',base+'/memory/'+encodeURIComponent(r.id));again()}catch(e){fail(e)}}})});
+ const teach=ui.button({label:'Teach it something',size:'sm',icon:'plus',onClick:async()=>{const subject=empText('About','',{placeholder:uiText('Quotes')}),fact=empText('What it should know','',{rows:3,required:true});
+  if(await empForm({title:'Teach it something',fields:[subject,fact],save:()=>api('POST',base+'/memory',{subject:subject.control.value.trim()||undefined,fact:fact.control.value})}))again()}});
+ const tabs=ui.segmented({label:uiText('Employee'),options:[['overview',uiText('Overview')],['chat',uiText('Chat')],['memory',uiText('Memory')]],value:tab,onChange:v=>go(empHref(name)+(v==='overview'?'':'/'+v))});
+ const memoryCard=ui.card({title:uiText('Memory'),actions:[teach],body:memory.el});
+ const body=tab==='chat'?[employeeChat(p,name,a)]:tab==='memory'?[memoryCard]:[employeeQuestionsCard(a.questions,{[name]:a.title},again),about,ui.card({title:uiText('Recent work'),body:runs.el}),jobsCard];
+ main.replaceChildren(...[bar,ui.el('div','emp-tabs',tabs),...body].filter(Boolean));
+}
+// A chat between the signed-in person and one employee. What the person teaches it is saved by the employee with `remember`.
+function employeeChat(p,name,a){
+ const base='/agents/employees/'+encodeURIComponent(name)+'/chat',list=ui.el('div','emp-chat',[],{role:'log','aria-live':'polite'}),errors=ui.el('div',''),error=ui.formError(errors);
+ const box=ui.textarea({rows:2}),send=ui.button({label:'Send',kind:'primary',type:'submit'}),fresh=ui.button({label:'New conversation',kind:'ghost'}),stop=ui.button({label:'Stop',kind:'ghost'});
+ box.setAttribute('aria-label',uiText('Message'));box.placeholder=uiText('Ask it something, or tell it how you want things done');
+ const form=$('form');form.className='emp-chat-form';form.append(box,ui.el('div','toolbar-actions',[fresh,stop,send]));
+ let known=null,timer,state={};
+ const bubble=(who,text,mine)=>ui.el('div','emp-msg'+(mine?' emp-msg-mine':''),[ui.el('div','emp-msg-who',who),ui.el('div','run-text',text)]);
+ const paint=c=>{state=c;const busy=['queued','running'].includes(c.status);
+  const rows=c.messages.map(m=>bubble(m.role==='assistant'?a.title:uiText('You'),m.text,m.role!=='assistant'));
+  for(const q of c.questions)rows.push(bubble(a.title,q.question,false));
+  if(busy)rows.push(ui.el('p','field-hint',a.title+' '+uiText('is replying…')));
+  if(c.problem)rows.push(ui.banner({tone:'warning',text:c.problem}));
+  if(!rows.length)rows.push(ui.el('p','field-hint',uiText('Nothing said yet. It answers from the app’s data through its role, and remembers what you teach it.')));
+  list.replaceChildren(...rows);list.scrollTop=list.scrollHeight;
+  send.disabled=busy||!a.enabled;stop.hidden=!busy;fresh.hidden=!c.run||busy;
+  // what it learned since the last look
+  const ids=c.memory.map(m=>m.id);if(known)for(const m of c.memory)if(!known.includes(m.id))ui.toast(uiText('Saved to its memory')+': '+m.fact,{action:{label:'Memory',href:empHref(name)+'/memory'},timeout:8000});known=ids;
+  clearTimeout(timer);if(busy)timer=setTimeout(load,2000)};
+ const load=async()=>{if(!p.active()||!list.isConnected)return;try{paint(await api('GET',base))}catch(e){error.set(e.message)}};
+ const say=extra=>ui.busy(send,async()=>{const message=box.value.trim();if(!message)return;error.clear();try{paint(await api('POST',base,{message,...extra}));box.value=''}catch(e){error.set(e.message)}});
+ form.onsubmit=e=>{e.preventDefault();say({})};
+ box.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();say({})}};
+ fresh.onclick=()=>{if(box.value.trim())say({new:true});else{ui.toast(uiText('Write the first message of the new conversation, then press New conversation.'));box.focus()}};
+ stop.onclick=()=>ui.busy(stop,async()=>{try{await api('POST','/agents/runs/'+encodeURIComponent(state.run)+'/stop',{});await load()}catch(e){error.set(e.message)}});
+ setTimeout(load,0);
+ return ui.card({title:uiText('Chat with')+' '+a.title,body:[list,errors,form,ui.el('p','field-hint',uiText('When you correct it or tell it a preference here, it saves that to its memory and uses it in every later task.'))]});
+}
+
+async function employeeRunPage(p,name,id){
+ const r=await api('GET','/agents/runs/'+encodeURIComponent(id));if(!p.active())return;
+ const again=()=>{if(p.active())employeeRunPage(p,name,id)},live=['queued','running'].includes(r.status),fail=e=>ui.toast(e.message,{tone:'danger'});
+ const actions=[];
+ if(live||r.status==='waiting')actions.push(ui.button({label:'Stop',kind:'ghost',onClick:async()=>{try{await api('POST','/agents/runs/'+encodeURIComponent(id)+'/stop',{});again()}catch(e){fail(e)}}}));
+ if(!live)actions.push(ui.button({label:'Give feedback',onClick:async()=>{const fact=empText('What should it do differently next time?','',{rows:3,required:true});
+  if(await empForm({title:'Give feedback',saveLabel:'Save feedback',fields:[fact,ui.el('p','field-hint',uiText('It is kept in its memory and read before every task.'))],save:()=>api('POST','/agents/runs/'+encodeURIComponent(id)+'/feedback',{fact:fact.control.value})}))ui.toast(uiText('Saved to its memory.'))}}));
+ const[label,tone]=EMP_RUN[r.status]||[r.status,'neutral'];
+ const bar=ui.pageHeader({crumbs:[{href:'#/Employees',label:uiText('Digital employees')},{href:empHref(name),label:name},{label:uiText('Task')}],title:uiText('Task'),chip:{label:uiText(label),tone,dot:true},actions});
+ const record=r.entity&&r.record_id&&meta.entities[r.entity]?ui.link({href:'#/'+r.entity+'/'+encodeURIComponent(r.record_id),label:etitle(r.entity)+' '+r.record_id}):null;
+ const parts=[bar];
+ if(r.problem)parts.push(ui.banner({tone:r.status==='failed'?'danger':'warning',text:r.problem}));
+ parts.push(ui.card({title:uiText('Task'),body:[ui.el('p','',r.task),empFacts([['Started by',r.origin==='task'?r.requested_by:uiText('Job')],['Started',when(r.created_at)],['Finished',r.finished_at&&when(r.finished_at)],['Record',record],['Model',EMP_MODE[r.mode]+' · '+r.model],['Steps',String(r.steps)],['Tokens',(r.tokens_in+r.tokens_out).toLocaleString(locale)],['Cost',empUsd(r.cost)]])]}));
+ const open=r.questions.filter(q=>q.answer==null);
+ parts.push(employeeQuestionsCard(open,{[name]:name},again));
+ if(r.result)parts.push(ui.card({title:uiText('Result'),body:ui.el('p','run-text',r.result)}));
+ const answered=r.questions.filter(q=>q.answer!=null);
+ if(answered.length)parts.push(ui.card({title:uiText('Questions and answers'),body:answered.map(q=>ui.el('div','read-item',[ui.el('dt','read-label',q.question),ui.el('dd','read-value',[q.answer,' ',ui.el('span','field-hint','— '+q.answered_by)])]))}));
+ const log=ui.table({cardsOnPhone:true,columns:[['at','When'],['tool','Tool'],['args','With'],['ok','Result']].map(([key,title])=>({key,title:uiText(title)})),rows:r.log,
+  empty:ui.el('p','field-hint',uiText(live?'Nothing yet.':'It used no tools.')),
+  cell:(l,c)=>c.key==='at'?when(l.at):c.key==='ok'?ui.chip({label:uiText(l.ok?'OK':'Refused'),tone:l.ok?'success':'danger'}):c.key==='args'?[ui.el('code','',l.args||''),l.ok||!l.note?null:ui.el('p','field-hint',l.note)]:l[c.key]??''});
+ parts.push(ui.card({title:uiText('What it did'),body:log.el}));
+ if(r.messages.length)parts.push(ui.card({title:uiText('Conversation'),body:r.messages.map(m=>ui.el('div','read-item',[ui.el('dt','read-label',uiText(m.role==='assistant'?'Employee':'Task')),ui.el('dd','read-value run-text',m.text)]))}));
+ main.replaceChildren(...parts.filter(Boolean));
+ if(live)setTimeout(again,3000);
+}
+
 async function approvalsPage(again,quiet,cursor=''){
  const p=screen;let j=quiet;
  if(!j){approvalReading++;try{j=await api('GET','/inbox?limit=200'+(cursor?'&cursor='+encodeURIComponent(cursor):''))}finally{approvalReading--}}
@@ -6551,7 +6759,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
   inp.setAttribute('aria-activedescendant',items.length?'pr'+sel:'');const c=ul.children[sel];if(c)c.scrollIntoView({block:'nearest'})}
  async function pickIt(){const x=items[sel];if(!x)return;const waited=dirty;close();if(await leaveOk()){dirty=false;go(x.h,waited)}}
  const menu=[];const walk=(a,p)=>{for(const x of a){if(x.entity)menu.push({t:x.title,k:p||'List',h:'#/'+x.entity});else walk(x.items||[],(p?p+' / ':'')+x.title)}};walk(meta.menu||menuEntities().map(([n])=>({entity:n,title:etitle(n)})),'');
- for(const p of embedded?Object.keys(PAGES).filter(p=>p!=='Downloads'||canSeeDownloads()):(inbox.can?['Approvals']:[]).concat(['Notifications','Files',...(canSeeDownloads()?['Downloads']:[]),'Settings','Assets','Connect','Remote'],can('owner')?['Performance']:[]).concat(can('build')?['Changes','Contract','Workflows','Backups']:[],canSeeConnectors()?['Connectors']:[],canSeeCalendars()?['Calendars']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p,k:'Page',h:'#/'+p});
+ for(const p of embedded?Object.keys(PAGES).filter(p=>p!=='Downloads'||canSeeDownloads()):(inbox.can?['Approvals']:[]).concat(['Notifications','Files',...(canSeeDownloads()?['Downloads']:[]),'Settings','Assets','Connect','Remote'],can('owner')?['Performance']:[]).concat(can('build')?['Changes','Contract','Workflows','Backups']:[],canSeeConnectors()?['Connectors']:[],canSeeCalendars()?['Calendars']:[],canSeeEmployees()?['Employees']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p==='Employees'?'Digital employees':p,k:'Page',h:'#/'+p});
  for(const v of calendarViews)menu.push({t:v.label||v.name,k:'Calendar',h:calHref(v)});
  async function find(){const q=inp.value.trim().toLowerCase(),my=++seq;items=menu.filter(m=>!q||m.t.toLowerCase().includes(q)).slice(0,q?8:12);sel=0;draw();
   if(q.length<2)return;clearTimeout(tm);tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;

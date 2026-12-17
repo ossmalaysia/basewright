@@ -98,6 +98,9 @@ mod inbox_tests;
 mod pwa_tests;
 #[cfg(test)]
 mod caching_tests;
+mod agent_server;
+#[cfg(test)]
+mod agents_tests;
 mod live_stream;
 mod job_runner;
 #[cfg(test)]
@@ -335,6 +338,11 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     core.connectors = Some(std::sync::Arc::new(connector_mgr.clone()));
     core.calendars = Some(connector_mgr.calendars());
     connector_mgr.start();
+    // digital employees: model providers and the runner (agent_server.rs)
+    let agent_mgr = agent_server::Manager::new(contract_path, db_path);
+    // the command-line modes call back to this server on this machine
+    agent_mgr.set_local_url(&format!("http://{}:{}", if matches!(host, "0.0.0.0" | "localhost" | "::" | "") { "127.0.0.1" } else { host }, port));
+    core.agents = Some(std::sync::Arc::new(agent_mgr.clone()));
     if host == "0.0.0.0" {
         println!("keelson: other devices on this network can connect at http://<this computer's IP>:{}", port);
     }
@@ -400,6 +408,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         // over simultaneous CREATE TABLE IF NOT EXISTS)
         let backup_mgr = backup_mgr.clone();
         let connector_mgr = connector_mgr.clone();
+        let agent_mgr = agent_mgr.clone();
         let (opened_tx, opened_rx) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             let app = match open_app(&contract_path, &db_path) {
@@ -423,6 +432,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             worker.calendars = Some(connector_mgr.calendars());
             worker.performance = Some(timings.clone());
             worker.connectors = Some(std::sync::Arc::new(connector_mgr));
+            worker.agents = Some(std::sync::Arc::new(agent_mgr));
             while let Ok(req) = server.recv() {
                 // a tunnel turned on in Settings names the client in its headers from now on
                 worker.trust_proxy = mgr.trust_proxy();
@@ -435,6 +445,11 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     }
     if workers > 1 {
         println!("keelson: answering on {} threads (set KEELSON_WORKERS to change)", workers);
+    }
+    // Digital employees work on a thread and a connection of their own. A
+    // private in-memory workspace has only its original connection, so none there.
+    if !private_db {
+        spawn_agent_runner(contract_path, db_path, write_lock.clone(), agent_mgr.clone());
     }
     // A private in-memory workspace must use its original connection.
     let _job_worker = if private_db {
@@ -582,6 +597,47 @@ fn spawn_automation_runner(contract_path: &str, db_path: &str, lock: std::sync::
         }
     });
     tx
+}
+
+/// The digital employees' runner: its own connection, woken every few seconds
+/// and whenever someone hands over a task or answers a question. It holds the
+/// write lock only around its database work, never while a model is thinking.
+fn spawn_agent_runner(contract_path: &str, db_path: &str, lock: Option<std::sync::Arc<performance::WriteQueue>>, mgr: agent_server::Manager) {
+    let (contract_path, db_path) = (contract_path.to_string(), db_path.to_string());
+    let wake = mgr.waker();
+    std::thread::Builder::new().name("keelson-employees".into()).spawn(move || {
+        let opened = {
+            let _writing = lock.as_ref().map(|l| l.lock("Digital employees"));
+            open_app(&contract_path, &db_path)
+        };
+        let app = match opened {
+            Ok(a) => a,
+            Err(e) => return eprintln!("keelson: the digital employees' runner could not start: {}", e),
+        };
+        keelson_core::agents::set_host(Some(std::sync::Arc::new(mgr.clone())));
+        let mut core = keelson_core::http::Server::new(app, "", false, true);
+        let mut last_error = None;
+        loop {
+            core.follow_contract();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mgr.work(&mut core.app, lock.as_deref())));
+            let error = match outcome {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(e.2),
+                Err(_) => Some("a step panicked".to_string()),
+            };
+            // say a failure once, not every few seconds
+            if error != last_error {
+                if let Some(e) = &error {
+                    eprintln!("keelson: the digital employees' runner failed ({e}), retrying");
+                }
+                last_error = error;
+            }
+            if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) = wake.recv_timeout(agent_server::POLL) {
+                return;
+            }
+            while wake.try_recv().is_ok() {}
+        }
+    }).ok();
 }
 
 const CHANGE_TICK: std::time::Duration = std::time::Duration::from_secs(30);
