@@ -88,18 +88,23 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
-    <section class="release" id="next">
-      <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Keelson moves to the Functional Source License: still free to use, change and self-host.</p>
+    <section class="release" id="v0.0.18">
+      <h2><a href="#v0.0.18">0.0.18</a> <span class="meta">18 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">Keelson moves to the Functional Source License, and adds digital employees that work through a model under a human manager, Excel previews and searchable list filters.</p>
       <ul>
+        <li><b>Licence change.</b> New versions are released under the <a href="https://github.com/ossmalaysia/keelson/blob/main/LICENSE">Functional Source License 1.1 with an Apache-2.0 future licence</a> (FSL-1.1-ALv2). You can still use, change and self-host Keelson for free, for your own business and for client work. Offering Keelson as a competing commercial service, such as a hosted Keelson, is not allowed. Each version becomes Apache-2.0 two years after its release, and versions up to 0.0.17 stay Apache-2.0.</li>
+        <li><b>Digital employees</b> are bot accounts a model works through, added by an admin under <b>Account → Digital employees</b>. Each has a job title, roles, a human manager, instructions, skills, a tool allowlist and monthly token and budget limits; nobody can sign in to it. Connect a model provider in one of three modes: an API (Anthropic, or any OpenAI-compatible service including a local model), <b>Claude Code</b> or <b>Codex</b>. Hand it a task, or give it jobs that start when a record is added or changed or on a schedule. <a href="https://github.com/ossmalaysia/keelson/blob/v0.0.18/docs/digital-employees.md">Guide</a></li>
+        <li>A digital employee asks its manager when it is unsure: the task waits, the manager is notified and the answer continues it. Each employee has a <b>Chat</b> tab where its manager briefs it like new staff; it saves what it is told to memory, and after a yes it can write its own skills and jobs. Answers, feedback and corrections become memory it reads before each task, so it learns without retraining.</li>
+        <li>The <b>Model</b> field on providers and employees suggests the models the provider offers, or known Claude and Codex models before the first save, and still accepts any model id. The skills list has a status filter, a latest-version toggle and paging, and the employee form picks skills from a searchable list.</li>
+        <li>In the chat workspace, the light or dark theme you pick is saved on your account and restored in new chat panels; <b>Follow chat</b> stays the default. <b>Ask AI</b> on a record prepares a request, such as drafting an email, that you check before it is sent to the chat; it never sends email or saves the record. Hosts that support app tools can read the selection, navigate, filter and open records in the open panel. <a href="https://github.com/ossmalaysia/keelson/blob/v0.0.18/docs/mcp-apps.md">Guide</a></li>
         <li>Excel and CSV files (<code>.xlsx</code>, <code>.xlsm</code>, <code>.csv</code>) open in a preview over the page instead of downloading, from an email attachment, a file field or the Files page. Each sheet has its own tab, with dates, money and percentages shown as formatted in the file and merged cells kept. Download is one click away for the full file; old <code>.xls</code> and password-protected workbooks still download.</li>
         <li>List filters for a linked record or a person, such as Customer, are now a box you type in to search instead of a long dropdown. Typing narrows the choices across every record, not just the first 200, and the arrow still shows the full list. This applies on every record list, in the Export dialog and on calendar pages.</li>
-        <li><b>Licence change.</b> New versions are released under the <a href="https://github.com/ossmalaysia/keelson/blob/main/LICENSE">Functional Source License 1.1 with an Apache-2.0 future licence</a> (FSL-1.1-ALv2). You can still use, change and self-host Keelson for free, for your own business and for client work. Offering Keelson as a competing commercial service, such as a hosted Keelson, is not allowed. Each version becomes Apache-2.0 two years after its release, and versions up to 0.0.17 stay Apache-2.0.</li>
       </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/keelson/releases/tag/v0.0.18">Downloads and checksums</a></p>
     </section>
 
     <section class="release" id="v0.0.17">
-      <h2><a href="#v0.0.17">0.0.17</a> <span class="meta">16 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.17">0.0.17</a> <span class="meta">16 Dec 2026</span></h2>
       <p class="summary">Open a Keelson workspace in a compatible chat, review bulk changes and track background exports.</p>
       <ul>
         <li><b>MCP Apps</b> adds an interactive workspace to the existing MCP connection. Open records, work with linked items, review approvals and explore calendars and summaries using the same components as the Thin UI. <a href="https://github.com/ossmalaysia/keelson/blob/v0.0.17/docs/mcp-apps.md">Connection guide</a></li>
