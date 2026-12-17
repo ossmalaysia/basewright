@@ -4,10 +4,10 @@ const assert = require('node:assert/strict');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
 const {section} = require('./record-test-support.cjs');
-const context = vm.createContext({locale: 'en-US', uiText: s => s, TextDecoder, Blob, DecompressionStream, Uint8Array, DataView, Error});
+const context = vm.createContext({locale: 'en-US', uiText: s => s, TextDecoder, Blob, DecompressionStream});
 vm.runInContext(section('const isSheet=', 'function sheetXml('), context);
-vm.runInContext(section('const xmlAll=', 'async function readXlsx('), context);
-vm.runInContext(section('function readCsv(', 'function sheetGrid('), context);
+vm.runInContext(section('const xmlAll=', 'function sheetCell('), context);
+vm.runInContext(section('function csvRows(', 'function sheetMerges('), context);
 const isSheet = vm.runInContext('isSheet', context);
 
 // a zip with one stored and one deflated entry, as an .xlsx holds them
@@ -48,7 +48,7 @@ test('reads stored and deflated entries and refuses too much unzipped data', asy
 test('cell references and column letters', () => {
   assert.deepEqual(Array.from(context.cellRef('C12')), [11, 2]);
   assert.deepEqual(Array.from(context.cellRef('AA1')), [0, 26]);
-  assert.equal(context.colName(0), 'A');assert.equal(context.colName(25), 'Z');assert.equal(context.colName(27), 'AB');
+  assert.equal(context.sheetColumn(0), 'A');assert.equal(context.sheetColumn(25), 'Z');assert.equal(context.sheetColumn(27), 'AB');
 });
 
 test('numbers show as their format does', () => {
