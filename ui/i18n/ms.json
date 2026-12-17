@@ -203,6 +203,8 @@
   "People and API keys are managed by an admin.": "Pengguna dan kunci API diuruskan oleh pentadbir.",
   "Performance": "Prestasi",
   "Period": "Tempoh",
+  "Edit model provider · {name}": "Edit penyedia model · {name}",
+  "The name cannot be changed.": "Nama tidak boleh diubah.",
   "Pick from the list or type a model id": "Pilih daripada senarai atau taip ID model",
   "Preparing PDF…": "Menyediakan PDF…",
   "Preparing preview…": "Menyediakan pratonton…",

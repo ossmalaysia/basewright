@@ -203,6 +203,8 @@
   "People and API keys are managed by an admin.": "用户和 API 密钥由管理员管理。",
   "Performance": "性能",
   "Period": "期间",
+  "Edit model provider · {name}": "编辑模型提供商 · {name}",
+  "The name cannot be changed.": "名称无法更改。",
   "Pick from the list or type a model id": "从列表中选择或输入模型 ID",
   "Preparing PDF…": "正在准备 PDF…",
   "Preparing preview…": "正在准备预览…",

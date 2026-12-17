@@ -146,9 +146,13 @@ impl Manager {
     }
 
     fn list_models(&self, provider: &Value, name: &str) -> Result<Value, String> {
-        if provider["mode"] == "claude_code" {
-            let models: Vec<_> = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].into_iter()
-                .map(|id| json!({"id": id, "label": id})).collect();
+        let known: &[&str] = match provider["mode"].as_str() {
+            Some("claude_code") => &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
+            Some("codex") => &["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
+            _ => &[],
+        };
+        if !known.is_empty() {
+            let models: Vec<_> = known.iter().map(|id| json!({"id": id, "label": id})).collect();
             return Ok(json!({"models": models, "source": "none"}));
         }
         if provider["mode"] != "api" {

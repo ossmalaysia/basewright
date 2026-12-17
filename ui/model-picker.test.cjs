@@ -19,6 +19,7 @@ function dialogs(api) {
   let id = 0;
   const ui = {
     el,
+    icon: name => el('svg', '', [], {name}),
     input: ({type = 'text', value = ''}) => el('input', '', [], {type, value}),
     textarea: ({value}) => el('textarea', '', [], {value}),
     select: ({value}) => el('select', '', [], {value}),
@@ -70,7 +71,7 @@ test('employee suggestions follow the provider and a typed model is saved', asyn
 
   provider.value = 'third';
   await provider.onchange();
-  assert.equal(list.children.length, 0);
+  assert.deepEqual(list.children.map(c => c.value), ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']);
   assert.match(status.textContent, /no model list endpoint/);
   await dialog.save();
   assert.deepEqual(requests.map(({method, path}) => [method, path]), [
@@ -123,7 +124,7 @@ test('provider suggestions load only when editing a saved provider', async () =>
   });
   const added = field(ctx.providerDialog({}), 'Model');
   assert.equal(added.hint[0], 'Pick from the list or type a model id');
-  assert.equal(listOf(added), undefined);
+  assert.deepEqual(listOf(added).children.map(c => c.value), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
   assert.deepEqual(requests, []);
 
   const edited = field(ctx.providerDialog({}, {...providers[0], model: 'saved'}), 'Model');
@@ -131,4 +132,28 @@ test('provider suggestions load only when editing a saved provider', async () =>
   assert.deepEqual(requests, [['GET', '/agents/providers/first/models']]);
   assert.equal(listOf(edited).children[0].value, 'saved');
   assert.equal(edited.control.value, 'saved');
+});
+
+test('provider dialog identifies the provider on edit and keeps the name editable on add', () => {
+  const ctx = dialogs(async () => ({models: [], default: 'claude-opus-5-5'}));
+  const edit = ctx.providerDialog(overview, {name: 'claude-code-main', mode: 'claude_code', title: '', model: ''});
+  assert.equal(edit.title, 'Edit model provider · claude-code-main');
+  assert.equal(field(edit, 'Name').control.value, 'claude-code-main');
+  assert.equal(field(edit, 'Name').control.readOnly, true);
+  assert.equal(field(edit, 'Title').control.placeholder, 'claude-code-main');
+  const add = ctx.providerDialog(overview);
+  assert.equal(add.title, 'Add model provider');
+  assert.equal(!!field(add, 'Name').control.readOnly, false);
+});
+
+test('add provider suggests Claude models and discourages autofill', () => {
+  const ctx = dialogs(async () => ({models: []}));
+  const dialog = ctx.providerDialog(overview);
+  const mode = field(dialog, 'Runs with').control;
+  mode.value = 'claude_code';
+  mode.onchange();
+  const model = field(dialog, 'Model');
+  assert.deepEqual(listOf(model).children.map(c => c.value), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
+  assert.equal(model.control.getAttribute('data-1p-ignore'), 'true');
+  assert.equal(field(dialog, 'API key').control.autocomplete, 'new-password');
 });

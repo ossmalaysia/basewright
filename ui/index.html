@@ -158,7 +158,7 @@
 .input[data-ui]::placeholder{color:var(--color-text-muted)}.input[aria-invalid=true]{border-color:var(--color-danger-text)}.input[data-ui]:disabled{background:var(--color-surface-sunken);color:var(--color-text-disabled);cursor:not-allowed;opacity:1}.input[data-ui]:read-only:not(select){background:var(--color-surface-sunken)}.input[type=search]::-webkit-search-cancel-button{display:none}
 .input[data-ui]:focus-visible{outline:var(--focus-w) solid var(--color-focus);outline-offset:calc(-1*var(--focus-w));border-color:var(--color-focus)}
 .input.textarea{height:auto;max-width:100%;min-height:calc(var(--text-md)*var(--leading-normal)*3 + 2*var(--space-2));padding:var(--space-2) var(--control-pad-x);resize:vertical}.input.textarea-code{font:var(--text-sm)/var(--leading-relaxed) var(--mono);height:52vh;max-width:var(--measure-text)}
-.select-wrap{display:block;position:relative}.input.select{appearance:none;padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2));cursor:pointer;text-overflow:ellipsis}.input.select:disabled{cursor:not-allowed}.select-wrap>.icon{position:absolute;right:var(--space-3);top:50%;transform:translateY(-50%);pointer-events:none;color:var(--color-text-muted)}
+.select-wrap{display:block;position:relative}.model-pick>.icon{pointer-events:auto;cursor:pointer}.model-pick>.model-input{padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2))}.input.select{appearance:none;padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2));cursor:pointer;text-overflow:ellipsis}.input.select:disabled{cursor:not-allowed}.select-wrap>.icon{position:absolute;right:var(--space-3);top:50%;transform:translateY(-50%);pointer-events:none;color:var(--color-text-muted)}
 @media (hover:hover){.input.select:hover:not(:disabled):not(:focus-visible){border-color:var(--color-text-muted)}}
 .check-label,.toggle-label{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-md);cursor:pointer}.check[data-ui]{width:var(--size-check);height:var(--size-check);min-height:0;padding:0;margin:0;accent-color:var(--color-accent)}
 .toggle[data-ui]{width:var(--size-toggle-w);height:var(--size-toggle-h);min-height:0;padding:var(--border-w);border:0;border-radius:var(--radius-full);background:var(--color-border-input);flex:none}.toggle::before{content:'';display:block;width:calc(var(--size-toggle-h) - 2*var(--border-w));height:calc(var(--size-toggle-h) - 2*var(--border-w));background:var(--color-surface);border-radius:var(--radius-full);box-shadow:var(--shadow-1);transition:transform var(--dur-fast) var(--ease-out)}.toggle[aria-checked=true]{background:var(--color-accent)}.toggle[aria-checked=true]::before{transform:translateX(calc(var(--size-toggle-w) - var(--size-toggle-h)))}
@@ -6996,11 +6996,25 @@ function empAccountError(name,id,taken){
  if(!id||id.length>64||/[^A-Za-z0-9._-]/.test(id))return 'Account id: use 1-64 letters, numbers, - _ or . (no spaces)';
  return taken.has(id)?'That account id is already taken':null;
 }
+const EMP_KNOWN_MODELS={claude:['claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5','claude-fable-5-2'],codex:['gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6-luna']};
+function empKnownModels(mode,kind){
+ if(mode==='claude_code'||(mode==='api'&&kind==='anthropic'))return EMP_KNOWN_MODELS.claude;
+ if(mode==='codex')return EMP_KNOWN_MODELS.codex;
+ return []}
+function empNoAutofill(input){
+ for(const attr of ['data-1p-ignore','data-lpignore','data-bwignore'])input.setAttribute(attr,'true');
+ input.setAttribute('data-form-type','other')}
 function empModel(value,{suggestions=true,showDefault=false}={}){
  const control=ui.input({value:value??'',autocomplete:'off'});
+ control.setAttribute('autocomplete','off');empNoAutofill(control);
+ control.className=(control.className||'input')+' model-input';
+ const chev=ui.icon('chevron-down');
+ const wrap=ui.el('span','select-wrap model-pick',[control,chev]);
+ chev.onclick=()=>{control.focus();try{control.showPicker()}catch{}};
  const defaultHint=showDefault?ui.el('span',''):null;
- const status=suggestions?ui.el('span','',[],{role:'status'}):null;
- const field=ui.field({label:uiText('Model'),hint:[uiText('Pick from the list or type a model id'),defaultHint,status],control});
+ const status=ui.el('span','',[],{role:'status'});
+ const field=ui.field({label:uiText('Model'),hint:[uiText('Pick from the list or type a model id'),defaultHint,status],control:{el:wrap,control}});
+ if(field.control!==control){control.id=control.id||field.control.id;field.control=control}
  let defaultModel=null;
  const paintDefault=()=>{
   if(!defaultHint)return;
@@ -7008,40 +7022,50 @@ function empModel(value,{suggestions=true,showDefault=false}={}){
   defaultHint.textContent=' · '+(defaultModel?uiText('Default: {model}').replace('{model}',()=>defaultModel):uiText('Default: the provider’s model'));
  };
  if(defaultHint){control.oninput=paintDefault;paintDefault()}
- if(!suggestions)return field;
  const list=ui.el('datalist','',[],{id:control.id+'-models'});
  control.setAttribute('list',list.id);field.el.append(list);
- let revision=0;
+ let revision=0,known=[],fetched=[];
+ const paintModels=()=>{
+  const seen=new Set(),options=[];
+  for(const m of [...fetched,...known.map(id=>({id,label:id}))]){
+   if(seen.has(m.id))continue;
+   seen.add(m.id);options.push(ui.el('option','',m.label,{value:m.id}));
+  }
+  list.replaceChildren(...options);
+ };
+ field.known=ids=>{known=ids;paintModels()};
  field.load=async provider=>{
   const current=++revision;
-  list.replaceChildren();status.textContent=provider?' · '+uiText('Loading models…'):'';
+  fetched=[];paintModels();status.textContent=provider?' · '+uiText('Loading models…'):'';
   defaultModel=null;paintDefault();
   if(!provider)return;
   let result;
   try{result=await api('GET','/agents/providers/'+encodeURIComponent(provider)+'/models')}
   catch(e){result={error:e.message||'Could not load models.'}}
   if(current!==revision)return;
-  list.replaceChildren(...(result?.models||[]).map(m=>ui.el('option','',m.label,{value:m.id})));
+  fetched=result?.models||[];paintModels();
   status.textContent=result?.error?' · '+uiText(result.error):'';
   defaultModel=result?.default;paintDefault();
  };
  return field}
-
 function providerDialog(o,old){
- const name=old?null:empText('Name','',{required:true,hint:'A short name such as main or local. It cannot be changed later.'});
+ const name=old?empText('Name',old.name,{hint:'The name cannot be changed.'}):empText('Name','',{required:true,hint:'A short name such as main or local. It cannot be changed later.'});
+ if(old)name.control.readOnly=true;
  const title=empText('Title',old?.title),mode=empPick('Runs with',Object.entries(EMP_MODE),old?.mode||'api');
+ if(old)title.control.placeholder=old.name;
  const kind=empPick('Service',Object.entries(EMP_KIND),old?.kind||'anthropic',{hint:'OpenAI-compatible covers OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others that speak the same API.'});
  const base=empText('Address',old?.base_url,{placeholder:'https://',hint:'Leave empty for the service’s own address. Use https, or http only for a model on this server or your private network.'});
- const model=empModel(old?.model,{suggestions:!!old});
+ const model=empModel(old?.model,{suggestions:!!old,showDefault:!!old});
  if(old)model.load(old.name);
  const key=empText('API key','',{type:'password',hint:old?.has_key?'A key is saved. Leave empty to keep it.':'Kept on this server in a private file. It is never shown again.'});
+ key.control.autocomplete='new-password';empNoAutofill(key.control);
  const pin=empText('Price in',old?.price_in||'',{type:'number',step:'any',hint:'US dollars per million tokens. Used for the spend limit when the provider does not report a cost.'}),pout=empText('Price out',old?.price_out||'',{type:'number',step:'any'});
  const note=ui.el('p','field-hint','');
- const paint=()=>{const m=mode.control.value,cli=m!=='api';kind.el.hidden=base.el.hidden=cli;
+ const paint=()=>{const m=mode.control.value,cli=m!=='api';kind.el.hidden=base.el.hidden=cli;model.known(empKnownModels(mode.control.value,kind.control.value));
   const found=o.commands?.[m];
   note.textContent=cli?uiText(m==='codex'?'Keelson starts the codex command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.':'Keelson starts the claude command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.')+(found===false?' '+uiText('The command was not found on this server.'):''):uiText('Keelson calls the model itself and runs every step.')};
- mode.control.onchange=paint;paint();
- return empForm({title:old?'Edit model provider':'Add model provider',fields:[name,title,mode,note,kind,base,model,key,pin,pout],save:()=>{
+ mode.control.onchange=kind.control.onchange=paint;paint();
+ return empForm({title:old?uiText('Edit model provider · {name}').replace('{name}',()=>old.name):'Add model provider',fields:[name,title,mode,note,kind,base,model,key,pin,pout],save:()=>{
   const b={title:title.control.value.trim(),mode:mode.control.value,kind:kind.control.value,base_url:base.control.value.trim(),model:model.control.value.trim(),price_in:Number(pin.control.value)||0,price_out:Number(pout.control.value)||0};
   if(key.control.value)b.api_key=key.control.value;
   return api('PUT','/agents/providers/'+encodeURIComponent(old?old.name:name.control.value.trim()),b)}})}
@@ -7069,7 +7093,7 @@ function employeeDialog(o,old){
  const manager=empPick('Manager',o.people.map(n=>[n,n]),old?.manager||me.actor,{hint:'The person it asks when unsure, and who reviews its work.'});
  const provider=empPick('Model provider',o.providers.map(p=>[p.name,(p.title||p.name)+' · '+EMP_MODE[p.mode]]),old?.provider||o.providers[0]?.name);
  const model=empModel(old?.model,{showDefault:true});
- provider.control.onchange=()=>model.load(provider.control.value);provider.control.onchange();
+ provider.control.onchange=()=>{const p=o.providers.find(x=>x.name===provider.control.value);model.known(empKnownModels(p?.mode,p?.kind));return model.load(provider.control.value)};provider.control.onchange();
  const roles=empChecks('Roles',o.roles.map(r=>r.name),old?.roles||[],'It can do only what these roles allow, like any person with them.',n=>o.roles.find(r=>r.name===n)?.title||n);
  const instructions=empText('Instructions',old?.instructions,{rows:5,hint:'What the job is and how you want it done.'});
  const mustAsk=empText('Always ask first',old?.must_ask,{rows:2,hint:'Things it must ask its manager about before doing, such as giving a discount.'});
