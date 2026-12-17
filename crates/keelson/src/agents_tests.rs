@@ -187,14 +187,20 @@ fn model_suggestions_are_for_admins_and_employee_managers() {
     let mut admin_key = root();
     admin_key.key = true;
     for actor in [root(), admin_key, jazz()] {
-        assert_eq!(ok(&mut r, &actor, "GET", path, Value::Null), json!({"models": [], "source": "none", "default": "claude-opus-5-5"}));
+        assert_eq!(ok(&mut r, &actor, "GET", path, Value::Null), json!({"models": [
+            {"id": "gpt-6.3-astra", "label": "gpt-6.3-astra"},
+            {"id": "gpt-6.2-sol", "label": "gpt-6.2-sol"},
+            {"id": "gpt-6.1-terra", "label": "gpt-6.1-terra"},
+            {"id": "gpt-6-luna", "label": "gpt-6-luna"}
+        ], "source": "none", "default": "claude-opus-5-5"}));
     }
     ok(&mut r, &root(), "PUT", "agents/providers/claude", json!({"mode": "claude_code"}));
     assert_eq!(ok(&mut r, &jazz(), "GET", "agents/providers/claude/models", Value::Null), json!({
         "models": [
             {"id": "claude-opus-5-5", "label": "claude-opus-5-5"},
             {"id": "claude-sonnet-5-5", "label": "claude-sonnet-5-5"},
-            {"id": "claude-haiku-5-5", "label": "claude-haiku-5-5"}
+            {"id": "claude-haiku-5-5", "label": "claude-haiku-5-5"},
+            {"id": "claude-fable-5-2", "label": "claude-fable-5-2"}
         ], "source": "none", "default": null
     }));
     assert_eq!(call(&mut r, &jazz(), "GET", "agents/providers/missing/models", Value::Null).unwrap_err().0, 404);
