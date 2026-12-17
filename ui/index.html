@@ -251,6 +251,13 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .pdf-loading progress{display:block;width:100%;height:var(--space-3);accent-color:var(--color-accent)}
 .pdf-drawing{display:block;padding:var(--space-4);text-align:center;color:var(--color-text-muted);background:var(--color-surface-sunken);font-size:var(--text-sm)}
 @media (max-width:768px){.pdf-view{height:auto}.pdf-pages{padding:var(--space-2)}}
+.dialog-body:has(>.sheet-view){overflow:hidden;display:flex}.sheet-view{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;height:72dvh;gap:var(--space-2)}.sheet-tabs{flex:none;overflow-x:auto}.sheet-body{flex:1;min-height:0;display:flex;flex-direction:column;gap:var(--space-2)}
+.sheet-scroll{flex:1;min-height:0;overflow:auto;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);background:var(--color-surface)}
+.sheet-grid{width:max-content;min-width:0;border-collapse:separate;border-spacing:0;font-size:var(--text-sm);font-variant-numeric:tabular-nums}
+.sheet-grid td,.sheet-grid th{padding:var(--space-1) var(--space-2);border-right:var(--border-w) solid var(--color-border);border-bottom:var(--border-w) solid var(--color-border);white-space:nowrap;max-width:32rem;overflow:hidden;text-overflow:ellipsis;text-align:left;vertical-align:top}
+.sheet-grid td.num{text-align:right}
+.sheet-grid th{position:sticky;background:var(--color-surface-sunken);color:var(--color-text-muted);font-weight:var(--weight-medium);text-align:center}
+.sheet-grid thead th{top:0;z-index:1}.sheet-grid tbody th{left:0;min-width:3ch}.sheet-grid .sheet-corner{left:0;z-index:var(--z-sticky)}
 /* Inbox metadata, notification rows, and palette dialog subparts (3.23). */
 .page-header-title .counter{margin-left:var(--space-2);vertical-align:middle}
 .meta-list{display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-4);margin:var(--space-3) 0;font-size:var(--text-sm)}.meta-list>div{min-width:0}.meta-list dt{color:var(--color-text-muted)}.meta-list dd{margin:0;overflow-wrap:anywhere}
@@ -1409,10 +1416,146 @@ function cell(c,v){const td=$('td');td.dataset.l=colName(c);const f=cur!=='Audit
 function htmlText(s){const t=$('template');t.innerHTML=s;t.content.querySelectorAll('script,style,template').forEach(n=>n.remove());
  t.content.querySelectorAll('br,p,div,td,th,li,tr,h1,h2,h3,h4,h5,h6,blockquote').forEach(n=>n.after(' '));return t.content.textContent.replace(/\s+/g,' ').trim()}
 function fileLink(x){const a=$('a',{href:A+'/files/'+x.id,download:x.name,rel:'noopener'},x.name);a.onclick=e=>{e.stopPropagation();openFile(e,a.href,x)};return a}
-// A file link: a PDF opens in the PDF viewer over the page, any other file downloads. A click with
-// ctrl, cmd or shift keeps the browser's own behaviour (a new tab or window).
+// A file link: a PDF opens in the PDF viewer over the page, a spreadsheet in the sheet viewer, any
+// other file downloads. A click with ctrl, cmd or shift keeps the browser's own behaviour (a new tab or window).
 const isPdf=x=>/^application\/pdf$/i.test(x?.mime||'')||/\.pdf$/i.test(x?.name||'');
-function openFile(e,url,x){if(!isPdf(x)||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button)return;e.preventDefault();viewPdf(url,x.name,null,x.size)}
+function openFile(e,url,x){if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button)return;
+ if(isPdf(x)){e.preventDefault();viewPdf(url,x.name,null,x.size)}else if(isSheet(x)){e.preventDefault();viewSheet(url,x.name,x.size,x.mime)}}
+// The sheet viewer: a spreadsheet attachment (.xlsx, .xlsm, .csv) opens as a read-only grid over
+// the page instead of downloading. The file is fetched here with the session, from this origin only,
+// and read in the page: an .xlsx is a zip of XML, unzipped with the browser's own DecompressionStream
+// and parsed with DOMParser (a DOCTYPE is refused, so no entity can expand). Nothing in the file runs:
+// formulas show their last saved value, macros are never read. Values are shown with their number
+// format (dates, percentages, decimals, currency text) and merged cells are kept. A large sheet shows
+// its first SHEET_ROWS rows and SHEET_COLS columns; the footer's Download has the whole file.
+// An old binary .xls, an .ods or a password-protected workbook still downloads.
+const isSheet=x=>/^(application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|application\/vnd\.ms-excel\.sheet\.macroenabled\.12|text\/csv)$/i.test(x?.mime||'')||/\.(xlsx|xlsm|csv)$/i.test(x?.name||'');
+const SHEET_MAX=20*1024*1024,SHEET_UNZIPPED=200*1024*1024,SHEET_ROWS=1000,SHEET_COLS=60;
+// The entries of a zip, by name; `read(name)` inflates one, refusing more than `cap` bytes in all.
+function unzip(buf,cap=SHEET_UNZIPPED){
+ const b=new Uint8Array(buf),v=new DataView(b.buffer,b.byteOffset,b.byteLength),bad=()=>Error(uiText('This file is not a workbook Keelson can read.'));
+ let e=-1;for(let i=b.length-22;i>=Math.max(0,b.length-65557);i--)if(v.getUint32(i,true)===0x06054b50){e=i;break}
+ if(e<0)throw bad();
+ const n=v.getUint16(e+10,true),entries=new Map();let p=v.getUint32(e+16,true),used=0;
+ for(let k=0;k<n;k++){
+  if(p+46>b.length||v.getUint32(p,true)!==0x02014b50)throw bad();
+  const flags=v.getUint16(p+8,true),method=v.getUint16(p+10,true),size=v.getUint32(p+20,true),nl=v.getUint16(p+28,true),xl=v.getUint16(p+30,true),cl=v.getUint16(p+32,true),off=v.getUint32(p+42,true);
+  entries.set(new TextDecoder().decode(b.subarray(p+46,p+46+nl)),{flags,method,size,off});p+=46+nl+xl+cl}
+ async function read(name){
+  const x=entries.get(name);if(!x)return null;
+  if(x.flags&1)throw Error(uiText('This workbook is password-protected. Download it to open it.'));
+  const o=x.off;if(o+30>b.length||v.getUint32(o,true)!==0x04034b50)throw bad();
+  const start=o+30+v.getUint16(o+26,true)+v.getUint16(o+28,true),data=b.subarray(start,start+x.size);
+  if(x.method===0){used+=data.length;if(used>cap)throw Error(uiText('This workbook is too large to preview.'));return data}
+  if(x.method!==8)throw bad();
+  const reader=new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(),parts=[];let len=0;
+  for(;;){const{done,value}=await reader.read();if(done)break;len+=value.length;used+=value.length;
+   if(used>cap){reader.cancel().catch(()=>{});throw Error(uiText('This workbook is too large to preview.'))}parts.push(value)}
+  const out=new Uint8Array(len);let at=0;for(const q of parts){out.set(q,at);at+=q.length}return out}
+ return{names:[...entries.keys()],read}}
+function sheetXml(bytes){if(!bytes)return null;const s=new TextDecoder().decode(bytes);if(/<!DOCTYPE/i.test(s))throw Error(uiText('This file is not a workbook Keelson can read.'));
+ const d=new DOMParser().parseFromString(s,'application/xml');if(d.getElementsByTagName('parsererror').length)throw Error(uiText('This file is not a workbook Keelson can read.'));return d}
+const xmlAll=(n,name)=>n?[...n.getElementsByTagNameNS('*',name)]:[];
+const xmlText=n=>xmlAll(n,'t').filter(t=>t.parentNode.localName!=='rPh').map(t=>t.textContent).join('');
+// "C12" -> [11,2] (zero-based row, column)
+function cellRef(r){const m=/^\$?([A-Z]{1,3})\$?(\d+)$/i.exec(r||'');if(!m)return null;let c=0;for(const ch of m[1].toUpperCase())c=c*26+ch.charCodeAt(0)-64;return[+m[2]-1,c-1]}
+function colName(c){let s='';for(c++;c>0;c=Math.floor((c-1)/26))s=String.fromCharCode(65+(c-1)%26)+s;return s}
+// Excel's built-in number formats, by id; the rest of a workbook's are in styles.xml
+const SHEET_FORMATS={1:'0',2:'0.00',3:'#,##0',4:'#,##0.00',9:'0%',10:'0.00%',11:'0.00E+00',12:'# ?/?',13:'# ??/??',14:'d mmm yyyy',15:'d-mmm-yy',16:'d-mmm',17:'mmm-yy',18:'h:mm AM/PM',19:'h:mm:ss AM/PM',20:'h:mm',21:'h:mm:ss',22:'d mmm yyyy h:mm',
+ 37:'#,##0 ;(#,##0)',38:'#,##0 ;[Red](#,##0)',39:'#,##0.00;(#,##0.00)',40:'#,##0.00;[Red](#,##0.00)',45:'mm:ss',46:'[h]:mm:ss',47:'mmss.0',48:'##0.0E+0',49:'@'};
+// A number as its format shows it. Dates follow the reader's locale rather than the file's pattern.
+function sheetNumber(v,code,date1904){
+ code=code||'General';const secs=code.split(/;(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+ const sec=v<0&&secs[1]!=null?secs[1]:v===0&&secs[2]!=null?secs[2]:secs[0],signed=v<0&&secs[1]!=null;
+ const bare=sec.replace(/"[^"]*"|\\.|\[(?!h\]|m\]|s\])[^\]]*\]|_.|\*./gi,'');
+ if(/[dmyhs]/i.test(bare.replace(/E[+-]/gi,''))&&!/^general$/i.test(bare.trim())){
+  const ms=Math.round(((date1904?v+1462:v)-25569)*864e5),d=new Date(ms);if(isNaN(d))return String(v);
+  if(/\[h\]/i.test(bare)){const t=Math.round(v*86400);return Math.floor(t/3600)+':'+String(Math.floor(t%3600/60)).padStart(2,'0')+(/s/i.test(bare)?':'+String(t%60).padStart(2,'0'):'')}
+  const hasDate=/[dy]/i.test(bare)||/m/i.test(bare)&&!/[hs]/i.test(bare),hasTime=/[hs]/i.test(bare),o={timeZone:'UTC'};
+  if(hasDate)Object.assign(o,{year:/y/i.test(bare)?'numeric':undefined,month:/mmmm/i.test(bare)?'long':'short',day:/d/i.test(bare)?'numeric':undefined});
+  if(hasTime)Object.assign(o,{hour:'numeric',minute:'2-digit',second:/s/i.test(bare)?'2-digit':undefined,...(/AM\/PM|A\/P/i.test(bare)?{hour12:true}:{hourCycle:'h23'})});
+  return d.toLocaleString(locale,o)}
+ if(/^\s*(general)?\s*$/i.test(bare))return String(+v.toPrecision(11));
+ if(/^@$/.test(bare.trim()))return String(v);
+ const m=/[#0?][#0?,]*(?:\.[#0?]*)?(?:E[+-][0-9]+)?%?|\.[#0?]+%?/i.exec(sec);if(!m)return String(v);
+ const pat=m[0],pct=/%/.test(sec.replace(/"[^"]*"/g,'')),[int,frac='']=pat.replace(/E.*$/i,'').replace(/%/g,'').split('.'),dec=(frac.match(/[#0?]/g)||[]).length;
+ let x=Math.abs(v)*(pct?100:1);
+ const trail=(int.match(/,+$/)||[''])[0].length;x/=1000**trail;
+ const num=/E[+-]/i.test(pat)?x.toExponential(dec).toUpperCase():x.toLocaleString(locale,{minimumFractionDigits:(frac.match(/0/g)||[]).length,maximumFractionDigits:dec,useGrouping:/,/.test(int.replace(/,+$/,''))});
+ const lit=s=>s.replace(/"([^"]*)"|\[\$([^\]-]*)[^\]]*\]|\[[^\]]*\]|\\(.)|_.|\*./g,(a,q,c,e)=>q??c??e??(a[0]==='_'?' ':''));
+ const i=m.index,before=lit(sec.slice(0,i)),after=lit(sec.slice(i+pat.length));
+ return(v<0&&!signed?'-':'')+before+num+(/%/.test(pat)?'%':'')+after}
+// Every sheet of an .xlsx: its name and its cells as text, row by row, with merges.
+async function readXlsx(buf){
+ const z=unzip(buf),rels=async path=>{const d=sheetXml(await z.read(path)),m=new Map();for(const r of xmlAll(d,'Relationship'))m.set(r.getAttribute('Id'),{type:r.getAttribute('Type')||'',target:r.getAttribute('Target')||''});return m};
+ const join=(dir,t)=>{if(t.startsWith('/'))return t.slice(1);const out=dir.split('/').filter(Boolean);for(const s of t.split('/')){if(s==='..')out.pop();else if(s!=='.')out.push(s)}return out.join('/')};
+ const top=[...(await rels('_rels/.rels')).values()].find(r=>/officeDocument$/.test(r.type));const wbPath=top?join('',top.target):'xl/workbook.xml';
+ const dir=wbPath.replace(/[^/]*$/,''),wb=sheetXml(await z.read(wbPath));if(!wb)throw Error(uiText('This file is not a workbook Keelson can read.'));
+ const wbRels=await rels(dir+'_rels/'+wbPath.slice(dir.length)+'.rels');
+ const date1904=xmlAll(wb,'workbookPr').some(p=>/^(1|true)$/.test(p.getAttribute('date1904')||''));
+ const typed=type=>[...wbRels.values()].find(r=>r.type.endsWith('/'+type));
+ const sst=typed('sharedStrings'),strings=sst?xmlAll(sheetXml(await z.read(join(dir,sst.target))),'si').map(xmlText):[];
+ const st=typed('styles'),styles=st?sheetXml(await z.read(join(dir,st.target))):null,custom={};
+ for(const f of xmlAll(styles,'numFmt'))custom[f.getAttribute('numFmtId')]=f.getAttribute('formatCode');
+ const xfs=xmlAll(xmlAll(styles,'cellXfs')[0],'xf').map(x=>{const id=x.getAttribute('numFmtId')||'0';return custom[id]||SHEET_FORMATS[id]||'General'});
+ const all=xmlAll(wb,'sheet').map(s=>({name:s.getAttribute('name')||'',hidden:/hidden/i.test(s.getAttribute('state')||''),rel:wbRels.get(s.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id')||s.getAttribute('r:id'))}));
+ const shown=all.filter(s=>!s.hidden).length?all.filter(s=>!s.hidden):all,out=[];
+ for(const s of shown){
+  const doc=s.rel&&/worksheet$/.test(s.rel.type)?sheetXml(await z.read(join(dir,s.rel.target))):null,rows=[];let cols=0,rowCount=0,colCount=0;
+  let r=-1;for(const row of xmlAll(doc,'row')){r=row.getAttribute('r')?+row.getAttribute('r')-1:r+1;let c=-1;
+   for(const cell of[...row.children].filter(n=>n.localName==='c')){const at=cellRef(cell.getAttribute('r'));c=at?at[1]:c+1;
+    const t=cell.getAttribute('t')||'n',vEl=[...cell.children].find(n=>n.localName==='v'),raw=vEl?vEl.textContent:null;let text;
+    if(t==='inlineStr')text=xmlText([...cell.children].find(n=>n.localName==='is'));else if(raw==null)continue;
+    else if(t==='s')text=strings[+raw]??'';else if(t==='b')text=raw==='1'?'TRUE':'FALSE';else if(t==='str'||t==='e')text=raw;
+    else{const n=Number(raw);text=isNaN(n)?raw:sheetNumber(n,xfs[+cell.getAttribute('s')||0],date1904)}
+    if(text==='')continue;rowCount=Math.max(rowCount,r+1);colCount=Math.max(colCount,c+1);
+    if(r<SHEET_ROWS&&c<SHEET_COLS){(rows[r]||=[])[c]={text,num:t==='n'||t==='d'};cols=Math.max(cols,c+1)}}}
+  const merges=xmlAll(doc,'mergeCell').map(m=>(m.getAttribute('ref')||'').split(':').map(cellRef)).filter(([a,b])=>a&&b);
+  out.push({name:s.name,rows,cols,rowCount,colCount,merges})}
+ return out}
+// A .csv as one sheet: comma, semicolon or tab, whichever the first line uses most; quotes as RFC 4180.
+function readCsv(text,name){
+ text=text.replace(/^\uFEFF/,'');const first=text.split(/\r?\n/,1)[0],sep=[',',';','\t'].sort((a,b)=>first.split(b).length-first.split(a).length)[0];
+ const rows=[];let row=[],f='',q=false,i=0,cols=0,rowCount=0,colCount=0;
+ const end=()=>{row.push(f);f='';},line=()=>{end();if(row.some(x=>x!=='')){rowCount=rows.length+1;colCount=Math.max(colCount,row.length)}
+  rows.push(rows.length<SHEET_ROWS?row.slice(0,SHEET_COLS).map(text=>text===''?undefined:{text,num:/^-?[\d,]*\.?\d+$/.test(text.trim())}):[]);cols=Math.max(cols,Math.min(row.length,SHEET_COLS));row=[]};
+ for(;i<text.length;i++){const ch=text[i];
+  if(q){if(ch==='"'){if(text[i+1]==='"'){f+='"';i++}else q=false}else f+=ch}
+  else if(ch==='"')q=true;else if(ch===sep)end();else if(ch==='\n'||ch==='\r'){if(ch==='\r'&&text[i+1]==='\n')i++;line()}else f+=ch}
+ if(f!==''||row.length)line();
+ return[{name:name.replace(/\.csv$/i,''),rows:rows.slice(0,rowCount),cols,rowCount,colCount,merges:[]}]}
+// One sheet as a grid with column letters and row numbers, like the spreadsheet it came from.
+function sheetGrid(s){
+ if(!s.rowCount)return ui.empty({title:'This sheet is empty'});
+ const nr=Math.min(s.rowCount,SHEET_ROWS),nc=Math.min(s.colCount,SHEET_COLS),span=new Map(),skip=new Set();
+ for(const[[r0,c0],[r1,c1]]of s.merges){if(r0>=nr||c0>=nc)continue;span.set(r0+','+c0,[Math.min(r1,nr-1)-r0+1,Math.min(c1,nc-1)-c0+1]);
+  for(let r=r0;r<=Math.min(r1,nr-1);r++)for(let c=c0;c<=Math.min(c1,nc-1);c++)if(r!==r0||c!==c0)skip.add(r+','+c)}
+ const head=ui.el('tr','',[ui.el('th','sheet-corner','',{scope:'col'}),...Array.from({length:nc},(_,c)=>ui.el('th','',colName(c),{scope:'col'}))]);
+ const body=[];for(let r=0;r<nr;r++){const tr=ui.el('tr','',ui.el('th','',String(r+1),{scope:'row'}));
+  for(let c=0;c<nc;c++){const k=r+','+c;if(skip.has(k))continue;const x=s.rows[r]?.[c],td=ui.el('td',x?.num?'num':'',x?.text??'');
+   if(x&&x.text.length>40)td.title=x.text;const sp=span.get(k);if(sp){if(sp[0]>1)td.rowSpan=sp[0];if(sp[1]>1)td.colSpan=sp[1]}tr.append(td)}body.push(tr)}
+ const cut=s.rowCount>SHEET_ROWS||s.colCount>SHEET_COLS;
+ return[cut?ui.el('p','field-hint',uiText('Showing part of this sheet. Download the file for the rest.')):null,
+  ui.el('div','sheet-scroll',ui.el('table','sheet-grid',[ui.el('thead','',head),ui.el('tbody','',body)]),{tabindex:0,role:'region','aria-label':s.name})].filter(Boolean)}
+async function viewSheet(url,name,size,mime){closeDoc();
+ const u=new URL(url,location.href),view=ui.el('div','sheet-view',ui.skeleton({lines:6}));
+ const save=ui.button({href:url,label:'Download',kind:'primary',icon:'download'});save.download=name||'';
+ ui.dialog({id:'dv',title:name||uiText('Spreadsheet'),size:'lg',layer:'nested',body:view,actions:[save]});
+ const fail=m=>{if(view.isConnected)view.replaceChildren(ui.banner({tone:'danger',title:uiText('The spreadsheet could not be shown'),text:m+' '+uiText('Download it to open it on this device.')}))};
+ try{
+  if(u.origin!==location.origin)throw Error(uiText('This file is not in the app.'));
+  if(size>SHEET_MAX)throw Error(uiText('This file is too large to preview.'));
+  const r=await fetch(u,{credentials:'same-origin',redirect:'error'});if(!r.ok)throw Error(uiText('The file could not be loaded.'));
+  const buf=await r.arrayBuffer();if(buf.byteLength>SHEET_MAX)throw Error(uiText('This file is too large to preview.'));
+  const head=new Uint8Array(buf,0,Math.min(4,buf.byteLength)),zip=head[0]===0x50&&head[1]===0x4b;
+  const csv=/\.csv$/i.test(name||'')||/^text\/csv$/i.test(mime||'');
+  if(!zip&&!csv)throw Error(uiText('This workbook is password-protected or in an older format.'));
+  const sheets=zip?await readXlsx(buf):readCsv(new TextDecoder().decode(buf),name||'');
+  if(!view.isConnected)return;
+  const grid=ui.el('div','sheet-body'),show=i=>grid.replaceChildren(...[].concat(sheetGrid(sheets[i])));
+  view.replaceChildren(...[sheets.length>1?ui.el('div','sheet-tabs',ui.segmented({label:uiText('Sheets'),options:sheets.map((s,i)=>[String(i),s.name||uiText('Sheet')+' '+(i+1)]),value:'0',onChange:v=>show(+v)})):null,grid].filter(Boolean));
+  show(0);
+ }catch(e){fail(e.message)}}
 function cols(){if(cur==='Audit')return['at','actor','ip','surface','entity','id','action'];const l=meta.entities[cur].list;return l&&l.length?l:Object.keys(meta.entities[cur].fields)}
 function lab(e,id){const r=(labs[e]||{})[id];if(r)return r;const x=(refs[e]||[]).find(y=>y.id===id);return x&&(x.title||x.name)||String(id)}
 function money(v){return (Object.is(v,-0)?0:v).toLocaleString(locale,{minimumFractionDigits:2,maximumFractionDigits:2})}

@@ -295,5 +295,17 @@
   "of": "daripada",
   "selected": "dipilih",
   "{name} pages": "{name} halaman",
-  "{name}s elapsed": "Masa berlalu {name}s"
+  "{name}s elapsed": "Masa berlalu {name}s",
+  "This file is not a workbook Keelson can read.": "Fail ini bukan buku kerja yang boleh dibaca oleh Keelson.",
+  "This workbook is password-protected. Download it to open it.": "Buku kerja ini dilindungi kata laluan. Muat turun untuk membukanya.",
+  "This workbook is too large to preview.": "Buku kerja ini terlalu besar untuk pratonton.",
+  "This file is too large to preview.": "Fail ini terlalu besar untuk pratonton.",
+  "The spreadsheet could not be shown": "Hamparan tidak dapat dipaparkan",
+  "This file is not in the app.": "Fail ini tiada dalam aplikasi.",
+  "This workbook is password-protected or in an older format.": "Buku kerja ini dilindungi kata laluan atau dalam format lama.",
+  "Spreadsheet": "Hamparan",
+  "Sheets": "Helaian",
+  "Sheet": "Helaian",
+  "This sheet is empty": "Helaian ini kosong",
+  "Showing part of this sheet. Download the file for the rest.": "Memaparkan sebahagian helaian ini. Muat turun fail untuk selebihnya."
 }

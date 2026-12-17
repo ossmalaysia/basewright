@@ -295,5 +295,17 @@
   "of": "共",
   "selected": "已选",
   "{name} pages": "{name} 页",
-  "{name}s elapsed": "已用时 {name} 秒"
+  "{name}s elapsed": "已用时 {name} 秒",
+  "This file is not a workbook Keelson can read.": "此文件不是 Keelson 可读取的工作簿。",
+  "This workbook is password-protected. Download it to open it.": "此工作簿受密码保护。请下载后打开。",
+  "This workbook is too large to preview.": "此工作簿太大，无法预览。",
+  "This file is too large to preview.": "此文件太大，无法预览。",
+  "The spreadsheet could not be shown": "无法显示电子表格",
+  "This file is not in the app.": "此文件不在应用中。",
+  "This workbook is password-protected or in an older format.": "此工作簿受密码保护或为旧格式。",
+  "Spreadsheet": "电子表格",
+  "Sheets": "工作表",
+  "Sheet": "工作表",
+  "This sheet is empty": "此工作表为空",
+  "Showing part of this sheet. Download the file for the rest.": "仅显示此工作表的一部分。下载文件查看其余内容。"
 }
