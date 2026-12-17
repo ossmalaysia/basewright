@@ -2085,7 +2085,7 @@ mod tests {
         env.add_function("fuel_used", |st: &minijinja::State| st.fuel_levels().map(|f| f.0).unwrap_or(0));
         let line = json!({"title": "Keelson setup", "detail": "Contract\nroles", "bullets": "Workshop\nTraining\nSupport", "quantity": 2, "unit_price": 4500.5, "amount": 9001.0, "tax": 720.08, "net": 9721.08});
         let data = json!({"record": {"number": "Q-2026-0001", "company_name": "A", "company_registration": "1", "company_address": "x\ny", "company_contact": "c", "company_about": "about",
-            "customer_name": "B", "customer_address": "p\nq", "attention": "Jazz", "date": "2026-11-30", "tax_rate": 8, "validity": "30 days", "payment_terms": "30 days", "delivery": "d",
+            "customer_name": "B", "customer_address": "p\nq", "attention": "Alice", "date": "2026-11-30", "tax_rate": 8, "validity": "30 days", "payment_terms": "30 days", "delivery": "d",
             "subtotal": 1.0, "tax": 1.0, "total": 2.0}, "lines": vec![line; n], "doc": {"final": true}});
         let ctx: BTreeMap<String, minijinja::Value> = data.as_object().unwrap().iter().map(|(k, v)| (k.clone(), to_mj(v))).collect();
         let out = env.template_from_str(&t).unwrap().render(ctx).unwrap();

@@ -51,10 +51,9 @@ pub use mail::NAME;
 
 const LOGIN: &str = "https://login.microsoftonline.com";
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
-/// The shared "Keelson" app registration for sign-in: multitenant, a public
-/// client with no secret, registered 2026-12-04 (publisher domain
-/// anchorsprint.com). It is an identifier, not a secret. An operator may set
-/// their own instead (`signin_client_id`).
+/// The Keelson project registered this shared app for sign-in on 2026-12-04.
+/// It is a multitenant public client with no secret. Operators can supply
+/// their own client ID via `signin_client_id`.
 pub const DEFAULT_CLIENT_ID: &str = "cb983681-f1bd-4ab5-b37c-b38f26e7f8d5";
 /// Work and school accounts only: `Mail.Read.Shared` is for them alone.
 pub const DEFAULT_TENANT: &str = "organizations";

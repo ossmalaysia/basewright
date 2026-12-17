@@ -105,15 +105,15 @@ for _ in range(50):
 c, r = http("GET", AUTH_STATE); check("fresh server is unclaimed", c == 200 and r["claimed"] is False and r["setup_code_required"] is False)
 c, r = http("GET", "/api/v1/meta"); check("nothing is readable before sign-in", c == 401)
 c, r = mcp("tools/list"); check("mcp closed before sign-in", c == 401)
-c, r = http("POST", "/api/v1/auth/setup", {"name": "jazz", "password": "short"}); check("weak password refused", c == 422)
+c, r = http("POST", "/api/v1/auth/setup", {"name": "alice", "password": "short"}); check("weak password refused", c == 422)
 ADMIN_PW = "correct horse battery"
-st, hd, text = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"})
+st, hd, text = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "alice", "password": ADMIN_PW}), {"Content-Type": "application/json"})
 check("first account becomes admin", st == 201 and json.loads(text)["role"] == "owner" and "HttpOnly" in hd.get("set-cookie", ""))
 cookie = hd["set-cookie"].split(";")[0]
 c, r = http("POST", "/api/v1/auth/setup", {"name": "mallory", "password": "another long password"}, anon=True); check("second claim refused", c == 409)
-c, r = http("GET", "/api/v1/whoami"); check("admin session", c == 200 and r["actor"] == "jazz" and r["scope"] == "owner")
-c, r = http("POST", "/api/v1/auth/login", {"name": "jazz", "password": "wrong password!"}, anon=True); check("wrong password refused", c == 401)
-st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"})
+c, r = http("GET", "/api/v1/whoami"); check("admin session", c == 200 and r["actor"] == "alice" and r["scope"] == "owner")
+c, r = http("POST", "/api/v1/auth/login", {"name": "alice", "password": "wrong password!"}, anon=True); check("wrong password refused", c == 401)
+st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "alice", "password": ADMIN_PW}), {"Content-Type": "application/json"})
 check("login gives a session", st == 200 and "keelson_session=" in hd.get("set-cookie", ""))
 
 # --- setup mode: gallery, start from EMPTY workspace
@@ -270,8 +270,8 @@ c, r = http("GET", "/api/v1/remote-access", session=member_session)
 check("staff can read limited remote access status", c == 200 and r["limited"] is True and r["can_change"] is False and "gate" not in r)
 c, r = http("GET", "/api/v1/users", session=member_session); check("staff cannot manage people", c == 403)
 c, r = http("GET", "/api/v1/contract", session=member_session); check("staff cannot read contract", c == 403)
-c, r = http("DELETE", "/api/v1/users/jazz"); check("last admin cannot be removed", c == 422)
-c, r = http("POST", "/api/v1/users/jazz/role", {"role": "use"}); check("last admin cannot be demoted", c == 422)
+c, r = http("DELETE", "/api/v1/users/alice"); check("last admin cannot be removed", c == 422)
+c, r = http("POST", "/api/v1/users/alice/role", {"role": "use"}); check("last admin cannot be demoted", c == 422)
 c, r = http("POST", "/api/v1/account/password", {"current": "nope nope nope", "new": "a brand new password"}, session=member_session); check("change password needs current", c == 422)
 for _ in range(5):
     http("POST", "/api/v1/auth/login", {"name": "ghost", "password": "wrong wrong wrong"}, anon=True)
@@ -833,7 +833,7 @@ r = cli("skills", "install", dev_dir); r2 = cli("skills", "install", "--for", "a
 check("skills install: every tool, one marked section, the user's text kept", r.returncode == 0 and r2.returncode == 0 and agents.startswith("# Mine\n\nKeep this.\n") and agents.count("<!-- keelson:begin") == 1
       and all(os.path.exists(os.path.join(dev_dir, f)) for f in ["GEMINI.md", ".keelson/guides/port.md", ".claude/skills/keelson-port/SKILL.md", ".cursor/rules/keelson.mdc"]), r.stdout + r.stderr)
 r = cli("skills", "print", "port"); check("skills print", r.returncode == 0 and r.stdout.startswith("# Port an existing app onto Keelson"), r.stderr)
-# "production": the first server's workspace (admin jazz, live CRM contract, key builder-ai)
+# "production": the first server's workspace (admin alice, live CRM contract, key builder-ai)
 srv = start(["serve", "--contract", CONTRACT, *dbargs("main", DB), "--port", str(PORT)])
 pulled = os.path.join(dev_dir, "pulled.yaml")
 r = cli("pull", "--url", BASE, "--key", build_key, "--contract", pulled); check("keelson pull fetches the live contract", r.returncode == 0 and "Deal" in open(pulled).read(), r.stderr)
@@ -846,7 +846,7 @@ r = cli("propose", "--url", BASE, "--key", "kl_wrong", "--contract", DEVC, "--su
 check("propose with a bad key fails clearly", r.returncode == 1 and "401" in r.stderr)
 r = cli("propose", "--url", BASE, "--key", build_key, "--contract", DEVC, "--summary", "Track deal source")
 check("keelson propose to production", r.returncode == 0 and "waiting for an admin" in r.stdout, r.stdout + r.stderr)
-st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"})
+st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "alice", "password": ADMIN_PW}), {"Content-Type": "application/json"})
 cookie = hd["set-cookie"].split(";")[0]
 c, lst = http("GET", "/api/v1/changes"); pend = [x for x in lst["items"] if x["status"] == "proposed" and x["summary"] == "Track deal source"]
 check("production shows the proposal, not yet live", len(pend) == 1 and http("POST", "/api/v1/records/Deal", {"title": "t", "company": co["id"], "amount": 1, "source": "Event"})[0] == 422)
@@ -884,7 +884,7 @@ def person(name, roles):
     c, r = http("POST", f"/api/v1/users/{name}/roles", {"roles": roles}); assert c == 200, r
     st, hd, _ = raw("POST", "/api/v1/auth/login", json.dumps({"name": name, "password": name + " long password"}), {"Content-Type": "application/json"})
     return hd["set-cookie"].split(";")[0]
-c, r = http("POST", "/api/v1/users/jazz/roles", {"roles": ["nonsense"]}); check("unknown role cannot be assigned", c == 422)
+c, r = http("POST", "/api/v1/users/alice/roles", {"roles": ["nonsense"]}); check("unknown role cannot be assigned", c == 422)
 sam, siti, mei, fin = person("sam", ["sales"]), person("siti", ["sales"]), person("mei", ["manager"]), person("fin", [])
 c, r = http("GET", "/api/v1/whoami", session=mei); check("manager inherits sales", set(r["roles"]) == {"manager", "sales"} and r["sees_all_data"] is False)
 DEALS = "/api/v1/records/Deal"
@@ -1150,7 +1150,7 @@ if PG:
     srv.wait(timeout=10)
     empty_dir = tempfile.mkdtemp(prefix="keelson-nodisk-")
     srv = start(["serve", "--contract", os.path.join(empty_dir, "contract.yaml"), *dbargs("main", DB), "--port", str(PORT)])
-    st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"}); cookie = hd["set-cookie"].split(";")[0]
+    st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "alice", "password": ADMIN_PW}), {"Content-Type": "application/json"}); cookie = hd["set-cookie"].split(";")[0]
     c, r = http("GET", "/api/v1/meta"); check("postgres: a server with an empty disk comes back with its app", c == 200 and "Deal" in r["entities"] and "roles" in r)
     c, r = http("GET", "/api/v1/records/Company"); check("postgres: and its data", c == 200 and len(r["items"]) > 0)
     # a second instance on the same database follows a change approved on the first

@@ -1,7 +1,7 @@
 # Keelson — Product Intents
 
 > Working name: **Keelson** (placeholder, trademark/domain not yet checked).
-> Status: v0 draft for internal review · Owner: Jazz Tong · Anchor Sprint · 28 Nov 2026
+> Status: v0 draft for internal review · Owner: Keelson project · 28 Nov 2026
 > Companion: `spec.md` (technical specification). Every intent below maps to spec sections.
 
 ---

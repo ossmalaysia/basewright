@@ -86,9 +86,9 @@ impl T {
     /// A quotation with two lines (one with a cost only managers may see).
     fn quotation(&mut self) -> String {
         let admin = self.admin.clone();
-        let (_, co) = self.json(&admin, "POST", "/api/v1/records/Company", json!({"name": "Anchor Sprint Sdn Bhd", "registration": "202101012345 (1234567-X)", "address": "Level 5, Menara A\nKuala Lumpur", "about": "We build business apps."}));
+        let (_, co) = self.json(&admin, "POST", "/api/v1/records/Company", json!({"name": "Sample Studio Sdn Bhd", "registration": "202101012345 (1234567-X)", "address": "Level 5, Menara A\nKuala Lumpur", "about": "We build business apps."}));
         let (_, cu) = self.json(&admin, "POST", "/api/v1/records/Customer", json!({"name": "Sinar Maju Sdn Bhd", "address": "12 Jalan Besar\nPetaling Jaya"}));
-        let (c, q) = self.json(&admin, "POST", "/api/v1/records/Quotation", json!({"company": co["id"], "customer": cu["id"], "date": "2026-11-30", "tax_rate": 8, "internal_note": "Discount approved by Jazz"}));
+        let (c, q) = self.json(&admin, "POST", "/api/v1/records/Quotation", json!({"company": co["id"], "customer": cu["id"], "date": "2026-11-30", "tax_rate": 8, "internal_note": "Discount approved by Alice"}));
         assert_eq!(c, 201, "{}", q);
         let id = q["id"].as_str().unwrap().to_string();
         let (c, l) = self.json(&admin, "POST", "/api/v1/records/QuotationLine", json!({"quotation": id, "position": 2, "title": "Support", "quantity": 12, "unit_price": 150, "cost": 90}));
@@ -219,7 +219,7 @@ fn a_customer_document_never_shows_internal_fields_even_to_an_admin() {
     // an internal document follows the viewer's own rules
     let (manager, sales) = (t.manager.clone(), t.sales.clone());
     let (_, m) = t.json(&manager, "GET", &format!("/api/v1/documents/Quotation/{}/costing?format=json", id), Value::Null);
-    assert_eq!(m["record"]["internal_note"], json!("Discount approved by Jazz"));
+    assert_eq!(m["record"]["internal_note"], json!("Discount approved by Alice"));
     assert!(m["lines"][0].get("cost_amount").is_some());
     let (c, s) = t.json(&sales, "GET", &format!("/api/v1/documents/Quotation/{}/costing?format=json", id), Value::Null);
     assert_eq!(c, 200);

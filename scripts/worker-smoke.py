@@ -54,9 +54,9 @@ J = {"Content-Type": "application/json"}
 c, r = http("GET", "/healthz", anon=True); check("health", c == 200 and r["ok"] is True)
 c, r = http("GET", "/api/v1/auth/state", anon=True); check("new workspace: unclaimed, setup code needed", r["claimed"] is False and r["setup_code_required"] is True)
 c, r = http("GET", "/api/v1/meta", anon=True); check("nothing readable before sign-in", c == 401)
-c, r = http("POST", "/api/v1/auth/setup", {"name": "jazz", "password": "correct horse battery"}, anon=True); check("admin cannot be created without the setup code", c == 403)
+c, r = http("POST", "/api/v1/auth/setup", {"name": "alice", "password": "correct horse battery"}, anon=True); check("admin cannot be created without the setup code", c == 403)
 t0 = time.time()
-st, hd, text = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "jazz", "password": "correct horse battery", "setup_code": SETUP_CODE}), J)
+st, hd, text = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "alice", "password": "correct horse battery", "setup_code": SETUP_CODE}), J)
 check(f"first admin created with the setup code ({time.time() - t0:.1f}s incl. password hashing)", st == 201 and "HttpOnly" in hd.get("set-cookie", ""), text)
 cookie = hd["set-cookie"].split(";")[0]
 c, r = http("GET", "/assets/icon.png", anon=True); check("portal assets served", c == 200)
@@ -190,6 +190,6 @@ c, r = http("POST", "/api/v1/versions/1/rollback", {}); check("rollback", c == 2
 c, r = http("GET", "/api/v1/meta"); check("rolled back contract is live", "Quote" not in r["entities"])
 c, r = http("POST", "/api/v1/versions/2/rollback", {}); c, r = http("GET", "/api/v1/records/Quote"); check("data survived the rollback and return", c == 200 and len(r["items"]) == (3 if FILES else 2))
 c, r = http("GET", "/api/v1/audit"); acts = [(a["actor"], a["surface"]) for a in r["items"]]
-check("audit names the person and the surface", ("sam", "mcp") in acts or ("sam", "ui") in acts and ("jazz", "ui") in acts)
+check("audit names the person and the surface", ("sam", "mcp") in acts or ("sam", "ui") in acts and ("alice", "ui") in acts)
 check("audit is newest first", r["items"][0]["at"] >= r["items"][-1]["at"])
 print(f"\nall {passed} checks passed against {BASE}")

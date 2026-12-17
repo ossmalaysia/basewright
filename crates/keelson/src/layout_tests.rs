@@ -16,11 +16,11 @@ fn check(y: &str) -> String {
     changes::parse_and_check(y).err().unwrap_or_default().join("\n")
 }
 
-/// The Anchor Sprint quotation: subtotal 36,095.00 and 8% tax, 38,982.60 in
+/// The sample quotation: subtotal 36,095.00 and 8% tax, 38,982.60 in
 /// all, with `extra` more lines of 0.00 to make it long.
-fn anchor(t: &mut T, extra: usize) -> String {
+fn sample_quotation(t: &mut T, extra: usize) -> String {
     let admin = t.admin.clone();
-    let (_, co) = t.json(&admin, "POST", "/api/v1/records/Company", json!({"name": "Anchor Sprint Sdn Bhd", "registration": "202101012345 (1234567-X)", "address": "Level 5, Menara A\nJalan Ampang\n50450 Kuala Lumpur", "contact": "+60 3-1234 5678 · sales@anchorsprint.example", "about": "Anchor Sprint builds business apps on Keelson: contracts, roles, documents and the workflows around them, for teams across Malaysia."}));
+    let (_, co) = t.json(&admin, "POST", "/api/v1/records/Company", json!({"name": "Sample Studio Sdn Bhd", "registration": "202101012345 (1234567-X)", "address": "Level 5, Menara A\nJalan Ampang\n50450 Kuala Lumpur", "contact": "+60 3-1234 5678 · sales@example.com", "about": "Sample Studio builds business apps on Keelson: contracts, roles, documents and the workflows around them, for teams across Malaysia."}));
     let (_, cu) = t.json(&admin, "POST", "/api/v1/records/Customer", json!({"name": "Sinar Maju Sdn Bhd", "address": "12 Jalan Besar\n46200 Petaling Jaya\nSelangor"}));
     let (c, q) = t.json(&admin, "POST", "/api/v1/records/Quotation", json!({"company": co["id"], "customer": cu["id"], "attention": "Puan Aisyah", "date": "2026-11-30", "tax_rate": 8, "delivery": "Within 2 weeks of the purchase order"}));
     assert_eq!(c, 201, "{}", q);
@@ -152,7 +152,7 @@ fn the_sample_is_a_layout_and_its_check_names_what_is_wrong() {
 fn a_layout_draft_is_html_with_the_record_escaped() {
     let mut t = ready(SAMPLE);
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let (_, rec) = t.json(&admin, "GET", &format!("/api/v1/records/Quotation/{}", id), Value::Null);
     t.json(&admin, "PATCH", &format!("/api/v1/records/Customer/{}", rec["customer"].as_str().unwrap()), json!({"name": "<script>alert(1)</script> & Co"}));
     let r = get(&mut t, &admin, &format!("/api/v1/documents/Quotation/{}/quotation", id));
@@ -181,7 +181,7 @@ fn table_column_titles_break_at_newlines_in_html_and_pdf() {
         .replace("title: TAX, value: tax", r#"title: "TAX\n(RM & <)", value: tax, width: 50pt"#);
     let mut t = ready(&yaml);
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let (status, line) = t.json(&admin, "POST", "/api/v1/records/QuotationLine",
         json!({"quotation": id, "position": 3, "title": "Six-digit price", "quantity": 2, "unit_price": 210000, "cost": 0}));
     assert_eq!(status, 201, "{}", line);
@@ -216,7 +216,7 @@ fn a_ruled_layout_draws_grid_fill_joined_boxes_and_a_panel() {
     assert!(changes::parse_and_check(&yaml).is_ok(), "{}", check(&yaml));
     let mut t = ready(&yaml);
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let path = format!("/api/v1/documents/Quotation/{}/quotation", id);
     let html = String::from_utf8_lossy(&get(&mut t, &admin, &path).body).to_string();
     assert!(html.contains("9.5pt/1.28") && html.contains("background: #d6dbec") && html.contains(".lines th, .lines td { border: 1px solid #222; }"), "{}", html);
@@ -229,7 +229,7 @@ fn a_ruled_layout_draws_grid_fill_joined_boxes_and_a_panel() {
     let d = pdf_doc(&r.body);
     assert_eq!(d.get_pages().len(), 1);
     let text = page_text(&d, 1);
-    for want in ["QUOTATION #", "DATE", "30/11/2026", "TOTAL (MYR)", "38,982.60", "ABOUT ANCHOR SPRINT"] {
+    for want in ["QUOTATION #", "DATE", "30/11/2026", "TOTAL (MYR)", "38,982.60", "ABOUT SAMPLE STUDIO"] {
         assert!(text.contains(want), "`{}` not in:\n{}", want, text);
     }
 }
@@ -256,7 +256,7 @@ fn a_layout_draws_record_notes_in_the_table_and_below_joined_boxes() {
     assert!(errors.is_empty(), "{errors}");
     let mut t = ready(&yaml);
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let path = format!("/api/v1/documents/Quotation/{id}/quotation");
     let html = String::from_utf8(get(&mut t, &admin, &path).body).unwrap();
     assert!(html.contains("font-size:24pt;font-weight:normal;letter-spacing:normal;"));
@@ -290,7 +290,7 @@ fn a_draft_banner_uses_the_margin_when_it_fits() {
     for (yaml, in_margin) in [(yaml.clone(), true), (yaml.replace("margin: 14mm 14mm 18mm", "margin: 5mm 14mm 18mm"), false)] {
         let mut t = ready(&yaml);
         let admin = t.admin.clone();
-        let id = anchor(&mut t, 0);
+        let id = sample_quotation(&mut t, 0);
         let path = format!("/api/v1/documents/Quotation/{id}/quotation");
         let r = get(&mut t, &admin, &format!("{path}?format=pdf"));
         let pdf = pdf_doc(&r.body);
@@ -310,7 +310,7 @@ fn a_draft_banner_uses_the_margin_when_it_fits() {
 fn a_layout_is_drawn_as_a_pdf_by_keelson_itself() {
     let mut t = ready(SAMPLE);
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let path = format!("/api/v1/documents/Quotation/{}/quotation", id);
     // a draft PDF, made now
     let r = get(&mut t, &admin, &format!("{}?format=pdf", path));
@@ -377,7 +377,7 @@ fn a_layout_is_drawn_as_a_pdf_by_keelson_itself() {
 fn a_customer_pdf_never_shows_internal_values() {
     let mut t = ready(SAMPLE);
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     t.json(&admin, "PATCH", &format!("/api/v1/records/Quotation/{}", id), json!({"internal_note": "SECRET MARGIN"}));
     let r = get(&mut t, &admin, &format!("/api/v1/documents/Quotation/{}/quotation?format=pdf", id));
     let text = page_text(&pdf_doc(&r.body), 1);
@@ -389,7 +389,7 @@ fn a_customer_pdf_never_shows_internal_values() {
 fn a_long_quotation_repeats_its_table_header_on_every_page() {
     let mut t = ready(SAMPLE);
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 60);
+    let id = sample_quotation(&mut t, 60);
     let r = get(&mut t, &admin, &format!("/api/v1/documents/Quotation/{}/quotation?format=pdf", id));
     assert_eq!(r.status, 200);
     let d = pdf_doc(&r.body);
@@ -405,7 +405,7 @@ fn a_long_quotation_repeats_its_table_header_on_every_page() {
     // the total and the About box end the last page
     let last = page_text(&d, pages);
     assert!(last.contains("38,982.60") || page_text(&d, pages - 1).contains("38,982.60"));
-    assert!(last.contains("ABOUT ANCHOR SPRINT SDN BHD"), "{}", last);
+    assert!(last.contains("ABOUT SAMPLE STUDIO SDN BHD"), "{}", last);
     // each row whole on one page: every optional item's title and its bullets are on the same page
     for i in 1..=60 {
         let title = format!("Optional item {}\n", i);
@@ -487,7 +487,7 @@ fn pagination_pdf(layout: &str, gap: Option<&str>) -> lopdf::Document {
         .replace(r##"style: { color: "#1d3557" }"##, &format!(r##"style: {{ color: "#1d3557"{gap} }}"##));
     let mut t = ready(&yaml);
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let r = get(&mut t, &admin, &format!("/api/v1/documents/Quotation/{id}/quotation?format=pdf"));
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     pdf_doc(&r.body)
@@ -506,7 +506,7 @@ fn an_80mm_receipt_is_one_page_as_long_as_its_content() {
     let yaml = SAMPLE.replace("page: { size: A4, margin: 14mm 14mm 18mm,", "page: { size: 80mm, margin: 4mm,");
     let mut t = ready(&yaml);
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 5);
+    let id = sample_quotation(&mut t, 5);
     // a receipt has room for few columns: no tax columns
     t.json(&admin, "PATCH", &format!("/api/v1/records/Quotation/{}", id), json!({"tax_rate": 0}));
     let r = get(&mut t, &admin, &format!("/api/v1/documents/Quotation/{}/quotation?format=pdf", id));
@@ -527,7 +527,7 @@ fn a_font_asset_draws_text_the_built_in_font_lacks() {
     // without a font: drawn as empty boxes, never '?', and reported
     let mut t = ready(SAMPLE);
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let (_, rec) = t.json(&admin, "GET", &format!("/api/v1/records/Quotation/{}", id), Value::Null);
     let cust = rec["customer"].as_str().unwrap().to_string();
     t.json(&admin, "PATCH", &format!("/api/v1/records/Customer/{}", cust), json!({"name": "报价单 Sdn Bhd"}));
@@ -548,7 +548,7 @@ fn a_font_asset_draws_text_the_built_in_font_lacks() {
     // a font asset must be a font
     assert_eq!(t.upload_asset(&admin, "cjk", png("not a font")).0, 422);
     assert_eq!(t.upload_asset(&admin, "cjk", CJK.to_vec()).0, 201);
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let (_, rec) = t.json(&admin, "GET", &format!("/api/v1/records/Quotation/{}", id), Value::Null);
     t.json(&admin, "PATCH", &format!("/api/v1/records/Customer/{}", rec["customer"].as_str().unwrap()), json!({"name": "报价单 Sdn Bhd"}));
     let r = get(&mut t, &admin, &format!("/api/v1/documents/Quotation/{}/quotation?format=pdf", id));
@@ -572,7 +572,7 @@ fn a_document_without_its_stamp_is_not_issued_and_leaves_no_pdf() {
     let mut t = workspace(SAMPLE);
     let admin = t.admin.clone();
     assert_eq!(t.upload_asset(&admin, "logo", LOGO.to_vec()).0, 201);
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     // the draft needs no stamp
     assert_eq!(get(&mut t, &admin, &format!("/api/v1/documents/Quotation/{}/quotation?format=pdf", id)).status, 200);
     let (c, e) = t.json(&admin, "PATCH", &format!("/api/v1/records/Quotation/{}", id), json!({"status": "Issued"}));
@@ -618,7 +618,7 @@ fn upload_file(t: &mut T, bytes: &[u8]) -> String {
 fn a_header_logo_comes_from_the_linked_company_and_a_kept_copy_keeps_its_bytes() {
     let mut t = ready(&company_logo_sample());
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let path = format!("/api/v1/documents/Quotation/{}/quotation", id);
     let pdf = |t: &mut T, key: &str, q: &str| {
         let r = get(t, key, &format!("{}?format=pdf{}", path, q));
@@ -663,7 +663,7 @@ fn a_logo_through_a_link_follows_the_read_rules() {
     let yaml = yaml.replacen("      logo: { type: file, accept: [image/*] }\n", "      logo: { type: file, accept: [image/*] }\n    access:\n      - { roles: [manager], allow: [all] }\n", 1);
     let mut t = ready(&yaml);
     let (admin, sales, manager) = (t.admin.clone(), t.sales.clone(), t.manager.clone());
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let (_, q) = t.json(&admin, "GET", &format!("/api/v1/records/Quotation/{}", id), Value::Null);
     let f = upload_file(&mut t, STAMP);
     t.json(&admin, "PATCH", &format!("/api/v1/records/Company/{}", q["company"].as_str().unwrap()), json!({"logo": f}));
@@ -715,7 +715,7 @@ fn per_rate_sample() -> String {
 fn a_total_row_per_tax_rate_sums_its_own_lines() {
     let mut t = ready(&per_rate_sample());
     let admin = t.admin.clone();
-    let id = anchor(&mut t, 1);
+    let id = sample_quotation(&mut t, 1);
     // the second line (5 x 1,519.00 = 7,595.00) at 6%, the optional one at 0%
     let (_, lines) = t.json(&admin, "GET", &format!("/api/v1/records/QuotationLine?quotation={}&sort=position", id), Value::Null);
     let ids: Vec<String> = lines["items"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap().to_string()).collect();
@@ -941,7 +941,7 @@ fn mcp(t: &mut T, key: &str, name: &str, args: Value) -> (bool, Vec<Value>) {
 fn get_document_returns_the_pdf_over_mcp_with_the_same_checks() {
     let mut t = ready(SAMPLE);
     let (admin, sales, nobody) = (t.admin.clone(), t.sales.clone(), t.nobody.clone());
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let args = |extra: Value| {
         let mut a = json!({"entity": "Quotation", "id": id, "document": "quotation"});
         a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -1002,7 +1002,7 @@ fn get_document_returns_the_pdf_over_mcp_with_the_same_checks() {
 fn the_files_page_lists_kept_versions_only_to_who_may_open_them() {
     let mut t = ready(SAMPLE);
     let (admin, sales, nobody) = (t.admin.clone(), t.sales.clone(), t.nobody.clone());
-    let id = anchor(&mut t, 0);
+    let id = sample_quotation(&mut t, 0);
     let (c, _) = t.json(&admin, "PATCH", &format!("/api/v1/records/Quotation/{}", id), json!({"status": "Issued"}));
     assert_eq!(c, 200);
     let kept = |t: &mut T, key: &str| -> Vec<Value> {
