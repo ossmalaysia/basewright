@@ -148,8 +148,9 @@ test('update rows localize the field labels and minute units', t => {
 });
 
 test('the person’s message stays plain text', () => {
-  const message = employeeChatMessage({role: 'user', text: payload}, who);
-  assert.equal(message.textContent, payload);
+  const text = payload + '\nhttps://example.test/' + 'long-reference'.repeat(20);
+  const message = employeeChatMessage({role: 'user', text}, who);
+  assert.equal(message.querySelector('.emp-msg-mine').textContent, text);
   assert.equal(message.querySelector('strong,a,img'), null);
 });
 

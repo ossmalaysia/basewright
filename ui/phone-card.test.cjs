@@ -18,7 +18,9 @@ function setup() {
     section('const canSeeEmployees=', 'function empChecks('),
     section('function skillHasLinks(', 'function skillPickerOptions('),
     section('function employeeQuestionsCard(', 'async function employeePage('),
+    section('async function employeePage(', 'const trainingPath='),
     section('function employeeModelLine(', 'function employeeJobTrigger('),
+    section('function employeeJobTrigger(', 'function employeeJobCard('),
     section('async function employeeRunPage(', 'async function approvalsPage('),
     'globalThis.ui = ui;',
   ].join('\n'), context);
@@ -103,9 +105,76 @@ test('the Workspace assistants list shows compact details and keeps provider act
     ['Claude claude-code-main', 'main-api', 'untitled']);
   const buttons = claude.querySelector('.table-phone-card-actions').querySelectorAll('button');
   assert.deepEqual(buttons.map(button => button.textContent), ['Check', 'Edit', 'Remove']);
-  assert.ok(buttons.every(button => button.classList.contains('btn-sm')));
+  for (const row of [claude, api, untitled]) {
+    assert.ok(row.querySelectorAll('button').every(button =>
+      button.classList.contains('btn-sm') && button.classList.contains('btn-secondary')));
+  }
+  assert.deepEqual(providerTable.querySelector('tbody').firstChild.querySelectorAll('button')
+    .map(button => button.classList.contains('btn-ghost')), [false, true, true]);
   await buttons[0].click();
   assert.deepEqual(calls.at(-1), ['POST', '/agents/providers/claude-code-main/check']);
+});
+
+test('employee phone cards render full plain-text details and preserve desktop actions', async () => {
+  const context = setup();
+  const task = '<img src=x> ' + 'Review the open tickets and prepare a draft. '.repeat(4);
+  const title = '<b>Daily review</b>';
+  const subject = '<b>Training material</b>';
+  const fact = 'https://example.test/training/' + 'longpath'.repeat(20) + ' <img src=x>';
+  const base = '/agents/employees/helper';
+  const agent = {name: 'helper', roles: [], skills: [], questions: [], enabled: true, month: {tokens: 0, cost: 0},
+    jobs: [{id: 'job-1', title, kind: 'schedule', every_minutes: 15, enabled: false, task}],
+    runs: [{id: 'run-1', origin: 'task', requested_by: 'alex', status: 'done', task, cost: 0.25},
+      {id: 'chat-1', origin: 'chat', task: 'Chat history'}],
+    memory: [{id: 'memory-1', subject, fact, source: 'manager'}]};
+  const overview = {admin: true, available: true};
+  const calls = [];
+  Object.assign(context, {URLSearchParams, location: {hash: ''}, ago: () => 'yesterday',
+    api: async (method, path) => { calls.push([method, path]); return path === base ? agent : overview; }});
+  context.meta.employee_names = {alex: {display_name: '<b>Sam</b>', title: 'Manager'}};
+  const {main} = context, p = {active: () => true};
+  await context.employeePage(p, 'helper');
+
+  const [run, job] = main.querySelectorAll('.table-phone-card');
+  assert.equal(run.querySelector('.table-phone-card-title').textContent, task);
+  assert.equal(run.querySelector('.chip').textContent, 'Done');
+  assert.equal(run.querySelector('.table-phone-card-meta').textContent, '<b>Sam</b> Manager · yesterday · $0.25');
+  assert.equal(run.querySelector('a').getAttribute('href'), '#/Employees/helper/run-1');
+  assert.equal(run.querySelector('button'), null);
+  assert.equal(job.querySelector('.table-phone-card-title').textContent, title);
+  assert.equal(job.querySelector('.chip').textContent, 'Off');
+  assert.equal(job.querySelector('.table-phone-card-sub').textContent, 'Every 15 min');
+  assert.equal(job.querySelector('.table-phone-card-meta').textContent, task);
+  const jobButtons = job.querySelectorAll('button');
+  assert.deepEqual(jobButtons.map(button => button.textContent), ['Edit', 'Remove']);
+  assert.ok(jobButtons.every(button => button.classList.contains('btn-secondary')));
+  assert.equal(main.querySelectorAll('table')[0].querySelector('td').querySelector('a').textContent, task.slice(0, 90) + '…');
+  assert.ok(main.querySelectorAll('table')[1].querySelectorAll('button').every(b => b.classList.contains('btn-ghost')));
+
+  await context.employeePage(p, 'helper', 'memory');
+  const memory = main.querySelector('.table-phone-card');
+  assert.equal(memory.querySelector('.table-phone-card-title').textContent, subject);
+  assert.equal(memory.querySelector('.table-phone-card-sub').textContent, fact);
+  assert.equal(memory.querySelector('.table-phone-card-meta').textContent, 'From its manager · yesterday');
+  assert.equal(memory.querySelector('.chip'), null);
+  assert.equal(memory.querySelector('a'), null);
+  const forget = memory.querySelector('button');
+  assert.equal(forget.textContent, 'Forget');
+  assert.ok(forget.classList.contains('btn-secondary'));
+  assert.equal(main.querySelector('table').querySelector('td').textContent, subject + ': ' + fact);
+  assert.ok(main.querySelector('table').querySelector('button').classList.contains('btn-ghost'));
+  assert.ok([run, job, memory].every(row => !row.querySelector('b,img')));
+  await forget.click();
+  assert.ok(calls.some(([method, path]) => method === 'DELETE' && path === base + '/memory/memory-1'));
+
+  overview.admin = false;
+  await context.employeePage(p, 'helper');
+  assert.equal(main.querySelectorAll('.table-phone-card')[1].querySelector('button'), null);
+  agent.runs = [];
+  await context.employeePage(p, 'helper');
+  const empty = main.querySelector('.emp-recent-work');
+  assert.equal(empty.querySelector('.table-phone-card'), null);
+  assert.match(empty.querySelector('.table-empty').textContent, /Nothing yet/);
 });
 
 test('a failed task shows compact details and retries as a new task when permitted', async () => {

@@ -59,7 +59,8 @@ test('uses numeric suffixes as versions only when version links are unavailable'
 
 test('the Skills phone card shows the name, status and description and links to the record', () => {
   const {employeeSkillsCard} = setup();
-  const record = skill('quote review', 'review-v2', 'PUBLISHED', 'Review quotes before sending them to customers.');
+  const record = skill('quote review', 'review-v2', 'PUBLISHED',
+    'Review <draft> quotes against https://example.test/' + 'long-reference'.repeat(20));
   const view = employeeSkillsCard({skills:[record], skill_entity:'Agent Skill', skill_states:[{value:'PUBLISHED',label:'Ready to use'}]});
   const card = view.querySelector('.table-phone-card-body');
   const href = '#/Agent%20Skill/quote%20review';
@@ -67,6 +68,7 @@ test('the Skills phone card shows the name, status and description and links to 
   assert.equal(card.getAttribute('href'), href);
   assert.equal(card.querySelector('.table-phone-card-title').textContent, record.name);
   assert.equal(card.querySelector('.table-phone-card-meta').textContent, record.description);
+  assert.equal(card.querySelector('draft'), null);
   assert.equal(card.querySelector('.table-phone-card-sub'), null);
   const chip = card.querySelector('.chip');
   assert.equal(chip.textContent, 'Ready to use');

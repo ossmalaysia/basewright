@@ -30,7 +30,7 @@ test('training renders case rows with scores, trends, and actions alongside prac
   const run = {id: 'practice-1', status: 'done', score: 75, checks_passed: 2, checks_total: 3,
     queued_at: '2026-12-18T00:00:00Z', model: 'Model One', reply: 'A practice reply.', steps: 3};
   const c = {id: 'case-1', name: 'Draft a reply to the customer asking about a revised quote', source: 'Mail mail_1',
-    source_record: {label: 'Message ١', date: '2026-12-18'}, task: 'Write a reply',
+    source_record: {label: 'Message ١', date: '2026-12-18'}, task: 'Write a reply\n' + 'unbroken-reference'.repeat(40),
     last_run: run, latest_result: run, trend: [{...run, score: 56}, run]};
   const written = {id: 'case-2', name: 'Written reply', trend: []};
   const queued = {id: 'case-3', name: 'Queued reply', last_run: {...run, status: 'queued'}, trend: []};
@@ -60,7 +60,14 @@ test('training renders case rows with scores, trends, and actions alongside prac
   const historyRow = history.querySelector('tbody').firstChild;
   assert.equal(historyRow.querySelector('a').getAttribute('href'), '#/Employees/helper/training/case-1/practice-1');
   assert.match(historyRow.textContent, /75\/100/);
+  const historyCard = host.querySelector('.table-phone-card');
+  assert.equal(historyCard.querySelector('a').getAttribute('href'), '#/Employees/helper/training/case-1/practice-1');
+  assert.equal(historyCard.querySelector('.table-phone-card-title').textContent, 'just now');
+  assert.equal(historyCard.querySelector('.table-phone-card-head').querySelector('.chip').textContent, 'Done');
+  assert.equal(historyCard.querySelector('.table-phone-card-sub').textContent, 'Checks: 2/3');
+  assert.equal(historyCard.querySelector('.table-phone-card-meta').textContent, '75/100 · Model One');
   assert.deepEqual(host.querySelectorAll('.card-full').map(card => card.querySelector('h3').textContent), ['Training', c.name, 'Cases']);
+  assert.equal(host.querySelector('.training-prose').textContent, c.task);
   const casesCard = host.children.at(-1);
   const list = casesCard.querySelector('.training-cases');
   assert.equal(list.tagName, 'UL');
@@ -268,7 +275,11 @@ test('the training judge uses the staff model picker for Claude Code providers',
     providers: [{name: 'cli', title: 'CLI provider', mode: 'claude_code', enabled: true}],
     training_judge: {provider: 'cli', model: 'claude-sonnet-5-5'},
   }, () => {});
-  await judge.querySelector('button').click();
+  const [edit, clear] = judge.querySelectorAll('button');
+  assert.ok(edit.classList.contains('btn-secondary'));
+  assert.ok(clear.classList.contains('btn-ghost'));
+  assert.ok(clear.classList.contains('emp-mobile-secondary'));
+  await edit.click();
   const model = form.fields[1];
   const options = model.el.querySelectorAll('option').map(option => option.getAttribute('value'));
   assert.ok(options.includes('claude-sonnet-5-5'));
