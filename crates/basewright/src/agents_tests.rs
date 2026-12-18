@@ -1125,10 +1125,14 @@ fn agents_overview_describes_skills_without_a_lifecycle() {
 const TRAINING: &str = "employees/pm/cases";
 
 fn training_case(r: &mut Rig, case: Value) -> String {
+    training_case_as(r, &jazz(), case)
+}
+
+fn training_case_as(r: &mut Rig, actor: &Actor, case: Value) -> String {
     basewright_core::cases::set_scratch(crate::scratch_db);
     let _wake = r.mgr.training_waker();
-    let c = ok(r, &jazz(), "POST", TRAINING, case);
-    ok(r, &jazz(), "POST", &format!("{TRAINING}/{}/run", c["id"].as_str().unwrap()), Value::Null)
+    let c = ok(r, actor, "POST", TRAINING, case);
+    ok(r, actor, "POST", &format!("{TRAINING}/{}/run", c["id"].as_str().unwrap()), Value::Null)
         ["runs"][0].as_str().unwrap().to_owned()
 }
 
@@ -1149,7 +1153,9 @@ fn training_practice_isolates_records_memory_meter_sends_and_notifications() {
         + "\nautomations:\n  tell_clerk:\n    run_as: clerk\n    when: { entity: OutgoingMail, created: true }\n    do:\n      - notify: { to: clerk, title: 'A draft was created' }\n";
     let mut r = rig_with(&yaml);
     hire(&mut r, "api", json!({"monthly_tokens":1}));
-    let run = training_case(&mut r, json!({
+    users::set_roles(&r.app.db, "jazz", &["clerk".into()]).unwrap();
+    let manager = who("jazz", &["clerk"]);
+    let run = training_case_as(&mut r, &manager, json!({
         "name":"Draft and attempt a send","task":"Draft an email","checks":[
             {"count":{"OutgoingMail":{"where":{"stage":"Sending"},"is":1}}},
             {"OutgoingMail":{"subject":"A draft"}},
@@ -1183,7 +1189,7 @@ fn training_practice_isolates_records_memory_meter_sends_and_notifications() {
     }, |_, _| panic!("expected API mode"), || training::heartbeat(&r.app.db, &run)).unwrap();
     training::finish(&r.app.db, &run, &result).unwrap();
     assert_eq!(training_counts(&r.app.db), before);
-    let saved = ok(&mut r, &jazz(), "GET", &format!("{TRAINING}/runs/{run}"), Value::Null);
+    let saved = ok(&mut r, &manager, "GET", &format!("{TRAINING}/runs/{run}"), Value::Null);
     assert_eq!(saved["status"], "done", "{saved:#}");
     assert_eq!(saved["checks_passed"], 5, "{saved:#}");
     assert_eq!(saved["score"], 50);
@@ -1191,6 +1197,123 @@ fn training_practice_isolates_records_memory_meter_sends_and_notifications() {
     assert_eq!(saved["model"], "claude-opus-5-5");
     assert_eq!(saved["tokens_in"], 3000);
     assert!(saved["cost"].as_f64().unwrap() > 0.0);
+}
+
+#[test]
+fn training_redacts_unreadable_records_and_hidden_fields_for_requester_and_viewer() {
+    use agents::training;
+    let yaml = CONTRACT.replace(
+        "      note: { type: text }",
+        "      note: { type: text, read: [manager] }\n      team: { type: ref, entity: Team }",
+    ).replacen(
+        "      - { roles: [clerk], allow: [read, create, update] }",
+        "      - { roles: [clerk], allow: [read], where: 'team.active == true' }\n      - { roles: [clerk], allow: [create, update] }",
+        1,
+    ) + "\n  Team:\n    fields:\n      active: { type: bool }\n";
+    let mut r = rig_with(&yaml);
+    hire(&mut r, "api", json!({"roles":["manager"]}));
+    users::set_roles(&r.app.db, "jazz", &["clerk".into()]).unwrap();
+    let manager = who("jazz", &["clerk"]);
+
+    let assert_redacted = |result: &Value| {
+        assert_eq!(result["changed"].as_array().unwrap().len(), 1, "{result:#}");
+        let change = &result["changed"][0];
+        assert_eq!(change["id"], "ticket");
+        assert_eq!(change["before"]["title"], "Public before");
+        assert_eq!(change["after"]["title"], "Public after");
+        assert!(change["before"].get("note").is_none());
+        assert!(change["after"].get("note").is_none());
+        let checks = result["checks"].as_array().unwrap();
+        assert_eq!(checks[0], json!({"check":{},"passed":false,"failures":["not readable"]}));
+        assert_eq!(checks[1]["check"], json!({"ticket":{"title":"Public after"}}));
+        assert_eq!(checks[1]["passed"], false);
+        assert_eq!(checks[2]["passed"], true);
+        let details = result["checks"].to_string();
+        for secret in ["Secret", "private after", "hidden before", "hidden after", "hidden expected", "\"note\""] {
+            assert!(!details.contains(secret), "{details}");
+        }
+    };
+    for (requester, passed) in [(&manager, 1), (&root(), 2)] {
+        let run = training_case_as(&mut r, requester, json!({
+            "name":"Compare fields","task":"Update the records",
+            "given":{"Ticket":[{"id":"ticket","title":"Public before","note":"hidden before","team":"scratch-team"}],
+                "Team":[{"id":"scratch-team","active":true}],
+                "Secret":[{"id":"secret","code":"private before"}]},
+            "checks":[{"Secret":{"code":"private after"}},
+                {"ticket":{"title":"Public after","note":"hidden expected"}},
+                {"Ticket":{"note":"hidden after"}}]
+        }));
+        let work = training::claim(&r.app).unwrap().unwrap();
+        let result = training::execute(work, |_, req| {
+            if req["messages"].as_array().unwrap().len() == 1 {
+                return Ok(json!({"calls":[
+                    {"id":"secret","name":"update_record","args":{"entity":"Secret","id":"secret","data":{"code":"private after"}}},
+                    {"id":"ticket","name":"update_record","args":{"entity":"Ticket","id":"ticket","data":{"title":"Public after","note":"hidden after"}}}
+                ]}));
+            }
+            Ok(says("Updated."))
+        }, |_, _| panic!("expected API mode"), || Ok(())).unwrap();
+        assert_eq!(result["checks_passed"], passed, "{:#}", *result);
+        if requester.name == manager.name {
+            assert_redacted(&result);
+        } else {
+            assert_eq!(result["changed"].as_array().unwrap().len(), 2);
+            assert_eq!(result["checks"][0]["passed"], true);
+        }
+        training::finish(&r.app.db, &run, &result).unwrap();
+        let path = format!("{TRAINING}/runs/{run}");
+        let saved = ok(&mut r, &manager, "GET", &path, Value::Null);
+        assert_redacted(&saved);
+        assert_eq!(saved["checks_passed"], passed);
+        assert_eq!(saved["score"], result["score"]);
+        assert!(saved.get("_practice_records").is_none());
+        assert!(saved["case"]["given"].get("Secret").is_none());
+        assert!(saved["case"]["given"]["Ticket"][0].get("note").is_none());
+        assert_eq!(saved["case"]["checks"][0], json!({}));
+        let admin_view = ok(&mut r, &root(), "GET", &path, Value::Null);
+        assert_eq!(admin_view["changed"].as_array().unwrap().len(), 2);
+        assert_eq!(admin_view["checks"][0]["passed"], true);
+        assert_eq!(admin_view["checks_passed"], passed);
+        if requester.name != manager.name {
+            r.app.db.execute(
+                "UPDATE _agent_case_runs SET result=json_remove(result, '$._practice_records') WHERE id=?1",
+                params![run],
+            ).unwrap();
+            let legacy = ok(&mut r, &manager, "GET", &path, Value::Null);
+            assert_eq!(legacy["changed"], json!([]));
+            assert_eq!(legacy["checks"][0], json!({"check":{},"passed":false,"failures":["not readable"]}));
+            assert_eq!(legacy["score"], result["score"]);
+        }
+    }
+}
+
+#[test]
+fn training_practice_copies_only_readable_skill_links_and_fields() {
+    use agents::training;
+    let yaml = CONTRACT.replace(
+        "      steps: { type: text, required: true }",
+        "      steps: { type: text, required: true }\n      secret: { type: ref, entity: Secret }\n      example: { type: ref, entity: Ticket }",
+    ).replace("      note: { type: text }", "      note: { type: text, read: [manager] }");
+    let mut r = rig_with(&yaml);
+    let secret = ok(&mut r, &root(), "POST", "records/Secret", json!({"code":"private"}));
+    let ticket = ok(&mut r, &root(), "POST", "records/Ticket", json!({"title":"Readable example","note":"private note"}));
+    ok(&mut r, &root(), "POST", "records/AgentSkill", json!({
+        "slug":"triage","summary":"Review tickets","steps":"Read the ticket.",
+        "secret":secret["id"],"example":ticket["id"],
+    }));
+    hire(&mut r, "api", json!({"skills":["triage"]}));
+    training_case_as(&mut r, &root(), json!({
+        "name":"Skill links","task":"Review","checks":[
+            {"count":{"AgentSkill":1}},
+            {"count":{"Secret":0}},
+            {"count":{"Ticket":{"where":{"title":"Readable example","note":null},"is":1}}}
+        ]
+    }));
+    let work = training::claim(&r.app).unwrap().unwrap();
+    let result = training::execute(work, |_, _| Ok(says("Reviewed.")),
+        |_, _| panic!("expected API mode"), || Ok(())).unwrap();
+    assert_eq!(result["checks_passed"], 3, "{}", result["checks"]);
+    assert_eq!(ok(&mut r, &root(), "GET", &format!("records/Ticket/{}", ticket["id"].as_str().unwrap()), Value::Null)["note"], "private note");
 }
 
 fn practice_request(token: &str, method: &str, path: &str, body: Value) -> basewright_core::http::Request {

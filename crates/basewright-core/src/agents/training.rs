@@ -4,10 +4,11 @@ use crate::cases;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod practice;
+mod redaction;
 pub(crate) use practice::reached_send_state;
 pub(super) use practice::{accumulate_usage, active as practice_active, canned};
 pub use practice::{
-    claim, execute, fail, finish, heartbeat, http, is_token, practice_bearer, Work,
+    claim, execute, fail, finish, heartbeat, http, is_token, practice_bearer, RunResult, Work,
 };
 
 pub(super) const PRACTICE_PROMPT: &str = "\n\nIf ask_manager returns an answer, use it and continue the task. If it returns no answer, stop.";
@@ -283,6 +284,7 @@ fn from_record(app: &App, actor: &Actor, agent: &str, body: &Value) -> Result<Va
             let mut visited = BTreeSet::new();
             let mut given = Map::new();
             let mut label = None;
+            let access = crate::access::Links::new(&app.db, &app.contract);
             while let Some((ent, rid)) = wanted.pop_front() {
                 if !visited.insert((ent.clone(), rid.clone())) {
                     continue;
@@ -295,18 +297,16 @@ fn from_record(app: &App, actor: &Actor, agent: &str, body: &Value) -> Result<Va
                     Err(e) if e.0 == 404 && label.is_some() => continue,
                     Err(e) => return Err(e),
                 };
-                if !crate::access::can(&app.db, &app.contract, def, actor, "read", &rec) {
+                let Some(rec) = redaction::readable_record(&access, def, Some(actor), rec) else {
                     if label.is_none() {
                         return Err(missing("record"));
                     }
                     continue;
-                }
-                let hidden = crate::access::hidden(&app.contract, def, actor);
+                };
                 let mut row: Map<String, Value> = def["fields"]
                     .as_object()
                     .into_iter()
                     .flatten()
-                    .filter(|(f, _)| !hidden.contains(f.as_str()))
                     .filter_map(|(f, _)| rec.get(f).map(|v| (f.clone(), v.clone())))
                     .collect();
                 row.insert("id".into(), json!(rid));
@@ -424,6 +424,9 @@ fn run_row(r: &crate::db::Row, full: bool) -> Result<Value, crate::db::DbErr> {
             v.as_object_mut().unwrap().append(extra);
         }
         v["case"] = json_column(r, 23)?;
+        if let Some(case) = v["case"].as_object_mut() {
+            case.remove("_requester");
+        }
         v["rubric_scores"] = json_column(r, 24)?;
         v["reply"] = json!(r.get::<_, Option<String>>(25)?);
         v["log"] = json_column(r, 26)?;
@@ -470,8 +473,9 @@ fn queue(
     let batch = all.then(new_id);
     let ids = db.transaction(|| {
         let mut ids = vec![];
-        for c in items {
+        for mut c in items {
             let id = new_id();
+            c["_requester"] = json!(actor);
             let n = db.execute("INSERT INTO _agent_case_runs (id,case_id,case_version,agent,batch,status,requested_by,queued_at,case_data)
                 SELECT ?1,id,?2,agent,?3,'queued',?4,?5,?6 FROM _agent_cases WHERE agent=?7 AND id=?8",
                 params![id, c["version"].as_i64(), batch, actor.name, now(), c.to_string(), name, c["id"].as_str()]).map_err(dberr)?;
@@ -618,8 +622,10 @@ pub fn route(
             ok(json!({"stopped": n}))
         }
         ("GET", ["runs", id]) => {
-            let run = db.query_row(&format!("SELECT {RUN_COLUMNS},result,case_data,rubric_scores,reply,log,transcript,changed FROM _agent_case_runs WHERE agent=?1 AND id=?2"),
+            let mut run = db.query_row(&format!("SELECT {RUN_COLUMNS},result,case_data,rubric_scores,reply,log,transcript,changed FROM _agent_case_runs WHERE agent=?1 AND id=?2"),
                 params![agent, id], |r| run_row(r, true)).optional().map_err(dberr)?.ok_or_else(|| missing("training run"))?;
+            let records = run.as_object_mut().unwrap().remove(redaction::RECORDS_KEY);
+            redaction::redact_saved(&app.contract, actor, &mut run, records);
             ok(run)
         }
         ("GET", [id]) => ok(get_case(db, agent, id)?),

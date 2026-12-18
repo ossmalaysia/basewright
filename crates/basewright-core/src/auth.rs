@@ -4,7 +4,7 @@ use crate::db::Db as Connection;
 use crate::params;
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Scope {
     Use = 1,
     Build = 2,
@@ -36,7 +36,7 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Via {
     Screen,
     Mcp,
@@ -55,7 +55,7 @@ impl Via {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Actor {
     pub via: Via,
     pub owner: Option<String>,

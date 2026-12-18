@@ -54,8 +54,8 @@ use crate::db::Db;
 use basewright_expr::{Expr, Kind, LINKS_KEY};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-use std::collections::{BTreeSet, HashMap};
 
 pub const ACTIONS: [&str; 4] = ["read", "create", "update", "delete"];
 
@@ -235,10 +235,13 @@ fn needs<'a>(contract: &Value, edef: &Value, wheres: impl Iterator<Item = &'a st
     out
 }
 
+pub(crate) type RecordSnapshot = BTreeMap<String, BTreeMap<String, Value>>;
+
 /// Linked records that access rules read, for one operation: each read once,
 /// as stored, with the server's rights. Never kept across a write.
 pub struct Links<'a> {
     db: Option<&'a Db>,
+    snapshot: Option<&'a RecordSnapshot>,
     pub contract: &'a Value,
     /// `None`: no such record.
     cache: RefCell<HashMap<(String, String), Option<Value>>>,
@@ -252,7 +255,22 @@ const CHUNK: usize = 100;
 
 impl<'a> Links<'a> {
     pub fn new(db: &'a Db, contract: &'a Value) -> Links<'a> {
-        Links { db: Some(db), contract, cache: RefCell::new(HashMap::new()), plans: RefCell::new(HashMap::new()) }
+        Self { db: Some(db), ..Self::without_db(contract) }
+    }
+
+    fn without_db(contract: &'a Value) -> Self {
+        Self {
+            db: None,
+            snapshot: None,
+            contract,
+            cache: RefCell::new(HashMap::new()),
+            plans: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// Resolve rule links against the records of a completed practice run.
+    pub(crate) fn from_snapshot(contract: &'a Value, records: &'a RecordSnapshot) -> Self {
+        Self { snapshot: Some(records), ..Self::without_db(contract) }
     }
 
     /// Links that read no database: every linked record is missing unless
@@ -260,7 +278,7 @@ impl<'a> Links<'a> {
     /// `!=` rule takes as a yes.
     #[cfg(test)]
     pub fn none(contract: &'a Value) -> Links<'a> {
-        Links { db: None, contract, cache: RefCell::new(HashMap::new()), plans: RefCell::new(HashMap::new()) }
+        Self::without_db(contract)
     }
 
     fn plan(&self, edef: &Value, mine: &BTreeSet<String>, action: &str) -> Rc<Plan> {
@@ -347,6 +365,9 @@ impl<'a> Links<'a> {
     /// Record `id` of `ent` as stored (`None`: no such record), read once;
     /// `Err` when it could not be read.
     fn get(&self, ent: &str, id: &str) -> Result<Option<Value>, ()> {
+        if let Some(snapshot) = self.snapshot {
+            return Ok(snapshot.get(ent).and_then(|rows| rows.get(id)).cloned());
+        }
         let key = (ent.to_string(), id.to_string());
         let known = self.cache.borrow().contains_key(&key);
         if !known {
