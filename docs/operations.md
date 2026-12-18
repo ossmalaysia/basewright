@@ -58,8 +58,9 @@ manager. Use **Check connection**, then **Back up now**. Review last success
 and admin notifications. `basewright serve` checks the schedule each minute and
 catches up after downtime.
 
-`basewright backup --out <new folder>` still makes a consistent unencrypted local
-copy. `basewright backup --to settings` runs the saved encrypted backup settings.
+`basewright backup --out <new folder>` makes a consistent unencrypted local copy
+with the database saved as `keelson.db`. `basewright backup --to settings` runs
+the saved encrypted backup settings.
 Restore with `basewright restore <file> --key <recovery key> --out <new folder>`.
 Never restore over the running app. See [Backups](backups.md) for setup, REST,
 MCP, key rotation, the file format and recovery instructions.

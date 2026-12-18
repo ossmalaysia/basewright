@@ -175,13 +175,14 @@ no sign-in and reveals no data.
 while the server keeps running.
 
 ```bash
-docker compose exec basewright basewright backup --out /data/backups/2026-11-28
+docker compose exec keelson basewright backup --out /data/backups/2026-11-28
 ```
 
 Copy that folder off the server (object storage, another machine). A backup
 that stays on the same disk does not protect against losing the disk. To
-restore: stop Basewright, put `basewright.db` and `contract.yaml` back in the data
-folder, start it.
+restore, stop Basewright and copy the backup's `keelson.db` to the path your
+server uses for its database. Restore `contract.yaml` and the `files/` folder
+beside it, then start Basewright.
 
 ## Upgrading
 

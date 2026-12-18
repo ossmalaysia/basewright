@@ -381,7 +381,7 @@ Basewright listens only on the local machine by default.
   [docs/deploy-cloud.md](docs/deploy-cloud.md).
 
   ```bash
-  docker run -d -p 127.0.0.1:8080:8080 -v basewright-data:/data ghcr.io/ossmalaysia/basewright
+  docker run -d -p 127.0.0.1:8080:8080 -v keelson-data:/data ghcr.io/ossmalaysia/basewright
   ```
 
 - **On Cloudflare, with no server of your own:** the same logic compiled to

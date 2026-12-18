@@ -648,9 +648,9 @@ cat "$0.token"
                 let status = if fail.swap(false, Relaxed) { 503 } else { 200 };
                 (status, r#"{"success":true,"result":[{"key":"basewright-test-20260101-000000.kbak","size":4}]}"#)
             }
-            "GET" if url.ends_with("/objects?per_page=1000&prefix=basewright-test-") => (200, r#"{"success":true,"result":[]}"#),
+            "GET" if url.ends_with("/objects?per_page=1000&prefix=keelson-test-") => (200, r#"{"success":true,"result":[]}"#),
             "GET" if url.contains("/objects/.basewright-check-") => (200, "Basewright backup check"),
-            "PUT" if url.contains("/objects/basewright-test-") => {
+            "PUT" if url.contains("/objects/keelson-test-") => {
                 uploading.send(()).unwrap();
                 wait_upload.lock().unwrap().recv_timeout(LIST_WAIT).unwrap();
                 (200, r#"{"success":true,"result":{}}"#)

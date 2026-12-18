@@ -1,0 +1,8 @@
+app: { name: legacy-fixture }
+entities:
+  Item:
+    fields:
+      code: { type: text, required: true, unique: true }
+      name: { type: text, required: true, index: true }
+    computed:
+      folded_name: { type: text, expr: "lower(name)", index: true }
