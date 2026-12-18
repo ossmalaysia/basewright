@@ -88,18 +88,20 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
-    <section class="release" id="next">
-      <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Keelson is now Basewright.</p>
+    <section class="release" id="v0.0.19">
+      <h2><a href="#v0.0.19">0.0.19</a> <span class="meta">18 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">Keelson is now Basewright, with a new logo; existing settings, databases and sign-ins keep working.</p>
       <ul>
         <li>Use the <code>basewright</code> command and <code>BASEWRIGHT_</code> environment variables. If a new variable is unset, the corresponding <code>KEELSON_</code> variable still works.</li>
         <li>New installs use <code>basewright.db</code>. If that file is missing and the same data folder contains <code>keelson.db</code>, Basewright opens the existing database in place.</li>
         <li>New sign-ins set a <code>basewright_session</code> cookie. Your existing <code>keelson_session</code> cookie is still accepted, so you can stay signed in.</li>
+        <li>New logo: an isometric B on a foundation block of three slabs. Installed web apps and browsers fetch the new icon automatically.</li>
       </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.19">Downloads and checksums</a></p>
     </section>
 
     <section class="release" id="v0.0.18">
-      <h2><a href="#v0.0.18">0.0.18</a> <span class="meta">18 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.18">0.0.18</a> <span class="meta">18 Dec 2026</span></h2>
       <p class="summary">Keelson moves to the Functional Source License, and adds digital employees that work through a model under a human manager, Excel previews and searchable list filters.</p>
       <ul>
         <li><b>Licence change.</b> New versions are released under the <a href="https://github.com/ossmalaysia/keelson/blob/main/LICENSE">Functional Source License 1.1 with an Apache-2.0 future licence</a> (FSL-1.1-ALv2). You can still use, change and self-host Keelson for free, for your own business and for client work. Offering Keelson as a competing commercial service, such as a hosted Keelson, is not allowed. Each version becomes Apache-2.0 two years after its release, and versions up to 0.0.17 stay Apache-2.0.</li>
