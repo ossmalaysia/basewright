@@ -712,7 +712,7 @@ fn ui_admin_auth_and_remote_keep_guards() {
     for required in ["ui.field({label,control:i,required:props.required})", "ui.card(",
         "dismissible:false,layer:'signin'", "side.hidden=true", "side.hidden=sideHidden",
         "p.value!==p2.value", "setup_code:c?c.value:undefined", "autocomplete:'current-password'",
-        "minLength:10", "ui.busy(submit", "src:'/assets/icon.png?v=3'"] {
+        "minLength:10", "ui.busy(submit", "src:'/assets/icon.png?v=4'"] {
         assert!(auth.contains(required), "missing auth behavior: {required}");
     }
     let remote = UI.split_once("async function remotePage()").unwrap().1

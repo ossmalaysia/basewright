@@ -1,14 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Basewright</title>
-  <!-- The light-blue accent is a middle rib inside the B. -->
+  <!-- Bricks stacked on a wide base; one brick in the accent colour. -->
   <rect width="1024" height="1024" rx="228" fill="#1848C4"/>
-  <path fill="#FFFFFF" fill-rule="evenodd" d="
-    M256 224 H520 C648 224 720 284 720 376
-    C720 430 694 471 648 496 C724 520 768 572 768 644
-    C768 742 690 800 560 800 H256 Z
-    M352 304 V448 H512 C584 448 624 424 624 376
-    C624 328 584 304 512 304 Z
-    M352 544 V704 H552 C628 704 672 676 672 624
-    C672 572 628 544 552 544 Z"/>
-  <path fill="#6599FE" d="M352 448 H600 V544 H352 Z"/>
+  <rect x="376" y="268" width="272" height="104" fill="#FFFFFF"/>
+  <rect x="304" y="396" width="196" height="104" fill="#FFFFFF"/>
+  <rect x="524" y="396" width="196" height="104" fill="#6599FE"/>
+  <rect x="232" y="524" width="344" height="104" fill="#FFFFFF"/>
+  <rect x="600" y="524" width="192" height="104" fill="#FFFFFF"/>
+  <rect x="176" y="652" width="672" height="104" fill="#FFFFFF"/>
 </svg>
