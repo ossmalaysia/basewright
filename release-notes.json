@@ -2,6 +2,16 @@
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "releases": [
     {
+      "version": "0.0.20",
+      "date": "2026-12-19",
+      "summary": "AI staff get a Training tab for safe practice runs, and names that existing data and deployments depend on stay as they were before the rename.",
+      "changes": [
+        "**Training** tab on each digital employee: its manager keeps practice cases, runs the employee against them exactly as it is set up now, and sees what it did, a score out of 100 and pass/fail checks. Each practice run uses its own scratch copy of the data, so nothing it does reaches live records, mail, notifications, memory or the monthly meter.",
+        "Backups are named `keelson-*.kbak` again and `backup --out` writes `keelson.db` again, so an older version still finds them after a rollback. Backups made by 0.0.19 are still read.",
+        "The stock Cloudflare Worker keeps the name `keelson`, so redeploying an existing Worker keeps its data. With 0.0.19's `wrangler.toml`, a redeploy started a new, empty data store. The Render and Docker examples keep their old database and volume names for the same reason."
+      ]
+    },
+    {
       "version": "0.0.19",
       "date": "2026-12-18",
       "summary": "Keelson is now Basewright, with a new logo; existing settings, databases and sign-ins keep working.",
