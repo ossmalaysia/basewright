@@ -133,13 +133,12 @@ impl<'a> View<'a> {
             .into_iter()
             .flatten()
             .all(|(entity, count)| {
-                let rows = self.records.get(entity);
                 let filter = count["where"].as_object();
                 let readable = |row| {
                     self.field_filter(entity, row)
                         .is_some_and(|visible| filter.is_none_or(|f| f.keys().all(|k| visible(k))))
                 };
-                match rows.filter(|rows| !rows.is_empty()) {
+                match self.records.get(entity).filter(|rows| !rows.is_empty()) {
                     Some(rows) => rows.iter().all(|(id, row)| readable(Some((id, row)))),
                     None => readable(None),
                 }
@@ -164,6 +163,9 @@ fn check_key(check: &Value) -> Option<&str> {
 
 fn hide_check(row: &mut Value, unreadable: bool) {
     let must = row["check"].get("must").cloned();
+    if let Some(row) = row.as_object_mut() {
+        row.remove("record_label");
+    }
     row["check"] = json!({});
     if let Some(must) = must {
         row["check"]["must"] = must;
@@ -177,6 +179,18 @@ fn hide_check(row: &mut Value, unreadable: bool) {
 }
 
 impl RunRecords {
+    pub(super) fn created<'a>(
+        &'a self,
+        entity: &str,
+    ) -> impl Iterator<Item = (&'a String, &'a Value)> {
+        let before = self.before.get(entity);
+        self.after
+            .get(entity)
+            .into_iter()
+            .flatten()
+            .filter(move |(id, _)| !before.is_some_and(|rows| rows.contains_key(*id)))
+    }
+
     pub fn redact(
         &self,
         db: &Connection,
@@ -237,18 +251,33 @@ impl RunRecords {
                         .find(|(_, rows)| rows.contains_key(&key))
                         .map(|(entity, _)| (entity.as_str(), key.as_str()))
                 };
-                let readable = target.is_some_and(|(entity, id)| {
-                    if let Some(record) = after.record(entity, id) {
-                        after.check_fields(entity, id, record, &mut check[&key])
+                let readable = target.and_then(|(entity, id)| {
+                    let view = if after.record(entity, id).is_some() {
+                        &after
                     } else {
-                        before.record(entity, id).is_some_and(|record| {
-                            before.check_fields(entity, id, record, &mut check[&key])
-                        })
-                    }
+                        &before
+                    };
+                    let record = view.record(entity, id)?;
+                    view.check_fields(entity, id, record, &mut check[&key])
+                        .then_some((view, entity, id, record))
                 });
-                if !readable {
+                let Some((view, entity, id, record)) = readable else {
                     hide_check(row, true);
-                } else if row["check"] != check {
+                    continue;
+                };
+                let label = actor.and_then(|actor| {
+                    let def = view.def(entity)?;
+                    let template = crate::labels::template_for(contract, def, actor)?;
+                    let fields = view.fields(entity, id, record)?;
+                    crate::labels::of(&template, &fields)
+                });
+                if let Some(row) = row.as_object_mut() {
+                    row.remove("record_label");
+                    if let Some(label) = label {
+                        row.insert("record_label".into(), json!(label));
+                    }
+                }
+                if row["check"] != check {
                     row["check"] = check;
                     if row["passed"] == false {
                         row["failures"] = json!(["details hidden"]);

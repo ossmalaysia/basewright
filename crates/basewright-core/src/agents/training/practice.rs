@@ -303,7 +303,7 @@ pub struct Work {
     contract: Value,
     rows: Vec<(&'static str, Vec<Param>)>,
     setup: Value,
-    skills: Vec<(String, Value)>,
+    copied: Vec<(String, Value)>,
     judge: Value,
     judge_provider: Option<Value>,
 }
@@ -399,19 +399,71 @@ fn requester(app: &App, by: &str, case: &mut Value) -> Option<Actor> {
 fn starting_records(
     app: &App,
     employee: &Value,
+    case: &Value,
 ) -> Result<(Vec<String>, Vec<(String, Value)>), ApiErr> {
     let db = &app.db;
-    let (versions, mut skills) = used_skills(app, employee)?;
-    let mut visited: BTreeSet<_> = skills
+    let (versions, mut copied) = used_skills(app, employee)?;
+    let given: BTreeSet<_> = case["given"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(entity, rows)| {
+            rows.as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(move |(index, row)| (entity.clone(), given_id(entity, index, row)))
+        })
+        .collect();
+    let mut visited: BTreeSet<_> = copied
         .iter()
         .filter_map(|(e, r)| Some((e.clone(), r["id"].as_str()?.to_owned())))
         .collect();
-    let actor = bot_actor(db, employee["name"].as_str().unwrap_or(""));
+    let name = employee["name"].as_str().unwrap_or("");
+    let actor = bot_actor(db, name).ok_or_else(|| missing("employee"))?;
     let access = Links::new(db, &app.contract);
-    // Skill read/publish guards can follow stored refs.
+    // A user-valued login or unique user field can link a staff record to an
+    // account. Ownership guards can follow it even when the case omits it.
+    for (entity, def) in app.contract["entities"].as_object().into_iter().flatten() {
+        let identity_fields =
+            def["fields"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(field, spec)| {
+                    spec["type"] == "user" && (field.as_str() == "login" || spec["unique"] == true)
+                });
+        for (field, _) in identity_fields {
+            let mut query = db
+                .prepare(&format!(
+                    "SELECT id FROM \"{entity}\" WHERE {} = ?1",
+                    db.data_field(field)
+                ))
+                .map_err(dberr)?;
+            for id in query
+                .query_map(params![name], |r| r.get::<_, String>(0))
+                .map_err(dberr)?
+            {
+                let id = id.map_err(dberr)?;
+                let key = (entity.clone(), id.clone());
+                if given.contains(&key) || !visited.insert(key) {
+                    continue;
+                }
+                if let Some(row) = redaction::readable_record(
+                    &access,
+                    def,
+                    Some(&actor),
+                    crate::get_one(db, entity, &id)?,
+                ) {
+                    copied.push((entity.clone(), row));
+                }
+            }
+        }
+    }
+    // Skill and staff guards can follow stored refs.
     let mut index = 0;
-    while index < skills.len() {
-        let (ent, rec) = &skills[index];
+    while index < copied.len() {
+        let (ent, rec) = &copied[index];
         for (target, rid) in super::links(&app.contract["entities"][ent], rec) {
             if !visited.insert((target.clone(), rid.clone())) {
                 continue;
@@ -419,17 +471,19 @@ fn starting_records(
             let def = &app.contract["entities"][&target];
             if let Some(record) = crate::get_one(db, &target, &rid)
                 .ok()
-                .and_then(|record| redaction::readable_record(&access, def, actor.as_ref(), record))
+                .and_then(|record| redaction::readable_record(&access, def, Some(&actor), record))
             {
-                skills.push((target, record));
+                copied.push((target, record));
             }
         }
         index += 1;
         if visited.len() > 500 {
-            return Err(invalid("Skill records link to too many starting records"));
+            return Err(invalid(
+                "Skill and staff records link to too many starting records",
+            ));
         }
     }
-    Ok((versions, skills))
+    Ok((versions, copied))
 }
 
 fn copied_ids(records: &[(String, Value)]) -> LiveRecords {
@@ -472,10 +526,9 @@ pub(super) fn check_starting_records(
     }
     app.db
         .read_snapshot(|| {
-            let (_, records) = starting_records(app, employee)?;
-            let live = copied_ids(&records);
             for case in cases {
-                reject_given_collisions(case, &live)?;
+                let (_, records) = starting_records(app, employee, case)?;
+                reject_given_collisions(case, &copied_ids(&records))?;
             }
             Ok(())
         })
@@ -485,6 +538,9 @@ pub(super) fn check_starting_records(
 fn snapshot(app: &App, id: &str, agent: &str, by: String, mut case: Value) -> Result<Work, ApiErr> {
     let db = &app.db;
     let requester = requester(app, &by, &mut case);
+    if !users::active(db, agent) {
+        return Err(missing("active employee account"));
+    }
     let employee = employee(db, agent)?
         .filter(|a| a["enabled"] == true)
         .ok_or_else(|| missing("active employee"))?;
@@ -528,8 +584,8 @@ fn snapshot(app: &App, id: &str, agent: &str, by: String, mut case: Value) -> Re
         "WHERE NOT EXISTS (SELECT 1 FROM _suspended_users s WHERE s.name=_users.name)",
         params![],
     )?);
-    let (versions, skills) = starting_records(app, &employee)?;
-    reject_given_collisions(&case, &copied_ids(&skills))?;
+    let (versions, copied) = starting_records(app, &employee, &case)?;
+    reject_given_collisions(&case, &copied_ids(&copied))?;
     let judge = super::judge(db)?;
     let judge_provider = if judge.is_null() {
         None
@@ -546,7 +602,7 @@ fn snapshot(app: &App, id: &str, agent: &str, by: String, mut case: Value) -> Re
         contract: app.contract.clone(),
         rows,
         setup,
-        skills,
+        copied,
         judge,
         judge_provider,
     })
@@ -649,6 +705,11 @@ pub fn finish(db: &Connection, id: &str, result: &RunResult) -> Result<(), ApiEr
 }
 
 fn restore_rows(app: &App, work: &Work) -> Result<(), ApiErr> {
+    // The contract test factory can seed a test-admin account for suspension.
+    // Practice uses the live account directory, including an account with that name.
+    app.db
+        .execute("DELETE FROM _users", params![])
+        .map_err(dberr)?;
     for (table, row) in &work.rows {
         let (columns, placeholders) = match *table {
             "_agents" => (AGENT_COLUMNS, None),
@@ -677,7 +738,7 @@ fn restore_rows(app: &App, work: &Work) -> Result<(), ApiErr> {
             )
             .map_err(dberr)?;
     }
-    for (ent, r) in &work.skills {
+    for (ent, r) in &work.copied {
         let data: Map<_, _> = work.contract["entities"][ent]["fields"]
             .as_object()
             .into_iter()
@@ -851,7 +912,7 @@ fn diff(app: &App, records: &RunRecords, requester: Option<&Actor>) -> (Vec<Valu
 fn evaluate(
     case: &mut cases::Case<'_>,
     specs: &[Value],
-    acted: &Map<String, Value>,
+    records: &RunRecords,
     log: &[Value],
     asked: bool,
     sent: bool,
@@ -888,10 +949,66 @@ fn evaluate(
                 sent.then(|| "A record entered a send state or a connector send was queued".into())
                     .into_iter()
                     .collect()
+            } else if let Some(counts) = exp.get("count") {
+                evaluate_counts(&case.app, records, counts)
             } else {
-                case.practice_expect(&exp, acted)
+                case.practice_expect(&exp, &records.acted)
             };
             json!({"check":check,"passed":failures.is_empty(),"failures":failures})
+        })
+        .collect()
+}
+
+fn evaluate_counts(app: &App, records: &RunRecords, counts: &Value) -> Vec<String> {
+    counts
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(entity, spec)| {
+            let filter = spec["where"].as_object();
+            let found = records
+                .created(entity)
+                .filter(|(_, row)| {
+                    let Some(filter) = filter else { return true };
+                    let row = crate::fresh(
+                        &app.db,
+                        &app.contract,
+                        entity,
+                        &app.contract["entities"][entity],
+                        (*row).clone(),
+                    );
+                    filter.iter().all(|(field, want)| {
+                        let got = &row[field];
+                        crate::same_value(got, want)
+                            || match (got, want) {
+                                (Value::String(got), want) if !want.is_null() => {
+                                    *got == want.to_string()
+                                }
+                                (got, Value::String(want)) if !got.is_null() => {
+                                    got.to_string() == *want
+                                }
+                                _ => false,
+                            }
+                    })
+                })
+                .count() as u64;
+            let minimum = spec["at_least"].as_u64();
+            let expected = minimum
+                .or_else(|| spec["is"].as_u64())
+                .or_else(|| spec.as_u64())
+                .unwrap_or(0);
+            let passed = minimum.map_or(found == expected, |min| found >= min);
+            (!passed).then(|| {
+                let qualifier = if minimum.is_some() { "at least " } else { "" };
+                let matching = if filter.is_some_and(|filter| !filter.is_empty()) {
+                    " matching"
+                } else {
+                    ""
+                };
+                format!(
+                    "Expected {qualifier}{expected} new{matching} {entity} records, found {found}"
+                )
+            })
         })
         .collect()
 }
@@ -1139,14 +1256,14 @@ pub fn execute(
         before,
         after: records(&c.app)?,
         acted: acted_on(&c)?,
-        live: copied_ids(&work.skills),
+        live: copied_ids(&work.copied),
     };
     let (changed, drafts) = diff(&c.app, &records, work.requester.as_ref());
     let log = result["log"].as_array().cloned().unwrap_or_default();
     let checks = json!(evaluate(
         &mut c,
         work.case["checks"].as_array().unwrap(),
-        &records.acted,
+        &records,
         &log,
         !questions.is_empty(),
         sent
@@ -1169,7 +1286,12 @@ pub fn execute(
     renew()?;
     live_db
         .read_snapshot(|| {
-            records.redact(live_db, &work.contract, work.requester.as_ref(), &mut result);
+            records.redact(
+                live_db,
+                &work.contract,
+                work.requester.as_ref(),
+                &mut result,
+            );
             Ok::<_, ApiErr>(())
         })
         .map_err(dberr)??;

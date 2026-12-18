@@ -140,8 +140,23 @@ fn validate(contract: &Value, c: &Value) -> Result<(), ApiErr> {
             "called" | "not_called" | "asked_manager" | "sent" => return Err(invalid("Use a tool name for called or not_called, a boolean for asked_manager, and false for sent")),
             "refused" | "failed_runs" | "view" => return Err(invalid("Training checks use record fields, count, notified, and staff checks")),
             "count" if value.as_object().is_none_or(|counts| counts.is_empty() || counts.values().any(|n| {
-                !n.is_u64() && (n.get("is").and_then(Value::as_u64).is_none() || n.get("where").is_some_and(|f| !f.is_object()))
-            })) => return Err(invalid("Count needs entity names with a number or a map with where and is")),
+                !n.is_u64() && n.as_object().is_none_or(|spec| {
+                    spec.keys().any(|k| !matches!(k.as_str(), "where" | "is" | "at_least"))
+                        || spec.contains_key("is") == spec.contains_key("at_least")
+                        || spec.get("is").or_else(|| spec.get("at_least")).is_none_or(|v| !v.is_u64())
+                        || spec.get("where").is_some_and(|f| !f.is_object())
+                })
+            })) => return Err(invalid("Count needs entity names with a number or a map with is or at_least and optional where")),
+            "count" => {
+                // Use the contract-test grammar to validate the entity names too.
+                let mut exact = value.clone();
+                for spec in exact.as_object_mut().unwrap().values_mut() {
+                    if let Some(min) = spec.as_object_mut().and_then(|s| s.remove("at_least")) {
+                        spec["is"] = min;
+                    }
+                }
+                cases::check_expect(contract, &Map::from_iter([("count".into(), exact)]), &ids, &mut errors);
+            }
             "notified" if !value.as_str().is_some_and(|s| !s.trim().is_empty()) &&
                 !value.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))) =>
                 return Err(invalid("Notified needs a person or role, or a list of names")),
@@ -273,14 +288,137 @@ fn links(def: &Value, r: &Value) -> Vec<(String, String)> {
             if spec["type"] != "ref" {
                 return None;
             }
-            Some((spec["entity"].as_str()?.into(), r[field].as_str()?.into()))
+            Some((
+                spec["entity"].as_str()?.into(),
+                r[field].as_str().filter(|id| !id.is_empty())?.into(),
+            ))
         })
         .collect()
+}
+
+fn automation_fields<'a>(contract: &'a Value, entity: &str) -> BTreeSet<&'a str> {
+    let mut fields = BTreeSet::new();
+    let mut steps = Vec::new();
+    for rule in contract["automations"]
+        .as_object()
+        .into_iter()
+        .flat_map(Map::values)
+    {
+        if rule["run_as"] == "system" {
+            steps.push((rule["when"]["entity"].as_str().unwrap_or(""), &rule["do"]));
+        }
+    }
+    while let Some((target, actions)) = steps.pop() {
+        for action in actions.as_array().into_iter().flatten() {
+            if target == entity {
+                fields.extend(
+                    action["update"]["set"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(Map::keys)
+                        .map(String::as_str),
+                );
+            }
+            let each = &action["for_each"];
+            if let Some(target) = each["entity"].as_str() {
+                steps.push((target, &each["do"]));
+            }
+        }
+    }
+    fields
+}
+
+fn reset_start(
+    contract: &Value,
+    entity: &str,
+    def: &Value,
+    actor: &Actor,
+    row: &mut Map<String, Value>,
+) {
+    let hidden = crate::access::hidden(contract, def, actor);
+    let managed = automation_fields(contract, entity);
+    for (field, spec) in def["fields"].as_object().into_iter().flatten() {
+        if hidden.contains(field) {
+            continue;
+        }
+        let initial = (def["lifecycle"]["field"] == *field)
+            .then(|| def["lifecycle"].get("initial"))
+            .flatten();
+        if spec["type"] == "ref" {
+            row.remove(field);
+        } else if spec.get("from").is_some()
+            || crate::clock_default(spec).is_some()
+            || spec["default"] == "current_user"
+        {
+            // Keep connector content and the original values of creation-time defaults.
+            continue;
+        } else if let Some(default) = spec.get("default").or(initial) {
+            row.insert(field.clone(), default.clone());
+        } else if managed.contains(field.as_str())
+            && spec["write"]
+                .as_array()
+                .is_some_and(|roles| roles.iter().any(|role| role == "system"))
+        {
+            row.remove(field);
+        }
+    }
+}
+
+fn record_label(app: &App, def: &Value, actor: &Actor, record: &Value) -> Option<String> {
+    let template = crate::labels::template_for(&app.contract, def, actor)?;
+    crate::labels::name(&app.db, def, &template, record)
+}
+
+fn case_source(
+    app: &App,
+    access: &crate::access::Links<'_>,
+    actor: &Actor,
+    case: &Value,
+) -> Option<Value> {
+    let (entity, id) = case["entity"].as_str().zip(case["record_id"].as_str())?;
+    let fallback = || json!({"label":id});
+    let Some(def) = app.contract["entities"].get(entity) else {
+        return Some(fallback());
+    };
+    let Some(record) = crate::get_one(&app.db, entity, id)
+        .ok()
+        .and_then(|record| redaction::readable_record(access, def, Some(actor), record))
+    else {
+        return Some(fallback());
+    };
+    let source_date = def["fields"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(_, spec)| spec["from"] == "at")
+        .map(|(field, _)| field.as_str());
+    let sort_date = def["sort"]
+        .as_str()
+        .map(|sort| sort.trim_start_matches('-'))
+        .filter(|field| {
+            matches!(
+                def["fields"][field]["type"].as_str(),
+                Some("date" | "datetime")
+            )
+        });
+    let date = source_date
+        .into_iter()
+        .chain(sort_date)
+        .chain(["created_at"])
+        .find_map(|field| record[field].as_str().filter(|date| !date.is_empty()));
+    let label = record_label(app, def, actor, &record).unwrap_or_else(|| id.to_owned());
+    Some(json!({"label":label,"date":date}))
 }
 
 fn from_record(app: &App, actor: &Actor, agent: &str, body: &Value) -> Result<Value, ApiErr> {
     let entity = string(body, "entity");
     let id = string(body, "id");
+    let as_arrived = match body.get("as_arrived") {
+        None => true,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid("As it arrived must be true or false"))?,
+    };
     let (given, label) = app
         .db
         .read_snapshot(|| {
@@ -313,15 +451,14 @@ fn from_record(app: &App, actor: &Actor, agent: &str, body: &Value) -> Result<Va
                     .flatten()
                     .filter_map(|(f, _)| rec.get(f).map(|v| (f.clone(), v.clone())))
                     .collect();
+                if label.is_none() {
+                    label = Some(record_label(app, def, actor, &rec).unwrap_or_else(|| rid.clone()));
+                    if as_arrived {
+                        reset_start(&app.contract, &ent, def, actor, &mut row);
+                    }
+                }
                 row.insert("id".into(), json!(rid));
                 let row = Value::Object(row);
-                if label.is_none() {
-                    label = Some(
-                        crate::labels::template_for(&app.contract, def, actor)
-                            .and_then(|t| crate::labels::name(&app.db, def, &t, &row))
-                            .unwrap_or_else(|| rid.clone()),
-                    );
-                }
                 wanted.extend(links(def, &row));
                 given
                     .entry(ent)
@@ -512,11 +649,14 @@ fn model(agent: &Value, p: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn estimate(p: &Value) -> f64 {
-    p["price_in"].as_f64().unwrap_or(0.0) * 0.004 + p["price_out"].as_f64().unwrap_or(0.0) * 0.001
+fn estimate(p: &Value) -> Option<f64> {
+    // Prices are per million tokens. Use 4,000 input and 1,000 output tokens
+    // per case until a matching priced run is available.
+    let cost = p["price_in"].as_f64()? * 0.004 + p["price_out"].as_f64()? * 0.001;
+    (cost > 0.0).then_some(cost)
 }
 
-fn overview(app: &App, agent: &Value, name: &str) -> Result<Value, ApiErr> {
+fn overview(app: &App, actor: &Actor, agent: &Value, name: &str) -> Result<Value, ApiErr> {
     let db = &app.db;
     let mut items = all_cases(db, name)?;
     let (mut total, mut scored, mut passed, mut checks) = (0, 0, 0, 0);
@@ -526,13 +666,17 @@ fn overview(app: &App, agent: &Value, name: &str) -> Result<Value, ApiErr> {
         params![name], |r| Ok((r.get(0)?, r.get(1)?))
     ).map_err(dberr)?;
     let mut batches = BTreeMap::<String, Vec<Value>>::new();
-    let mut cost = 0.0;
+    let mut cost = Some(0.0);
     let setup = current_setup(app, agent)?;
     let judge = judge(db)?;
     let estimate_judge = provider(db, judge["provider"].as_str().unwrap_or(""))?
         .as_ref()
-        .map_or(0.0, estimate);
+        .and_then(estimate);
+    let access = crate::access::Links::new(db, &app.contract);
     for c in &mut items {
+        if let Some(source) = case_source(app, &access, actor, c) {
+            c["source_record"] = source;
+        }
         let mut recent = list_runs(db, name, c["id"].as_str().unwrap_or(""))?;
         if let Some(last) = recent.first() {
             c["last_run"] = last.clone();
@@ -559,11 +703,18 @@ fn overview(app: &App, agent: &Value, name: &str) -> Result<Value, ApiErr> {
                         && r["judge_model"] == judge["model"]))
                 && r["case_version"] == c["version"]
                 && r["score"].is_number()
+                && r["cost"].as_f64().is_some_and(|cost| cost > 0.0)
         });
-        cost += prior.and_then(|r| r["cost"].as_f64()).unwrap_or_else(|| {
-            setup["estimated_cost"].as_f64().unwrap_or(0.0)
-                + if has_rubric { estimate_judge } else { 0.0 }
+        let estimate = prior.and_then(|r| r["cost"].as_f64()).or_else(|| {
+            let staff_cost = setup["estimated_cost"].as_f64()?;
+            let judge_cost = if has_rubric && !judge.is_null() {
+                estimate_judge?
+            } else {
+                0.0
+            };
+            Some(staff_cost + judge_cost)
         });
+        cost = cost.zip(estimate).map(|(total, case)| total + case);
         for r in &recent {
             if let Some(batch) = r["batch"].as_str() {
                 batches.entry(batch.to_owned()).or_default().push(r.clone());
@@ -591,7 +742,7 @@ fn overview(app: &App, agent: &Value, name: &str) -> Result<Value, ApiErr> {
     Ok(
         json!({"items": items, "average": (scored > 0).then(|| total / scored.max(1)), "checks_passed":passed,"checks_total":checks,
         "running":active,"queued":queued,"trend":trend,"setup":setup,"jobs":jobs,"source_entities":sources,
-        "estimated_cost":cost,"judge_configured": !judge.is_null(),"available":host().is_some_and(|h| h.training_available()) && cases::available()}),
+        "estimated_cost":cost.filter(|cost| *cost > 0.0),"judge_configured": !judge.is_null(),"available":host().is_some_and(|h| h.training_available()) && cases::available()}),
     )
 }
 
@@ -616,7 +767,7 @@ pub fn route(
     let db = &app.db;
     let ok = |v| Ok((200, v));
     match (method, path) {
-        ("GET", []) => ok(overview(app, &employee, agent)?),
+        ("GET", []) => db.read_snapshot(|| ok(overview(app, actor, &employee, agent)?)).map_err(dberr)?,
         ("POST", []) => Ok((201, save(app, actor, agent, None, body()?)?)),
         ("POST", ["from-record"]) => Ok((201, from_record(app, actor, agent, &body()?)?)),
         ("POST", ["run-all"]) => Ok((
@@ -674,7 +825,7 @@ pub(crate) fn tools(actor: &Actor) -> Vec<Value> {
         ("training_case", "Read one training case.", &["employee", "id"][..], true, false),
         ("save_training_case", "Create a case, or update one by id. Use starts request or job with a job id. Given is a map of entity names to lists of starting records. Checks use the contract-test expect grammar plus called, not_called, asked_manager and sent: false. Add must: true for a required check.", &["employee", "case"][..], false, false),
         ("delete_training_case", "Delete a training case and its run history.", &["employee", "id"][..], false, true),
-        ("training_case_from_record", "Create a training case from a readable record and its readable links.", &["employee", "entity", "id"][..], false, false),
+        ("training_case_from_record", "Create a training case from a readable record. By default reset it as it arrived. Set as_arrived to false to keep its current fields and copy readable linked records.", &["employee", "entity", "id"][..], false, false),
         ("run_training", "Queue an employee's training case by id. Omit id to queue all its cases.", &["employee"][..], false, false),
         ("stop_training", "Stop an employee's queued training runs.", &["employee"][..], false, false),
         ("training_runs", "List the runs for a training case.", &["employee", "id"][..], true, false),
@@ -684,6 +835,7 @@ pub(crate) fn tools(actor: &Actor) -> Vec<Value> {
         let mut props = json!({"employee": {"type":"string"}});
         if required.contains(&"id") || matches!(name, "save_training_case" | "run_training") { props["id"] = json!({"type":"string"}); }
         if required.contains(&"entity") { props["entity"] = json!({"type":"string"}); }
+        if name == "training_case_from_record" { props["as_arrived"] = json!({"type":"boolean","default":true}); }
         if required.contains(&"case") { props["case"] = json!({"type":"object"}); }
         if name == "teach_employee" {
             props["subject"] = json!({"type":"string"});

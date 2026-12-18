@@ -2061,7 +2061,7 @@ All case paths below are relative to `/api/v1/employees/{name}/cases`.
 | `GET /` | `training_cases` | List cases, scores, trends, judge status and estimated cost. |
 | `POST /`, `PUT /{id}` | `save_training_case` | Create or update a case. A successful edit increments its version. |
 | `GET /{id}`, `DELETE /{id}` | `training_case`, `delete_training_case` | Read or delete a case. |
-| `POST /from-record` | `training_case_from_record` | Create a case from `{entity, id}`. |
+| `POST /from-record` | `training_case_from_record` | Create a case from `{entity, id, as_arrived}`. |
 | `POST /{id}/run`, `POST /run-all` | `run_training` | Queue a case, or a batch for the employee. |
 | `POST /stop` | `stop_training` | Stop the employee's queued runs. |
 | `GET /{id}/runs`, `GET /runs/{id}` | `training_runs`, `training_run` | List run summaries or read a single result. |
@@ -2073,7 +2073,8 @@ employee memory endpoint `POST /api/v1/agents/employees/{name}/memory` or
 
 The native training worker claims one run at a time. States are `queued`,
 `running`, `done`, `asked`, `failed`, and `stopped`. It snapshots the
-employee, its provider, jobs, roles, memory and published skills and creates
+employee, its provider, jobs, account roles, readable staff records
+linked to the account, memory and published skills and creates
 a new SQLite scratch App with the contract-test factory. Its database is
 loaded from `given` and the snapshot. API model calls run without a live
 database lock. Claude Code and Codex receive a `kap_` token registered to
@@ -2087,8 +2088,21 @@ send attempts. Only live workers deliver them or push calendar changes.
 Practice usage and judge cost are published to the case run. The live
 `_agent_runs` usage meter is unaffected.
 
-Each check reuses the contract-test evaluation for record fields, `count`
-and `notified`, or uses `called`, `not_called`, `asked_manager`, or
+**As it arrived** defaults on for a case from a record. It clears the
+starting record's references, restores field defaults and lifecycle initial
+state, and clears system-maintained fields populated by automations. It keeps
+connector content and creation-time values. Turn it off to copy the current
+values and readable links.
+
+Training counts records created during the run that are still present at
+the end. Starting records and updates contribute zero. For example,
+`{count: {Customer: 0}}` passes when no customer was created, and
+`{count: {Task: {at_least: 1}}}` passes when at least one task was created.
+A count can also use `{where: {field: value}, is: 1}` to check the final
+values of created records.
+
+Each check reuses the contract-test evaluation for record fields and
+`notified`, or uses `count`, `called`, `not_called`, `asked_manager`, or
 `sent: false`. The send check detects either a send-state entry or an
 outbox attempt in the scratch database. If an employee asks its manager,
 the optional case answer is returned immediately. An unanswered question

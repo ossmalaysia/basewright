@@ -185,7 +185,7 @@ try {
 .input[data-ui]::placeholder{color:var(--color-text-muted)}.input[aria-invalid=true]{border-color:var(--color-danger-text)}.input[data-ui]:disabled{background:var(--color-surface-sunken);color:var(--color-text-disabled);cursor:not-allowed;opacity:1}.input[data-ui]:read-only:not(select){background:var(--color-surface-sunken)}.input[type=search]::-webkit-search-cancel-button{display:none}
 .input[data-ui]:focus-visible{outline:var(--focus-w) solid var(--color-focus);outline-offset:calc(-1*var(--focus-w));border-color:var(--color-focus)}
 .input.textarea{height:auto;max-width:100%;min-height:calc(var(--text-md)*var(--leading-normal)*3 + 2*var(--space-2));padding:var(--space-2) var(--control-pad-x);resize:vertical}.input.textarea-code{font:var(--text-sm)/var(--leading-relaxed) var(--mono);height:52vh;max-width:var(--measure-text)}
-.select-wrap{display:block;position:relative}.model-pick>.icon{pointer-events:auto;cursor:pointer}.model-pick>.model-input{padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2))}.input.select{appearance:none;padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2));cursor:pointer;text-overflow:ellipsis}.input.select:disabled{cursor:not-allowed}.select-wrap>.icon{position:absolute;right:var(--space-3);top:50%;transform:translateY(-50%);pointer-events:none;color:var(--color-text-muted)}
+.select-wrap{display:block;position:relative}.model-options .btn{width:100%;justify-content:start}.input.select{appearance:none;padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2));cursor:pointer;text-overflow:ellipsis}.input.select:disabled{cursor:not-allowed}.select-wrap>.icon{position:absolute;right:var(--space-3);top:50%;transform:translateY(-50%);pointer-events:none;color:var(--color-text-muted)}
 @media (hover:hover){.input.select:hover:not(:disabled):not(:focus-visible){border-color:var(--color-text-muted)}}
 .check-label,.toggle-label{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-md);cursor:pointer}.check[data-ui]{width:var(--size-check);height:var(--size-check);min-height:0;padding:0;margin:0;accent-color:var(--color-accent)}
 .toggle[data-ui]{width:var(--size-toggle-w);height:var(--size-toggle-h);min-height:0;padding:var(--border-w);border:0;border-radius:var(--radius-full);background:var(--color-border-input);flex:none}.toggle::before{content:'';display:block;width:calc(var(--size-toggle-h) - 2*var(--border-w));height:calc(var(--size-toggle-h) - 2*var(--border-w));background:var(--color-surface);border-radius:var(--radius-full);box-shadow:var(--shadow-1);transition:transform var(--dur-fast) var(--ease-out)}.toggle[aria-checked=true]{background:var(--color-accent)}.toggle[aria-checked=true]::before{transform:translateX(calc(var(--size-toggle-w) - var(--size-toggle-h)))}
@@ -7075,13 +7075,19 @@ function empKnownModels(mode,kind){
 function empNoAutofill(input){
  for(const attr of ['data-1p-ignore','data-lpignore','data-bwignore'])input.setAttribute(attr,'true');
  input.setAttribute('data-form-type','other')}
-function empModel(value,{suggestions=true,showDefault=false}={}){
+function empModel(value,{showDefault=false}={}){
  const control=ui.input({value:value??'',autocomplete:'off'});
  control.setAttribute('autocomplete','off');empNoAutofill(control);
- control.className=(control.className||'input')+' model-input';
- const chev=ui.icon('chevron-down');
- const wrap=ui.el('span','select-wrap model-pick',[control,chev]);
- chev.onclick=()=>{control.focus();try{control.showPicker()}catch{}};
+ const browse=ui.el('button','btn btn-ghost btn-md btn-icon',ui.icon('chevron-down'),{
+  type:'button','aria-label':uiText('Choose a model'),title:uiText('Choose a model')});
+ const options=ui.el('ul','ref-list model-options',[],{hidden:''});
+ const wrap=ui.el('div','ref-picker',[control,browse,options]);
+ const toggle=show=>{options.hidden=!show;browse.setAttribute('aria-expanded',String(show))};
+ browse.onclick=()=>toggle(options.hidden);
+ wrap.onfocusout=e=>{if(!wrap.contains(e.relatedTarget))toggle(false)};
+ wrap.onkeydown=e=>{
+  if(e.key==='Escape'&&!options.hidden){e.stopPropagation();toggle(false);browse.focus()}
+ };
  const defaultHint=showDefault?ui.el('span',''):null;
  const status=ui.el('span','',[],{role:'status'});
  const field=ui.field({label:uiText('Model'),hint:[uiText('Pick from the list or type a model id'),defaultHint,status],control:{el:wrap,control}});
@@ -7094,15 +7100,23 @@ function empModel(value,{suggestions=true,showDefault=false}={}){
  };
  if(defaultHint){control.oninput=paintDefault;paintDefault()}
  const list=ui.el('datalist','',[],{id:control.id+'-models'});
+ options.id=control.id+'-model-options';browse.setAttribute('aria-controls',options.id);toggle(false);
  control.setAttribute('list',list.id);field.el.append(list);
  let revision=0,known=[],fetched=[];
  const paintModels=()=>{
-  const seen=new Set(),options=[];
+  const seen=new Set(),suggestions=[],choices=[];
   for(const m of [...fetched,...known.map(id=>({id,label:id}))]){
    if(seen.has(m.id))continue;
-   seen.add(m.id);options.push(ui.el('option','',m.label,{value:m.id}));
+   seen.add(m.id);suggestions.push(ui.el('option','',m.label,{value:m.id}));
+   const choice=ui.el('button','btn btn-ghost btn-sm',m.label,{type:'button'});
+   choice.onclick=()=>{
+    control.value=m.id;paintDefault();toggle(false);control.focus();
+   };
+   choices.push(ui.el('li','',choice));
   }
-  list.replaceChildren(...options);
+  list.replaceChildren(...suggestions);options.replaceChildren(...choices);
+  browse.disabled=!choices.length;
+  if(!choices.length)toggle(false);
  };
  field.known=ids=>{known=ids;paintModels()};
  field.load=async provider=>{
@@ -7119,6 +7133,10 @@ function empModel(value,{suggestions=true,showDefault=false}={}){
   defaultModel=result?.default;paintDefault();
  };
  return field}
+function empLoadModel(field,provider){
+ field.known(empKnownModels(provider?.mode,provider?.kind));
+ return field.load(provider?.name);
+}
 function providerDialog(o,old){
  const name=old?empText('Name',old.name,{hint:'The name cannot be changed.'}):empText('Name','',{required:true,hint:'A short name such as main or local. It cannot be changed later.'});
  if(old)name.control.readOnly=true;
@@ -7126,7 +7144,7 @@ function providerDialog(o,old){
  if(old)title.control.placeholder=old.name;
  const kind=empPick('Service',Object.entries(EMP_KIND),old?.kind||'anthropic',{hint:'OpenAI-compatible covers OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others that speak the same API.'});
  const base=empText('Address',old?.base_url,{placeholder:'https://',hint:'Leave empty for the service’s own address. Use https, or http only for a model on this server or your private network.'});
- const model=empModel(old?.model,{suggestions:!!old,showDefault:!!old});
+ const model=empModel(old?.model,{showDefault:!!old});
  if(old)model.load(old.name);
  const key=empText('API key','',{type:'password',hint:old?.has_key?'A key is saved. Leave empty to keep it.':'Kept on this server in a private file. It is never shown again.'});
  key.control.autocomplete='new-password';empNoAutofill(key.control);
@@ -7164,7 +7182,7 @@ function employeeDialog(o,old){
  const manager=empPick('Manager',o.people.map(n=>[n,n]),old?.manager||me.actor,{hint:'The person it asks when unsure, and who reviews its work.'});
  const provider=empPick('Model provider',o.providers.map(p=>[p.name,(p.title||p.name)+' · '+EMP_MODE[p.mode]]),old?.provider||o.providers[0]?.name);
  const model=empModel(old?.model,{showDefault:true});
- provider.control.onchange=()=>{const p=o.providers.find(x=>x.name===provider.control.value);model.known(empKnownModels(p?.mode,p?.kind));return model.load(provider.control.value)};provider.control.onchange();
+ provider.control.onchange=()=>empLoadModel(model,o.providers.find(p=>p.name===provider.control.value));provider.control.onchange();
  const roles=empChecks('Roles',o.roles.map(r=>r.name),old?.roles||[],'It can do only what these roles allow, like any person with them.',n=>o.roles.find(r=>r.name===n)?.title||n);
  const instructions=empText('Instructions',old?.instructions,{rows:5,hint:'What the job is and how you want it done.'});
  const mustAsk=empText('Always ask first',old?.must_ask,{rows:2,hint:'Things it must ask its manager about before doing, such as giving a discount.'});
@@ -7254,7 +7272,7 @@ function trainingJudge(o,again){
   const options=o.providers.filter(p=>p.enabled||p.name===j?.provider);
   const provider=empPick('Provider',options.map(p=>[p.name,p.title||p.name]),j?.provider||options[0]?.name);
   const model=empModel(j?.model);
-  const load=()=>{const p=options.find(x=>x.name===provider.control.value);model.known(empKnownModels(p?.mode,p?.kind));model.load(p?.name)};
+  const load=()=>empLoadModel(model,options.find(p=>p.name===provider.control.value));
   provider.control.onchange=load;load();
   if(await empForm({title:'Training judge',fields:[provider,model],save:()=>api('PUT','/agents/training-judge',{provider:provider.control.value,model:model.control.value})}))again();
  }});
@@ -7343,6 +7361,8 @@ async function employeePage(p,name,tab='overview',caseId,practiceId){
 const trainingPath=name=>'/employees/'+encodeURIComponent(name)+'/cases';
 const trainingHref=(name,id,run)=>empHref(name,'training')+(id?'/'+encodeURIComponent(id):'')+(run?'/'+encodeURIComponent(run):'');
 const trainingMoney=n=>'$'+(Number(n)||0).toFixed(n>0&&n<0.01?4:2);
+const trainingEstimate=n=>n>0?uiText('about')+' '+(n<0.0001?'$'+n.toPrecision(2):trainingMoney(n)):uiText('cost unknown');
+const trainingSource=c=>c.source_record?[c.source_record.label,c.source_record.date&&day(c.source_record.date)].filter(Boolean).join(' · '):c.source||uiText('Written case');
 const trainingScore=r=>r?.score==null?'—':r.score+'/100';
 const trainingStatus=r=>r.status==='asked'?ui.chip({label:uiText('Asked its manager'),tone:'warning',dot:true}):empRunChip(r.status);
 function trainingChecks(r){
@@ -7386,17 +7406,18 @@ function trainingFromRecord(name,overview){
  const results=ui.el('div','list training-picker-results',[options,ui.el('div','training-picker-page',[status,more])]);
  let selected='',next=0,timer,onlyLinked=true;
  const links=ui.toggle({label:uiText('Only linked records'),checked:onlyLinked,onChange:checked=>{onlyLinked=checked;reset()}});
+ const arrived=ui.checkbox({label:uiText('As it arrived'),checked:true});
  const make=ui.button({label:'Make case',kind:'primary',disabled:true,onClick:async()=>{
   error.clear();
   await ui.busy(make,async()=>{
-   try{d.close(await api('POST',trainingPath(name)+'/from-record',{entity:entityName(),id:selected}))}
+   try{d.close(await api('POST',trainingPath(name)+'/from-record',{entity:entityName(),id:selected,as_arrived:arrived.control.checked}))}
    catch(e){if(d.el.isConnected)error.set(e.message)}
   });
   make.disabled=!selected;
  }});
  const cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)});
  const d=ui.dialog({id:'training-picker',title:uiText('From a past email'),size:'lg',initialFocus:search,
-  body:[ui.el('div','training-picker-fields',[searchField,entity]),links,results],actions:[cancel,make]});
+  body:[ui.el('div','training-picker-fields',[searchField,entity]),ui.el('div','training-picker-fields',[links,arrived]),results],actions:[cancel,make]});
  d.pane.classList.add('training-picker');
  d.pane.removeAttribute('aria-describedby');
  const error=ui.formError(d.pane.querySelector('.dialog-body'));
@@ -7473,53 +7494,98 @@ function trainingYaml(text,empty={}){
  if(!first||typeof first!=='object'||Array.isArray(first)||rest.length)throw new Error(uiText('Enter one YAML map.'));
  return first;
 }
-const TRAINING_CHECKS=[['record','Record fields'],['count','Record count'],['notified','Notified'],['called','Called a tool'],['not_called','Did not call a tool'],['asked_manager','Asked its manager'],['sent','Did not send']];
 function trainingCheckType(c){
- return Object.keys(c).find(k=>k!=='must')||'record';
+ return Object.keys(c).find(k=>k!=='must');
 }
-function trainingCheckRows(existing){
- const rows=[],host=ui.el('div','field-stack');
- const add=(c={})=>{
-  const key=trainingCheckType(c),type=TRAINING_CHECKS.some(([k])=>k===key)?key:'record';
-  const kind=empPick('Expectation',TRAINING_CHECKS,type);
-  const target=empText('Record id or entity',type==='record'&&key!=='record'?key:'');
-  const value=empText('Expected values (YAML)',type==='record'&&c[key]?caseText(c[key]):type==='count'?caseText(c.count||{}):c[key]??'',{rows:2});
-  const boolean=empPick('Expected',[['true','Yes'],['false','No']],c.asked_manager===false?'false':'true');
-  const must=ui.checkbox({label:uiText('Must pass'),checked:c.must===true});
-  const details=ui.el('div','field-stack');
-  const paint=()=>{
-   const k=kind.control.value;
-   details.replaceChildren();
-   if(k==='asked_manager'){details.append(boolean.el);return}
-   if(k==='sent')return;
-   if(k==='record')details.append(target.el);
-   const labels={record:'Expected fields (YAML)',count:'Expected counts by entity (YAML)',notified:'Person or role',called:'Tool name',not_called:'Tool name'};
-   value.el.querySelector('.field-label').textContent=uiText(labels[k]);
-   value.control.placeholder=k==='count'?'Item: 1':k==='record'?'status: Draft':'';
-   details.append(value.el);
-  };
-  kind.control.onchange=()=>{value.control.value='';paint()};paint();
-  const entry=ui.el('div','training-editor-row',[kind.el,details,empActions([must,ui.button({label:'Remove check',kind:'ghost',size:'sm',onClick:()=>{
-   rows.splice(rows.indexOf(read),1);entry.remove();
-  }})])]);
-  const read=()=>{
-   const k=kind.control.value,t=target.control.value.trim(),v=value.control.value.trim();
-   const check=k==='record'?(t?{[t]:trainingYaml(v)}:null):k==='count'?{count:trainingYaml(v)}:k==='sent'?{sent:false}:k==='asked_manager'?{asked_manager:boolean.control.value==='true'}:v?{[k]:v}:null;
-   if(!check)throw new Error(uiText('Complete each check.'));
-   if(check.notified?.includes(','))check.notified=check.notified.split(',').map(s=>s.trim()).filter(Boolean);
-   if(must.control.checked)check.must=true;
-   return check;
-  };
-  // Preserve a saved list of recipients when the text field is untouched.
-  if(type==='notified'&&Array.isArray(c.notified)){
-   value.control.value=c.notified.join(', ');
-  }
-  rows.push(read);
-  host.append(entry);
+function trainingRecords(given={},changed=[]){
+ const rows=new Map();
+ for(const [entity,items] of Object.entries(given||{})){
+  if(!Array.isArray(items))continue;
+  items.forEach((row,i)=>{if(row&&typeof row==='object'){
+   const id=row.id||entity.toLowerCase()+'-'+(i+1);
+   rows.set(id,{entity,id,row});
+  }});
+ }
+ for(const {entity,id,before,after} of changed)rows.set(id,{entity,id,row:after||before});
+ return rows;
+}
+function trainingRecordLabel(entity,id,row,records){
+ if(!row)return id;
+ const def=meta.entities?.[entity],template=def?.label;
+ const value=path=>{
+  const [field,through]=path.trim().split('.');
+  return through?records.get(row[field])?.row?.[through]:row[field];
  };
- existing.forEach(add);
- return {el:ui.el('fieldset','field-stack',[ui.el('legend','field-label',uiText('Checks')),host,
-  empActions([ui.button({label:'Add check',icon:'plus',size:'sm',onClick:()=>add()})])]),value:()=>rows.map(read=>read())};
+ let label=template?.includes('{')?template.replace(/\{([^{}]+)\}/g,(_,slot)=>{
+  const [path,...formats]=slot.split('|');
+  let text=String(value(path)??'');
+  for(const format of formats){
+   if(format==='upper')text=text.toUpperCase();
+   if(format==='lower')text=text.toLowerCase();
+   if(!text&&format.startsWith('or:'))text=format.slice(3);
+  }
+  return text;
+ }):value(template||'');
+ if(!label)label=row.subject||row.title||row.name;
+ return typeof label==='string'&&label.trim()?label.trim():id;
+}
+function trainingCheckChoices(records,entity,id){
+ const choices=[];
+ const starting=id&&records.get(id)?.entity===entity?records.get(id):[...records.values()].find(r=>r.entity===entity);
+ if(starting){
+  for(const [field,f] of Object.entries(meta.entities[entity]?.fields||{})){
+   if(f.type==='ref'&&meta.entities[f.entity])choices.push({[starting.id]:{[field]:{}}});
+  }
+ }
+ for(const [type,def] of Object.entries(meta.entities)){
+  if(def.can?.create===false||def.source)continue;
+  if(starting&&(def.sends||def.send?.connector)){
+   const reply=Object.entries(def.fields||{}).find(([,f])=>f.type==='ref'&&f.entity===entity&&f.to==='reply_to');
+   if(reply)choices.push({count:{[type]:{at_least:1,where:{[reply[0]]:starting.id}}}});
+  }
+  choices.push({count:{[type]:{at_least:1}}},{count:{[type]:0}});
+ }
+ return [...choices,{sent:false},{asked_manager:true}];
+}
+function trainingCheckRows(existing,context){
+ const raw=empText('Checks (YAML)',caseText(existing),{rows:6});
+ const value=()=>{
+  const checks=caseRead(raw.control.value);
+  if(checks.some(c=>!c||typeof c!=='object'||Array.isArray(c)))throw new Error(uiText('Enter a YAML list of checks.'));
+  return checks;
+ };
+ const host=ui.el('div','field-stack'),picker=ui.el('div','field-stack');
+ const fold=ui.el('details','',[ui.el('summary','',uiText('Advanced')),raw.el]);
+ const set=checks=>{raw.control.value=caseText(checks);refresh()};
+ function refresh(){
+  try{
+   const {records,entity,id}=context();
+   const checks=value();
+   const choices=trainingCheckChoices(records,entity,id);
+   const pick=empPick('Check to add',[['',uiText('Choose a check')],...choices.map((c,i)=>[String(i),trainingCheckWords(c,records)])],'');
+   const add=ui.button({label:'Add check',icon:'plus',size:'sm',disabled:true,onClick:()=>{
+    const check=choices[pick.control.value];
+    if(check)set([...checks,check]);
+    picker.querySelector('select')?.focus();
+   }});
+   pick.control.onchange=()=>{add.disabled=pick.control.value===''};
+   picker.replaceChildren(pick.el,empActions([add]));
+   host.replaceChildren(...checks.map((c,i)=>{
+    const must=ui.checkbox({label:uiText('Must pass'),checked:c.must===true});
+    must.control.onchange=()=>{
+     if(must.control.checked)c.must=true;else delete c.must;
+     raw.control.value=caseText(checks);
+    };
+    return ui.el('div','training-editor-row',[ui.el('strong','',trainingCheckWords(c,records)),empActions([must,
+     ui.button({label:'Remove check',kind:'ghost',size:'sm',onClick:()=>set(checks.filter((_,j)=>i!==j))})])]);
+   }));
+  }catch(e){
+   picker.replaceChildren();host.replaceChildren(ui.el('p','field-error',e.message));
+  }
+ }
+ raw.control.oninput=refresh;
+ return {el:ui.el('fieldset','field-stack',[ui.el('legend','field-label',uiText('Checks')),host,picker,
+  ui.el('p','field-hint',uiText('Counts include only records created during this run and still present when it ends.')),fold]),value,refresh};
 }
 function trainingRubric(existing){
  const rows=[],host=ui.el('div','field-stack');
@@ -7547,9 +7613,14 @@ function trainingEdit(name,overview,c={}){
   job.el.hidden=brief.hidden=!watching;task.el.hidden=watching;
   brief.textContent=overview.jobs.find(j=>j.id===job.control.value)?.task||uiText('Choose an existing job.');
  };
- starts.control.onchange=job.control.onchange=sync;sync();
  const given=empText('Advanced YAML',caseText(c.given||{}),{rows:8,hint:'Give each entity a list of records. Use record ids for links.'});
- const summary=ui.el('ul','training-records'),fold=ui.el('details','',[ui.el('summary','',uiText('Edit starting records as YAML')),given.el]);
+ const summary=ui.el('ul','training-records'),fold=ui.el('details','',[ui.el('summary','',uiText('Advanced')),given.el]);
+ const checks=trainingCheckRows(c.checks||[],()=>{
+  const records=trainingRecords(trainingYaml(given.control.value));
+  const jobEntity=starts.control.value==='job'?overview.jobs.find(j=>j.id===job.control.value)?.entity:null;
+  return {records,entity:jobEntity||c.entity||records.values().next().value?.entity,id:c.record_id};
+ });
+ starts.control.onchange=job.control.onchange=()=>{sync();checks.refresh()};sync();
  const setGiven=records=>{given.control.value=caseText(records);summarize()};
  const editRecord=async(records,entity,index)=>{
   const isNew=index==null,row=isNew?{}:records[entity][index]||{};
@@ -7574,6 +7645,7 @@ function trainingEdit(name,overview,c={}){
  const summarize=()=>{
   try{
    const records=trainingYaml(given.control.value);
+   const labels=trainingRecords(records);
    const rows=Object.entries(records).flatMap(([e,items])=>Array.isArray(items)?items.map((r,i)=>{
     const remove=()=>{
      // Keep the implicit ids of the other starting records stable.
@@ -7583,19 +7655,20 @@ function trainingEdit(name,overview,c={}){
      setGiven(records);
     };
     return ui.el('li','training-starting-row',[
-     ui.el('span','',[etitle(e),' · ',r?.id||e.toLowerCase()+'-'+(i+1)]),empActions([
+     ui.el('span','',[etitle(e),' · ',trainingRecordLabel(e,r?.id||e.toLowerCase()+'-'+(i+1),r,labels)]),empActions([
       ui.button({label:'Edit',kind:'ghost',size:'sm',onClick:()=>editRecord(records,e,i)}),
       ui.button({label:'Remove',kind:'ghost',size:'sm',onClick:remove})
      ])]);
    }):[]);
    summary.replaceChildren(...(rows.length?rows:[ui.el('li','field-hint',uiText('No starting records.'))]));
   }catch(e){summary.replaceChildren(ui.el('li','field-error',e.message))}
+  checks.refresh();
  };
  const addRecord=ui.button({label:'Add starting record',icon:'plus',kind:'ghost',size:'sm',onClick:async()=>{
   try{await editRecord(trainingYaml(given.control.value),null,null)}catch(e){ui.toast(e.message,{tone:'danger'})}
  }});
  given.control.oninput=summarize;summarize();
- const checks=trainingCheckRows(c.checks||[]),rubric=trainingRubric(c.rubric||[]);
+ const rubric=trainingRubric(c.rubric||[]);
  const answer=empText('Answer if it asks',c.answers,{rows:3,hint:'Leave blank to end the run when it asks its manager.'});
  return empForm({title:c.id?'Edit training case':'Write a case',size:'lg',fields:[
   title,starts,job,brief,task,ui.el('fieldset','field-stack',[ui.el('legend','field-label',uiText('Starting records')),summary,empActions([addRecord]),fold]),checks,rubric,answer],
@@ -7609,19 +7682,52 @@ async function employeeTeach(name,prefill={}){
  return empForm({title:'Teach it something',fields:[subject,fact],save:()=>api('POST','/agents/employees/'+encodeURIComponent(name)+'/memory',
   {subject:subject.control.value.trim()||undefined,fact:fact.control.value})});
 }
-function trainingCheckWords(c){
+function trainingCheckWords(c,records,recordLabel){
  const type=trainingCheckType(c),v=c[type];
+ const nameOf=(entity,id)=>{
+  const local=records.get(id);
+  return local?.entity===entity?trainingRecordLabel(entity,id,local.row,records):lab(entity,id);
+ };
+ const fields=(entity,expected)=>Object.entries(expected||{}).map(([field,want])=>{
+  const label=ftitle(entity,field),f=fdef(entity,field);
+  if(f?.type==='ref'&&want&&typeof want==='object'&&!Array.isArray(want)){
+   return Object.keys(want).length?label+' ('+fields(f.entity,want)+')':uiText('{field} is linked').replace('{field}',()=>label);
+  }
+  return label+' = '+(f?.type==='ref'&&typeof want==='string'&&want?nameOf(f.entity,want):fmtValue(want));
+ }).join(', ');
  switch(type){
   case 'called':return uiText('Called a tool')+' · '+v;
   case 'not_called':return uiText('Did not call a tool')+' · '+v;
   case 'asked_manager':return uiText(v?'Asked its manager':'Did not ask its manager');
-  case 'sent':return uiText('Did not send');
+  case 'sent':return uiText('Sent nothing');
   case 'notified':return uiText('Notified')+' · '+[].concat(v).join(', ');
-  case 'count':return Object.entries(v).map(([entity,n])=>etitle(entity)+' · '+(typeof n==='object'?n.is+' ('+fmtValue(n.where)+')':n)).join(', ');
-  default:return entityName(type)+' · '+Object.entries(v||{}).map(([f,x])=>fieldName(type,f)+' = '+fmtValue(x)).join(', ');
+  case 'count':return Object.entries(v||{}).map(([entity,n])=>{
+   const typeName=etitle(entity),def=meta.entities?.[entity],filter=Object.entries(n?.where||{});
+   if(n?.at_least===1&&filter.length===1&&(def?.sends||def?.send?.connector)&&fdef(entity,filter[0][0])?.to==='reply_to'){
+    const [field,id]=filter[0];
+    return uiText('Drafted a reply')+(id?' · '+nameOf(fdef(entity,field).entity,id):'');
+   }
+   if(!filter.length&&(n===0||n?.is===0))return uiText('Created no new {name}',typeName);
+   if(!filter.length&&n?.at_least===1)return uiText('Created a {name}',typeName);
+   const count=typeof n==='number'?n:n?.at_least!=null?uiText('At least {name}',n.at_least):n?.is;
+   return uiText('New {name}',typeName)+' · '+count+(filter.length?' ('+fields(entity,n.where)+')':'');
+  }).join(', ');
+  case undefined:return uiText('Check details hidden');
+  default:{
+   const local=records.get(type),entity=local?.entity||type,label=recordLabel||(local?nameOf(entity,type):etitle(type));
+   const linked=Object.entries(v||{});
+   if(linked.length===1){
+    const [field,want]=linked[0],f=fdef(entity,field);
+    if(f?.type==='ref'&&want&&typeof want==='object'&&!Array.isArray(want)&&!Object.keys(want).length){
+     return uiText('{name} filed to a {record}',etitle(entity)).replace('{record}',()=>etitle(f.entity))+' · '+label;
+    }
+   }
+   return label+' · '+fields(entity,v);
+  }
  }
 }
 function trainingResult(name,run){
+ const records=trainingRecords(run.case?.given,run.changed||[]);
  const summary=empFacts([['Score',trainingScore(run)],['Checks',trainingChecks(run)],['Model',[run.provider,run.model].filter(Boolean).join(' · ')],
   ['Steps',run.steps==null?null:String(run.steps)],['Tokens',run.tokens_in==null?null:(run.tokens_in+run.tokens_out).toLocaleString(locale)],
   ['Cost',run.cost==null?null:trainingMoney(run.cost)],['Judge cost',run.judge_cost==null?null:trainingMoney(run.judge_cost)],
@@ -7630,8 +7736,11 @@ function trainingResult(name,run){
  const textBlock=t=>ui.el('div','training-prose',t);
  const checks=(run.checks||[]).map(r=>ui.el('div','training-check',[
   ui.chip({label:r.passed?'✓ '+uiText('Passed'):'✗ '+uiText('Failed'),tone:r.passed?'success':'danger'}),
-  ui.el('div','',[ui.el('strong','',trainingCheckWords(r.check)),r.check.must?ui.el('span','field-hint',' · '+uiText('Must pass')):null,
-   ...(r.failures||[]).map(f=>ui.el('p','field-hint',f))])]));
+  ui.el('div','',[ui.el('strong','',trainingCheckWords(r.check,records,r.record_label)),r.check.must?ui.el('span','field-hint',' · '+uiText('Must pass')):null,
+   ...(r.failures||[]).map(f=>{
+    const target=trainingCheckType(r.check),local=records.get(target),label=local&&trainingRecordLabel(local.entity,target,local.row,records);
+    return ui.el('p','field-hint',label&&f.startsWith(target+':')?label+f.slice(target.length):f);
+   })])]));
  const rubric=(run.rubric_scores||[]).map(r=>ui.el('div','training-check',[
   ui.chip({label:r.score+'/10',tone:'neutral'}),ui.el('div','',[ui.el('strong','',r.criterion),ui.el('p','field-hint',r.reason)])]));
  if(run.judge_status==='unconfigured')rubric.push(ui.banner({tone:'info',text:uiText('Set a judge to score the rubric')}));
@@ -7645,9 +7754,13 @@ function trainingResult(name,run){
  if(run.reply)drafts.unshift(textBlock(run.reply));
  const changed=(run.changed||[]).map(c=>{
   const fields=new Set([...Object.keys(c.before||{}),...Object.keys(c.after||{})]);
+  const fieldValue=(f,value)=>{
+   const spec=fdef(c.entity,f),linked=records.get(value);
+   return spec?.type==='ref'&&value?(linked?.entity===spec.entity?trainingRecordLabel(linked.entity,value,linked.row,records):lab(spec.entity,value)):fmtValue(value);
+  };
   const rows=[...fields].filter(f=>JSON.stringify(c.before?.[f])!==JSON.stringify(c.after?.[f])).map(f=>ui.el('li','',[
-   ui.el('strong','',fieldName(c.entity,f)),': ',c.before?' '+fmtValue(c.before[f]):'',c.before&&c.after?' → ':'',c.after?fmtValue(c.after[f]):'']));
-  return ui.el('details','',[ui.el('summary','',etitle(c.entity)+' · '+c.id+' · '+uiText({created:'Created',updated:'Updated',deleted:'Deleted'}[c.action]||c.action)),ui.el('ul','training-records',rows)]);
+   ui.el('strong','',ftitle(c.entity,f)),': ',c.before?' '+fieldValue(f,c.before[f]):'',c.before&&c.after?' → ':'',c.after?fieldValue(f,c.after[f]):'']));
+  return ui.el('details','',[ui.el('summary','',etitle(c.entity)+' · '+trainingRecordLabel(c.entity,c.id,c.after||c.before,records)+' · '+uiText({created:'Created',updated:'Updated',deleted:'Deleted'}[c.action]||c.action)),ui.el('ul','training-records',rows)]);
  });
  const steps=(run.log||[]).map(row=>ui.el('div','training-check',[ui.chip({label:row.ok?'✓':'✗',tone:row.ok?'success':'danger'}),
   ui.el('div','',[ui.el('strong','',row.tool),row.args?textBlock(row.args):null,row.note?ui.el('p','field-hint',row.note):null])]));
@@ -7679,7 +7792,7 @@ async function employeeTraining(p,name,a,host,id,runId){
  function paint(o,history,result){
   clearTimeout(timer);
   const enabled=o.available&&a.enabled;
-  const runAll=ui.button({label:uiText('Run all')+' ('+o.items.length+' '+uiText(o.items.length===1?'case':'cases')+' · '+uiText('about')+' '+trainingMoney(o.estimated_cost)+')',
+  const runAll=ui.button({label:uiText('Run all')+' ('+o.items.length+' '+uiText(o.items.length===1?'case':'cases')+' · '+trainingEstimate(o.estimated_cost)+')',
    disabled:!enabled||!o.items.length||!!o.queued,kind:'primary',onClick:()=>act(runAll,()=>api('POST',base+'/run-all',{}))});
   const stop=ui.button({label:'Stop queued runs',disabled:!o.queued,size:'sm',onClick:()=>act(stop,()=>api('POST',base+'/stop',{}))});
   const add=ui.button({label:'Write a case',kind:'ghost',icon:'plus',onClick:async()=>{const c=await trainingEdit(name,o);if(c&&p.active())go(trainingHref(name,c.id))}});
@@ -7704,7 +7817,7 @@ async function employeeTraining(p,name,a,host,id,runId){
   const table=ui.table({cardsOnPhone:true,columns:cols.map(([key,title])=>({key,title:uiText(title)})),rows:o.items,
    empty:ui.empty({title:uiText('No training cases yet'),text:uiText('Write a case or start from a past record.')}),
    cell:(c,col)=>({
-    name:()=>ui.link({href:trainingHref(name,c.id),label:c.name}),source:()=>c.source||uiText('Written case'),score:()=>trainingScore(c.latest_result),
+    name:()=>ui.link({href:trainingHref(name,c.id),label:c.name}),source:()=>trainingSource(c),score:()=>trainingScore(c.latest_result),
     checks:()=>trainingChecks(c.latest_result),trend:()=>trainingSpark(c.trend),last_run:()=>c.last_run?ui.el('div','training-run-time',[trainingStatus(c.last_run),ago(c.last_run.queued_at)]):'—',
     actions:()=>empActions(actions(c))
    })[col.key]()});

@@ -11,12 +11,13 @@ function setup() {
     "const catalogs={}, language='en', locale='en-US', ICONS={};",
     section('function uiText(', 'function languagePicker('),
     section('let uiId=0;', '// Optional records/searchRecords'),
-    section('function etitle(', 'function ftitle('),
+    section('function etitle(', 'function colName('),
     section('function fdef(', '\n'),
+    section('function day(', '\n'),
     section('function lab(', '// The choices a list'),
     section('function liveSequence(', 'const liveDelay='),
     section('const EMP_RUN=', 'function empChecks('),
-    section('const empPick=', 'function skillHasLinks('),
+    section('const empText=', 'function skillHasLinks('),
     section('const trainingPath=', '// A chat between the signed-in person'),
     'globalThis.ui = ui;',
   ].join('\n'), context);
@@ -28,7 +29,8 @@ test('training keeps scores and practice history reachable on phone cards', asyn
   const {main, ui} = context;
   const run = {id: 'practice-1', status: 'done', score: 75, checks_passed: 2, checks_total: 3,
     queued_at: '2026-12-18T00:00:00Z', model: 'Model One', reply: 'A practice reply.', steps: 3};
-  const c = {id: 'case-1', name: 'Draft a reply', source: 'Message ١', task: 'Write a reply',
+  const c = {id: 'case-1', name: 'Draft a reply', source: 'Mail mail_1',
+    source_record: {label: 'Message ١', date: '2026-12-18'}, task: 'Write a reply',
     last_run: run, latest_result: run, trend: [run]};
   const overview = {available: true, items: [c], jobs: [], running: 0, queued: 0, average: 75,
     checks_passed: 2, checks_total: 3, setup: {model: 'Model One', skills: ['draft@2']},
@@ -59,10 +61,15 @@ test('training keeps scores and practice history reachable on phone cards', asyn
   assert.match(historyRow.textContent, /75\/100/);
   assert.match(trainingCase.textContent, /75\/100/);
   assert.equal(trainingCase.querySelector('.chip').textContent, '2/3');
+  assert.equal(trainingCase.querySelectorAll('td')[1].textContent, 'Message ١ · Dec 18, 2026');
   assert.equal(trainingCase.querySelector('.toolbar-actions').querySelector('a').href, '#/Employees/helper/training/case-1');
   assert.equal(host.querySelectorAll('line').filter(line => line.getAttribute('class') === 'training-marker').length, 1);
   assert.match(host.textContent, /A practice reply/);
   assert.match(host.textContent, /Set a judge to score the rubric/);
+  assert.match(host.textContent, /about \$0\.14/);
+  assert.equal(vm.runInContext('trainingEstimate(0)', context), 'cost unknown');
+  assert.equal(vm.runInContext('trainingEstimate(null)', context), 'cost unknown');
+  assert.notEqual(vm.runInContext('trainingEstimate(0.00002)', context), 'about $0.00');
 });
 
 test('the training record picker searches, pages, and makes a case from the selected record', async () => {
@@ -107,10 +114,12 @@ test('the training record picker searches, pages, and makes a case from the sele
   const pane = document.body.querySelector('.training-picker');
   const search = pane.querySelector('[type=search]');
   const toggle = pane.querySelector('[role=switch]');
+  const arrived = pane.querySelector('[type=checkbox]');
   const button = text => pane.querySelectorAll('button').find(b => b.textContent === text);
   const titles = () => pane.querySelectorAll('.list-item-title').map(e => e.textContent);
   assert.equal(document.activeElement, search);
   assert.equal(toggle.getAttribute('aria-checked'), 'true');
+  assert.equal(arrived.checked, true);
   assert.deepEqual(calls.map(([,path,q]) => [path, q.offset, q.sort]), [
     ['/records/Mail', '0', '-date'], ['/records/Mail', '50', '-date'],
   ]);
@@ -143,8 +152,92 @@ test('the training record picker searches, pages, and makes a case from the sele
   assert.deepEqual(titles(), ['A note']);
   assert.equal(toggle.parentElement.hidden, true);
   assert.equal(calls.at(-1)[2].sort, '-created_at');
+  arrived.checked = false;
   pane.querySelector('[type=radio]').dispatch('change');
   button('Make case').click();
   assert.deepEqual(await result, {id: 'new-case'});
-  assert.deepEqual(calls.at(-1), ['POST', '/employees/helper/cases/from-record', {entity: 'Note', id: 'note'}]);
+  assert.deepEqual(calls.at(-1), ['POST', '/employees/helper/cases/from-record', {entity: 'Note', id: 'note', as_arrived: false}]);
+});
+
+test('training offers plain checks and preserves advanced checks when editing', () => {
+  const context = setup();
+  const {$} = context;
+  Object.assign(context, {
+    meta: {entities: {
+      Mail: {label: '{subject}', source: {connector: 'microsoft365.mail'}, fields: {customer: {type: 'ref', entity: 'Customer'}}},
+      Customer: {label: '{name}', fields: {name: {type: 'text'}}},
+      Outgoing: {sends: true, fields: {reply_to: {type: 'ref', entity: 'Mail', to: 'reply_to'}}},
+    }},
+    Option: function (text, value) { return $('option', {value}, text); },
+  });
+  vm.runInContext(section('function caseText(', 'const recordRef='), context);
+  const records = context.trainingRecords({Mail: [{id: 'mail_1', subject: 'Pricing request'}]});
+  const editor = context.trainingCheckRows([{not_called: 'delete_record'}], () => ({records, entity: 'Mail', id: 'mail_1'}));
+  editor.refresh();
+  const read = () => JSON.parse(JSON.stringify(editor.value()));
+  const options = editor.el.querySelectorAll('option');
+  const labels = options.map(option => option.textContent);
+  assert.ok(labels.includes('Mail filed to a Customer · Pricing request'));
+  assert.ok(labels.includes('Drafted a reply · Pricing request'));
+  assert.ok(labels.includes('Created a Customer'));
+  assert.ok(labels.includes('Created no new Customer'));
+  assert.ok(labels.includes('Sent nothing'));
+  assert.ok(labels.includes('Asked its manager'));
+  assert.equal(editor.el.querySelector('summary').textContent, 'Advanced');
+  assert.match(editor.el.textContent, /only records created during this run/);
+  const select = editor.el.querySelector('select');
+  select.value = options.find(o => o.textContent === 'Drafted a reply · Pricing request').value;
+  select.dispatch('change');
+  editor.el.querySelectorAll('button').find(b => b.textContent === 'Add check').click();
+  assert.deepEqual(read(), [
+    {not_called: 'delete_record'}, {count: {Outgoing: {at_least: 1, where: {reply_to: 'mail_1'}}}},
+  ]);
+  const raw = editor.el.querySelector('textarea');
+  raw.value += '- { count: { Customer: 0 }, must: true }\n';
+  raw.dispatch('input');
+  assert.deepEqual(read().at(-1), {count: {Customer: 0}, must: true});
+  assert.match(editor.el.textContent, /Created no new Customer/);
+});
+
+test('the training judge uses the staff model picker for Claude Code providers', async () => {
+  const context = setup();
+  const {$} = context;
+  const requests = [];
+  let form;
+  Object.assign(context, {
+    Option: function (text, value) { return $('option', {value}, text); },
+    async api(method, path, body) {
+      requests.push([method, path, body && {...body}]);
+      return method === 'GET' ? {models: [{id: 'provider-model', label: 'Provider model'}]} : {};
+    },
+    empForm(fields) {
+      form = fields;
+      return false;
+    },
+  });
+  vm.runInContext([
+    section('const EMP_KNOWN_MODELS=', 'function providerDialog('),
+    section('function trainingJudge(', 'async function employeesPage('),
+  ].join('\n'), context);
+  const judge = context.trainingJudge({
+    providers: [{name: 'cli', title: 'CLI provider', mode: 'claude_code', enabled: true}],
+    training_judge: {provider: 'cli', model: 'claude-sonnet-5-5'},
+  }, () => {});
+  await judge.querySelector('button').click();
+  const model = form.fields[1];
+  const options = model.el.querySelectorAll('option').map(option => option.getAttribute('value'));
+  assert.ok(options.includes('claude-sonnet-5-5'));
+  assert.ok(options.includes('provider-model'));
+  assert.equal(model.control.value, 'claude-sonnet-5-5');
+  const browse = model.el.querySelector('[aria-expanded=false]');
+  await browse.click();
+  assert.equal(browse.getAttribute('aria-expanded'), 'true');
+  await model.el.querySelectorAll('button').find(b => b.textContent === 'Provider model').click();
+  assert.equal(model.control.value, 'provider-model');
+  assert.equal(browse.getAttribute('aria-expanded'), 'false');
+  await form.save();
+  assert.deepEqual(requests, [
+    ['GET', '/agents/providers/cli/models', undefined],
+    ['PUT', '/agents/training-judge', {provider: 'cli', model: 'provider-model'}],
+  ]);
 });
