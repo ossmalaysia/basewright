@@ -63,9 +63,9 @@ pub fn manifest(contract: &Value, logo: Option<u32>) -> Value {
     if let Some(s) = logo {
         icons.push(json!({"src": "/app-icon.png", "sizes": format!("{}x{}", s, s), "type": "image/png", "purpose": "any"}));
     }
-    icons.push(json!({"src": "/assets/icon.png?v=4", "sizes": "192x192", "type": "image/png", "purpose": "any"}));
-    icons.push(json!({"src": "/assets/icon-512.png?v=4", "sizes": "512x512", "type": "image/png", "purpose": "any"}));
-    icons.push(json!({"src": "/assets/icon-maskable-512.png?v=4", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}));
+    icons.push(json!({"src": "/assets/icon.png?v=5", "sizes": "192x192", "type": "image/png", "purpose": "any"}));
+    icons.push(json!({"src": "/assets/icon-512.png?v=5", "sizes": "512x512", "type": "image/png", "purpose": "any"}));
+    icons.push(json!({"src": "/assets/icon-maskable-512.png?v=5", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}));
     let mut m = json!({
         "name": title,
         "short_name": short,
