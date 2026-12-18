@@ -71,7 +71,7 @@ on_hand: { type: number, rollup: { entity: StockMovement, via: bin_stock, op: su
 - **Building.** When the contract loads, each kept rollup whose definition
   (entity, via, op, field, where) is new or changed is built from the stored
   children, once, and remembered in `_rollup_defs`. A rollup that is no longer
-  kept has its values removed. `keelson import` and contract-test `given`
+  kept has its values removed. `basewright import` and contract-test `given`
   rows, which load records around the rules, rebuild the kept totals over the
   entities they loaded.
 

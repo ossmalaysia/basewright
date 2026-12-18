@@ -1,0 +1,41 @@
+//! Read the current environment name first, including when its value is empty.
+
+pub fn get(name: &str) -> Option<String> {
+    let process = |key: &str| std::env::var(key).ok();
+    get_with(name, process).or_else(|| {
+        let default = match name {
+            "BASEWRIGHT_DATA_DIR" => "/data",
+            "BASEWRIGHT_HOST" => "0.0.0.0",
+            "BASEWRIGHT_IMAGE" => "ghcr.io/ossmalaysia/basewright",
+            _ => return None,
+        };
+        // Apply image defaults to commands run through docker exec as well.
+        (get_with("BASEWRIGHT_CONTAINER", process).as_deref() == Some("1")).then(|| default.to_string())
+    })
+}
+
+/// Also accepts the old spelling when a saved configuration names a variable.
+/// The lookup can use process environment variables or Cloudflare bindings.
+pub fn get_with<T>(name: &str, lookup: impl Fn(&str) -> Option<T>) -> Option<T> {
+    if let Some(suffix) = name.strip_prefix("BASEWRIGHT_") {
+        lookup(name).or_else(|| lookup(&format!("KEELSON_{suffix}")))
+    } else if let Some(suffix) = name.strip_prefix("KEELSON_") {
+        lookup(&format!("BASEWRIGHT_{suffix}")).or_else(|| lookup(name))
+    } else {
+        lookup(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::get_with;
+
+    #[test]
+    fn reads_old_environment_name_when_new_name_is_absent() {
+        let old = |key: &str| (key == "KEELSON_HOST").then_some("old.example");
+        assert_eq!(get_with("BASEWRIGHT_HOST", old), Some("old.example"));
+        let both = |key: &str| if key == "BASEWRIGHT_HOST" { Some("") } else { old(key) };
+        assert_eq!(get_with("BASEWRIGHT_HOST", both), Some(""));
+        assert_eq!(get_with("KEELSON_HOST", both), Some(""));
+    }
+}

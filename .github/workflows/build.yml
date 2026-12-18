@@ -47,16 +47,16 @@ jobs:
           node scripts/release-notes.mjs --check
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then node scripts/release-notes.mjs --github "$GITHUB_REF_NAME"; fi
       - run: cargo test --workspace
-      - run: cargo build -p keelson
+      - run: cargo build -p basewright
       - name: End-to-end smoke test (REST, MCP, OAuth, accounts, changes, dev/propose)
-        run: python3 scripts/smoke.py target/debug/keelson
+        run: python3 scripts/smoke.py target/debug/basewright
       - name: The same end-to-end test on PostgreSQL
         run: |
-          docker run -d --name keelson-pg -p 127.0.0.1:5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 >/dev/null
+          docker run -d --name basewright-pg -p 127.0.0.1:5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 >/dev/null
           command -v psql >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q postgresql-client; }
           for _ in $(seq 1 60); do psql postgres://postgres@127.0.0.1:5433/postgres -qc 'select 1' >/dev/null 2>&1 && break; sleep 1; done
-          KEELSON_TEST_POSTGRES=postgres://postgres@127.0.0.1:5433 python3 scripts/smoke.py target/debug/keelson
-          docker rm -f keelson-pg >/dev/null
+          BASEWRIGHT_TEST_POSTGRES=postgres://postgres@127.0.0.1:5433 python3 scripts/smoke.py target/debug/basewright
+          docker rm -f basewright-pg >/dev/null
       - name: Container image (build, first admin, backup, data survives replacement)
         run: bash scripts/docker-test.sh
 
@@ -85,15 +85,15 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release -p keelson --target ${{ matrix.target }}
+      - run: cargo build --release -p basewright --target ${{ matrix.target }}
       - name: Service mode (install, start, stop, uninstall as a real OS service)
         run: |
-          EXE="target/${{ matrix.target }}/release/keelson"
+          EXE="target/${{ matrix.target }}/release/basewright"
           [ "$RUNNER_OS" = "Windows" ] && EXE="$EXE.exe"
           bash scripts/service-test.sh "$EXE"
       - name: Installers and npm package (against a local copy of a release)
         run: |
-          EXE="target/${{ matrix.target }}/release/keelson"
+          EXE="target/${{ matrix.target }}/release/basewright"
           [ "$RUNNER_OS" = "Windows" ] && EXE="$EXE.exe"
           bash scripts/install-test.sh "$EXE" "${{ matrix.target }}"
       - name: Attach to release
@@ -102,17 +102,23 @@ jobs:
           cd "target/${{ matrix.target }}/release"
           T="${{ matrix.target }}"
           sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi > "$1.sha256"; }
+          EXT=""
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp keelson.exe "keelson-$T.exe"; sum "keelson-$T.exe"
-            7z a "keelson-$T.zip" keelson.exe
+            EXT=".exe"
+            cp basewright.exe "basewright-$T.exe"; sum "basewright-$T.exe"
+            7z a "basewright-$T.zip" basewright.exe
           else
-            cp keelson "keelson-$T"; sum "keelson-$T"
-            tar -czf "keelson-$T.tar.gz" keelson
+            cp basewright "basewright-$T"; sum "basewright-$T"
+            tar -czf "basewright-$T.tar.gz" basewright
           fi
+          # These legacy asset names support old self-updaters.
+          LEGACY="keelson-$T$EXT"
+          cp "basewright-$T$EXT" "$LEGACY"
+          sum "$LEGACY"
           # The release text comes from release-notes.json (the same notes as the website).
           node "$GITHUB_WORKSPACE/scripts/release-notes.mjs" --github "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" 2>/dev/null || true
-          gh release upload "$GITHUB_REF_NAME" keelson-$T* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$GITHUB_REF_NAME" "basewright-$T"* "$LEGACY" "$LEGACY.sha256" --repo "$GITHUB_REPOSITORY" --clobber
 
   npm:
     name: publish npm package
@@ -131,8 +137,8 @@ jobs:
           git checkout -q FETCH_HEAD
       - name: Publish with npm trusted publishing (no stored token)
         run: |
-          # npmjs.com trusts this workflow (ossmalaysia/keelson, build.yml) for
-          # @ossmalaysia/keelson and exchanges the job's OIDC token for a one-time
+          # npmjs.com trusts this workflow (ossmalaysia/basewright, build.yml) for
+          # @ossmalaysia/basewright and exchanges the job's OIDC token for a one-time
           # publish credential. Needs npm 11.5.1 or later.
           node --version
           sudo npm install -g --silent npm@11
@@ -158,46 +164,46 @@ jobs:
           cargo install -q worker-build --version 0.9.0 --locked
           npm install --silent --prefix "$RUNNER_TEMP/wrangler" wrangler@4
       - name: Build
-        working-directory: crates/keelson-worker
+        working-directory: crates/basewright-worker
         run: worker-build --release
       - name: End-to-end test in Cloudflare's local runtime
-        working-directory: crates/keelson-worker
+        working-directory: crates/basewright-worker
         env:
           CI: "1"
           WRANGLER_SEND_METRICS: "false"
         run: |
           # attachments on: a local R2 bucket (simulated by wrangler dev), and a 1 MB upload cap to test
-          { cat wrangler.toml; printf '\n[[r2_buckets]]\nbinding = "FILES"\nbucket_name = "keelson-files-ci"\n\n[vars]\nKEELSON_MAX_UPLOAD_MB = "1"\n'; } > wrangler.ci.toml
+          { cat wrangler.toml; printf '\n[[r2_buckets]]\nbinding = "FILES"\nbucket_name = "basewright-files-ci"\n\n[vars]\nBASEWRIGHT_MAX_UPLOAD_MB = "1"\n'; } > wrangler.ci.toml
           "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler" dev -c wrangler.ci.toml --port 8787 --ip 127.0.0.1 > "$RUNNER_TEMP/wrangler.log" 2>&1 &
           for _ in $(seq 1 90); do curl -fsS -m 2 http://127.0.0.1:8787/healthz >/dev/null 2>&1 && break; sleep 2; done
           CODE=$(grep -ao 'Setup code: [A-Z0-9-]*' "$RUNNER_TEMP/wrangler.log" | head -1 | awk '{print $3}')
           [ -n "$CODE" ] || { cat "$RUNNER_TEMP/wrangler.log"; exit 1; }
           python3 ../../scripts/worker-smoke.py http://127.0.0.1:8787 "$CODE"
       - name: Package for deployment without Rust
-        working-directory: crates/keelson-worker
+        working-directory: crates/basewright-worker
         run: |
           # The bundle's wrangler.toml has no [build] step, so `npx wrangler deploy`
           # works on any machine with Node.js; the repository's copy keeps it for developers.
-          D="$RUNNER_TEMP/keelson-worker"
+          D="$RUNNER_TEMP/basewright-worker"
           mkdir -p "$D"
           cp -r build "$D/build"
           sed '/^\[build\]/,/^$/d' wrangler.toml > "$D/wrangler.toml"
           if grep -q '^\[build\]' "$D/wrangler.toml"; then echo "bundle wrangler.toml still has [build]"; exit 1; fi
-          printf '%s\n' "Keelson ${GITHUB_REF_NAME:-dev} as a Cloudflare Worker." "" \
+          printf '%s\n' "Basewright ${GITHUB_REF_NAME:-dev} as a Cloudflare Worker." "" \
             "1. npx wrangler login" \
-            "2. npx wrangler secret put KEELSON_SETUP_CODE   (type the code at the prompt)" \
+            "2. npx wrangler secret put BASEWRIGHT_SETUP_CODE   (type the code at the prompt)" \
             "3. npx wrangler deploy" "" \
-            "Full guide: https://github.com/ossmalaysia/keelson/blob/main/docs/deploy-cloudflare-worker.md" > "$D/README.txt"
-          tar -czf "$RUNNER_TEMP/keelson-worker.tar.gz" -C "$RUNNER_TEMP" keelson-worker
-          (cd "$RUNNER_TEMP" && zip -qr keelson-worker.zip keelson-worker)
-          (cd "$RUNNER_TEMP" && sha256sum keelson-worker.tar.gz > keelson-worker.tar.gz.sha256 && sha256sum keelson-worker.zip > keelson-worker.zip.sha256)
+            "Full guide: https://github.com/ossmalaysia/basewright/blob/main/docs/deploy-cloudflare-worker.md" > "$D/README.txt"
+          tar -czf "$RUNNER_TEMP/basewright-worker.tar.gz" -C "$RUNNER_TEMP" basewright-worker
+          (cd "$RUNNER_TEMP" && zip -qr basewright-worker.zip basewright-worker)
+          (cd "$RUNNER_TEMP" && sha256sum basewright-worker.tar.gz > basewright-worker.tar.gz.sha256 && sha256sum basewright-worker.zip > basewright-worker.zip.sha256)
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           node scripts/release-notes.mjs --github "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
           cd "$RUNNER_TEMP"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md 2>/dev/null || true
-          gh release upload "$GITHUB_REF_NAME" keelson-worker.tar.gz keelson-worker.tar.gz.sha256 keelson-worker.zip keelson-worker.zip.sha256 --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$GITHUB_REF_NAME" basewright-worker.tar.gz basewright-worker.tar.gz.sha256 basewright-worker.zip basewright-worker.zip.sha256 --repo "$GITHUB_REPOSITORY" --clobber
 
   image:
     name: publish container image
@@ -222,3 +228,11 @@ jobs:
           docker build -t "$IMAGE:$VERSION" -t "$IMAGE:latest" .
           docker push "$IMAGE:$VERSION"
           docker push "$IMAGE:latest"
+          # Publish the same image under the legacy Keelson name.
+          LEGACY_IMAGE="ghcr.io/ossmalaysia/keelson"
+          if [ "$IMAGE" != "$LEGACY_IMAGE" ]; then
+            docker tag "$IMAGE:$VERSION" "$LEGACY_IMAGE:$VERSION"
+            docker tag "$IMAGE:$VERSION" "$LEGACY_IMAGE:latest"
+            docker push "$LEGACY_IMAGE:$VERSION"
+            docker push "$LEGACY_IMAGE:latest"
+          fi

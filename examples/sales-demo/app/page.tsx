@@ -1,4 +1,4 @@
-import type { KRecord } from "@/lib/keelson";
+import type { KRecord } from "@/lib/basewright";
 import { session } from "@/lib/session";
 import { DealCard, type Move } from "./deal-card";
 import { NewDeal } from "./new-deal";
@@ -11,8 +11,8 @@ type Company = KRecord & { name: string };
 const rm = (n: number | undefined) => (n == null ? "-" : "RM " + n.toLocaleString("en-MY", { maximumFractionDigits: 0 }));
 
 export default async function Pipeline() {
-  const keelson = await session();
-  const [meta, deals, companies] = await Promise.all([keelson.meta(), keelson.list<Deal>("Deal"), keelson.list<Company>("Company")]);
+  const basewright = await session();
+  const [meta, deals, companies] = await Promise.all([basewright.meta(), basewright.list<Deal>("Deal"), basewright.list<Company>("Company")]);
   const life = meta.entities.Deal.lifecycle;
   const names = new Map(companies.map((c) => [c.id, c.name]));
   const movesFrom = (stage: string): Move[] =>
@@ -23,7 +23,7 @@ export default async function Pipeline() {
   return (
     <>
       <h1>Pipeline</h1>
-      <p className="sub">Stages, allowed moves and the weighted amount all come from the Keelson contract, and you see only what your role allows. This page holds no business rules.</p>
+      <p className="sub">Stages, allowed moves and the weighted amount all come from the Basewright contract, and you see only what your role allows. This page holds no business rules.</p>
       <div className="stats">
         <div className="stat"><b>{open.length}</b><span>Open deals</span></div>
         <div className="stat"><b>{rm(sum(open, "amount"))}</b><span>Open pipeline</span></div>

@@ -1,11 +1,12 @@
 """Run the embedded app with the official MCP Apps host in a sandboxed iframe.
 
 npm install --prefix /tmp/mcp-sdk @modelcontextprotocol/ext-apps@1.7.5 @modelcontextprotocol/sdk@1 esbuild
-python3 scripts/mcp-apps-smoke.py [path/to/keelson]
+python3 scripts/mcp-apps-smoke.py [path/to/basewright]
 Requires Playwright for Python and Chromium. Set MCP_SDK_DIR to change the npm
-prefix and KEELSON_SCREENSHOTS for optional local chat preview captures.
+prefix and BASEWRIGHT_SCREENSHOTS for optional local chat preview captures.
 """
 
+from basewright_env import basewright_env, clean_engine_environment
 import json
 import os
 import secrets
@@ -21,13 +22,13 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "target/debug/keelson"
+BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "target/debug/basewright"
 SDK = Path(os.environ.get("MCP_SDK_DIR", "/tmp/mcp-sdk")).resolve()
-OUTPUT = os.environ.get("KEELSON_SCREENSHOTS")
+OUTPUT = basewright_env("SCREENSHOTS")
 PASSWORD = secrets.token_urlsafe(24)
 
 # The surrounding chat is a local illustration. Everything inside the frame
-# comes from resources/read, with tools/call routed to a real Keelson session.
+# comes from resources/read, with tools/call routed to a real Basewright session.
 HOST = """
 import { AppBridge, PostMessageTransport, getToolUiResourceUri, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/app-bridge';
 async function call(method,params){
@@ -72,7 +73,7 @@ p{margin:0 0 22px auto;background:#efede8;padding:12px 16px;border-radius:17px;w
 iframe{border:1px solid #dedbd4;border-radius:15px;width:100%;display:block;box-sizing:border-box}
 @media(min-width:1024px){main{max-width:1230px}}
 </style><main><small>Claude-style preview  /  Local MCP Apps test</small><p></p>
-<iframe title="Keelson" sandbox="allow-scripts"></iframe></main>"""
+<iframe title="Basewright" sandbox="allow-scripts"></iframe></main>"""
 
 
 def post(api, path, data):
@@ -100,7 +101,7 @@ def workspace(browser, template):
         port = sock.getsockname()[1]
         sock.close()
         shutil.copy(ROOT / "templates" / template / "contract.yaml", Path(wd) / "contract.yaml")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("KEELSON") and k != "DATABASE_URL"}
+        env = clean_engine_environment()
         proc = subprocess.Popen(
             [BIN, "serve", "--host", "127.0.0.1", "--port", str(port)],
             cwd=wd,
@@ -699,7 +700,7 @@ with sync_playwright() as pw:
             assert ui.app_tool("refresh")["page"]=="overview"
             ui.click("Ask AI")
             ui.click("Cancel")
-            data = ui.call("workspace_read", {"path": "/meta"})["_meta"]["keelsonData"]
+            data = ui.call("workspace_read", {"path": "/meta"})["_meta"]["basewrightData"]
             if data["entities"]:
                 first = next(iter(data["entities"]))
                 ui.frame.locator("#destination").select_option("#/" + first)

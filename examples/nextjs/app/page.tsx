@@ -1,4 +1,4 @@
-import { keelson, type KRecord } from "@/lib/keelson";
+import { basewright, type KRecord } from "@/lib/basewright";
 import { moveDeal } from "./actions";
 
 type Deal = KRecord & { title: string; stage: string; company: string; amount: number; probability: number; weighted_amount: number };
@@ -8,7 +8,7 @@ const rm = (n: number) => "RM " + Math.round(n).toLocaleString("en-MY");
 
 export default async function Pipeline({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
   const { error } = await searchParams;
-  const [meta, deals, companies] = await Promise.all([keelson.meta(), keelson.list<Deal>("Deal"), keelson.list<Company>("Company")]);
+  const [meta, deals, companies] = await Promise.all([basewright.meta(), basewright.list<Deal>("Deal"), basewright.list<Company>("Company")]);
   // Stages and allowed moves come from the contract, not from this file.
   const lifecycle = meta.entities.Deal.lifecycle;
   const stages: string[] = lifecycle.states;

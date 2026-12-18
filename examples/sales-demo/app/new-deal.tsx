@@ -15,7 +15,7 @@ export function NewDeal({ companies }: Readonly<{ companies: { id: string; name:
         <label>Amount (MYR)<input name="amount" type="number" step="any" placeholder="Try -100" /></label>
         <button type="submit" className="primary" disabled={pending}>Add deal</button>
       </div>
-      {!state.ok && state.message && <div className="refusal" role="alert"><b>Refused by Keelson</b>{state.message}</div>}
+      {!state.ok && state.message && <div className="refusal" role="alert"><b>Refused by Basewright</b>{state.message}</div>}
       {state.ok && state.message && <p className="sub" style={{ margin: "8px 0 0" }}>{state.message}</p>}
     </form>
   );

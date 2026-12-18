@@ -4,7 +4,7 @@ Measured on 16 December 2026 with the `o200k_base` tokenizer in
 `js-tiktoken` 1.0.21. Each UTF-8 file was counted separately, including
 whitespace and comments.
 
-| Keelson contract | Lines | Tokens |
+| Basewright contract | Lines | Tokens |
 | --- | ---: | ---: |
 | CRM | 69 | 866 |
 | HR 0.1 | 293 | 3,613 |
@@ -19,11 +19,11 @@ increase is 1,339 tokens (33%). HR 0.2 uses 53% fewer tokens than Warehouse
 and 78% fewer than Accounting. Their features differ. These figures measure the
 context each contract takes if read in full.
 
-## Building with and without Keelson
+## Building with and without Basewright
 
 The HR contract and starter data together take 5,512 tokens. The separate
 Malay and Simplified Chinese dictionaries add 1,715 and 1,578 tokens,
-respectively, if included in the same context. Keelson
+respectively, if included in the same context. Basewright
 supplies the database, API, sign-in, permission checks, audit log, forms,
 approval inbox, calendar and summary screens.
 
@@ -46,7 +46,7 @@ The 0.1 comparison uses the contract at Git commit `70c866d`, alone and
 with `exports.example.yaml` appended to the same file.
 
 After installing `js-tiktoken@1.0.21` in a scratch directory, run this
-JavaScript there with `ROOT` set to the Keelson checkout.
+JavaScript there with `ROOT` set to the Basewright checkout.
 
 ```js
 const { readFileSync } = require('node:fs');

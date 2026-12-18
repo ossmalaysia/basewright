@@ -1,4 +1,4 @@
-// Paste into the Playwright MCP tool browser_run_code_unsafe with a Keelson server running.
+// Paste into the Playwright MCP tool browser_run_code_unsafe with a Basewright server running.
 // The API answers below are made up. No account is needed. The service worker is kept off and
 // each screen is loaded fresh (an address that differs only after # would not reload the page).
 // Writes related-<state>-<390|1280>-<light|dark>.png into OUT.

@@ -5,7 +5,7 @@ dates, and the order can change with feedback. Open an issue to tell us which
 matters most to you.
 
 The order follows one test: which common business apps can be built on
-Keelson without workarounds. We sketched six (CRM, quotation to invoice,
+Basewright without workarounds. We sketched six (CRM, quotation to invoice,
 purchase approval, inventory, leave applications, field service). All six can
 store their data today; what stops them is rules that need dates, the person
 acting, other records, or time passing.
@@ -51,7 +51,7 @@ acting, other records, or time passing.
    first form: described in the contract as a layout of blocks (header,
    boxes, table with totals, terms, images, text) that admins and AI clients
    can read and write, or as a free HTML template for the advanced case, and
-   approved like any other change; a PDF drawn by Keelson itself from a
+   approved like any other change; a PDF drawn by Basewright itself from a
    layout (no browser, on every host including the Cloudflare Worker), with
    real font metrics, a table header repeated on each page, Page N of M,
    A4/A5/Letter/80 mm receipt pages, PNG and JPEG images, and a subset of
@@ -82,7 +82,7 @@ acting, other records, or time passing.
     person sends them a welcome email with a one-time link to set their own
     password, instead of an admin passing on a temporary password by hand.
     This needs a workspace mail setting in the engine itself (Settings: which
-    connected mailbox, such as Microsoft 365, sends Keelson's own account
+    connected mailbox, such as Microsoft 365, sends Basewright's own account
     emails; off until an admin turns it on), separate from the email an app's
     contract sends. With no mailbox chosen, the admin sees the one-time link
     to copy and pass on, and a prompt to connect a mailbox. The link does not
@@ -106,18 +106,18 @@ acting, other records, or time passing.
     RFP) without a second copy; and search inside files (the text of PDF and
     Word attachments), not only their names.
 
-15. **CI/CD for apps built on Keelson.** A Keelson app is its contract, so a
+15. **CI/CD for apps built on Basewright.** A Basewright app is its contract, so a
     pipeline checks the contract, tests its rules, and delivers it to the running
     server; no app code to build and no schema migrations. Planned pieces, all
     commands any CI (or a plain local script) can run, and any AI can use:
-    - `keelson test`: business-rule tests in YAML (act as a role, create, move,
+    - `basewright test`: business-rule tests in YAML (act as a role, create, move,
       expect a value or an error) against a throwaway database.
-    - `keelson plan --to <server>`: what a contract change does to the live app
+    - `basewright plan --to <server>`: what a contract change does to the live app
       (the change report, before anyone approves it).
-    - `keelson deploy --to <server>`: propose the change; a person approves it in
+    - `basewright deploy --to <server>`: propose the change; a person approves it in
       the UI as today (optionally a dedicated deploy key approves, recorded in the
       history); rollback restores the previous version.
-    - `keelson ci init --github | --gitlab | --local`: writes a ready pipeline
+    - `basewright ci init --github | --gitlab | --local`: writes a ready pipeline
       (validate, test, plan, deploy) or a local script and pre-push hook.
 
 16. **HTTPS with automatic certificates for private addresses.** An optional
@@ -130,7 +130,7 @@ acting, other records, or time passing.
 
 17. **Signing in to more backup providers.** Sign in with Cloudflare for R2
     backups is built (see [backups](backups.md)); a provider that only offers
-    keys keeps using keys (AWS S3). Next: a public Keelson Cloudflare OAuth
+    keys keeps using keys (AWS S3). Next: a public Basewright Cloudflare OAuth
     client with a verified domain, so an install needs no client of its own;
     Google Drive and Microsoft OneDrive as backup providers with their own
     sign-in, through the same sign-in layer.
@@ -145,5 +145,5 @@ acting, other records, or time passing.
 
 ## Recently done
 
-What each release added is in the [release notes](https://keelson.ossmalaysia.com/releases)
+What each release added is in the [release notes](https://basewright.ossmalaysia.com/releases)
 (source: [`release-notes.json`](../release-notes.json)).

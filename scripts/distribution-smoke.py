@@ -1,5 +1,6 @@
 """Run the Distribution ERP workflow on disposable SQLite with a local native binary."""
 
+from basewright_env import clean_engine_environment
 import argparse
 import json
 import os
@@ -16,12 +17,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--binary", default=Path(__file__).resolve().parents[1] / "target/debug/keelson")
+parser.add_argument("--binary", default=Path(__file__).resolve().parents[1] / "target/debug/basewright")
 parser.add_argument("--template", default=str(Path(__file__).resolve().parent.parent / "templates/distribution"))
 args = parser.parse_args()
 binary = Path(args.binary).resolve()
 folder = Path(args.template).resolve()
-env = {k: v for k, v in os.environ.items() if not k.startswith("KEELSON_") and k != "DATABASE_URL"}
+env = clean_engine_environment()
 pw = secrets.token_urlsafe(24)
 
 

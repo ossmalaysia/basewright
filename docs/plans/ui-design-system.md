@@ -13,7 +13,7 @@ Status: done (steps 1–9, 2026-12-03). Keep it as the reference for the compone
 - `.table-wrap` and `.rcs` have a bottom margin; `.empty-note` is the padded empty text inside a card; `.er:empty{margin:0}`.
 Implementer: a cheaper model, working step by step (section 4). Reviewer: Opus, checking each step against this document and the gallery screenshots (section 5).
 
-The built-in screen (`ui/index.html`, see `docs/ui.md`) is generated from the contract. Every Keelson app gets the same screen, so this plan is about components, not screens of one app. It must stay vendor-neutral and generic. The rules from `docs/ui.md` still hold:
+The built-in screen (`ui/index.html`, see `docs/ui.md`) is generated from the contract. Every Basewright app gets the same screen, so this plan is about components, not screens of one app. It must stay vendor-neutral and generic. The rules from `docs/ui.md` still hold:
 
 - one file
 - plain JS
@@ -40,7 +40,7 @@ The audit was done by component type, not screen by screen. `ui/fixtures/` holds
 | File | What it is |
 |---|---|
 | `ui/fixtures/gallery.yaml` | The contract. It covers:<br>- three declared assets, none uploaded, for Build → Assets: a required image, a documents-only image and a font<br>- `Sample`: every field type (text, long text, email, phone, url, number, money, date, datetime, enum with 5 values, bool, user, ref, file, numbered, role-restricted write), computed money, date and bool values, plus `label`, `list`, `form`, `card` and `page_size: 10`<br>- `Request`: a lifecycle Draft → Submitted (in `lock_states`, an `approval` move, and an `inputs` move with a guard) → Approved → Done, ending in Done (good) or Rejected / Cancelled (bad), with `lock_terminal`, a header + lines (`RequestLine`, `part_of`), rollups, a layout document and a notify automation<br>- `Category`: 210 rows, so the ref picker shows its search box<br>- `Empty`: no rows, for the empty state<br>- nested `menu` groups (Records / Workflow, Lookups) |
-| `ui/fixtures/gallery.jsonl` | Seed for `keelson import`, made of 264 records:<br>- 23 `Sample`: one with a very long name, multi-line notes and a file; one with most values empty<br>- 8 `Request`: one per state, plus an un-numbered draft<br>- 23 lines<br>- 210 categories |
+| `ui/fixtures/gallery.jsonl` | Seed for `basewright import`, made of 264 records:<br>- 23 `Sample`: one with a very long name, multi-line notes and a file; one with most values empty<br>- 8 `Request`: one per state, plus an un-numbered draft<br>- 23 lines<br>- 210 categories |
 | `ui/fixtures/files/note.pdf` | The one attached file |
 | `ui/fixtures/capture.js` | The screenshot matrix. It is a Playwright `async (page) => {…}` function, for the Playwright MCP tool `browser_run_code_unsafe`. Set `OUT` and `PASSWORD` at its top. |
 
@@ -49,8 +49,8 @@ The audit was done by component type, not screen by screen. `ui/fixtures/` holds
 Run these from `engine/`, with `$T` a fresh temp folder (`T=$(mktemp -d)`). The import copies files into `$T/files`.
 
 ```sh
-cargo build --release -p keelson          # or use an existing target/release/keelson
-K=target/release/keelson
+cargo build --release -p basewright          # or use an existing target/release/basewright
+K=target/release/basewright
 $K validate ui/fixtures/gallery.yaml
 $K import --contract ui/fixtures/gallery.yaml --db $T/g.db --files-dir ui/fixtures/files ui/fixtures/gallery.jsonl
 # To see the first-run "Create admin account" screen, start serve now, before `user add`.
@@ -1004,11 +1004,11 @@ These are not new components; they are applied while migrating:
 5. **Behaviour stays.** URLs, API calls, `localStorage` keys and permission logic are unchanged. Any text change is listed in the commit message.
 6. **One step per commit.** Each step ends with:
    - the gallery run (5.1, the relevant screens at minimum)
-   - `cargo test -p keelson ui_` (5.3)
+   - `cargo test -p basewright ui_` (5.3)
    - the step's checklist ticked in the commit body
-7. **Keep the existing tests passing.** `crates/keelson/src/remote_setup_tests.rs` reads `index.html` and pins these (checked on this branch; `caching_tests.rs` only fetches `/` and pins nothing in the file):
+7. **Keep the existing tests passing.** `crates/basewright/src/remote_setup_tests.rs` reads `index.html` and pins these (checked on this branch; `caching_tests.rs` only fetches `/` and pins nothing in the file):
    - `ui_has_the_remote_access_page`:
-     - the texts `remotePage`, `/remote-access/login`, `Create and connect`, `Use a temporary link`, `Turn off` and (case-insensitive) "changes can only be made on the computer running keelson"
+     - the texts `remotePage`, `/remote-access/login`, `Create and connect`, `Use a temporary link`, `Turn off` and (case-insensitive) "changes can only be made on the computer running basewright"
      - the slice between `async function remotePage()` and `async function settingsPage()` must exist (both declarations in that order, with that exact text), must not contain `console.log(`, and must contain `token.value=''`
    - `remote_review_ui_and_docs`:
      - the exact code `ttl.textContent=n==='Remote'?'Remote access':`
@@ -1040,7 +1040,7 @@ These are not new components; they are applied while migrating:
 
 Write it under clearly commented sections, after the tokens. **Old classes stay** for now. Add `ui.icon`, the `ICONS` table and the `ui.*` helpers (sections 3.1–3.22), with no callers yet.
 
-- Add a hidden developer route `#/_gallery` that renders every `ui.*` component in every variant and state on one page. Show it only when `localStorage['keelson.dev']==='1'`; it is not in the menu and not in the palette. This is the component-level gallery; the contract gallery is the screen-level one.
+- Add a hidden developer route `#/_gallery` that renders every `ui.*` component in every variant and state on one page. Show it only when `localStorage['basewright.dev']==='1'`; it is not in the menu and not in the palette. This is the component-level gallery; the contract gallery is the screen-level one.
 - Checklist:
   - [ ] `#/_gallery` at 390/1440 × light/dark: every variant visible
   - [ ] every button height = `--control-h-md` on desktop and 44 on phones
@@ -1148,7 +1148,7 @@ For each screen, at 390×844 and 1440×900, light and dark:
 
 ### 5.1 Screenshot checklist (gallery)
 
-Run `ui/fixtures/capture.js` (section 0) after every step, saving into a step folder (`OUT=/tmp/keelson-ds/step-N/`). It must return `[]`. The reviewer compares step N with the "before" set (the scratch folder above) and with step N−1. Each screen is captured at 390×844 and 1440×900, in light and dark:
+Run `ui/fixtures/capture.js` (section 0) after every step, saving into a step folder (`OUT=/tmp/basewright-ds/step-N/`). It must return `[]`. The reviewer compares step N with the "before" set (the scratch folder above) and with step N−1. Each screen is captured at 390×844 and 1440×900, in light and dark:
 
 | Screen file | Shows (components) | Check |
 |---|---|---|
@@ -1209,9 +1209,9 @@ Also open `#/_gallery` (step 2 onward) at both widths and themes, and check ever
   - sort state is announced
 - **Reduced motion:** with `prefers-reduced-motion: reduce` (Playwright `emulateMedia({reducedMotion:'reduce'})`), the drawer, sheet, dialog and toast appear without animation, and skeletons do not shimmer.
 
-### 5.3 Automated checks (Rust tests, `crates/keelson/src/ui_tests.rs`)
+### 5.3 Automated checks (Rust tests, `crates/basewright/src/ui_tests.rs`)
 
-Add `mod ui_tests;` beside the existing test modules in `crates/keelson/src/main.rs`. They read `include_str!("../../../ui/index.html")`, like `remote_setup_tests.rs`, and need no server. Each test is a few lines of string and regex work (use plain `str` methods; `regex` is not a dependency of `crates/keelson`, do not add one for this). Add each test in the step named; tests that cannot pass yet are added `#[ignore]` with a note and un-ignored in that step.
+Add `mod ui_tests;` beside the existing test modules in `crates/basewright/src/main.rs`. They read `include_str!("../../../ui/index.html")`, like `remote_setup_tests.rs`, and need no server. Each test is a few lines of string and regex work (use plain `str` methods; `regex` is not a dependency of `crates/basewright`, do not add one for this). Add each test in the step named; tests that cannot pass yet are added `#[ignore]` with a note and un-ignored in that step.
 
 | Test | Added | Asserts |
 |---|---|---|
@@ -1225,7 +1225,7 @@ Add `mod ui_tests;` beside the existing test modules in `crates/keelson/src/main
 | `ui_no_unicode_icons` | 6 | None of `☰ « » ⌕ ▾ ▸ ▲ ▼` (and their `\u`/`&#` escapes) appear in the file. `›` and `×` are allowed as text characters only in the `cardOf()` quantity line. |
 | `ui_classes_exist` | 9 | Every class name set in JS (`className:'…'`, `classList.add('…')`, `ui.*` helpers' class strings) appears as a selector in the CSS. Every class selector in the CSS is used somewhere, so there are no dead rules such as `.stage .mv`. |
 | `ui_no_literal_sizes` | 9 | Outside the token block and outside `@media (…)` conditions: no `\b\d+px\b` except `0px` and `1px`, no `\d+ms` and no `\d+s` in `transition`/`animation`, and no `z-index:` other than `var(--z-…)` or `1`. |
-| `gallery_contract_is_valid` | 1 | Loads `ui/fixtures/gallery.yaml` through the same path as `keelson validate` and expects no errors. It also imports `gallery.jsonl` into a temp SQLite database and expects 264 records, so the fixture never rots. Use the helpers in the existing import tests. |
+| `gallery_contract_is_valid` | 1 | Loads `ui/fixtures/gallery.yaml` through the same path as `basewright validate` and expects no errors. It also imports `gallery.jsonl` into a temp SQLite database and expects 264 records, so the fixture never rots. Use the helpers in the existing import tests. |
 
 Do not add a pixel-diff test; the screenshot comparison stays a review step. A structural browser test (headless Chrome loading the gallery and asserting no `[style]` attributes in the live DOM, no `role=dialog` without `aria-labelledby`, and equal `offsetHeight` for `.input` / `.select` / `.btn` in a form row) is worth adding later with Playwright in CI. It is out of scope here, because the repository has no browser in CI.
 
@@ -1234,7 +1234,7 @@ Do not add a pixel-diff test; the screenshot comparison stays a review step. A s
 For each step's commit:
 
 1. Read the diff against this plan section by section.
-2. Run the tests: `cargo test -p keelson ui_`.
+2. Run the tests: `cargo test -p basewright ui_`.
 3. Run the gallery and compare the step's screens with the previous step.
 4. Check the 4.3 checklist on two random screens with the keyboard.
 

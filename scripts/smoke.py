@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
 """End-to-end smoke test: starts a real server in a temp dir and drives the
-REST API and the MCP endpoint. Usage: python3 scripts/smoke.py [path/to/keelson]"""
+REST API and the MCP endpoint. Usage: python3 scripts/smoke.py [path/to/basewright]"""
+from basewright_env import basewright_env
 import json, os, subprocess, sys, tempfile, time, urllib.request, urllib.error
 
-os.environ["KEELSON_MAX_UPLOAD_MB"] = "1"  # small, so the request size limit can be tested
-BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug/keelson")
-PORT = int(os.environ.get("KEELSON_SMOKE_PORT", "8931"))
+os.environ["BASEWRIGHT_MAX_UPLOAD_MB"] = "1"  # small, so the request size limit can be tested
+BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug/basewright")
+PORT = int(basewright_env("SMOKE_PORT", "8931"))
 BASE = f"http://127.0.0.1:{PORT}"
-d = tempfile.mkdtemp(prefix="keelson-smoke-")
-CONTRACT, DB = os.path.join(d, "contract.yaml"), os.path.join(d, "keelson.db")
+d = tempfile.mkdtemp(prefix="basewright-smoke-")
+CONTRACT, DB = os.path.join(d, "contract.yaml"), os.path.join(d, "basewright.db")
 passed = 0
 
-# Set KEELSON_TEST_POSTGRES=postgres://user@host:port to run every check against
+# Set BASEWRIGHT_TEST_POSTGRES=postgres://user@host:port to run every check against
 # PostgreSQL instead of SQLite. Each workspace in this test gets its own database.
-PG = os.environ.get("KEELSON_TEST_POSTGRES", "").rstrip("/")
+PG = basewright_env("TEST_POSTGRES", "").rstrip("/")
 _pg_made = {}
 def dbargs(name, sqlite_file):
     if not PG:
         return ["--db", sqlite_file]
     if name not in _pg_made:
-        dbname = f"keelson_smoke_{name}_{os.getpid()}"
+        dbname = f"basewright_smoke_{name}_{os.getpid()}"
         subprocess.run(["psql", f"{PG}/postgres", "-q", "-c", f"CREATE DATABASE {dbname}"], check=True, capture_output=True)
         _pg_made[name] = f"{PG}/{dbname}?sslmode=disable"
     return ["--database-url", _pg_made[name]]
@@ -83,7 +84,7 @@ def cli(*args):
 import atexit
 atexit.register(lambda: srv.kill())
 # no Wrangler on this test server, whatever the machine has
-os.environ["KEELSON_WRANGLER"] = os.path.join(d, "no-wrangler")
+os.environ["BASEWRIGHT_WRANGLER"] = os.path.join(d, "no-wrangler")
 # a stand-in for the `claude` command, so a digital employee's task can run here
 FAKE_CLAUDE = os.path.join(d, "claude")
 open(FAKE_CLAUDE, "w").write("""#!/bin/sh
@@ -92,7 +93,7 @@ cat > /dev/null
 echo '{"type":"result","is_error":false,"result":"Counted the companies.","session_id":"s-1","total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":2}}'
 """)
 os.chmod(FAKE_CLAUDE, 0o700)
-os.environ["KEELSON_CLAUDE_BIN"] = FAKE_CLAUDE
+os.environ["BASEWRIGHT_CLAUDE_BIN"] = FAKE_CLAUDE
 srv = subprocess.Popen([BIN, "serve", "--contract", CONTRACT, *dbargs("main", DB), "--port", str(PORT)], stdout=subprocess.DEVNULL)
 for _ in range(50):
     try:
@@ -114,7 +115,7 @@ c, r = http("POST", "/api/v1/auth/setup", {"name": "mallory", "password": "anoth
 c, r = http("GET", "/api/v1/whoami"); check("admin session", c == 200 and r["actor"] == "jazz" and r["scope"] == "owner")
 c, r = http("POST", "/api/v1/auth/login", {"name": "jazz", "password": "wrong password!"}, anon=True); check("wrong password refused", c == 401)
 st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"})
-check("login gives a session", st == 200 and "keelson_session=" in hd.get("set-cookie", ""))
+check("login gives a session", st == 200 and "basewright_session=" in hd.get("set-cookie", ""))
 
 # --- setup mode: gallery, start from EMPTY workspace
 c, r = http("GET", "/api/v1/meta"); check("setup mode", c == 200 and r.get("setup") is True)
@@ -225,17 +226,17 @@ c, r = mcp("tools/list", key=use_key); names = {t["name"] for t in r["result"]["
 check("use scope hides build tools", "propose_change" not in names and "create_record" in names)
 c, r = mcp("tools/call", {"name": "propose_change", "arguments": {"contract": smaller, "summary": "x"}}, key=use_key); check("use key cannot call build tool", "error" in r)
 c, r = mcp("initialize", {"protocolVersion": "2025-06-18"}, key=use_key)
-check("mcp advertises guides as resources and prompts", "resources" in r["result"]["capabilities"] and "prompts" in r["result"]["capabilities"] and "keelson://app/guide" in r["result"]["instructions"], str(r))
+check("mcp advertises guides as resources and prompts", "resources" in r["result"]["capabilities"] and "prompts" in r["result"]["capabilities"] and "basewright://app/guide" in r["result"]["instructions"], str(r))
 c, r = mcp("resources/list", key=use_key); resources = r["result"]["resources"]
-check("use scope lists the app guide and interactive workspace", len(resources) == 2 and resources[0]["uri"] == "keelson://app/guide" and resources[1]["mimeType"] == "text/html;profile=mcp-app", str(r))
+check("use scope lists the app guide and interactive workspace", len(resources) == 2 and resources[0]["uri"] == "basewright://app/guide" and resources[1]["mimeType"] == "text/html;profile=mcp-app", str(r))
 c, r = mcp("resources/read", {"uri": resources[1]["uri"]}, key=use_key)
 check("MCP Apps workspace", c == 200 and "ui/initialize" in r["result"]["contents"][0]["text"])
-c, r = mcp("resources/read", {"uri": "keelson://skills/port"}, key=use_key); check("use scope cannot read the port guide", r.get("error", {}).get("code") == -32002, str(r))
-c, r = mcp("resources/read", {"uri": "keelson://app/guide"}, key=use_key); check("the app guide is made from the live contract", "### Deal (`Deal`)" in r["result"]["contents"][0]["text"], str(r)[:500])
+c, r = mcp("resources/read", {"uri": "basewright://skills/port"}, key=use_key); check("use scope cannot read the port guide", r.get("error", {}).get("code") == -32002, str(r))
+c, r = mcp("resources/read", {"uri": "basewright://app/guide"}, key=use_key); check("the app guide is made from the live contract", "### Deal (`Deal`)" in r["result"]["contents"][0]["text"], str(r)[:500])
 check("the app guide helps turn on notifications", "## Notifications on a new device" in r["result"]["contents"][0]["text"])
-c, r = mcp("resources/read", {"uri": "keelson://skills/keelson"}, key=build_key); check("build scope reads the build guide", r["result"]["contents"][0]["text"].startswith("# Building with Keelson"))
+c, r = mcp("resources/read", {"uri": "basewright://skills/basewright"}, key=build_key); check("build scope reads the build guide", r["result"]["contents"][0]["text"].startswith("# Building with Basewright"))
 c, r = mcp("prompts/get", {"name": "port-an-app", "arguments": {"source": "an old CRM on PostgreSQL"}}, key=build_key)
-check("mcp prompt carries the port guide", r["result"]["messages"][1]["content"]["resource"]["uri"] == "keelson://skills/port", str(r)[:500])
+check("mcp prompt carries the port guide", r["result"]["messages"][1]["content"]["resource"]["uri"] == "basewright://skills/port", str(r)[:500])
 c, r = http("GET", "/api/v1/contract", key=use_key); check("use key cannot read contract", c == 403)
 err, chg3 = tool("propose_change", {"contract": smaller, "summary": "AI proposes dropping website"}, key=build_key); check("build key proposes", not err)
 c, r = http("POST", f"/api/v1/changes/{chg3['id']}/approve", {}, key=build_key); check("build key cannot approve", c == 403)
@@ -336,16 +337,16 @@ launcher = next(x for x in r["result"]["tools"] if x["name"] == "open_workspace"
 check("OAuth publishes both workspace links", launcher["_meta"]["ui"]["resourceUri"] == launcher["_meta"]["ui/resourceUri"] == ui_uri)
 c, r = mcp("tools/call", {"name":"open_workspace","arguments":{"page":"overview"}}, key=t["access_token"])
 check("OAuth requests the overview", r["result"]["structuredContent"]["workspace"] is True)
-check("OAuth workspace follows chat by default", r["result"]["_meta"]["keelson"]["theme"] == "host")
+check("OAuth workspace follows chat by default", r["result"]["_meta"]["basewright"]["theme"] == "host")
 for choice in ("dark", "light", "host"):
     c, r = mcp("tools/call", {"name":"workspace_theme","arguments":{"theme":choice}}, key=t["access_token"])
-    check(f"OAuth saves {choice} appearance", r["result"]["_meta"]["keelsonData"]["theme"] == choice)
+    check(f"OAuth saves {choice} appearance", r["result"]["_meta"]["basewrightData"]["theme"] == choice)
     c, r = mcp("tools/call", {"name":"open_workspace","arguments":{}}, key=t["access_token"])
-    check(f"Fresh OAuth workspace restores {choice}", r["result"]["_meta"]["keelson"]["theme"] == choice)
+    check(f"Fresh OAuth workspace restores {choice}", r["result"]["_meta"]["basewright"]["theme"] == choice)
 c, r = mcp("resources/read", {"uri": ui_uri}, key=t["access_token"])
 check("OAuth reads the linked MCP App", c == 200 and r["result"]["contents"][0]["mimeType"] == "text/html;profile=mcp-app")
 c, r = mcp("tools/call", {"name":"workspace_read","arguments":{"path":"/meta"}}, key=t["access_token"])
-check("OAuth can load workspace metadata", "Company" in r["result"]["_meta"]["keelsonData"]["entities"])
+check("OAuth can load workspace metadata", "Company" in r["result"]["_meta"]["basewrightData"]["entities"])
 c, r = http("GET", "/api/v1/performance?window=1h&sort=name")
 labels = {row["label"] for row in r["calls"]}
 check("Workspace discovery timings", {"MCP initialize (Apps)", "MCP tools/list", "MCP workspace resource", "MCP open_workspace", "MCP workspace_read"} <= labels, labels)
@@ -411,7 +412,7 @@ srv.terminate()
 srv.wait(timeout=10)
 
 # --- a fresh server reached from outside (tunnel) cannot be claimed without the console code
-d2 = tempfile.mkdtemp(prefix="keelson-smoke-")
+d2 = tempfile.mkdtemp(prefix="basewright-smoke-")
 srv = subprocess.Popen([BIN, "serve", "--contract", os.path.join(d2, "c.yaml"), *dbargs("fresh", os.path.join(d2, "k.db")), "--port", str(PORT)], stdout=subprocess.PIPE, text=True)
 setup_code = ""
 for _ in range(5):
@@ -428,7 +429,7 @@ for _ in range(50):
         time.sleep(0.1)
 st, h, body = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "mallory", "password": MALLORY_PW}), FOREIGN_PAGE)
 check("a web page on another site cannot claim a fresh local server", st == 403 and json.loads(raw("GET", AUTH_STATE)[2])["claimed"] is False)
-REMOTE = {"Content-Type": "application/json", "Host": "keelson.example.com", "X-Forwarded-For": "203.0.113.9", "X-Forwarded-Proto": "https"}
+REMOTE = {"Content-Type": "application/json", "Host": "basewright.example.com", "X-Forwarded-For": "203.0.113.9", "X-Forwarded-Proto": "https"}
 st, h, body = raw("GET", AUTH_STATE, headers=REMOTE); check("remote visitor is told a setup code is needed", json.loads(body)["setup_code_required"] is True)
 st, h, body = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "mallory", "password": MALLORY_PW}), REMOTE); check("stranger cannot claim a public server", st == 403)
 st, h, body = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "mallory", "password": MALLORY_PW, "setup_code": "AAAA-BBBB"}), REMOTE); check("wrong setup code refused", st == 403)
@@ -447,7 +448,7 @@ def start(args, **kw):
         except Exception:
             time.sleep(0.1)
     return pr
-dev_dir = tempfile.mkdtemp(prefix="keelson-dev-")
+dev_dir = tempfile.mkdtemp(prefix="basewright-dev-")
 srv = start(["dev", "--port", str(PORT), *(dbargs("dev", "") if PG else [])], cwd=dev_dir)
 DEVC = os.path.join(dev_dir, "contract.yaml")
 st, h, body = raw("GET", "/api/v1/meta"); check("dev: local request needs no sign-in", st == 200 and json.loads(body)["entities"] == {})
@@ -471,7 +472,7 @@ st2, h, body2 = raw("POST", "/api/v1/records/Company", json.dumps({"name": "U2",
 check("unique field refuses a duplicate, using its label", st == 201 and st2 == 422 and json.loads(body2)["error"]["code"] == "not_unique" and "Registration number" in json.loads(body2)["error"]["message"], body2)
 st, h, body = raw("PATCH", f"/api/v1/records/Company/{u1['id']}", json.dumps({"name": "U1 renamed"}), J); check("a record does not clash with itself", st == 200, body)
 # --- totals across child records (rollups) and locking of final records
-QUOTE = """keelson: 1
+QUOTE = """basewright: 1
 app: { name: quotes, title: Quotes }
 entities:
   Quotation:
@@ -546,7 +547,7 @@ check("batch: one failure saves nothing", c == 422 and r["error"]["operation"] =
 bad = os.path.join(dev_dir, "bad-rollup.yaml"); open(bad, "w").write(QUOTE.replace("via: quotation, op: sum", "via: description, op: sum"))
 r = cli("validate", bad); check("rollup through a non-ref field is rejected", r.returncode == 1 and "must be a ref field" in r.stderr, r.stderr)
 # --- kept totals: a rollup with store: true is a running balance with a floor
-KEPT = """keelson: 1
+KEPT = """basewright: 1
 app: { name: stock, title: Stock }
 entities:
   Bin:
@@ -570,7 +571,7 @@ c, r = dj("DELETE", f"/api/v1/records/Move/{m1['id']}"); c, r = dj("GET", KB); c
 bad = os.path.join(dev_dir, "bad-kept.yaml"); open(bad, "w").write(KEPT.replace("op: count, store: true", "op: max, field: qty, store: true"))
 r = cli("validate", bad); check("kept total: only sum and count can be kept", r.returncode == 1 and "can be kept" in r.stderr, r.stderr)
 # --- locked stages: an issued record takes its moves and nothing else
-LOCKS = """keelson: 1
+LOCKS = """basewright: 1
 app: { name: billing, title: Billing }
 entities:
   Invoice:
@@ -612,7 +613,7 @@ c, r = dj("POST", "/api/v1/batch", {"operations": [
     {"method": "PATCH", "path": "/api/v1/records/Invoice/$i.id", "body": {"status": "Issued"}}]})
 check("batch: lines whose rule reads their draft header, then the header issued, in one step", c == 200 and r["results"][2]["body"]["issued_total"] == 70, str(r))
 # --- an automation that adds lines: a new count lists every stocked bin in its zone
-LINES = """keelson: 1
+LINES = """basewright: 1
 app: { name: counts, title: Counts }
 roles:
   ops_bot: { title: Automations }
@@ -730,7 +731,7 @@ check("warehouse: the ledger has the receipt, both transfer legs and the actual 
 c, r = warehouse("GET", f"BinStock/{face_stock}")
 check("warehouse: the pick releases the reservation and deducts stock once", r["on_hand"] == 2 and r["reserved"] == 0, str(r))
 # --- reading values through a link (lookups)
-LOOK = """keelson: 1
+LOOK = """basewright: 1
 app: { name: orders, title: Orders }
 entities:
   Customer:
@@ -783,7 +784,7 @@ c, r = dj("GET", "/api/v1/records/Order?labels=1"); check("label: an order is na
 bad = os.path.join(dev_dir, "bad-lookup.yaml"); open(bad, "w").write(LOOK.replace("customer.credit_limit", "customer.credt_limit"))
 r = cli("validate", bad); check("lookup to a field that does not exist is rejected", r.returncode == 1 and "`credt_limit` is not a field of Customer" in r.stderr, r.stderr)
 # --- patterns in rules
-PAT = """keelson: 1
+PAT = """basewright: 1
 app: { name: patterns, title: Patterns }
 entities:
   Company:
@@ -827,25 +828,25 @@ raw("GET", "/api/v1/meta")
 srv.terminate()
 srv.wait(timeout=10)
 
-r = cli("claude-skill", dev_dir); check("claude skill installed into a project", r.returncode == 0 and "keelson propose" in open(os.path.join(dev_dir, ".claude/skills/keelson/SKILL.md")).read())
+r = cli("claude-skill", dev_dir); check("claude skill installed into a project", r.returncode == 0 and "basewright propose" in open(os.path.join(dev_dir, ".claude/skills/basewright/SKILL.md")).read())
 open(os.path.join(dev_dir, "AGENTS.md"), "w").write("# Mine\n\nKeep this.\n")
 r = cli("skills", "install", dev_dir); r2 = cli("skills", "install", "--for", "agents", dev_dir); agents = open(os.path.join(dev_dir, "AGENTS.md")).read()
-check("skills install: every tool, one marked section, the user's text kept", r.returncode == 0 and r2.returncode == 0 and agents.startswith("# Mine\n\nKeep this.\n") and agents.count("<!-- keelson:begin") == 1
-      and all(os.path.exists(os.path.join(dev_dir, f)) for f in ["GEMINI.md", ".keelson/guides/port.md", ".claude/skills/keelson-port/SKILL.md", ".cursor/rules/keelson.mdc"]), r.stdout + r.stderr)
-r = cli("skills", "print", "port"); check("skills print", r.returncode == 0 and r.stdout.startswith("# Port an existing app onto Keelson"), r.stderr)
+check("skills install: every tool, one marked section, the user's text kept", r.returncode == 0 and r2.returncode == 0 and agents.startswith("# Mine\n\nKeep this.\n") and agents.count("<!-- basewright:begin") == 1
+      and all(os.path.exists(os.path.join(dev_dir, f)) for f in ["GEMINI.md", ".basewright/guides/port.md", ".claude/skills/basewright-port/SKILL.md", ".cursor/rules/basewright.mdc"]), r.stdout + r.stderr)
+r = cli("skills", "print", "port"); check("skills print", r.returncode == 0 and r.stdout.startswith("# Port an existing app onto Basewright"), r.stderr)
 # "production": the first server's workspace (admin jazz, live CRM contract, key builder-ai)
 srv = start(["serve", "--contract", CONTRACT, *dbargs("main", DB), "--port", str(PORT)])
 pulled = os.path.join(dev_dir, "pulled.yaml")
-r = cli("pull", "--url", BASE, "--key", build_key, "--contract", pulled); check("keelson pull fetches the live contract", r.returncode == 0 and "Deal" in open(pulled).read(), r.stderr)
+r = cli("pull", "--url", BASE, "--key", build_key, "--contract", pulled); check("basewright pull fetches the live contract", r.returncode == 0 and "Deal" in open(pulled).read(), r.stderr)
 r = cli("pull", "--url", BASE, "--key", build_key, "--contract", pulled); check("pull does not overwrite without --force", r.returncode == 1)
 r = cli("diff", "--url", BASE, "--key", build_key, "--contract", DEVC)
-check("keelson diff against production", r.returncode == 0 and "Add field Deal.source (enum)" in r.stdout, r.stdout + r.stderr)
+check("basewright diff against production", r.returncode == 0 and "Add field Deal.source (enum)" in r.stdout, r.stdout + r.stderr)
 r = cli("propose", "--url", BASE, "--key", build_key, "--contract", DEVC)
 check("propose needs a summary", r.returncode == 2)
 r = cli("propose", "--url", BASE, "--key", "kl_wrong", "--contract", DEVC, "--summary", "x")
 check("propose with a bad key fails clearly", r.returncode == 1 and "401" in r.stderr)
 r = cli("propose", "--url", BASE, "--key", build_key, "--contract", DEVC, "--summary", "Track deal source")
-check("keelson propose to production", r.returncode == 0 and "waiting for an admin" in r.stdout, r.stdout + r.stderr)
+check("basewright propose to production", r.returncode == 0 and "waiting for an admin" in r.stdout, r.stdout + r.stderr)
 st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"})
 cookie = hd["set-cookie"].split(";")[0]
 c, lst = http("GET", "/api/v1/changes"); pend = [x for x in lst["items"] if x["status"] == "proposed" and x["summary"] == "Track deal source"]
@@ -1038,7 +1039,7 @@ try:
     too_large = st == 413 and json.loads(text)["error"]["code"] == "too_large"
 except (ConnectionError, OSError):
     too_large = True  # server answered 413 and closed before the client finished sending
-check("a request over KEELSON_MAX_UPLOAD_MB -> 413", too_large)
+check("a request over BASEWRIGHT_MAX_UPLOAD_MB -> 413", too_large)
 c, r = http("DELETE", f"{DEALS}/{fd['id']}", session=mei); check("deleting the record works", c == 200)
 check("and its file is no longer downloadable", download(mei, up2["id"])[0] == 404)
 
@@ -1073,7 +1074,7 @@ st2, _, _ = raw("GET", f"/api/v1/documents/Deal/{d['id']}/offer", None, {"Cookie
 c, data = http("GET", f"/api/v1/documents/Deal/{d['id']}/offer?format=json", session=mei)
 check("documents: a draft with a banner, the logo inside, no cost, no scripts; 404 for someone who cannot read the deal",
       st == 200 and "DRAFT" in text and "data:image/png;base64," in text and "cost" not in data["record"] and "margin" not in data["record"] and "default-src 'none'" in hd.get("content-security-policy", "") and st2 == 404, f"{st} {st2} {text[:300]}")
-# --- the same offer as a layout of blocks, drawn as a PDF by Keelson itself
+# --- the same offer as a layout of blocks, drawn as a PDF by Basewright itself
 c, r = http("POST", "/api/v1/changes/validate", {"contract": DOCS.replace('"Amount: RM {amount|money}"', '"Cost: {cost}"')})
 check("a customer layout that shows cost is refused", c == 422 and "`cost` is not shown to a customer" in r["error"]["message"], str(r))
 LOGO_VIA = DOCS.replace("header: { logo: logo,", "header: { logo: { field: company.logo, asset: logo },", 1)
@@ -1086,16 +1087,16 @@ st, hd, text = raw("GET", f"/api/v1/documents/Deal/{d['id']}/sheet", None, {"Coo
 check("layout: a draft served as HTML", st == 200 and "OFFER" in text and "DRAFT" in text and "Amount: RM" in text, f"{st} {text[:300]}")
 check("layout: a QR code block drawn as inline SVG", text.count("<svg") == 1 and "crispEdges" in text, text[:300])
 c, r = http("POST", "/api/v1/changes/validate", {"contract": DOCS.replace("kind: qr, width: 18mm", "kind: aztec")})
-check("a barcode block names a kind Keelson draws", c == 422 and "must be one of code128, ean13, qr" in r["error"]["message"], str(r))
+check("a barcode block names a kind Basewright draws", c == 422 and "must be one of code128, ean13, qr" in r["error"]["message"], str(r))
 req = urllib.request.Request(f"{BASE}/api/v1/documents/Deal/{d['id']}/sheet?format=pdf", headers={"Cookie": mei})
 with urllib.request.urlopen(req, timeout=30) as resp:
     pdf, ph = resp.read(), {k.lower(): v for k, v in resp.headers.items()}
-check("layout: a PDF made by Keelson (valid, small, inline, framed only by Keelson)",
+check("layout: a PDF made by Basewright (valid, small, inline, framed only by Basewright)",
       pdf.startswith(b"%PDF-") and pdf.rstrip().endswith(b"%%EOF") and len(pdf) < 60_000 and ph.get("content-type") == "application/pdf"
       and ph.get("content-disposition", "").startswith("inline") and "frame-ancestors 'self'" in ph.get("content-security-policy", ""), f"{len(pdf)} {ph}")
-check("layout: what the PDF could not draw is reported (the smoke logo is not a real PNG)", "logo" in ph.get("keelson-warnings", ""), str(ph))
+check("layout: what the PDF could not draw is reported (the smoke logo is not a real PNG)", "logo" in ph.get("basewright-warnings", ""), str(ph))
 st, hd, text = raw("GET", f"/api/v1/documents/Deal/{d['id']}/offer?format=pdf", None, {"Cookie": mei})
-check("a template document has no PDF from Keelson (415)", st == 415 and "pdf_not_available" in text, f"{st} {text[:200]}")
+check("a template document has no PDF from Basewright (415)", st == 415 and "pdf_not_available" in text, f"{st} {text[:200]}")
 st, hd, text = raw("PUT", "/api/v1/assets/font", b"\x89PNG\r\n\x1a\nsmoke", {"Cookie": cookie, "X-Filename": "font.ttf", "Content-Type": "font/ttf"})
 check("a font asset must really be a font", st == 422 and "TrueType" in text, f"{st} {text[:200]}")
 err, r = tool("list_assets"); check("mcp lists assets (read only)", not err and r["items"][0]["name"] == "logo" and r["items"][0]["used_by"] == ["Deal.offer", "Deal.sheet"], str(r))
@@ -1140,7 +1141,7 @@ st, _, text = raw("GET", f"{notice_docs}/notice", None, {"Cookie": cookie})
 check("the published template supplies the layout", st == 200 and "Saved notice: Bring a notebook" in text and "Fallback notice:" not in text, f"{st} {text[:300]}")
 
 if not PG:
-    bk = os.path.join(tempfile.mkdtemp(prefix="keelson-bk-"), "backup")
+    bk = os.path.join(tempfile.mkdtemp(prefix="basewright-bk-"), "backup")
     r = cli("backup", "--out", bk, "--db", DB, "--contract", CONTRACT)
     check("backup copies the files folder", r.returncode == 0 and os.path.isdir(os.path.join(bk, "files")) and len(os.listdir(os.path.join(bk, "files"))) >= 1, r.stderr)
 
@@ -1148,13 +1149,13 @@ if PG:
     # --- PostgreSQL only: the database holds the app, so the server needs no disk of its own
     srv.terminate()
     srv.wait(timeout=10)
-    empty_dir = tempfile.mkdtemp(prefix="keelson-nodisk-")
+    empty_dir = tempfile.mkdtemp(prefix="basewright-nodisk-")
     srv = start(["serve", "--contract", os.path.join(empty_dir, "contract.yaml"), *dbargs("main", DB), "--port", str(PORT)])
     st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"}); cookie = hd["set-cookie"].split(";")[0]
     c, r = http("GET", "/api/v1/meta"); check("postgres: a server with an empty disk comes back with its app", c == 200 and "Deal" in r["entities"] and "roles" in r)
     c, r = http("GET", "/api/v1/records/Company"); check("postgres: and its data", c == 200 and len(r["items"]) > 0)
     # a second instance on the same database follows a change approved on the first
-    second_dir = tempfile.mkdtemp(prefix="keelson-second-")
+    second_dir = tempfile.mkdtemp(prefix="basewright-second-")
     second = subprocess.Popen([BIN, "serve", "--contract", os.path.join(second_dir, "contract.yaml"), *dbargs("main", DB), "--port", str(PORT + 1)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     atexit.register(lambda: second.kill())
     def second_get(path):
@@ -1174,9 +1175,9 @@ if PG:
     after = second_get("/api/v1/meta")
     check("postgres: a second instance shares sessions and follows an approved change", "region" not in before["entities"]["Deal"]["fields"] and "region" in after["entities"]["Deal"]["fields"], str(after)[:200])
     second.terminate()
-# --- moving an existing app onto Keelson: inspect, import through a map, verify, export, import again (CLI only)
+# --- moving an existing app onto Basewright: inspect, import through a map, verify, export, import again (CLI only)
 import sqlite3 as _sq
-mig = tempfile.mkdtemp(prefix="keelson-migrate-")
+mig = tempfile.mkdtemp(prefix="basewright-migrate-")
 legacy = os.path.join(mig, "legacy.db")
 _c = _sq.connect(legacy)
 _c.executescript("""
@@ -1230,7 +1231,7 @@ write_map("voided = 0")
 legacy_bytes = open(legacy, "rb").read()
 r = cli("source", "inspect", legacy, "--json")
 check("source inspect: tables, keys and links of the old app as JSON", r.returncode == 0 and any(t["name"] == "bills" and t["foreign_keys"][0]["table"] == "clients" for t in json.loads(r.stdout)["tables"]), r.stderr)
-mig_db = dbargs("migrate", os.path.join(mig, "keelson.db"))
+mig_db = dbargs("migrate", os.path.join(mig, "basewright.db"))
 base = ["--contract", mig_contract, *mig_db, "--map", mig_map]
 r = cli("import", "--from", legacy, *base, "--dry-run", "--json")
 out = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
@@ -1251,7 +1252,7 @@ out_dir = os.path.join(mig, "export")
 r = cli("export", "--contract", mig_contract, *mig_db, "--out", out_dir, "--json")
 check("export: every record in the import format", r.returncode == 0 and json.loads(r.stdout)["records"] == 4, r.stdout + r.stderr)
 fresh = os.path.join(mig, "fresh"); os.makedirs(fresh)
-fresh_db = dbargs("migrate_fresh", os.path.join(fresh, "keelson.db"))
+fresh_db = dbargs("migrate_fresh", os.path.join(fresh, "basewright.db"))
 r = cli("import", os.path.join(out_dir, "records.jsonl"), "--files-dir", os.path.join(out_dir, "files"), "--contract", mig_contract, *fresh_db)
 check("an export imports again unchanged", r.returncode == 0, r.stderr)
 r = cli("import", "--verify", "--from", legacy, "--contract", mig_contract, *fresh_db, "--map", mig_map)
@@ -1272,7 +1273,7 @@ check("verify against data that differs: FAIL, exit code 1", r.returncode == 1 a
 # Reusable contract capabilities on a fresh authenticated server.
 srv.terminate()
 srv.wait(timeout=10)
-with tempfile.TemporaryDirectory(prefix="keelson-core-") as scratch:
+with tempfile.TemporaryDirectory(prefix="basewright-core-") as scratch:
     import base64, hashlib, io, shutil, zipfile
     from urllib.parse import quote
     fixture = os.path.join(scratch, "contract.yaml")

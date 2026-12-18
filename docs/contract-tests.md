@@ -31,7 +31,7 @@ cases:
 
 ### `given`: the records that exist first
 
-Records by entity, loaded as `keelson import` loads them: as written, with no
+Records by entity, loaded as `basewright import` loads them: as written, with no
 rules, defaults or automations. `id` is the case's own name for the record
 (`c1`), used in links (`customer: c1`) and in `expect`. Computed fields kept
 with the record (`index: true`) are worked out after loading.
@@ -116,7 +116,7 @@ When several actions run views, `expect.view` checks the last view action.
 ## Running them
 
 ```
-keelson test [files or folders] [--contract contract.yaml] [--json]
+basewright test [files or folders] [--contract contract.yaml] [--json]
 ```
 
 With no files, the `tests` folder beside the contract. Prints each case:
@@ -135,7 +135,7 @@ and exits 1 when any case fails. `--json` prints
 
 **It never touches the app's data.** Each case gets a new, empty SQLite
 database in memory (the host's scratch factory; the runner refuses one that is
-not empty), and is given no file store; `keelson test` opens no database at
+not empty), and is given no file store; `basewright test` opens no database at
 all (no `--db`, no `DATABASE_URL`). Notifications and pushes are rows in that
 scratch database, never delivered; no connector pulls and no outside service
 is called. When the case ends the database is dropped, and the thread's time,
@@ -153,9 +153,9 @@ The server keeps cases with each contract version (`_contract_versions.cases`):
 
 - When the server starts, cases in `tests/*.yaml` beside the contract join
   the kept ones (a case of the same name is replaced).
-- `keelson pull` writes to `tests/server.yaml` the kept cases that no other
+- `basewright pull` writes to `tests/server.yaml` the kept cases that no other
   file in `tests/` has (a local file's case of the same name stays as it is);
-  `keelson propose` and `diff` send the cases in `tests/` with the contract.
+  `basewright propose` and `diff` send the cases in `tests/` with the contract.
   A name may appear only once across the files, and once in a change.
 - A proposed change runs its cases (or, if it brings none, the kept ones) on
   the proposed contract; the report has `tests: {passed, failed, results}` and,
@@ -185,7 +185,7 @@ MCP: `list_tests`, `get_test`, `run_tests` (build); `save_test`,
 ## The dry run
 
 ```
-keelson automation try <name> <record id> [--contract contract.yaml] [--db ...] [--json]
+basewright automation try <name> <record id> [--contract contract.yaml] [--db ...] [--json]
 POST /api/v1/automations/{name}/try   { "record": "<id>", "contract": "<YAML, optional>" }
 MCP try_automation
 ```

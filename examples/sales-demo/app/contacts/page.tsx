@@ -1,4 +1,4 @@
-import type { KRecord } from "@/lib/keelson";
+import type { KRecord } from "@/lib/basewright";
 import { session } from "@/lib/session";
 import { formFields } from "@/lib/form-fields";
 import { RecordForm } from "../record-form";
@@ -8,8 +8,8 @@ type Contact = KRecord & { name: string; email?: string; phone?: string; company
 type Company = KRecord & { name: string };
 
 export default async function Contacts() {
-  const keelson = await session();
-  const [meta, contacts, companies] = await Promise.all([keelson.meta(), keelson.list<Contact>("Contact"), keelson.list<Company>("Company")]);
+  const basewright = await session();
+  const [meta, contacts, companies] = await Promise.all([basewright.meta(), basewright.list<Contact>("Contact"), basewright.list<Company>("Company")]);
   const names = new Map(companies.map((c) => [c.id, c.name]));
   return (
     <>

@@ -1,4 +1,4 @@
-import type { KRecord } from "@/lib/keelson";
+import type { KRecord } from "@/lib/basewright";
 import { session } from "@/lib/session";
 import { formFields } from "@/lib/form-fields";
 import { RecordForm } from "../record-form";
@@ -8,12 +8,12 @@ type Company = KRecord & { name: string; industry?: string; website?: string; em
 type Deal = KRecord & { company: string; stage: string };
 
 export default async function Companies() {
-  const keelson = await session();
-  const [meta, companies, deals] = await Promise.all([keelson.meta(), keelson.list<Company>("Company"), keelson.list<Deal>("Deal")]);
+  const basewright = await session();
+  const [meta, companies, deals] = await Promise.all([basewright.meta(), basewright.list<Company>("Company"), basewright.list<Deal>("Deal")]);
   return (
     <>
       <h1>Companies</h1>
-      <p className="sub">{companies.length} companies, read from Keelson&apos;s REST API. The form below is built from the contract.</p>
+      <p className="sub">{companies.length} companies, read from Basewright&apos;s REST API. The form below is built from the contract.</p>
       <RecordForm entity="Company" fields={formFields(meta, "Company")} />
       <div className="table-wrap"><table>
         <thead><tr><th>Name</th><th>Industry</th><th>Website</th><th>Employees</th><th>Deals</th><th>Status</th></tr></thead>

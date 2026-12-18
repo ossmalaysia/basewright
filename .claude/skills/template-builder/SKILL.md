@@ -1,13 +1,13 @@
 ---
 name: template-builder
-description: Build or update a Keelson gallery template (templates/<id>/). Use when asked to build a new use case as a template (WMS, accounting, HR, ...), add one to the gallery, or refresh a template's screenshots or cost record. Lists every file a template must ship, the plumbing to wire it in, how to test it, and the engine-change rule.
+description: Build or update a Basewright gallery template (templates/<id>/). Use when asked to build a new use case as a template (WMS, accounting, HR, ...), add one to the gallery, or refresh a template's screenshots or cost record. Lists every file a template must ship, the plumbing to wire it in, how to test it, and the engine-change rule.
 ---
 
-# Building a Keelson template
+# Building a Basewright template
 
 A template is a ready-made app in the gallery: `templates/<id>/`. Model it on
 `templates/accounting/` and `templates/wms/`. For contract syntax, read
-`skills/keelson/SKILL.md`.
+`skills/basewright/SKILL.md`.
 
 ## The rule on the engine
 
@@ -23,9 +23,9 @@ in its own PR with its own tests. The template PR carries no engine change.
 | File | What it holds |
 |---|---|
 | `contract.yaml` | The app. `app.title`, `app.version`, a one-line `app.description` (shown on the gallery card). Roles for each kind of user plus a bot role for automations. |
-| `starter.jsonl` | Optional starter records (fixed ids such as `acc-1100`) loaded with `keelson import`. |
+| `starter.jsonl` | Optional starter records (fixed ids such as `acc-1100`) loaded with `basewright import`. |
 | `README.md` | Screenshots first, then what is in it, how its key flow works (ledger, stock, ...), setup steps, roles, known limits, and **Engine findings**: each gap, its workaround and its status (proposed / PR / merged). Link `cost.md`. |
-| `cost.md` | **Required.** Build cost with and without Keelson; see below. |
+| `cost.md` | **Required.** Build cost with and without Basewright; see below. |
 | `screenshots/` | PNGs of every main screen, list, form, report, approval inbox, phone view and each printed document (PDF rendered to PNG). Quantize to 128 colours; keep the folder around 1 MB. |
 
 ## cost.md: the cost declaration
@@ -33,8 +33,8 @@ in its own PR with its own tests. The template PR carries no engine change.
 Record it when the template is first built, and add a dated section when a
 large change is made. Copy the shape of `templates/accounting/cost.md`:
 
-1. **Summary table**, two columns: *Keelson + LLM (actual)* and *Pure LLM, no
-   Keelson (estimate)*. Rows: what gets written (contract lines and tokens vs
+1. **Summary table**, two columns: *Basewright + LLM (actual)* and *Pure LLM, no
+   Basewright (estimate)*. Rows: what gets written (contract lines and tokens vs
    the bespoke backend/UI lines), output tokens, input tokens (mostly
    cached), time to a reviewable PR, what was tested. End with the ratio
    (N x fewer tokens, N x less time).
@@ -53,12 +53,12 @@ first went green.
 
 ## Plumbing (part of the template PR)
 
-- `crates/keelson-core/src/lib.rs`: add the id to `template_text` (an
+- `crates/basewright-core/src/lib.rs`: add the id to `template_text` (an
   `include_str!` of the contract) and to `template_ids`, and the
   `/assets/template-<id>.jpg` route.
 - `ui/assets/template-<id>.jpg`: gallery card image, 472x165, and add the id
   to `TEMPLATE_IMAGES` in `ui/index.html`.
-- `crates/keelson/src/<id>_template_tests.rs` plus `#[cfg(test)] mod` in
+- `crates/basewright/src/<id>_template_tests.rs` plus `#[cfg(test)] mod` in
   `main.rs`: the contract passes the check, the gallery offers it, and its
   core flow holds on a real database (each role allowed and refused where it
   should be, totals that must balance do).
@@ -80,8 +80,8 @@ first went green.
    `pdftoppm -r 110`.
 4. Time the contract check (server start). Over about 1 s is an engine
    finding.
-5. `cargo test -p keelson <id>_template`, `cargo test -p keelson-core`,
-   smoke (`cargo build` first: it uses `target/debug/keelson`).
+5. `cargo test -p basewright <id>_template`, `cargo test -p basewright-core`,
+   smoke (`cargo build` first: it uses `target/debug/basewright`).
 
 ## PRs
 

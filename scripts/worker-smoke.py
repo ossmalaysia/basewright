@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""End-to-end test of a running Keelson that can only be reached over HTTP
+"""End-to-end test of a running Basewright that can only be reached over HTTP
 (the Cloudflare Worker build under `wrangler dev`, or any fresh deployment).
 Usage: python3 scripts/worker-smoke.py http://127.0.0.1:8787 <SETUP-CODE>
 The workspace must be new: no admin account and no contract yet."""
+from basewright_env import basewright_env
 import base64, hashlib, json, os, sys, time, urllib.parse
 from http.client import HTTPConnection, HTTPSConnection
 
@@ -137,13 +138,13 @@ c, r = http("PATCH", f"/api/v1/records/Deal/{mine['id']}", {"cost": 400}, sessio
 c, r = http("GET", f"/api/v1/records/Deal/{mine['id']}", session=sam); check("hidden field and derived value withheld", "cost" not in r and "margin" not in r)
 c, r = http("GET", "/api/v1/access"); check("who-can-do-what summary", r["roles"]["sales"]["entities"]["Deal"]["delete"] == "no")
 
-# attachments, stored in the R2 bucket bound as FILES (set KEELSON_SMOKE_FILES=0 for a Worker without one)
+# attachments, stored in the R2 bucket bound as FILES (set BASEWRIGHT_SMOKE_FILES=0 for a Worker without one)
 def upload(name, data, mime="application/pdf", session=None):
     st, hd, text = raw("POST", "/api/v1/files", data, {"X-Filename": urllib.parse.quote(name), "Content-Type": mime, "Cookie": session or cookie})
     return st, (json.loads(text) if "json" in hd.get("content-type", "") else text)
-FILES = os.environ.get("KEELSON_SMOKE_FILES", "1") != "0"
+FILES = basewright_env("SMOKE_FILES", "1") != "0"
 if FILES:
-    PDF = b"%PDF-1.4 keelson worker test \x00\xff\x10 end"
+    PDF = b"%PDF-1.4 basewright worker test \x00\xff\x10 end"
     c, f = upload("sebut harga.pdf", PDF); check("upload stored in R2", c == 201 and f["size"] == len(PDF), str(f))
     c, q3 = http("POST", "/api/v1/records/Quote", {"number": "Q-3", "deal": deal["id"], "amount": 10, "pdf": f["id"]})
     check("file attached to a record", c == 201 and q3["pdf"]["name"] == "sebut harga.pdf", str(q3))
@@ -157,7 +158,7 @@ if FILES:
     c, r = http("PATCH", f"/api/v1/records/Quote/{q3['id']}", {"pdf": other["id"]}); check("file replaced", c == 200 and r["pdf"]["id"] == other["id"])
     st, _, _ = raw("GET", "/api/v1/files/" + f["id"], None, {"Cookie": cookie}); check("the replaced file is gone", st == 404)
     st, _, text = raw("POST", "/api/v1/files", b"%PDF" + b"0" * (1024 * 1024 + 512 * 1024), {"X-Filename": "big.pdf", "Content-Type": "application/pdf", "Cookie": cookie})
-    check("upload over KEELSON_MAX_UPLOAD_MB refused", st == 413, text[:200])
+    check("upload over BASEWRIGHT_MAX_UPLOAD_MB refused", st == 413, text[:200])
 
 # API key
 c, k = http("POST", "/api/v1/keys", {"name": "builder-ai", "scope": "build"}); key = k["key"]

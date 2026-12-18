@@ -3,7 +3,7 @@
 ## Why
 The owner wants numbers out of the data ("pipeline by stage", "unpaid by customer")
 without building a dashboard (owner: "dashboard no need ... for customization can use
-MCP plot in claude"). Keelson serves the numbers; AI clients draw charts over MCP.
+MCP plot in claude"). Basewright serves the numbers; AI clients draw charts over MCP.
 Roadmap items 8 and 9; spec §4.12 (never built).
 
 Contract option checked first: a rollup totals the children of one record; it cannot

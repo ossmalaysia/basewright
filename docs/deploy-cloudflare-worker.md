@@ -1,6 +1,8 @@
-# Keelson as a Cloudflare Worker
+# Basewright as a Cloudflare Worker
 
-The same Keelson logic, compiled from Rust to WebAssembly, running on
+When updating an existing engine Worker, keep its deployed Worker name in your configuration. Its Durable Object workspace is tied to that deployment.
+
+The same Basewright logic, compiled from Rust to WebAssembly, running on
 Cloudflare with no server or container of your own. The data lives in the
 SQLite database built into a Cloudflare Durable Object.
 
@@ -16,7 +18,7 @@ audit). It is still an early release; treat a production deployment as a trial.
 | Runs on | Your machine, a server, a container host | Cloudflare's network |
 | Database | SQLite file or PostgreSQL | Durable Object SQLite (one per workspace, up to 10 GB) |
 | Portal, REST, MCP, OAuth, roles, change approval | Yes | Yes, the same code |
-| `keelson dev`, service mode, `keelson backup` | Yes | No. Develop locally with the program, then propose to the Worker |
+| `basewright dev`, service mode, `basewright backup` | Yes | No. Develop locally with the program, then propose to the Worker |
 | First admin | Free on the server itself; setup code from elsewhere | Always needs the setup code |
 | Attachments | `files/` folder next to the database | R2 bucket bound as `FILES` (optional) |
 | Idle cost | The server keeps running | Scales to zero |
@@ -28,8 +30,8 @@ same model as the program with its SQLite file.
 
 You need a Cloudflare account and Node.js.
 
-1. Download `keelson-worker.zip` (or `.tar.gz`) from the
-   [latest release](https://github.com/ossmalaysia/keelson/releases/latest)
+1. Download `basewright-worker.zip` (or `.tar.gz`) from the
+   [latest release](https://github.com/ossmalaysia/basewright/releases/latest)
    and unpack it. It holds the built Worker and a `wrangler.toml`.
 2. In that folder, sign in to Cloudflare:
 
@@ -41,12 +43,12 @@ You need a Cloudflare account and Node.js.
    text) and store it as a secret. Type it at the prompt:
 
    ```bash
-   npx wrangler secret put KEELSON_SETUP_CODE
+   npx wrangler secret put BASEWRIGHT_SETUP_CODE
    ```
 
    On Windows PowerShell 5.1, do not pipe the code into this command
    (`"code" | npx wrangler ...`): PowerShell adds an invisible byte-order mark.
-   Keelson 0.0.2 and later ignore it, earlier versions reject the code.
+   Basewright 0.0.2 and later ignore it, earlier versions reject the code.
 
 4. Deploy:
 
@@ -59,12 +61,12 @@ You need a Cloudflare account and Node.js.
 
    ```toml
    [vars]
-   KEELSON_PUBLIC_URL = "https://keelson.<your-subdomain>.workers.dev"
+   BASEWRIGHT_PUBLIC_URL = "https://basewright.<your-subdomain>.workers.dev"
    ```
 
 Open the address, create the admin with your setup code, and pick a template.
 
-If you do not set `KEELSON_SETUP_CODE`, Keelson generates a code and writes it
+If you do not set `BASEWRIGHT_SETUP_CODE`, Basewright generates a code and writes it
 to the Worker's log (`npx wrangler tail`).
 
 ## Build it yourself
@@ -74,7 +76,7 @@ You need Node.js and Rust.
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install worker-build --version 0.9.0 --locked
-cd crates/keelson-worker
+cd crates/basewright-worker
 npx wrangler deploy
 ```
 
@@ -99,7 +101,7 @@ and on the Worker. Without a bucket, file uploads and downloads answer
 `501 files_not_configured`; everything else works.
 
 ```bash
-npx wrangler r2 bucket create keelson-files
+npx wrangler r2 bucket create basewright-files
 ```
 
 Then add to `wrangler.toml` and deploy again:
@@ -107,16 +109,16 @@ Then add to `wrangler.toml` and deploy again:
 ```toml
 [[r2_buckets]]
 binding = "FILES"
-bucket_name = "keelson-files"
+bucket_name = "basewright-files"
 ```
 
-Each file is one object, named by its Keelson file id. Downloads are checked by
-Keelson (the caller must be able to read the record and the field) and served
+Each file is one object, named by its Basewright file id. Downloads are checked by
+Basewright (the caller must be able to read the record and the field) and served
 through the Worker; the bucket itself stays private. Uploads are capped at
-10 MB; set `KEELSON_MAX_UPLOAD_MB` under `[vars]` to change it.
+10 MB; set `BASEWRIGHT_MAX_UPLOAD_MB` under `[vars]` to change it.
 
 Assets and issued documents live in the same bucket. R2 is written after the
-database has committed, so a write to R2 that fails cannot undo it; Keelson
+database has committed, so a write to R2 that fails cannot undo it; Basewright
 repairs the database instead and logs `could not store object` in the
 Worker's logs: an upload or a new asset version is removed and the request
 answers `500 file_store_error`; an issued document is kept in its database
@@ -139,10 +141,10 @@ runs a request again that was not refused that way.
   the data to Malaysia. If residency is a requirement, use the program with a
   database in a region you choose.
 - **Backups.** Use Cloudflare's point-in-time recovery for Durable Objects.
-  There is no `keelson backup` here. Files in R2 are not covered by it.
+  There is no `basewright backup` here. Files in R2 are not covered by it.
 - **Size.** The compiled Worker is about 1.4 MB (under 0.5 MB compressed).
-- **Changing the app.** Develop against the program (`keelson dev`), then
-  `keelson propose --url https://<worker address> --key <build key>`; an admin
-  approves in the portal, exactly as with any other Keelson server.
+- **Changing the app.** Develop against the program (`basewright dev`), then
+  `basewright propose --url https://<worker address> --key <build key>`; an admin
+  approves in the portal, exactly as with any other Basewright server.
 - **D1.** This build uses Durable Object SQLite, not D1. D1 can only be called
   asynchronously, which would mean reworking every database call in the core.

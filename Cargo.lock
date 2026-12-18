@@ -67,6 +67,83 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "basewright"
+version = "0.0.18"
+dependencies = [
+ "basewright-core",
+ "basewright-engine",
+ "basewright-expr",
+ "flate2",
+ "httpdate",
+ "libc",
+ "lopdf",
+ "postgres",
+ "ring",
+ "rusqlite",
+ "rustls",
+ "rustls-pemfile",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.11.2",
+ "tiny_http",
+ "tokio-postgres-rustls",
+ "ureq",
+ "webpki-roots 0.26.11",
+ "windows-service",
+]
+
+[[package]]
+name = "basewright-core"
+version = "0.0.18"
+dependencies = [
+ "ammonia",
+ "basewright-engine",
+ "basewright-expr",
+ "getrandom 0.2.17",
+ "html5ever",
+ "js-sys",
+ "minijinja",
+ "miniz_oxide 0.8.9",
+ "pbkdf2",
+ "pdf-writer",
+ "qrcodegen",
+ "regex-lite",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.11.2",
+ "subsetter",
+ "ttf-parser",
+ "url",
+]
+
+[[package]]
+name = "basewright-engine"
+version = "0.0.18"
+dependencies = [
+ "basewright-expr",
+ "serde_json",
+]
+
+[[package]]
+name = "basewright-expr"
+version = "0.0.18"
+dependencies = [
+ "regex-lite",
+ "serde_json",
+]
+
+[[package]]
+name = "basewright-worker"
+version = "0.0.18"
+dependencies = [
+ "basewright-core",
+ "serde_json",
+ "worker",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -746,83 +823,6 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "keelson"
-version = "0.0.18"
-dependencies = [
- "flate2",
- "httpdate",
- "keelson-core",
- "keelson-engine",
- "keelson-expr",
- "libc",
- "lopdf",
- "postgres",
- "ring",
- "rusqlite",
- "rustls",
- "rustls-pemfile",
- "serde_json",
- "serde_yaml",
- "sha2 0.11.2",
- "tiny_http",
- "tokio-postgres-rustls",
- "ureq",
- "webpki-roots 0.26.11",
- "windows-service",
-]
-
-[[package]]
-name = "keelson-core"
-version = "0.0.18"
-dependencies = [
- "ammonia",
- "getrandom 0.2.17",
- "html5ever",
- "js-sys",
- "keelson-engine",
- "keelson-expr",
- "minijinja",
- "miniz_oxide 0.8.9",
- "pbkdf2",
- "pdf-writer",
- "qrcodegen",
- "regex-lite",
- "rusqlite",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2 0.11.2",
- "subsetter",
- "ttf-parser",
- "url",
-]
-
-[[package]]
-name = "keelson-engine"
-version = "0.0.18"
-dependencies = [
- "keelson-expr",
- "serde_json",
-]
-
-[[package]]
-name = "keelson-expr"
-version = "0.0.18"
-dependencies = [
- "regex-lite",
- "serde_json",
-]
-
-[[package]]
-name = "keelson-worker"
-version = "0.0.18"
-dependencies = [
- "keelson-core",
- "serde_json",
- "worker",
 ]
 
 [[package]]

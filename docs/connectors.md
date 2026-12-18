@@ -36,7 +36,7 @@ Mail:
 ```
 
 `source.connector` names a connector this build knows. `folders` is any of `inbox` and `sent`
-(default both). A field takes its value from the connector with `from: <fact>`. `keelson validate`
+(default both). A field takes its value from the connector with `from: <fact>`. `basewright validate`
 checks that the fact exists, that the field's type fits it, and (for an enum fact) that the field's
 values include the fact's. It refuses `from:` on an entity without `source:` or `send:`, on a `required` field
 that the connector cannot always fill, and a connector entity that is numbered, is a part of another
@@ -190,7 +190,7 @@ Then open **Advanced: connect with an app registration** on the card and paste t
 id, client secret and mailbox address. Settings saved before sign-in existed keep working this way.
 
 The same section holds **your own app for sign-in**: an operator who does not want the built-in
-Keelson app enters the client id (and tenant) of their own registration: platform "Mobile and
+Basewright app enters the client id (and tenant) of their own registration: platform "Mobile and
 desktop applications", **Allow public client flows: Yes**, delegated permissions `User.Read`,
 `Mail.Read.Shared` and `offline_access` (and the two group permissions for group mailboxes).
 
@@ -294,13 +294,13 @@ and `connector_reread` (owner), and `connector_restart_jobs` (owner).
 CLI, from the machine that holds the database:
 
 ```
-keelson connector status [--contract contract.yaml] [--db keelson.db]
-keelson connector sync <Entity> [--contract contract.yaml] [--db keelson.db]
-keelson connector ingest <Entity> <changes.json> [--contract contract.yaml] [--db keelson.db]
-keelson connector fold <Entity> --keep <record id> --drop <record id> [--contract contract.yaml] [--db keelson.db]
-keelson connector connect <Entity> [--admin] [--mailbox <address>]... [--contract ...] [--db ...]
-keelson connector disconnect <Entity> [--contract contract.yaml] [--db keelson.db]
-keelson connector reread <Entity> [--since <YYYY-MM-DD>] [--contract contract.yaml] [--db keelson.db]
+basewright connector status [--contract contract.yaml] [--db basewright.db]
+basewright connector sync <Entity> [--contract contract.yaml] [--db basewright.db]
+basewright connector ingest <Entity> <changes.json> [--contract contract.yaml] [--db basewright.db]
+basewright connector fold <Entity> --keep <record id> --drop <record id> [--contract contract.yaml] [--db basewright.db]
+basewright connector connect <Entity> [--admin] [--mailbox <address>]... [--contract ...] [--db ...]
+basewright connector disconnect <Entity> [--contract contract.yaml] [--db basewright.db]
+basewright connector reread <Entity> [--since <YYYY-MM-DD>] [--contract contract.yaml] [--db basewright.db]
 ```
 
 `connect` prints the address and the code and waits for the sign-in; then it saves the mailboxes
@@ -309,7 +309,7 @@ given with `--mailbox` (each checked first), or lists the ones the account can c
 `status` prints the status as REST gives it. `sync` runs one sync here with the saved settings.
 The loop, Sync now, `sync`, `ingest` and `fold` share the entity's sync lock.
 
-### `keelson connector ingest`
+### `basewright connector ingest`
 
 Applies a file of changes to an entity, exactly as its connector would: as the app itself, through
 the normal write path, one item at a time. It is for tests, and for loading items from another
@@ -331,7 +331,7 @@ A file fact is `{"name", "mime", "data": "<base64>"}`
 or `{"path": "<file next to the changes file>"}`. Items that fail are reported and tried again the
 next time they are ingested; the others are applied.
 
-### `keelson connector fold`
+### `basewright connector fold`
 
 Folds an existing duplicate into the selected record. It moves the dropped record's provider
 items to the kept record, audits the deletion and returns `kept`, `dropped` and `items_moved`.
@@ -355,10 +355,10 @@ is created, by exact matches only. For example:
 Such rules should never change a customer already set. The rest is filed by people, or by an
 external AI agent holding a role that may set only `customer`, `contact`, `deal` and `filing`. The
 language these use (`find`, a step's `if`, `as:`, `labelled`, `unique_code`, `shares`) is in
-`docs/design-automations.md`. To file mail that was synced before: `keelson automation
+`docs/design-automations.md`. To file mail that was synced before: `basewright automation
 run-existing file_mail` (and `file_form_mail`), after a backup.
 
-Write contract test cases for each rule and run them with `keelson test` (guide:
+Write contract test cases for each rule and run them with `basewright test` (guide:
 `docs/contract-tests.md`).
 
 ## Limits
@@ -373,7 +373,7 @@ Write contract test cases for each rule and run them with `keelson test` (guide:
 - Shared mailboxes cannot be listed by Microsoft Graph; they are typed.
 - A sign-in stops on a password change or reset, 90 days unused, or a revocation: sign in again.
   A tenant that blocks device sign-in must use an app registration.
-- Sync runs only in `keelson serve` on one native server with SQLite. The Cloudflare Worker build
+- Sync runs only in `basewright serve` on one native server with SQLite. The Cloudflare Worker build
   and a PostgreSQL deployment shared by several servers do not sync; the contract still validates
   there, and the status says why.
 - On a first sync with a start date, Microsoft returns at most 5,000 mails per folder. For a
@@ -546,7 +546,7 @@ subject, recipients, text, HTML and attachment details. Check `problems` for any
 that prevents building the email. Review uses the intended recipients on a test server.
 The record stays in its current stage and no attempt is queued.
 
-A server started without `--production` sends only to `KEELSON_SEND_REDIRECT`. A redirected
+A server started without `--production` sends only to `BASEWRIGHT_SEND_REDIRECT`. A redirected
 message starts with `[TEST] ` in its subject and lists the original recipients at the top of
 the body. It keeps the reply quote and omits the original message's threading headers. Without
 a redirect the worker fails the send.
@@ -567,7 +567,7 @@ stores the refresh token, tenant ID, and person's creation time in a private
 `connectors/send-account-<id>.token.json` file. Removing a person also removes their
 connection. Staff with connections saved before tenant and user binding must reconnect.
 A self-hosted server can set
-`KEELSON_SEND_CLIENT_ID` and `KEELSON_SEND_TENANT` for a different Microsoft Entra public
+`BASEWRIGHT_SEND_CLIENT_ID` and `BASEWRIGHT_SEND_TENANT` for a different Microsoft Entra public
 client and tenant. Enable public client flows and grant the delegated permissions on that app.
 
 The **Admin connection** on the sending entity uses its existing settings
@@ -593,7 +593,7 @@ addresses the server may use from that list. Exchange checks sending rights on e
 [Microsoft Graph shared mailbox permissions](https://learn.microsoft.com/en-us/graph/outlook-send-mail-from-other-user)
 
 Microsoft 365 group mailboxes are excluded from sender choices. Posting into a group thread
-requires `Group.ReadWrite.All`. Keelson answers group mail with a new `RE:` email from an
+requires `Group.ReadWrite.All`. Basewright answers group mail with a new `RE:` email from an
 allowed mailbox. A reply to a user or shared
 mailbox uses MIME to carry both text and HTML, plus the original message's thread headers.
 If the encoded MIME, including the quote, exceeds 4 MB, it goes as a new `RE:` email and mail

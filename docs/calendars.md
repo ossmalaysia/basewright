@@ -5,7 +5,7 @@ place to change or cancel an event. The native SQLite server checks the
 records on its 30-second tick and picks up changes on linked records as well.
 
 Microsoft 365 calendar push is available on the native SQLite server.
-Calendar writes require `keelson serve --production`. Dev mode blocks
+Calendar writes require `basewright serve --production`. Dev mode blocks
 calendar writes even if that flag is present. The contract can use
 `calendar_push` on other servers, including the Worker.
 Only one production server may push to a given calendar.
@@ -15,7 +15,7 @@ Only one production server may push to a given calendar.
 1. Find the name in your contract's [`calendar_push` section](spec.md#472-calendar-push).
    A name such as `training` is an alias for one editable calendar of one
    account. The status lists any names that still need a destination.
-2. On the Keelson screen, open **Settings > Calendars** as an owner. Select
+2. On the Basewright screen, open **Settings > Calendars** as an owner. Select
    **Add a Microsoft account** and follow the sign-in instructions. Use
    **Sign in again** for the same person. Add another account for a different
    person.
@@ -47,11 +47,11 @@ calendar. Calendar sign-in requests the delegated scopes
 If your tenant restricts user consent, ask a Microsoft Entra administrator
 to grant consent for the calendar permissions, then start sign-in again.
 
-The native server uses Keelson's public-client registration by default.
+The native server uses Basewright's public-client registration by default.
 For your own registration, enable **Allow public client flows** in
 Microsoft Entra, configure the delegated permissions above, and set
-`KEELSON_CALENDAR_CLIENT_ID` on the server to use a registration separate
-from mail. Set `KEELSON_CALENDAR_TENANT`
+`BASEWRIGHT_CALENDAR_CLIENT_ID` on the server to use a registration separate
+from mail. Set `BASEWRIGHT_CALENDAR_TENANT`
 to your tenant ID for a single-tenant registration. The default is
 `organizations`. The account selected during device sign-in determines
 which calendars are available.
@@ -147,7 +147,7 @@ folder stores account and calendar settings in
 and save credentials, including during a preview. Pending device sign-ins
 expire and are held in memory until completed.
 
-Keelson backups contain the database, contract and uploads. The
+Basewright backups contain the database, contract and uploads. The
 `connectors/` folder stays on the original server, so a restore needs
 its own calendar settings and sign-ins unless the operator also restores
 that folder. A full data-directory copy can include the credentials and

@@ -1,4 +1,4 @@
-keelson: 1
+basewright: 1
 app: { name: checks, title: Core checks }
 roles:
   operator: { title: Operator }

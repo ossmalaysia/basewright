@@ -1,6 +1,8 @@
 target/
 *.db
 *.db-*
+basewright-setup-code.txt
+# Keep setup-code files from pre-rename installations ignored.
 keelson-setup-code.txt
 .env
 .env.local

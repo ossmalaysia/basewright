@@ -2,7 +2,7 @@
 
 ## The gap
 
-Building a warehouse app on Keelson (receiving, putaway, picking, cycle counts,
+Building a warehouse app on Basewright (receiving, putaway, picking, cycle counts,
 adjustments) showed one pattern everywhere: a move must leave a record behind.
 
 - A picker confirms a pick: a stock movement of `-picked_qty` must be posted.

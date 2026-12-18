@@ -1,6 +1,6 @@
 ---
 name: daily-release
-description: Keelson's daily merge and release run. Use when asked to run the daily release, merge the PRs that are ready, or cut the day's release. Merges every open PR that passes the checks below, then releases what is in release-notes.json's next entry as the next patch version.
+description: Basewright's daily merge and release run. Use when asked to run the daily release, merge the PRs that are ready, or cut the day's release. Merges every open PR that passes the checks below, then releases what is in release-notes.json's next entry as the next patch version.
 ---
 
 # Daily merge and release
@@ -25,14 +25,14 @@ Use `gh api` for GitHub (REST only). Every commit is signed off
 ## 1. Merge what is ready
 
 List open PRs on `main`:
-`gh api "repos/ossmalaysia/keelson/pulls?state=open&base=main&per_page=100"`.
+`gh api "repos/ossmalaysia/basewright/pulls?state=open&base=main&per_page=100"`.
 
 A PR is **ready** when all of these hold:
 
 1. Not a draft, and its title does not start with `WIP`.
 2. No `hold` or `do-not-merge` label.
 3. Its branch is in this repository (`head.repo.full_name` is
-   `ossmalaysia/keelson`), and its author is `dependabot[bot]` or has
+   `ossmalaysia/basewright`), and its author is `dependabot[bot]` or has
    `author_association` `OWNER`, `MEMBER` or `COLLABORATOR`. Anyone else's PR
    waits for a person, even when it is green.
 4. It does not bump the version (see step 0).
@@ -48,7 +48,7 @@ Merge ready PRs one at a time, oldest first, with a merge commit, pinned to
 the commit that was tested:
 
 ```
-gh api -X PUT repos/ossmalaysia/keelson/pulls/<n>/merge -f merge_method=merge -f sha=<head sha>
+gh api -X PUT repos/ossmalaysia/basewright/pulls/<n>/merge -f merge_method=merge -f sha=<head sha>
 ```
 
 After each merge, read the next PR's state again before merging it: an earlier
@@ -106,7 +106,7 @@ to release" and end.
    other workflows.
 8. Watch the `build` run for the tag until it ends. Check the GitHub release
    has the programs for all four targets and the Worker bundle, and
-   `npm view @ossmalaysia/keelson version` shows the new version. If a job
+   `npm view @ossmalaysia/basewright version` shows the new version. If a job
    failed, report it: do not delete or move the tag.
 
 ## 3. Report

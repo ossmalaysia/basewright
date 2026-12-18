@@ -1,10 +1,10 @@
-# Plan: backups to a storage provider (built into Keelson)
+# Plan: backups to a storage provider (built into Basewright)
 
 Status: design agreed 2026-12-03; build in three steps (section 6).
 
 ## 1. Why
 
-A Keelson app's data lives in one database file and a files folder on one machine. `keelson backup --out <folder>` makes a consistent copy, but only on that machine, and only when someone runs it. If the disk dies, the data is gone. Every business needs scheduled, encrypted, off-machine copies, and needs to restore one without help. This is generic: nothing here is about one app.
+A Basewright app's data lives in one database file and a files folder on one machine. `basewright backup --out <folder>` makes a consistent copy, but only on that machine, and only when someone runs it. If the disk dies, the data is gone. Every business needs scheduled, encrypted, off-machine copies, and needs to restore one without help. This is generic: nothing here is about one app.
 
 ## 2. Goals, non-goals
 
@@ -41,7 +41,7 @@ Anti-goals (a failure even if it works):
 - **Cloudflare sign-in for bucket access:** not possible when this was designed: `cloudflared login` only issues a tunnel certificate, and Cloudflare's OAuth was limited to its own tools. Cloudflare opened OAuth to third-party clients on 2026-06-03; a sign-in option is now on the roadmap (item 17). **Chosen for this build: a guided API token.**
   1. "Connect Cloudflare" opens the dashboard's create-token page with R2 edit pre-selected.
   2. The person pastes the token.
-  3. Keelson verifies it (`GET /user/tokens/verify`), lists accounts and buckets, and creates a bucket if asked.
+  3. Basewright verifies it (`GET /user/tokens/verify`), lists accounts and buckets, and creates a bucket if asked.
   4. It derives the R2 S3 credentials from the token: access key id = token id; secret = SHA-256 (hex) of the token value. This is Cloudflare's documented derivation.
   The builder confirms the pre-fill URL parameters and the derivation against current Cloudflare docs.
 - **Upload the backup folder file by file vs one archive:** one archive per backup (a tar, gzip-compressed, then encrypted). It is atomic (one object), easy to list and delete, and a standard tar after decryption.
@@ -50,15 +50,15 @@ Anti-goals (a failure even if it works):
 ## 5. Design
 
 **Archive.**
-- Name: `keelson-<app>-<UTC yyyymmdd-hhmmss>.kbak`.
+- Name: `basewright-<app>-<UTC yyyymmdd-hhmmss>.kbak`.
 - Contents:
-  - the `keelson backup` output: database, contract, files
-  - a `manifest.json` with the app, Keelson version, created_at, record count, file count and sha256 of each member
+  - the `basewright backup` output: database, contract, files
+  - a `manifest.json` with the app, Basewright version, created_at, record count, file count and sha256 of each member
 - Format: tar → gzip → encrypted stream.
 - Encryption file format:
   - header: magic `KBAK1`, a key id (first 8 bytes of SHA-256 of the key)
   - body: the plaintext in 1 MiB chunks, each sealed with AES-256-GCM; the nonce is the chunk counter, and the last chunk has a final flag in the associated data (so truncation is detected)
-- Documented in `docs/backups.md`, so a backup can be opened without Keelson if need be. Provide `keelson backup decrypt`.
+- Documented in `docs/backups.md`, so a backup can be opened without Basewright if need be. Provide `basewright backup decrypt`.
 
 **Recovery key.**
 - 32 random bytes, shown once as `KBK1-` + base32 in groups of 4.
@@ -74,9 +74,9 @@ Anti-goals (a failure even if it works):
 - Uploads over 64 MiB use multipart upload.
 
 **Schedule and retention.**
-- A background thread in `keelson serve` checks once a minute: run when today's time has passed and there is no success yet today. A missed run (the machine was off) runs at the next start.
+- A background thread in `basewright serve` checks once a minute: run when today's time has passed and there is no success yet today. A missed run (the machine was off) runs at the next start.
 - One run at a time.
-- After a successful upload, list the provider's `keelson-<app>-*.kbak` objects and delete all but the newest N. Never delete when the upload failed.
+- After a successful upload, list the provider's `basewright-<app>-*.kbak` objects and delete all but the newest N. Never delete when the upload failed.
 
 **Status and notifications.**
 - `data/backups/status.json`:
@@ -100,10 +100,10 @@ Anti-goals (a failure even if it works):
   - "Back up now", "Check connection"
   - the list of backups at the provider with size and date
 - CLI:
-  - `keelson backup --to settings` (one run with the saved settings), `keelson backup --to folder:/path`
-  - `keelson backup list`
-  - `keelson backup decrypt <file> --key <recovery key> --out <folder>`
-  - `keelson restore <name|file> --key … --out <new folder>`: refuses an existing non-empty folder; prints how to switch the app to the restored folder.
+  - `basewright backup --to settings` (one run with the saved settings), `basewright backup --to folder:/path`
+  - `basewright backup list`
+  - `basewright backup decrypt <file> --key <recovery key> --out <folder>`
+  - `basewright restore <name|file> --key … --out <new folder>`: refuses an existing non-empty folder; prints how to switch the app to the restored folder.
 - Docs:
   - `docs/backups.md`
   - the build skill's operations section: set up backups before real data goes in; store the recovery key
@@ -115,7 +115,7 @@ Anti-goals (a failure even if it works):
    - tar + gzip + KBAK1 encryption and decryption
    - recovery key generation and parsing
    - `folder` provider, retention
-   - `keelson backup --to folder:…`, `list`, `decrypt`, `restore`
+   - `basewright backup --to folder:…`, `list`, `decrypt`, `restore`
    - Tests: round trip; a wrong key fails; truncated or tampered chunks are refused; retention keeps N; restore refuses a non-empty folder.
 2. **S3 and R2 providers:**
    - SigV4 signing (AWS test vectors)

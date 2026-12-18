@@ -62,7 +62,7 @@ Use a lowercase name matching `[a-z][a-z0-9_]*` up to 100 characters. Each defin
 | `retention` | `7d` | Keep a generated background file for the specified duration. Enter a whole number of hours or days, from `1h` through `720h` or `1d` through `30d`. |
 | `notify` | `true` | Request a notification about the background export. Set this to `false` to opt out. |
 
-Keelson chooses the delivery mode from the contract. The request body can supply only declared filters. For background availability, job states, retrieval and expiry, see [Downloads](downloads.md).
+Basewright chooses the delivery mode from the contract. The request body can supply only declared filters. For background availability, job states, retrieval and expiry, see [Downloads](downloads.md).
 
 ## Formats
 

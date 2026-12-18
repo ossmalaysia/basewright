@@ -4,4 +4,4 @@
 "use strict";
 require("./lib.js")
   .ensure()
-  .catch((e) => console.warn(`keelson: binary not downloaded yet (${e.message}); it will be fetched on first run.`));
+  .catch((e) => console.warn(`basewright: binary not downloaded yet (${e.message}); it will be fetched on first run.`));

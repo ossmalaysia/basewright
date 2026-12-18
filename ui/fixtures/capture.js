@@ -3,9 +3,9 @@
 // with the gallery server running and signed in once (OWNER / PASSWORD below).
 // Writes <component>-<390|1440>-<light|dark>.png into OUT.
 async (page) => {
-  const OUT = '/tmp/keelson-ds/';               // change me; must exist
+  const OUT = '/tmp/basewright-ds/';               // change me; must exist
   const BASE = 'http://127.0.0.1:18470/';
-  const OWNER = 'owner', PASSWORD = 'paste the password `keelson user add` printed';
+  const OWNER = 'owner', PASSWORD = 'paste the password `basewright user add` printed';
   const log = [];
   const wait = (ms) => page.waitForTimeout(ms || 500);
   page.on('dialog', d => { log.push('native ' + d.type() + ': ' + d.message()); d.dismiss(); });

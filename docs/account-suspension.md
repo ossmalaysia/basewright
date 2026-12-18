@@ -1,6 +1,6 @@
 # Suspend a linked account on a lifecycle move
 
-An authorized person can close a membership and suspend the linked Keelson account in the same transaction. This feature is opt-in on native transactional servers. Suspension takes effect when the move commits. A date field by itself never schedules an access change.
+An authorized person can close a membership and suspend the linked Basewright account in the same transaction. This feature is opt-in on native transactional servers. Suspension takes effect when the move commits. A date field by itself never schedules an access change.
 
 ```yaml
 roles:
@@ -30,7 +30,7 @@ entities:
 
 1. Review every role, inherited role and record update permission that allows the move. Grant those roles only to people who should suspend linked accounts. Add row conditions to restrict the records an operator can manage.
 2. Sign in as an owner to create the membership and select the account. A person can also create their own link if the contract permits creation. The engine stores the binding separately from the record. It prevents switching the account afterwards, including during a transition.
-3. A signed-in operator or owner can move the record to Inactive. The target must have Keelson access level `use`. Owners, builders and the person making the move are protected. A key, delegated OAuth token, automation or development access cannot create these bindings, suspend someone or reactivate an account.
+3. A signed-in operator or owner can move the record to Inactive. The target must have Basewright access level `use`. Owners, builders and the person making the move are protected. A key, delegated OAuth token, automation or development access cannot create these bindings, suspend someone or reactivate an account.
 4. Check the account in **Settings → People**. The owner endpoint `GET /api/v1/users` includes a boolean `suspended` flag. Audit entries identify the move's source record and the account.
 
 Use a required, unique `user` field. Keep it out of transition `set` and `inputs`. All moves into the affected state must use the same `suspend_user` field. The state must differ from the initial state. Every suspension move must declare explicit contract roles.

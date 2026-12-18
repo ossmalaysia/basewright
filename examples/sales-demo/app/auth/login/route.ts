@@ -1,7 +1,7 @@
-// Start sign-in: send the visitor to Keelson's sign-in page with a PKCE challenge.
+// Start sign-in: send the visitor to Basewright's sign-in page with a PKCE challenge.
 import { NextResponse, type NextRequest } from "next/server";
 import { CLIENT_ID, COOKIE, secure } from "@/lib/session";
-import { KEELSON_URL } from "@/lib/keelson";
+import { BASEWRIGHT_URL } from "@/lib/basewright";
 
 /** Base64url without padding, as PKCE wants it. */
 const b64url = (b: ArrayBuffer | Uint8Array) => {
@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
   const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
-  const url = new URL(`${KEELSON_URL}/oauth/authorize`);
+  const url = new URL(`${BASEWRIGHT_URL}/oauth/authorize`);
   url.search = new URLSearchParams({
     response_type: "code",
     client_id: CLIENT_ID,

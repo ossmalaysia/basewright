@@ -1,15 +1,17 @@
-# keelson.ossmalaysia.com
+# basewright.ossmalaysia.com
 
-The Keelson landing page: static files in `public/`, served by the Cloudflare
-Worker `keelson-site` on the `ossmalaysia.com` zone. `src/worker.js` adds the
+The Basewright landing page: static files in `public/`, served by the Cloudflare
+Worker `basewright-site` on the `ossmalaysia.com` zone. `src/worker.js` adds the
 contact form's Web3Forms access key to the page as it is served; the key is the
 Worker secret `WEB3FORMS_ACCESS_KEY` and is not in this repository.
 
 ## Deploying
 
-The Worker is connected to this repository (Cloudflare Workers Builds): every
-push to `main` that changes something under `site/` deploys it. Nothing to run
-by hand.
+Connect `basewright-site` to this repository in Cloudflare Workers Builds and
+set its `WEB3FORMS_ACCESS_KEY` before switching the site to the renamed Worker.
+Once connected, pushes to `main` that change `site/` deploy it. The Worker
+redirects requests for the previous hostname to the same path and query on the
+new hostname.
 
 To deploy from a machine instead, from this folder:
 

@@ -3,7 +3,7 @@
 ## Build and test
 
 ```bash
-cargo build -p keelson
+cargo build -p basewright
 ```
 
 ```bash
@@ -28,7 +28,7 @@ change is merged. Add a check there for any behaviour you add or fix.
 Small and focused. Say what changed for a user, and how you tested it.
 ## Sign your work (DCO)
 
-Keelson uses the [Developer Certificate of Origin](DCO) instead of a
+Basewright uses the [Developer Certificate of Origin](DCO) instead of a
 contributor licence agreement. By signing off a commit you certify that you
 wrote it, or otherwise have the right to submit it, under the project's
 [licence](LICENSE)

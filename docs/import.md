@@ -1,11 +1,11 @@
 # Importing records
 
-`keelson import` loads records that already exist in another system: a move to
-Keelson where every record keeps its id, its dates, its state and its number.
+`basewright import` loads records that already exist in another system: a move to
+Basewright where every record keeps its id, its dates, its state and its number.
 It is a command-line tool only; there is no API for it.
 
 ```
-keelson import [--contract contract.yaml] [--db keelson.db | --database-url postgres://...] <records.jsonl>
+basewright import [--contract contract.yaml] [--db basewright.db | --database-url postgres://...] <records.jsonl>
                [--files-dir <dir>] [--dry-run] [--replace] [--lenient] [--check-refs] [--actor <name>]
 ```
 
@@ -13,9 +13,9 @@ It works on the database directly. Stop the server first if you can: while
 the import runs it holds the database's write lock, and a server's writes wait
 only a few seconds (SQLite) before failing.
 
-The database is chosen as for `keelson serve`: `--database-url`, else the
-`--db` file, else `KEELSON_DATABASE_URL` or `DATABASE_URL` from the
-environment, else `keelson.db`. A flag always wins over the environment.
+The database is chosen as for `basewright serve`: `--database-url`, else the
+`--db` file, else `BASEWRIGHT_DATABASE_URL` or `DATABASE_URL` from the
+environment, else `basewright.db`. A flag always wins over the environment.
 
 ## The file
 
@@ -40,7 +40,7 @@ One JSON object per line (JSON Lines). Empty lines are skipped.
 
 A line with `"merge": true` changes a record that already exists instead of
 adding one: only the fields in `data` are set, every other field keeps its
-value (fields set in Keelson since the first import included). Its version
+value (fields set in Basewright since the first import included). Its version
 goes up by one, `created_at` is kept and `updated_at` is the one given or
 now. A file field it gives (new files, or null to empty it) lets go of the
 files that field held (other fields keep theirs); `documents` adds kept versions as on any line. Use it
@@ -54,7 +54,7 @@ before and may have been worked on since (a top-up before a switch-over).
 A merge line needs an `id` and refuses `created_at` and `version`. It needs
 no `--replace`, and it fails (with nothing written) when there is no record
 with that id. A merge skips lifecycle checks, invariants and automations.
-Keelson still checks types, `unique`, `no_overlap` and numbering against the
+Basewright still checks types, `unique`, `no_overlap` and numbering against the
 whole record. A number it sets raises its series. The audit log records `import merge: <fields>`.
 
 ## What is kept, what is checked
@@ -63,11 +63,11 @@ Kept exactly as given: the id, timestamps and version, the lifecycle field (any
 state of the lifecycle), numbered fields, and `ref` values (they may point at
 records later in the file, or at none; see `--check-refs`).
 
-Keelson checks that the entity and each field in `data` exist. Each
+Basewright checks that the entity and each field in `data` exist. Each
 value has its field's type (text, number, `true`/`false`, a `YYYY-MM-DD` date,
 a datetime with a time zone, one of an enum's values, a valid email, phone or
 web address). Fields marked `unique`, including numbered fields, cannot repeat.
-After loading all lines Keelson checks each imported record against the
+After loading all lines Basewright checks each imported record against the
 entity's `no_overlap` rules. Active ranges require endpoints and grouping
 values, even if these fields accept `null` in other states.
 
@@ -102,7 +102,7 @@ A series is never lowered. `GET /api/v1/sequences` shows the result.
 
 A `file` field takes `{"file": "<path>", "name": "...", "content_type": "..."}`
 (a list of them when the field has `multiple: true`). The path is relative to
-`--files-dir` and may not leave it. Each file is copied into Keelson's file
+`--files-dir` and may not leave it. Each file is copied into Basewright's file
 store and attached to the record, exactly as an upload would be; it then
 downloads like any other. `name` defaults to the file's own name, and
 `content_type` to one guessed from its extension. A file outside the field's
@@ -111,7 +111,7 @@ downloads like any other. `name` defaults to the file's own name, and
 ## Documents already issued
 
 A record imported past its document's `freeze_on` move (a quotation already
-issued in the old system) never made that move in Keelson, so its document
+issued in the old system) never made that move in Basewright, so its document
 would be drawn from the record as it is now, with the DRAFT banner. Say that
 it was issued, and with what, under `documents`:
 
@@ -121,7 +121,7 @@ it was issued, and with what, under `documents`:
 {"entity":"Quotation","id":"q43","data":{"status":"ISSUED"},"documents":{"quotation":{"final":true}}}
 ```
 
-Each entry is kept as a version of that document, exactly as Keelson keeps
+Each entry is kept as a version of that document, exactly as Basewright keeps
 one when the move is made: the document is then final (`doc.final` true, no
 DRAFT banner), opening it serves the kept version, and the next `freeze_on`
 move (a re-issue) keeps version 2. Its source is one of:
@@ -141,7 +141,7 @@ The version is listed with `"imported": true` and its `formats`
 Optional: `kept_at` (when it was issued; default the record's `updated_at`),
 `kept_by` (who issued it; default the importing user), `filename`,
 `version` (default: the next one). `"final": false` keeps nothing. Several
-versions are a list, oldest first; that is how `keelson export` writes them,
+versions are a list, oldest first; that is how `basewright export` writes them,
 with `html`/`pdf` paths and the `data`, `hidden` and `assets` each version
 was kept with, so an export imports back byte for byte.
 
@@ -154,7 +154,7 @@ version gets an audit entry, `import document <name> version <n>`. With
 import, any kept version) is left as it is, so a re-run adds nothing; a
 `--dry-run` checks and draws each document but keeps nothing.
 
-Who may open a kept version follows the same rule as for one Keelson issued:
+Who may open a kept version follows the same rule as for one Basewright issued:
 it is kept as for someone who may read all of it, so a customer document
 opens for whoever may read every field its audience is shown.
 
@@ -163,7 +163,7 @@ opens for whoever may read every field its audience is shown.
 - `--dry-run`: do everything, then undo it: prints the counts, the numbering
   series it would raise and any warnings, and writes nothing (no files are
   copied). Opening the workspace still creates the database and its tables if
-  they did not exist, and records the contract version, as `keelson serve` does.
+  they did not exist, and records the contract version, as `basewright serve` does.
 - `--replace`: a record whose id already exists is replaced: its data,
   version and timestamps become the imported ones, and its old files are let
   go (its kept documents stay). Without it an existing id is an error, so
@@ -184,8 +184,8 @@ again on both. The Cloudflare Worker build has no import.
 
 ## From another app's database, and back out
 
-`keelson import --from <source> --map map.yaml` reads another app's
+`basewright import --from <source> --map map.yaml` reads another app's
 PostgreSQL or SQLite database, or a folder of CSV files, through a map and
 loads the records through this same import; `--verify` compares the two
-afterwards, and `keelson export` writes every record in this file format. See
+afterwards, and `basewright export` writes every record in this file format. See
 [migrate.md](migrate.md).

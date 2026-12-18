@@ -37,7 +37,7 @@ Anti-goals:
 ## 3. Constraints
 
 - One binary. Existing dependencies only (`ureq`, `rustls`, `ring`, `sha2`). Graph is plain HTTPS and JSON.
-- The sync loop runs only in `keelson serve` on one native server. The Cloudflare Worker build and a multi-server PostgreSQL deployment do not sync; the contract still validates there, and the status says why.
+- The sync loop runs only in `basewright serve` on one native server. The Cloudflare Worker build and a multi-server PostgreSQL deployment do not sync; the contract still validates there, and the status says why.
 - The core stays generic: nothing in the framework knows about mail. The connector is one module behind a small trait.
 
 ## 4. Decisions taken as defaults (the owner can change any of them)
@@ -91,7 +91,7 @@ Contract checks:
 - The saved position is written only after every item of the batch is committed. A crash repeats the batch, and the provider id makes that harmless.
 - A failure on one item (for example a validation error) never stops the batch. The item is recorded as failed with its error, shown in the status, and retried on the next change of that item or by "sync now".
 - Writes are made by the app itself (actor `connector:<name>`, surface `connector`) through the normal write path. The read-only rule on `from:` fields and on create and delete is enforced in that same path, so it covers REST, MCP, the UI, import and automations.
-- `keelson connector ingest <Entity> <file.json>`: applies a file of changes. It is for tests and for imports from another system.
+- `basewright connector ingest <Entity> <file.json>`: applies a file of changes. It is for tests and for imports from another system.
 
 **Microsoft 365 mail connector.**
 - Options in the contract: `folders` (any of `inbox`, `sent`; default both).
@@ -109,7 +109,7 @@ Contract checks:
 - Settings → Connectors: one card per connector entity, with the connection form, a setup guide, start date, "Check connection", "Sync now", and status (last sync, records made and updated, failed items with their error, last error).
 - REST: `GET /api/v1/connectors`, `PUT /api/v1/connectors/<Entity>/settings`, `POST .../check`, `POST .../sync`.
 - MCP: `connector_status`, `connector_sync_now`.
-- CLI: `keelson connector status | sync | ingest`.
+- CLI: `basewright connector status | sync | ingest`.
 - Changing settings needs the owner scope. Reading status needs build scope or owner. Secrets are never returned after they are saved.
 - Setup guide (UI and `docs/connectors.md`):
   1. Register an app in Microsoft Entra.
@@ -131,13 +131,13 @@ Contract checks:
    - the two system tables
    - applying changes (create, update, remove, failed item)
    - the read-only rule on every surface
-   - `keelson connector ingest`, with a test connector that declares a few facts
+   - `basewright connector ingest`, with a test connector that declares a few facts
    - Tests: create once and replay; update changes only `from:` fields and leaves `customer` alone; no write when nothing changed; removal flags and keeps; a failing item does not stop the batch and is retried; a write to a `from:` field, a create and a delete are refused on REST, MCP, import and from an automation; an automation fires on a created record; the audit row; each contract check.
 2. **Microsoft 365 mail connector.**
    - token, delta per folder, paging, saved links, facts, attachments and their cap, throttling, `@removed`, "check connection"
    - Tests against an in-process HTTP stub, with made-up messages. No network.
 3. **Server and surfaces.**
-   - the sync loop in `keelson serve`, one run at a time, not before a start date is set
+   - the sync loop in `basewright serve`, one run at a time, not before a start date is set
    - settings files, status, alerts (once on failure, once on recovery)
    - REST, MCP, CLI, the Settings page, `docs/connectors.md`, the build skill section
    - Tests: scope checks, secrets never returned, alerts, no sync without a start date.
@@ -154,7 +154,7 @@ Module layout, table and column names, UI copy, page sizes, the exact text trimm
 
 ## 10. Sign-in without a secret (decided 2026-12-04)
 
-The owner decided that businesses running Keelson may not host it well, so connecting a mailbox
+The owner decided that businesses running Basewright may not host it well, so connecting a mailbox
 must need no secret and no app registration from them.
 
 - **Default: Microsoft's device sign-in** (OAuth 2.0 device authorization grant, a public client).
@@ -171,7 +171,7 @@ must need no secret and no app registration from them.
   kind) before it is saved; a `mailbox` fact says where a mail was read.
 - **The app registration route stays**, as an advanced option; settings saved before `auth`
   existed are `auth: app`.
-- **The client id** of the shared "Keelson" app is a built-in constant, empty until the app is
+- **The client id** of the shared "Basewright" app is a built-in constant, empty until the app is
   registered; an operator may set their own (`signin_client_id`). Without either, the page says
   what is missing.
 - **Costs accepted**: a public client's sign-in stops on a password change or reset, after 90 days

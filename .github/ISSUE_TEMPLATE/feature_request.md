@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Something Keelson should do
+about: Something Basewright should do
 labels: enhancement
 ---
 

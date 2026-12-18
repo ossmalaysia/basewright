@@ -1,9 +1,9 @@
 ---
 name: release-notes
-description: Write Keelson's release notes. Use when a change is merged that users will notice, when preparing a release (bumping the version), or when asked for release notes, a changelog or "what's new". Drafts plain-language entries from merged PRs and git history into release-notes.json, the one source the website's /releases page and each GitHub release are generated from.
+description: Write Basewright's release notes. Use when a change is merged that users will notice, when preparing a release (bumping the version), or when asked for release notes, a changelog or "what's new". Drafts plain-language entries from merged PRs and git history into release-notes.json, the one source the website's /releases page and each GitHub release are generated from.
 ---
 
-# Keelson release notes
+# Basewright release notes
 
 `release-notes.json` at the repo root is the only place release notes are
 written. Never edit `site/public/releases.html` between its markers, the home
@@ -38,15 +38,15 @@ leave it out when there is nothing. Text may use `` `code` ``, `**bold**` and
    `git describe --tags --abbrev=0` for the last tag, then
    `git log --no-merges --format='%h %s%n%b' <tag>..main` and, for the PRs,
    `gh pr list --state merged --base main --search "merged:>=<tag date>" --json number,title,body`.
-2. Keep only what a user, an admin or a developer building on Keelson would
+2. Keep only what a user, an admin or a developer building on Basewright would
    notice: new features, changed behaviour, fixes to things people hit,
    install and update changes. Leave out refactors, CI, tests, the website,
    the demo and docs-only changes, unless they change how people install or use
-   Keelson.
+   Basewright.
 3. Write each change as one item in plain words (the house style: short,
    direct, no marketing):
    - Lead with what people can now do, or what no longer goes wrong:
-     "`keelson update` replaces the program with the latest release", not
+     "`basewright update` replaces the program with the latest release", not
      "Added update command".
    - Name the command, field type or option in `code` so people can find it.
    - Bold a few words at the start only when a release has several big items.

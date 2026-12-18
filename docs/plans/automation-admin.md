@@ -1,6 +1,6 @@
 # Troubleshooting automations: a page and an alert (agreed 2026-12-04)
 
-The owner of any Keelson app must be able to see that a rule failed, see why, fix the
+The owner of any Basewright app must be able to see that a rule failed, see why, fix the
 rule and run it again, without reading the database. Everything below is generic core;
 there is no AI in it. The REST and MCP calls already exist; this adds a screen and an alert.
 
@@ -35,7 +35,7 @@ from this page (the Contract page does that).
 
 ## The AI path (owner, 2026-12-04: "usually admin will ask AI to check and fix rules")
 The admin usually asks their AI client to check and fix. The MCP tools already cover it;
-what is added is the written procedure, in `skills/keelson/SKILL.md` ("A rule failed"):
+what is added is the written procedure, in `skills/basewright/SKILL.md` ("A rule failed"):
 1. `list_automation_runs` with `status: failed` (rule, record, step, error).
 2. `try_automation` on that record: which step broke and what each lookup found.
 3. Change the rule; `validate_change`; add or adjust a test case (`save_test`) and `run_tests`.

@@ -1,0 +1,41 @@
+[package]
+name = "basewright-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Basewright's platform-independent logic: rules, access, changes, sign-in, REST and MCP"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+serde_yaml.workspace = true
+basewright-engine = { path = "../basewright-engine" }
+basewright-expr = { path = "../basewright-expr" }
+sha2 = "0.11"
+# Document templates: HTML-escaped, with a fuel limit and no loader (no files, no includes).
+minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel"] }
+pbkdf2 = "0.13"
+# Documents drawn as PDF by Basewright itself (no browser): small, pure-Rust
+# crates from the Typst ecosystem that build for WebAssembly too.
+pdf-writer = "0.15"
+subsetter = { version = "0.2", default-features = false }
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+miniz_oxide = "0.8"
+getrandom = "0.2"
+url = "2.5"
+ammonia = "4.2"
+html5ever = "0.40"
+regex-lite = "0.1"
+# QR codes in documents: pure Rust, no dependencies
+qrcodegen = "1.8"
+
+# WebAssembly has no system clock or random source of its own: both come from the host.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+js-sys = "0.3"
+
+[dev-dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[features]
+test-hooks = []

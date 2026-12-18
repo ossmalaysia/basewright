@@ -5,7 +5,7 @@ it, gives it roles and a manager, and hands it work. It does that work with the 
 an AI client gets over MCP, so every rule in the contract applies to it exactly as it does
 to a person: roles, required fields, lifecycle moves, approvals and the audit log.
 
-It runs on a Keelson server you host yourself (the native server). The Cloudflare Worker
+It runs on a Basewright server you host yourself (the native server). The Cloudflare Worker
 host does not run employees.
 
 ## The parts
@@ -30,9 +30,9 @@ A provider has one of three modes.
 
 | Mode | Who runs the loop | What you need |
 | --- | --- | --- |
-| API | Keelson calls the model and runs every step itself. | An API key. Service is **Anthropic** (Messages API) or **OpenAI-compatible** (chat completions: OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others). |
-| Claude Code | Keelson starts `claude -p` on the server for each task. | The `claude` command installed on the server, signed in there or with an API key saved on the provider. |
-| Codex | Keelson starts `codex exec` on the server for each task. | The `codex` command installed on the server, signed in there or with an API key saved on the provider. |
+| API | Basewright calls the model and runs every step itself. | An API key. Service is **Anthropic** (Messages API) or **OpenAI-compatible** (chat completions: OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others). |
+| Claude Code | Basewright starts `claude -p` on the server for each task. | The `claude` command installed on the server, signed in there or with an API key saved on the provider. |
+| Codex | Basewright starts `codex exec` on the server for each task. | The `codex` command installed on the server, signed in there or with an API key saved on the provider. |
 
 In the two command-line modes the command gets no tools of its own: no shell, no files, no
 web. It is given only this app's MCP server and a token that is the employee for that one
@@ -50,7 +50,7 @@ For an API provider:
 For an API provider, **Check** sends one small request and says whether the provider
 answered. For a Claude Code provider, **Check** verifies the CLI version and sends one
 small prompt in a private temporary folder with tools and MCP servers disabled. This
-uses the saved API key when present and can incur a small model charge. Keelson keeps
+uses the saved API key when present and can incur a small model charge. Basewright keeps
 the last model ID reported by the CLI across server restarts. A failed probe leaves the
 previous detection in place and reports that the default model could not be read.
 Changing the provider's mode or deleting it clears the detection.
@@ -62,13 +62,13 @@ model, or the last detected Claude Code model if the provider has no configured 
 Changing the employee's provider reloads its suggestions and default. You can still type
 an ID if the model list is unavailable.
 
-Keelson loads API model suggestions from the saved provider settings and caches them for
+Basewright loads API model suggestions from the saved provider settings and caches them for
 10 minutes. Saving or deleting a provider clears its cache. Claude Code offers the built-in
 suggestions `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. Codex accepts
 typed IDs. Both command-line modes use `source: "none"`.
 
 The commands are found on the server's `PATH`. To point at another location, set
-`KEELSON_CLAUDE_BIN` or `KEELSON_CODEX_BIN` before starting Keelson. The path is never
+`BASEWRIGHT_CLAUDE_BIN` or `BASEWRIGHT_CODEX_BIN` before starting Basewright. The path is never
 taken from a request.
 
 ## Creating an employee

@@ -38,7 +38,7 @@ export function DealCard(props: Readonly<{ id: string; version: number; title: s
         </form>
       )}
       {!state.ok && state.message && (
-        <div className="refusal" role="alert"><b>Refused by Keelson</b>{state.message}</div>
+        <div className="refusal" role="alert"><b>Refused by Basewright</b>{state.message}</div>
       )}
     </div>
   );

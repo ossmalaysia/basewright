@@ -1,6 +1,6 @@
 import "./globals.css";
 
-export const metadata = { title: "Pipeline", description: "Example Next.js front-end on a Keelson backend" };
+export const metadata = { title: "Pipeline", description: "Example Next.js front-end on a Basewright backend" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

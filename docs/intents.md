@@ -1,6 +1,6 @@
-# Keelson — Product Intents
+# Basewright — Product Intents
 
-> Working name: **Keelson** (placeholder, trademark/domain not yet checked).
+> Working name: **Basewright** (placeholder, trademark/domain not yet checked).
 > Status: v0 draft for internal review · Owner: Jazz Tong · Anchor Sprint · 28 Nov 2026
 > Companion: `spec.md` (technical specification). Every intent below maps to spec sections.
 
@@ -15,7 +15,7 @@ AI can now build working apps in minutes (Claude artifacts, "Install as app", Lo
 - Data gets locked into one builder's backend (e.g. Lovable has no automatic migration between its built-in backend and your own Supabase).
 - Artifact storage is a key-value store, not a governed data model.
 
-**Keelson's intent:** give AI a stable, governed, machine-checkable foundation for the app's logic and data. The AI extends the app by proposing changes to a **contract**, a human approves them, and the engine applies them safely at runtime. Any UI (built-in grid/form, Claude, ChatGPT, custom front-end) connects through **API** and **MCP**.
+**Basewright's intent:** give AI a stable, governed, machine-checkable foundation for the app's logic and data. The AI extends the app by proposing changes to a **contract**, a human approves them, and the engine applies them safely at runtime. Any UI (built-in grid/form, Claude, ChatGPT, custom front-end) connects through **API** and **MCP**.
 
 One line: **"The contract is the app. AI proposes, owners approve, the engine enforces."**
 
@@ -42,7 +42,7 @@ v1 primary: **P1 + P2 together** (an agency developer sets up, an owner extends 
 7. **Light by default.** Built-in UI is forms and grids only. Rich UI is built outside on API/MCP.
 8. **Extensible by design.** Storage, auth, AI provider, functions and templates are swappable through defined extension points.
 9. **Local-first data residency.** Region, encryption and AI data-sharing are explicit settings (PDPA 2010).
-10. **Open source.** Engine, contract format, CLI, built-in UI and the Claude Skill are open source. The contract format is published as a versioned JSON Schema so any tool or AI can read and write it. Licence: **FSL-1.1-ALv2** (Functional Source License, Apache-2.0 future licence), decided 17 Dec 2026, replacing Apache-2.0 (decided 28 Nov 2026; releases up to 0.0.17 stay Apache-2.0). Free to use, change and self-host, including for client work; only a competing commercial service such as a hosted Keelson is excluded, and each release becomes Apache-2.0 two years later. Anchor Sprint's commercial edge is templates, delivery, a hosted Keelson Cloud and support, not closed code.
+10. **Open source.** Engine, contract format, CLI, built-in UI and the Claude Skill are open source. The contract format is published as a versioned JSON Schema so any tool or AI can read and write it. Licence: **FSL-1.1-ALv2** (Functional Source License, Apache-2.0 future licence), decided 17 Dec 2026, replacing Apache-2.0 (decided 28 Nov 2026; releases up to 0.0.17 stay Apache-2.0). Free to use, change and self-host, including for client work; only a competing commercial service such as a hosted Basewright is excluded, and each release becomes Apache-2.0 two years later. Anchor Sprint's commercial edge is templates, delivery, a hosted Basewright Cloud and support, not closed code.
 
 ## 4. Non-goals (v1)
 
@@ -78,9 +78,9 @@ Format: **ID · actor · intent** → expected behaviour → acceptance criteria
 ### A. Start
 
 **I-01 · P2 · Create a backend from a template**
-Run `keelson init --template crm` locally, get a working CRM (entities, rules, grid/forms, API, MCP) in minutes.
+Run `basewright init --template crm` locally, get a working CRM (entities, rules, grid/forms, API, MCP) in minutes.
 - AC: one command produces a valid contract, SQLite DB, running server with REST + MCP (stdio) + UI.
-- AC: `keelson validate` passes; template tests pass.
+- AC: `basewright validate` passes; template tests pass.
 - Spec: §15 CLI, §4 Contract, §16 Templates.
 
 **I-02 · P1 · Describe a backend in words**
@@ -133,7 +133,7 @@ ERP pulls won deals; Zapier creates leads; webhook fires on DealWon.
 - Spec: §10, §11.3.
 
 **I-23 · P2 · Edit the contract as code**
-Toggle "Show contract" in Build mode, or edit YAML in git and use `keelson diff / validate / propose`.
+Toggle "Show contract" in Build mode, or edit YAML in git and use `basewright diff / validate / propose`.
 - AC: UI edits and git edits produce the same change-request object; approvals and audit are identical.
 - Spec: §11, §15.
 
@@ -190,13 +190,13 @@ Add a storage engine, auth provider, AI provider, event sink or (later) a WASM f
 
 ## 8. Validation plan (before heavy build)
 
-1. **Regeneration test:** rebuild 3 real apps twice (plain AI generation vs Keelson contract + MCP). Measure schema drift, broken calculations, rework hours.
+1. **Regeneration test:** rebuild 3 real apps twice (plain AI generation vs Basewright contract + MCP). Measure schema drift, broken calculations, rework hours.
 2. **Demand test:** 5–10 conversations with SME clients on a governed AI app offering (data residency, audit, exit path). No pricing or timeline commitments until confirmed in writing.
 3. **Ecosystem test:** publish the contract format and a Claude Skill as open source; ship one demo (e.g. CRM or SST calculator) and track interest.
 
 ## 9. Open product questions
 
-1. ~~Licence and governance~~ Decided 28 Nov 2026: Apache-2.0, Anchor Sprint-led, contributions under DCO (no CLA). Changed 17 Dec 2026 to FSL-1.1-ALv2, so Anchor Sprint can offer a hosted Keelson Cloud without others reselling hosted Keelson. Still open: whether outside contributions need a CLA once there are any.
+1. ~~Licence and governance~~ Decided 28 Nov 2026: Apache-2.0, Anchor Sprint-led, contributions under DCO (no CLA). Changed 17 Dec 2026 to FSL-1.1-ALv2, so Anchor Sprint can offer a hosted Basewright Cloud without others reselling hosted Basewright. Still open: whether outside contributions need a CLA once there are any.
 2. First template beyond CRM: e-invoicing (MyInvois), inventory, or service desk?
 3. Approval model for small teams where owner = developer = only user: allow self-approval with a cooling-off delay?
 4. Pricing unit for hosted version (per app, per seat, per record volume) — not decided.

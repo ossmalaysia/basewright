@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://keelson.ossmalaysia.com/sitemap.xml
+Sitemap: https://basewright.ossmalaysia.com/sitemap.xml

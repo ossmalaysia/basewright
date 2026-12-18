@@ -1,7 +1,7 @@
 # Paging through approvals
 
 A lifecycle transition with `approval: true` makes its source states eligible
-for the approval inbox. Keelson checks read access, update access, the
+for the approval inbox. Basewright checks read access, update access, the
 transition's roles, locks and record rules. A guard that depends on input
 the reviewer will supply is deferred and the decision has `needs_input: true`.
 An ordinary versioned record update makes the decision, and runs the checks

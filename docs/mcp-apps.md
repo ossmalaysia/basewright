@@ -1,26 +1,26 @@
-# Using Keelson in a chat
+# Using Basewright in a chat
 
 This guide covers the unreleased v0.0.18 changes on the main branch.
-Keelson serves one interactive workspace over the existing MCP connection.
+Basewright serves one interactive workspace over the existing MCP connection.
 The workspace reads the live contract. The server updates its internal user table
 automatically. You can use your existing contracts and chat provider without
-adding a service or configuring an AI key in Keelson.
+adding a service or configuring an AI key in Basewright.
 
 ## Connect
 
 1. Upgrade the server and keep its public HTTPS address. Use the exact URL
-   shown on Keelson's **Connect** page, such as `https://example.org/mcp`.
+   shown on Basewright's **Connect** page, such as `https://example.org/mcp`.
    See [Remote access](remote-access.md) if the server is on your computer.
 2. Add the URL as a [custom Claude connector](https://claude.com/docs/connectors/custom/add-unlisted)
    or [connect it in ChatGPT](https://developers.openai.com/apps-sdk/deploy/connect-chatgpt/).
-   Each host manages its own connections. Sign in with your Keelson account
+   Each host manages its own connections. Sign in with your Basewright account
    and grant record access. Workspace and plan settings may restrict custom
    connectors, interactive results or writes.
 3. If already connected, start a new conversation. If the host has cached
    the old tools, refresh connector metadata where available, or reconnect.
    Allow the host to display the app if prompted.
 
-Ask “Open my Keelson workspace”, “Show my opportunities on a board” or
+Ask “Open my Basewright workspace”, “Show my opportunities on a board” or
 “Open a new expense claim”. The model can use `open_workspace` to open the
 requested screen directly. Opening a screen alone never saves a change.
 Clients that only support text can still use the ordinary data tools.
@@ -48,7 +48,7 @@ Language changes apply to the current panel.
 
 Open the sun or moon menu. **Follow chat** is the default and follows
 changes to the host theme. **Light** and **Dark** override it. For signed-in
-users Keelson saves this choice on the account, so a new chat panel restores
+users Basewright saves this choice on the account, so a new chat panel restores
 it. Choose **Follow chat** again to remove the override. API key sessions
 and panels where the host blocks saving keep changes in memory only.
 The standalone Thin UI has its own preference.
@@ -101,7 +101,7 @@ from apps. If a new panel opens for each request, check app tool support
 and approval settings in your chat client. In Claude web, refresh the
 connector's tools after upgrading. Claude recommends testing app tools in
 a new conversation in the unified Claude experience with **Manual**
-permissions. Ask Claude to open Keelson, then ask it to change the open
+permissions. Ask Claude to open Basewright, then ask it to change the open
 panel in a second message. Availability varies by organization.
 
 ### Open a screen directly
@@ -140,9 +140,9 @@ approval for a call, restrict writes, limit message sizes or disable file
 transfer. File saving uses `ui/download-file`. The MCP file and document tools
 return metadata only above 5 MiB. PDF preview also requires a secure context
 and a host that allows the bundled viewer modules and worker. For larger
-files, native printing or an unsupported host action, open Keelson directly.
+files, native printing or an unsupported host action, open Basewright directly.
 Administration, credentials, connector setup, contract approval, camera and
-device push settings stay in Keelson.
+device push settings stay in Basewright.
 
 Refresh after switching accounts or changing the contract. After a timeout,
 check the latest server state before retrying. The server rechecks access,
@@ -155,9 +155,9 @@ The server links tools to one versioned `ui://` resource through
 `_meta.ui.resourceUri`. The resource is static across contracts. It includes
 the CSS and marked JavaScript sections in [the Thin UI](../ui/index.html).
 Keep the `mcp-shared:start` and `mcp-shared:end` markers around complete
-components. The [adapter](../crates/keelson-core/src/mcp/embedded.js) handles
+components. The [adapter](../crates/basewright-core/src/mcp/embedded.js) handles
 in-frame routing, local preferences and host transport. The frame receives
-no Keelson credentials and makes no direct network calls.
+no Basewright credentials and makes no direct network calls.
 
 The result of `open_workspace` acknowledges the request. Only the host
 knows whether the user saw a panel. In performance history, look for
@@ -172,7 +172,7 @@ PDF.js is loaded on demand and both modules are checked against the SHA-256
 digests of the vendored files.
 
 Run `cargo test --workspace` and `node --test ui/*.test.cjs`. After
-`cargo build --workspace`, run `python3 scripts/smoke.py target/debug/keelson`
+`cargo build --workspace`, run `python3 scripts/smoke.py target/debug/basewright`
 and the [browser test](../scripts/mcp-apps-smoke.py). The browser test runs
 the official MCP Apps AppBridge and Chromium against every bundled template.
 It exercises CRM, HR and distribution workflows, checks navigation in the

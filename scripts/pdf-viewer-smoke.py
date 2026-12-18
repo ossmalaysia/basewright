@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Exercise the PDF viewer from Files with Chromium and a disposable native workspace.
 
-Usage: python3 scripts/pdf-viewer-smoke.py [path/to/keelson]
-Set KEELSON_SCREENSHOTS to save desktop and phone captures.
+Usage: python3 scripts/pdf-viewer-smoke.py [path/to/basewright]
+Set BASEWRIGHT_SCREENSHOTS to save desktop and phone captures.
 """
 
+from basewright_env import basewright_env, clean_engine_environment
 import os
 import re
 import secrets
@@ -19,7 +20,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "target/debug/keelson"
+BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "target/debug/basewright"
 NAME = "Distribution overview.pdf"
 
 
@@ -109,7 +110,7 @@ def exercise(browser, url):
         )
 
     def capture(name):
-        if folder := os.environ.get("KEELSON_SCREENSHOTS"):
+        if folder := basewright_env("SCREENSHOTS"):
             p.screenshot(path=str(Path(folder) / name), animations="disabled")
 
     speed(2 * 1024 * 1024)
@@ -196,7 +197,7 @@ def main():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        (Path(wd) / "contract.yaml").write_text("""keelson: 1
+        (Path(wd) / "contract.yaml").write_text("""basewright: 1
 app: {name: reports, title: Reports, version: "1.0.0"}
 entities:
   Report:
@@ -204,8 +205,8 @@ entities:
       name: {type: text, required: true}
       attachment: {type: file, accept: [pdf], max_mb: 20}
 """)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("KEELSON") and k != "DATABASE_URL"}
-        env["KEELSON_MAX_UPLOAD_MB"] = "20"
+        env = clean_engine_environment()
+        env["BASEWRIGHT_MAX_UPLOAD_MB"] = "20"
         server = subprocess.Popen(
             [BIN, "serve", "--host", "127.0.0.1", "--port", str(port)], cwd=wd, env=env, stdout=subprocess.DEVNULL
         )
@@ -213,7 +214,7 @@ entities:
             browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
             for _ in range(100):
                 if server.poll() is not None:
-                    raise RuntimeError("Temporary Keelson server exited")
+                    raise RuntimeError("Temporary Basewright server exited")
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                         break
