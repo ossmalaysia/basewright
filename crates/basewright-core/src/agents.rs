@@ -27,6 +27,8 @@ use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::sync::Arc;
 
+pub mod training;
+
 pub const DDL: &str = "
 CREATE TABLE IF NOT EXISTS _model_providers (
     name TEXT PRIMARY KEY, title TEXT NOT NULL, mode TEXT NOT NULL, kind TEXT NOT NULL,
@@ -153,6 +155,8 @@ pub trait Host: Send + Sync {
     fn commands(&self) -> Value;
     /// There is work: do not wait for the next tick.
     fn kick(&self) {}
+    fn training_available(&self) -> bool { false }
+    fn kick_training(&self) {}
 }
 
 pub fn set_host(host: Option<Arc<dyn Host>>) {
@@ -553,7 +557,7 @@ fn delete_employee(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr
     let done: Result<(), ApiErr> = db.transaction(|| {
         // what it did stays in the audit log and its runs; it only stops existing as a worker
         db.execute("UPDATE _agent_runs SET status='stopped', problem='The employee was removed', finished_at=?2 WHERE agent=?1 AND status IN ('queued','running','waiting')", params![name, now()]).map_err(dberr)?;
-        for table in ["_agent_jobs", "_agent_tokens", "_agent_memory", "_agents"] {
+        for table in ["_agent_jobs", "_agent_tokens", "_agent_memory", "_agent_case_runs", "_agent_cases", "_agents"] {
             db.execute(&format!("DELETE FROM {table} WHERE {} = ?1", if table == "_agents" { "name" } else { "agent" }), params![name]).map_err(dberr)?;
         }
         Ok(())
@@ -1018,6 +1022,7 @@ fn finish(db: &Connection, run: &Run, status: &str, result: Option<&str>, proble
     db.execute("UPDATE _agent_runs SET status=?2, result=?3, problem=?4, finished_at=?5, lease=0 WHERE id=?1",
         params![run.id, status, result.map(|r| clip(r, 8000)), problem.map(|p| clip(p, 2000)), now()]).map_err(dberr)?;
     db.execute("DELETE FROM _agent_tokens WHERE run = ?1", params![run.id]).map_err(dberr)?;
+    if training::practice_active() { return Ok(()); }
     let Some(agent) = employee(db, &run.agent)? else { return Ok(()) };
     let title = agent["title"].as_str().unwrap_or(&run.agent);
     let manager = agent["manager"].as_str().unwrap_or("");
@@ -1096,8 +1101,22 @@ fn ask(db: &Connection, cur: &Current, question: &str, call_id: Option<&str>) ->
     db.execute("INSERT INTO _agent_questions (id,run,agent,manager,question,call_id,asked_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
         params![id, cur.run, cur.agent, manager, clip(question, 4000), call_id, now()]).map_err(|e| e.to_string())?;
     let title = format!("{} has a question", agent["title"].as_str().unwrap_or(&cur.agent));
+    if training::practice_active() { return Ok(id); }
     push::enqueue(db, manager, &format!("agent-question-{id}"), (&title, Some(&clip(question, 300)), Some(&format!("#/Employees/{}/{}", cur.agent, cur.run))), None, None).map_err(|e| e.2)?;
     Ok(id)
+}
+
+fn practice_answer(db: &Connection, cur: &Current, question: &str, call_id: Option<&str>) -> Result<Value, String> {
+    let answer = training::canned().ok_or("No active practice run")?;
+    let id = ask(db, cur, question, call_id)?;
+    if let Some(answer) = answer {
+        db.execute("UPDATE _agent_questions SET answer=?2,answered_at=?3,answered_by='case',delivered=1 WHERE id=?1",
+            params![id, answer, now()]).map_err(|e| e.to_string())?;
+        Ok(json!({"answer":answer}))
+    } else {
+        db.execute("UPDATE _agent_runs SET status='waiting',lease=0 WHERE id=?1", params![cur.run]).map_err(|e| e.to_string())?;
+        Ok(json!({"asked":true,"next":"The practice run ends here. No answer was supplied."}))
+    }
 }
 
 fn answer(db: &Connection, actor: &Actor, id: &str, b: &Map<String, Value>) -> Result<Value, ApiErr> {
@@ -1150,7 +1169,8 @@ fn sha(s: &str) -> String {
 fn issue_token(db: &Connection, run: &str, agent: &str, minutes: i64) -> Result<String, ApiErr> {
     let mut buf = [0u8; 32];
     getrandom::getrandom(&mut buf).map_err(|e| err(500, "no_random", e.to_string()))?;
-    let token = format!("kae_{}", crate::auth::hex(&buf));
+    let prefix = if training::practice_active() { "kap_" } else { "kae_" };
+    let token = format!("{prefix}{}", crate::auth::hex(&buf));
     db.execute("DELETE FROM _agent_tokens WHERE run = ?1 OR expires < ?2", params![run, unix_millis() as i64]).map_err(dberr)?;
     db.execute("INSERT INTO _agent_tokens (hash,run,agent,expires) VALUES (?1,?2,?3,?4)", params![sha(&token), run, agent, unix_millis() as i64 + minutes * 60_000]).map_err(dberr)?;
     Ok(token)
@@ -1159,7 +1179,7 @@ fn issue_token(db: &Connection, run: &str, agent: &str, minutes: i64) -> Result<
 /// The employee behind a run's token, while that run is working. Sets the
 /// acting run for this request.
 pub(crate) fn token_actor(db: &Connection, bearer: &str) -> Option<Actor> {
-    if !bearer.starts_with("kae_") {
+    if !(bearer.starts_with("kae_") || training::practice_active() && training::is_token(bearer)) {
         return None;
     }
     let (run, agent, expires): (String, String, i64) = db.query_row("SELECT run, agent, expires FROM _agent_tokens WHERE hash = ?1", params![sha(bearer)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
@@ -1266,6 +1286,7 @@ pub(crate) fn mcp_call(contract: &Value, db: &Connection, cur: &Current, name: &
     }
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let out = match name {
+        "ask_manager" if training::practice_active() => practice_answer(db, cur, &s("question"), None),
         "ask_manager" => ask(db, cur, &s("question"), None).map(|_| json!({"sent": true, "next": "Your manager has been asked. Finish anything that does not depend on the answer, then stop. You are woken with the answer."})),
         "remember" => add_memory(db, &cur.agent, &s("subject"), &s("fact"), "self", Some(&cur.run), &cur.agent).map(|id| json!({"remembered": id})).map_err(|e| e.2),
         "forget" => match db.execute("DELETE FROM _agent_memory WHERE id = ?1 AND agent = ?2", params![s("id"), cur.agent]) {
@@ -1414,13 +1435,15 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         finish(&app.db, &run, "failed", None, Some("The model provider is turned off or no longer exists"))?;
         return Ok(Step::Idle);
     };
-    if let Some(why) = over_limit(&app.db, &agent)? {
+    let limit = if training::practice_active() { None } else { over_limit(&app.db, &agent)? };
+    if let Some(why) = limit {
         finish(&app.db, &run, "stopped", None, Some(&why))?;
         return Ok(Step::Idle);
     }
     app.db.execute("UPDATE _agent_runs SET lease = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64 + LEASE_MS]).map_err(dberr)?;
     if p["mode"] != "api" {
         let mut system = system_prompt(app, &agent)?;
+        if training::practice_active() { system.push_str(training::PRACTICE_PROMPT); }
         let chatting = run.origin == "chat";
         if chatting {
             system.push_str(&chat_note(&run));
@@ -1450,6 +1473,7 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
     // a conversation that only grows at its end is cheaper and keeps the model's own notes valid
     if run.transcript.first().is_none_or(|m| m["role"] != "system") {
         let mut system = system_prompt(app, &agent)?;
+        if training::practice_active() { system.push_str(training::PRACTICE_PROMPT); }
         if run.origin == "chat" {
             system.push_str(&chat_note(&run));
         }
@@ -1484,7 +1508,7 @@ fn save_transcript(db: &Connection, run: &Run) -> Result<(), ApiErr> {
     Ok(())
 }
 
-fn add_usage(db: &Connection, run: &Run, p: &Value, reply: &Value) -> Result<(), ApiErr> {
+fn reply_usage(p: &Value, reply: &Value) -> (i64, i64, i64) {
     let n = |k: &str| reply["usage"][k].as_i64().unwrap_or(0).max(0);
     let (tin, tout) = (n("in"), n("out"));
     // a command line may say what the run cost; otherwise the provider's prices
@@ -1492,7 +1516,15 @@ fn add_usage(db: &Connection, run: &Run, p: &Value, reply: &Value) -> Result<(),
         let price = |k: &str| micros(p.get(k)).unwrap_or(0) as i128;
         ((tin as i128 * price("price_in") + tout as i128 * price("price_out")) / 1_000_000) as i64
     });
-    db.execute("UPDATE _agent_runs SET tokens_in = tokens_in + ?2, tokens_out = tokens_out + ?3, cost = cost + ?4 WHERE id = ?1", params![run.id, tin, tout, cost.max(0)]).map_err(dberr)?;
+    (tin, tout, cost.max(0))
+}
+
+fn add_usage(db: &Connection, run: &Run, p: &Value, reply: &Value) -> Result<(), ApiErr> {
+    let (tin, tout, cost) = reply_usage(p, reply);
+    if !training::accumulate_usage(tin, tout, cost) {
+        db.execute("UPDATE _agent_runs SET tokens_in = tokens_in + ?2, tokens_out = tokens_out + ?3, cost = cost + ?4 WHERE id = ?1",
+            params![run.id, tin, tout, cost]).map_err(dberr)?;
+    }
     Ok(())
 }
 
@@ -1541,7 +1573,20 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
     for c in &calls {
         let (name, args) = (c["name"].as_str().unwrap_or(""), c.get("args").cloned().unwrap_or(json!({})));
         let mut msg = json!({"role": "tool", "id": c["id"], "name": name});
-        if name == "ask_manager" {
+        if name == "ask_manager" && training::practice_active() {
+            match practice_answer(&app.db, &cur, args["question"].as_str().unwrap_or(""), c["id"].as_str()) {
+                Ok(answer) => {
+                    waiting = answer["asked"] == true;
+                    msg["text"] = json!(answer.to_string());
+                    log_call(&app.db, &cur, name, &args, true, msg["text"].as_str().unwrap_or(""));
+                }
+                Err(e) => {
+                    log_call(&app.db, &cur, name, &args, false, &e);
+                    msg["text"] = json!(e);
+                    msg["error"] = json!(true);
+                }
+            }
+        } else if name == "ask_manager" {
             // the answer comes later, to this very call
             match ask(&app.db, &cur, args["question"].as_str().unwrap_or(""), c["id"].as_str()) {
                 Ok(q) => {
@@ -1571,6 +1616,7 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
         }
         run.transcript.push(msg);
         save_transcript(&app.db, &run)?;
+        if waiting && training::practice_active() { break; }
     }
     crate::set_ctx(&prev_actor, &prev_surface);
     // a stop from a person may have arrived while the tools ran
@@ -1589,9 +1635,11 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
     }
     // the meter: the model paces itself instead of being cut off
     if let Some(last) = run.transcript.last_mut() {
-        let (tokens, _) = usage(&app.db, &run.agent)?;
         let limit = agent["monthly_tokens"].as_i64().unwrap_or(0);
-        let month = if limit > 0 { format!("; {tokens} of {limit} tokens used this month") } else { String::new() };
+        let month = if limit > 0 && !training::practice_active() {
+            let (tokens, _) = usage(&app.db, &run.agent)?;
+            format!("; {tokens} of {limit} tokens used this month")
+        } else { String::new() };
         last["text"] = json!(format!("{}\n[meter: step {} of {max}{month}]", last["text"].as_str().unwrap_or(""), run.steps));
         save_transcript(&app.db, &run)?;
     }
@@ -1603,11 +1651,13 @@ pub fn record_delegate(app: &mut App, run_id: &str, outcome: Result<Value, Strin
     let db = &app.db;
     db.execute("DELETE FROM _agent_tokens WHERE run = ?1", params![run_id]).map_err(dberr)?;
     let Some(mut run) = load_run(db, run_id)? else { return Ok(()) };
-    if run.status != "running" {
+    let ended_in_practice = training::practice_active() && matches!(run.status.as_str(), "waiting" | "stopped");
+    if run.status != "running" && !ended_in_practice {
         return Ok(());
     }
     let reply = match outcome {
         Ok(r) => r,
+        Err(_) if ended_in_practice => return Ok(()),
         Err(e) => return finish(db, &run, "failed", None, Some(&e)),
     };
     let p = provider(db, &run.provider)?.unwrap_or(Value::Null);
@@ -1618,6 +1668,10 @@ pub fn record_delegate(app: &mut App, run_id: &str, outcome: Result<Value, Strin
     save_transcript(db, &run)?;
     if let Some(s) = reply["session"].as_str().filter(|s| !s.is_empty()) {
         db.execute("UPDATE _agent_runs SET session = ?2 WHERE id = ?1", params![run.id, s]).map_err(dberr)?;
+    }
+    if ended_in_practice {
+        db.execute("UPDATE _agent_runs SET result=?2 WHERE id=?1", params![run.id, clip(&said, 8000)]).map_err(dberr)?;
+        return Ok(());
     }
     let open: i64 = db.query_row("SELECT COUNT(*) FROM _agent_questions WHERE run = ?1 AND answer IS NULL", params![run.id], |r| r.get(0)).map_err(dberr)?;
     if open > 0 {
@@ -1720,6 +1774,7 @@ fn overview(app: &App, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
     });
     if admin {
         out["providers"] = json!(providers(db)?);
+        out["training_judge"] = training::judge(db)?;
         let map = skill_map(&app.contract);
         let skills = map.as_ref().map(|m| skill_records(&app.contract, db, m, None, Some(actor))).transpose()?.unwrap_or_default();
         out["skills"] = json!(skills);
@@ -1745,6 +1800,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
     let ok = |v: Value| Ok((200, v));
     match (method, path) {
         ("GET", []) => ok(overview(app, actor, query)?),
+        ("GET" | "PUT", ["training-judge"]) => ok(training::settings(&app.db, actor, method, &Value::Object(b()?))?),
         ("PUT", ["providers", name]) => ok(put_provider(app, actor, name, &b()?)?),
         ("DELETE", ["providers", name]) => ok(delete_provider(app, actor, name)?),
         ("POST", ["providers", name, "check"]) => ok(check_provider(app, actor, name)?),

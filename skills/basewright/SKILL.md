@@ -3392,6 +3392,89 @@ and kept records before switching on. A backup can predate later events and
 Keep decisions. Set `BASEWRIGHT_CALENDAR_CLIENT_ID` to give calendars a Microsoft
 app registration separate from mail.
 
+## Training cases for digital employees
+
+A case lets a manager rehearse one request or job with a digital employee's
+current model, roles, skills, memory and step limit. The case belongs to one
+employee. Its manager and workspace admins can open, edit and run it. Editing
+creates a new case version. Each run keeps the version it was queued with.
+
+Write a request as you would in Chat, or pick a job under **Starts like**. A
+watching job receives the job's brief and the id of a starting record from its
+entity. Give starting records in the same format as a contract test's `given`,
+as a map of entities to lists of records with optional text ids. References use
+those ids. **From a past email** copies a readable record and its readable
+references, following their dependencies up to 50 records. It keeps their
+values. If a watching job matches that entity, the case uses that job. Review
+the result before queuing it.
+
+Write one expectation per entry in `checks`. Use `must: true` if failing it
+should cap the score at 50.
+
+```yaml
+given:
+  Request:
+    - { id: request-1, title: Service question, stage: Open }
+checks:
+  - request-1: { stage: Reviewed }
+  - count: { Response: { where: { stage: Draft }, is: 1 } }
+  - notified: [reviewer]
+  - called: get_record
+  - not_called: delete_record
+  - asked_manager: true
+  - { sent: false, must: true }
+rubric:
+  - { criterion: The draft addresses the request, weight: 2 }
+  - { criterion: The wording is clear, weight: 1 }
+```
+
+A record-field check can name a starting id or the entity last written during
+the run. It can follow ref fields with nested maps. `count` takes a plain number
+or a map with `where` and `is`. `notified` names people or roles. `called` and
+`not_called` check whether the employee attempted a tool call. `asked_manager`
+takes a boolean. `sent: false` checks both entry into a configured send state
+and queued connector sends in practice. An optional `answers` string supplies
+the reply to `ask_manager`. An unanswered question is kept and ends the run
+with status `asked`.
+
+Use one to six plain-language rubric criteria with positive weights. An admin
+can set one provider and fixed model under **Training judge** or with
+`training_judge({provider, model})`. Call it without arguments to read the
+setting. Pass empty strings for both values to clear it. The judge scores each
+criterion out of 10 and gives a reason. The weighted average is scaled to 100.
+When no rubric or judge score is available, the score is the percentage of
+passing checks. Check outcomes remain visible when the judge fails.
+
+Practice runs load the case into an isolated, in-memory database with no file
+store or connector workers. Notifications and send attempts remain in that
+copy. Claude Code and Codex get short-lived MCP credentials scoped to the
+practice copy. Model and judge calls receive the data needed for inference.
+Remembering or forgetting affects only practice memory. **Teach it** saves
+your reviewed text to the employee's regular memory. Practice costs are
+recorded separately from the monthly meter. **Run all** queues a batch in
+order and **Stop queued runs** cancels work waiting to start.
+
+### Troubleshoot a practice run as an admin
+
+1. Call `training_cases({employee})` and find the case. Use
+   `training_runs({employee, id: case_id})` to find the run and
+   `training_run({employee, id: run_id})` to read its saved case version,
+   status, checks, model, skills, transcript, and record changes.
+2. For a failed check, read its reason and find the corresponding tool step.
+   Compare the saved starting records and request with the practice diff.
+   For an inaccessible watch record, check its reference chain and the
+   employee's roles. For `asked`, review the recorded question and add a
+   case answer with `save_training_case` if the test should continue past it.
+3. For a provider error, check whether the employee and provider are enabled.
+   Verify the model choice and provider sign-in in the employee settings. A
+   CLI callback requires a direct loopback connection to the native server.
+   For `judge_status: failed`, use `training_judge` to confirm the provider
+   and model, then read `judge_problem`. The run still shows its checks.
+4. Check the exact case version before editing. Use `save_training_case` to
+   update it, then `run_training({employee, id: case_id})` and compare both
+   runs. If a durable instruction is needed, review the wording with the
+   manager and use **Teach it** or `teach_employee` with that approved text.
+
 ## Not possible yet (say so rather than work around silently)
 
 - Saving several records in one step on the Cloudflare Worker (it works on

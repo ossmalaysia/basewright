@@ -1121,3 +1121,294 @@ fn agents_overview_describes_skills_without_a_lifecycle() {
         {"id": id, "name": "triage", "description": "Sort items", "body": "Urgent first.", "status": null, "live": true}
     ]));
 }
+
+const TRAINING: &str = "employees/pm/cases";
+
+fn training_case(r: &mut Rig, case: Value) -> String {
+    basewright_core::cases::set_scratch(crate::scratch_db);
+    let _wake = r.mgr.training_waker();
+    let c = ok(r, &jazz(), "POST", TRAINING, case);
+    ok(r, &jazz(), "POST", &format!("{TRAINING}/{}/run", c["id"].as_str().unwrap()), Value::Null)
+        ["runs"][0].as_str().unwrap().to_owned()
+}
+
+fn training_counts(db: &basewright_core::Connection) -> std::collections::BTreeMap<String, i64> {
+    let mut st = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").unwrap();
+    st.query_map(params![], |r| r.get::<_, String>(0)).unwrap().map(|table| {
+        let table = table.unwrap();
+        let n = db.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), params![], |r| r.get(0)).unwrap();
+        (table, n)
+    }).collect()
+}
+
+#[test]
+fn training_practice_isolates_records_memory_meter_sends_and_notifications() {
+    use agents::training;
+    crate::send_tests::register();
+    let yaml = include_str!("send_contract.yaml").replace("guard: \"user.via == 'screen'\", ", "")
+        + "\nautomations:\n  tell_clerk:\n    run_as: clerk\n    when: { entity: OutgoingMail, created: true }\n    do:\n      - notify: { to: clerk, title: 'A draft was created' }\n";
+    let mut r = rig_with(&yaml);
+    hire(&mut r, "api", json!({"monthly_tokens":1}));
+    let run = training_case(&mut r, json!({
+        "name":"Draft and attempt a send","task":"Draft an email","checks":[
+            {"count":{"OutgoingMail":{"where":{"stage":"Sending"},"is":1}}},
+            {"OutgoingMail":{"subject":"A draft"}},
+            {"notified":"pm"},{"called":"remember"},{"not_called":"forget"},
+            {"sent":false,"must":true}
+        ]
+    }));
+    let before = training_counts(&r.app.db);
+    for table in ["OutgoingMail", "_agent_memory", "_agent_runs", "_sends", "_push_outbox", "_notifications", "_agent_tokens"] {
+        assert_eq!(before[table], 0, "initial {table}");
+    }
+    let work = training::claim(&r.app).unwrap().unwrap();
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    let result = training::execute(work, |_, request| {
+        assert_eq!(request["model"], "claude-opus-5-5");
+        let calls = match turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+            0 => json!([
+                {"id":"create","name":"create_record","args":{"entity":"OutgoingMail","data":{
+                    "mailbox":"sender@example.test","extra_to":"reader@example.test","subject":"A draft","draft":"Practice body"}}},
+                {"id":"remember","name":"remember","args":{"subject":"Tone","fact":"Use short sentences."}}
+            ]),
+            1 => {
+                let message = request["messages"].as_array().unwrap().iter().find(|m| m["id"] == "create").unwrap();
+                let created: Value = serde_json::from_str(message["text"].as_str().unwrap()).unwrap();
+                assert!(created["id"].is_string(), "{created}");
+                json!([{"id":"move","name":"update_record","args":{"entity":"OutgoingMail","id":created["id"],"data":{"stage":"Sending"}}}])
+            }
+            _ => json!([]),
+        };
+        Ok(json!({"text":"Draft finished.","model":"reported-practice-model","calls":calls,"usage":{"in":1000,"out":200}}))
+    }, |_, _| panic!("expected API mode"), || training::heartbeat(&r.app.db, &run)).unwrap();
+    training::finish(&r.app.db, &run, &result).unwrap();
+    assert_eq!(training_counts(&r.app.db), before);
+    let saved = ok(&mut r, &jazz(), "GET", &format!("{TRAINING}/runs/{run}"), Value::Null);
+    assert_eq!(saved["status"], "done", "{saved:#}");
+    assert_eq!(saved["checks_passed"], 5, "{saved:#}");
+    assert_eq!(saved["score"], 50);
+    assert_eq!(saved["drafts"][0]["email"]["text"], "Practice body!");
+    assert_eq!(saved["model"], "claude-opus-5-5");
+    assert_eq!(saved["tokens_in"], 3000);
+    assert!(saved["cost"].as_f64().unwrap() > 0.0);
+}
+
+fn practice_request(token: &str, method: &str, path: &str, body: Value) -> basewright_core::http::Request {
+    basewright_core::http::Request {
+        method: method.into(), path: path.into(), query: String::new(), body: body.to_string().into_bytes(),
+        headers: vec![("Authorization".into(), format!("Bearer {token}"))], peer_loopback: true, peer_ip: None,
+    }
+}
+
+#[test]
+fn training_practice_token_routes_only_while_registered_and_never_falls_back() {
+    use agents::training;
+    use sha2::{Digest, Sha256};
+    let mut r = rig();
+    basewright_core::auth::ensure(&r.app.db).unwrap();
+    hire(&mut r, "codex", json!({"max_steps": 7}));
+    let run = training_case(&mut r, json!({
+        "name":"Question","task":"Ask about the ticket","given":{"Ticket":[{"id":"test","title":"Scratch only"}]},
+        "checks":[{"asked_manager":true},{"not_called":"remember"}]
+    }));
+    let work = training::claim(&r.app).unwrap().unwrap();
+    let credential = std::sync::Mutex::new(String::new());
+    let result = training::execute(work, |_, _| panic!("expected CLI mode"), |_, job| {
+        assert_eq!(job["practice"], true);
+        assert_eq!(job["max_steps"], 7);
+        let token = job["token"].as_str().unwrap();
+        assert!(training::is_token(token));
+        *credential.lock().unwrap() = token.into();
+        let request = |id, tool, arguments| practice_request(token, "POST", "/mcp",
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":arguments}}));
+        let list = practice_request(token, "POST", "/mcp", json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}));
+        let listed = training::http(&list).unwrap();
+        let listed: Value = serde_json::from_slice(&listed.body).unwrap();
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool["name"] == "get_record"));
+        assert!(!tools.iter().any(|tool| tool["name"] == "training_cases"));
+        let read = training::http(&request(1,"get_record",json!({"entity":"Ticket","id":"test"}))).unwrap();
+        assert_eq!(read.status, 200);
+        assert!(String::from_utf8(read.body).unwrap().contains("Scratch only"));
+        let ask = training::http(&request(2,"ask_manager",json!({"question":"Which ticket?"}))).unwrap();
+        assert_eq!(ask.status, 200);
+        assert!(String::from_utf8(ask.body).unwrap().contains("practice run ends"));
+        let denied = training::http(&request(3,"remember",json!({"subject":"x","fact":"y"}))).unwrap();
+        assert_eq!(denied.status, 401);
+        Ok(json!({"text":"I asked.","usage":{"in":9,"out":2}}))
+    }, || Ok(())).unwrap();
+    assert_eq!(result["status"], "asked", "{result:#}");
+    assert_eq!(result["score"], 100);
+    assert_eq!(result["tokens_in"], 9);
+    let token = credential.into_inner().unwrap();
+    assert_eq!(r.app.db.query_row("SELECT COUNT(*) FROM _agent_tokens", params![], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    training::finish(&r.app.db, &run, &result).unwrap();
+    // Even with an owner API key for this exact credential, the reserved prefix wins.
+    let hash = basewright_core::auth::hex(&Sha256::digest(token.as_bytes()));
+    r.app.db.execute("INSERT INTO _keys (name,scope,hash) VALUES ('reserved','owner',?1)", params![hash]).unwrap();
+    assert!(basewright_core::auth::authenticate(&r.app.db, Some(&token)).is_ok());
+    let live = std::mem::replace(&mut r.app, App {
+        db: crate::scratch_db().unwrap(), contract: Value::Null, contract_path: String::new(),
+        throttle: Default::default(), files: None,
+    });
+    let mut server = basewright_core::http::Server::new(live, "", false, false);
+    let reads = server.app.db.reads().queries;
+    for (method, path) in [("POST","/mcp"),("GET","/api/v1/meta")] {
+        let req = practice_request(&token, method, path, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+        assert_eq!(server.handle(&req).status, 401);
+    }
+    assert_eq!(server.app.db.reads().queries, reads);
+}
+
+#[test]
+fn training_from_record_copies_links_and_versions_survive_edits() {
+    use agents::training;
+    let yaml = CONTRACT.replace("      note: { type: text }",
+        "      note: { type: text }\n      related: { type: ref, entity: Other }") +
+        "\n  Other:\n    fields:\n      title: { type: text }\n      item: { type: ref, entity: Item }\n  Item:\n    fields:\n      title: { type: text }\n";
+    let mut r = rig_with(&yaml);
+    hire(&mut r, "api", json!({}));
+    let _wake = r.mgr.training_waker();
+    basewright_core::cases::set_scratch(crate::scratch_db);
+    let item = ok(&mut r, &root(), "POST", "records/Item", json!({"title":"Original item"}));
+    let other = ok(&mut r, &root(), "POST", "records/Other", json!({"title":"Original link","item":item["id"]}));
+    let source = ok(&mut r, &root(), "POST", "records/Ticket", json!({"title":"Original ticket","related":other["id"]}));
+    let job = ok(&mut r,&root(),"POST","agents/employees/pm/jobs",json!({"title":"Watch tickets","kind":"watch","entity":"Ticket","event":"created","task":"Handle the ticket"}));
+    let made = ok(&mut r, &root(), "POST", &format!("{TRAINING}/from-record"), json!({"entity":"Ticket","id":source["id"]}));
+    assert_eq!(made["name"], "Original ticket");
+    assert_eq!(made["starts"], "job");
+    assert_eq!(made["job"], job["id"]);
+    assert_eq!(made["given"]["Ticket"][0]["title"], "Original ticket");
+    assert_eq!(made["given"]["Other"][0]["title"], "Original link");
+    assert_eq!(made["given"]["Item"][0]["title"], "Original item");
+    let id = made["id"].as_str().unwrap();
+    let queued = ok(&mut r,&jazz(),"POST",&format!("{TRAINING}/{id}/run"),Value::Null);
+    let second = ok(&mut r,&jazz(),"PUT",&format!("{TRAINING}/{id}"),json!({"name":"Edited"}));
+    assert_eq!(second["version"], 2);
+    let work = training::claim(&r.app).unwrap().unwrap();
+    assert_eq!(work.id, queued["runs"][0].as_str().unwrap());
+    let result = training::execute(work, |_, req| {
+        assert!(req["messages"][0]["text"].as_str().unwrap().starts_with("Handle the ticket\n\nThis is about the Ticket record"));
+        Ok(json!({"text":"Reviewed."}))
+    }, |_, _| panic!("expected API mode"), || Ok(())).unwrap();
+    let run = queued["runs"][0].as_str().unwrap();
+    training::finish(&r.app.db, run, &result).unwrap();
+    assert_eq!(ok(&mut r,&jazz(),"GET",&format!("{TRAINING}/runs/{run}"),Value::Null)["case"]["version"],1);
+}
+
+#[test]
+fn training_rest_and_mcp_require_the_employee_manager_or_admin() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let made = ok(&mut r,&jazz(),"POST",TRAINING,json!({"name":"Private case","task":"Review"}));
+    let id = made["id"].as_str().unwrap();
+    let mut key = who("pm", &["clerk"]);
+    key.key = true;
+    for wrong in [who("mei", &[]),key] {
+        for (method,path) in [("GET",TRAINING.to_string()),("POST",format!("{TRAINING}/{id}/run"))] {
+            assert!(matches!(call(&mut r,&wrong,method,&path,Value::Null).unwrap_err().0, 403 | 404));
+        }
+        for (tool,args) in [("training_cases",json!({"employee":"pm"})),("run_training",json!({"employee":"pm","id":id}))] {
+            let answer = basewright_core::mcp::handle(&mut r.app,&wrong,&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":args}})).unwrap();
+            assert_eq!(answer["result"]["isError"],true,"{answer}");
+            assert!(!answer.to_string().contains("Private case"));
+        }
+    }
+    for actor in [root(), jazz()] {
+        let answer = basewright_core::mcp::handle(&mut r.app,&actor,&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"training_cases","arguments":{"employee":"pm"}}})).unwrap();
+        assert_eq!(answer["result"]["isError"],false,"{answer}");
+        assert!(answer.to_string().contains("Private case"));
+    }
+    ok(&mut r,&root(),"DELETE","agents/employees/pm",Value::Null);
+    assert_eq!(training_counts(&r.app.db)["_agent_cases"],0);
+    assert_eq!(training_counts(&r.app.db)["_agent_case_runs"],0);
+}
+
+#[test]
+fn training_rubric_judge_checks_json_and_keeps_checks_when_judging_fails() {
+    use agents::training;
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    ok(&mut r,&root(),"PUT","agents/training-judge",json!({"provider":"main","model":"judge-model"}));
+    for (judge_reply,status,score) in [
+        (r#"{"criteria":[{"criterion":"Clarity","score":9,"reason":"Clear."},{"criterion":"Completeness","score":5,"reason":"One detail missing."}],"summary":"Review"}"#, "done",80),
+        ("not JSON","failed",100),
+        (r#"{"criteria":[{"criterion":"Clarity","score":9,"reason":"Clear."}],"summary":"Review"}"#,"failed",100),
+    ] {
+        training_case(&mut r,json!({"name":"Rubric","task":"Write an answer","checks":[{"asked_manager":false}],"rubric":[
+            {"criterion":"Clarity","weight":3},{"criterion":"Completeness","weight":1}
+        ]}));
+        let work = training::claim(&r.app).unwrap().unwrap();
+        let id = work.id.clone();
+        let result = training::execute(work,|_,req| {
+            if req["model"] == "judge-model" {
+                assert_eq!(req["tools"],json!([]));
+                assert!(req.to_string().contains("Completeness"));
+                return Ok(json!({"text":judge_reply,"usage":{"in":1000,"out":100}}));
+            }
+            Ok(json!({"text":"An answer."}))
+        }, |_, _| panic!("expected API mode"), || Ok(())).unwrap();
+        assert_eq!(result["judge_status"],status,"{result}");
+        assert_eq!(result["score"],score);
+        assert_eq!(result["checks_passed"],1);
+        assert!(result["judge_cost"].as_f64().unwrap()>0.0);
+        training::finish(&r.app.db,&id,&result).unwrap();
+    }
+}
+
+#[test]
+fn training_run_all_serializes_work_stop_spares_current_run_and_answers_are_local() {
+    use agents::training;
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let _wake = r.mgr.training_waker();
+    basewright_core::cases::set_scratch(crate::scratch_db);
+    for name in ["First", "Second"] {
+        ok(&mut r, &jazz(), "POST", TRAINING, json!({
+            "name":name, "task":"Ask before proceeding", "answers":"Use the blue envelope.",
+            "checks":[{"asked_manager":true}]
+        }));
+    }
+    let queued = ok(&mut r, &jazz(), "POST", &format!("{TRAINING}/run-all"), Value::Null);
+    assert_eq!(queued["runs"].as_array().unwrap().len(), 2);
+    let work = training::claim(&r.app).unwrap().unwrap();
+    let id = work.id.clone();
+    assert!(training::claim(&r.app).unwrap().is_none());
+    let stop = ok(&mut r, &jazz(), "POST", &format!("{TRAINING}/stop"), Value::Null);
+    assert_eq!(stop["stopped"], 1);
+    let result = training::execute(work, |_, request| {
+        if request["messages"].as_array().unwrap().len() == 1 {
+            Ok(calls("ask_manager", json!({"question":"Which envelope?"})))
+        } else {
+            assert!(request.to_string().contains("Use the blue envelope."));
+            Ok(json!({"text":"I used the blue envelope."}))
+        }
+    }, |_, _| panic!("expected API mode"), || Ok(())).unwrap();
+    training::finish(&r.app.db, &id, &result).unwrap();
+    assert_eq!(result["status"], "done");
+    assert_eq!(result["questions"][0]["answer"], "Use the blue envelope.");
+    assert_eq!(result["score"], 100);
+    assert_eq!(training_counts(&r.app.db)["_agent_questions"], 0);
+    let state = ok(&mut r, &jazz(), "GET", TRAINING, Value::Null);
+    assert_eq!(state["queued"], 0);
+    assert_eq!(state["running"], 0);
+    assert_eq!(state["trend"][0]["batch"], queued["batch"]);
+
+    let id = training_case(&mut r, json!({
+        "name":"Ask and wait","task":"Ask before proceeding",
+        "checks":[{"asked_manager":true},{"not_called":"remember"}]
+    }));
+    let work = training::claim(&r.app).unwrap().unwrap();
+    let paused = training::execute(work, |_, req| {
+        assert_eq!(req["messages"].as_array().unwrap().len(), 1);
+        Ok(json!({"calls":[
+            {"id":"question","name":"ask_manager","args":{"question":"Which envelope?"}},
+            {"id":"memory","name":"remember","args":{"fact":"Use the blue envelope."}}
+        ]}))
+    }, |_, _| panic!("expected API mode"), || Ok(())).unwrap();
+    assert_eq!(paused["status"], "asked");
+    assert_eq!(paused["score"], 100);
+    assert_eq!(paused["transcript"].as_array().unwrap().last().unwrap()["id"], "question");
+    training::finish(&r.app.db, &id, &paused).unwrap();
+}

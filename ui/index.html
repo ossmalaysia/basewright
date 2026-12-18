@@ -74,7 +74,7 @@ try {
  --z-base:0;--z-sticky:10;--z-popover:20;--z-drawer-backdrop:35;--z-drawer:40;--z-dialog:50;--z-dialog-nested:60;--z-palette:65;--z-signin:70;--z-banner:80;--z-toast:90;
  --side-w:220px;--rail-w:56px;--topbar-h:48px;--drawer-w:min(280px,85vw);
  --size-table-offset:200px;--size-table-min:120px;--size-markdown-editor:24rem;
- --measure-form:440px;--measure-text:860px;--measure-page:1100px;--measure-dialog-wide:960px;--measure-palette:640px;
+ --measure-form:440px;--measure-text:860px;--measure-page:1100px;--measure-dialog-wide:960px;--measure-palette:640px;--measure-training-picker:720px;
  --measure-confirm:400px;--measure-menu:180px;--measure-panel:400px;--measure-toast:480px;--measure-picker:320px;--measure-cell:280px;--measure-field:260px;--measure-read:200px;--measure-search:280px;
  --measure-record-details:760px;--measure-record-column-min:340px;--measure-record-details-max:640px;--measure-property-label:140px;
  /* component sizes (section 3 names these; never write the number) */
@@ -303,6 +303,50 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 /* Read list: labels above values, with contract sections. */
 .run-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .emp-tabs{margin:0 0 var(--space-4)}.emp-chat{display:flex;flex-direction:column;gap:var(--space-3);max-height:60vh;overflow:auto;margin:0 0 var(--space-4)}.emp-msg{max-width:min(46rem,85%);padding:var(--space-2) var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);align-self:flex-start}.emp-msg-mine{align-self:flex-end;background:var(--color-surface-sunken)}.emp-msg-who{font-size:var(--text-sm);color:var(--color-text-muted)}.emp-chat-form{display:flex;flex-direction:column;gap:var(--space-2)}
+
+.training-layout{display:grid;gap:var(--space-4);min-width:0}
+.training-layout .card{min-width:0;overflow-wrap:anywhere}
+.training-stats{display:flex;flex-wrap:wrap;align-items:start;gap:var(--space-4)}
+.training-stats>.read-list{flex:1 1 19rem;min-width:0}
+.training-trend{max-width:100%;color:var(--color-text-muted)}
+.training-trend p,.training-check p{margin:0}
+.training-spark{display:block;max-width:100%;color:var(--color-accent)}
+.training-marker{stroke:var(--color-text-muted);stroke-dasharray:2 2}
+.training-controls,.training-lock,.training-result-section,.training-steps{margin-block-start:var(--space-3)}
+.training-lock{display:flex;align-items:baseline;gap:var(--space-2);color:var(--color-text-muted)}
+.training-lock .icon{flex:none}
+.training-records{margin:0;padding-inline-start:var(--space-4);overflow-wrap:anywhere}
+.training-starting-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-1)}
+.training-layout details>summary,.training-editor-row summary{cursor:pointer}
+.training-editor-row{display:grid;gap:var(--space-2);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);padding:var(--space-3);min-width:0}
+.training-result-section{display:grid;gap:var(--space-2)}
+.training-result-section h4{margin:0}
+.training-check{display:flex;align-items:start;gap:var(--space-2);margin-block:var(--space-1)}
+.training-check>.chip{flex:none}
+.training-check>div,.training-prose{min-width:0;overflow-wrap:anywhere}
+.training-prose{white-space:pre-wrap}
+.training-run-time{display:grid;gap:var(--space-1);justify-items:start}
+.dialog.training-picker{width:min(var(--measure-training-picker),calc(100% - 2*var(--space-4)));height:88dvh;border-radius:var(--radius-lg);gap:var(--space-3)}
+.training-picker>.dialog-body{display:flex;flex-direction:column;gap:var(--space-2);overflow:clip}
+.training-picker>.dialog-body>.banner{margin:0}
+.training-picker-fields{display:flex;align-items:end;gap:var(--space-3)}
+.training-picker-fields>.field{flex:1;min-width:0}
+.training-picker-fields>.field:first-child{flex:2}
+.training-picker-results{flex:1;min-height:0;margin:0;overflow:auto;overscroll-behavior:contain}
+.training-picker-options{list-style:none;margin:0;padding:0}
+.training-picker-options .list-item{cursor:pointer}
+.training-picker-options .list-item:has(:checked){background:var(--color-selected);box-shadow:inset var(--focus-w) 0 var(--color-focus)}
+.training-picker-page{padding:var(--space-3)}
+.training-picker-page:has(>[hidden]):has(>:empty){display:none}
+@media(max-width:600px){
+ .emp-tabs .segmented{flex-wrap:wrap}
+ .training-stats>.read-list{flex-basis:100%}
+ .training-controls .toolbar-actions{justify-content:flex-start;flex-wrap:wrap}
+ .training-controls .btn{height:auto;min-height:var(--tap);white-space:normal}
+ .dialog.training-picker{width:100%;height:100dvh;max-height:100dvh;border-radius:0;padding-bottom:calc(var(--space-4) + env(safe-area-inset-bottom))}
+ .training-picker>.dialog-footer{flex-direction:row}
+ .training-picker>.dialog-footer>.btn{width:auto;flex:1}
+}
 .skill-filters,.skill-chips,.emp-account-preview{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
 .skill-filters .segmented{max-width:100%;flex-wrap:wrap}.skill-filters .btn,.skill-chips .btn{height:auto;white-space:normal;overflow-wrap:anywhere}
 .skill-chips .chip[data-ui]{max-width:100%;height:auto;min-height:var(--size-chip-h);white-space:normal;overflow-wrap:anywhere;flex-wrap:wrap}.skill-chips .btn-icon{flex:none}
@@ -1391,7 +1435,7 @@ addEventListener('hashchange',async()=>{if(!meta)return;const target=location.ha
 async function route(continueOpening=false){
  if(!meta)return;
  const at=performance.now(),hash=location.hash;
- lastHash=hash;liveScreen();for(const id of ['ov','cal-day-sheet','calendars-choice','calendars-preview','record-field-sheet','export-dialog'])overlays.find(d=>d.el.id===id)?.close();
+ lastHash=hash;liveScreen();for(const id of ['ov','cal-day-sheet','calendars-choice','calendars-preview','record-field-sheet','export-dialog','training-picker'])overlays.find(d=>d.el.id===id)?.close();
  const m=/^#\/([^/?]+)(?:\/([^?]+))?(?:\?(.*))?$/.exec(location.hash)||[];
  let n=m[1]&&decodeURIComponent(m[1]);const id=m[2]&&decodeURIComponent(m[2]),q=new URLSearchParams(m[3]||'');
  if(!n){n=firstEntity();if(n){history.replaceState(null,'','#/'+n);lastHash=location.hash}}
@@ -7204,10 +7248,27 @@ function employeeSkillsCard(o){
  return ui.card({title:uiText('Skills'),actions:skillAt?[ui.button({label:uiText('Add skill'),size:'sm',icon:'plus',href:skillAt+'/new'})]:[],body:[skillAt?filters:null,table.el,paging]});
 }
 
+function trainingJudge(o,again){
+ const j=o.training_judge;
+ const edit=ui.button({label:j?'Edit':'Set judge',size:'sm',disabled:!o.providers.some(p=>p.enabled),onClick:async()=>{
+  const options=o.providers.filter(p=>p.enabled||p.name===j?.provider);
+  const provider=empPick('Provider',options.map(p=>[p.name,p.title||p.name]),j?.provider||options[0]?.name);
+  const model=empModel(j?.model);
+  const load=()=>{const p=options.find(x=>x.name===provider.control.value);model.known(empKnownModels(p?.mode,p?.kind));model.load(p?.name)};
+  provider.control.onchange=load;load();
+  if(await empForm({title:'Training judge',fields:[provider,model],save:()=>api('PUT','/agents/training-judge',{provider:provider.control.value,model:model.control.value})}))again();
+ }});
+ const clear=j?ui.button({label:'Clear',size:'sm',kind:'ghost',onClick:async()=>{
+  try{await api('PUT','/agents/training-judge',{provider:'',model:''});again()}catch(e){ui.toast(e.message,{tone:'danger'})}
+ }}):null;
+ return ui.card({title:uiText('Training judge'),actions:[edit,clear].filter(Boolean),
+  body:j?empFacts([['Provider',j.provider],['Model',j.model]]):ui.el('p','field-hint',uiText('Set a judge to score the rubric'))});
+}
+
 async function employeesPage(id){
  const p=screen;
  if(!canSeeEmployees()){main.replaceChildren(ui.empty({title:uiText('Digital employees'),text:uiText('Your access does not include digital employees.')}));return}
- if(id){const[name,run]=id.split('/');return run&&!['chat','memory'].includes(run)?employeeRunPage(p,name,run):employeePage(p,name,run||'overview')}
+ if(id){const[name,run,caseId,practiceId]=id.split('/');return run&&!['chat','memory','training'].includes(run)?employeeRunPage(p,name,run):employeePage(p,name,run||'overview',caseId,practiceId)}
  const o=await api('GET','/agents');if(!p.active())return;
  const again=()=>{if(p.active())employeesPage()},admin=o.admin,titles=Object.fromEntries(o.employees.map(e=>[e.name,e.title]));
  const add=admin?ui.button({label:'Add employee',kind:'primary',icon:'plus',disabled:!o.available||!o.providers.length,onClick:async()=>{const made=await employeeDialog(o);if(made)go(empHref(made.name))}}):null;
@@ -7236,15 +7297,16 @@ async function employeesPage(id){
      return empActions([check,ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await providerDialog(o,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this model provider?'),message:r.title||r.name,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE','/agents/providers/'+encodeURIComponent(r.name));again()}catch(e){ui.toast(uiText(e.message),{tone:'danger'})}}})])}
     return r[c.key]||'—'}});
   parts.push(ui.card({title:uiText('Model providers'),actions:[ui.button({label:'Add provider',size:'sm',icon:'plus',disabled:!o.available,onClick:async()=>{if(await providerDialog(o))again()}})],body:providers.el}));
+  parts.push(trainingJudge(o,again));
   parts.push(employeeSkillsCard(o));
  }
  main.replaceChildren(...parts.filter(Boolean));
 }
 
-async function employeePage(p,name,tab='overview'){
+async function employeePage(p,name,tab='overview',caseId,practiceId){
  const base='/agents/employees/'+encodeURIComponent(name);
  const[a,o]=await Promise.all([api('GET',base),api('GET','/agents')]);if(!p.active())return;
- const again=()=>{if(p.active())employeePage(p,name,tab)},admin=o.admin,fail=e=>ui.toast(e.message,{tone:'danger'});
+ const again=()=>{if(p.active())employeePage(p,name,tab,caseId,practiceId)},admin=o.admin,fail=e=>ui.toast(e.message,{tone:'danger'});
  const hand=ui.button({label:'Hand over a task',kind:'primary',disabled:!a.enabled||!o.available,onClick:async()=>{
   const task=empText('What do you want done?','',{rows:5,required:true});
   const made=await empForm({title:uiText('Hand over a task'),saveLabel:'Hand over',fields:[task],save:()=>api('POST',base+'/runs',{task:task.control.value})});
@@ -7268,13 +7330,409 @@ async function employeePage(p,name,tab='overview'){
  const memory=ui.table({cardsOnPhone:true,columns:[['fact','What it remembers'],['source','From'],['created_at','When'],['actions','']].map(([key,title])=>({key,title:uiText(title)})),rows:a.memory,
   empty:ui.el('p','field-hint',uiText('Nothing yet. It remembers your answers and feedback, and what it notes itself. It reads all of this before each task.')),
   cell:(r,c)=>c.key==='fact'?[ui.el('b','',r.subject),': ',r.fact]:c.key==='source'?uiText(SOURCE[r.source]||r.source):c.key==='created_at'?ago(r.created_at):ui.button({label:'Forget',size:'sm',kind:'ghost',onClick:async()=>{try{await api('DELETE',base+'/memory/'+encodeURIComponent(r.id));again()}catch(e){fail(e)}}})});
- const teach=ui.button({label:'Teach it something',size:'sm',icon:'plus',onClick:async()=>{const subject=empText('About','',{placeholder:uiText('Quotes')}),fact=empText('What it should know','',{rows:3,required:true});
-  if(await empForm({title:'Teach it something',fields:[subject,fact],save:()=>api('POST',base+'/memory',{subject:subject.control.value.trim()||undefined,fact:fact.control.value})}))again()}});
- const tabs=ui.segmented({label:uiText('Employee'),options:[['overview',uiText('Overview')],['chat',uiText('Chat')],['memory',uiText('Memory')]],value:tab,onChange:v=>go(empHref(name)+(v==='overview'?'':'/'+v))});
+ const teach=ui.button({label:'Teach it something',size:'sm',icon:'plus',onClick:async()=>{if(await employeeTeach(name))again()}});
+ const tabs=ui.segmented({label:uiText('Employee'),options:[['overview',uiText('Overview')],['chat',uiText('Chat')],['memory',uiText('Memory')],['training',uiText('Training')]],value:tab,onChange:v=>go(empHref(name)+(v==='overview'?'':'/'+v))});
  const memoryCard=ui.card({title:uiText('Memory'),actions:[teach],body:memory.el});
- const body=tab==='chat'?[employeeChat(p,name,a)]:tab==='memory'?[memoryCard]:[employeeQuestionsCard(a.questions,{[name]:a.title},again),about,ui.card({title:uiText('Recent work'),body:runs.el}),jobsCard];
+ const training=tab==='training'?ui.el('div','training-layout',ui.skeleton({kind:'rows'})):null;
+ const body=training?[training]:tab==='chat'?[employeeChat(p,name,a)]:tab==='memory'?[memoryCard]:[employeeQuestionsCard(a.questions,{[name]:a.title},again),about,ui.card({title:uiText('Recent work'),body:runs.el}),jobsCard];
  main.replaceChildren(...[bar,ui.el('div','emp-tabs',tabs),...body].filter(Boolean));
+ if(training)await employeeTraining(p,name,a,training,caseId,practiceId).catch(e=>{
+  if(p.active())training.replaceChildren(ui.banner({tone:'danger',text:e.message}));
+ });
 }
+const trainingPath=name=>'/employees/'+encodeURIComponent(name)+'/cases';
+const trainingHref=(name,id,run)=>empHref(name,'training')+(id?'/'+encodeURIComponent(id):'')+(run?'/'+encodeURIComponent(run):'');
+const trainingMoney=n=>'$'+(Number(n)||0).toFixed(n>0&&n<0.01?4:2);
+const trainingScore=r=>r?.score==null?'—':r.score+'/100';
+const trainingStatus=r=>r.status==='asked'?ui.chip({label:uiText('Asked its manager'),tone:'warning',dot:true}):empRunChip(r.status);
+function trainingChecks(r){
+ if(!r?.checks_total)return '—';
+ const n=r.checks_passed,t=r.checks_total;
+ return ui.chip({label:n+'/'+t,tone:n===t?'success':n?'warning':'danger',dot:true});
+}
+function trainingSpark(runs,large=false){
+ const points=runs.slice(-20);
+ if(!points.length)return ui.el('span','field-hint','—');
+ const w=large?220:92,h=large?44:29;
+ const make=(tag,attrs)=>{
+  const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [key,value] of Object.entries(attrs))el.setAttribute(key,value);
+  return el;
+ };
+ const svg=make('svg',{viewBox:'0 0 '+w+' '+h,width:w,height:h,class:'training-spark',role:'img','aria-label':uiText('Score trend')});
+ const setup=p=>JSON.stringify(p.setups||[p.provider,p.model,p.skills,p.setup_fingerprint]);
+ const xy=points.map((p,i)=>[points.length===1?w/2:5+i*(w-10)/(points.length-1),h-5-p.score*(h-10)/100]);
+ svg.append(make('polyline',{points:xy.map(p=>p.join(',')).join(' '),fill:'none',stroke:'currentColor','stroke-width':2}));
+ points.forEach((p,i)=>{
+  const changed=i>0&&setup(points[i-1])!==setup(p),[x,y]=xy[i];
+  if(changed)svg.append(make('line',{x1:x,x2:x,y1:2,y2:h-2,class:'training-marker'}));
+  const dot=make('circle',{cx:x,cy:y,r:changed?3.5:2.5,fill:'currentColor'});
+  const title=make('title',{});title.textContent=trainingScore(p)+(changed?' · '+uiText('Setup changed'):'');dot.append(title);svg.append(dot);
+ });
+ return svg;
+}
+function trainingFromRecord(name,overview){
+ const available=Object.keys(meta.entities).filter(e=>meta.entities[e].can?.read!==false);
+ const watching=(overview.source_entities||[]).filter(e=>available.includes(e));
+ const readable=watching.length?watching:available;
+ const initial=readable.find(e=>e.toLowerCase()==='mail')||readable[0];
+ if(!initial){ui.toast(uiText('No readable records are available.'),{tone:'warning'});return}
+ const entity=readable.length>1?empPick('Record type',readable.map(e=>[e,etitle(e)]),initial):null;
+ const entityName=()=>entity?.control.value||initial;
+ const search=ui.input({type:'search',placeholder:uiText('Search records'),autocomplete:'off'});
+ const searchField=ui.field({label:uiText('Search records'),hideLabel:true,control:search});
+ const options=ui.el('ul','training-picker-options',[],{role:'list','aria-label':uiText('Starting record')});
+ const status=ui.el('p','field-hint',[],{role:'status'}),more=ui.button({label:'Load more',onClick:()=>load(true)});
+ const results=ui.el('div','list training-picker-results',[options,ui.el('div','training-picker-page',[status,more])]);
+ let selected='',next=0,timer,onlyLinked=true;
+ const links=ui.toggle({label:uiText('Only linked records'),checked:onlyLinked,onChange:checked=>{onlyLinked=checked;reset()}});
+ const make=ui.button({label:'Make case',kind:'primary',disabled:true,onClick:async()=>{
+  error.clear();
+  await ui.busy(make,async()=>{
+   try{d.close(await api('POST',trainingPath(name)+'/from-record',{entity:entityName(),id:selected}))}
+   catch(e){if(d.el.isConnected)error.set(e.message)}
+  });
+  make.disabled=!selected;
+ }});
+ const cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)});
+ const d=ui.dialog({id:'training-picker',title:uiText('From a past email'),size:'lg',initialFocus:search,
+  body:[ui.el('div','training-picker-fields',[searchField,entity]),links,results],actions:[cancel,make]});
+ d.pane.classList.add('training-picker');
+ d.pane.removeAttribute('aria-describedby');
+ const error=ui.formError(d.pane.querySelector('.dialog-body'));
+ const requests=liveSequence(()=>d.el.isConnected);
+ const refFields=ent=>{
+  const def=meta.entities[ent];
+  return [...new Set([...(def.list||[]),...Object.keys(def.fields)])].filter(k=>def.fields[k]?.type==='ref');
+ };
+ async function load(append=false){
+  const current=requests.start(),ent=entityName(),def=meta.entities[ent],refs=refFields(ent);
+  const columns=[...new Set([...(def.card?.subtitle||[]),...(def.card?.meta||[]),...(def.list?.length?def.list:Object.keys(def.fields))])]
+   .filter(k=>k!=='id'&&!['ref','file'].includes(fdef(ent,k)?.type)).slice(0,3);
+  const sortField=def.sort?.replace(/^-/,'');
+  const sort=['date','datetime'].includes(fdef(ent,sortField)?.type)?'-'+sortField:'-created_at';
+  const fields=[...new Set(['id',...columns,...refs])].join(',');
+  const query=new URLSearchParams({q:search.value.trim(),sort,labels:1,fields,limit:50});
+  const linkFor=r=>refs.find(k=>r[k]);
+  let first;
+  more.setAttribute('aria-disabled','true');
+  status.textContent=uiText('Loading records…');
+  try{
+   // The list API has exact-match filters. Keep paging past batches with no linked records.
+   do{
+    query.set('offset',next);
+    const data=await api('GET','/records/'+encodeURIComponent(ent)+'?'+query);
+    if(!current())return;
+    next=data.next_offset;
+    for(const [e,labels] of Object.entries(data._labels||{}))Object.assign(labs[e]??={},labels);
+    for(const r of data.items||[]){
+     const link=linkFor(r);
+     if(onlyLinked&&refs.length&&!link)continue;
+     const title=lab(ent,r.id),details=columns.map(k=>{
+      const f=fdef(ent,k);
+      const value=f?.type==='datetime'||k==='created_at'||k==='updated_at'?when(r[k]):fmt(k,r[k],ent);
+      return f?.format==='html'?htmlText(value):f?.format==='markdown'?mdText(mdParse(value)):value;
+     }).filter(v=>v&&v!==title);
+     const radio=ui.el('input','check',[],{type:'radio',name:'training-record',value:r.id});
+     radio.onchange=()=>{selected=r.id;if(make.getAttribute('aria-busy')!=='true')make.disabled=false};
+     const row=ui.el('label','list-item',[radio,ui.el('span','list-item-main',[
+      ui.el('span','list-item-title',title,{title}),
+      details.length?ui.el('span','list-item-sub',details.join(' · ')):null,
+      link?ui.el('span','list-item-meta',lab(def.fields[link].entity,r[link])):null
+     ])]);
+     options.append(ui.el('li','',row));first??=radio;
+    }
+   }while(!first&&next!=null);
+   status.textContent=options.firstChild?'':uiText('No records found.');
+   if(append&&document.activeElement===more)(first||(next==null?search:more)).focus();
+   more.hidden=next==null;
+   more.querySelector('.btn-label').textContent=uiText('Load more');
+  }catch(e){
+   if(!current())return;
+   status.textContent=e.message;
+   more.hidden=false;
+   more.querySelector('.btn-label').textContent=uiText('Try again');
+  }finally{if(current())more.removeAttribute('aria-disabled')}
+ }
+ function reset(debounce=false){
+  clearTimeout(timer);requests.invalidate();error.clear();
+  next=0;selected='';make.disabled=true;more.hidden=true;
+  options.replaceChildren();results.scrollTop=0;
+  links.hidden=!refFields(entityName()).length;
+  if(debounce){status.textContent=uiText('Loading records…');timer=setTimeout(load,250)}
+  else load();
+ }
+ search.oninput=()=>reset(true);
+ if(entity)entity.control.onchange=()=>reset();
+ reset();
+ return d.result.finally(()=>clearTimeout(timer));
+}
+function trainingYaml(text,empty={}){
+ if(!text.trim())return empty;
+ const [first,...rest]=caseRead(text);
+ if(!first||typeof first!=='object'||Array.isArray(first)||rest.length)throw new Error(uiText('Enter one YAML map.'));
+ return first;
+}
+const TRAINING_CHECKS=[['record','Record fields'],['count','Record count'],['notified','Notified'],['called','Called a tool'],['not_called','Did not call a tool'],['asked_manager','Asked its manager'],['sent','Did not send']];
+function trainingCheckType(c){
+ return Object.keys(c).find(k=>k!=='must')||'record';
+}
+function trainingCheckRows(existing){
+ const rows=[],host=ui.el('div','field-stack');
+ const add=(c={})=>{
+  const key=trainingCheckType(c),type=TRAINING_CHECKS.some(([k])=>k===key)?key:'record';
+  const kind=empPick('Expectation',TRAINING_CHECKS,type);
+  const target=empText('Record id or entity',type==='record'&&key!=='record'?key:'');
+  const value=empText('Expected values (YAML)',type==='record'&&c[key]?caseText(c[key]):type==='count'?caseText(c.count||{}):c[key]??'',{rows:2});
+  const boolean=empPick('Expected',[['true','Yes'],['false','No']],c.asked_manager===false?'false':'true');
+  const must=ui.checkbox({label:uiText('Must pass'),checked:c.must===true});
+  const details=ui.el('div','field-stack');
+  const paint=()=>{
+   const k=kind.control.value;
+   details.replaceChildren();
+   if(k==='asked_manager'){details.append(boolean.el);return}
+   if(k==='sent')return;
+   if(k==='record')details.append(target.el);
+   const labels={record:'Expected fields (YAML)',count:'Expected counts by entity (YAML)',notified:'Person or role',called:'Tool name',not_called:'Tool name'};
+   value.el.querySelector('.field-label').textContent=uiText(labels[k]);
+   value.control.placeholder=k==='count'?'Item: 1':k==='record'?'status: Draft':'';
+   details.append(value.el);
+  };
+  kind.control.onchange=()=>{value.control.value='';paint()};paint();
+  const entry=ui.el('div','training-editor-row',[kind.el,details,empActions([must,ui.button({label:'Remove check',kind:'ghost',size:'sm',onClick:()=>{
+   rows.splice(rows.indexOf(read),1);entry.remove();
+  }})])]);
+  const read=()=>{
+   const k=kind.control.value,t=target.control.value.trim(),v=value.control.value.trim();
+   const check=k==='record'?(t?{[t]:trainingYaml(v)}:null):k==='count'?{count:trainingYaml(v)}:k==='sent'?{sent:false}:k==='asked_manager'?{asked_manager:boolean.control.value==='true'}:v?{[k]:v}:null;
+   if(!check)throw new Error(uiText('Complete each check.'));
+   if(check.notified?.includes(','))check.notified=check.notified.split(',').map(s=>s.trim()).filter(Boolean);
+   if(must.control.checked)check.must=true;
+   return check;
+  };
+  // Preserve a saved list of recipients when the text field is untouched.
+  if(type==='notified'&&Array.isArray(c.notified)){
+   value.control.value=c.notified.join(', ');
+  }
+  rows.push(read);
+  host.append(entry);
+ };
+ existing.forEach(add);
+ return {el:ui.el('fieldset','field-stack',[ui.el('legend','field-label',uiText('Checks')),host,
+  empActions([ui.button({label:'Add check',icon:'plus',size:'sm',onClick:()=>add()})])]),value:()=>rows.map(read=>read())};
+}
+function trainingRubric(existing){
+ const rows=[],host=ui.el('div','field-stack');
+ const addButton=ui.button({label:'Add criterion',icon:'plus',size:'sm',onClick:()=>add()});
+ const add=(r={})=>{
+  const criterion=empText('Criterion',r.criterion,{required:true}),weight=empText('Weight',r.weight??1,{type:'number',min:'0.001',step:'any',required:true});
+  const read=()=>({criterion:criterion.control.value.trim(),weight:Number(weight.control.value)});
+  const row=ui.el('div','training-editor-row',[criterion.el,weight.el,ui.button({label:'Remove criterion',kind:'ghost',size:'sm',onClick:()=>{
+   rows.splice(rows.indexOf(read),1);row.remove();addButton.disabled=false;
+  }})]);
+  rows.push(read);host.append(row);addButton.disabled=rows.length>=6;
+ };
+ existing.forEach(add);
+ return {el:ui.el('fieldset','field-stack',[ui.el('legend','field-label',uiText('Rubric')),host,empActions([addButton])]),value:()=>rows.map(read=>read())};
+}
+function trainingEdit(name,overview,c={}){
+ const title=empText('Name',c.name,{required:true}),starts=empPick('Starts like',[['request','Written request'],['job','Job trigger']],c.starts||'request');
+ const opts=overview.jobs.map(j=>[j.id,j.title]);
+ if(c.job&&!opts.some(([id])=>id===c.job))opts.unshift([c.job,uiText('Job removed')]);
+ const job=empPick('Job',opts,c.job||opts[0]?.[0]);
+ const task=empText('Request',c.task,{rows:4});
+ const brief=ui.el('p','field-hint');
+ const sync=()=>{
+  const watching=starts.control.value==='job';
+  job.el.hidden=brief.hidden=!watching;task.el.hidden=watching;
+  brief.textContent=overview.jobs.find(j=>j.id===job.control.value)?.task||uiText('Choose an existing job.');
+ };
+ starts.control.onchange=job.control.onchange=sync;sync();
+ const given=empText('Advanced YAML',caseText(c.given||{}),{rows:8,hint:'Give each entity a list of records. Use record ids for links.'});
+ const summary=ui.el('ul','training-records'),fold=ui.el('details','',[ui.el('summary','',uiText('Edit starting records as YAML')),given.el]);
+ const setGiven=records=>{given.control.value=caseText(records);summarize()};
+ const editRecord=async(records,entity,index)=>{
+  const isNew=index==null,row=isNew?{}:records[entity][index]||{};
+  const options=Object.keys(meta.entities).map(e=>[e,etitle(e)]);
+  const kind=empPick('Record type',options,entity||options[0]?.[0]);
+  kind.control.disabled=!isNew;
+  const id=empText('Record id',row.id||'',{hint:'Use this id in any linked starting records.'});
+  const fields=empText('Field values (YAML)',caseText(Object.fromEntries(Object.entries(row).filter(([key])=>key!=='id'))),{rows:5});
+  const made=await empForm({title:isNew?'Add starting record':'Edit starting record',fields:[kind,id,fields],save:()=>{
+   const e=kind.control.value;
+   if(!e)throw new Error(uiText('Choose a record type.'));
+   const values=trainingYaml(fields.control.value);
+   delete values.id;
+   if(id.control.value.trim())values.id=id.control.value.trim();
+   const items=records[e]||[];
+   if(index==null)items.push(values);else items[index]=values;
+   records[e]=items;
+   return records;
+  }});
+  if(made)setGiven(made);
+ };
+ const summarize=()=>{
+  try{
+   const records=trainingYaml(given.control.value);
+   const rows=Object.entries(records).flatMap(([e,items])=>Array.isArray(items)?items.map((r,i)=>{
+    const remove=()=>{
+     // Keep the implicit ids of the other starting records stable.
+     items.forEach((item,j)=>{if(item&&typeof item==='object'&&!item.id)item.id=e.toLowerCase()+'-'+(j+1)});
+     items.splice(i,1);
+     if(!items.length)delete records[e];
+     setGiven(records);
+    };
+    return ui.el('li','training-starting-row',[
+     ui.el('span','',[etitle(e),' · ',r?.id||e.toLowerCase()+'-'+(i+1)]),empActions([
+      ui.button({label:'Edit',kind:'ghost',size:'sm',onClick:()=>editRecord(records,e,i)}),
+      ui.button({label:'Remove',kind:'ghost',size:'sm',onClick:remove})
+     ])]);
+   }):[]);
+   summary.replaceChildren(...(rows.length?rows:[ui.el('li','field-hint',uiText('No starting records.'))]));
+  }catch(e){summary.replaceChildren(ui.el('li','field-error',e.message))}
+ };
+ const addRecord=ui.button({label:'Add starting record',icon:'plus',kind:'ghost',size:'sm',onClick:async()=>{
+  try{await editRecord(trainingYaml(given.control.value),null,null)}catch(e){ui.toast(e.message,{tone:'danger'})}
+ }});
+ given.control.oninput=summarize;summarize();
+ const checks=trainingCheckRows(c.checks||[]),rubric=trainingRubric(c.rubric||[]);
+ const answer=empText('Answer if it asks',c.answers,{rows:3,hint:'Leave blank to end the run when it asks its manager.'});
+ return empForm({title:c.id?'Edit training case':'Write a case',size:'lg',fields:[
+  title,starts,job,brief,task,ui.el('fieldset','field-stack',[ui.el('legend','field-label',uiText('Starting records')),summary,empActions([addRecord]),fold]),checks,rubric,answer],
+  save:()=>api(c.id?'PUT':'POST',trainingPath(name)+(c.id?'/'+encodeURIComponent(c.id):''),{
+   name:title.control.value,starts:starts.control.value,job:job.control.value||null,task:task.control.value,version:c.version,
+   given:trainingYaml(given.control.value),checks:checks.value(),rubric:rubric.value(),answers:answer.control.value
+  })});
+}
+async function employeeTeach(name,prefill={}){
+ const subject=empText('About',prefill.subject||'',{placeholder:uiText('Quotes')}),fact=empText('What it should know',prefill.fact||'',{rows:3,required:true});
+ return empForm({title:'Teach it something',fields:[subject,fact],save:()=>api('POST','/agents/employees/'+encodeURIComponent(name)+'/memory',
+  {subject:subject.control.value.trim()||undefined,fact:fact.control.value})});
+}
+function trainingCheckWords(c){
+ const type=trainingCheckType(c),v=c[type];
+ switch(type){
+  case 'called':return uiText('Called a tool')+' · '+v;
+  case 'not_called':return uiText('Did not call a tool')+' · '+v;
+  case 'asked_manager':return uiText(v?'Asked its manager':'Did not ask its manager');
+  case 'sent':return uiText('Did not send');
+  case 'notified':return uiText('Notified')+' · '+[].concat(v).join(', ');
+  case 'count':return Object.entries(v).map(([entity,n])=>etitle(entity)+' · '+(typeof n==='object'?n.is+' ('+fmtValue(n.where)+')':n)).join(', ');
+  default:return entityName(type)+' · '+Object.entries(v||{}).map(([f,x])=>fieldName(type,f)+' = '+fmtValue(x)).join(', ');
+ }
+}
+function trainingResult(name,run){
+ const summary=empFacts([['Score',trainingScore(run)],['Checks',trainingChecks(run)],['Model',[run.provider,run.model].filter(Boolean).join(' · ')],
+  ['Steps',run.steps==null?null:String(run.steps)],['Tokens',run.tokens_in==null?null:(run.tokens_in+run.tokens_out).toLocaleString(locale)],
+  ['Cost',run.cost==null?null:trainingMoney(run.cost)],['Judge cost',run.judge_cost==null?null:trainingMoney(run.judge_cost)],
+  ['Version',run.case_version==null?null:String(run.case_version)],['Skills',run.skills?.join(', ')]]);
+ const list=(title,items)=>items.length?ui.el('section','training-result-section',[ui.el('h4','',uiText(title)),...items]):null;
+ const textBlock=t=>ui.el('div','training-prose',t);
+ const checks=(run.checks||[]).map(r=>ui.el('div','training-check',[
+  ui.chip({label:r.passed?'✓ '+uiText('Passed'):'✗ '+uiText('Failed'),tone:r.passed?'success':'danger'}),
+  ui.el('div','',[ui.el('strong','',trainingCheckWords(r.check)),r.check.must?ui.el('span','field-hint',' · '+uiText('Must pass')):null,
+   ...(r.failures||[]).map(f=>ui.el('p','field-hint',f))])]));
+ const rubric=(run.rubric_scores||[]).map(r=>ui.el('div','training-check',[
+  ui.chip({label:r.score+'/10',tone:'neutral'}),ui.el('div','',[ui.el('strong','',r.criterion),ui.el('p','field-hint',r.reason)])]));
+ if(run.judge_status==='unconfigured')rubric.push(ui.banner({tone:'info',text:uiText('Set a judge to score the rubric')}));
+ if(run.judge_status==='failed')rubric.push(ui.banner({tone:'warning',text:uiText('Judge failed')+(run.judge_problem?' · '+run.judge_problem:'')}));
+ if(run.judge_summary)rubric.push(textBlock(run.judge_summary));
+ const drafts=(run.drafts||[]).map(d=>{
+  const m=d.email;
+  return ui.el('div','training-editor-row',m?[empFacts([['Subject',m.subject],['From',m.from],['To',(m.to||[]).join(', ')],['Cc',(m.cc||[]).join(', ')]]),
+   textBlock(m.text||m.html||'')]:[ui.el('strong','',etitle(d.entity)),ui.el('pre','code-view',caseText(d.fields||{}))]);
+ });
+ if(run.reply)drafts.unshift(textBlock(run.reply));
+ const changed=(run.changed||[]).map(c=>{
+  const fields=new Set([...Object.keys(c.before||{}),...Object.keys(c.after||{})]);
+  const rows=[...fields].filter(f=>JSON.stringify(c.before?.[f])!==JSON.stringify(c.after?.[f])).map(f=>ui.el('li','',[
+   ui.el('strong','',fieldName(c.entity,f)),': ',c.before?' '+fmtValue(c.before[f]):'',c.before&&c.after?' → ':'',c.after?fmtValue(c.after[f]):'']));
+  return ui.el('details','',[ui.el('summary','',etitle(c.entity)+' · '+c.id+' · '+uiText({created:'Created',updated:'Updated',deleted:'Deleted'}[c.action]||c.action)),ui.el('ul','training-records',rows)]);
+ });
+ const steps=(run.log||[]).map(row=>ui.el('div','training-check',[ui.chip({label:row.ok?'✓':'✗',tone:row.ok?'success':'danger'}),
+  ui.el('div','',[ui.el('strong','',row.tool),row.args?textBlock(row.args):null,row.note?ui.el('p','field-hint',row.note):null])]));
+ const trace=(run.transcript||[]).filter(row=>row.role!=='system'&&row.text).map(row=>ui.el('div','training-editor-row',[
+  ui.el('strong','',row.name||uiText({user:'Request',assistant:'Reply',tool:'Tool'}[row.role]||row.role)),textBlock(row.text)]));
+ const teach=()=>employeeTeach(name,{subject:run.case?.name||uiText('Training case'),
+  fact:run.rubric_scores?.find(r=>r.score<10)?.reason||run.checks?.find(r=>!r.passed)?.failures?.[0]||''});
+ return ui.card({title:uiText('Practice result'),actions:[trainingStatus(run),ui.button({label:'Teach it',kind:'ghost',size:'sm',onClick:teach})],body:[
+  summary,run.problem?ui.banner({tone:'warning',text:run.problem}):null,run.must_cap?ui.el('p','field-hint',uiText('A required check capped the score at 50.')):null,
+  list('Manager questions',(run.questions||[]).map(q=>textBlock(q.question+(q.answer?'\n'+q.answer:'')))),list('Checks',checks),list('Rubric',rubric),
+  list('What it drafted',drafts),list('Practice records changed',changed),
+  steps.length||trace.length?ui.el('details','training-steps',[ui.el('summary','',uiText('See every step')),...steps,...trace]):null]});
+}
+async function employeeTraining(p,name,a,host,id,runId){
+ const base=trainingPath(name);
+ const fail=e=>ui.toast(e.message,{tone:'danger'});
+ const load=async()=>{
+  const [o,h,r]=await Promise.all([api('GET',base),id?api('GET',base+'/'+encodeURIComponent(id)+'/runs'):null,
+   runId?api('GET',base+'/runs/'+encodeURIComponent(runId)):null]);
+  if(p.active()&&host.isConnected)paint(o,h?.items||[],r);
+ };
+ const act=(b,work)=>ui.busy(b,async()=>{try{await work();await load()}catch(e){fail(e)}});
+ const runCase=(button,id)=>act(button,async()=>{
+  const q=await api('POST',base+'/'+encodeURIComponent(id)+'/run',{});
+  if(q.runs?.[0]&&p.active())go(trainingHref(name,id,q.runs[0]));
+ });
+ let timer;
+ p.dispose=()=>clearTimeout(timer);
+ function paint(o,history,result){
+  clearTimeout(timer);
+  const enabled=o.available&&a.enabled;
+  const runAll=ui.button({label:uiText('Run all')+' ('+o.items.length+' '+uiText(o.items.length===1?'case':'cases')+' · '+uiText('about')+' '+trainingMoney(o.estimated_cost)+')',
+   disabled:!enabled||!o.items.length||!!o.queued,kind:'primary',onClick:()=>act(runAll,()=>api('POST',base+'/run-all',{}))});
+  const stop=ui.button({label:'Stop queued runs',disabled:!o.queued,size:'sm',onClick:()=>act(stop,()=>api('POST',base+'/stop',{}))});
+  const add=ui.button({label:'Write a case',kind:'ghost',icon:'plus',onClick:async()=>{const c=await trainingEdit(name,o);if(c&&p.active())go(trainingHref(name,c.id))}});
+  const from=ui.button({label:'From a past email',kind:'ghost',icon:'plus',onClick:async()=>{const c=await trainingFromRecord(name,o);if(c&&p.active())go(trainingHref(name,c.id))}});
+  const header=ui.card({title:uiText('Training'),body:[
+   ui.el('div','training-stats',[
+    empFacts([['Average score',o.average==null?'—':o.average+'/100'],['Checks passed',o.checks_total?o.checks_passed+'/'+o.checks_total:'—'],
+     ['Model',o.setup.model||o.setup.provider||'—'],['Skills',o.setup.skills?.join(', ')||uiText('None')]]),
+    o.trend.length?ui.el('div','training-trend',[ui.el('p','read-label',uiText('Run-all trend')),trainingSpark(o.trend,true),
+     ui.el('p','field-hint',uiText('Markers show setup changes.'))]):null]),
+   ui.el('div','training-controls',empActions([from,add,runAll,o.queued?stop:null])),
+   (o.running||o.queued)?ui.el('p','field-hint',[o.running?o.running+' '+uiText('working'):'',o.running&&o.queued?' · ':'',o.queued?o.queued+' '+uiText('queued'):''],{role:'status'}):null,
+   ui.el('p','training-lock',[ui.icon('lock'),uiText("Practice runs use a private copy of the case's records. Nothing is saved to live data and no email or notification leaves the portal.")]),
+   !o.judge_configured?ui.el('p','field-hint',uiText('Set a judge to score the rubric')):null,
+   !o.available?ui.banner({tone:'warning',text:uiText('This server cannot run training cases.')}):null
+  ]});
+  const actions=c=>{
+   const run=ui.button({label:'Run',size:'sm',disabled:!enabled||['queued','running'].includes(c.last_run?.status),onClick:()=>runCase(run,c.id)});
+   return [run,ui.button({label:'Open',size:'sm',kind:'ghost',href:trainingHref(name,c.id)})];
+  };
+  const cols=[['name','Case'],['source','Built from'],['score','Last score'],['checks','Checks'],['trend','Trend'],['last_run','Last run'],['actions','']];
+  const table=ui.table({cardsOnPhone:true,columns:cols.map(([key,title])=>({key,title:uiText(title)})),rows:o.items,
+   empty:ui.empty({title:uiText('No training cases yet'),text:uiText('Write a case or start from a past record.')}),
+   cell:(c,col)=>({
+    name:()=>ui.link({href:trainingHref(name,c.id),label:c.name}),source:()=>c.source||uiText('Written case'),score:()=>trainingScore(c.latest_result),
+    checks:()=>trainingChecks(c.latest_result),trend:()=>trainingSpark(c.trend),last_run:()=>c.last_run?ui.el('div','training-run-time',[trainingStatus(c.last_run),ago(c.last_run.queued_at)]):'—',
+    actions:()=>empActions(actions(c))
+   })[col.key]()});
+  const cards=[header];
+  const c=o.items.find(c=>c.id===id);
+  if(c){
+   const edit=ui.button({label:'Edit case',size:'sm',onClick:async()=>{if(await trainingEdit(name,o,c))await load()}});
+   const remove=ui.button({label:'Delete case',size:'sm',kind:'ghost',onClick:async()=>{
+    if(await ui.confirm({title:uiText('Delete this training case?'),message:uiText('Its run history will also be deleted.'),confirmLabel:'Delete',tone:'danger'})){
+     try{await api('DELETE',base+'/'+encodeURIComponent(id));if(p.active())go(trainingHref(name))}catch(e){fail(e)}
+    }
+   }});
+   const past=ui.table({cardsOnPhone:true,columns:[['time','When'],['status','Status'],['score','Score'],['checks','Checks'],['model','Model']].map(([key,title])=>({key,title:uiText(title)})),
+    rows:history,onRowHref:r=>trainingHref(name,id,r.id),
+    empty:ui.el('p','field-hint',uiText('This case has no runs yet.')),
+    cell:(r,col)=>col.key==='time'?ui.link({href:trainingHref(name,id,r.id),label:ago(r.queued_at)}):col.key==='status'?trainingStatus(r):col.key==='score'?trainingScore(r):col.key==='checks'?trainingChecks(r):r.model||'—'});
+   cards.push(ui.card({title:c.name,actions:[edit,remove],body:[
+    c.task?ui.el('p','training-prose',c.starts==='job'?o.jobs.find(j=>j.id===c.job)?.task||uiText('Job removed'):c.task):null,
+    ui.el('h4','',uiText('Run history')),past.el]}));
+   if(result)cards.push(trainingResult(name,result));
+  }
+  cards.push(ui.card({title:uiText('Cases'),body:table.el}));
+  keepView(host,()=>host.replaceChildren(...cards));
+  if(o.running||o.queued)timer=setTimeout(()=>{if(p.active())load().catch(fail)},2000);
+ }
+ await load();
+}
+
 // A chat between the signed-in person and one employee. What the person teaches it is saved by the employee with `remember`.
 function employeeChat(p,name,a){
  const base='/agents/employees/'+encodeURIComponent(name)+'/chat',list=ui.el('div','emp-chat',[],{role:'log','aria-live':'polite'}),errors=ui.el('div',''),error=ui.formError(errors);

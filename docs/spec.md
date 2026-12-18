@@ -2033,6 +2033,72 @@ commands:
 - **Swaps:** on bundle swap the server emits `notifications/tools/list_changed` on open `subscriptions/listen` streams. Each tool call is pinned to the bundle active when it starts. A call to a tool removed by a swap returns a retryable error telling the client to refresh the tool list (deprecated aliases avoid this for renames, §9.1).
 - **Confirmations for `confirm: true` commands:** first call returns an `input_required` result with a preview of the effects; the client re-calls with the confirmation. This is a UX safeguard, not a security control; policies are the control.
 
+### 9.2.1 Digital employee training
+
+An employee's manager or a workspace admin can manage and run its training
+cases. REST and MCP apply the same access rule. Employee run credentials
+have no training management scope. A case starts a written request with the
+Chat setup, or uses a current scheduled or watching job's brief. For a
+watching job the employee must be able to read the selected practice record.
+From-record follows readable refs breadth-first up to 50 records, keeps
+their stored values, and picks a matching watching job when one exists.
+
+| Engine table | Contents |
+|---|---|
+| `_agent_cases` | Case id, employee, name, start mode and job, task, given records, checks, rubric, canned answer, source and trigger record, version and creation/update attribution. |
+| `_agent_case_runs` | Run id, employee, case id and version, queued case snapshot, optional batch, timestamps, status, provider/model, skills by record version, setup fingerprint, score, check totals, judge model, tokens and costs. The result includes the checks, rubric scores and reasons, tool log, transcript, reply, manager questions, drafts and record diff. |
+| `_agent_training_settings` | Workspace-wide judge provider and fixed model. |
+
+The setup fingerprint hashes the effective system instructions and memory with
+the volatile clock line omitted. A batch trend averages scored runs in each
+finished batch and marks changes to the recorded provider, model, skills or
+fingerprint. Deleting an employee or case deletes its training history.
+
+All case paths below are relative to `/api/v1/employees/{name}/cases`.
+
+| REST | MCP | Action |
+|---|---|---|
+| `GET /` | `training_cases` | List cases, scores, trends, judge status and estimated cost. |
+| `POST /`, `PUT /{id}` | `save_training_case` | Create or update a case. A successful edit increments its version. |
+| `GET /{id}`, `DELETE /{id}` | `training_case`, `delete_training_case` | Read or delete a case. |
+| `POST /from-record` | `training_case_from_record` | Create a case from `{entity, id}`. |
+| `POST /{id}/run`, `POST /run-all` | `run_training` | Queue a case, or a batch for the employee. |
+| `POST /stop` | `stop_training` | Stop the employee's queued runs. |
+| `GET /{id}/runs`, `GET /runs/{id}` | `training_runs`, `training_run` | List run summaries or read a single result. |
+
+`GET` and `PUT /api/v1/agents/training-judge` and MCP `training_judge` let
+admins read or set the judge. Saving a fact from **Teach it** uses the
+employee memory endpoint `POST /api/v1/agents/employees/{name}/memory` or
+`teach_employee`.
+
+The native training worker claims one run at a time. States are `queued`,
+`running`, `done`, `asked`, `failed`, and `stopped`. It snapshots the
+employee, its provider, jobs, roles, memory and published skills and creates
+a new SQLite scratch App with the contract-test factory. Its database is
+loaded from `given` and the snapshot. API model calls run without a live
+database lock. Claude Code and Codex receive a `kap_` token registered to
+that run's scratch App. The HTTP MCP endpoint resolves the prefix before
+live authentication. It refuses the token when its registration or scratch
+run is gone. No practice token is written to live storage.
+
+Scratch has no file store, transport hosts, live broadcasts or performance
+samples. Local automations can generate scratch notifications and connector
+send attempts. Only live workers deliver them or push calendar changes.
+Practice usage and judge cost are published to the case run. The live
+`_agent_runs` usage meter is unaffected.
+
+Each check reuses the contract-test evaluation for record fields, `count`
+and `notified`, or uses `called`, `not_called`, `asked_manager`, or
+`sent: false`. The send check detects either a send-state entry or an
+outbox attempt in the scratch database. If an employee asks its manager,
+the optional case answer is returned immediately. An unanswered question
+ends the run. The judge receives the task, given records, rubric, tool
+steps, record changes and reply. Its JSON response must contain exactly
+one score and reason per criterion and a summary. Scores range from 0 to 10.
+The final score is the weighted rubric average times ten, or the percentage
+of passing checks when rubric scoring is unavailable. Failing a required
+check caps the final score at 50.
+
 ### 9.3 Webhooks
 
 - Subscriptions: event types + optional CEL filter + target URL + secret.

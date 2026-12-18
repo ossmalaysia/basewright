@@ -128,6 +128,67 @@ pub(super) fn start(target: &str, production: bool) -> std::io::Result<mpsc::Sen
     Ok(tx)
 }
 
+/// Training uses its own connection and worker, separate from scheduled jobs and live staff runs.
+pub(super) fn start_training(target: &str, manager: crate::agent_server::Manager, lock: Option<std::sync::Arc<crate::performance::WriteQueue>>) -> std::io::Result<()> {
+    use basewright_core::agents::{self, training};
+    let target = target.to_owned();
+    let wake = manager.training_waker();
+    std::thread::Builder::new().name("basewright-training".into()).spawn(move || {
+        let mut connection = None;
+        let mut active = Active::default();
+        let mut delay = Duration::ZERO;
+        loop {
+            if matches!(wake.recv_timeout(delay), Err(mpsc::RecvTimeoutError::Disconnected)) { return; }
+            while wake.try_recv().is_ok() {}
+            let result = (|| -> Result<bool, String> {
+                if connection.is_none() {
+                    let db = backends::open(&target).map_err(|_| "connection")?;
+                    connection = Some(basewright_core::App {
+                        db, contract: Value::Null, contract_path: String::new(),
+                        throttle: Default::default(), files: None,
+                    });
+                }
+                let app = connection.as_mut().unwrap();
+                let work = {
+                    let _write = lock.as_ref().map(|l| l.lock("Training"));
+                    let Some((_, contract)) = active.refresh(&app.db)? else { return Ok(false) };
+                    app.contract.clone_from(contract);
+                    basewright_core::set_clock(&app.contract);
+                    agents::set_host(Some(std::sync::Arc::new(manager.clone())));
+                    let work = training::claim(app);
+                    agents::set_host(None);
+                    work.map_err(|e| e.1)?
+                };
+                let Some(work) = work else { return Ok(false) };
+                let id = work.id.clone();
+                let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| training::execute(work,
+                    |p, r| manager.chat(p, r), |p, j| manager.delegate(p, j), || {
+                        let _write = lock.as_ref().map(|l| l.lock("Training"));
+                        training::heartbeat(&app.db, &id)
+                    },
+                )));
+                let _write = lock.as_ref().map(|l| l.lock("Training"));
+                match output {
+                    Ok(Ok(value)) => training::finish(&app.db, &id, &value),
+                    Ok(Err(e)) => training::fail(&app.db, &id, &e.2),
+                    Err(_) => training::fail(&app.db, &id, "The practice worker panicked"),
+                }.map_err(|e| e.1)?;
+                Ok(true)
+            })();
+            delay = match result {
+                Ok(true) => Duration::ZERO,
+                Ok(false) => crate::agent_server::POLL,
+                Err(code) => {
+                    eprintln!("basewright: training worker failed ({code}), retrying");
+                    connection = None;
+                    active = Active::default();
+                    Duration::from_secs(3)
+                }
+            };
+        }
+    }).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,150 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const {section, recordDom} = require('./record-test-support.cjs');
+
+function setup() {
+  const context = vm.createContext({
+    ...recordDom(), clearTimeout, setTimeout, queueMicrotask, URLSearchParams, screenTiming: {cancel() {}},
+  });
+  vm.runInContext([
+    "const catalogs={}, language='en', locale='en-US', ICONS={};",
+    section('function uiText(', 'function languagePicker('),
+    section('let uiId=0;', '// Optional records/searchRecords'),
+    section('function etitle(', 'function ftitle('),
+    section('function fdef(', '\n'),
+    section('function lab(', '// The choices a list'),
+    section('function liveSequence(', 'const liveDelay='),
+    section('const EMP_RUN=', 'function empChecks('),
+    section('const empPick=', 'function skillHasLinks('),
+    section('const trainingPath=', '// A chat between the signed-in person'),
+    'globalThis.ui = ui;',
+  ].join('\n'), context);
+  return context;
+}
+
+test('training keeps scores and practice history reachable on phone cards', async () => {
+  const context = setup();
+  const {main, ui} = context;
+  const run = {id: 'practice-1', status: 'done', score: 75, checks_passed: 2, checks_total: 3,
+    queued_at: '2026-12-18T00:00:00Z', model: 'Model One', reply: 'A practice reply.', steps: 3};
+  const c = {id: 'case-1', name: 'Draft a reply', source: 'Message ١', task: 'Write a reply',
+    last_run: run, latest_result: run, trend: [run]};
+  const overview = {available: true, items: [c], jobs: [], running: 0, queued: 0, average: 75,
+    checks_passed: 2, checks_total: 3, setup: {model: 'Model One', skills: ['draft@2']},
+    estimated_cost: 0.14, judge_configured: false, trend: [{score: 60, setups: ['old']}, {score: 75, setups: ['new']}]};
+  const base = '/employees/helper/cases';
+  const calls = [];
+  Object.assign(context, {
+    ago: () => 'just now',
+    clearTimeout() {},
+    keepView: (_host, paint) => paint(),
+    async api(method, path) {
+      calls.push([method, path]);
+      if (path === base) return overview;
+      if (path === base + '/case-1/runs') return {items: [run]};
+      if (path === base + '/runs/practice-1') return run;
+      assert.fail('Unexpected URL: ' + path);
+    },
+  });
+  const host = ui.el('div', 'training-layout');
+  main.replaceChildren(host);
+  await context.employeeTraining({active: () => true}, 'helper', {enabled: true}, host, c.id, run.id);
+
+  assert.deepEqual(calls, [['GET', base], ['GET', base + '/case-1/runs'], ['GET', base + '/runs/practice-1']]);
+  const [history, cases] = host.querySelectorAll('.cards');
+  const historyRow = history.querySelector('tbody').firstChild;
+  const trainingCase = cases.querySelector('tbody').firstChild;
+  assert.equal(historyRow.querySelector('a').getAttribute('href'), '#/Employees/helper/training/case-1/practice-1');
+  assert.match(historyRow.textContent, /75\/100/);
+  assert.match(trainingCase.textContent, /75\/100/);
+  assert.equal(trainingCase.querySelector('.chip').textContent, '2/3');
+  assert.equal(trainingCase.querySelector('.toolbar-actions').querySelector('a').href, '#/Employees/helper/training/case-1');
+  assert.equal(host.querySelectorAll('line').filter(line => line.getAttribute('class') === 'training-marker').length, 1);
+  assert.match(host.textContent, /A practice reply/);
+  assert.match(host.textContent, /Set a judge to score the rubric/);
+});
+
+test('the training record picker searches, pages, and makes a case from the selected record', async () => {
+  const context = setup();
+  const {document, $} = context;
+  const date = '2026-12-18T12:30:00Z';
+  const dateLabel = new Intl.DateTimeFormat('en-US', {month: 'short', day: 'numeric', year: 'numeric'}).format(new Date(date));
+  const filed = {id: 'filed', subject: 'Filed message', sender: 'sender@example.test', date, folder: 'folder', topic: 'topic'};
+  const newsletter = {id: 'newsletter', subject: 'Newsletter', date};
+  const older = {id: 'older', subject: 'Older message', topic: 'topic'};
+  const labels = {Mail: {filed: filed.subject, newsletter: newsletter.subject, older: older.subject},
+    Folder: {folder: 'Inbox'}, Topic: {topic: 'Planning'}, Note: {note: 'A note'}};
+  const calls = [];
+  let debounced;
+  Object.assign(context, {
+    labs: {}, refs: {},
+    Option: function (text, value) { return $('option', {value}, text); },
+    setTimeout: fn => { debounced = fn; }, clearTimeout: () => { debounced = null; },
+    meta: {entities: {
+      Mail: {list: ['subject', 'sender', 'date', 'folder'], sort: '-date', fields: {
+        subject: {type: 'text'}, sender: {type: 'email'}, date: {type: 'datetime'},
+        topic: {type: 'ref', entity: 'Topic'}, folder: {type: 'ref', entity: 'Folder'},
+      }},
+      Note: {list: ['name'], sort: 'name', fields: {name: {type: 'text'}}},
+      Folder: {fields: {}}, Topic: {fields: {}},
+    }},
+    async api(method, path, body) {
+      if (method === 'POST') { calls.push([method, path, {...body}]); return {id: 'new-case'}; }
+      const url = new URL(path, 'http://example.test');
+      const query = Object.fromEntries(url.searchParams);
+      calls.push([method, url.pathname, query]);
+      if (url.pathname.endsWith('/Note')) return {items: [{id: 'note', name: 'A note'}], _labels: labels};
+      if (query.q) return {items: [newsletter], _labels: labels};
+      if (query.offset === '0') return {items: [newsletter], _labels: labels, next_offset: 50};
+      if (query.offset === '50') return {items: [filed], _labels: labels, next_offset: 100};
+      return {items: [older], _labels: labels};
+    },
+  });
+  const result = context.trainingFromRecord('helper', {source_entities: ['Note', 'Mail']});
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  await settle();
+  const pane = document.body.querySelector('.training-picker');
+  const search = pane.querySelector('[type=search]');
+  const toggle = pane.querySelector('[role=switch]');
+  const button = text => pane.querySelectorAll('button').find(b => b.textContent === text);
+  const titles = () => pane.querySelectorAll('.list-item-title').map(e => e.textContent);
+  assert.equal(document.activeElement, search);
+  assert.equal(toggle.getAttribute('aria-checked'), 'true');
+  assert.deepEqual(calls.map(([,path,q]) => [path, q.offset, q.sort]), [
+    ['/records/Mail', '0', '-date'], ['/records/Mail', '50', '-date'],
+  ]);
+  assert.deepEqual(titles(), [filed.subject]);
+  assert.match(pane.querySelector('.list-item-sub').textContent, new RegExp(dateLabel));
+  assert.match(pane.querySelector('.list-item-sub').textContent, /sender@example\.test/);
+  assert.equal(pane.querySelector('.list-item-meta').textContent, 'Inbox');
+  assert.equal(button('Make case').disabled, true);
+  pane.querySelector('[type=radio]').dispatch('change');
+  assert.equal(button('Make case').disabled, false);
+  button('Load more').click();
+  await settle();
+  assert.deepEqual(titles(), [filed.subject, older.subject]);
+  assert.equal(button('Make case').disabled, false);
+
+  search.value = ' news ';
+  search.dispatch('input');
+  assert.equal(button('Make case').disabled, true);
+  await debounced();
+  assert.equal(calls.at(-1)[2].q, 'news');
+  assert.deepEqual(titles(), []);
+  toggle.click();
+  await settle();
+  assert.deepEqual(titles(), [newsletter.subject]);
+
+  const entity = pane.querySelector('select');
+  entity.value = 'Note';
+  entity.dispatch('change');
+  await settle();
+  assert.deepEqual(titles(), ['A note']);
+  assert.equal(toggle.parentElement.hidden, true);
+  assert.equal(calls.at(-1)[2].sort, '-created_at');
+  pane.querySelector('[type=radio]').dispatch('change');
+  button('Make case').click();
+  assert.deepEqual(await result, {id: 'new-case'});
+  assert.deepEqual(calls.at(-1), ['POST', '/employees/helper/cases/from-record', {entity: 'Note', id: 'note'}]);
+});

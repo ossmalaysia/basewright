@@ -142,6 +142,7 @@ pub(crate) fn authenticate_hash(db: &Connection, digest: &str) -> Result<Actor, 
 }
 
 pub(crate) fn bearer_actor(db: &Connection, bearer: &str) -> Option<Actor> {
+    if crate::agents::training::is_token(bearer) { return None; }
     crate::oauth::lookup(db, bearer).or_else(|| authenticate(db, Some(bearer)).ok()).or_else(|| crate::agents::token_actor(db, bearer))
 }
 

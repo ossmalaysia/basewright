@@ -47,6 +47,7 @@ struct Inner {
     /// Where this server answers on this machine, for the command lines' way back.
     local_url: Mutex<String>,
     wake: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    training_wake: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     secrets: Mutex<()>,
     model_defaults: Mutex<()>,
     models: Mutex<HashMap<String, Arc<Mutex<Option<CachedModels>>>>>,
@@ -64,7 +65,7 @@ fn clip(s: &str, max: usize) -> String {
 impl Manager {
     pub fn new(contract: &str, db: &str) -> Manager {
         let data = remote_access::Paths::for_server(contract, db).dir;
-        Manager(Arc::new(Inner { dir: data.join("agents"), local_url: Mutex::default(), wake: Mutex::default(), secrets: Mutex::default(), model_defaults: Mutex::default(), models: Mutex::default(), commands: Mutex::default() }))
+        Manager(Arc::new(Inner { dir: data.join("agents"), local_url: Mutex::default(), wake: Mutex::default(), training_wake: Mutex::default(), secrets: Mutex::default(), model_defaults: Mutex::default(), models: Mutex::default(), commands: Mutex::default() }))
     }
 
     pub fn set_local_url(&self, url: &str) {
@@ -181,26 +182,42 @@ impl Manager {
         let name = provider["name"].as_str().unwrap_or("");
         let mode = provider["mode"].as_str().unwrap_or("");
         let url = self.0.local_url.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        if url.is_empty() {
+        let practice = job["practice"] == true;
+        let token = job["token"].as_str().unwrap_or("");
+        if url.is_empty() && (!practice || !token.is_empty()) {
             return Err("This server has no address of its own for the command line to call back".into());
         }
         let run = job["run"].as_str().unwrap_or("run");
-        // one private folder per run: nothing of the server's own files is in reach,
-        // and a later answer from the manager resumes the same session from it
-        let dir = self.0.dir.join("runs").join(run);
+        // Practice starts outside workspace configuration and removes CLI inputs
+        // when the subprocess exits. Live work keeps its resumable run directory.
+        let scratch = practice.then(PracticeDir::new).transpose()?;
+        let dir = scratch.as_ref().map(|d| d.0.clone()).unwrap_or_else(|| self.0.dir.join("runs").join(run));
         remote_access::ensure_dir(&dir)?;
         let dir = std::path::absolute(dir).map_err(|e| format!("cannot resolve run directory: {e}"))?;
-        let token = job["token"].as_str().unwrap_or("");
         let model = job["model"].as_str().unwrap_or("");
         let session = job["session"].as_str().filter(|s| !s.is_empty());
         let key = self.secret(name);
         let mut cmd = piped_command(&self.command(mode), &dir);
         let mut cleanup = vec![];
         let input = if mode == "codex" {
-            for (k, v) in codex_config(&url) {
-                cmd.arg("-c").arg(format!("{k}={v}"));
+            if practice {
+                cmd.args(["-c", "mcp_servers={}"]);
+            }
+            if !token.is_empty() || !practice {
+                for (k, v) in codex_config(&url) {
+                    cmd.arg("-c").arg(format!("{k}={v}"));
+                }
+            }
+            if practice {
+                cmd.args(["-a", "never", "--disable", "shell_tool", "--disable", "shell_snapshot",
+                    "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent",
+                    "--disable", "hooks", "--disable", "memories", "--disable", "goals",
+                    "-c", r#"web_search="disabled""#, "-c", "project_doc_max_bytes=0"]);
             }
             cmd.arg("exec");
+            if practice {
+                cmd.args(["--ignore-user-config", "--ignore-rules", "--ephemeral", "--sandbox", "read-only"]);
+            }
             if let Some(s) = session {
                 cmd.arg("resume").arg(s);
             }
@@ -217,10 +234,20 @@ impl Manager {
             if session.is_some() { job["prompt"].as_str().unwrap_or("").to_string() } else { format!("{}\n\n# Your task\n\n{}", job["system"].as_str().unwrap_or(""), job["prompt"].as_str().unwrap_or("")) }
         } else {
             let (config, system) = (dir.join("mcp.json"), dir.join("system.txt"));
-            remote_access::write_private(&config, &claude_mcp_config(&url, token).to_string())?;
+            let mcp = if practice && token.is_empty() { json!({"mcpServers":{}}) } else { claude_mcp_config(&url, token) };
+            remote_access::write_private(&config, &mcp.to_string())?;
             remote_access::write_private(&system, job["system"].as_str().unwrap_or(""))?;
             configure_claude(&mut cmd, &config, &system, key.as_deref());
-            cmd.args(["--allowedTools", "mcp__basewright"]);
+            if practice {
+                cmd.args(["--setting-sources", "", "--no-session-persistence", "--disable-slash-commands", "--no-chrome",
+                    "--settings", r#"{"disableAllHooks":true}"#]);
+                if let Some(limit) = job["max_steps"].as_i64() {
+                    cmd.arg("--max-turns").arg(limit.to_string());
+                }
+            }
+            if !token.is_empty() || !practice {
+                cmd.args(["--allowedTools", "mcp__basewright"]);
+            }
             if !model.is_empty() {
                 cmd.arg("--model").arg(model);
             }
@@ -287,6 +314,12 @@ impl Manager {
                 }
             }
         }
+    }
+
+    pub fn training_waker(&self) -> std::sync::mpsc::Receiver<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.0.training_wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
+        rx
     }
 
     /// The runner's wake-up line: `kick` sends on it.
@@ -381,6 +414,16 @@ impl agents::Host for Manager {
     fn commands(&self) -> Value {
         let found = |mode: &str| std::process::Command::new(self.command(mode)).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
         json!({"claude_code": found("claude_code"), "codex": found("codex")})
+    }
+
+    fn training_available(&self) -> bool {
+        self.0.training_wake.lock().is_ok_and(|wake| wake.is_some())
+    }
+
+    fn kick_training(&self) {
+        if let Some(tx) = self.0.training_wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+            let _ = tx.send(());
+        }
     }
 
     fn kick(&self) {
@@ -610,6 +653,28 @@ fn openai_chat(base: &str, key: Option<&str>, request: &Value) -> Result<Value, 
 }
 
 // ---- the command lines ------------------------------------------------------
+
+struct PracticeDir(PathBuf);
+
+impl PracticeDir {
+    fn new() -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!("basewright-practice-{}", basewright_core::new_id()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path).map_err(|e| format!("Cannot make the practice CLI directory: {e}"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for PracticeDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 fn piped_command(program: &str, dir: &Path) -> Command {
     let mut cmd = Command::new(program);
