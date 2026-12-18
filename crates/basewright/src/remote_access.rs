@@ -775,12 +775,12 @@ pub fn sweep_login_dirs(root: &Path) {
 
 }
 
-// Use openat/unlinkat throughout: neither a root replacement nor a symlink
-// inside an abandoned attempt can redirect the cleanup outside its open handle.
-#[cfg(unix)]
 // This marker is stored in existing login attempt files.
 const LOGIN_ATTEMPT_KIND: &str = "keelson-login";
 
+// Use openat/unlinkat throughout: neither a root replacement nor a symlink
+// inside an abandoned attempt can redirect the cleanup outside its open handle.
+#[cfg(unix)]
 fn sweep_at(root: &Path) -> Result<(), String> {
     use std::ffi::{CStr, CString};
     use std::io::Read;
