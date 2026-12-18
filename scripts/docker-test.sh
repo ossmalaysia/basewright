@@ -19,7 +19,7 @@ CODE=$(docker logs "$NAME" 2>&1 | grep -o 'setup code: .*' | awk '{print $3}')
 curl -fsS -c /tmp/basewright-ci.cookie -X POST "$A/auth/setup" -H "$J" -d "{\"name\":\"owner\",\"password\":\"container owner pw\",\"setup_code\":\"$CODE\"}" >/dev/null && echo "ok   admin created with the setup code"
 curl -fsS -b /tmp/basewright-ci.cookie -X POST "$A/workspace" -H "$J" -d '{"template":"crm"}' >/dev/null
 curl -fsS -b /tmp/basewright-ci.cookie -X POST "$A/records/Company" -H "$J" -d '{"name":"Persisted Sdn Bhd"}' >/dev/null
-docker exec "$NAME" basewright backup --out /data/backup-test >/dev/null && docker exec "$NAME" test -s /data/backup-test/basewright.db && echo "ok   backup command works inside the container"
+docker exec "$NAME" basewright backup --out /data/backup-test >/dev/null && docker exec "$NAME" test -s /data/backup-test/keelson.db && echo "ok   backup command works inside the container"
 docker rm -f "$NAME" >/dev/null; run; wait_up
 curl -fsS -c /tmp/basewright-ci.cookie -X POST "$A/auth/login" -H "$J" -d '{"name":"owner","password":"container owner pw"}' >/dev/null
 curl -fsS -b /tmp/basewright-ci.cookie "$A/records/Company" | grep -q "Persisted Sdn Bhd" && echo "ok   data and accounts survive replacing the container"

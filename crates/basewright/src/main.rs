@@ -147,6 +147,8 @@ mod signin_tests;
 mod backup_provider_tests;
 #[cfg(test)]
 mod backup_tests;
+#[cfg(test)]
+mod legacy_storage_tests;
 mod push_send;
 mod performance;
 mod filestore;
@@ -1737,7 +1739,8 @@ fn main() {
                 eprintln!("error: {} already holds a backup; choose a new folder", out);
                 1
             } else {
-                let dest = std::path::Path::new(&out).join("basewright.db");
+                // Keelson opens a plain backup folder using this filename by default.
+                let dest = std::path::Path::new(&out).join(backup::ARCHIVE_DB);
                 let result = std::fs::create_dir_all(&out)
                     .map_err(|e| e.to_string())
                     .and_then(|_| if backends::is_postgres_url(&db_path) || std::path::Path::new(&db_path).exists() { Ok(()) } else { Err(format!("no database at {}", db_path)) })

@@ -146,9 +146,10 @@ run, settings update, provider check or Cloudflare sign-in change clears the
 list. The server fetches the list in the background at startup when backups are
 configured, and refreshes it after a scheduled run finishes.
 
-Retention defaults to 30. Only this app's `basewright-<app>-<UTC
-YYYYMMDD-HHMMSS>.kbak` objects are considered. After a successful upload the
-oldest objects beyond N are deleted. An upload failure never triggers retention.
+Retention defaults to 30. New archives use `keelson-<app>-<UTC
+YYYYMMDD-HHMMSS>.kbak` so earlier releases can find them. Retention counts
+both prefixes for this app and deletes the oldest archives beyond N after a
+successful upload. An upload failure never triggers retention.
 A retention failure is a failed run, even though its new archive may exist.
 
 ## REST and MCP
@@ -192,7 +193,7 @@ basewright backup --to settings --db /srv/app/basewright.db --contract /srv/app/
 basewright backup list --db /srv/app/basewright.db
 basewright backup check --db /srv/app/basewright.db
 basewright backup --to folder:/mnt/backups --keep 30
-basewright backup decrypt /mnt/backups/basewright-app-20261203-020000.kbak --key <recovery-key> --out /scratch/opened
+basewright backup decrypt /mnt/backups/keelson-app-20261203-020000.kbak --key <recovery-key> --out /scratch/opened
 basewright restore <name-or-file> --key <recovery-key> --out /scratch/restored
 ```
 

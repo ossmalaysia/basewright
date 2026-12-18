@@ -61,10 +61,14 @@ You need a Cloudflare account and Node.js.
 
    ```toml
    [vars]
-   BASEWRIGHT_PUBLIC_URL = "https://basewright.<your-subdomain>.workers.dev"
+   BASEWRIGHT_PUBLIC_URL = "https://keelson.<your-subdomain>.workers.dev"
    ```
 
 Open the address, create the admin with your setup code, and pick a template.
+
+For upgrades, keep the name of your deployed Worker in `wrangler.toml` and
+retain the existing `FILES` bucket binding so the workspace and attachments
+remain accessible.
 
 If you do not set `BASEWRIGHT_SETUP_CODE`, Basewright generates a code and writes it
 to the Worker's log (`npx wrangler tail`).

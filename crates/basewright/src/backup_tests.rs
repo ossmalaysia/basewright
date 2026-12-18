@@ -58,12 +58,16 @@ fn backup_folder_retention_keeps_n_and_other_apps() {
     let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
     let p = Folder(tmp.0.join("provider")); p.check().unwrap();
     let source = tmp.0.join("source"); fs::write(&source, b"archive").unwrap();
-    for n in ["keelson-test-20261201-000000.kbak", "basewright-test-20261202-000000.kbak", "keelson-test-20261203-000000.kbak", "basewright-other-20261201-000000.kbak", "basewright-test-not-a-date.kbak"] { p.put(n, &source).unwrap(); }
+    for n in ["keelson-test-20261201-000000.kbak", "basewright-test-20261203-000000.kbak", "keelson-test-20261203-000000.kbak", "basewright-other-20261201-000000.kbak", "basewright-test-not-a-date.kbak"] { p.put(n, &source).unwrap(); }
     assert!(p.put("keelson-test-20261203-000000.kbak", &source).is_err());
     assert!(p.put("../escape", &source).is_err());
     retain(&p, "test", 2).unwrap();
     let names = p.list().unwrap(); assert_eq!(names.len(), 4);
     assert!(!names.iter().any(|(n, _)| n == "keelson-test-20261201-000000.kbak"));
+    retain(&p, "test", 1).unwrap();
+    let names = p.list().unwrap();
+    assert!(names.iter().any(|(n, _)| n == "keelson-test-20261203-000000.kbak"));
+    assert!(!names.iter().any(|(n, _)| n == "basewright-test-20261203-000000.kbak"));
     assert!(retain(&p, "test", 0).is_err());
 }
 #[cfg(unix)]

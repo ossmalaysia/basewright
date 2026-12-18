@@ -11,7 +11,8 @@
 #      use it to create the admin account.
 services:
   - type: web
-    name: basewright
+    # Keep the Blueprint resource names so upgrades keep using the existing database.
+    name: keelson
     runtime: image
     image:
       url: ghcr.io/ossmalaysia/basewright:latest
@@ -23,11 +24,11 @@ services:
         value: 8080
       - key: BASEWRIGHT_DATABASE_URL
         fromDatabase:
-          name: basewright-db
+          name: keelson-db
           property: connectionString
       - key: BASEWRIGHT_PUBLIC_URL
         sync: false
 databases:
-  - name: basewright-db
+  - name: keelson-db
     plan: 0.1c-256mb
     region: singapore

@@ -1,6 +1,6 @@
 # Basewright container image: one static program on a small base.
 #   docker build -t basewright .
-#   docker run -d -p 127.0.0.1:8080:8080 -v basewright-data:/data basewright
+#   docker run -d -p 127.0.0.1:8080:8080 -v keelson-data:/data basewright
 FROM rust:1-alpine AS build
 RUN apk add --no-cache build-base
 WORKDIR /src

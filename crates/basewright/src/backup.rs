@@ -333,10 +333,11 @@ impl Provider for Folder {
         delete.map_err(|_| error("cannot delete from backup folder"))
     }
 }
-pub const PREFIX: &str = "basewright-";
+// Keelson releases only discover and retain archives with this prefix.
+pub const PREFIX: &str = "keelson-";
 
 pub fn strip_prefix(name: &str) -> Option<&str> {
-    name.strip_prefix(PREFIX).or_else(|| name.strip_prefix("keelson-"))
+    name.strip_prefix(PREFIX).or_else(|| name.strip_prefix("basewright-"))
 }
 
 pub fn matches_app(name: &str, app: &str) -> bool {
@@ -346,8 +347,8 @@ pub fn matches_app(name: &str, app: &str) -> bool {
 pub fn retain(provider: &(impl Provider + ?Sized), app: &str, keep: usize) -> Result<()> {
     if keep == 0 { return Err(invalid()); }
     let mut names: Vec<_> = provider.list()?.into_iter().filter(|(n, _)| matches_app(n, app)).collect();
-    // Compare timestamps across both prefixes before removing the oldest backups.
-    names.sort_by(|(a, _), (b, _)| strip_prefix(a).cmp(&strip_prefix(b)).then_with(|| b.cmp(a)));
+    // Compare timestamps across prefixes and prefer the rollback-compatible name on ties.
+    names.sort_by(|(a, _), (b, _)| strip_prefix(a).cmp(&strip_prefix(b)).then_with(|| a.cmp(b)));
     let remove = names.len().saturating_sub(keep);
     for (name, _) in names.into_iter().take(remove) { provider.delete(&name)?; }
     Ok(())

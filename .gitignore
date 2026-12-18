@@ -1,6 +1,7 @@
 target/
 *.db
 *.db-*
+!/crates/basewright/tests-fixtures/v0.0.18/keelson.db
 basewright-setup-code.txt
 # Keep setup-code files from pre-rename installations ignored.
 keelson-setup-code.txt
