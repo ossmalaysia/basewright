@@ -77,6 +77,8 @@ try {
  --measure-form:440px;--measure-text:860px;--measure-page:1100px;--measure-dialog-wide:960px;--measure-palette:640px;--measure-training-picker:720px;
  --measure-confirm:400px;--measure-menu:180px;--measure-panel:400px;--measure-toast:480px;--measure-picker:320px;--measure-cell:280px;--measure-field:260px;--measure-read:200px;--measure-search:280px;
  --measure-record-details:760px;--measure-record-column-min:340px;--measure-record-details-max:640px;--measure-property-label:140px;
+ --measure-training-score:8rem;--measure-training-trend:80px;--measure-training-status:9rem;
+ --measure-training-score-percent:19%;--measure-training-trend-percent:16%;--measure-training-status-percent:20%;--measure-training-actions:28%;
  /* component sizes (section 3 names these; never write the number) */
  --size-card-image:84px;--size-dot:6px;--size-check:18px;--size-counter:18px;--size-chip-h:22px;--size-avatar-sm:20px;--size-avatar-md:28px;--size-rail-tile:28px;
  --size-toggle-w:36px;--size-toggle-h:20px;--size-spinner:16px;--size-handle-w:36px;--size-handle-h:4px;--size-list-item:60px;
@@ -330,7 +332,7 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .training-check>div,.training-prose{min-width:0;overflow-wrap:anywhere}
 .training-prose{white-space:pre-wrap}
 .training-cases{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);margin:0;padding:0;list-style:none}
-.training-case{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(8rem,19%)) minmax(0,min(80px,16%)) minmax(0,min(9rem,20%)) fit-content(28%);grid-template-areas:"case score trend status actions";align-items:center;gap:var(--space-2) var(--space-3);min-width:0;overflow-wrap:anywhere;padding:var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md)}
+.training-case{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(var(--measure-training-score),var(--measure-training-score-percent))) minmax(0,min(var(--measure-training-trend),var(--measure-training-trend-percent))) minmax(0,min(var(--measure-training-status),var(--measure-training-status-percent))) fit-content(var(--measure-training-actions));grid-template-areas:"case score trend status actions";align-items:center;gap:var(--space-2) var(--space-3);min-width:0;overflow-wrap:anywhere;padding:var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md)}
 .training-case[aria-current=true]{background:var(--color-selected)}
 .training-case>*{min-width:0}
 .training-case-copy{grid-area:case}
