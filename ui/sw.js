@@ -3,7 +3,7 @@
 // remembers which notifications this device announced. Business data, sign-in,
 // documents and files go straight to the server.
 const SHELL = 'basewright-shell-__VERSION__-swr1';
-const FILES = ['/', '/manifest.webmanifest', '/assets/icon.png?v=2', '/assets/icon-512.png', '/assets/icon-maskable-512.png', '/assets/badge.png'];
+const FILES = ['/', '/manifest.webmanifest', '/assets/icon.png?v=3', '/assets/icon-512.png?v=3', '/assets/icon-maskable-512.png?v=3', '/assets/badge.png?v=3'];
 const NETWORK_ONLY = ['/api/', '/mcp', '/oauth/', '/sw.js', '/app-icon.png', '/documents', '/files'];
 
 self.addEventListener('install', e => {
@@ -59,8 +59,8 @@ self.addEventListener('fetch', e => {
 // manifest (the app's square logo when it has one), else Basewright's. Never fails.
 const appIcon = () => caches.match('/manifest.webmanifest').then(r => r ? r.json() : null).then(m => {
   const i = ((m && m.icons) || []).find(i => i && typeof i.src === 'string' && (i.purpose || 'any').split(' ').includes('any'));
-  return i && i.src.startsWith('/') && !i.src.startsWith('//') ? i.src : '/assets/icon.png?v=2';
-}).catch(() => '/assets/icon.png?v=2');
+  return i && i.src.startsWith('/') && !i.src.startsWith('//') ? i.src : '/assets/icon.png?v=3';
+}).catch(() => '/assets/icon.png?v=3');
 
 // Pushes share a topic. The payload is { id, title, body, url }. The unread
 // list tells us what to announce and which open pop-ups to close.
@@ -125,7 +125,7 @@ async function showingNotices() {
 
 // Android draws the small status-bar badge from transparency only.
 async function showNotice(title, options) {
-  await self.registration.showNotification(title, { icon: await appIcon(), badge: '/assets/badge.png', ...options });
+  await self.registration.showNotification(title, { icon: await appIcon(), badge: '/assets/badge.png?v=3', ...options });
 }
 
 function showSingle(n, silent = false) {

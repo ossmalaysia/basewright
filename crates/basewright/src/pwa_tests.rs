@@ -80,7 +80,7 @@ fn a_notification_badge_is_public_see_through_and_used_by_the_service_worker() {
     assert!(w == h && (72..=192).contains(&w), "a square badge of a usual size: {}x{}", w, h);
     assert_eq!(b.body[25], 6, "RGBA: Android draws a badge from its transparency only");
     let js = String::from_utf8(anon(&mut t, "/sw.js").body).unwrap();
-    assert!(js.contains("badge: '/assets/badge.png'"), "the push handler uses the see-through badge");
+    assert!(js.contains("badge: '/assets/badge.png?v=3'"), "the push handler uses the see-through badge");
     assert!(!js.contains("badge: '/assets/icon.png"), "a solid tile as badge shows as a white square");
     assert!(js.contains("caches.match('/manifest.webmanifest')"), "the picture follows the app's own icon");
 }

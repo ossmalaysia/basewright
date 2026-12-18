@@ -102,8 +102,8 @@ test('offline, redirects, 401, bad JSON and missing items fall back to the push'
     assert.equal(n.title, 'Notice 1');
     assert.equal(n.body, 'Body 1');
     assert.deepEqual(n.data, {url: '#/Record/1', id: 'n1'});
-    assert.equal(n.icon, '/assets/icon.png?v=2');
-    assert.equal(n.badge, '/assets/badge.png');
+    assert.equal(n.icon, '/assets/icon.png?v=3');
+    assert.equal(n.badge, '/assets/badge.png?v=3');
     assert.ok(!n.silent);
     assert.deepEqual(w.messages, [{type: 'notification'}]);
   }

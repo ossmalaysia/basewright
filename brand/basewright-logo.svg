@@ -1,12 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Basewright</title>
-  <!-- Three ribs meet the upright, with the middle rib in the accent color. -->
+  <!-- The light-blue accent is a middle rib inside the B. -->
   <rect width="1024" height="1024" rx="228" fill="#1848C4"/>
-  <g fill="none" stroke-width="60" stroke-linecap="butt">
-    <path d="M212 334 Q296 374 384 374" stroke="#FFFFFF"/>
-    <path d="M212 474 Q296 514 384 514" stroke="#6599FE"/>
-    <path d="M212 614 Q296 654 384 654" stroke="#FFFFFF"/>
-  </g>
-  <rect x="380" y="248" width="96" height="528" fill="#FFFFFF"/>
-  <path d="M476 470 L700 248 H812 L556 512 L812 776 H700 L476 554 Z" fill="#FFFFFF"/>
+  <path fill="#FFFFFF" fill-rule="evenodd" d="
+    M256 224 H520 C648 224 720 284 720 376
+    C720 430 694 471 648 496 C724 520 768 572 768 644
+    C768 742 690 800 560 800 H256 Z
+    M352 304 V448 H512 C584 448 624 424 624 376
+    C624 328 584 304 512 304 Z
+    M352 544 V704 H552 C628 704 672 676 672 624
+    C672 572 628 544 552 544 Z"/>
+  <path fill="#6599FE" d="M352 448 H600 V544 H352 Z"/>
 </svg>
