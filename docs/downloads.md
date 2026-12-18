@@ -9,7 +9,7 @@ notification links to the job when it succeeds or fails.
 ## Eligibility and execution
 
 Background downloads require an active account signed in directly to a
-native Keelson server using SQLite or PostgreSQL. API keys, delegated clients
+native Basewright server using SQLite or PostgreSQL. API keys, delegated clients
 and Cloudflare Workers cannot use the queue. Check `background_exports` in
 `GET /api/v1/meta` for the current session.
 
@@ -62,9 +62,9 @@ revoked file.
   after completion by default. Set `retention` between `1h` and `30d`.
   Cleanup clears expired results and filters. Expired and revoked history
   can remain visible temporarily.
-- History and files belong to the requesting account. Keelson checks export
+- History and files belong to the requesting account. Basewright checks export
   permissions and the contract version. An access or contract change can
-  invalidate a job. For dynamic row permissions, Keelson regenerates the
+  invalidate a job. For dynamic row permissions, Basewright regenerates the
   file and compares its digest before delivery. A data change can require a
   fresh export. Protect the workspace database and backups, which can
   contain filters and generated files. Expiry cannot recall saved copies.

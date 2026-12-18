@@ -1,0 +1,30 @@
+# Basewright as a Cloudflare Worker with Durable Object SQLite storage.
+#   npx wrangler dev      # run locally
+#   npx wrangler deploy   # deploy to your Cloudflare account
+name = "basewright"
+main = "build/index.js"
+compatibility_date = "2026-06-01"
+
+[build]
+command = "worker-build --release"
+
+[[durable_objects.bindings]]
+name = "WORKSPACE"
+class_name = "Workspace"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Workspace"]
+
+# The public https address of this Worker, used for AI client sign-in.
+# [vars]
+# BASEWRIGHT_PUBLIC_URL = "https://basewright.example.workers.dev"
+
+# File attachments: create an R2 bucket (npx wrangler r2 bucket create basewright-files)
+# and bind it as FILES. Without it, file fields answer 501; nothing else changes.
+# [[r2_buckets]]
+# binding = "FILES"
+# bucket_name = "basewright-files"
+
+# Set the code needed to create the first admin (otherwise read it from the logs):
+#   npx wrangler secret put BASEWRIGHT_SETUP_CODE

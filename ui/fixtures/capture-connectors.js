@@ -1,14 +1,14 @@
 // Screenshot matrix for every state of Settings > Connectors (see docs/ui.md, "Changing it").
 // The page's states need a Microsoft sign-in, so this answers the connector API calls itself:
 // no mailbox, no network, made-up data only. Paste into the Playwright MCP tool
-// `browser_run_code_unsafe` with any Keelson server running whose contract has a connector
+// `browser_run_code_unsafe` with any Basewright server running whose contract has a connector
 // entity called Mail, signed in once as an owner (OWNER / PASSWORD below).
 // Writes connectors-<state>-<390|1280>-<light|dark>.png into OUT.
 globalThis.captureConnectors = async (page) => {
   const OUT = ''; // set to a folder of your own for the screenshots (it must exist)
   if (!OUT) throw new Error('Set OUT to a folder for the screenshots first');
   const BASE = 'http://127.0.0.1:18470/';
-  const OWNER = 'owner', PASSWORD = 'paste the password `keelson user add` printed';
+  const OWNER = 'owner', PASSWORD = 'paste the password `basewright user add` printed';
   const log = [];
   const wait = (ms) => page.waitForTimeout(ms || 500);
   page.on('dialog', d => { log.push('native ' + d.type() + ': ' + d.message()); d.dismiss(); });

@@ -18,7 +18,7 @@ someone installs, the Wrangler login is the simplest.
 
 ### This server's Cloudflare login (Wrangler)
 
-Whoever installs Keelson runs, once, on the server:
+Whoever installs Basewright runs, once, on the server:
 
 ```sh
 npx wrangler login        # or: wrangler login
@@ -26,12 +26,12 @@ npx wrangler login        # or: wrangler login
 
 In Settings → Backups the owner picks **Connect with: This server's
 Cloudflare login (Wrangler)**, then **Show my accounts**, picks the account and
-bucket, and saves. Keelson saves no token or key to disk: before it uses R2 it runs
+bucket, and saves. Basewright saves no token or key to disk: before it uses R2 it runs
 `wrangler auth token --json`, which returns a current token and renews
-Wrangler's login on its own. Keelson asks again after five minutes.
+Wrangler's login on its own. Basewright asks again after five minutes.
 
-- Keelson runs `wrangler` from its PATH. A service started by launchd or
-  systemd often has a short PATH: set `KEELSON_WRANGLER` to the full path
+- Basewright runs `wrangler` from its PATH. A service started by launchd or
+  systemd often has a short PATH: set `BASEWRIGHT_WRANGLER` to the full path
   (for example `/opt/homebrew/bin/wrangler`), and run the service as the user
   who ran `wrangler login`, since Wrangler keeps its login in that user's home.
 - `CLOUDFLARE_API_TOKEN` in the service's environment also works: Wrangler
@@ -45,7 +45,7 @@ Wrangler's login on its own. Keelson asks again after five minutes.
 
 The owner selects **Sign in with Cloudflare**, approves R2 access on
 Cloudflare's own page, and comes back to Settings → Backups to choose the
-account and bucket. Keelson uses the OAuth 2.0 authorization code flow with
+account and bucket. Basewright uses the OAuth 2.0 authorization code flow with
 PKCE (S256); the browser carries only the one-time code, which the server
 exchanges once, within ten minutes of starting. The tokens stay on the
 server in `backups/cloudflare.json` (mode 0600, beside `settings.json`) and
@@ -73,9 +73,9 @@ Set up the client once per server:
    (PKCE) or a client secret, scopes `account-settings.read`,
    `workers-r2.write` and `offline_access`, and the redirect URL
    `https://<your app address>/connect/callback`.
-2. Start the server with `KEELSON_CLOUDFLARE_CLIENT_ID` (and
-   `KEELSON_CLOUDFLARE_CLIENT_SECRET` for a client with a secret).
-   `KEELSON_CLOUDFLARE_SCOPES` overrides the scopes.
+2. Start the server with `BASEWRIGHT_CLOUDFLARE_CLIENT_ID` (and
+   `BASEWRIGHT_CLOUDFLARE_CLIENT_SECRET` for a client with a secret).
+   `BASEWRIGHT_CLOUDFLARE_SCOPES` overrides the scopes.
 
 A new client is private: only members of the Cloudflare account that created
 it can sign in. Making it public (any Cloudflare user) needs a verified domain
@@ -87,7 +87,7 @@ outside OAuth apps; a pasted token still works then.
 **Create a Cloudflare token** opens the token creation page with R2 edit and
 Account Settings read selected.
 Paste a user API token, verify it, choose an account, then list or create a
-bucket. Keelson derives the S3 access key from the verified token id and the
+bucket. Basewright derives the S3 access key from the verified token id and the
 S3 secret from SHA-256(token), encoded as lowercase hex. An account token is
 not supported by the user-token verification endpoint.
 
@@ -114,7 +114,7 @@ Do not add settings to git. The server user must own the files.
 
 ## Schedule and status
 
-Daily time uses the app's configured time zone (UTC by default). `keelson
+Daily time uses the app's configured time zone (UTC by default). `basewright
 serve` checks at least once per minute, starting immediately. Once a backup succeeds
 today it will not run again automatically today. If yesterday's run was
 missed, startup catches up even before today's scheduled time. Scheduled
@@ -146,7 +146,7 @@ run, settings update, provider check or Cloudflare sign-in change clears the
 list. The server fetches the list in the background at startup when backups are
 configured, and refreshes it after a scheduled run finishes.
 
-Retention defaults to 30. Only this app's `keelson-<app>-<UTC
+Retention defaults to 30. Only this app's `basewright-<app>-<UTC
 YYYYMMDD-HHMMSS>.kbak` objects are considered. After a successful upload the
 oldest objects beyond N are deleted. An upload failure never triggers retention.
 A retention failure is a failed run, even though its new archive may exist.
@@ -187,30 +187,29 @@ routes; it has no separate backup implementation.
 ## CLI and restore
 
 ```
-keelson backup --out /safe/local-copy
-keelson backup --to settings --db /srv/app/keelson.db --contract /srv/app/contract.yaml
-keelson backup list --db /srv/app/keelson.db
-keelson backup check --db /srv/app/keelson.db
-keelson backup --to folder:/mnt/backups --keep 30
-keelson backup decrypt /mnt/backups/keelson-app-20261203-020000.kbak --key <recovery-key> --out /scratch/opened
-keelson restore <name-or-file> --key <recovery-key> --out /scratch/restored
+basewright backup --out /safe/local-copy
+basewright backup --to settings --db /srv/app/basewright.db --contract /srv/app/contract.yaml
+basewright backup list --db /srv/app/basewright.db
+basewright backup check --db /srv/app/basewright.db
+basewright backup --to folder:/mnt/backups --keep 30
+basewright backup decrypt /mnt/backups/basewright-app-20261203-020000.kbak --key <recovery-key> --out /scratch/opened
+basewright restore <name-or-file> --key <recovery-key> --out /scratch/restored
 ```
 
 `--out` remains the original unencrypted consistent database/contract/files
 copy. `--to settings` uses the saved provider, key and retention and records
 status and notifications. `list`, `check` and restore by name default to saved
 settings, or accept `--to folder:…`, `--to s3` or `--to r2` with the existing
-provider options. `KEELSON_DATA_DIR`, `--db` and `--contract` locate the app.
+provider options. `BASEWRIGHT_DATA_DIR`, `--db` and `--contract` locate the app.
 Direct S3 uses `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; direct R2 uses
-`CLOUDFLARE_API_TOKEN`. See `keelson backup --help` for provider flags.
+`CLOUDFLARE_API_TOKEN`. See `basewright backup --help` for provider flags.
 
-When restoring a split R2 backup by name with saved settings, Keelson downloads
+When restoring a split R2 backup by name with saved settings, Basewright downloads
 the numbered parts in order and checks their combined size before opening the
 archive. Decrypt and restore both authenticate, decompress and verify the
 archive into a new or empty folder. They refuse a non-empty destination and
 never replace the running app. After inspecting restored files, stop the old
-server and start `keelson serve --db /scratch/restored/keelson.db --contract
-/scratch/restored/contract.yaml`. The restored `files/` stays beside that
+server and start `BASEWRIGHT_DATA_DIR=/scratch/restored basewright serve`. The restored `files/` stays beside that
 database. Set up scheduling separately. Keep keys out of shell history.
 
 ## Archive bytes (KBAK1)
@@ -218,7 +217,7 @@ database. Set up scheduling separately. Keep keys out of shell history.
 This is the existing Step 1 format; Step 3 does not change its bytes.
 
 Plaintext is POSIX ustar → gzip (flate2 default compression, level 6) →
-AES-256-GCM frames. Tar members are regular files: `keelson.db`,
+AES-256-GCM frames. Tar members are regular files: `keelson.db` (the stored KBAK1 member name),
 `contract.yaml`, `files/*`, then `manifest.json`. Headers and member padding
 are 512-byte aligned, and two zero blocks terminate tar. The JSON manifest
 contains `app`, `version`, `created_at`, `record_count`, `file_count` and
@@ -245,7 +244,7 @@ Counter starts at zero. The 12-byte nonce is four zero bytes followed by the
 file header, the 8-byte big-endian counter, then the 5-byte frame header.
 The file must end immediately after the authenticated final frame.
 
-To open without Keelson: decode the recovery key, verify its id, derive the
+To open without Basewright: decode the recovery key, verify its id, derive the
 AES key, authenticate each frame with its nonce/AAD, require a final frame
 and EOF, then decompress gzip and read tar safely. Verify all manifest hashes
 before using the data. Wrong keys, tampering, truncation, reordered chunks,

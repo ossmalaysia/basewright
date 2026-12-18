@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Keelson's release notes come from one file, release-notes.json. This script
+// Basewright's release notes come from one file, release-notes.json. This script
 // turns it into what people read:
 //
 //   node scripts/release-notes.mjs              write the website's release notes
@@ -17,8 +17,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SITE = 'https://keelson.ossmalaysia.com';
-const REPO = 'https://github.com/ossmalaysia/keelson';
+const SITE = 'https://basewright.ossmalaysia.com';
+const REPO = 'https://github.com/ossmalaysia/basewright';
 const PAGE = join(ROOT, 'site/public/releases.html');
 const HOME = join(ROOT, 'site/public/index.html');
 const START = '<!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->';
@@ -143,7 +143,7 @@ function github(data, tag) {
   return [
     r.summary, '',
     ...r.changes.map((c) => '- ' + c), '',
-    '**Install or update:** run the install command again ([Get started](' + SITE + '/#start)), `npm install -g @ossmalaysia/keelson@' + v + '`, or `docker pull ghcr.io/ossmalaysia/keelson:' + v + '`. Your data and contract are unchanged.', '',
+    '**Install or update:** run the install command again ([Get started](' + SITE + '/#start)), `npm install -g @ossmalaysia/basewright@' + v + '`, or `docker pull ghcr.io/ossmalaysia/basewright:' + v + '`. Your data and contract are unchanged.', '',
     'Release notes for every version: ' + SITE + '/releases#v' + v, ''].join('\n');
 }
 

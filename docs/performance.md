@@ -33,7 +33,7 @@ any value.
 Measured on Apple M4 Pro (12 cores, 64 GB), macOS 26.5.1 arm64, release
 builds, SQLite, with `scripts/list-bench.py`. The deterministic seed-42
 fixture contains 50 people, 2,000 accounts, 100,000 orders (about 3 KB of
-stored text each) and 300,000 lines. JSONL was loaded with `keelson import`;
+stored text each) and 300,000 lines. JSONL was loaded with `basewright import`;
 both versions received copies of that same database. The baseline is
 `b9e73eeb94632c302b7a0c0590153f69aef114e2`.
 
@@ -108,7 +108,7 @@ how to run the benchmark over normal HTTP or PostgreSQL outside this sandbox.
 ## 2026-11-30: requests answered by several threads
 
 **Change.** The program answers requests on several threads
-(`KEELSON_WORKERS`, default one per processor up to 8; 6 here), each with
+(`BASEWRIGHT_WORKERS`, default one per processor up to 8; 6 here), each with
 its own database connection, all following the live contract version in the
 database. Requests that may write (anything but GET and HEAD) queue for one
 lock; reads run in parallel. SQLite takes one writer at a time, and on
@@ -239,7 +239,7 @@ Times are the median (p50) per request; throughput is requests per second.
 - Listing, sorting, searching and filtering cost about 9 ms per 1,000 records
   of the entity, whatever the page size. The server reads every record,
   checks access, and works out computed fields and rollups for all of them
-  before it pages (`handle` in `crates/keelson-core/src/lib.rs`).
+  before it pages (`handle` in `crates/basewright-core/src/lib.rs`).
 - The server handles one request at a time, so with 10 clients every list
   waits for the others (about 0.9 s at 10,000 deals), and so does any other
   request that arrives meanwhile.
@@ -257,17 +257,17 @@ records (records read by id), not one per row; pinned by
 ## How to reproduce
 
 ```bash
-docker network create keelson-perf
-docker run -d --rm --name keelson-perf-srv --network keelson-perf \
+docker network create basewright-perf
+docker run -d --rm --name basewright-perf-srv --network basewright-perf \
   -v "$PWD/target/release:/k:ro" -v "$PWD/templates:/tpl:ro" rust:1-bookworm bash -c \
-  'mkdir /w && cd /w && cp /tpl/crm/contract.yaml . && /k/keelson key create --name perf --scope owner > key.txt && /k/keelson serve --host 0.0.0.0 --port 8080'
-KEY=$(docker exec keelson-perf-srv grep -o 'kl_[A-Za-z0-9_-]*' /w/key.txt)
-docker run --rm --network keelson-perf -v "$PWD/scripts:/s:ro" python:3.12-slim \
-  python3 /s/perf.py http://keelson-perf-srv:8080 "$KEY"
-docker rm -f keelson-perf-srv && docker network rm keelson-perf
+  'mkdir /w && cd /w && cp /tpl/crm/contract.yaml . && /k/basewright key create --name perf --scope owner > key.txt && /k/basewright serve --host 0.0.0.0 --port 8080'
+KEY=$(docker exec basewright-perf-srv grep -o 'kl_[A-Za-z0-9_-]*' /w/key.txt)
+docker run --rm --network basewright-perf -v "$PWD/scripts:/s:ro" python:3.12-slim \
+  python3 /s/perf.py http://basewright-perf-srv:8080 "$KEY"
+docker rm -f basewright-perf-srv && docker network rm basewright-perf
 ```
 
 Build the program for Linux first (the container runs Linux): for example
-`docker run --rm -v "$PWD:/src" -w /src rust:1-bookworm cargo build --release -p keelson`.
+`docker run --rm -v "$PWD:/src" -w /src rust:1-bookworm cargo build --release -p basewright`.
 The script prints one line per scenario and a final `JSON` line with every
 result.

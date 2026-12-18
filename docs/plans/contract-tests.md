@@ -10,7 +10,7 @@ A contract now carries real business rules (automations with lookups, conditions
 
 Goals:
 - **Test cases beside the contract**, in plain files: the records that exist beforehand, an action, and what must be true afterwards.
-- **`keelson test`** runs them against the contract in an empty scratch database and reports pass or fail with the reason. It never touches the app's data.
+- **`basewright test`** runs them against the contract in an empty scratch database and reports pass or fail with the reason. It never touches the app's data.
 - **A dry run**: pick an automation and a record, and see what would happen, step by step (which steps run or are skipped and why, what each lookup found, what would be set or created), with nothing saved.
 - **The same everywhere:** CLI, REST, MCP, and a Tests page in the Build group of the built-in UI.
 - **The Tests page:** list and run cases; create a case with a form; try a rule on a real record; save that trial as a test case with names, addresses and phone numbers replaced by made-up ones, shown before it is kept.
@@ -44,20 +44,20 @@ Anti-goals:
 - `expect`: field values on the acted record or on named records; counts of records of an entity; a refusal with its code; a notification sent to a role (recorded, never delivered).
 - Automations triggered by the action run to completion inside the case before `expect` is read.
 
-**Where cases live.** Files beside the contract (`tests/*.yaml`), and the server keeps them with each contract version, so a case made on the page and a case in a file are one list. `keelson pull` and `propose` carry them with the contract.
+**Where cases live.** Files beside the contract (`tests/*.yaml`), and the server keeps them with each contract version, so a case made on the page and a case in a file are one list. `basewright pull` and `propose` carry them with the contract.
 
 **The runner** uses an in-memory or temporary database per case, the real write path, the real access rules, and a recording stand-in for notifications, push and outside calls.
 
 **The dry run** runs one automation for one record inside a transaction that is always rolled back, collecting a trace. On the live server it reads live records and writes nothing.
 
 **Surfaces.**
-- CLI: `keelson test [files]`, `keelson automation try <name> <record id>`.
+- CLI: `basewright test [files]`, `basewright automation try <name> <record id>`.
 - REST: list, save and delete cases; run all or one; dry run. Build scope to read and run; owner (or a proposed change) to save.
 - MCP: the same, so an AI building a contract can run its tests.
 - UI: Build > Tests, from the design-system components, with a capture script for its states.
 
 ## 4. Build steps
 
-1. (built) Engine: case format, runner, `keelson test`, dry run and its trace, CLI. Tests of the runner itself.
+1. (built) Engine: case format, runner, `basewright test`, dry run and its trace, CLI. Tests of the runner itself.
 2. (built) REST and MCP, cases kept with the contract version, results in the change report.
 3. (built) The Tests page: Build > Tests, with the form, the text and the trial (`ui/fixtures/capture-tests.js` shows its states).

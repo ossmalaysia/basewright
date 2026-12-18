@@ -1,4 +1,4 @@
-// Keelson sends the visitor back here with a one-time code; trade it for tokens.
+// Basewright sends the visitor back here with a one-time code; trade it for tokens.
 import { NextResponse, type NextRequest } from "next/server";
 import { COOKIE, secure, tokenRequest } from "@/lib/session";
 import { setTokens } from "../tokens";

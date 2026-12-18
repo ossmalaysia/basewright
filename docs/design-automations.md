@@ -10,7 +10,7 @@ screen is not yet.
 Let a contract say "when this happens, do that" without a person clicking:
 a deal won creates a follow-up task; a quotation past `valid_until` moves to
 Expired; a job open more than 24 hours escalates; low stock raises a reorder
-task. Version 1 is internal only: the actions change Keelson records.
+task. Version 1 is internal only: the actions change Basewright records.
 Webhooks, email and calls to other systems come later as new action kinds on
 the same queue.
 
@@ -188,7 +188,7 @@ automation's own expressions, checked where the record was made.
 ### Running once on existing records
 
 An automation with `when: { created: true }` can be run once on the records
-made before it: `keelson automation run-existing <name>`, `POST
+made before it: `basewright automation run-existing <name>`, `POST
 /api/v1/automations/{name}/existing` with `{"after": "<id>", "limit": 200}`
 (owner, page by page until `done`), or the MCP tool
 `run_automation_on_existing`. Each record gets an ordinary queued run (so: as
@@ -260,7 +260,7 @@ trigger accept this record" has no answer.
     later: claim with leases (`FOR UPDATE SKIP LOCKED`).
   - Cloudflare Worker: a Durable Object alarm set to the earliest `due_at`
     (durable, retried by the platform), re-set after each slice.
-  - `keelson dev`: runs queued work right after the request.
+  - `basewright dev`: runs queued work right after the request.
 - **Schedules.** `last_slot` per automation; after downtime or a pause, catch
   up once, not once per missed slot. `for:` pages by id cursor, a few hundred
   records per slice, and only queues runs.
@@ -295,7 +295,7 @@ notification, "<rule> failed on one <entity>", linking to `#/Automations`,
 with the error cut to 200 characters (owners may read all data). Only the
 first failure of a burst alerts: none while another run of the same rule is
 still `failed`. The written steps for an AI client to find and fix a failed
-rule are in `skills/keelson/SKILL.md` ("A rule failed").
+rule are in `skills/basewright/SKILL.md` ("A rule failed").
 
 ## Not in version 1
 
@@ -312,7 +312,7 @@ running once on existing records (see above) were added for filing mail
 (`docs/connectors.md`, "Filing mail").
 
 Change triggers (`created`, `changed`, `moves`), `if`, the four actions,
-the contract checks, the queue, the runner (native thread, `keelson dev`,
+the contract checks, the queue, the runner (native thread, `basewright dev`,
 stdio MCP, Worker alarm) and `GET /automations`, `GET /automations/runs`,
 "Run again" and pause over REST and MCP. Decisions made while building it:
 

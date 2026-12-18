@@ -1,4 +1,4 @@
-// Paste into Playwright MCP browser_run_code_unsafe. Use a running Keelson server.
+// Paste into Playwright MCP browser_run_code_unsafe. Use a running Basewright server.
 // All API calls are faked; no account credentials or live records are needed.
 // Create OUT inside this worktree first. Captures 7 states x 2 widths x 2 themes.
 globalThis.captureSummaries = async (page) => {
@@ -71,7 +71,7 @@ globalThis.captureSummaries = async (page) => {
       await page.setViewportSize({width,height:width===390?844:900});
       await page.emulateMedia({colorScheme:theme});
       await page.goto(BASE+'?capture='+name+width+theme+'#/Summaries'+period.hash);
-      await page.evaluate(theme=>{localStorage.setItem('keelson.theme',theme);document.documentElement.dataset.theme=theme;},theme);
+      await page.evaluate(theme=>{localStorage.setItem('basewright.theme',theme);document.documentElement.dataset.theme=theme;},theme);
       await page.getByText('Unpaid by customer',{exact:true}).first().waitFor();
       await page.waitForFunction(()=>!document.querySelector('#main .skeleton'));
       const select=page.getByLabel('Period',{exact:true}),from=page.getByLabel('From',{exact:true}),to=page.getByLabel('To',{exact:true});

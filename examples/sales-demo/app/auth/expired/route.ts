@@ -1,4 +1,4 @@
-// Keelson no longer accepts the stored token: forget it and sign in again.
+// Basewright no longer accepts the stored token: forget it and sign in again.
 import { NextResponse, type NextRequest } from "next/server";
 import { clearTokens } from "../tokens";
 

@@ -4,10 +4,10 @@ use std::io::{BufRead, Write};
 #[test]
 #[ignore]
 fn list_bench_bridge() {
-    let contract = std::env::var("KEELSON_BENCH_CONTRACT").unwrap();
-    let database = std::env::var("KEELSON_BENCH_DATABASE").unwrap();
+    let contract = basewright_core::env::get("BASEWRIGHT_BENCH_CONTRACT").unwrap();
+    let database = basewright_core::env::get("BASEWRIGHT_BENCH_DATABASE").unwrap();
     let app = crate::open_app(&contract, &database).unwrap();
-    let mut server = keelson_core::http::Server::new(app, "", false, false);
+    let mut server = basewright_core::http::Server::new(app, "", false, false);
     println!("BENCH_READY");
     std::io::stdout().flush().unwrap();
     for line in std::io::stdin().lock().lines() {
@@ -15,7 +15,7 @@ fn list_bench_bridge() {
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         let path = v["path"].as_str().unwrap();
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
-        let request = keelson_core::http::Request {
+        let request = basewright_core::http::Request {
             method: v["method"].as_str().unwrap_or("GET").into(), path:path.into(), query:query.into(),
             body: v.get("body").map(|v| v.to_string().into_bytes()).unwrap_or_default(),
             headers: vec![("Authorization".into(),format!("Bearer {}",v["key"].as_str().unwrap())),("Host".into(),"localhost".into()),("Content-Type".into(),"application/json".into())],

@@ -1,11 +1,38 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Keelson</title>
+<title>Basewright</title>
 <link rel="icon" href="/assets/icon.png?v=2">
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta name="theme-color" content="#1848c4" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#171b21" media="(prefers-color-scheme: dark)"><meta name="keelson-build" content="__BUILD__"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default">
-<script>try{var d=document.documentElement,t=localStorage.getItem('keelson.theme');if(t==='light'||t==='dark')d.dataset.theme=t;if(localStorage.getItem('keelson.menu')==='rail')d.classList.add('rail')}catch(e){}</script>
+<meta name="theme-color" content="#171b21" media="(prefers-color-scheme: dark)"><meta name="basewright-build" content="__BUILD__"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default">
+<script>
+// preference-storage:start
+function legacyPreferenceKey(key) {
+  return key.startsWith('basewright.') ? 'keelson.' + key.slice('basewright.'.length) : null;
+}
+function storedPreference(storage, key) {
+  const current = storage.getItem(key);
+  if (current !== null) return current;
+  const legacyKey = legacyPreferenceKey(key);
+  if (legacyKey === null) return null;
+  const old = storage.getItem(legacyKey);
+  if (old !== null) {
+    try { storage.setItem(key, old); } catch (e) { /* The old value is still usable. */ }
+  }
+  return old;
+}
+function clearPreference(storage, key) {
+  const legacyKey = legacyPreferenceKey(key);
+  if (legacyKey !== null) storage.removeItem(legacyKey);
+  storage.removeItem(key);
+}
+// preference-storage:end
+try {
+  const root = document.documentElement, theme = storedPreference(localStorage, 'basewright.theme');
+  if (theme === 'light' || theme === 'dark') root.dataset.theme = theme;
+  if (storedPreference(localStorage, 'basewright.menu') === 'rail') root.classList.add('rail');
+} catch (e) {}
+</script>
 <style>
 /* tokens:start — the only place colours and raw sizes are written. See docs/ui.md. */
 :root{color-scheme:light;
@@ -826,7 +853,7 @@ html[lang=ms] .workspace-directory .toolbar-actions{flex-wrap:wrap}
 .edit-grid td:first-child{white-space:nowrap}
 </style></head><body>
 <div id="jobs-banner" hidden></div>
-<div id="app-shell"><header id="top"><span id="ttl">Keelson</span></header>
+<div id="app-shell"><header id="top"><span id="ttl">Basewright</span></header>
 <nav id="side"><h1></h1></nav><div id="bk"></div><div id="main"></div></div>
 <script>
 const embedded=false;
@@ -1060,7 +1087,7 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
 // The developer route is deliberately absent from PAGES, menu and palette.
 function componentGallery(){
  const content=[],section=(title,body)=>content.push(ui.el('section','',[ui.pageHeader({title}),...([body].flat())])),row=children=>ui.toolbar({filters:children});
- content.push(ui.pageHeader({title:'Component gallery',crumbs:[{label:'Developer'},{label:'Components'}],actions:[ui.segmented({label:'Gallery theme',options:[['light','Light'],['dark','Dark'],['system','System']],value:ls.get('keelson.theme')||'system',onChange:theme})]}));
+ content.push(ui.pageHeader({title:'Component gallery',crumbs:[{label:'Developer'},{label:'Components'}],actions:[ui.segmented({label:'Gallery theme',options:[['light','Light'],['dark','Dark'],['system','System']],value:ls.get('basewright.theme')||'system',onChange:theme})]}));
  section('Icons',row(Object.keys(ICONS).map(name=>ui.iconButton({icon:name,label:name}))));
  const buttons=[];for(const kind of ['primary','secondary','ghost','danger','danger-secondary'])for(const size of ['md','sm']){const loading=ui.button({label:kind+' loading',kind,size,disabled:true});loading.classList.add('is-loading');loading.setAttribute('aria-busy','true');buttons.push(ui.el('section','',[ui.el('h3','',kind+' '+size),row([ui.button({label:kind,kind,size,icon:'plus'}),ui.button({label:'Disabled',kind,size,disabled:true}),loading,ui.button({label:'Link button',kind,size,href:'#/_gallery'}),ui.button({label:'Disabled link',kind,size,href:'#/_gallery',disabled:true})])]))}section('Buttons — Tab for focus; pointer for hover and active',buttons);
  section('Links',row([ui.link({href:'#/_gallery',label:'Link'}),ui.link({href:'#/_gallery',label:'Quiet link',quiet:true}),ui.link({href:'#/_gallery',label:'External link',external:true})]));
@@ -1094,13 +1121,13 @@ function componentGallery(){
 }
 // component-gallery:end
 // Preferences live in localStorage; it can be blocked, so every access is guarded.
-const ls={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}},remove:k=>{try{localStorage.removeItem(k)}catch(e){}}};
+const ls={get:k=>{try{return storedPreference(localStorage,k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}},remove:k=>{try{clearPreference(localStorage,k)}catch(e){}}};
 // mcp-shared:start
-const root=document.documentElement;let fold={};try{fold=JSON.parse(ls.get('keelson.fold')||'{}')||{}}catch(e){}
+const root=document.documentElement;let fold={};try{fold=JSON.parse(ls.get('basewright.fold')||'{}')||{}}catch(e){}
 // Text owned by the UI. Never scan rendered DOM or translate record values.
 const languages=[['en','English'],['ms','Bahasa Melayu'],['zh-CN','简体中文']];
-const catalogs=/*__KEELSON_I18N__*/{};
-let language=languages.find(([id])=>id===ls.get('keelson.language'))?.[0]||'en';
+const catalogs=/*__BASEWRIGHT_I18N__*/{};
+let language=languages.find(([id])=>id===ls.get('basewright.language'))?.[0]||'en';
 let locale=language==='ms'?'ms-MY':language==='en'?undefined:language;
 root.lang=language;
 function uiText(key,name){
@@ -1114,16 +1141,16 @@ function languagePicker(){
  picker.onchange=async()=>{
   const selected=picker.value;picker.value=language;
   if(selected===language||!await leaveOk())return;
-  ls.set('keelson.language',selected);
-  if(ls.get('keelson.language')!==selected){ui.toast(uiText('Allow local storage to save language preferences.'),{tone:'danger'});return}
+  ls.set('basewright.language',selected);
+  if(ls.get('basewright.language')!==selected){ui.toast(uiText('Allow local storage to save language preferences.'),{tone:'danger'});return}
   dirty=false;location.reload()};
  return picker}
 // mcp-shared:start
 function modernDesign(){return root.dataset.design==='modern'}
 function applyDesign(key){
  root.dataset.design=key==='modern'?'modern':'classic';
- root.classList.toggle('rail',ls.get('keelson.menu')==='rail'||modernDesign()&&narrowWorkspace.matches&&!isPhone()&&!ls.get('keelson.menu'))}
-function theme(k){if(k==='light'||k==='dark')root.dataset.theme=k;else delete root.dataset.theme;ls.set('keelson.theme',k)}
+ root.classList.toggle('rail',ls.get('basewright.menu')==='rail'||modernDesign()&&narrowWorkspace.matches&&!isPhone()&&!ls.get('basewright.menu'))}
+function theme(k){if(k==='light'||k==='dark')root.dataset.theme=k;else delete root.dataset.theme;ls.set('basewright.theme',k)}
 const closeMenu=()=>{if(document.body.classList.contains('open')){document.body.classList.remove('open');document.getElementById('burger').setAttribute('aria-expanded','false');document.getElementById('burger').focus()}};
 const tw=t=>{const w=$('div',{className:'table-wrap'});w.append(t);return w};
 const narrowWorkspace=matchMedia("(max-width:1100px)");
@@ -1210,15 +1237,15 @@ function signIn(msg){screenTiming.session(false);return new Promise(res=>{const 
  fm.append(languagePicker());const u=field(fm,'User name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password',{type:'password',autocomplete:'current-password',required:true});
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Sign in',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
  fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();try{const w=await post('/auth/login',{name:u.value.trim(),password:p.value});screenTiming.session(true);dialog.close();locked=false;res(w&&w.name)}catch(x){ui.formError(er).set(x.message)}})};
- locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove();const dialog=ui.dialog({id:'si',title:uiText('Sign in to Keelson'),body:ui.card({body:[...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=2',alt:''}),meta?.app?.name||'Keelson']))})}
+ locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove();const dialog=ui.dialog({id:'si',title:uiText('Sign in to Basewright'),body:ui.card({body:[...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=2',alt:''}),meta?.app?.name||'Basewright']))})}
 function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hidden;side.hidden=true;const fm=$('form');
  fm.append(languagePicker());const u=field(fm,'Your user name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password (at least 10 characters)',{type:'password',autocomplete:'new-password',required:true,minLength:10}),
   p2=field(fm,'Password again',{type:'password',autocomplete:'new-password',required:true});
- const c=needCode?field(fm,'Setup code (shown in the Keelson server console)',{type:'text',autocomplete:'off',required:true,placeholder:'XXXX-XXXX'}):null;
+ const c=needCode?field(fm,'Setup code (shown in the Basewright server console)',{type:'text',autocomplete:'off',required:true,placeholder:'XXXX-XXXX'}):null;
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Create admin account',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
  fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();if(p.value!==p2.value){ui.formError(er).set('The two passwords do not match.');return}
   try{await post('/auth/setup',{name:u.value.trim(),password:p.value,setup_code:c?c.value:undefined});screenTiming.session(true);dialog.close();side.hidden=sideHidden;res()}catch(x){ui.formError(er).set(x.message)}})};
- main.replaceChildren();a.remove();const dialog=ui.dialog({id:'si',title:uiText('Welcome to Keelson'),body:ui.card({body:[ui.el('p','field-hint','This server has no accounts yet. The first account is the admin: it can add people, approve changes to the app and manage access.'),...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=2',alt:''}),'Keelson']))})}
+ main.replaceChildren();a.remove();const dialog=ui.dialog({id:'si',title:uiText('Welcome to Basewright'),body:ui.card({body:[ui.el('p','field-hint','This server has no accounts yet. The first account is the admin: it can add people, approve changes to the app and manage access.'),...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=2',alt:''}),'Basewright']))})}
 let locked=false,signing=null;
 // No connection: say so, rather than show what may be out of date (nothing is kept offline).
 const offlineBanner={tone:'neutral-inverse',text:'You’re offline. Nothing shown here is saved or up to date until the connection is back.'};
@@ -1228,7 +1255,7 @@ addEventListener('online',()=>ui.appBanner('off',null));addEventListener('offlin
 // A sign-in gate in front of the site (Cloudflare Access, a company proxy) answers the API with a
 // redirect to its own sign-in page, which a request cannot show. The page then loads itself again
 // past the service worker (`?signin=`, see sw.js) so the gate's page shows; once a minute at most.
-function gateSignIn(){screenTiming.session(false);const last=Number(sessionStorage.getItem('keelson.gate')||0);if(Date.now()-last<60000)return false;sessionStorage.setItem('keelson.gate',String(Date.now()));location.replace('/?signin='+Date.now()+location.hash);return true}
+function gateSignIn(){screenTiming.session(false);const last=Number(storedPreference(sessionStorage,'basewright.gate')||0);if(Date.now()-last<60000)return false;sessionStorage.setItem('basewright.gate',String(Date.now()));location.replace('/?signin='+Date.now()+location.hash);return true}
 if(/[?&]signin=/.test(location.search)){screenTiming.cancel();history.replaceState(null,'','/'+location.hash)}
 // Back from a provider's sign-in page (Settings > Backups): keep the one-time code for that page, out of the address bar.
 let connectReturn=location.pathname==='/connect/callback'?Object.fromEntries(new URLSearchParams(location.search)):null;
@@ -1251,13 +1278,13 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});matchM
 const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Workflows:id=>workflowsPage(id),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:()=>settingsPage(),Backups:()=>backupsPage(),Performance:()=>performancePage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Employees:id=>employeesPage(id),Files:()=>filesPage(),Downloads:id=>downloadsPage(id)};
 function head(t){const h=$('h1'),b=ui.iconButton({icon:'collapse',label:'Collapse menu'});b.classList.add('nav-collapse','cbtn');
  const lab=()=>{const rail=root.classList.contains('rail'),label=rail?'Expand menu':'Collapse menu';b.title=uiText(label);b.setAttribute('aria-label',uiText(label));b.replaceChildren(ui.icon(rail?'expand':'collapse'))};lab();
- b.onclick=()=>{const r=root.classList.toggle('rail');ls.set('keelson.menu',r?'rail':'full');lab()};
+ b.onclick=()=>{const r=root.classList.toggle('rail');ls.set('basewright.menu',r?'rail':'full');lab()};
  h.append($('img',{src:'/assets/icon.png?v=2',alt:''}),$('span',0,t),b);return h}
 // Theme switch and, when known, the running version (linked to what changed in each release)
 // and the contract version this screen was drawn from (its history for builders).
-function foot(v,cv){let c=ls.get('keelson.theme');if(c!=='light'&&c!=='dark')c='system';
+function foot(v,cv){let c=ls.get('basewright.theme');if(c!=='light'&&c!=='dark')c='system';
  const d=ui.el('div','nav-footer',[languagePicker(),ui.segmented({label:'Theme',options:[['system','System'],['light','Light'],['dark','Dark']],value:c,onChange:theme})]);
- if(v){const a=ui.link({href:'https://keelson.ossmalaysia.com/releases',label:'Keelson v'+v,external:true});a.title='Release notes'+(BUILD&&!BUILD.startsWith('__')?' (screen '+BUILD+')':'');d.append(a)}
+ if(v){const a=ui.link({href:'https://basewright.ossmalaysia.com/releases',label:'Basewright v'+v,external:true});a.title='Release notes'+(BUILD&&!BUILD.startsWith('__')?' (screen '+BUILD+')':'');d.append(a)}
  if(cv!=null){const t='Contract v'+cv;if(can('build')){const a=ui.link({href:'#/Contract',label:t});a.title='Contract versions';d.append(a)}else d.append(ui.el('span','field-hint',t))}return d}
 function workspaceHeader(){
  const top=document.getElementById('top');
@@ -1282,7 +1309,7 @@ function workspaceNavigation(side){
    a.querySelector('.nav-tile').append(ui.icon(symbol))}
   p.append(a);return a};
  // Keep fold memory and the phone's current-page group expansion.
- const grp=(k,label,fill,p,has)=>{const fk=(isPhone()?'p:':'')+k,shut=has?0:fk in fold?fold[fk]:isPhone()||modernDesign()&&['build','acct'].includes(k)?1:0,g=ui.navGroup({key:k,label:k==='build'||k==='acct'?uiText(label):label,open:!shut,onChange:open=>{fold[fk]=open?0:1;ls.set('keelson.fold',JSON.stringify(fold))}});
+ const grp=(k,label,fill,p,has)=>{const fk=(isPhone()?'p:':'')+k,shut=has?0:fk in fold?fold[fk]:isPhone()||modernDesign()&&['build','acct'].includes(k)?1:0,g=ui.navGroup({key:k,label:k==='build'||k==='acct'?uiText(label):label,open:!shut,onChange:open=>{fold[fk]=open?0:1;ls.set('basewright.fold',JSON.stringify(fold))}});
   g.querySelector('.nav-group-label').title='Fold or unfold';fill(g.querySelector('.nav-group-items'));(p||side).append(g)};
  const currentCal=calendarViews.find(v=>calHref(v)===cur),menuCur=currentCal?.on||cur;
  const holds=(it,n=menuCur)=>it.some(x=>x.entity?x.entity===n:x.items&&holds(x.items,n));
@@ -1302,7 +1329,7 @@ function workspaceNavigation(side){
 }
 // mcp-shared:end
 function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});person.title='Signed in';if((me.roles||[]).length)person.append($('small',0,me.roles.join(', ')));
- side.replaceChildren(head(modernDesign()?'Keelson':(meta.app&&(meta.app.title||meta.app.name))||'Keelson'),person);
+ side.replaceChildren(head(modernDesign()?'Basewright':(meta.app&&(meta.app.title||meta.app.name))||'Basewright'),person);
  const {item,grp}=workspaceNavigation(side);
  grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Workflows',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Workflows','Tests','Automations','Assets','Connect','Audit'].includes(cur));
  grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(canSeeEmployees())item('Employees',b,null,'Digital employees');item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
@@ -1368,7 +1395,7 @@ async function route(continueOpening=false){
  const m=/^#\/([^/?]+)(?:\/([^?]+))?(?:\?(.*))?$/.exec(location.hash)||[];
  let n=m[1]&&decodeURIComponent(m[1]);const id=m[2]&&decodeURIComponent(m[2]),q=new URLSearchParams(m[3]||'');
  if(!n){n=firstEntity();if(n){history.replaceState(null,'','#/'+n);lastHash=location.hash}}
- if(n==='_gallery'&&!embedded&&ls.get('keelson.dev')==='1'){screenTiming.open();componentGallery();return}
+ if(n==='_gallery'&&!embedded&&ls.get('basewright.dev')==='1'){screenTiming.open();componentGallery();return}
  const view=n==='Calendar'&&id&&calendarViews.find(v=>v.name===id);
  const page=Object.hasOwn(PAGES,n)||n==='Audit';
  const kind=view?'calendar':page?'page':Object.hasOwn(meta.entities,n)?(id==='new'?'new':id?'record':'list'):null;
@@ -1384,7 +1411,7 @@ function firstEntity(){const f=x=>{for(const i of x){if(i.entity)return i.entity
 async function show(n,q,pageId){q=q||new URLSearchParams();cur=n;filt=q.get('q')||'';off=isPhone()?0:Number(q.get('offset'))||0;lim=Math.min(1000,Math.max(0,Math.floor(Number(q.get('limit')))||0));const s=q.get('sort');sort=s?{c:s.replace(/^-/,''),d:s.startsWith('-')?-1:1}:null;
  const p=liveScreen(PAGES[n]||n==='Audit'?[]:[n],3000,!PAGES[n]);
  filters={};for(const[k,v]of q)if(!['q','sort','offset','limit'].includes(k))filters[k]=v;
- nav();ttl.textContent=n==='Remote'?uiText('Remote access'):n==='Employees'?uiText('Digital employees'):PAGES[n]||n==='Audit'?uiText(n):etitle(n);document.title=ttl.textContent+' \u00b7 '+((meta.app&&(meta.app.title||meta.app.name))||'Keelson');main.replaceChildren($('p',{className:'mut'},'Loading…'));
+ nav();ttl.textContent=n==='Remote'?uiText('Remote access'):n==='Employees'?uiText('Digital employees'):PAGES[n]||n==='Audit'?uiText(n):etitle(n);document.title=ttl.textContent+' \u00b7 '+((meta.app&&(meta.app.title||meta.app.name))||'Basewright');main.replaceChildren($('p',{className:'mut'},'Loading…'));
  if(PAGES[n]){try{if(n==='Summaries'&&(embedded||modernDesign())&&pageId==='overview'){ttl.textContent=uiText('Overview');return await workspaceOverview()}return await PAGES[n](pageId)}catch(e){if(p.active())main.replaceChildren($('p',{className:'er'},e.message));return false}}
  main.replaceChildren(ui.skeleton({kind:isPhone()&&n!=='Audit'?'cards':'rows'}));
  try{if(await load()===undefined)return false}catch(e){if(!p.active())return false;const errors=$('div');main.replaceChildren(errors);ui.formError(errors).set(e.message);return false}
@@ -1439,7 +1466,7 @@ function openFile(e,url,x){if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.butt
 // An old binary .xls, an .ods or a password-protected workbook still downloads.
 const isSheet=x=>/^(application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|application\/vnd\.ms-excel\.sheet\.macroenabled\.12|text\/csv)$/i.test(x?.mime||'')||/\.(xlsx|xlsm|csv)$/i.test(x?.name||'');
 const SHEET_MAX=20*1024*1024,SHEET_UNZIPPED=200*1024*1024,SHEET_ROWS=1000,SHEET_COLS=60;
-const sheetUnreadable=()=>new Error(uiText('This file is not a workbook Keelson can read.'));
+const sheetUnreadable=()=>new Error(uiText('This file is not a workbook Basewright can read.'));
 const sheetTooLarge=()=>new Error(uiText('This workbook is too large to preview.'));
 // The central directory of a zip: each entry's name, flags, method, packed size and header offset.
 function zipEntries(b,v){
@@ -2071,7 +2098,7 @@ function profileContent(ent,rec){
  return[ui.el('div','profile-hero',[intro,actions]),workspaceTabs(tabs,'overview',draw),content]}
 function phoneProfile(ent,rec,page){
  const back=ui.button({label:etitle(ent),kind:'ghost',icon:'chevron-left',href:listState[ent]||'#/'+ent});
- const top=ui.el('div','profile-tools',[back,ui.el('img','',[],{src:'/assets/icon.png?v=2',alt:'Keelson'}),ui.iconButton({label:'Menu',icon:'menu',onClick:()=>document.getElementById('burger').click()})]);
+ const top=ui.el('div','profile-tools',[back,ui.el('img','',[],{src:'/assets/icon.png?v=2',alt:'Basewright'}),ui.iconButton({label:'Menu',icon:'menu',onClick:()=>document.getElementById('burger').click()})]);
  const body=ui.el('section','phone-profile',[top,...profileContent(ent,rec)]);
  main.replaceChildren(body);
  livePageReady(page,async()=>{
@@ -2901,7 +2928,7 @@ async function backupsPage(runError){
   const signBtn=ui.button({label:cfs.connected?'Sign in again':'Sign in with Cloudflare',kind:'primary'}),signOut=ui.button({label:'Disconnect Cloudflare'}),showAccounts=ui.button({label:'Show my accounts'});
   const ways=[...(wr.available||how==='wrangler'?[['wrangler','This server\'s Cloudflare login (Wrangler)']]:[]),...(cfs.available||how==='signin'?[['signin','Sign in with Cloudflare']]:[]),['token','A Cloudflare API token']],way=ui.select({options:ways,value:how});
   const tokenStep=ui.el('div','',[ui.el('p','field-hint',[connect]),row(field('Cloudflare API token','token','password'),verify)]);
-  const wranglerStep=ui.el('div','',[ui.el('p','field-hint','Uses the Cloudflare login of the server Keelson runs on. Whoever installs Keelson runs wrangler login there once; Wrangler keeps the login fresh, so nothing is pasted here.')]);
+  const wranglerStep=ui.el('div','',[ui.el('p','field-hint','Uses the Cloudflare login of the server Basewright runs on. Whoever installs Basewright runs wrangler login there once; Wrangler keeps the login fresh, so nothing is pasted here.')]);
   const signStep=ui.el('div','',[ui.el('p','field-hint',cfs.connected?'Connected to Cloudflare. Backups renew access on their own; sign in again if Cloudflare asks.':'Opens Cloudflare to approve R2 access for this app, then comes back here.'),row(signBtn,...(cfs.connected?[signOut]:[]))]);
   const r2=ui.el('div','',[
    step(1,'Connect Cloudflare.',...(ways.length>1?[row(ui.field({label:'Connect with',control:way}).el)]:[]),wranglerStep,signStep,tokenStep),
@@ -4243,7 +4270,7 @@ async function connectorsPage(){
  const s=await api('GET','/connectors');if(!active())return false;
  if(s.jobs){jobsCardView=backgroundJobsCard(s.jobs,s.available);page.append(jobsCardView.card);paintJobs(s.jobs);
   if(location.hash===backgroundJobsUrl)jobsCardView.card.scrollIntoView({block:'start'});}
- if(!s.available)page.append(ui.banner({tone:'info',text:s.note||'Connectors need the Keelson server and cannot run here.'}));
+ if(!s.available)page.append(ui.banner({tone:'info',text:s.note||'Connectors need the Basewright server and cannot run here.'}));
  if(!s.connectors.length){page.append(ui.empty({title:'No connectors here.'}));return}
  const painters={};let polling=false;
  const tick=async()=>{if(polling)return;polling=true;try{for(let i=0;i<150&&active();i++){await new Promise(r=>setTimeout(r,i?3000:1500));if(!active())break;const r=await api('GET','/connectors');let busy=false;for(const c of r.connectors){if(painters[c.entity])painters[c.entity](c);if(c.running)busy=true}if(!busy)break}}catch(e){}finally{polling=false}};
@@ -4400,7 +4427,7 @@ async function connectorsPage(){
    row(field('Client secret','client_secret',{type:'password',hint:st.client_secret_set?'Leave blank to keep the saved secret':'Paste the secret value from Microsoft Entra'}),field('Mailbox address','mailbox',{placeholder:'shared@example.test'})),
    row(appSave),
    ui.el('h4','read-heading','Your own app for sign-in'),
-   ui.el('p','field-hint','Sign-in uses the built-in Keelson app unless you enter your own: a public client app registration with "Allow public client flows" turned on.'),
+   ui.el('p','field-hint','Sign-in uses the built-in Basewright app unless you enter your own: a public client app registration with "Allow public client flows" turned on.'),
    row(field('Sign-in client ID','signin_client_id'),field('Sign-in tenant','signin_tenant',{placeholder:'organizations'})),row(ownSave));
   inputs.mailbox.value=appMailbox;
   appSave.onclick=()=>run(appSave,async()=>{const b={auth:'app',tenant_id:inputs.tenant_id.value,client_id:inputs.client_id.value};
@@ -4434,7 +4461,7 @@ async function remotePage(){const page=$('div'),bar=ui.pageHeader({title:'Remote
  const run=async(b,f)=>{if(!active()||b.disabled)return;return ui.busy(b,async()=>{er.replaceChildren();try{await f()}catch(e){if(active())ui.formError(er).set(e.message)}})};
  const s=await api('GET','/remote-access');if(!active())return;
  if(!s.limited)page.append(er,ui.el('p','field-hint','Reach this app from phones and other places through a Cloudflare Tunnel. Nothing is reachable from outside unless you turn it on.'));
- const status=box('Status'),paint=v=>{status.replaceChildren($('p',0,({off:'Off: only this computer (and your network, if allowed) can reach Keelson',quick:'Temporary link',named:'Your domain'})[v.mode]||v.mode));
+ const status=box('Status'),paint=v=>{status.replaceChildren($('p',0,({off:'Off: only this computer (and your network, if allowed) can reach Basewright',quick:'Temporary link',named:'Your domain'})[v.mode]||v.mode));
   const mcp=v.limited?v.mcp_url:v.public_url&&v.public_url+'/mcp';
   for(const u of [v.public_url,mcp])if(u){const p=$('p');p.append(link(u));status.append(p)}
   const state=v.healthy?'Connected':v.limited?'':v.running&&!v.connected?'Connecting...':v.mode!=='off'&&!v.running?'Not running':'';
@@ -4450,8 +4477,8 @@ async function remotePage(){const page=$('div'),bar=ui.pageHeader({title:'Remote
    gate.append($('p',0,g.ai_paths_open_last_at?'AI clients reach the app past the gate (last '+recent(g.ai_paths_open_last_at)+').':'No AI client has connected through the gate yet.'))}
   else gate.append($('p',0,'No sign-in gate seen'+(g.watching_since?' since the server started '+recent(g.watching_since):'')+'. '+(s.mode==='off'&&s.available!==false?'If this site is reachable from outside, anyone':'Anyone')+' who finds the address reaches the app’s own sign-in.'));
   const hint=ui.el('p','field-hint','Shown for information only: the app still asks everyone to sign in to it. ');
-  hint.append(link('https://github.com/ossmalaysia/keelson/blob/main/docs/remote-access.md#a-sign-in-gate-in-front-cloudflare-access','How to put a sign-in gate in front'));gate.append(hint)}
- if(!s.can_change){page.append(ui.el('p','field-hint',s.change_note||'Changes can only be made on the computer running Keelson.'));return}
+  hint.append(link('https://github.com/ossmalaysia/basewright/blob/main/docs/remote-access.md#a-sign-in-gate-in-front-cloudflare-access','How to put a sign-in gate in front'));gate.append(hint)}
+ if(!s.can_change){page.append(ui.el('p','field-hint',s.change_note||'Changes can only be made on the computer running Basewright.'));return}
  if(s.mode==='quick'&&!s.public_url){const until=Date.now()+30000;const poll=async()=>{if(!active()||Date.now()>until)return;try{const v=await api('GET','/remote-access');if(!active())return;
    if(v.mode!=='quick'||!v.can_change){await refresh();return}paint(v);if(!v.public_url&&Date.now()<until)setTimeout(poll,2000)
   }catch(e){if(active())ui.formError(er).set(e.message)}};setTimeout(poll,2000)}
@@ -4459,7 +4486,7 @@ async function remotePage(){const page=$('div'),bar=ui.pageHeader({title:'Remote
  qb.onclick=()=>run(qb,async()=>{await api('POST','/remote-access/quick',{});await refresh()});
  const domain=box('Your domain'),flow=$('div');domain.append(flow);let login={state:'idle'},loginTimer;
  const drawLogin=()=>{flow.replaceChildren();if(login.state==='approved'){
-   const zoneControl=ui.select({options:(login.zones||[]).map(z=>[z.name,z.name]),value:login.zones?.[0]?.name||''}),zone=zoneControl.control,address=ui.input({value:'crm'}),suffix=$('span'),name=ui.input({value:'keelson'}),row=ui.el('div','form-row'),create=ui.button({label:'Create and connect',kind:'primary',size:'md'});
+   const zoneControl=ui.select({options:(login.zones||[]).map(z=>[z.name,z.name]),value:login.zones?.[0]?.name||''}),zone=zoneControl.control,address=ui.input({value:'crm'}),suffix=$('span'),name=ui.input({value:'basewright'}),row=ui.el('div','form-row'),create=ui.button({label:'Create and connect',kind:'primary',size:'md'});
    const update=()=>suffix.textContent=zone.value?'.'+zone.value:'';zone.onchange=update;update();
    row.append(field('Domain',zoneControl),field('Address',address),suffix,field('Tunnel name',name),create);flow.append(row);create.disabled=!zone.value;
    create.onclick=()=>run(create,async()=>{const a=address.value.trim();await api('POST','/remote-access/named',{hostname:(a?a+'.':'')+zone.value,tunnel_name:name.value.trim()});await refresh()});return}
@@ -4973,11 +5000,11 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
  ka.onclick=()=>ui.busy(ka,async()=>{er.replaceChildren();try{const k=await api('POST','/keys',{name:kn.value.trim(),scope:ksc.control.value,roles:kr.value.split(',').map(x=>x.trim()).filter(Boolean)});kn.value='';const banner=ui.banner({tone:'warning',title:'Copy this key now',text:'It is not shown again.'}),copy=ui.button({label:'Copy',onClick:()=>ui.busy(copy,async()=>{try{await navigator.clipboard.writeText(k.key)}catch(e){ui.formError(er).set(e.message)}})});banner.querySelector('.banner-content').append($('pre',0,k.key),copy);shown.replaceChildren(banner)}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}});
  r2.append(ui.field({label:'Key name',control:kn}).el,ui.field({label:'Access',control:ksc}).el);if(croles.length)r2.append(ui.field({label:'Contract roles',control:kr}).el);r2.append(ka);kb.append(ui.table({columns:['Name','Access','Actions'].map((title,key)=>({title,key})),rows:keyRows,cell:(r,c)=>r[c.key],cardsOnPhone:true,empty:ui.empty({title:'No API keys'})}).el,r2,shown);main.append(kbCard)}
 function connectPage(){const u=location.origin+'/mcp';const bar=ui.pageHeader({title:'Connect an AI client'});
- main.replaceChildren(bar,ui.el('p','field-hint','Keelson speaks MCP. An AI client connected here works with your data through the same rules, permissions and audit log as this screen, and acts as the person who connected it.'),
+ main.replaceChildren(bar,ui.el('p','field-hint','Basewright speaks MCP. An AI client connected here works with your data through the same rules, permissions and audit log as this screen, and acts as the person who connected it.'),
   ui.card({title:'MCP endpoint',body:$('pre',0,u)}),
-  ui.card({title:'Claude (claude.ai or desktop) custom connector',body:ui.el('p','field-hint','Add a custom connector with the endpoint above as the URL and leave the client ID fields empty. Claude opens a Keelson sign-in page; sign in with your Keelson account and choose what Claude may do. The endpoint must be a public https address (see docs/deploy-cloudflare.md).')}),
-  ui.card({title:'Claude Code',body:[$('pre',0,'claude mcp add --transport http keelson '+u),ui.el('p','field-hint','Claude Code opens the same sign-in page in your browser. For a script that cannot sign in, an admin can create an API key in Settings and send it as: Authorization: Bearer <key>')]}),
-  ui.card({title:'Local (stdio), on the machine that runs Keelson',body:$('pre',0,'keelson mcp --contract contract.yaml --db keelson.db')}),
+  ui.card({title:'Claude (claude.ai or desktop) custom connector',body:ui.el('p','field-hint','Add a custom connector with the endpoint above as the URL and leave the client ID fields empty. Claude opens a Basewright sign-in page; sign in with your Basewright account and choose what Claude may do. The endpoint must be a public https address (see docs/deploy-cloudflare.md).')}),
+  ui.card({title:'Claude Code',body:[$('pre',0,'claude mcp add --transport http basewright '+u),ui.el('p','field-hint','Claude Code opens the same sign-in page in your browser. For a script that cannot sign in, an admin can create an API key in Settings and send it as: Authorization: Bearer <key>')]}),
+  ui.card({title:'Local (stdio), on the machine that runs Basewright',body:$('pre',0,'basewright mcp --contract contract.yaml --db basewright.db')}),
   ui.el('p','field-hint','Roles: Staff = work with records · Builder = also propose changes to the app · Admin = also approve them. A connected AI client can propose changes at most; approving is always done by an admin here.'))}
 // Explain (GET /explain): each worked-out value and rule with its result; the formula and the values
 // it read fold open underneath.
@@ -5020,7 +5047,7 @@ async function explain(rec,box,ent){ent=ent||cur;try{const j=await api('GET','/e
   const iv=j.invariants||[];if(iv.length)d.append($('h4',{className:'sub'},'Rules'));for(const c of iv)item(c.message||c.id,c.result===true?'holds':'does not hold',c.expr,c.trace,c.result!==true);
   if(!cs.length&&!iv.length)d.append(ui.banner({tone:'info',text:'Nothing here is worked out, and no rules apply.'}));box.replaceChildren(card)}catch(e){box.replaceChildren();ui.formError(box).set(e.message)}}
 // A record's documents: each opens in the viewer, with drafts before issue and every issued version listed.
-// A layout document opens as the PDF Keelson draws (its HTML a click away); a template as HTML.
+// A layout document opens as the PDF Basewright draws (its HTML a click away); a template as HTML.
 async function documents(rec,box,ent){ent=ent||cur;try{const j=await api('GET','/documents/'+ent+'/'+rec.id);const cards=[];
   // a link opens the document in a viewer on this page; ctrl/cmd-click still opens a tab
   const open=(u,t,pdf,label)=>{const a=ui.link({href:u,label,external:true});a.onclick=e=>{if(e.ctrlKey||e.metaKey||e.shiftKey)return;e.preventDefault();viewDoc(u,t+' · '+a.textContent,pdf)};return a};
@@ -5046,7 +5073,7 @@ async function documents(rec,box,ent){ent=ent||cur;try{const j=await api('GET','
 // The document viewer: the document in a frame over the page, with Open in new tab
 // and Print / Save as PDF in the footer.
 // An HTML frame runs no script: the document's own policy forbids it and so does `sandbox`.
-// A PDF (Keelson's own, with no script or actions) gets no `sandbox`: browsers refuse to show PDFs in one.
+// A PDF (Basewright's own, with no script or actions) gets no `sandbox`: browsers refuse to show PDFs in one.
 function viewDoc(url,title,pdf){if(pdf)return viewPdf(url,title);closeDoc();const f=$('iframe',{src:url,title});if(!pdf)f.setAttribute('sandbox','allow-same-origin allow-modals');
  const tab=ui.button({href:url,label:'Open in new tab',kind:'secondary',icon:'external'});tab.target='_blank';tab.rel='noopener';
  const pr=ui.button({label:'Print / Save as PDF',kind:'primary',icon:'print',onClick:()=>{try{f.contentWindow.focus();f.contentWindow.print()}catch(e){window.open(url,'_blank','noopener')}pr.focus()}});
@@ -5250,7 +5277,7 @@ async function viewPdf(url,name,host,size){if(!host)closeDoc();
   const r=await (blocks?blocks.first():fetch(u,{credentials:'same-origin',redirect:'error',signal:request.signal}));
   if(!r.ok){let message;try{message=(await r.json())?.error?.message}catch(e){}
    return fail(message||uiText(r.status===404||r.status===403?'You cannot open this file.':'The file could not be loaded.'))}
-  const warning=r.headers.get('Keelson-Warnings');
+  const warning=r.headers.get('Basewright-Warnings');
   if(host&&warning){note.textContent=warning;note.hidden=false}
   const partial=blocks&&r.status===206;
   const data=await (partial?blocks.initial(r):readPdf(r,progress,size));
@@ -5327,14 +5354,14 @@ function templatePreview(ent,rec){
  }
  async function choose(next){
   const token=++request;row=next;picked='';recordsEmpty=undefined;showCurrent=false;recordField.replaceChildren();draw();
-  const path='/records/'+enc(row.entity),key='keelson.template-preview.'+JSON.stringify([me.actor,ent,row.entity]);
+  const path='/records/'+enc(row.entity),key='basewright.template-preview.'+JSON.stringify([me.actor,ent,row.entity]);
   const search=async(q,limit=50)=>{
    const query=new URLSearchParams({q,limit,sort:'-created_at',labels:1,fields:'id'});
    const j=await api('GET',path+'?'+query),labels=j._labels?.[next.entity]||{};
    labs[next.entity]=Object.assign(labs[next.entity]||{},labels);
    return (j.items||[]).map(r=>({...r,label:labels[r.id]}));
   };
-  let remembered;try{remembered=sessionStorage.getItem(key)}catch(e){}
+  let remembered;try{remembered=storedPreference(sessionStorage,key)}catch(e){}
   try{
    let initial;
    if(remembered){
@@ -5347,7 +5374,7 @@ function templatePreview(ent,rec){
    picked=initial?.id||'';recordsEmpty=!initial;
    const picker=ui.refPicker({entity:row.entity,value:picked,records:initial?[initial]:[],searchRecords:search,filter:true,browseAll:true,placeholder:'Choose a record',onChange:id=>{
     picked=id;if(id)recordsEmpty=false;
-    try{if(id)sessionStorage.setItem(key,id);else sessionStorage.removeItem(key)}catch(e){}draw();
+    try{if(id)sessionStorage.setItem(key,id);else clearPreference(sessionStorage,key)}catch(e){}draw();
    }});
    recordField.replaceChildren(ui.field({label:multipleDocuments?'Preview record':row.title+' to preview',control:picker}).el);draw();
   }catch(e){if(token===request&&card.isConnected)recordField.replaceChildren(ui.banner({tone:'danger',text:e.message}))}
@@ -6380,7 +6407,7 @@ async function linesBox(ent,rec,pt,locked,probes){const L=pt.entity,d=meta.entit
  const actions=[];if(!locked&&(!d.can||d.can.create))actions.push(ui.button({label:'Add '+etitle(L).toLowerCase(),onClick:async()=>{if(await leaveOk()){dirty=false;form(null,L,{[pt.via]:rec.id},reopen)}}}));
  body.append(er);return ui.card({title:etitle(L),body,full:true,footer:actions.length?ui.toolbar({actions}):null})}
 // mcp-shared:end
-async function gallery(){side.replaceChildren(head('Keelson'),foot());if(!can('owner')){main.replaceChildren(ui.pageHeader({title:'Not set up yet'}),ui.el('p','field-hint','An admin needs to choose a template for this workspace first.'));return}
+async function gallery(){side.replaceChildren(head('Basewright'),foot());if(!can('owner')){main.replaceChildren(ui.pageHeader({title:'Not set up yet'}),ui.el('p','field-hint','An admin needs to choose a template for this workspace first.'));return}
  const er=$('div');let t=[];try{t=(await api('GET','/templates')).items||[]}catch(e){ui.formError(er).set(e.message)}
  const g=ui.el('div','field-grid');
  for(const x of t){const c=ui.card(),body=c.querySelector('.card-body');c.classList.add('card-action');c.tabIndex=0;c.setAttribute('role','button');c.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();c.click()}};if(x.empty||TEMPLATE_IMAGES.includes(x.id))body.append($('img',{className:'card-image',src:'/assets/template-'+(x.empty?'empty':x.id)+'.jpg',alt:''}));body.append($('b',0,x.empty?'Empty workspace':x.title),ui.el('p','field-hint',x.description||''));if(x.version&&!x.empty)body.append(ui.el('p','field-hint','Version '+x.version));
@@ -6409,14 +6436,14 @@ async function reloadMeta(){meta=await api('GET','/meta');applyDesign(meta.appea
 // A newer screen or contract is live. Refresh drops the kept copy of the page first: the service worker
 // answers from its copy before it checks, so a plain reload would show the old screen once more.
 async function refresh(){if(!await leaveOk())return;dirty=false;
- try{for(const k of await caches.keys())if(k.startsWith('keelson-shell-'))await (await caches.open(k)).delete('/')}catch(e){}location.reload()}
+ try{for(const k of await caches.keys())if(k.startsWith('basewright-shell-'))await (await caches.open(k)).delete('/')}catch(e){}location.reload()}
 const updateBanner=()=>({tone:'info',text:'Update available: refresh to load the new version.',action:ui.button({label:'Refresh',onClick:refresh})});
 // An app window and browser tabs in the same profile share the install flag.
-const appDisplay=matchMedia('(display-mode: standalone)'),appFlag='keelson.app',openAppBar='open-app-bar',openAppDismissal='keelson.open-app-dismissed';
+const appDisplay=matchMedia('(display-mode: standalone)'),appFlag='basewright.app',openAppBar='open-app-bar',openAppDismissal='basewright.open-app-dismissed';
 let openAppDismissed=false;
 function syncOpenAppBanner(){const shown=document.getElementById(openAppBar);
  const eligible=me.actor&&meta&&!locked&&!appDisplay.matches&&!installEvt&&ls.get(appFlag)==='1'&&'launchQueue' in window&&!navigator.userAgentData?.mobile&&!/Android|iPhone|iPad/i.test(navigator.userAgent);
- try{openAppDismissed=openAppDismissed||sessionStorage.getItem(openAppDismissal)==='1'}catch(e){}
+ try{openAppDismissed=openAppDismissed||storedPreference(sessionStorage,openAppDismissal)==='1'}catch(e){}
  if(!eligible||openAppDismissed){if(shown)ui.appBanner(openAppBar,null);return}if(shown)return;
  const dismiss=()=>{openAppDismissed=true;try{sessionStorage.setItem(openAppDismissal,'1')}catch(e){}ui.appBanner(openAppBar,null)};
  const action=ui.button({href:location.href,label:'Open in the app'});action.target='_blank';action.rel='noopener';
@@ -6425,7 +6452,7 @@ function syncOpenAppBanner(){const shown=document.getElementById(openAppBar);
  ui.appBanner(openAppBar,{tone:'info',text:'You have this installed as an app.',action,onClose:dismiss})}
 function rememberAppWindow(){if(appDisplay.matches)ls.set(appFlag,'1');syncOpenAppBanner()}
 // The build this page was served with (pwa.rs writes it in); the live answer gives the one now live.
-const BUILD=document.querySelector('meta[name=keelson-build]')?.content||'';
+const BUILD=document.querySelector('meta[name=basewright-build]')?.content||'';
 // mcp-shared:start
 // live-helpers:start
 function liveTypes(entities,roots){
@@ -6559,7 +6586,7 @@ function liveConnection({person,locks,channel,Source,get,answer,signedOut,idle})
  function compete(s){
   if(session!==s)return;
   if(!s.channel){lead(s);return}
-  locks.request('keelson-live:'+person,{signal:s.abort.signal},()=>{
+  locks.request('basewright-live:'+person,{signal:s.abort.signal},()=>{
    if(session!==s)return;
    return new Promise(resolve=>{s.release=resolve;lead(s)});
   }).catch(()=>{if(session===s){s.channel.close();s.channel=null;lead(s)}});
@@ -6683,7 +6710,7 @@ function liveAnswer(w,prev){
 async function startLive(){
  if(live||!me.actor||meta.setup)return;
  liveSignedOut=false;
- live=liveConnection({person:me.actor,locks:navigator.locks,channel:window.BroadcastChannel?()=>new BroadcastChannel('keelson-live'):null,
+ live=liveConnection({person:me.actor,locks:navigator.locks,channel:window.BroadcastChannel?()=>new BroadcastChannel('basewright-live'):null,
   Source:window.EventSource,get:(query,signal)=>quietGet('/live'+query,signal),
   answer:liveAnswer,signedOut:showLiveSignIn,idle:()=>Date.now()-lastInput});
  if(!document.hidden){await live.resume();liveDay()}
@@ -7063,7 +7090,7 @@ function providerDialog(o,old){
  const note=ui.el('p','field-hint','');
  const paint=()=>{const m=mode.control.value,cli=m!=='api';kind.el.hidden=base.el.hidden=cli;model.known(empKnownModels(mode.control.value,kind.control.value));
   const found=o.commands?.[m];
-  note.textContent=cli?uiText(m==='codex'?'Keelson starts the codex command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.':'Keelson starts the claude command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.')+(found===false?' '+uiText('The command was not found on this server.'):''):uiText('Keelson calls the model itself and runs every step.')};
+  note.textContent=cli?uiText(m==='codex'?'Basewright starts the codex command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.':'Basewright starts the claude command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.')+(found===false?' '+uiText('The command was not found on this server.'):''):uiText('Basewright calls the model itself and runs every step.')};
  mode.control.onchange=kind.control.onchange=paint;paint();
  return empForm({title:old?uiText('Edit model provider · {name}').replace('{name}',()=>old.name):'Add model provider',fields:[name,title,mode,note,kind,base,model,key,pin,pout],save:()=>{
   const b={title:title.control.value.trim(),mode:mode.control.value,kind:kind.control.value,base_url:base.control.value.trim(),model:model.control.value.trim(),price_in:Number(pin.control.value)||0,price_out:Number(pout.control.value)||0};
@@ -7185,7 +7212,7 @@ async function employeesPage(id){
  const again=()=>{if(p.active())employeesPage()},admin=o.admin,titles=Object.fromEntries(o.employees.map(e=>[e.name,e.title]));
  const add=admin?ui.button({label:'Add employee',kind:'primary',icon:'plus',disabled:!o.available||!o.providers.length,onClick:async()=>{const made=await employeeDialog(o);if(made)go(empHref(made.name))}}):null;
  const bar=ui.pageHeader({title:uiText('Digital employees'),actions:add?[add]:[]}),parts=[bar];
- if(!o.available)parts.push(ui.banner({tone:'warning',text:uiText('Digital employees work on a Keelson server you run yourself. This one cannot run them.')}));
+ if(!o.available)parts.push(ui.banner({tone:'warning',text:uiText('Digital employees work on a Basewright server you run yourself. This one cannot run them.')}));
  parts.push(employeeQuestionsCard(o.questions,titles,again));
  const employees=ui.table({cardsOnPhone:true,columns:[['title','Employee'],['manager','Manager'],['provider','Model provider'],['status','Status'],['month','This month']].map(([key,title])=>({key,title:uiText(title)})),rows:o.employees,onRowHref:r=>empHref(r.name),
   empty:ui.empty({icon:'user',title:uiText('No digital employees yet'),text:uiText(admin?(o.providers.length?'Add one, give it a role and a manager, then hand it a task.':'Add a model provider first, then add an employee.'):'An admin adds them.')}),

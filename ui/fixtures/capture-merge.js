@@ -1,5 +1,5 @@
 // Screenshot matrix for the "Merge a duplicate" dialog (see docs/ui.md, "Changing it").
-// Paste into the Playwright MCP tool browser_run_code_unsafe with a Keelson server running.
+// Paste into the Playwright MCP tool browser_run_code_unsafe with a Basewright server running.
 // The API answers below are made up. No account is needed. The service worker is kept off and
 // each screen is loaded fresh. Writes merge-<state>-<390|1280>-<light|dark>.png into OUT.
 globalThis.captureMerge = async (page) => {

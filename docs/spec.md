@@ -1,6 +1,8 @@
-# Keelson — Technical Specification v0
+# Basewright — Technical Specification v0
 
-> Working name **Keelson** (placeholder). Open source, licence FSL-1.1-ALv2 (Apache-2.0 up to 0.0.17).
+Historical schema and wire identifiers retain their original spelling for compatibility.
+
+> Working name **Basewright** (placeholder). Open source, licence FSL-1.1-ALv2 (Apache-2.0 up to 0.0.17).
 > Status: v0.1 draft (post-review, see Appendix A) · Owner: Jazz Tong · Anchor Sprint · 28 Nov 2026
 > Read with `intents.md` (I-xx references). Normative words: MUST, SHOULD, MAY.
 > Items marked **[DECISION]** are proposed choices open for review. Items marked **[VERIFY]** need a spike to confirm.
@@ -34,7 +36,7 @@
 
 ## 1. Overview and scope
 
-Keelson is a contract-driven application engine. A **contract** declares an app's data, logic, policies, events and simple UI. The **engine** (one Rust binary) interprets the active contract at runtime and serves it through REST, MCP, webhooks and a built-in grid/form UI. AI extends the app by proposing contract changes; humans approve; the engine validates, migrates and hot-swaps.
+Basewright is a contract-driven application engine. A **contract** declares an app's data, logic, policies, events and simple UI. The **engine** (one Rust binary) interprets the active contract at runtime and serves it through REST, MCP, webhooks and a built-in grid/form UI. AI extends the app by proposing contract changes; humans approve; the engine validates, migrates and hot-swaps.
 
 ### 1.1 v1 scope
 
@@ -115,23 +117,23 @@ Keelson is a contract-driven application engine. A **contract** declares an app'
 
 ```
 crates/
-  keelson-contract/   # types, parser, JSON Schema, layer merge, validation
-  keelson-compiler/   # diff, classify, build Bundle, emit neutral SurfaceModel (no storage deps; WASM-buildable)
-  keelson-plan/       # migration planning from diff + Dialect (depends on storage dialect, not WASM)
-  keelson-expr/       # CEL wrapper, function library, SQL translation of filter subset
-  keelson-decision/   # ZEN wrapper (decision tables, expressions; function nodes disabled)
-  keelson-policy/     # policy model, row filters, field masks, scopes, enumeration-based policy analysis
-  keelson-kernel/     # command executor, state machines, invariants, read planner, tracer
-  keelson-storage/    # Storage trait, migration runner, postgres + sqlite adapters
-  keelson-events/     # outbox, dispatcher, scheduler, webhook delivery
-  keelson-changes/    # CR lifecycle, dry run, approvals, deploy phases, rollback
-  keelson-auth/       # authn adapters: local token, OIDC/JWT validation, API keys
-  keelson-api/        # axum REST surface; builds OpenAPI from SurfaceModel
-  keelson-mcp/        # rmcp surface (stdio + streamable HTTP); builds tool registry from SurfaceModel
-  keelson-build/      # Build tools + AI agent loop + provider trait
-  keelson-ui/         # embedded static assets (TS/React renderer built separately)
-  keelson-server/     # binary: profiles, wiring, health, graceful shutdown
-  keelson-cli/        # init, validate, diff, propose, migrate, dev, export
+  basewright-contract/   # types, parser, JSON Schema, layer merge, validation
+  basewright-compiler/   # diff, classify, build Bundle, emit neutral SurfaceModel (no storage deps; WASM-buildable)
+  basewright-plan/       # migration planning from diff + Dialect (depends on storage dialect, not WASM)
+  basewright-expr/       # CEL wrapper, function library, SQL translation of filter subset
+  basewright-decision/   # ZEN wrapper (decision tables, expressions; function nodes disabled)
+  basewright-policy/     # policy model, row filters, field masks, scopes, enumeration-based policy analysis
+  basewright-kernel/     # command executor, state machines, invariants, read planner, tracer
+  basewright-storage/    # Storage trait, migration runner, postgres + sqlite adapters
+  basewright-events/     # outbox, dispatcher, scheduler, webhook delivery
+  basewright-changes/    # CR lifecycle, dry run, approvals, deploy phases, rollback
+  basewright-auth/       # authn adapters: local token, OIDC/JWT validation, API keys
+  basewright-api/        # axum REST surface; builds OpenAPI from SurfaceModel
+  basewright-mcp/        # rmcp surface (stdio + streamable HTTP); builds tool registry from SurfaceModel
+  basewright-build/      # Build tools + AI agent loop + provider trait
+  basewright-ui/         # embedded static assets (TS/React renderer built separately)
+  basewright-server/     # binary: profiles, wiring, health, graceful shutdown
+  basewright-cli/        # init, validate, diff, propose, migrate, dev, export
 ui/                   # TypeScript/React grid+form renderer (not Rust)
 schema/               # contract.schema.json (published, versioned)
 templates/crm/        # base CRM template layer + tests
@@ -143,7 +145,7 @@ templates/crm/        # base CRM template layer + tests
 |---|---|---|
 | Async / HTTP | `tokio`, `axum`, `tower`, `tower-http` | |
 | MCP | `rmcp` (official Rust SDK) | stdio + streamable HTTP server transports |
-| Expressions | `cel` (cel-rust, successor of `cel-interpreter`) | custom functions, public AST; **no decimal type, no type-checker, no trace hooks**: Keelson adds a decimal `Val` type, its own type-checker and AST-walk tracing |
+| Expressions | `cel` (cel-rust, successor of `cel-interpreter`) | custom functions, public AST; **no decimal type, no type-checker, no trace hooks**: Basewright adds a decimal `Val` type, its own type-checker and AST-walk tracing |
 | Decisions | `zen-engine` (GoRules, native Rust) | disable function (JS) nodes for determinism and sandboxing |
 | Policy | in-house (CEL row filters + role/field tables) | Cedar evaluated and **deferred** (see §8.4) |
 | SQL | `sqlx` (runtime queries, no compile-time macros) + `sea-query` | dynamic schema |
@@ -164,7 +166,7 @@ templates/crm/        # base CRM template layer + tests
 A contract is a directory (or a single merged JSON document in storage):
 
 ```
-keelson.yaml            # app metadata, layer list, contract format version
+basewright.yaml            # app metadata, layer list, contract format version
 entities/*.yaml         # one file per entity (fields, computed, invariants, lifecycle)
 commands/*.yaml
 decisions/*.json        # ZEN JDM documents
@@ -289,7 +291,7 @@ They use the document text formats and doubled braces for literal braces
 (`{{example}}`). It is a single pass over the source wording. A blank cannot
 read a value produced by another fill in that pass. The caller must be able
 to set the destination and read the source record, the source field and
-everything the condition and blanks read. Before storing text, Keelson
+everything the condition and blanks read. Before storing text, Basewright
 applies the same copy-leak rule to every blank's path from the new record
 as it does to the source text. A field with `read: []` cannot be used even by
 an all-data caller. A read refusal returns `403` naming only the destination
@@ -404,7 +406,7 @@ lifecycle:
 
 A `state` field can only change through a transition's command. Guards are CEL. Failed guard returns a structured error with trace (§13).
 
-Keelson move guards can use `user.name`, `user.roles` and `user.via`. `user.via` is
+Basewright move guards can use `user.name`, `user.roles` and `user.via`. `user.via` is
 `screen` for a browser session, `mcp` for any MCP request, `api` for REST using a key or an
 OAuth token, or `system` for automations and connectors.
 Permissions depend on the caller's identity, scope and roles. A move's `set:` can fill a user
@@ -471,7 +473,7 @@ match. A full read supplies the fingerprint from the lowercased sender address, 
 trimmed lowercase subject, and sorted lowercase attachment names. The fingerprint is
 independent of the Message-ID. The `mailboxes` text fact holds the comma-separated addresses
 where the mail was read. A removal flags the record only when every copy is gone.
-`keelson connector fold <Entity> --keep <record id> --drop <record id>` moves an existing
+`basewright connector fold <Entity> --keep <record id> --drop <record id>` moves an existing
 duplicate's provider items to the kept record, marks the copies for reread and
 deletes the dropped record as the connector under the entity's sync lock.
 
@@ -525,7 +527,7 @@ stall or recovery. Failed notification writes are retried.
 Admin-only `POST /api/v1/connectors/jobs/restart` and MCP `connector_restart_jobs`
 return `{requested, respawned}`. An existing worker wakes early or runs the
 requested tick after the active one. An exited worker is replaced. Without a
-native worker on `keelson serve`, the action returns 409. The restart needs
+native worker on `basewright serve`, the action returns 409. The restart needs
 owner scope, as with `connector_sync_now`. An admin's Build-scoped OAuth grant
 can read `jobs`, and an owner-scoped key can also restart over the server's MCP
 connection. Diagnostic values are computed by the server.
@@ -568,7 +570,7 @@ transitions:
   - { name: recovered_failed, from: [Unknown], to: Failed, roles: [connector] }
 ```
 
-A server without `--production` delivers only to the configured `KEELSON_SEND_REDIRECT` address.
+A server without `--production` delivers only to the configured `BASEWRIGHT_SEND_REDIRECT` address.
 
 The build scope can read the paginated send log through
 `GET /api/v1/connectors/{Entity}/sends` or MCP `connector_sends`. The log holds attempt
@@ -749,7 +751,7 @@ automations:
 - **Named values**: `let: { name: expression }` on an automation, worked out once per run (start of the run, in order, later names may use earlier ones), readable in `if`, step `if`s and step values; names may not hide a field of the triggering entity, an `as:` name or a built-in; lookups in a `let` count once; for leak checks a name counts as the fields it reads.
 - **A name for a made record**: `create: { entity, as: <name>, data }`; later steps read `<name>.id` and `<name>.<field>` (as the role may read it). A create step passed over by its `if` (or not reached yet) leaves the name a record with no values (`lead.id` is null). The name is kept with the run (`_automation_runs.named`), so "Run again" after a later step failed still knows the record. Not inside a `for_each`; not in the automation's own `if`.
 - **`unique_code(name, Entity.field, max)`** (automations only): a code of capital letters and digits from `name` (initials first, then more of the first word to reach 2; `XX` when the name has fewer Latin letters or digits), at most `max` (2 to 20) characters, with 2, 3, ... after it while taken (among all records, whatever the role reads; at most 50 tries, one lookup). The field must be `unique: true`. On one server, writes (and so runs) are made one at a time, so the code is checked and taken in one step and never repeats; a create refused by `unique` (a record added in between by another process) fails the run, and "Run again" makes the next free code. Like every `unique` field, it is a check before the insert, not a database constraint: two processes writing to one PostgreSQL database at the same instant could both keep one code.
-- **Run once on existing records**: `POST /api/v1/automations/{name}/existing` (owner) with `{"after", "limit"}`, the MCP tool `run_automation_on_existing`, or `keelson automation run-existing <name>`: an automation with `when: { created: true }` gets an ordinary queued run per existing record, a page at a time by id, keyed (automation, definition fingerprint, record), so a page or the whole pass can be repeated without running anything twice; a changed automation can be run over them again. Runs show `trigger: existing record` and `fired_by` the person; each starts its own chain.
+- **Run once on existing records**: `POST /api/v1/automations/{name}/existing` (owner) with `{"after", "limit"}`, the MCP tool `run_automation_on_existing`, or `basewright automation run-existing <name>`: an automation with `when: { created: true }` gets an ordinary queued run per existing record, a page at a time by id, keyed (automation, definition fingerprint, record), so a page or the whole pass can be repeated without running anything twice; a changed automation can be run over them again. Runs show `trigger: existing record` and `fired_by` the person; each starts its own chain.
 - **Who acts.** `run_as` (required) names a declared role. The actor is `automation:<name>` holding only that role: no account, not an admin. Validation refuses an automation that writes a `type: user` field, makes a move whose `set` uses `current_user` or `current_owner`, or creates a record with a `default: current_user` field its `data` does not set (`"null"` leaves it empty, allowed on create even where the role may not write the field).
 - **`shares: [fields]`**: fields of the triggering entity the automation may copy into what it writes and branch on although some readers of what it writes cannot read them; only those are exempt from the copy checks, each must exist and be read by it, and change review reports it as an access change ("<name> now shares Mail.body with everyone who can read the Customer records it creates or changes").
   In a peer loop, `shares` covers the firing record's fields read by `same` or directly as `trigger.<field>` in `where`.
@@ -1011,7 +1013,7 @@ sorts before the cursor's entity, strictly before it when after; a date
 source does the same with the cursor's local day when the moment is that
 day's 00:00, and otherwise takes that day and every earlier one. Each source
 reads at most `limit` records strictly older by index (`via = id`, `at`,
-then `id`; `keelson validate` warns when `at` has no `index: true`, and
+then `id`; `basewright validate` warns when `at` has no `index: true`, and
 each page then reads the linked records), the pages are merged and the first
 `limit` kept. Every page after the first costs the same, and records added
 while paging neither repeat nor drop an item.
@@ -1180,7 +1182,7 @@ Every computed field, decision, command with effects and policy rule SHOULD have
 
 **Stable element keys.** Every element has a stable key independent of file layout: `entity:Deal`, `entity:Deal.field:amount`, `entity:Deal.computed:weighted_value`, `command:close_deal`, `decision:discount_approval`, `policy:sales_own_deals`, `view:pipeline_by_stage`, `ui:Deal.grid`, `automation:stale_big_deal_followup`, `test:weighted_value_basic`. Keys are what layers, diffs, traces and audit refer to.
 
-**Merge annotations.** The published JSON Schema marks every property with `x-keelson-merge`:
+**Merge annotations.** The published JSON Schema marks every property with `x-basewright-merge`:
 
 | Annotation | Meaning | Examples |
 |---|---|---|
@@ -1204,10 +1206,10 @@ Later layers MAY `hide: true` an inherited field/command (removes from UI and ge
 
 - **Version identity = content hash** (`sha256` of the normalised effective contract). Each environment also keeps a local sequence number (`seq`) for display only. Webhooks, events, audit and traces carry the **hash** (`keelsoncontracthash`), plus `seq` for convenience.
 - Templates use semver (`template:crm@3.2.0`).
-- **Contract format** uses semver: `format: keelson/1.0`. A minor version only adds optional properties/sections; a major version may change meaning. The engine rejects contracts with a higher minor than it supports, supports all minors of its major and the previous major, and ships `keelson upgrade-format`.
+- **Contract format** uses semver: `format: keelson/1.0`. A minor version only adds optional properties/sections; a major version may change meaning. The engine rejects contracts with a higher minor than it supports, supports all minors of its major and the previous major, and ships `basewright upgrade-format`.
 - Properties prefixed `x-` are ignored by the engine (tooling metadata).
 - Reserved now for future minors: `functions:` section and the `fn.<namespace>.<name>()` CEL namespace (WASM functions), `tenancy:` section.
-- **Capability requirements:** `keelson.yaml` declares what the contract needs beyond core, e.g. `requires: [fieldtype:ic_number@1, storage:postgres]`. The engine refuses to load a contract whose requirements its build doesn't satisfy, with a clear error.
+- **Capability requirements:** `basewright.yaml` declares what the contract needs beyond core, e.g. `requires: [fieldtype:ic_number@1, storage:postgres]`. The engine refuses to load a contract whose requirements its build doesn't satisfy, with a clear error.
 
 ## 5. Expression language
 
@@ -1215,7 +1217,7 @@ Later layers MAY `hide: true` an inherited field/command (removes from UI and ge
 
 CEL (Common Expression Language) via the `cel` crate. Chosen because it is non-Turing-complete, side-effect free, bounded and widely known.
 
-What Keelson builds on top (the crate does not provide these):
+What Basewright builds on top (the crate does not provide these):
 - **Type-checker** over the CEL AST using contract field types: catches unknown fields, wrong types, mixed currencies, non-translatable filters at compile time. This is a significant work item (weeks), scheduled in M1.
 - **Decimal type** as a custom `Val` with arithmetic for both operand orders (`100 * amount` and `amount * 100`); integer literals are promoted to decimal when the other operand is decimal (done by the type-checker rewriting the AST).
 - **Tracing** by walking the AST and evaluating node by node (explain mode only; normal evaluation uses the fast path).
@@ -1237,7 +1239,7 @@ What Keelson builds on top (the crate does not provide these):
 
 `date(x)`, `days_between(a,b)`, `days_since(x)`, `add_days(d,n)`, `round(x,n)`, `min`, `max`, `abs`, `coalesce`, `contains`, `starts_with`, `lower`, `upper`, `len`, `money(amount,'MYR')`, `decide(name, map)`, `count()/sum()/avg()/min()/max()` (views only), `start_of_month(d)`, `end_of_month(d)`, `start_of_week(d)`. Cross-record values such as `last_activity_at` are **rollups** (§4.5.1), not expressions.
 
-Implemented so far (see skills/keelson/SKILL.md, "Expressions"): `if(c,a,b)` (lazy), `today()`, `now()`, `days_between(a,b)`, `hours_between(a,b)`, `add_days(d,n)`, `add_hours(dt,n)` and `date(value, format)`, which formats rather than converts. `today()` uses `app.timezone`, a fixed UTC offset; time zone names are not supported yet. Text: `domain(address)` (the domain of a mail address, lower-cased, `''` for anything that is not one; `Name <a@b.com>` is read as `a@b.com`) and `addresses(text)` (the addresses in a list written with commas or semicolons, lower-cased, each once, others dropped). `is_email(x)` (one plain address). `labelled(text, label, labels)`: in text where each label is on a line of its own and its value on the next (an empty value has no line), the next non-empty line after the first line equal to `label` (ignoring case and surrounding spaces), null when that line is one of `labels` (the form's labels: the value was empty), the text ends, or the label is absent. In automations only: `find(Entity, field, value)`, `find(...).field`, `count(Entity, field, value)` and `unique_code(name, Entity.field, max)` (§4.11).
+Implemented so far (see skills/basewright/SKILL.md, "Expressions"): `if(c,a,b)` (lazy), `today()`, `now()`, `days_between(a,b)`, `hours_between(a,b)`, `add_days(d,n)`, `add_hours(dt,n)` and `date(value, format)`, which formats rather than converts. `today()` uses `app.timezone`, a fixed UTC offset; time zone names are not supported yet. Text: `domain(address)` (the domain of a mail address, lower-cased, `''` for anything that is not one; `Name <a@b.com>` is read as `a@b.com`) and `addresses(text)` (the addresses in a list written with commas or semicolons, lower-cased, each once, others dropped). `is_email(x)` (one plain address). `labelled(text, label, labels)`: in text where each label is on a line of its own and its value on the next (an empty value has no line), the next non-empty line after the first line equal to `label` (ignoring case and surrounding spaces), null when that line is one of `labels` (the form's labels: the value was empty), the text ends, or the label is absent. In automations only: `find(Entity, field, value)`, `find(...).field`, `count(Entity, field, value)` and `unique_code(name, Entity.field, max)` (§4.11).
 
 **Integer quantities and threshold tables**
 
@@ -1369,13 +1371,13 @@ The read planner builds SQL from: entity + requested fields + view/filters + row
 - **Definition changes**: a run records a fingerprint of its automation (title aside). One that has made an action continues only that definition: changed since → `cancelled`, and "Run again" is refused. A `move:` action makes exactly the named move or fails (the record must be in one of its `from` states, and a write to its `to` state must make that move). A chained run's `fired_by` is the person whose change started the chain.
 - **Retries**: only server and database errors (5xx, `db_error`) retry, after 1 minute, 10 minutes and 1 hour. A rule refusal fails at once; failing again with the same error (after "Run again") increments the row's error count.
 - **Loops**: a run's writes fire further automations in the same chain (root event), up to depth 5 (a deeper one is recorded as `failed`) and at most 100 writes per root event; an automation never fires again on the same record within its chain.
-- **Hosts**: native, a runner thread with its own connection, woken every 30 s and by each request that queued a run. Between slices it releases the write lock and joins the end of the write queue. Native passes stop when a slice finishes, fails or reschedules no runs. `keelson dev` and stdio MCP run queued work right after the request. The Cloudflare Worker uses a Durable Object alarm set to the earliest `due_at`, running a slice (about 200 ms or 100 runs) and setting itself again. All hosts call `automations::run_due`.
+- **Hosts**: native, a runner thread with its own connection, woken every 30 s and by each request that queued a run. Between slices it releases the write lock and joins the end of the write queue. Native passes stop when a slice finishes, fails or reschedules no runs. `basewright dev` and stdio MCP run queued work right after the request. The Cloudflare Worker uses a Durable Object alarm set to the earliest `due_at`, running a slice (about 200 ms or 100 runs) and setting itself again. All hosts call `automations::run_due`.
 - **Admin**: `GET /api/v1/automations`, `GET /api/v1/automations/runs?status=` (build scope; error text to admins only), `POST /api/v1/automations/runs/{id}/retry`, `PUT /api/v1/automations/{name}/paused` and `POST /api/v1/automations/{name}/existing` (owner), and the same as MCP tools.
 - **Date rows**: a date trigger is a future queue row, keyed `(automation, record, date value)`, armed when the record is created or its date changes (the row for the old date is replaced; no date, no new row) and deleted with the record. A run that changes or clears its own trigger date keeps its row to record the outcome. `_automation_settings` keeps, per date automation or schedule, a fingerprint of the definition and `armed_from`: on every contract load (`clock::sync`) one that is new or changed is armed from that moment, so nothing fires for history, and a backfill pass pages through existing records by id (300 a tick, no long transaction) arming those still to come.
 - **Schedules**: `last_slot` per automation. When the latest slot (in `app.timezone`, a fixed offset) is newer, one pass over `for` (paged by id, 300 a tick, a cursor kept between ticks) queues a run per matching record keyed `(automation, slot, record)`. After downtime or a pause it catches up once, with the latest slot; a new or changed schedule starts at its next slot. Date and schedule runs start their own chain, `fired_by: clock`.
 - **Re-arming**: the arming fingerprint is the definition plus `app.timezone`, so a changed zone recomputes due times; an automation that leaves the contract forgets its arming, so a rollback or re-add arms again from then, with a backfill. Queue rows are indexed by `(entity, record_id, automation)` so arming and deleting a record's rows stay cheap however long the queue.
 - **Bursts**: runs the clock fires (dates, slots) start at most 100 a minute per automation; the rest wait a minute. A paused date automation's rows each run once on resume, `if` checked then. The clock's own work (backfill, slot passes) counts inside the runner's slice budget.
-- **Waking**: `next_due` is the earliest queued run, the next slot of each schedule that is not paused, or now while a pass is under way; the Worker's alarm is set to it, the native runner thread checks every 30 s, `keelson dev` every 30 s when idle.
+- **Waking**: `next_due` is the earliest queued run, the next slot of each schedule that is not paused, or now while a pass is under way; the Worker's alarm is set to it, the native runner thread checks every 30 s, `basewright dev` every 30 s when idle.
 
 ### 6.5.1 Housekeeping
 
@@ -1513,7 +1515,7 @@ Column-level PII encryption with a blind index for exact-match lookup is deferre
 - **Sign-in gate in front** (Cloudflare Access or another identity-aware proxy): never trusted for identity. The server only notes, in memory, when a signed-in request through the tunnel last carried the gate's header (`Cf-Access-Jwt-Assertion`, presence only, value never kept) and when a request to `/mcp`, `/oauth/token` or `/oauth/register` last came through without it; admins read it as `gate` in `GET /api/v1/remote-access` and MCP `remote_access_status` (docs/remote-access.md).
 - **Local profile:** single owner principal; token printed on first run; stdio MCP is trusted as the local owner (process-level trust).
 - **Cloud profile:** engine is an OAuth 2.1 **resource server**. Tokens are issued by an external IdP (Keycloak, Zitadel, Entra ID, Google, Auth0, Supabase Auth). Engine validates JWT (issuer, audience, expiry, JWKS rotation) and maps claims to principals.
-- **MCP over HTTP:** follows the MCP authorization spec: serves Protected Resource Metadata (RFC 9728) pointing at the IdP; clients use resource indicators (RFC 8707) so tokens are audience-bound to this server. `rmcp` auth support is client-side only, so Keelson builds the resource-server pieces as axum/tower middleware: the RFC 9728 metadata endpoint, JWT validation with audience check, and `WWW-Authenticate` challenges. **[VERIFY]** which IdPs support Client ID Metadata Documents (preferred; Dynamic Client Registration is deprecated in MCP) as needed by Claude and ChatGPT connectors; publish a tested matrix.
+- **MCP over HTTP:** follows the MCP authorization spec: serves Protected Resource Metadata (RFC 9728) pointing at the IdP; clients use resource indicators (RFC 8707) so tokens are audience-bound to this server. `rmcp` auth support is client-side only, so Basewright builds the resource-server pieces as axum/tower middleware: the RFC 9728 metadata endpoint, JWT validation with audience check, and `WWW-Authenticate` challenges. **[VERIFY]** which IdPs support Client ID Metadata Documents (preferred; Dynamic Client Registration is deprecated in MCP) as needed by Claude and ChatGPT connectors; publish a tested matrix.
 
 ### 8.3 Policy model (contract)
 
@@ -1643,7 +1645,7 @@ Signed-in people and credentials with Build scope or above may read the declared
 states, moves, conditions, approval rules, and automation effects and links.
 The call takes no inputs, reads no record data, and makes no changes or moves.
 
-Filtering syntax: `?filter=` with the SQL-translatable CEL subset (validated, parameterised; never string-concatenated). Pagination: opaque cursor on `(sort keys, id)`. Response header `Keelson-Contract-Hash`.
+Filtering syntax: `?filter=` with the SQL-translatable CEL subset (validated, parameterised; never string-concatenated). Pagination: opaque cursor on `(sort keys, id)`. Response header `Basewright-Contract-Hash`.
 
 Documents are served with `Cache-Control: no-transform`, which tells proxies such as Cloudflare to skip rewrites such as email obfuscation and minification.
 Barcode and QR rectangles in layout blocks and table cells count toward the
@@ -2024,10 +2026,10 @@ commands:
 - **Tool annotations:** reads `readOnlyHint: true`; delete or `confirm: true` commands `destructiveHint: true`; `idempotent: true` → `idempotentHint: true`; all `openWorldHint: false`. Annotations are hints for clients; the server never relies on them for safety.
 - **Workflows** (Build scope): `describe_workflows` reads `GET /api/v1/workflows` with no arguments. It returns the live version, lifecycle states and moves, automation effects and links between entities.
 - **Tool budget:** v1 uses the per-client tool allowlist (§8.7) and MUST keep generic tools available so clients with tool limits still work; selectable toolsets in v1.1. **[VERIFY]** practical tool-count limits in major clients.
-- **Files** (use scope, the caller's own rights): `upload_file {name, mime, content_base64}` is `POST /api/v1/files` from base64 (same checks, same pending file only its uploader can see or attach, same storage and answer `{id, name, mime, size, sha256}`); the file is attached by setting a `file` field to its id with `create_record`/`update_record`, where the field's `accept` and `max_mb` are checked. A field with `reuse: true` also takes the id of a file attached to another record that the caller may read now (record and field): it is linked in `_file_links`, never copied or moved; removing it from the field, clearing the field or deleting the record removes only the link; the file is readable through any live link by whoever may read that record field; links already in the field pass later writes unchecked (one whose owner let go of the file reads as missing). Any other borrowed id is `invalid_file`, identical to an unknown id. `create_upload_link {name, mime?}` is `POST /api/v1/uploads`: a one-time url the caller's own code tool sends the raw bytes to, so a file need not pass through the model as base64. `list_files {q?, type?, kind?, entity?, sort?, limit?, offset?}` is `GET /api/v1/files` (same answer, same checks; an unknown argument is refused): a listed `file_id` can go into a `reuse` field; a kept document version (`source: document`) is attached through its `attach_document` ref. `reuse` must be true or false and is refused on a connector field (`from`). The decoded file must be within `KEELSON_MAX_UPLOAD_MB` (`too_large`); the whole request stays within the same request-body limit, so over HTTP a file can be about 3/4 of it (the limit is not raised for `/mcp`: the body is read before sign-in). Refusals: `invalid_base64`, `empty_file`, `required`, `files_not_configured`. `read_file {id}` passes exactly the check of `GET /api/v1/files/{id}` (record and field readable, or the caller's own pending file), refusing anything else as `not_found` like a missing id; it returns the description as text, then an `image` block for PNG/JPEG/GIF/WebP (sniffed from the bytes), a text resource for text, JSON, XML and CSV, else a `blob` resource; over 5 MB, only the description and a note to use REST. On a host that fetches bytes asynchronously (R2) it refuses with `fetch_needed` and the host runs it again. `get_document {entity, id, document, version?, preview?, template?}` is `GET /api/v1/documents/{Entity}/{id}/{doc}?format=pdf` (same checks and refusals: record readable, `may_open` for a kept version, `pdf_not_available` for a template): the description as text (`name`, `size`, `version`, `draft`, `warnings`), then the PDF as a `blob` resource; over 5 MB, only the description and the REST address; `fetch_needed` on an asynchronous host as for `read_file`.
+- **Files** (use scope, the caller's own rights): `upload_file {name, mime, content_base64}` is `POST /api/v1/files` from base64 (same checks, same pending file only its uploader can see or attach, same storage and answer `{id, name, mime, size, sha256}`); the file is attached by setting a `file` field to its id with `create_record`/`update_record`, where the field's `accept` and `max_mb` are checked. A field with `reuse: true` also takes the id of a file attached to another record that the caller may read now (record and field): it is linked in `_file_links`, never copied or moved; removing it from the field, clearing the field or deleting the record removes only the link; the file is readable through any live link by whoever may read that record field; links already in the field pass later writes unchecked (one whose owner let go of the file reads as missing). Any other borrowed id is `invalid_file`, identical to an unknown id. `create_upload_link {name, mime?}` is `POST /api/v1/uploads`: a one-time url the caller's own code tool sends the raw bytes to, so a file need not pass through the model as base64. `list_files {q?, type?, kind?, entity?, sort?, limit?, offset?}` is `GET /api/v1/files` (same answer, same checks; an unknown argument is refused): a listed `file_id` can go into a `reuse` field; a kept document version (`source: document`) is attached through its `attach_document` ref. `reuse` must be true or false and is refused on a connector field (`from`). The decoded file must be within `BASEWRIGHT_MAX_UPLOAD_MB` (`too_large`); the whole request stays within the same request-body limit, so over HTTP a file can be about 3/4 of it (the limit is not raised for `/mcp`: the body is read before sign-in). Refusals: `invalid_base64`, `empty_file`, `required`, `files_not_configured`. `read_file {id}` passes exactly the check of `GET /api/v1/files/{id}` (record and field readable, or the caller's own pending file), refusing anything else as `not_found` like a missing id; it returns the description as text, then an `image` block for PNG/JPEG/GIF/WebP (sniffed from the bytes), a text resource for text, JSON, XML and CSV, else a `blob` resource; over 5 MB, only the description and a note to use REST. On a host that fetches bytes asynchronously (R2) it refuses with `fetch_needed` and the host runs it again. `get_document {entity, id, document, version?, preview?, template?}` is `GET /api/v1/documents/{Entity}/{id}/{doc}?format=pdf` (same checks and refusals: record readable, `may_open` for a kept version, `pdf_not_available` for a template): the description as text (`name`, `size`, `version`, `draft`, `warnings`), then the PDF as a `blob` resource; over 5 MB, only the description and the REST address; `fetch_needed` on an asynchronous host as for `read_file`.
 - **Merge** (use scope): `preview_merge {entity, keep, drop}` (read-only) and `merge_records {entity, keep, drop, confirm_token}` (destructive) are the two steps of §4.12.2; a key may preview but not confirm.
 - **Build tools** (only with build scopes): `explain_contract`, `propose_change`, `propose_ui_change`, `validate_change`, `simulate_impact`, `preview_change`, `generate_tests`, `generate_sample_data`, `check_policy`, `get_change_request`, `list_change_requests`. There is **no** `apply_change` tool.
-- **Approval is never completed over MCP (C5).** Elicitation responses are produced by the client and can be automated, so they don't prove a human. `request_approval(cr_id)` returns an `input_required` result in **URL mode** pointing to the Keelson UI approval page for that CR; the human approves there (authenticated session, typed confirmation where required), and the server verifies the approval record. The MCP client only learns the outcome.
+- **Approval is never completed over MCP (C5).** Elicitation responses are produced by the client and can be automated, so they don't prove a human. `request_approval(cr_id)` returns an `input_required` result in **URL mode** pointing to the Basewright UI approval page for that CR; the human approves there (authenticated session, typed confirmation where required), and the server verifies the approval record. The MCP client only learns the outcome.
 - **Swaps:** on bundle swap the server emits `notifications/tools/list_changed` on open `subscriptions/listen` streams. Each tool call is pinned to the bundle active when it starts. A call to a tool removed by a swap returns a retryable error telling the client to refresh the tool list (deprecated aliases avoid this for renames, §9.1).
 - **Confirmations for `confirm: true` commands:** first call returns an `input_required` result with a preview of the effects; the client re-calls with the confirmation. This is a UX safeguard, not a security control; policies are the control.
 
@@ -2185,7 +2187,7 @@ contract: only after grace period + separate approval: enforce constraints, drop
 
 ### 11.7 Local dev mode
 
-`keelson dev` watches contract files: on save → validate → compile → swap into `local` environment, applying expand steps automatically (no approval in dev). Destructive steps require `--allow-destructive`.
+`basewright dev` watches contract files: on save → validate → compile → swap into `local` environment, applying expand steps automatically (no approval in dev). Destructive steps require `--allow-destructive`.
 
 ## 12. Build mode and AI
 
@@ -2195,7 +2197,7 @@ Build mode = AI chat + live preview + plain-language diff + approve/rollback, wi
 
 ### 12.2 Agent loop
 
-- `keelson-build` runs a tool-use loop against an AI provider through a `ModelProvider` trait. Default: Anthropic Messages API (Claude). Others via adapters (OpenAI-compatible, local models).
+- `basewright-build` runs a tool-use loop against an AI provider through a `ModelProvider` trait. Default: Anthropic Messages API (Claude). Others via adapters (OpenAI-compatible, local models).
 - Tools available to the loop = Build tools (§9.2) + read-only use tools, executed under the **human user's** principal and scopes.
 - System context given to the model: contract format summary, glossary, effective contract (filtered by principal and data-sharing level), change-class rules, house style for descriptions/tests.
 - The loop ends by producing a CR (or an answer). It cannot apply.
@@ -2240,7 +2242,7 @@ Every model call is logged (prompt hash, tool calls, tokens, provider, level), n
 }
 ```
 
-- CEL tracing: implemented by evaluating sub-expressions through an instrumented wrapper (the `cel` crate has no trace hooks; Keelson re-evaluates the public AST node by node in explain mode only — explain is not on the hot path).
+- CEL tracing: implemented by evaluating sub-expressions through an instrumented wrapper (the `cel` crate has no trace hooks; Basewright re-evaluates the public AST node by node in explain mode only — explain is not on the hot path).
 - ZEN: engine supports trace output of evaluated nodes/rows.
 - Policy: the compiled action/field tables return the policy ids that allowed or denied (determining policies).
 - Traces are redacted by the viewer's field mask before return.
@@ -2276,32 +2278,32 @@ Environments: `local`, `preview/*`, `staging`, `production`.
 
 **Promotion:**
 - staging → production = a CR on production whose diff is the extension-layer diff between the two environments.
-- **local → cloud (first deploy, I-03):** `keelson propose --env production --from local` creates a CR against the target. If the target is empty, the CR is a full `additive` create. Local dev history is not carried over (dev mode has no CRs); the cloud environment's history starts at this CR.
-- **Data** is not promoted by default. `keelson export --data` / `keelson import --data` move records through the kernel's typed import (so SQLite TEXT decimals and ISO dates are parsed into proper Postgres types and validated).
-- **Import merge lines:** an import line with `"merge": true` changes an existing record: only the fields it gives are set, the version goes up by one, `created_at` is kept, and a file field it gives swaps only that field's files. It fails when the id does not exist and refuses `created_at`/`version`. Types, `unique` and numbering are checked on the merged record and series are raised; no rules run (as for any import line). Audit action `import merge: <fields>`; `keelson import --actor <name>` sets the audit actor of an import (CLI only, a label). Used to top up records imported earlier with later changes from the old system (docs/import.md).
+- **local → cloud (first deploy, I-03):** `basewright propose --env production --from local` creates a CR against the target. If the target is empty, the CR is a full `additive` create. Local dev history is not carried over (dev mode has no CRs); the cloud environment's history starts at this CR.
+- **Data** is not promoted by default. `basewright export --data` / `basewright import --data` move records through the kernel's typed import (so SQLite TEXT decimals and ISO dates are parsed into proper Postgres types and validated).
+- **Import merge lines:** an import line with `"merge": true` changes an existing record: only the fields it gives are set, the version goes up by one, `created_at` is kept, and a file field it gives swaps only that field's files. It fails when the id does not exist and refuses `created_at`/`version`. Types, `unique` and numbering are checked on the merged record and series are raised; no rules run (as for any import line). Audit action `import merge: <fields>`; `basewright import --actor <name>` sets the audit actor of an import (CLI only, a label). Used to top up records imported earlier with later changes from the old system (docs/import.md).
 
 ### 15.2 Packaging
 
 - Static binaries: Linux x86_64/arm64 (musl), macOS arm64/x86_64, Windows x86_64.
 - Container: distroless image; stateless; horizontal scale.
 - Distribution: GitHub releases, Homebrew, `cargo install`, GHCR container. (`npx` shim deferred.)
-- WASM build of `keelson-contract` + `keelson-compiler` for in-browser validation is deferred to v1.1; crate boundaries keep it possible (no storage deps in the compiler).
+- WASM build of `basewright-contract` + `basewright-compiler` for in-browser validation is deferred to v1.1; crate boundaries keep it possible (no storage deps in the compiler).
 
 ### 15.3 CLI
 
 ```
-keelson init [--template crm]       create contract + local env
-keelson dev                         run local server with hot reload
-keelson validate                    schema + compile + tests
-keelson diff [--env production]     effective contract diff + classification
-keelson propose --env production    create CR from local changes
-keelson cr list|show|approve|reject|rollback
-keelson migrate status              migration phases per env
-keelson test                        run contract tests
-keelson explain <entity>/<id>/<field>
-keelson export --format json        normalised effective contract
-keelson upgrade-format
-keelson serve --profile cloud
+basewright init [--template crm]       create contract + local env
+basewright dev                         run local server with hot reload
+basewright validate                    schema + compile + tests
+basewright diff [--env production]     effective contract diff + classification
+basewright propose --env production    create CR from local changes
+basewright cr list|show|approve|reject|rollback
+basewright migrate status              migration phases per env
+basewright test                        run contract tests
+basewright explain <entity>/<id>/<field>
+basewright export --format json        normalised effective contract
+basewright upgrade-format
+basewright serve --profile cloud
 ```
 
 ## 16. Extension points
@@ -2355,7 +2357,7 @@ pub trait ModelProvider: Send + Sync {
 - Kernel is the single enforcement point; single-tenant deployments isolate clients physically (RLS arrives with multi-tenancy).
 - Secrets never in the contract; referenced as `${secret:NAME}`.
 - PII: `pii` flag drives masking in UI for roles without access, exclusion from audit values, masking in AI context, optional column encryption, retention enforcement.
-- PDPA 2010: data residency via storage profile region; AI provider data-sharing level explicit; data export (`keelson export --data`) and deletion workflows for data subject requests.
+- PDPA 2010: data residency via storage profile region; AI provider data-sharing level explicit; data export (`basewright export --data`) and deletion workflows for data subject requests.
 - Supply chain: `cargo audit`/`cargo deny` in CI, SBOM per release, signed releases.
 - Webhook targets: SSRF protection (deny private ranges unless allowed in cloud profile).
 - Rate limits per principal and per MCP client.
@@ -2414,7 +2416,7 @@ Two independent reviews were run on v0: one for extensibility/architecture, one 
 
 | Area | Change |
 |---|---|
-| Layers (§4.14) | Stable element keys, `x-keelson-merge` annotations, CRs target one layer, template upgrade as 3-way merge |
+| Layers (§4.14) | Stable element keys, `x-basewright-merge` annotations, CRs target one layer, template upgrade as 3-way merge |
 | Versioning (§4.15) | Content hash is version identity; semver contract format; `x-` ignored; `requires:`; reserved `functions:`/`tenancy:` |
 | Events (§4.10, §11.5) | Versioned event types; payload changes are breaking with dual emission; drifted pending ops fail with `ContractDrift` |
 | Compatibility (§9.1) | Deprecation aliases with sunset instead of `/v2` paths; environment bound per deployment |
@@ -2423,13 +2425,13 @@ Two independent reviews were run on v0: one for extensibility/architecture, one 
 | Policy (§8.4) | Cedar deferred; analysis by enumeration; approvals live in commands; Users/Teams system entities + claim mapping (§8.5) |
 | Tenancy (§7.4) | v1 single-tenant per deployment; `TenantResolver` reserved; column encryption and audit hash chain to v1.1 |
 | Types (§4.3) | SQLite money/decimal as scaled INTEGER; decimal p ≤ 28; `pii` vs `sensitive` defined; partial unique index with soft delete; `ic_number` as first plugin |
-| Expressions (§5) | `cel` crate (successor of `cel-interpreter`); Keelson builds type-checker, decimal type and tracing; `decide()` hoisted; CEL syntax fixed (`!(x in [...])`) |
+| Expressions (§5) | `cel` crate (successor of `cel-interpreter`); Basewright builds type-checker, decimal type and tracing; `decide()` hoisted; CEL syntax fixed (`!(x in [...])`) |
 | Rollups (§4.5.1) | New: cross-record aggregates (e.g. `last_activity_at`) maintained in-transaction |
 | Runtime (§6) | FOR SHARE on guard-read rows, optional SERIALIZABLE with retry, effect-vs-field-policy semantics, outbox leases, automation idempotency keys, race-free jobs, housekeeping, ref batch loading |
 | Migrations (§7.5) | Invalid-index recovery, volatile-default handling, PG18 path, SQLite PRAGMA order |
 | Change mgmt (§11) | Class table fixed (policy changes = logic), self-approval rules, simple dry run (scratch schema + read-only prod scan), automatic rebase of waiting changes on native servers, revert CR, single active instance in v1 |
 | Build/UI (§10, §12) | Synthetic preview data, `cr_draft` simulation, personal views table/API, export, local→cloud promotion |
-| Crates (§3.3) | `keelson-plan` split out; compiler emits neutral `SurfaceModel` |
+| Crates (§3.3) | `basewright-plan` split out; compiler emits neutral `SurfaceModel` |
 | Deferred from v1 | Cedar, multi-tenancy, column encryption, audit hash chain, provider branching, MCP toolsets/prompts, WASM compiler build, npx shim, multi-instance rollout |
 
 Open items still marked [VERIFY]: IdP support for Client ID Metadata Documents with Claude/ChatGPT connectors; MCP client tool-count limits; LISTEN behaviour per pooler/provider; WASM compile of `cel` and the compiler crate; final binary size with zen-engine; CEL↔SQL null/decimal semantics.

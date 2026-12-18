@@ -1,8 +1,8 @@
 # The admin screen
 
-The admin screen is the web page you get at `/` when you open a Keelson server: sign in, browse and edit records, review changes, read the contract, connect an AI client, manage people and keys.
+The admin screen is the web page you get at `/` when you open a Basewright server: sign in, browse and edit records, review changes, read the contract, connect an AI client, manage people and keys.
 
-It is one file, `ui/index.html`, with its styles and script inline. The server embeds it in the program (`include_str!`) and inserts the interface dictionaries and build tag, so the same file runs in the binary, the container and the Cloudflare Worker. There is no framework, no build step and nothing fetched from the internet (no CDN, no web fonts), so it works offline and inside a Worker. Keep it that way: Keelson is a backend, and this screen is the built-in way to look after it, not a product front-end.
+It is one file, `ui/index.html`, with its styles and script inline. The server embeds it in the program (`include_str!`) and inserts the interface dictionaries and build tag, so the same file runs in the binary, the container and the Cloudflare Worker. There is no framework, no build step and nothing fetched from the internet (no CDN, no web fonts), so it works offline and inside a Worker. Keep it that way: Basewright is a backend, and this screen is the built-in way to look after it, not a product front-end.
 
 ## Opening PDFs
 
@@ -10,7 +10,7 @@ The viewer shows the request, bytes received and elapsed time while loading. A p
 
 For attachments of 2 MiB or more, the viewer asks the native server for the first 512 KiB and then requests the parts PDF.js needs. A large image on the first page may still require most of the file. Generated documents and hosts that ignore ranges use the full response. The viewer renders nearby pages, discards canvases as they leave that area and preserves the measured page heights. Printing and opening a separate tab retrieve the rest of a partial preview. Download saves the complete file.
 
-Run `python3 scripts/pdf-viewer-smoke.py target/debug/keelson` with Playwright and Chromium to test two synthetic 24-page attachments in a disposable workspace. Set `KEELSON_SCREENSHOTS` to a directory for desktop and phone screenshots.
+Run `python3 scripts/pdf-viewer-smoke.py target/debug/basewright` with Playwright and Chromium to test two synthetic 24-page attachments in a disposable workspace. Set `BASEWRIGHT_SCREENSHOTS` to a directory for desktop and phone screenshots.
 
 ## Workspace appearance
 
@@ -26,7 +26,7 @@ Modern Workspace uses the same permissions, workflow and record editor as Classi
 
 ## Language and translation files
 
-Choose English, Bahasa Melayu or Simplified Chinese at sign-in, in the sidebar or under **Settings → Language**. Switching languages reloads the same address after the normal unsaved-change check. The initial language is English. The browser stores the selection in `keelson.language`. Users on a shared browser inherit its last selection.
+Choose English, Bahasa Melayu or Simplified Chinese at sign-in, in the sidebar or under **Settings → Language**. Switching languages reloads the same address after the normal unsaved-change check. The initial language is English. The browser stores the selection in `basewright.language`. Users on a shared browser inherit its last selection.
 
 Interface strings use the original English wording as keys in `ui/i18n/ms.json` and `ui/i18n/zh-CN.json`. The server embeds these files in the page. Their contents contribute to the installed app's cache version. Use `uiText` for UI copy and retain named placeholders. Record contents, input values, IDs and expressions must stay untouched.
 
@@ -116,10 +116,10 @@ Saved in the browser's `localStorage`. Every access is wrapped in `try/catch`, s
 
 | Key | Values | Meaning |
 |---|---|---|
-| `keelson.language` | `en`, `ms`, `zh-CN` | Browser display language |
-| `keelson.theme` | `system`, `light`, `dark` | Theme. `system` (or nothing) follows the operating system |
-| `keelson.menu` | `rail`, `full` | Desktop menu collapsed to a narrow rail, or full |
-| `keelson.fold` | JSON, for example `{"build":1}` | Which menu groups are folded |
+| `basewright.language` | `en`, `ms`, `zh-CN` | Browser display language |
+| `basewright.theme` | `system`, `light`, `dark` | Theme. `system` (or nothing) follows the operating system |
+| `basewright.menu` | `rail`, `full` | Desktop menu collapsed to a narrow rail, or full |
+| `basewright.fold` | JSON, for example `{"build":1}` | Which menu groups are folded |
 
 A small script in `<head>` sets `data-theme` and the rail before the page paints, so there is no flash of the wrong theme.
 
@@ -130,7 +130,7 @@ At 768 px wide or less the menu leaves the page and becomes a drawer. A top bar 
 ## Addresses, search and records
 
 - Every screen has an address, so a link can be shared and Back works: `#/Customer` (a list; `?q=`, `sort=`, `offset=` and `field=value` filters are kept in it), `#/Customer/<id>` (one record on its own page), `#/Customer/new`, `#/Approvals` (the approval inbox, `GET /api/v1/inbox`), and `#/Notifications`, `#/Settings` and the other pages. `hashchange` is the one way a screen opens (`route()`).
-- The menu is `/meta`'s `menu` tree: groups inside groups, each folding (remembered in `keelson.fold`); the order is the engine's, never worked out here.
+- The menu is `/meta`'s `menu` tree: groups inside groups, each folding (remembered in `basewright.fold`); the order is the engine's, never worked out here.
 - Search and go to: `/` or Ctrl/Cmd+K (or the search box at the top of the menu, and the magnifier on phones) opens a box that matches menu entries by name and records anywhere through `GET /api/v1/search`.
 - Lists: choices show as chips, numbers line up on the right, dates are written the reader's way (a datetime at midnight as a date; when a record was made or changed as "5 minutes ago"), and a row of filters offers each column that is a choice, yes/no, a person or a link to a short list (the list endpoint's own `?field=value`). An empty list says so and offers New; an empty search offers to clear it.
 - A record's page shows its stage and a button for each move the person may make (from `/meta`: `allowed`, and each move's `title`); a move that asks for fields (`inputs`) asks in a dialog, and the server's message (a guard) is shown there. Locked records say why. Leaving a page with changes not saved asks first. Lines open over their header.
@@ -176,7 +176,7 @@ An open record shows **This record has new information** when a newer version or
 
 ## Installed app
 
-`/manifest.webmanifest` and `/sw.js` (see `crates/keelson-core/src/pwa.rs` and `ui/sw.js`) make the screen installable. The service worker caches the page and its icons. Requests to `/api/`, `/mcp`, `/oauth/`, documents and files go straight to the server. Without a connection the page says so (`#off`) instead of showing anything kept. Sign-in has its own layer (`#si`), so a session that ends mid-edit asks for the password over the open form instead of replacing it.
+`/manifest.webmanifest` and `/sw.js` (see `crates/basewright-core/src/pwa.rs` and `ui/sw.js`) make the screen installable. The service worker caches the page and its icons. Requests to `/api/`, `/mcp`, `/oauth/`, documents and files go straight to the server. Without a connection the page says so (`#off`) instead of showing anything kept. Sign-in has its own layer (`#si`), so a session that ends mid-edit asks for the password over the open form instead of replacing it.
 
 The latest push replaces one still waiting for an offline device. The device
 checks the unread list on push and remembers which items it has announced.
@@ -198,15 +198,15 @@ Follow [the design-system rules](plans/ui-design-system.md#41-rules-for-every-st
 Keep the one-file/plain-JS/no-build/no-external-resource constraint. From `engine/`, run:
 
 ```sh
-cargo test -p keelson ui_ -j 4
-cargo test -p keelson remote_ -j 4
+cargo test -p basewright ui_ -j 4
+cargo test -p basewright remote_ -j 4
 node --test ui/case-text.test.cjs   # the Tests page's own text reader and writer
 node --test ui/live.test.cjs        # live feed and refresh scheduling
 node --test ui/sw-push.test.cjs     # push pop-ups and unread checks
 node -e "const s=require('fs').readFileSync('ui/index.html','utf8');new Function([...s.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).join('\n'));console.log('ok')"
 ```
 
-`crates/keelson/src/ui_tests.rs` is registered in `main.rs`. Its checks cover the
+`crates/basewright/src/ui_tests.rs` is registered in `main.rs`. Its checks cover the
 single token block, theme parity, defined tokens, contrast, strict colour and
 inline-style bans, native dialogs, Unicode icons, component composition and
 retained behaviour. `ui_classes_exist` compares class assignments (including
@@ -222,7 +222,7 @@ Open **Versions** on `#/Contract` to load the latest ten changes. The history gr
 
 `GET /api/v1/versions` requires build access and accepts `q`, `limit` and `offset`. Search runs across the entire history. The default and maximum page size is 200. Results include `items`, `current`, `total`, `limit`, `offset` and, when more matches exist, `next_offset`. The current version is independent of the search results.
 
-Run `python3 scripts/history-smoke.py target/debug/keelson` with Python Playwright and Chromium to exercise a temporary workspace with 225 versions. Set `KEELSON_SCREENSHOTS` to an output directory for desktop and mobile captures.
+Run `python3 scripts/history-smoke.py target/debug/basewright` with Python Playwright and Chromium to exercise a temporary workspace with 225 versions. Set `BASEWRIGHT_SCREENSHOTS` to an output directory for desktop and mobile captures.
 
 ## Build > Changes
 
@@ -396,7 +396,7 @@ is `.form-row`: left to right, wrapping, the fields sharing the width; `ui.toolb
 page's search, filters and actions, which sit at the right. Icons are original inline
 SVG paths in `ICONS`, with token-sized CSS dimensions.
 
-Enable the gallery with `localStorage.setItem('keelson.dev','1')`, then visit
+Enable the gallery with `localStorage.setItem('basewright.dev','1')`, then visit
 `#/_gallery` after signing in. It is absent from the navigation and search
 palette. Remove that storage key to disable it. Use its theme switch to inspect
 light/dark, and review at 390 and 1440 pixels. Button kinds, sizes, disabled and
@@ -550,8 +550,8 @@ are preserved. Audit already uses the shared components from Step 4.
 The final inline-style exceptions are removed. `ui_tests` remains registered in
 `main.rs`; Step 8 adds checks for admin tables, key disclosure, auth and remote
 guards. The remote token assertion now pins the exact `ui.input` password control
-with `autocomplete:'new-password'`. Run `cargo test -p keelson ui_ -j 4`,
-`cargo test -p keelson remote_ -j 4`, and the JS parse check. The four-variant
+with `autocomplete:'new-password'`. Run `cargo test -p basewright ui_ -j 4`,
+`cargo test -p basewright remote_ -j 4`, and the JS parse check. The four-variant
 screenshots and interactive label/keyboard review remain reviewer verification.
 Step 9 removes unused CSS and all compatibility token aliases, while retaining
 classes that still have JS users and the newer read-list, field-row and words-only

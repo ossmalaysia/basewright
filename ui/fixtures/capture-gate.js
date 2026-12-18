@@ -1,5 +1,5 @@
 // Screenshot matrix for the "Sign-in gate" card on Settings > Remote access (see docs/ui.md, "Changing it").
-// Paste into the Playwright MCP tool `browser_run_code_unsafe` with any Keelson server running, signed in
+// Paste into the Playwright MCP tool `browser_run_code_unsafe` with any Basewright server running, signed in
 // once as an owner (OWNER / PASSWORD below). The remote-access answers are made up: no tunnel, no
 // Cloudflare. The service worker is kept off and each screen is loaded fresh.
 // Writes gate-<state>-<390|1280>-<light|dark>.png into OUT.
@@ -7,7 +7,7 @@ globalThis.captureGate = async (page) => {
   const OUT = '';                                 // set me, e.g. '/path/to/scratch/' (must exist, end with /)
   if (!OUT) throw new Error('set OUT to a folder for the screenshots first');
   const BASE = 'http://127.0.0.1:18470/';
-  const OWNER = 'owner', PASSWORD = 'paste the password `keelson user add` printed';
+  const OWNER = 'owner', PASSWORD = 'paste the password `basewright user add` printed';
   const log = [];
   const wait = (ms) => page.waitForTimeout(ms || 500);
   page.on('dialog', d => { log.push('native ' + d.type() + ': ' + d.message()); d.dismiss(); });
@@ -22,7 +22,7 @@ globalThis.captureGate = async (page) => {
   // times relative to now, so the screen reads "2 minutes ago" whenever this runs
   const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
   const base = { available: true, mode: 'named', source: 'settings', public_url: 'https://crm.example.test', running: true, connected: true, healthy: true,
-    restarts: 0, last_restart: ago(60 * 26), port: 18470, can_change: false, change_note: 'Changes can only be made on the computer running Keelson.' };
+    restarts: 0, last_restart: ago(60 * 26), port: 18470, can_change: false, change_note: 'Changes can only be made on the computer running Basewright.' };
   const note = 'Informational only.';
   const STATES = {
     'seen-ai-open': { ...base, gate: { seen: true, kind: 'cloudflare-access', last_seen_at: ago(2), ai_paths_open_last_at: ago(5), watching_since: ago(60 * 26), note } },

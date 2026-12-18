@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { keelsonAs, type Me } from "@/lib/keelson";
+import { basewrightAs, type Me } from "@/lib/basewright";
 import { currentToken } from "@/lib/session";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Keelson sales demo",
-  description: "A Next.js sales app generated with Claude Code on a Keelson backend.",
+  title: "Basewright sales demo",
+  description: "A Next.js sales app generated with Claude Code on a Basewright backend.",
   icons: { icon: "/icon.png" },
 };
 
@@ -16,7 +16,7 @@ async function whoIsSignedIn(): Promise<Me | null> {
   const token = await currentToken();
   if (!token) return null;
   try {
-    return await keelsonAs(token).whoami();
+    return await basewrightAs(token).whoami();
   } catch {
     return null;
   }
@@ -28,7 +28,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
     <html lang="en">
       <body>
         <div className="banner">
-          Live demo: a Next.js front-end written by Claude Code, on a shared Keelson backend. Anyone can change this data.{" "}
+          Live demo: a Next.js front-end written by Claude Code, on a shared Basewright backend. Anyone can change this data.{" "}
           <Link href="/how">How it was built</Link>
         </div>
         <header className="top">
@@ -54,8 +54,8 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
         </header>
         <main>{children}</main>
         <footer>
-          Backend: <a href="https://keelson.ossmalaysia.com">Keelson</a>, open source.{" "}
-          <a href="https://github.com/ossmalaysia/keelson/tree/main/examples/sales-demo">Source of this demo</a>
+          Backend: <a href="https://basewright.ossmalaysia.com">Basewright</a>, open source.{" "}
+          <a href="https://github.com/ossmalaysia/basewright/tree/main/examples/sales-demo">Source of this demo</a>
         </footer>
       </body>
     </html>

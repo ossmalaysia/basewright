@@ -1,6 +1,6 @@
 // Screenshot matrix for every state of Build > Tests (see docs/ui.md, "Changing it").
 // It answers the test, automation and record calls of the page itself, with made-up data, so nothing
-// real is read or kept. Paste into the Playwright MCP tool `browser_run_code_unsafe` with any Keelson
+// real is read or kept. Paste into the Playwright MCP tool `browser_run_code_unsafe` with any Basewright
 // server running whose contract has the entities Mail, Customer, Contact and Deal, signed in
 // once as an owner (OWNER / PASSWORD below).
 // States: empty, several, after-run (one failure opened), form (filled in, with its text and a check),
@@ -10,7 +10,7 @@ globalThis.captureTests = async (page) => {
   const OUT = ''; // set to a folder of your own for the screenshots (it must exist)
   if (!OUT) throw new Error('Set OUT to a folder for the screenshots first');
   const BASE = 'http://127.0.0.1:18470/';
-  const OWNER = 'owner', PASSWORD = 'paste the password `keelson user add` printed';
+  const OWNER = 'owner', PASSWORD = 'paste the password `basewright user add` printed';
   const log = [];
   const wait = (ms) => page.waitForTimeout(ms || 500);
   page.on('dialog', d => { log.push('native ' + d.type() + ': ' + d.message()); d.dismiss(); });

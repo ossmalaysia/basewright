@@ -32,8 +32,8 @@ test('writing a case and reading it back gives the same case', () => {
   assert.deepEqual(plain(caseRead(caseText([c]))), [c]);
 });
 
-test('every case file in KEELSON_CASES_DIR (an app\'s tests folder) reads and writes back unchanged', () => {
-  const dir = process.env.KEELSON_CASES_DIR;
+test('every case file in BASEWRIGHT_CASES_DIR (an app\'s tests folder) reads and writes back unchanged', () => {
+  const dir = require('../npm/lib.js').basewrightEnv('CASES_DIR');
   if (!dir || !fs.existsSync(dir)) return;
   for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.yaml'))) {
     const cases = plain(caseRead(fs.readFileSync(`${dir}/${f}`, 'utf8')));

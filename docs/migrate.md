@@ -1,18 +1,18 @@
-# Moving an existing app onto Keelson
+# Moving an existing app onto Basewright
 
 The tools here move the data of an app that already exists (its own
-database, or a spreadsheet export) into Keelson. Any AI, or a person, can
+database, or a spreadsheet export) into Basewright. Any AI, or a person, can
 drive them: they are ordinary commands with JSON output.
 
 ```
-keelson source inspect <source> [--json]                            what is in the old system
-keelson import --from <source> --map map.yaml [--dry-run] [--json]  load it, through a map
-keelson import --verify --from <source> --map map.yaml [--json]     prove it: PASS or FAIL
-keelson export --out <folder>                                       all records as import files, and back
+basewright source inspect <source> [--json]                            what is in the old system
+basewright import --from <source> --map map.yaml [--dry-run] [--json]  load it, through a map
+basewright import --verify --from <source> --map map.yaml [--json]     prove it: PASS or FAIL
+basewright export --out <folder>                                       all records as import files, and back
 ```
 
 The guide for doing a whole move, step by step, is
-[`skills/keelson-port/SKILL.md`](../skills/keelson-port/SKILL.md).
+[`skills/basewright-port/SKILL.md`](../skills/basewright-port/SKILL.md).
 
 ## Sources
 
@@ -65,7 +65,7 @@ column(s) given with `id:`.
 ## Inspect
 
 ```
-keelson source inspect <source> [--json] [--no-samples]
+basewright source inspect <source> [--json] [--no-samples]
 ```
 
 Lists every table and view: its row count, primary key and foreign keys, and
@@ -102,11 +102,11 @@ PostgreSQL tables outside the `public` schema are named `schema.table`.
 ## Import through a map
 
 ```
-keelson import --from <source> --map map.yaml [--contract contract.yaml] [--db keelson.db | --database-url postgres://...]
+basewright import --from <source> --map map.yaml [--contract contract.yaml] [--db basewright.db | --database-url postgres://...]
                [--files-dir <dir>] [--also extra.jsonl ...] [--dry-run] [--replace] [--check-refs] [--json]
 ```
 
-A map file says which rows of the source become which Keelson records, field
+A map file says which rows of the source become which Basewright records, field
 by field. The command:
 
 1. reads the map and checks its shape (every unknown key is named, with where
@@ -126,7 +126,7 @@ by field. The command:
 3. reads the rows and makes the records, listing every row that does not fit
    (a value that is not a number, a timestamp with no zone, a ref to a row that
    is not there, source values the value map does not cover);
-4. loads them exactly as `keelson import` loads a JSON Lines file
+4. loads them exactly as `basewright import` loads a JSON Lines file
    ([import.md](import.md)): one transaction, all or nothing; ids, timestamps,
    states and numbers kept; no rules or automations run; each numbering series
    raised to the highest imported number; one audit entry per record, action
@@ -216,13 +216,13 @@ and these, applied in this order:
 | `path` | into a json column (or json held as text): `terms.days`, `items.0.sku` |
 | `join` | a json list becomes one text, joined by this |
 | `trim` | `true`: surrounding spaces removed; empty text becomes no value |
-| `map` | a value map: `{ source value: Keelson value }`. Keys are matched as text (`1:`, `true:` and `null:` work). A source value with no entry is an error that lists every such value; `unmapped: keep` keeps it as it is, `unmapped: null` leaves the field empty |
+| `map` | a value map: `{ source value: Basewright value }`. Keys are matched as text (`1:`, `true:` and `null:` work). A source value with no entry is an error that lists every such value; `unmapped: keep` keeps it as it is, `unmapped: null` leaves the field empty |
 | `default` | the value when the source has none |
 | `as` | how to read the value: `cents` (a whole number of cents to money), `epoch` / `epoch_ms` (seconds / milliseconds since 1970 to a date or datetime), `text` |
 | `missing` | for `ref`: what to do when the row it points at is not there: `error` (default), `null` (leave empty, with a warning), `keep` (keep the id). For `file`: `error` or `null` |
 
 A ref is resolved against the rows this map reads, records given with
-`--also`, and records already in Keelson. A field filled with plain `column`
+`--also`, and records already in Basewright. A field filled with plain `column`
 is never looked up.
 
 #### Files
@@ -236,13 +236,13 @@ is never looked up.
 
 - A file's **type** is, for a path: `content_type:` (fixed, or the column's
   value), else a guess from the name's extension (`.pdf`, `.png`, ...) when
-  the column is empty. For bytes from the row: what the bytes are when Keelson
+  the column is empty. For bytes from the row: what the bytes are when Basewright
   recognises them (PNG, JPEG, WebP, GIF, PDF), else the type given (fixed, the
   column's, or a `data:` URL's), else the extension guess. A type given that
   the bytes contradict is replaced by what they are, with a warning.
 - A file's **name** is the `name:` column's value; without one, a path's own
   name, or for bytes the field's name with the type's extension (`logo.png`).
-- Bytes from the row: at most `KEELSON_MAX_UPLOAD_MB` (10 MB by default) per
+- Bytes from the row: at most `BASEWRIGHT_MAX_UPLOAD_MB` (10 MB by default) per
   file, the server's upload limit. Base64 may be split over lines; empty
   text is no file. A value that is not base64, is too big, or (for `bytes:`)
   is not binary stops the import with the row named, or with `missing: null`
@@ -297,7 +297,7 @@ By the field's type in the contract:
   `2025-01-05 10:00:00+08` and `2025-01-05T10:00:00Z` are both read. A
   timestamp with no zone (PostgreSQL `timestamp`, text in SQLite or CSV) needs
   `timezone:` in the map; without it the row is refused rather than guessed.
-  Datetime fields are stored to the second (as Keelson stores them);
+  Datetime fields are stored to the second (as Basewright stores them);
   `created_at` and `updated_at` keep milliseconds.
 - text, enum, email, phone, url, user: the value as text; a json value as
   compact JSON text; a decimal without trailing zeros (`7.50` is `7.5`).
@@ -313,7 +313,7 @@ By the field's type in the contract:
   `initial` state.
 - Numbered fields are kept as they are, and the numbering series carries on
   after the highest one ([import.md](import.md#numbers)).
-- Computed fields are never imported: Keelson works them out. Check them
+- Computed fields are never imported: Basewright works them out. Check them
   with `--verify` instead.
 
 ### What a map should not do: `--also`
@@ -342,7 +342,7 @@ a special way), write a merge line instead:
   id. There must be one: a merge line for a record the map does not make
   (filtered out by `where:`, or `skip`ped) is an error.
 - A field the map leaves empty is filled. A field the map fills may be given
-  again with the same value (compared as Keelson stores it: `1020` and
+  again with the same value (compared as Basewright stores it: `1020` and
   `1020.0`, `+08:00` and `Z` are the same). A different value is an error
   unless the line lists the field under `"override": ["field", ...]`; each
   name there must be set by the line.
@@ -355,18 +355,18 @@ a special way), write a merge line instead:
 ## Verify
 
 ```
-keelson import --verify --from <source> --map map.yaml [--also extra.jsonl ...] [--files-dir <dir>]
+basewright import --verify --from <source> --map map.yaml [--also extra.jsonl ...] [--files-dir <dir>]
                [--all | --sample N] [--json]
 ```
 
 Reads the source again through the same map (and the same `--also` files)
-and compares it with what Keelson holds. It writes nothing, to either side.
+and compares it with what Basewright holds. It writes nothing, to either side.
 
 Per entity of the map:
 
-- the number of records the source gives and Keelson holds;
-- ids both ways: records the source has that Keelson lacks, and records
-  Keelson has that neither the source nor `--also` gives;
+- the number of records the source gives and Basewright holds;
+- ids both ways: records the source has that Basewright lacks, and records
+  Basewright has that neither the source nor `--also` gives;
 - field by field, for a sample of up to 200 rows spread over the whole table
   (`--sample N` for another number, `--all` for every row): every mapped
   field, with numbers compared exactly as decimals, plus `created_at`,
@@ -407,7 +407,7 @@ verify:
 | `entity` | the entity checked |
 | `sum` / `count` | a stored `number` or `money` field to total, or `count: true` |
 | `by` | a field to group by: one total per value |
-| `source_sql` | the source's own figure, read with this query instead of from the rows the map reads. One row with the total; with `by`, rows of (the group's value as Keelson holds it, its total) |
+| `source_sql` | the source's own figure, read with this query instead of from the rows the map reads. One row with the total; with `by`, rows of (the group's value as Basewright holds it, its total) |
 | `name` | how the check is shown |
 
 Totals are exact decimal sums on both sides. Without `source_sql` the source
@@ -417,11 +417,11 @@ SQL.
 
 With `by`, every group must be on both sides with the same total. A group
 found on one side only fails the check even when its total is 0 (a status
-with no rows left in Keelson, or a group value written differently, such as
-`lost` against `LOST`), and the report names it: `groups_missing_in_keelson`
+with no rows left in Basewright, or a group value written differently, such as
+`lost` against `LOST`), and the report names it: `groups_missing_in_basewright`
 and `groups_not_in_source`. So a `source_sql` with `by` should give the
-group as Keelson holds it (after the map's value map) and cover the same rows
-as Keelson: a query that filters out rows Keelson has lists their groups as
+group as Basewright holds it (after the map's value map) and cover the same rows
+as Basewright: a query that filters out rows Basewright has lists their groups as
 not in the source.
 
 `custom_step` is `null` for an entity with nothing from `--also`; `mapped`
@@ -436,36 +436,36 @@ with `--json` one JSON document:
 
 ```json
 {"ok": false, "result": "FAIL", "source": "postgres", "compared": "all",
- "entities": {"Deal": {"result": "FAIL", "source": 3, "keelson": 2, "missing_in_keelson": ["deal_12"],
+ "entities": {"Deal": {"result": "FAIL", "source": 3, "basewright": 2, "missing_in_basewright": ["deal_12"],
                        "not_in_source": [], "compared": 2, "differences": 0, "listed": [],
                        "custom_step": {"mapped": true, "records": 1, "checked_against_source": 1, "without_source_row": [],
                                        "merged_records": 1, "fields_not_checked": 2, "fields": {"opened_on": 2}}}},
- "checks": [{"name": "QuotationLine sum of unit_price", "result": "PASS", "source": "40850.15", "keelson": "40850.15",
-             "groups": null, "groups_missing_in_keelson": null, "groups_not_in_source": null, "differences": 0, "listed": []},
-            {"name": "Quotation count by status", "result": "FAIL", "source": 3, "keelson": 2, "groups": 3,
-             "groups_missing_in_keelson": ["LOST"], "groups_not_in_source": [], "differences": 1,
-             "listed": ["`LOST`: only in the source (total 1); Keelson has no such group"]}],
+ "checks": [{"name": "QuotationLine sum of unit_price", "result": "PASS", "source": "40850.15", "basewright": "40850.15",
+             "groups": null, "groups_missing_in_basewright": null, "groups_not_in_source": null, "differences": 0, "listed": []},
+            {"name": "Quotation count by status", "result": "FAIL", "source": 3, "basewright": 2, "groups": 3,
+             "groups_missing_in_basewright": ["LOST"], "groups_not_in_source": [], "differences": 1,
+             "listed": ["`LOST`: only in the source (total 1); Basewright has no such group"]}],
  "warnings": []}
 ```
 
 Run it right after an import, before anyone changes data: a record created
-in Keelson afterwards is reported as "not in source".
+in Basewright afterwards is reported as "not in source".
 
 ## Export
 
 ```
-keelson export --out <new folder> [--entities Customer,Quotation] [--contract contract.yaml]
-               [--db keelson.db | --database-url postgres://...] [--json]
+basewright export --out <new folder> [--entities Customer,Quotation] [--contract contract.yaml]
+               [--db basewright.db | --database-url postgres://...] [--json]
 ```
 
 Writes every record of every entity (or of the entities listed) to
-`<out>/records.jsonl`, in exactly the format `keelson import` reads, and each
+`<out>/records.jsonl`, in exactly the format `basewright import` reads, and each
 attached file to `<out>/files/<file id>/<name>`. So an export imports again
 unchanged, into a new database, onto another server, or back after a
 rehearsal:
 
 ```
-keelson import <out>/records.jsonl --files-dir <out>/files --db new.db
+basewright import <out>/records.jsonl --files-dir <out>/files --db new.db
 ```
 
 Each line keeps the record's id, `created_at`, `updated_at`, version and
@@ -476,7 +476,7 @@ under `documents` (oldest first), its HTML and PDF written to
 (never drawn again), with its date, issuer, file name and data, so the
 import back holds the same versions with the same checksums; the report
 counts them (`documents`). Versions brought back this way are listed as
-`imported`. Computed values are left out (Keelson works them out again),
+`imported`. Computed values are left out (Basewright works them out again),
 and so are values of fields the contract no longer has (named in a
 warning). The folder must not hold an export already.
 

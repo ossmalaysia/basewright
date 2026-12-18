@@ -4,7 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync(`${__dirname}/index.html`, 'utf8');
+const preferenceStorage = html.split('// preference-storage:start')[1].split('// preference-storage:end')[0];
 const source = [
+  preferenceStorage,
   html.match(/^const ls=.*$/m)[0],
   html.slice(html.indexOf('const appDisplay='), html.indexOf('// The build this page was served with')),
   html.match(/^let installEvt=.*$/m)[0],
@@ -15,7 +17,7 @@ function storage(values = {}) {
 }
 
 function boot({installed = true, standalone = false, launchQueue = true, signedIn = true, loaded = true,
-  mobile = false, userAgent = '', local = storage(installed ? {'keelson.app': '1'} : {}), session = storage()} = {}) {
+  mobile = false, userAgent = '', local = storage(installed ? {'basewright.app': '1'} : {}), session = storage()} = {}) {
   const banners = new Map([['update-bar', {}]]), listeners = {}, timers = [];
   const context = vm.createContext({
     me: signedIn ? {actor: 'person'} : {}, meta: loaded ? {} : undefined, locked: false,
@@ -41,12 +43,12 @@ test('only eligible desktop tabs show the banner', () => {
 
 test('opening the app records the flag and the install prompt clears it', () => {
   const app = boot({installed: false, standalone: true});
-  assert.equal(app.local.getItem('keelson.app'), '1');
+  assert.equal(app.local.getItem('basewright.app'), '1');
   assert.equal(app.banner(), undefined);
   const tab = boot({local: app.local});
   assert(tab.banner());
   tab.listeners.beforeinstallprompt({preventDefault() {}});
-  assert.equal(app.local.getItem('keelson.app'), null);
+  assert.equal(app.local.getItem('basewright.app'), null);
   assert.equal(tab.banner(), undefined);
   assert(tab.banners.has('update-bar'));
 });
@@ -75,4 +77,29 @@ test('blocked storage leaves startup and dismissal working', () => {
   tab.banner().onClose();
   tab.context.syncOpenAppBanner();
   assert.equal(tab.banner(), undefined);
+});
+
+test('old install and dismissal preferences are copied to the new keys', () => {
+  const local = storage({'keelson.app': '1'});
+  const session = storage({'keelson.open-app-dismissed': '1'});
+  const tab = boot({local, session});
+  assert.equal(tab.banner(), undefined);
+  assert.equal(local.getItem('basewright.app'), '1');
+  assert.equal(session.getItem('basewright.open-app-dismissed'), '1');
+  local.setItem('keelson.app', '0');
+  assert(boot({local}).banner());
+  tab.listeners.beforeinstallprompt({preventDefault() {}});
+  assert.equal(boot({local}).banner(), undefined);
+});
+
+test('preferences outside the Basewright namespace only use their own key', () => {
+  const {context} = boot();
+  const key = 'thirdparty.theme';
+  const preferences = storage({'keelson.theme': 'dark'});
+  assert.equal(context.storedPreference(preferences, key), null);
+  preferences.setItem(key, 'light');
+  assert.equal(context.storedPreference(preferences, key), 'light');
+  context.clearPreference(preferences, key);
+  assert.equal(preferences.getItem(key), null);
+  assert.equal(preferences.getItem('keelson.theme'), 'dark');
 });

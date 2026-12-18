@@ -1,0 +1,14 @@
+[package]
+name = "basewright-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Basewright as a Cloudflare Worker: the portable core on Durable Object SQLite"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+basewright-core = { path = "../basewright-core" }
+worker = "0.9.0"
+serde_json.workspace = true

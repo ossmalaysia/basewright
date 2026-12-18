@@ -3,7 +3,7 @@ import type { FormField } from "@/app/record-form";
 
 /**
  * The fields a person fills in to create a record, read from the live
- * contract: everything except fields Keelson fills in itself (computed values
+ * contract: everything except fields Basewright fills in itself (computed values
  * and `default: current_user`). `refOptions` gives the choices for links to
  * other records, by entity name.
  */

@@ -13,7 +13,7 @@ into a `part_of` Activity with automations would store a second copy of every ma
 owner ruled out: "should not create duplicate copy, should be query or view" (owner, 2026-12-05).
 
 ## Core or contract (owner, 2026-12-05)
-| Core (Keelson, generic) | Contract (an app, such as a CRM) |
+| Core (Basewright, generic) | Contract (an app, such as a CRM) |
 |---|---|
 | `related:` on an entity: plain sections and timelines, with their checks | Which sections each page has, e.g. Customer (Contacts, Deals, Unpaid invoices, Conversation), Contact (Quotations for this contact, Interactions), Deal (Conversation) |
 | The query over `listing::list`, access filtering, totals, cursor paging | Which link each uses (`attention` vs `sent_to_contact`), filters, sort, titles |
@@ -59,7 +59,7 @@ Contact:
 - **A timeline source** has `at` (a date or datetime field of that entity) plus optional
   `title`, `text`, and an enum `direction` to show as in/out. A source item with no `at` is left
   out, and the response says how many were.
-- **`keelson validate` checks:**
+- **`basewright validate` checks:**
   - `via` is a ref to this entity;
   - each field exists;
   - `at` is a date or datetime;

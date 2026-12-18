@@ -2,7 +2,7 @@
 
 Manage employees, onboarding, leave and expenses for a small team. The template
 uses MYR and UTC+8. It includes four sample departments and no personal data.
-Use a **native Keelson server with a transactional database**. Cloudflare Worker
+Use a **native Basewright server with a transactional database**. Cloudflare Worker
 cannot save employee records with this account suspension rule.
 
 [Staff profile](screenshots/02-profile.png) · [Work calendars](screenshots/18-work-calendars.png) · [Approvals](screenshots/07-inbox.png) · [Mobile](screenshots/12-mobile.png)
@@ -11,16 +11,16 @@ cannot save employee records with this account suspension rule.
 
 ## Try it locally
 
-With Keelson 0.0.15 installed, run these commands from the directory containing
+With Basewright 0.0.15 installed, run these commands from the directory containing
 this README. Use a fresh folder. Copying the contract and translations also works
 when the installed gallery still ships the earlier template.
 
 ```sh
 mkdir hr-demo && cp -R contract.yaml i18n hr-demo/
 cd hr-demo
-keelson validate contract.yaml
-keelson import --db keelson.db --check-refs ../starter.jsonl
-keelson serve --db keelson.db
+basewright validate contract.yaml
+basewright import --db basewright.db --check-refs ../starter.jsonl
+basewright serve --db basewright.db
 ```
 
 Skip the import to create your own departments. Choose English, Bahasa Melayu
@@ -113,7 +113,7 @@ Reassign reports and pending work first. Complete outstanding tasks and
 reconcile leave. As another signed-in HR officer, select **Offboard and suspend
 access** and supply a last working day from the start date through today.
 Suspension happens immediately upon saving. There is no scheduled cutoff.
-Keelson revokes sessions and blocks sign-in. Review service keys and external
+Basewright revokes sessions and blocks sign-in. Review service keys and external
 accounts separately. Owners and builders are protected. Only an administrator
 can reactivate an account, and the exited profile stays closed.
 

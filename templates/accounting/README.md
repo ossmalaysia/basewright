@@ -4,11 +4,11 @@ Double-entry accounting for a Malaysian SME: chart of accounts, sales
 invoices with credit and debit notes, supplier bills, receipts, payments with
 approval, journals, SST, bank reconciliation, monthly period closing and the
 financial reports. Pick it in the gallery ("Accounting") or run
-`keelson init --template accounting`.
+`basewright init --template accounting`.
 
 It covers the everyday modules of a desktop SME accounting package (customer,
 supplier, cash book, general ledger, tax and reports) as an original design on
-Keelson: every posting is made by the engine from a document's own move, so
+Basewright: every posting is made by the engine from a document's own move, so
 the ledger cannot be typed into, edited or left unbalanced.
 
 ## Screenshots
@@ -100,7 +100,7 @@ Each takes a date range; drill down from any row to the postings behind it.
 1. Choose the template, then load the starter chart of accounts and tax codes
    (47 accounts for a typical Sdn Bhd, SST codes SV-8, SV-6, ST-10, ST-5 and
    purchase codes) from `starter.jsonl` in this folder:
-   `keelson import --contract contract.yaml starter.jsonl` (stop the server
+   `basewright import --contract contract.yaml starter.jsonl` (stop the server
    first, see `docs/import.md`). Change or add accounts to
    suit; the ones marked "Default account for" are what new customers,
    suppliers and SST use.
@@ -126,7 +126,7 @@ Each takes a date range; drill down from any row to the postings behind it.
 
 ## Build cost
 
-Token spend and time with and without Keelson: see [cost.md](cost.md).
+Token spend and time with and without Basewright: see [cost.md](cost.md).
 
 ## Engine findings
 
@@ -143,7 +143,7 @@ separately:
   keyed `main` and automations that fill `period` and `company` with
   `find()`, which arrive a moment after the save.
 - **Starter records with a template.** The gallery cannot load the starter
-  chart of accounts and tax codes; it takes `keelson import`.
+  chart of accounts and tax codes; it takes `basewright import`.
 - **One message per guard.** A posting move checks several things (lines,
   period open, account set, not over what is owed) and can only say all of
   them in one message.
@@ -157,6 +157,6 @@ separately:
 
 ## Testing it
 
-`crates/keelson/src/accounting_template_tests.rs` checks that the template
+`crates/basewright/src/accounting_template_tests.rs` checks that the template
 loads, is offered, posts a balanced invoice, refuses a direct posting and an
 over-payment, and that a closed period takes no more postings.

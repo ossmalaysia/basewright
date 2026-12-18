@@ -1,16 +1,16 @@
 <p align="center"><img src="ui/assets/icon.png" width="72" alt=""></p>
 
-# Keelson
+# Basewright
 
 **The contract is the app. AI proposes, owners approve, the engine enforces.**
 
-Keelson is a small backend for business apps that AI can extend safely. One
+Basewright is a small backend for business apps that AI can extend safely. One
 file, the *contract*, defines your data, rules and workflow. One program
 serves a ready-to-use screen, a REST API and an AI connection (MCP) on top of
 it. AI can propose changes to the app; nothing goes live until an admin
 approves it, and no stored data is deleted by a change.
 
-> Status: early build (v0.0.x), suitable for trials and small teams. "Keelson"
+> Status: early build (v0.0.x), suitable for trials and small teams. "Basewright"
 > is a working name. See [what is not built yet](#not-built-yet).
 
 | | |
@@ -29,42 +29,44 @@ approves it, and no stored data is deleted by a change.
 
 ## Build your app with an AI coding tool
 
-Install Keelson (below), then in an empty project folder:
+Install Basewright (below), then in an empty project folder:
 
 ```bash
-keelson skills install
+basewright skills install
 ```
 
 Open that folder in your AI coding tool (Codex, Gemini CLI, Claude Code,
 Cursor, Copilot or another that reads `AGENTS.md`) and describe the app you
 want ("track customers, jobs and technicians; technicians see only their own
 jobs"). The AI writes the contract, tests the rules and roles, builds your
-front-end on Keelson's API, and starts it.
+front-end on Basewright's API, and starts it.
 
 ## Start in five minutes (no coding)
+
+Basewright reads `BASEWRIGHT_*` environment variables first and uses the corresponding `KEELSON_*` variables when the new names are unset.
 
 1. **Install it.** On Windows, in PowerShell:
 
    ```powershell
-   irm https://raw.githubusercontent.com/ossmalaysia/keelson/main/install.ps1 | iex
+   irm https://raw.githubusercontent.com/ossmalaysia/basewright/main/install.ps1 | iex
    ```
 
    On macOS or Linux:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/ossmalaysia/keelson/main/install.sh | sh
+   curl -fsSL https://raw.githubusercontent.com/ossmalaysia/basewright/main/install.sh | sh
    ```
 
    Or download the program for your computer from the **Releases** page.
-   If you have Node.js, `npm install -g @ossmalaysia/keelson` works too.
+   If you have Node.js, `npm install -g @ossmalaysia/basewright` works too.
 
 2. **Run it** in an empty folder:
 
    ```bash
-   keelson serve
+   basewright serve
    ```
 
-   If another terminal says `keelson` is not recognized, close it and open a
+   If another terminal says `basewright` is not recognized, close it and open a
    new one: it was open before the install.
 
 3. **Open** `http://localhost:8080`. The first person in creates the admin
@@ -135,14 +137,14 @@ A lifecycle move can need a role, check who is making it, and record who did:
   set: { approved_by: current_user, approved_on: today }
 ```
 
-Only managers may approve, never their own request, and Keelson fills in who
+Only managers may approve, never their own request, and Basewright fills in who
 approved it and when.
 
 ## Changing the app
 
 1. **Propose** a new contract: from the **Contract** page, from an AI client,
-   or from a developer's machine with `keelson propose`.
-2. **Review**: Keelson shows what changes in plain language and what it means
+   or from a developer's machine with `basewright propose`.
+2. **Review**: Basewright shows what changes in plain language and what it means
    for existing data. It also flags a new text field whose name suggests
    another type (a status, an email, an amount, a date), so AI clients give new
    fields a proper type and rules.
@@ -157,62 +159,62 @@ is restored.
 ![Sign-in page shown when an AI client connects](docs/images/08-ai-sign-in.png)
 
 Add `https://<your-address>/mcp` as a custom connector in Claude (or
-`claude mcp add --transport http keelson <url>` in Claude Code). Keelson shows
+`claude mcp add --transport http basewright <url>` in Claude Code). Basewright shows
 its sign-in page; the person signs in with their own account and chooses what
 the client may do. Every action is recorded under that person's name. The
-**Connect** page inside Keelson shows the exact steps for your server.
+**Connect** page inside Basewright shows the exact steps for your server.
 
 Clients that support [MCP Apps](docs/mcp-apps.md) can show quick answers
-and open a workspace inside the conversation. Use Keelson's shared forms
+and open a workspace inside the conversation. Use Basewright's shared forms
 to create records and handle approvals, review changes in a grid, browse a
 board or calendar, and check documents and downloads. The same access rules
 and audit trail apply across contracts. Available controls depend on your
 permissions and the host's capabilities.
 
-Any MCP client also gets Keelson's guides: the resource `keelson://app/guide`
+Any MCP client also gets Basewright's guides: the resource `basewright://app/guide`
 (this app's records, moves, what needs approval and how errors work, as the
-person may see them) and, for a build connection, `keelson://skills/keelson`
-and `keelson://skills/port`, with the prompts `work-with-this-app`,
+person may see them) and, for a build connection, `basewright://skills/basewright`
+and `basewright://skills/port`, with the prompts `work-with-this-app`,
 `build-an-app` and `port-an-app`.
 
 ## For developers
 
 ### Build an app with an AI coding tool
 
-An AI coding tool can build a front-end (for example Next.js) and its Keelson
+An AI coding tool can build a front-end (for example Next.js) and its Basewright
 backend together, test them locally, then propose the backend change to your
 real server.
 
 ```bash
-npx @ossmalaysia/keelson skills install
+npx @ossmalaysia/basewright skills install
 ```
 
-That puts [the Keelson guide](skills/keelson/SKILL.md) and [the port
-guide](skills/keelson-port/SKILL.md) where each tool reads them: a marked
+That puts [the Basewright guide](skills/basewright/SKILL.md) and [the port
+guide](skills/basewright-port/SKILL.md) where each tool reads them: a marked
 section of `AGENTS.md` and `GEMINI.md` (the rest of those files is left
 alone), Claude Code skills and Cursor rules. `--for agents|gemini|claude|cursor`
-narrows it; `keelson skills print` writes a guide to stdout for anything else.
+narrows it; `basewright skills print` writes a guide to stdout for anything else.
 Then ask your AI tool for the app. It will:
 
-1. run `keelson dev`, a local backend that reloads `contract.yaml` on every
+1. run `basewright dev`, a local backend that reloads `contract.yaml` on every
    edit and needs no sign-in on that machine;
 2. edit the contract and build the front-end against the REST API
    (`/api/v1/openapi.json` describes it);
 3. test the two together;
-4. run `keelson diff` and `keelson propose` against your real server, where
+4. run `basewright diff` and `basewright propose` against your real server, where
    an admin approves.
 
-![Example Next.js front-end on Keelson](docs/images/09-nextjs-example.png)
+![Example Next.js front-end on Basewright](docs/images/09-nextjs-example.png)
 
 [`examples/nextjs`](examples/nextjs) is a working example. Front-ends call
-Keelson from their server side with an API key (Settings → API keys); browsers
+Basewright from their server side with an API key (Settings → API keys); browsers
 on other origins are refused. With one key, the audit log shows the front-end
 rather than the individual person.
 
 ### The contract
 
 ```yaml
-keelson: 1
+basewright: 1
 app: { name: crm, title: CRM }
 entities:
   Deal:
@@ -235,7 +237,7 @@ entities:
         - { name: lose, from: [Lead, Qualified, Proposal], to: Lost, guard: "lost_reason != ''" }
 ```
 
-The full reference is in [the skill](skills/keelson/SKILL.md); the complete
+The full reference is in [the skill](skills/basewright/SKILL.md); the complete
 CRM is [`templates/crm/contract.yaml`](templates/crm/contract.yaml).
 
 ### Reusable contract features
@@ -268,13 +270,13 @@ kept is a server setting, not part of the contract: the program and container
 use a `files/` folder next to the database; the Cloudflare Worker uses an R2
 bucket bound as `FILES` ([how](docs/deploy-cloudflare-worker.md#attachments)),
 and answers 501 without one. Uploads are limited to 10 MB unless you set
-`KEELSON_MAX_UPLOAD_MB`.
+`BASEWRIGHT_MAX_UPLOAD_MB`.
 
 ### Documents and assets
 
 An entity can declare documents, such as a quotation or an invoice, as a
 short `layout` of blocks in the contract (header, boxes, a table of lines
-with totals, terms, images, text), which Keelson draws as HTML and as a PDF
+with totals, terms, images, text), which Basewright draws as HTML and as a PDF
 of its own making, with no browser; a free HTML `template` is the advanced
 option. Each says who it is for: a `customer` or
 `supplier` document never shows a field with a `read` list (such as cost),
@@ -303,36 +305,36 @@ entities:
 `GET /api/v1/documents/{Entity}/{id}/{doc}` gives the HTML (a draft until it
 is issued), `?format=pdf` the PDF, `?format=json` the data it shows. Logos, stamps and signatures are uploaded once by an admin on
 **Build → Assets** (`PUT /api/v1/assets/{name}`), kept as versions that can be
-restored. See the [skill](skills/keelson/SKILL.md#documents) for the blocks,
+restored. See the [skill](skills/basewright/SKILL.md#documents) for the blocks,
 the template language and a full quotation.
 
 ### Commands
 
 | Command | Purpose |
 |---|---|
-| `keelson serve` | Run the server (`--contract`, `--db` or `--database-url`, `--host`, `--port`, `--public-url`) |
-| `keelson update` | Replace the program with the latest release (`--check` to only look, `--version v0.0.5` for a chosen one). Data and the contract are unchanged. |
-| `keelson service install` | Install as an OS service that starts at boot |
-| `keelson dev` | Local build-and-test backend with live reload |
-| `keelson validate [file]` | Check a contract |
-| `keelson pull` | Fetch another server's live contract to start a change from |
-| `keelson diff` / `keelson propose` | Compare a contract with another server; submit it for approval |
-| `keelson mcp` | MCP over stdio for a local AI client |
-| `keelson backup --out <folder>` | Consistent copy of the database and contract while running |
-| `keelson user …` / `keelson key …` | Manage accounts and API keys from the server machine |
-| `keelson skills install` / `print` | Put the Keelson guides where AI coding tools read them (`claude-skill` still works) |
-| `keelson templates` / `keelson init` | List templates; write one to a folder |
+| `basewright serve` | Run the server (`--contract`, `--db` or `--database-url`, `--host`, `--port`, `--public-url`) |
+| `basewright update` | Replace the program with the latest release (`--check` to only look, `--version v0.0.5` for a chosen one). Data and the contract are unchanged. |
+| `basewright service install` | Install as an OS service that starts at boot |
+| `basewright dev` | Local build-and-test backend with live reload |
+| `basewright validate [file]` | Check a contract |
+| `basewright pull` | Fetch another server's live contract to start a change from |
+| `basewright diff` / `basewright propose` | Compare a contract with another server; submit it for approval |
+| `basewright mcp` | MCP over stdio for a local AI client |
+| `basewright backup --out <folder>` | Consistent copy of the database and contract while running |
+| `basewright user …` / `basewright key …` | Manage accounts and API keys from the server machine |
+| `basewright skills install` / `print` | Put the Basewright guides where AI coding tools read them (`claude-skill` still works) |
+| `basewright templates` / `basewright init` | List templates; write one to a folder |
 
-Every command also runs without installing, as `npx @ossmalaysia/keelson <command>`.
+Every command also runs without installing, as `npx @ossmalaysia/basewright <command>`.
 
 ### Build from source
 
 ```bash
-cargo build --release -p keelson
+cargo build --release -p basewright
 ```
 
 ```bash
-cargo test --workspace && python3 scripts/smoke.py target/release/keelson
+cargo test --workspace && python3 scripts/smoke.py target/release/basewright
 ```
 
 `scripts/smoke.py` starts real servers and drives REST, MCP, OAuth, accounts,
@@ -340,27 +342,27 @@ change approval and the dev/propose flow end to end.
 
 | Path | What |
 |---|---|
-| `crates/keelson-core` | Everything not tied to a platform: request handling, sign-in, access rules, records, changes, REST, MCP, OpenAPI, the database interface. Compiles to WebAssembly |
-| `crates/keelson` | The native program: command line, socket loop, service mode, dev mode, SQLite and PostgreSQL drivers |
-| `crates/keelson-worker` | The Cloudflare Worker: the core on Durable Object SQLite |
-| `crates/keelson-engine` | Rule engine: computed fields, invariants, lifecycles, explain trace |
-| `crates/keelson-expr` | Expression language: parser, evaluator, trace |
+| `crates/basewright-core` | Everything not tied to a platform: request handling, sign-in, access rules, records, changes, REST, MCP, OpenAPI, the database interface. Compiles to WebAssembly |
+| `crates/basewright` | The native program: command line, socket loop, service mode, dev mode, SQLite and PostgreSQL drivers |
+| `crates/basewright-worker` | The Cloudflare Worker: the core on Durable Object SQLite |
+| `crates/basewright-engine` | Rule engine: computed fields, invariants, lifecycles, explain trace |
+| `crates/basewright-expr` | Expression language: parser, evaluator, trace |
 | `templates/`, `ui/` | Built-in templates; the single-file UI and its images |
 | `skills/`, `examples/nextjs` | Guides for AI tools (build, port); example front-end |
 | `npm/`, `install.sh`, `install.ps1` | npm launcher and install scripts |
-| `Dockerfile`, `docker-compose.yml` | Container image; Keelson with an optional Cloudflare Tunnel |
+| `Dockerfile`, `docker-compose.yml` | Container image; Basewright with an optional Cloudflare Tunnel |
 | `docs/` | [Technical design](docs/architecture.md), [cloud deployment](docs/deploy-cloud.md), [operations](docs/operations.md), [performance baseline](docs/performance.md), [Cloudflare and Claude setup](docs/deploy-cloudflare.md), [product intents](docs/intents.md), [specification](docs/spec.md) |
 
 ## Run it as a service
 
-So Keelson starts with the computer and keeps running. Needs administrator
+So Basewright starts with the computer and keeps running. Needs administrator
 rights (`sudo` on macOS and Linux, an elevated terminal on Windows).
 
 ```bash
-keelson service install --dir /path/to/data-folder --port 8080
+basewright service install --dir /path/to/data-folder --port 8080
 ```
 
-`keelson service status`, `stop`, `start` and `uninstall` manage it. Details,
+`basewright service status`, `stop`, `start` and `uninstall` manage it. Details,
 backups and recovery are in [docs/operations.md](docs/operations.md).
 
 An entity can also be filled from an outside source (first: a Microsoft 365 mailbox); see
@@ -372,14 +374,14 @@ roles, a manager, jobs and a memory, running on a model API, Claude Code or Code
 
 ## Sharing it with your company
 
-Keelson listens only on the local machine by default.
+Basewright listens only on the local machine by default.
 
 - **In the cloud:** choose the database (the built-in SQLite file, or
   PostgreSQL such as Supabase or Render) and where the program runs. See
   [docs/deploy-cloud.md](docs/deploy-cloud.md).
 
   ```bash
-  docker run -d -p 127.0.0.1:8080:8080 -v keelson-data:/data ghcr.io/ossmalaysia/keelson
+  docker run -d -p 127.0.0.1:8080:8080 -v basewright-data:/data ghcr.io/ossmalaysia/basewright
   ```
 
 - **On Cloudflare, with no server of your own:** the same logic compiled to
@@ -415,7 +417,7 @@ What we may build next is in the [roadmap](docs/roadmap.md).
 - The full contract format in the specification (this build uses a simplified
   single file), commands, decision tables, automations, views, webhooks.
 - Moving an existing SQLite workspace into PostgreSQL.
-- AI chat inside Keelson. AI works through a connected client such as Claude.
+- AI chat inside Basewright. AI works through a connected client such as Claude.
 
 ## Security
 
@@ -426,10 +428,10 @@ See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
 [Functional Source License 1.1, Apache 2.0 future licence](LICENSE)
 (FSL-1.1-ALv2). Copyright 2026 Anchor Sprint Sdn Bhd.
 
-In short: you may use, change and self-host Keelson for free, for your own
-business and when you set it up for a client. You may not offer Keelson, or a
+In short: you may use, change and self-host Basewright for free, for your own
+business and when you set it up for a client. You may not offer Basewright, or a
 product built mainly from it, as a competing commercial service, such as a
-hosted Keelson. Two years after each version is released, that version also
+hosted Basewright. Two years after each version is released, that version also
 becomes available under Apache-2.0 with no such limit.
 
 Versions up to and including 0.0.17 were released under Apache-2.0 and stay

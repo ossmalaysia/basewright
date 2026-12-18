@@ -32,7 +32,7 @@ function worker({host = 'fcm.googleapis.com', storage = new Map()} = {}) {
   vm.runInNewContext(source, {self, URL, Response, AbortController, location: self.location,
     setTimeout(fn, ms) { assert.equal(ms, 5000); timer = fn; return fn; }, clearTimeout() { timer = null; },
     caches: {
-      match: async () => undefined,
+      match: async (key, opts) => storage.get(opts?.cacheName)?.get(key)?.clone(),
       async open(name) {
         if (!storage.has(name)) storage.set(name, new Map());
         const entries = storage.get(name);
@@ -132,7 +132,7 @@ test('first run only announces the pushed item, then two fresh items show oldest
   assert.deepEqual(w.shown.map(n => n.tag), ['n3']);
   w.open.get('n3').close();
   const next = worker({storage: w.storage});
-  assert.ok(w.storage.has('keelson-notices'));
+  assert.ok(w.storage.has('basewright-notices'));
   next.answer(unread(5, 4, 3, 2, 1));
   await next.push(5);
   assert.deepEqual(next.shown.map(n => n.tag), ['n4', 'n5']);
@@ -151,7 +151,7 @@ test('a push never includes an in-app download in a pop-up or summary', async ()
   answer.items[1].entity = '_download';
   w.answer(answer);
   await w.push(5);
-  const summary = w.open.get('keelson-summary');
+  const summary = w.open.get('basewright-summary');
   assert.equal(summary.title, '4 new notifications');
   assert.deepEqual(summary.data.ids, ['n5', 'n3', 'n2', 'n1']);
   assert.equal(summary.body, 'Notice 5\nNotice 3\nNotice 2');
@@ -166,8 +166,8 @@ test('five unread items form one summary with newest titles first', async () => 
   await w.push(1);
   w.answer(unread(5, 4, 3, 2, 1));
   await w.push(5);
-  assert.deepEqual([...w.open.keys()], ['keelson-summary']);
-  const n = w.open.get('keelson-summary');
+  assert.deepEqual([...w.open.keys()], ['basewright-summary']);
+  const n = w.open.get('basewright-summary');
   assert.equal(n.title, '5 new notifications');
   assert.equal(n.body, 'Notice 5\nNotice 4\nNotice 3');
   assert.deepEqual(n.data, {url: '#/Notifications', ids: ['n5', 'n4', 'n3', 'n2', 'n1']});
@@ -200,8 +200,8 @@ test('a burst is processed in order and ends as one summary', async () => {
   for (let n = 1; n <= 5; n++) work.push(w.push(n));
   w.answer(unread(5, 4, 3, 2, 1));
   await Promise.all(work);
-  assert.deepEqual([...w.open.keys()], ['keelson-summary']);
-  assert.deepEqual(w.open.get('keelson-summary').data.ids, ['n5', 'n4', 'n3', 'n2', 'n1']);
+  assert.deepEqual([...w.open.keys()], ['basewright-summary']);
+  assert.deepEqual(w.open.get('basewright-summary').data.ids, ['n5', 'n4', 'n3', 'n2', 'n1']);
   assert.equal(w.messages.length, 5);
 });
 
@@ -225,7 +225,7 @@ test('grouping freshly unread notices leaves unknown singles in place', async ()
   w.answer({...unread(5, 4, 3, 2), more: true});
   await w.push(5);
   assert.ok(w.open.has('n1'));
-  assert.deepEqual(w.open.get('keelson-summary').data.ids, ['n5', 'n4', 'n3', 'n2']);
+  assert.deepEqual(w.open.get('basewright-summary').data.ids, ['n5', 'n4', 'n3', 'n2']);
 });
 
 test('page messages skip an empty tray, close read singles and keep them on failure', async () => {
@@ -263,7 +263,7 @@ test('page messages shrink a summary quietly and split it into quiet singles', a
   await w.push(5);
   w.answer(unread(6, 4, 3, 2, 1));
   await w.notices();
-  const n = w.open.get('keelson-summary');
+  const n = w.open.get('basewright-summary');
   assert.equal(n.title, '4 new notifications');
   assert.deepEqual(n.data.ids, ['n4', 'n3', 'n2', 'n1']);
   assert.equal(n.silent, true);
@@ -284,4 +284,16 @@ test('a failed show still tells the windows and does not break the queue', async
   await Promise.all([w.push(1), w.push(2), w.notices()]);
   assert.ok(w.open.has('n2'));
   assert.equal(w.messages.length, 2);
+});
+
+
+test('a push remembers notifications announced before the rename', async () => {
+  const old = Response.json({at: notice(1).created_at, ids: ['n1']});
+  const storage = new Map([['keelson-notices', new Map([['/keelson-notices', old]])]]);
+  const w = worker({storage});
+  w.answer(unread(2, 1));
+  await w.push(2);
+  assert.deepEqual(w.shown.map(n => n.tag), ['n2']);
+  const state = await storage.get('basewright-notices').get('/basewright-notices').json();
+  assert.deepEqual(state.ids, ['n1', 'n2']);
 });

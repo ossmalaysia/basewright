@@ -1,5 +1,5 @@
 "use client";
-// A form built from the Keelson contract: one input per field, chosen by the
+// A form built from the Basewright contract: one input per field, chosen by the
 // field's type. Add a field to the contract and it appears here, with no
 // change to this app.
 import { useActionState } from "react";
@@ -63,7 +63,7 @@ export function RecordForm({ entity, fields }: Readonly<{ entity: string; fields
         <button type="submit" className="primary" disabled={pending} formNoValidate>Add {entity.toLowerCase()}</button>
         {state.ok && state.message && <span className="sub" style={{ margin: 0 }}>{state.message}</span>}
       </div>
-      {!state.ok && state.message && <div className="refusal" role="alert"><b>Refused by Keelson</b>{state.message}</div>}
+      {!state.ok && state.message && <div className="refusal" role="alert"><b>Refused by Basewright</b>{state.message}</div>}
     </form>
   );
 }

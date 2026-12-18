@@ -1,4 +1,4 @@
-// Finds, and if needed downloads, the Keelson binary for this platform.
+// Finds, and if needed downloads, the Basewright binary for this platform.
 // The binary comes from the GitHub release matching this package's version
 // and is checked against the SHA-256 published beside it.
 "use strict";
@@ -7,8 +7,12 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 
+function basewrightEnv(suffix) {
+  return process.env[`BASEWRIGHT_${suffix}`] ?? process.env[`KEELSON_${suffix}`];
+}
+
 const VERSION = require("./package.json").version;
-const BASE = (process.env.KEELSON_DOWNLOAD_BASE || `https://github.com/ossmalaysia/keelson/releases/download/v${VERSION}`).replace(/\/+$/, "");
+const BASE = (basewrightEnv("DOWNLOAD_BASE") || `https://github.com/ossmalaysia/basewright/releases/download/v${VERSION}`).replace(/\/+$/, "");
 
 const TARGETS = {
   "linux-x64": "x86_64-unknown-linux-musl",
@@ -21,16 +25,16 @@ const TARGETS = {
 function asset() {
   const target = TARGETS[`${process.platform}-${process.arch}`];
   if (!target) {
-    throw new Error(`Keelson has no prebuilt binary for ${process.platform}-${process.arch}. Build from source: https://github.com/ossmalaysia/keelson#build-from-source`);
+    throw new Error(`Basewright has no prebuilt binary for ${process.platform}-${process.arch}. Build from source: https://github.com/ossmalaysia/basewright#build-from-source`);
   }
-  return `keelson-${target}${process.platform === "win32" ? ".exe" : ""}`;
+  return `basewright-${target}${process.platform === "win32" ? ".exe" : ""}`;
 }
 
 // Prefer the package folder; fall back to the home folder when it is read-only
 // (for example a global install done with sudo).
 function candidates() {
   const name = asset();
-  return [path.join(__dirname, "vendor", VERSION, name), path.join(os.homedir(), ".keelson", "bin", VERSION, name)];
+  return [path.join(__dirname, "vendor", VERSION, name), path.join(os.homedir(), ".basewright", "bin", VERSION, name)];
 }
 
 function existing() {
@@ -70,4 +74,4 @@ async function ensure() {
   return existing() || (await download());
 }
 
-module.exports = { ensure, existing, VERSION, BASE };
+module.exports = { ensure, existing, VERSION, BASE, basewrightEnv };

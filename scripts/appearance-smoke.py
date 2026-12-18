@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Run a temporary CRM workspace in Chromium, using Python Playwright.
 
-Usage: python3 scripts/appearance-smoke.py [path/to/keelson]
+Usage: python3 scripts/appearance-smoke.py [path/to/basewright]
 """
 
+from basewright_env import clean_engine_environment
 import os
 import secrets
 import shutil
@@ -17,7 +18,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "target/debug/keelson"
+BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "target/debug/basewright"
 
 
 def check_screen(browser, url):
@@ -83,7 +84,7 @@ def main():
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         shutil.copy(ROOT / "templates/crm/contract.yaml", Path(wd) / "contract.yaml")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("KEELSON") and k != "DATABASE_URL"}
+        env = clean_engine_environment()
         server = subprocess.Popen(
             [BIN, "serve", "--host", "127.0.0.1", "--port", str(port)],
             cwd=wd,
@@ -94,7 +95,7 @@ def main():
             browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
             for _ in range(100):
                 if server.poll() is not None:
-                    raise RuntimeError("Temporary Keelson server exited")
+                    raise RuntimeError("Temporary Basewright server exited")
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                         break

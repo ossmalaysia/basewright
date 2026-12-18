@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Generic list benchmark; standard library only. Never use a real workspace.
 
-Seed: --seed --cli target/release/keelson --database /tmp/listbench.db --keys /tmp/keys.json
+Seed: --seed --cli target/release/basewright --database /tmp/listbench.db --keys /tmp/keys.json
 Run:  --base http://127.0.0.1:8932 --keys /tmp/keys.json --output results.json
 Socket-free: --bridge <release test executable> --database <copy.db> --keys ...
 Before: add --baseline (omit fields, which the old API did not support).
-Postgres: --database defaults to KEELSON_TEST_POSTGRES / KEELSON_TEST_PG_URL.
+Postgres: --database defaults to BASEWRIGHT_TEST_POSTGRES / BASEWRIGHT_TEST_PG_URL.
 Use a separate throwaway database for each before/after run; no Docker required.
 """
+from basewright_env import basewright_env
 import argparse, concurrent.futures, datetime, http.client, json, os, pathlib
 import random, selectors, statistics, subprocess, threading, time, urllib.parse
 
@@ -55,7 +56,7 @@ class Client:
         self.a=a
         self.p=None
         if a.bridge:
-            env=dict(os.environ,KEELSON_BENCH_CONTRACT=str(CONTRACT),KEELSON_BENCH_DATABASE=a.database)
+            env=dict(os.environ,BASEWRIGHT_BENCH_CONTRACT=str(CONTRACT),BASEWRIGHT_BENCH_DATABASE=a.database)
             self.p=subprocess.Popen([a.bridge,'list_bench_bridge','--ignored','--nocapture','--test-threads=1'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1,env=env)
             self.sel=selectors.DefaultSelector();self.sel.register(self.p.stdout,selectors.EVENT_READ)
             while True:
@@ -142,8 +143,8 @@ def run(a):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--seed',action='store_true');p.add_argument('--cli',default='target/release/keelson')
-    p.add_argument('--database',default=os.getenv('KEELSON_TEST_POSTGRES',os.getenv('KEELSON_TEST_PG_URL','listbench.db')))
+    p.add_argument('--seed',action='store_true');p.add_argument('--cli',default='target/release/basewright')
+    p.add_argument('--database',default=basewright_env('TEST_POSTGRES',basewright_env('TEST_PG_URL','listbench.db')))
     p.add_argument('--keys',required=True);p.add_argument('--base',default='http://127.0.0.1:8932');p.add_argument('--bridge')
     p.add_argument('--baseline',action='store_true');p.add_argument('--output',default='listbench-results.json');p.add_argument('--only')
     a=p.parse_args();seed(a) if a.seed else run(a)

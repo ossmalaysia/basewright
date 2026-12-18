@@ -1,8 +1,8 @@
-// Keelson's service worker (served at /sw.js, see crates/keelson-core/src/pwa.rs).
+// Basewright's service worker (served at /sw.js, see crates/basewright-core/src/pwa.rs).
 // It keeps the app shell so the installed app can open offline. It also
 // remembers which notifications this device announced. Business data, sign-in,
 // documents and files go straight to the server.
-const SHELL = 'keelson-shell-__VERSION__-swr1';
+const SHELL = 'basewright-shell-__VERSION__-swr1';
 const FILES = ['/', '/manifest.webmanifest', '/assets/icon.png?v=2', '/assets/icon-512.png', '/assets/icon-maskable-512.png', '/assets/badge.png'];
 const NETWORK_ONLY = ['/api/', '/mcp', '/oauth/', '/sw.js', '/app-icon.png', '/documents', '/files'];
 
@@ -11,7 +11,7 @@ self.addEventListener('install', e => {
 });
 
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('keelson-shell-') && k !== SHELL).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('keelson-shell-') || (k.startsWith('basewright-shell-') && k !== SHELL)).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', e => {
@@ -56,7 +56,7 @@ self.addEventListener('fetch', e => {
 });
 
 // The notification's picture: the installed app's own icon, the first `any` icon of the
-// manifest (the app's square logo when it has one), else Keelson's. Never fails.
+// manifest (the app's square logo when it has one), else Basewright's. Never fails.
 const appIcon = () => caches.match('/manifest.webmanifest').then(r => r ? r.json() : null).then(m => {
   const i = ((m && m.icons) || []).find(i => i && typeof i.src === 'string' && (i.purpose || 'any').split(' ').includes('any'));
   return i && i.src.startsWith('/') && !i.src.startsWith('//') ? i.src : '/assets/icon.png?v=2';
@@ -64,7 +64,8 @@ const appIcon = () => caches.match('/manifest.webmanifest').then(r => r ? r.json
 
 // Pushes share a topic. The payload is { id, title, body, url }. The unread
 // list tells us what to announce and which open pop-ups to close.
-const NOTICES = 'keelson-notices', SUMMARY = 'keelson-summary';
+const NOTICES = 'basewright-notices', SUMMARY = 'basewright-summary';
+const LEGACY_NOTICES = 'keelson-notices', LEGACY_SUMMARY = 'keelson-summary';
 let noticeWork = Promise.resolve();
 function queueNotice(e, work) {
   e.waitUntil(noticeWork = noticeWork.then(work).catch(() => {}));
@@ -87,8 +88,14 @@ async function unreadNotices() {
 async function rememberedNotices() {
   try {
     const cache = await caches.open(NOTICES), saved = await cache.match('/' + NOTICES);
-    const state = saved && await saved.json();
-    if (Array.isArray(state?.ids)) return state;
+    const old = saved ? null : await caches.match('/' + LEGACY_NOTICES, {cacheName: LEGACY_NOTICES});
+    const state = await (saved || old)?.json();
+    if (Array.isArray(state?.ids)) {
+      if (old) {
+        try { await cache.put('/' + NOTICES, Response.json(state)); } catch (e) {}
+      }
+      return state;
+    }
   } catch (e) {}
   return { at: '', ids: [] };
 }
@@ -109,9 +116,10 @@ async function rememberNotices({ at, ids }, announced) {
 
 async function showingNotices() {
   const open = await self.registration.getNotifications();
+  const summary = tag => open.find(n => n.tag === tag && Array.isArray(n.data?.ids));
   return {
     singles: open.filter(n => n.data?.id),
-    summary: open.find(n => n.tag === SUMMARY && Array.isArray(n.data?.ids))
+    summary: summary(SUMMARY) || summary(LEGACY_SUMMARY)
   };
 }
 
@@ -144,6 +152,7 @@ async function reconcileNotices({ singles, summary }, { items, more }, fresh, an
         body: ids.slice(0, 3).map(id => items.get(id)?.title).filter(Boolean).join('\n'),
         tag: SUMMARY, data: { url: '#/Notifications', ids }, renotify: freshIds.size > 0, silent: freshIds.size === 0
       });
+      if (summary?.tag === LEGACY_SUMMARY) summary.close();
       if (freshIds.size) announced.push(...fresh.slice().reverse());
     }
     for (const [id, n] of visible) if (pending.has(id)) n.close();

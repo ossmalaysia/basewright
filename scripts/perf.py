@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keelson API baseline: latency percentiles and throughput per endpoint.
+"""Basewright API baseline: latency percentiles and throughput per endpoint.
 Usage: perf.py <base url> <api key>
 
 Run it against a NEW workspace on the CRM template (it adds 200 companies

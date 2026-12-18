@@ -5,7 +5,7 @@ Status: plan, not implemented. Written to be implemented commit by commit
 text says "must", a reviewer should reject code that does otherwise.
 
 Scope: the generic engine (`engine/`). Nothing in this plan, its tests or its
-benchmark may name or copy an app built on Keelson. The measurements in §0
+benchmark may name or copy an app built on Basewright. The measurements in §0
 were taken on a private copy of a real app's database; they are only the
 motivation.
 
@@ -65,7 +65,7 @@ the kind guard as a full CASE-expression index, no reliance on `NULLS LAST`).
 ### 0.3 Today's list semantics (the reference)
 
 The reference is the current code path of `GET /api/v1/records/{E}` in
-`crates/keelson-core/src/lib.rs` (`handle`, `query_page`, `needs_computed`,
+`crates/basewright-core/src/lib.rs` (`handle`, `query_page`, `needs_computed`,
 `labels_flag`), **minus the SQL pre-filter on text-like fields** (see D3).
 Precisely:
 
@@ -115,11 +115,11 @@ narrowed by SQL where it is exact to do so.
 | D10 | New indexes are named `kx_<Entity>_<field>~a`, `~d`, `~k` and `kx_<Entity>_~base`. `~` cannot appear in a field name, so they never collide with `kx_<Entity>_<field>`. On PostgreSQL a name over 63 bytes uses a 16-hex FNV-1a hash of the field name instead of the field name. |
 | D11 | MCP `list_records` sends its filters, `limit`, `offset`, `labels` and `fields` to the REST list when its typed filter means the same thing as the REST filter (rules in §MCP); otherwise its current read-everything path stays. |
 | D12 | The UI never loads a picker's records or `/people` until the control is focused, asks lists for their columns only (`fields=`), and loads the full record before any edit form opens (lines included), so a projected row can never be saved over a full one. |
-| D13 | No new dependencies. Random tests use a small SplitMix64 in test code. PostgreSQL tests run only when `KEELSON_TEST_PG_URL` is set. |
+| D13 | No new dependencies. Random tests use a small SplitMix64 in test code. PostgreSQL tests run only when `BASEWRIGHT_TEST_PG_URL` is set. |
 
 ## 3. Module layout
 
-New file `crates/keelson-core/src/listing.rs` (`pub mod listing;` in `lib.rs`). It owns parsing, mode choice, SQL building, the reference pipeline and projection. `handle` calls `listing::list` for `GET /records/{E}` and `listing::get_one_shown` for `GET /records/{E}/{id}`. New SQL fragments that also define indexes live in `db.rs` (one builder used by both the index DDL and the queries, so the expressions are identical character for character). Batching lives in `lookups.rs` (`Loader`) and `lib.rs` (`rollups_at`). Access translation lives in `access.rs`.
+New file `crates/basewright-core/src/listing.rs` (`pub mod listing;` in `lib.rs`). It owns parsing, mode choice, SQL building, the reference pipeline and projection. `handle` calls `listing::list` for `GET /records/{E}` and `listing::get_one_shown` for `GET /records/{E}/{id}`. New SQL fragments that also define indexes live in `db.rs` (one builder used by both the index DDL and the queries, so the expressions are identical character for character). Batching lives in `lookups.rs` (`Loader`) and `lib.rs` (`rollups_at`). Access translation lives in `access.rs`.
 
 Public API of `listing.rs`:
 
@@ -149,9 +149,9 @@ pub fn set_strategy(s: Strategy); // Auto (default) | Reference | CorruptAccess
 
 `Strategy::CorruptAccess` makes the access translator return `1 = 1` for any
 non-`All` plan (used only by test T30 to prove the page re-check). The hook
-exists only with a new `keelson-core` feature `test-hooks` (empty
-`[features] test-hooks = []`), turned on for tests by the `keelson` crate's
-`[dev-dependencies] keelson-core = { path = "../keelson-core", features = ["test-hooks"] }`;
+exists only with a new `basewright-core` feature `test-hooks` (empty
+`[features] test-hooks = []`), turned on for tests by the `basewright` crate's
+`[dev-dependencies] basewright-core = { path = "../basewright-core", features = ["test-hooks"] }`;
 release builds do not contain it.
 
 Callers of what changes: `apply_query`, `query_page`, `needs_computed`,
@@ -181,9 +181,9 @@ Commit 1 re-checks this with a grep and lists any other caller in its message.
 `computed_closure(edef, seeds) -> (BTreeSet<String>, bool /* reads links */)` in `listing.rs`:
 
 - Seeds: requested computed names; computed names used in a filter or the sort; every computed name when there is a non-empty `q`; the label template's fields (`labels::fields_of(template)`) when `labels` is on. Without `fields`, the closure is every computed field (today's behaviour).
-- Closure: repeat until no change: for each computed name in the set with an `expr`, parse it (`keelson_expr::parse`) and add every path's first segment that is a computed name. A rollup computed field is a leaf on this side.
+- Closure: repeat until no change: for each computed name in the set with an `expr`, parse it (`basewright_expr::parse`) and add every path's first segment that is a computed name. A rollup computed field is a leaf on this side.
 - "Reads links": true when any expression in the set has a path of 2 or more segments whose first segment is a `ref` field (`lookups::ref_target`).
-- Working out a record for a closure `S`: `rollups_at` only for rollup names in `S` (new parameter `only: Option<&BTreeSet<String>>`); `loader.attach(...)` only if "reads links"; then `keelson_engine::Computed::compile_only(edef, &S)` (new: same as `compile` but keeps only names in `S`, in declared order) `.apply(...)`.
+- Working out a record for a closure `S`: `rollups_at` only for rollup names in `S` (new parameter `only: Option<&BTreeSet<String>>`); `loader.attach(...)` only if "reads links"; then `basewright_engine::Computed::compile_only(edef, &S)` (new: same as `compile` but keeps only names in `S`, in declared order) `.apply(...)`.
 - Why this is identical: `Computed::apply` evaluates in declared order over bindings that start from the stored record (stale stored computed values included). An expression in `S` reads only stored fields and names in `S`, and every name in `S` is evaluated at the same position as in the full run, so each value is the same. Names outside `S` are never returned (projection removes their stale stored copies).
 
 ### A.4 One record
@@ -214,9 +214,9 @@ After `parse`, each clause is classified. `E(f)` below is `db.data_field(f)` (th
 
 "Plain": `serde_json::from_str::<Value>(v)` is an error, or is `Ok(String)` or `Ok(Null)`. Why exact: a non-string value matches in memory only if its JSON text equals `v`, and that JSON text always parses as a number, boolean, list or object, so a plain `v` can only be matched by a string value; SQLite's `json_extract` returns a number for a number (never equal to a text parameter) and JSON text for a list or object (which parses, so cannot equal a plain `v`); PostgreSQL's `->>` returns text that parses as JSON for every non-string kind. `"true"`/`"false"`: in memory, the string `"true"` and the boolean `true` both match; the SQL above matches exactly those on each database. Empty `v`: SQL NULL is both JSON null and a missing key on both databases.
 
-**Search** (each needle `n`): Superset when `needs_computed_for(edef, query, hide)` is false (no computed field outside `hide`; when every computed field is hidden the result is the same either way, because hidden values are stripped before the search) and every char of `n` is in `0x20..=0x7E` and is not `"` or `\`. Pattern: `%` + for each char: `%`→`\%`, `_`→`\_`, `k` or `i`→`_`, else the char + `%`. SQL: SQLite `(data LIKE ?n ESCAPE '\' OR id LIKE ?n ESCAPE '\' OR created_at LIKE ?n ESCAPE '\' OR updated_at LIKE ?n ESCAPE '\')`; PostgreSQL the same with `ILIKE`. Otherwise Rust only. Why a superset: a needle of printable ASCII without `"` and `\` appears verbatim in the JSON text of any string containing it (Keelson writes `data` with `serde_json`, which escapes only `"`, `\` and control characters) and of any number whose text contains it; `LIKE`/`ILIKE` fold ASCII case on both databases; the only non-ASCII characters whose Unicode lowercase contains an ASCII letter are U+212A (Kelvin sign, to `k`) and U+0130 (to `i` + U+0307), which `_` matches (one character on both databases); in a Turkish-collation PostgreSQL `I` does not fold to `i`, which `_` also covers. Extra matches (keys, hidden fields, stale stored computed values, removed fields) are removed by the Rust re-check. A search is always Mode N.
+**Search** (each needle `n`): Superset when `needs_computed_for(edef, query, hide)` is false (no computed field outside `hide`; when every computed field is hidden the result is the same either way, because hidden values are stripped before the search) and every char of `n` is in `0x20..=0x7E` and is not `"` or `\`. Pattern: `%` + for each char: `%`→`\%`, `_`→`\_`, `k` or `i`→`_`, else the char + `%`. SQL: SQLite `(data LIKE ?n ESCAPE '\' OR id LIKE ?n ESCAPE '\' OR created_at LIKE ?n ESCAPE '\' OR updated_at LIKE ?n ESCAPE '\')`; PostgreSQL the same with `ILIKE`. Otherwise Rust only. Why a superset: a needle of printable ASCII without `"` and `\` appears verbatim in the JSON text of any string containing it (Basewright writes `data` with `serde_json`, which escapes only `"`, `\` and control characters) and of any number whose text contains it; `LIKE`/`ILIKE` fold ASCII case on both databases; the only non-ASCII characters whose Unicode lowercase contains an ASCII letter are U+212A (Kelvin sign, to `k`) and U+0130 (to `i` + U+0307), which `_` matches (one character on both databases); in a Turkish-collation PostgreSQL `I` does not fold to `i`, which `_` also covers. Extra matches (keys, hidden fields, stale stored computed values, removed fields) are removed by the Rust re-check. A search is always Mode N.
 
-Premise checked: every writer of an entity's `data` column stores `serde_json::Value::to_string()` (compact, no `\/` or `\uXXXX` escapes for printable characters, numbers as `serde_json` prints them): `write_record` in `lib.rs` (insert and update) and `import.rs` (insert and update); nothing else writes `data` (the migration tool produces JSONL for `keelson import`). A database whose `data` was written by other software is outside this guarantee; `architecture.md` says so. The claim that only U+212A and U+0130 lowercase to text containing ASCII was checked against Unicode data and is pinned by test T3b over every `char`, so a future Unicode version that adds one fails the build instead of a search.
+Premise checked: every writer of an entity's `data` column stores `serde_json::Value::to_string()` (compact, no `\/` or `\uXXXX` escapes for printable characters, numbers as `serde_json` prints them): `write_record` in `lib.rs` (insert and update) and `import.rs` (insert and update); nothing else writes `data` (the migration tool produces JSONL for `basewright import`). A database whose `data` was written by other software is outside this guarantee; `architecture.md` says so. The claim that only U+212A and U+0130 lowercase to text containing ASCII was checked against Unicode data and is pinned by test T3b over every `char`, so a future Unicode version that adds one fails the build instead of a search.
 
 **Sort** `(f, desc)` (a hidden `f` was already turned into "no sort" by `parse`, which equals today's result):
 
@@ -251,7 +251,7 @@ Let `B` = `created_at IS NOT NULL AND updated_at IS NOT NULL` (the reference ski
    - text meta key `c`: SQLite `ORDER BY "c" [DESC], created_at, rowid`; PostgreSQL `ORDER BY "c" COLLATE "C" [DESC], created_at, id`.
    - `version`: `ORDER BY version [DESC], created_at, <ord>`.
    - Guarded key `K` (B.4): segment N: `... AND K IS NOT NULL ORDER BY K [DESC], created_at, <ord> LIMIT ?L OFFSET ?O` → `r` rows. If `L` is present and `r == L`, the page is those rows. Otherwise (no `L`, or `r < L`) the page continues into the null rows: let `nn` be the number of non-null matching rows: `nn = O + r` when `r > 0`, else `nn = total - (SELECT COUNT(*) FROM "E" WHERE B AND W AND K IS NULL)`. Segment Z: `... AND K IS NULL ORDER BY created_at, <ord> LIMIT ?(L - r) OFFSET ?(O.saturating_sub(nn))` (no `LIMIT` when `L` is absent). Page = segment N rows, then segment Z rows.
-4. Rows → `record()`; `access::readable` on the page rows (one batched check). If it drops any row: `eprintln!("keelson: list of {E}: SQL and access rules disagreed; answered from the full check")` and return `reference(...)` for the whole request.
+4. Rows → `record()`; `access::readable` on the page rows (one batched check). If it drops any row: `eprintln!("basewright: list of {E}: SQL and access rules disagreed; answered from the full check")` and return `reference(...)` for the whole request.
 5. `visible`, `strip`, work out the page (C, closure A.3), `_labels` (A.5), project (A.2).
 6. `next_offset` = `O + page.len()` when `L` was given and that is below `total`.
 
@@ -298,7 +298,7 @@ The Cloudflare Worker uses the SQLite builders; Durable Object SQLite supports `
 `T(e)`:
 
 - `Bin("||", l, r)` → `(T(l) OR T(r))`; `Bin("&&", l, r)` → `(T(l) AND T(r))`.
-- An expression all of whose paths start with `user` (or that has no paths): evaluate it now with the bindings `can_with` uses, built for an empty record: `let mut b = keelson_engine::bindings(edef, &json!({}))`, then remove `LINKS_KEY` and insert `"user" = user_value(actor, &mine)`. This binds the clock the same way, so `today()`, `now()` and the other date functions fold to the value the per-row check would see in this request. `Ok(Bool(true))` → `1 = 1`; `Ok(Bool(false))` or `Ok(Null)` → `1 = 0`; anything else (other value or error) → untranslatable. Folding null to false is exact here because the grammar has no negation and access grants only on an exact `true`.
+- An expression all of whose paths start with `user` (or that has no paths): evaluate it now with the bindings `can_with` uses, built for an empty record: `let mut b = basewright_engine::bindings(edef, &json!({}))`, then remove `LINKS_KEY` and insert `"user" = user_value(actor, &mine)`. This binds the clock the same way, so `today()`, `now()` and the other date functions fold to the value the per-row check would see in this request. `Ok(Bool(true))` → `1 = 1`; `Ok(Bool(false))` or `Ok(Null)` → `1 = 0`; anything else (other value or error) → untranslatable. Folding null to false is exact here because the grammar has no negation and access grants only on an exact `true`.
 - `Bin("==", P, R)` or `Bin("==", R, P)` where `R` is a non-empty string literal, or the path `user.name` with a non-empty `actor.name` (bound as a parameter); and `P` is a path not starting with `user`:
   - `P = [f]`, `f` a stored field of `edef` (not computed): SQLite `(json_type(data, '$."f"') = 'text' AND json_extract(data, '$."f"') = ?n)`; PostgreSQL `(jsonb_typeof(data::jsonb -> 'f') = 'string' AND (data::jsonb ->> 'f') = ?n)`. `P = [id|created_at|updated_at]`: `"col" = ?n`.
   - `P = [r1, ..., rk, f]`, `1 <= k <= lookups::MAX_HOPS`, each `ri` a `ref` of the entity reached so far (`lookups::ref_target`) to an entity that exists, `f` a stored (not computed) field of the last one: nest `(<text-kind check on ri> AND <E(ri)> IN (SELECT id FROM "Ti" WHERE <next>))`, innermost the `P = [f]` form against `"Tk"`.
@@ -346,7 +346,7 @@ D6. The record page and read view never read picker data. `docs/ui.md` describes
 
 M1. `list_records` gains `fields` (`{"type": "array", "items": {"type": "string"}}`, description: "Only these fields (and id, version, created_at, updated_at); unknown or hidden names are an error"). `get_record` gains the same and sends `?fields=a,b` (names percent-encoded as `search_records` does).
 
-M2. `list_records` is **pushed** to the REST list when every filter entry `(k, v)` is: `v` a JSON string that is non-empty and plain (B.1); `k` declared (stored, computed, or `id`, `created_at`, `updated_at`; not `version`), not hidden for the caller, not a file field; and, when `k` is a datetime field, `keelson_expr::normalize_datetime(v)` is `None` or equals `v`. The REST query is the filters, `limit` (default 50, clamped to 1..500), `offset`, `labels=1` when asked, and `fields`. The result is reshaped to today's shape: `{"total", "returned", "items", "next_offset"?, "_labels"?}`. Under these conditions the typed equality `r.get(k) == Some(v)` and the REST rule select the same rows (only strings can equal a plain non-empty string; no normalisation differs).
+M2. `list_records` is **pushed** to the REST list when every filter entry `(k, v)` is: `v` a JSON string that is non-empty and plain (B.1); `k` declared (stored, computed, or `id`, `created_at`, `updated_at`; not `version`), not hidden for the caller, not a file field; and, when `k` is a datetime field, `basewright_expr::normalize_datetime(v)` is `None` or equals `v`. The REST query is the filters, `limit` (default 50, clamped to 1..500), `offset`, `labels=1` when asked, and `fields`. The result is reshaped to today's shape: `{"total", "returned", "items", "next_offset"?, "_labels"?}`. Under these conditions the typed equality `r.get(k) == Some(v)` and the REST rule select the same rows (only strings can equal a plain non-empty string; no normalisation differs).
 
 M3. Otherwise the current path stays (REST list without query, typed filter, paging in MCP). With `fields`, the names are first validated with `listing::check_fields` (same 400 as A.1, returned as the tool error); after filtering and paging, `_labels` (when asked) is built from the full page items with `only_refs` = the requested `ref` fields (A.5), and only then are the items projected.
 
@@ -413,9 +413,9 @@ entities:
       - { roles: [rep, wide], allow: [read], where: "order.account.owner.login == user.name" }
 ```
 
-The implementer must run `keelson validate` on it in the benchmark commit and adjust only what the contract check requires. The script reads `/api/v1/meta` as each caller and builds each scenario's `fields` from the `list` names that caller can see; any response that is not 200 stops the run with the response printed.
+The implementer must run `basewright validate` on it in the benchmark commit and adjust only what the contract check requires. The script reads `/api/v1/meta` as each caller and builds each scenario's `fields` from the `list` names that caller can see; any response that is not 200 stops the run with the response printed.
 
-E2. Data (generated by the script as JSONL, loaded with `keelson import`, deterministic seed 42): 50 people (`login` `rep01`..`rep49`, `wide01`), 2,000 accounts (owner round robin), 100,000 orders (account random; `number` `O-000001`...; status random; `amount_hint` random with two decimals, 5% absent; `issued_at` random datetime, 10% absent; `notes`+`terms`+`snapshot` about 3 KB), 300,000 lines (3 per order, quantity 1..10, unit price two decimals, 80% taxable). `created_at` increasing one second apart, every tenth order repeating the previous one's `created_at` (ties). API keys: `keelson key create --name admin --scope owner`, `--name rep07 --scope use --roles rep`, `--name wide01 --scope use --roles wide`.
+E2. Data (generated by the script as JSONL, loaded with `basewright import`, deterministic seed 42): 50 people (`login` `rep01`..`rep49`, `wide01`), 2,000 accounts (owner round robin), 100,000 orders (account random; `number` `O-000001`...; status random; `amount_hint` random with two decimals, 5% absent; `issued_at` random datetime, 10% absent; `notes`+`terms`+`snapshot` about 3 KB), 300,000 lines (3 per order, quantity 1..10, unit price two decimals, 80% taxable). `created_at` increasing one second apart, every tenth order repeating the previous one's `created_at` (ties). API keys: `basewright key create --name admin --scope owner`, `--name rep07 --scope use --roles rep`, `--name wide01 --scope use --roles wide`.
 
 E3. Scenarios (limit 25, `labels=1`, unless stated). Each: 20 warm-up requests, then 200 measured (5 for those marked slow), single client; S1 and S9 also with 10 clients. Report p50, p95, p99, mean bytes, rows of the result, errors.
 
@@ -473,13 +473,13 @@ S7, S8, S11 have no target (Mode N by design); they are reported. A missed targe
 
 ## G. Commits and tests
 
-Each commit: `cargo test --workspace` passes, `scripts/smoke.py` passes, commit message follows the repository's style and carries the DCO sign-off (`git commit -s`) as `CONTRIBUTING.md` requires. Docs touched in the same commit as the behaviour. Commits 5 to 8 (new SQL) also build the Worker (`cargo build -p keelson-worker --target wasm32-unknown-unknown`) and run `scripts/worker-smoke.py` against `wrangler dev` when wrangler is available; when it is not, the commit message says the Worker was not run, and a reviewer runs it before merging.
+Each commit: `cargo test --workspace` passes, `scripts/smoke.py` passes, commit message follows the repository's style and carries the DCO sign-off (`git commit -s`) as `CONTRIBUTING.md` requires. Docs touched in the same commit as the behaviour. Commits 5 to 8 (new SQL) also build the Worker (`cargo build -p basewright-worker --target wasm32-unknown-unknown`) and run `scripts/worker-smoke.py` against `wrangler dev` when wrangler is available; when it is not, the commit message says the Worker was not run, and a reviewer runs it before merging.
 
 ### Commits (in this order)
 
 1. **Lists: move the list into listing.rs** — `listing::parse`, `reference`, `list` (= `reference` for now), `get_one_shown` (no `fields` yet); `handle` calls them. Removes the text-like SQL pre-filter (D3). Tests T1, T24, T35. Docs: `architecture.md` known-limits line about the pre-filter.
 2. **Lists: compare against the reference on random data** — the generator and harness (T37 to T39) with `list == reference` trivially; PostgreSQL helper. Every later commit keeps them green.
-3. **Lists: fields** — A.1 to A.5 (REST), `Computed::compile_only`, `computed_closure`, `rollups_at(only)`, `labels::for_items(only_refs)`. Tests T4, T7 to T13. Docs: `openapi.rs` (`fields` parameter on list and get), `skills/keelson/SKILL.md`, `docs/architecture.md`.
+3. **Lists: fields** — A.1 to A.5 (REST), `Computed::compile_only`, `computed_closure`, `rollups_at(only)`, `labels::for_items(only_refs)`. Tests T4, T7 to T13. Docs: `openapi.rs` (`fields` parameter on list and get), `skills/basewright/SKILL.md`, `docs/architecture.md`.
 4. **Lists: rollups and links read in batches** — C1 to C7. Tests T14 to T16, T47. Docs: `architecture.md` known limits (rollup and lookup lines).
 5. **Lists: sort indexes** — B.4 builders and `ensure_indexes`. Tests T6, T17, T18, T46.
 6. **Lists: exact pages in SQL** — `Backend::begin_read` / `Db::read_snapshot` (B.3 step 0), B.1 (filters, sort; access `All` only; search Rust only), B.3, B.2 narrowing with Exact filters. Tests T2, T19 to T23, T25 to T27, T33, T34, T36.
@@ -492,7 +492,7 @@ Each commit: `cargo test --workspace` passes, `scripts/smoke.py` passes, commit 
 ### Test helpers
 
 - `test_support::rng(seed) -> SplitMix64` (state `u64`; `next = state += 0x9E3779B97F4A7C15; z = ...` standard SplitMix64) with `below(n)`, `pick(&[T])`, `chance(p)`.
-- `test_support::pg(contract: &str) -> Option<(Db, Value)>`: `None` when both `KEELSON_TEST_POSTGRES` and `KEELSON_TEST_PG_URL` are unset. Accepts a server URL or full database URL, preserves connection options, and creates an isolated database per test using the same URL builder as the migration suites. Databases are removed at test-worker teardown. Example: `KEELSON_TEST_POSTGRES='postgres://postgres:t@127.0.0.1:55433/postgres?sslmode=disable'`.
+- `test_support::pg(contract: &str) -> Option<(Db, Value)>`: `None` when both `BASEWRIGHT_TEST_POSTGRES` and `BASEWRIGHT_TEST_PG_URL` are unset. Accepts a server URL or full database URL, preserves connection options, and creates an isolated database per test using the same URL builder as the migration suites. Databases are removed at test-worker teardown. Example: `BASEWRIGHT_TEST_POSTGRES='postgres://postgres:t@127.0.0.1:55433/postgres?sslmode=disable'`.
 - `test_support::insert_raw(db, ent, id, created_at, updated_at, data_json)`: writes a row directly, to make kinds and timestamps that the API refuses (mixed kinds, `""` in a number field, booleans in a number field, lists, NULL timestamps, equal and non-monotonic `created_at`).
 - Differential data set (`list_diff_tests.rs`): contract with roles and rule shapes: `Person {name, login(text)}`, `Account {name, owner: ref Person, region: enum}`, `Deal {title text searchable index, code text unique, stage enum index, amount money index, due date index, at datetime index, flag bool, owner text, account ref Account, secret money read:[boss], notes text, file file}`, `computed: {weighted: expr amount*2, rate: expr "if(coalesce(secret, 0) > 100, 10, 5)" (hidden from everyone but boss, because it reads `secret`), lines: rollup count over Line, line_total: rollup sum of Line.net, part_count: rollup sum of Line.parts, weighted_secret: expr secret*2, account_region: expr account.region}`, `Line {deal ref, qty number, price money, computed amount: qty*price, net: "amount + amount * coalesce(deal.rate, 0) / 100" (reads its parent's computed value), parts: rollup count over Part}`, `Part {line ref, name text}` (a rollup of a rollup); roles `boss` (no where), `own` (`owner == user.name`), `linked` (`account.owner.login == user.name`), `either` (`owner == user.name || account.region == 'North'`), `wide` (`amount > 100 || owner == user.name`, untranslatable), `folded` (`'boss' in user.roles || owner == user.name`), `dated` (`today() >= '2026-01-01' && owner == user.name`, folded with the test clock); `secret` is `read: [boss]`. Per seed: 400 deals via the API plus 40 raw rows with anomalies; values drawn from small pools so ties and duplicates are common; strings include `""`, `"Kelvin K"` (U+212A), `"İstanbul"`, `"ÉCOLE"`, `"straße"`, `"ΣΑΣ"`, `"50% off_"`, `"a\"b"`, `"back\\slash"`, emoji, ASCII case variants, `"5"`, `"true"`, `"null"`.
 - Query generator: 0 to 3 filters (stored, meta, computed, hidden, unknown, file; values plain, empty, `true`/`false`, number-like, datetime written with `+08:00`), 0 to 2 `q` (pools of the strings above, digits, `k`, `i`, `%`, `_`, `   `), sort (each field, meta, computed, hidden, file, ascending or descending, or none), `limit` (absent, 0, 1, 3, 7, 1000), `offset` (absent, 0, 1, 5, 399, 10000), `fields` (absent, valid subsets, hidden, unknown, empty), `labels`.
@@ -500,7 +500,7 @@ Each commit: `cargo test --workspace` passes, `scripts/smoke.py` passes, commit 
 
 ### Test list
 
-Unit tests in `crates/keelson-core/src/listing.rs` (and `access.rs`, `db.rs`):
+Unit tests in `crates/basewright-core/src/listing.rs` (and `access.rs`, `db.rs`):
 
 - **T1 `parse_reports_the_same_first_error_as_before`**: for 10 queries with several faults (hidden key and bad limit; bad limit then unknown sort; unknown sort then unknown filter; file sort; `fields` unknown with a bad limit ...), `parse(...)` returns the error `reference(...)` returns (status, code, field).
 - **T2 `only_text_can_match_a_plain_value`**: `classify_filter` gives Exact for `abc`, `null`, `"x"` (with quotes), `2026-01-01`; Exact-bool for `true`, `false`; Exact-empty for `""`; Rust-only for `5`, `-1.5`, `1e3`, ` 5`, `[1]`, `{}`.
@@ -510,7 +510,7 @@ Unit tests in `crates/keelson-core/src/listing.rs` (and `access.rs`, `db.rs`):
 - **T5 `access_rules_translate_only_known_shapes`**: `read_sql` on each rule of the differential contract plus: `owner != user.name`, `owner == ''`, `amount > 5`, a computed field, a 4-hop path, a rule that does not parse (dropped), no granting rule (`1 = 0`), an actor with an empty name, `today() >= '2026-01-01' && owner == user.name` (folds with the test clock to the own-field predicate) and `today() >= '2099-01-01' || owner == user.name`: expected `All` / `Pred` / `Untranslatable` per case, and for `Pred` the exact SQL text on both dialects.
 - **T6 `long_index_names_fit_postgres`**: for an entity of 40 characters and a field of 40, the `~a`, `~d`, `~k` names are distinct and at most 63 bytes; short names are `kx_E_f~a` etc.
 
-End-to-end tests in a new `crates/keelson/src/list_tests.rs` (SQLite, `test_support::open`):
+End-to-end tests in a new `crates/basewright/src/list_tests.rs` (SQLite, `test_support::open`):
 
 - **T7 `fields_returns_named_fields_and_meta_only`**: `fields=title,stage` → every item's keys are a subset of {id, version, created_at, updated_at, title, stage}; `total` and `next_offset` equal those without `fields`; `fields=id` works.
 - **T8 `fields_hidden_or_unknown_is_the_same_400`**: as a `own` actor, `fields=secret` (hidden), `fields=weighted_secret` (computed from `secret`) and `fields=nope` → 400 `unknown_field`, field `fields`, messages differing only in the name; as `boss`, `fields=secret` → 200.
@@ -544,14 +544,14 @@ End-to-end tests in a new `crates/keelson/src/list_tests.rs` (SQLite, `test_supp
 - **T35 `rows_without_timestamps_stay_skipped`**: raw rows with NULL `created_at` or `updated_at` are absent and not counted, as before.
 - **T36 `values_are_bound_not_spliced`**: filters and `q` of `' OR 1=1 --`, `%`, `_`, `\`, `"` equal `reference`.
 
-Differential tests in a new `crates/keelson/src/list_diff_tests.rs`:
+Differential tests in a new `crates/basewright/src/list_diff_tests.rs`:
 
 - **T37 `lists_equal_the_reference_on_sqlite`**: seeds 1, 2, 3; 300 random queries × 8 actors (root, boss, own, linked, either, wide, folded, dated) each: `list` equals `reference`.
 - **T38 `lists_equal_the_reference_on_postgres`**: same with `test_support::pg`; skipped without the variable.
 - **T39 `one_record_with_fields_equals_the_full_record_projected`**: 200 random `(record, fields, labels)`: `get_one_shown` with `fields` equals the full `GET` projected by A.2 (and `_labels` restricted by A.5).
 - **T46 `postgres_plans_use_the_sort_indexes`**: as T18 with `EXPLAIN` on PostgreSQL (after `ANALYZE`); skipped without the variable.
 
-MCP tests (in `list_tests.rs`, through `keelson_core::mcp::handle`):
+MCP tests (in `list_tests.rs`, through `basewright_core::mcp::handle`):
 
 - **T40 `mcp_list_records_pages_in_the_server`**: 500 deals, `list_records {entity, limit: 10}` reads ≤ 10 + constant rows; output keys and values equal the old implementation (kept as a test-local function reproducing today's `list_records` over `reference`).
 - **T41 `mcp_typed_filters_keep_their_meaning`**: filters `{"amount": 5000}`, `{"title": "5"}` with a raw number stored, `{"at": "2026-11-29T09:30:00+08:00"}`, `{"secret": "x"}` as `own`, `{"nope": "x"}`, `{"title": ""}` → equal to the old implementation; `{"stage": "Won"}` is pushed (rows read ≤ page + constant).
@@ -563,7 +563,7 @@ UI (static checks on `ui/index.html`, in `list_tests.rs`; the UI has no browser 
 - **T44 `lists_ask_for_their_columns`**: `async function load(` contains `fields`; `function refList(` contains `fields=id`.
 - **T45 `a_line_opens_its_full_record`**: the `open1` definition in `linesBox` calls `api('GET','/records/'`.
 
-Manual checks for commit 10 (Chrome DevTools or Playwright against `keelson serve` with the CRM template plus 300 records; list the network requests):
+Manual checks for commit 10 (Chrome DevTools or Playwright against `basewright serve` with the CRM template plus 300 records; list the network requests):
 
 - **U1** Open `#/Deal`: requests are `/auth/state`, `/whoami`, `/meta`, the notification and inbox polls, and one `/records/Deal?...&fields=...`; no other `/records/*` and no `/people`.
 - **U2** Open a deal (read view): its `GET`, its lines list with `fields`, documents; no picker reads.
@@ -572,7 +572,7 @@ Manual checks for commit 10 (Chrome DevTools or Playwright against `keelson serv
 
 ## Docs to update (with the commit that changes the behaviour)
 
-`docs/architecture.md` (Known limits: list, rollup and lookup lines), `docs/performance.md` (new section, commit 11), `docs/ui.md` (lazy pickers, `fields`), `crates/keelson-core/src/openapi.rs` (`fields`), MCP tool descriptions in `mcp.rs`, `skills/keelson/SKILL.md` (`fields=`, `index: true` for sortable columns), `release-notes.json` (via the release-notes skill).
+`docs/architecture.md` (Known limits: list, rollup and lookup lines), `docs/performance.md` (new section, commit 11), `docs/ui.md` (lazy pickers, `fields`), `crates/basewright-core/src/openapi.rs` (`fields`), MCP tool descriptions in `mcp.rs`, `skills/basewright/SKILL.md` (`fields=`, `index: true` for sortable columns), `release-notes.json` (via the release-notes skill).
 
 ## Accepted limits after this work (written into `architecture.md`)
 

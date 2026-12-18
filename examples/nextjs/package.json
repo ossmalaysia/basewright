@@ -1,5 +1,5 @@
 {
-  "name": "keelson-nextjs-example",
+  "name": "basewright-nextjs-example",
   "private": true,
   "scripts": {
     "dev": "next dev",

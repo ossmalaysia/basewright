@@ -3,7 +3,7 @@
 A starting point for a mid-size warehouse: one or more warehouses, zones and
 bins, stock by bin, receiving, putaway, picking, shipping, cycle counts and
 stock adjustments. Pick it in the gallery ("Warehouse") or run
-`keelson init --template wms`.
+`basewright init --template wms`.
 
 ## Screenshots
 

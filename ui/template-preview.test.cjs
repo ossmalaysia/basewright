@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync(`${__dirname}/index.html`, 'utf8');
-const source = html.slice(html.indexOf('function templateSources('), html.indexOf('// Build → Assets:'));
+const preferenceStorage = html.split('// preference-storage:start')[1].split('// preference-storage:end')[0];
+const source = preferenceStorage + html.slice(html.indexOf('function templateSources('), html.indexOf('// Build → Assets:'));
 
 function node(tag, children = [], attrs = {}) {
   return {
@@ -20,7 +21,7 @@ function node(tag, children = [], attrs = {}) {
 
 function fixture(items, remembered, records = [{id: 'recent'}]) {
   const buttons = {}, pdfs = [], requests = [], chips = [], storage = new Map();
-  const recordKey = 'keelson.template-preview.["reader","Pattern","Notice"]';
+  const recordKey = 'basewright.template-preview.["reader","Pattern","Notice"]';
   if (remembered) storage.set(recordKey, remembered);
   let picker, selector;
   const context = vm.createContext({
@@ -30,7 +31,7 @@ function fixture(items, remembered, records = [{id: 'recent'}]) {
       Notice: {documents: {brief: {layout_from: {entity: 'Pattern', source: 'blueprint'}}}},
       Report: {documents: {brief: {layout_from: {entity: 'Pattern', source: 'private'}}}},
     }},
-    sessionStorage: {getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k)},
+    sessionStorage: {getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k)},
     async api(method, path) {
       requests.push([method, path]);
       if (path.startsWith('/documents?')) return {items};

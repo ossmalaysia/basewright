@@ -3,11 +3,11 @@
 # the design system (docs/plans/ui-design-system.md): run it, screenshot it,
 # compare. Nothing here is about any one business.
 #
-#   keelson validate ui/fixtures/gallery.yaml
-#   keelson import --contract ui/fixtures/gallery.yaml --db <tmp>/g.db --files-dir ui/fixtures/files ui/fixtures/gallery.jsonl
-#   keelson user add --name owner --role owner --roles approver --contract ui/fixtures/gallery.yaml --db <tmp>/g.db
-#   keelson serve --contract ui/fixtures/gallery.yaml --db <tmp>/g.db --port 18470   (run from engine/)
-keelson: 1
+#   basewright validate ui/fixtures/gallery.yaml
+#   basewright import --contract ui/fixtures/gallery.yaml --db <tmp>/g.db --files-dir ui/fixtures/files ui/fixtures/gallery.jsonl
+#   basewright user add --name owner --role owner --roles approver --contract ui/fixtures/gallery.yaml --db <tmp>/g.db
+#   basewright serve --contract ui/fixtures/gallery.yaml --db <tmp>/g.db --port 18470   (run from engine/)
+basewright: 1
 app:
   name: gallery
   title: UI Gallery

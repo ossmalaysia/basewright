@@ -1,0 +1,36 @@
+[package]
+name = "basewright"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+serde_yaml.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+tiny_http = "0.12"
+basewright-core = { path = "../basewright-core" }
+basewright-expr = { path = "../basewright-expr" }
+basewright-engine = { path = "../basewright-engine" }
+ureq = { version = "2", features = ["json"] }
+httpdate = "1"
+ring = "0.17"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+sha2 = "0.11"
+postgres = "0.19"
+tokio-postgres-rustls = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
+rustls-pemfile = "2"
+
+[target.'cfg(unix)'.dependencies]
+# signal handlers that stop cloudflared with the server (`serve --tunnel`)
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+
+[dev-dependencies]
+basewright-core = { path = "../basewright-core", features = ["test-hooks"] }
+# reads the PDFs Basewright writes back, to check them
+lopdf = { version = "0.42", default-features = false }

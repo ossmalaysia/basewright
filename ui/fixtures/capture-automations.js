@@ -1,6 +1,6 @@
 // Screenshot matrix for every state of Build > Automations (see docs/ui.md, "Changing it").
 // It answers the automation and record calls of the page itself, with made-up data, so nothing real is
-// read or changed. Paste into the Playwright MCP tool `browser_run_code_unsafe` with any Keelson server
+// read or changed. Paste into the Playwright MCP tool `browser_run_code_unsafe` with any Basewright server
 // running whose contract has the entities Mail, Customer, Contact and Deal, signed in once
 // as an owner (OWNER / PASSWORD below).
 // States: empty (no run failed), several (rules, some failed), after-again (Run again pressed on one),
@@ -10,7 +10,7 @@ globalThis.captureAutomations = async (page) => {
   const OUT = ''; // set to a folder of your own for the screenshots (it must exist)
   if (!OUT) throw new Error('Set OUT to a folder for the screenshots first');
   const BASE = 'http://127.0.0.1:18471/';
-  const OWNER = 'boss', PASSWORD = 'paste the password you gave `keelson user add`';
+  const OWNER = 'boss', PASSWORD = 'paste the password you gave `basewright user add`';
   const log = [];
   const wait = (ms) => page.waitForTimeout(ms || 500);
   page.on('dialog', d => { log.push('native ' + d.type() + ': ' + d.message()); d.dismiss(); });

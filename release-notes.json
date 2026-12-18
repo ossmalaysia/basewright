@@ -1,5 +1,13 @@
 {
-  "$comment": "The one source of Keelson's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+  "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+  "next": {
+    "summary": "Keelson is now Basewright.",
+    "changes": [
+      "Use the `basewright` command and `BASEWRIGHT_` environment variables. If a new variable is unset, the corresponding `KEELSON_` variable still works.",
+      "New installs use `basewright.db`. If that file is missing and the same data folder contains `keelson.db`, Basewright opens the existing database in place.",
+      "New sign-ins set a `basewright_session` cookie. Your existing `keelson_session` cookie is still accepted, so you can stay signed in."
+    ]
+  },
   "releases": [
     {
       "version": "0.0.18",
