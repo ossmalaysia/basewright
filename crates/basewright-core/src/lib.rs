@@ -2666,7 +2666,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
 /// `?v=` on its URL in ui/index.html so browsers fetch the new one at once.
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     match path {
-        "/assets/icon.png" | "/favicon.ico" => Some(("image/png", include_bytes!("../../../ui/assets/icon.png"))),
+        "/assets/icon.png" | "/favicon.ico" | "/favicon.png" => Some(("image/png", include_bytes!("../../../ui/assets/icon.png"))),
         // the installed app's icons (pwa.rs)
         "/assets/icon-512.png" => Some(("image/png", include_bytes!("../../../ui/assets/icon-512.png"))),
         "/assets/icon-maskable-512.png" => Some(("image/png", include_bytes!("../../../ui/assets/icon-maskable-512.png"))),
