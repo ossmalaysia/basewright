@@ -11,7 +11,7 @@ pub(crate) use apps::discovery_label;
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-fn tool(name: &str, desc: &str, props: Value, required: &[&str], read_only: bool, destructive: bool) -> Value {
+pub(crate) fn tool(name: &str, desc: &str, props: Value, required: &[&str], read_only: bool, destructive: bool) -> Value {
     json!({
         "name": name,
         "description": desc,
@@ -179,6 +179,14 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
     t
 }
 
+fn available_tools(actor: &Actor, contract: &Value) -> Vec<Value> {
+    let mut listed = tools(actor, contract);
+    if crate::agents::current().is_none() {
+        listed.extend(crate::agents::training::tools(actor));
+    }
+    listed
+}
+
 /// An error of the core, as a tool error's text (the same shape as REST's `error`).
 fn api_err((_, code, message, field): crate::ApiErr) -> String {
     json!({"code": code, "message": message, "field": field}).to_string()
@@ -326,6 +334,9 @@ fn get_document(app: &App, actor: &Actor, a: &Value, pdf: bool) -> Result<Vec<Va
 }
 
 fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<WriteGate<'_>>) -> Result<Value, String> {
+    if let Some(out) = crate::agents::training::mcp(app, actor, name, a) {
+        return out.map_err(api_err);
+    }
     if name == "open_workspace" {
         return Ok(json!({"workspace":true,"message":"Basewright received the workspace request. The chat app handles display separately."}));
     }
@@ -743,7 +754,7 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
         // a digital employee sees the tools on its allowlist and its own (agents.rs)
         "tools/list" => ok(json!({ "tools": match &employee {
             Some(cur) => crate::agents::mcp_tools(&app.contract, &app.db, cur, tools(actor, &app.contract)),
-            None => tools(actor, &app.contract),
+            None => available_tools(actor, &app.contract),
         } })),
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
@@ -771,7 +782,7 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
                     };
                 }
             }
-            if !tools(actor, &app.contract).iter().any(|t| t["name"] == name) {
+            if !available_tools(actor, &app.contract).iter().any(|t| t["name"] == name) {
                 return err(-32602, &format!("unknown tool `{}`", name));
             }
             if let Some(cur) = &employee {

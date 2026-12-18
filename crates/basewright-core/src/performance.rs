@@ -260,7 +260,9 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
             | "list_automations" | "list_automation_runs" | "list_tests" | "get_test" | "run_tests" | "remote_access_status"
             | "connector_restart_jobs" | "backup_now" | "list_people" | "retry_automation_run" | "run_automation_on_existing"
             | "save_test" | "delete_test" | "try_automation" | "draft_test_from_trial" | "pause_automation"
-            | "calendar_status" | "calendar_events" | "calendar_preview" | "calendar_choices" | "calendar_set" | "calendar_remove" => {
+            | "calendar_status" | "calendar_events" | "calendar_preview" | "calendar_choices" | "calendar_set" | "calendar_remove"
+            | "training_cases" | "training_case" | "save_training_case" | "delete_training_case" | "training_case_from_record"
+            | "run_training" | "stop_training" | "training_runs" | "training_run" | "training_judge" | "teach_employee" => {
                 Some(Label::new(format!("MCP {name}"), "mcp", None))
             }
             _ => Some(Label::new("MCP other", "mcp", None)),

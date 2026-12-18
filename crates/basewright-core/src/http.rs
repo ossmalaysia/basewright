@@ -269,6 +269,8 @@ impl Server {
     }
 
     fn handle_request(&mut self, req: &Request, accept: Option<AcceptStream<'_>>, message: Option<&Value>, write_gate: Option<WriteGate<'_>>) -> Response {
+        crate::agents::clear_current();
+        if let Some(response) = crate::agents::training::http(req) { return response; }
         let (ip, reliable) = client_ip(req, self.trust_proxy);
         crate::set_client_ip(ip, reliable);
         crate::remote_access::set_host(self.remote_access.clone());
@@ -524,7 +526,6 @@ impl Server {
             }
         } else if req.path == "/mcp" || req.path.starts_with("/api/") {
             // A bearer credential (OAuth token or API key) wins; otherwise the browser session.
-            crate::agents::clear_current();
             let actor = match bearer.as_deref() {
                 Some(b) => auth::bearer_actor(&self.app.db, b).ok_or(()),
                 None if self.dev && local && session_actor.is_none() && !screen_report => Ok(auth::dev_actor()),

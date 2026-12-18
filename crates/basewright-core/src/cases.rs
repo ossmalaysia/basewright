@@ -42,7 +42,7 @@ pub fn available() -> bool {
     SCRATCH.get().is_some()
 }
 
-fn scratch() -> Result<Db, String> {
+pub(crate) fn scratch() -> Result<Db, String> {
     let f = SCRATCH.get().ok_or("contract tests need a scratch database, which this server cannot make (run them with `basewright test`)")?;
     let db = f()?;
     // never a database with anything in it: a case starts from nothing
@@ -119,30 +119,7 @@ pub fn check(contract: &Value, case: &Value) -> Vec<String> {
             errs.push("clock: a date and time with a zone, e.g. 2026-12-04T09:00:00+08:00".into());
         }
     }
-    let mut ids: Vec<String> = vec![];
-    for (ent, rows) in o.get("given").and_then(|g| g.as_object()).into_iter().flatten() {
-        let Some(edef) = entity(contract, ent) else {
-            errs.push(format!("given: `{}` is not an entity", ent));
-            continue;
-        };
-        let Some(rows) = rows.as_array() else {
-            errs.push(format!("given.{}: a list of records, e.g. [{{ id: c1, name: Example }}]", ent));
-            continue;
-        };
-        for r in rows {
-            for (f, _) in r.as_object().into_iter().flatten() {
-                if f != "id" && edef.pointer(&format!("/fields/{}", f)).is_none() {
-                    errs.push(format!("given.{}: `{}` is not a field of {}", ent, f, ent));
-                }
-            }
-            if let Some(id) = r.get("id").map(text) {
-                ids.push(id);
-            }
-        }
-    }
-    if o.get("given").is_some_and(|g| !g.is_object()) {
-        errs.push("given: records by entity, e.g. { Customer: [{ id: c1, name: Example }] }".into());
-    }
+    let mut ids = check_given(contract, o.get("given"), &mut errs);
     let acts = actions(case);
     if acts.is_empty() {
         errs.push("when: an action (create, update, delete, move, run, view or merge), or a list of them".into());
@@ -231,6 +208,39 @@ pub fn check(contract: &Value, case: &Value) -> Vec<String> {
         errs.push("expect: what must be true afterwards, e.g. { Mail: { filing: FILED } }".into());
         return errs;
     };
+    check_expect(contract, exp, &ids, &mut errs);
+    errs
+}
+
+pub(crate) fn check_given(contract: &Value, given: Option<&Value>, errs: &mut Vec<String>) -> Vec<String> {
+    let mut ids: Vec<String> = vec![];
+    for (ent, rows) in given.and_then(|g| g.as_object()).into_iter().flatten() {
+        let Some(edef) = entity(contract, ent) else {
+            errs.push(format!("given: `{}` is not an entity", ent));
+            continue;
+        };
+        let Some(rows) = rows.as_array() else {
+            errs.push(format!("given.{}: a list of records, e.g. [{{ id: c1, name: Example }}]", ent));
+            continue;
+        };
+        for r in rows {
+            for (f, _) in r.as_object().into_iter().flatten() {
+                if f != "id" && edef.pointer(&format!("/fields/{}", f)).is_none() {
+                    errs.push(format!("given.{}: `{}` is not a field of {}", ent, f, ent));
+                }
+            }
+            if let Some(id) = r.get("id").map(text) {
+                ids.push(id);
+            }
+        }
+    }
+    if given.is_some_and(|g| !g.is_object()) {
+        errs.push("given: records by entity, e.g. { Customer: [{ id: c1, name: Example }] }".into());
+    }
+    ids
+}
+
+pub(crate) fn check_expect(contract: &Value, exp: &Map<String, Value>, ids: &[String], errs: &mut Vec<String>) {
     for (k, v) in exp {
         match k.as_str() {
             "refused" if !v.is_string() => errs.push("expect.refused: the code of the refusal, e.g. forbidden".into()),
@@ -261,7 +271,6 @@ pub fn check(contract: &Value, case: &Value) -> Vec<String> {
             k => errs.push(format!("expect: `{}` is neither an entity, a record of the case (an `id` in given, a `name` on a create) nor count, refused, notified or failed_runs", k)),
         }
     }
-    errs
 }
 
 fn actor_error(contract: &Value, a: &Value) -> Option<String> {
@@ -295,7 +304,7 @@ fn millis(s: &str) -> Option<u64> {
 }
 
 /// Puts back what a case changes on this thread: the time, the clock, the audit context, the file store.
-struct Restore {
+pub(crate) struct Restore {
     time: Option<u64>,
     clock: Option<basewright_engine::Clock>,
     ctx: (String, String),
@@ -303,7 +312,7 @@ struct Restore {
 }
 
 impl Restore {
-    fn new() -> Restore {
+    pub(crate) fn new() -> Restore {
         Restore { time: crate::fixed_time(), clock: basewright_engine::clock(), ctx: crate::ctx(), store: crate::documents::current_store() }
     }
 }
@@ -382,8 +391,8 @@ fn run_case(contract: &Value, case: &Value) -> Value {
     }
 }
 
-struct Case<'a> {
-    app: App,
+pub(crate) struct Case<'a> {
+    pub(crate) app: App,
     case: &'a Value,
     /// The case's names for records (ids in given, `name:` on a create) and their real ids.
     names: Vec<(String, String)>,
@@ -393,7 +402,7 @@ struct Case<'a> {
 }
 
 impl<'a> Case<'a> {
-    fn new(db: Db, contract: &Value, case: &'a Value) -> Result<Case<'a>, String> {
+    pub(crate) fn new(db: Db, contract: &Value, case: &'a Value) -> Result<Case<'a>, String> {
         crate::auth::ensure(&db)?;
         crate::users::ensure(&db)?;
         if contract["entities"].as_object().is_some_and(|e| e.values().any(crate::users::suspension::enabled)) {
@@ -514,7 +523,12 @@ impl<'a> Case<'a> {
     }
 
     /// `given`, loaded as an import loads records: as written, no rules run; then the kept computed values.
-    fn load_given(&mut self, contract: &Value) -> Result<(), String> {
+    pub(crate) fn load_given(&mut self, contract: &Value) -> Result<(), String> {
+        self.insert_given()?;
+        self.refresh_given(contract)
+    }
+
+    pub(crate) fn insert_given(&mut self) -> Result<(), String> {
         let t = crate::now();
         for (ent, rows) in self.case.get("given").and_then(|g| g.as_object()).into_iter().flatten() {
             for (i, r) in rows.as_array().into_iter().flatten().enumerate() {
@@ -527,6 +541,10 @@ impl<'a> Case<'a> {
                 self.names.push((id.clone(), id));
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn refresh_given(&self, contract: &Value) -> Result<(), String> {
         crate::refresh_stored(&self.app.db, contract);
         // kept totals over the records `given` loaded around the rules
         let ents: Vec<&str> = contract.get("entities").and_then(|e| e.as_object()).map(|e| e.keys().map(String::as_str).collect()).unwrap_or_default();
@@ -607,7 +625,7 @@ impl<'a> Case<'a> {
     }
 
     /// Every automation the case set off, and those they set off, run to the end.
-    fn drain(&self) {
+    pub(crate) fn drain(&self) {
         for _ in 0..200 {
             let s = crate::automations::run_due(&self.app, 100, 60_000);
             if s.ran == 0 || !s.more {
@@ -627,8 +645,17 @@ impl<'a> Case<'a> {
     }
 
     fn expect(&self, contract: &Value, refused: Option<&Value>, runs: &[Value]) -> Vec<String> {
-        let mut out = vec![];
         let exp = self.case.get("expect").and_then(|e| e.as_object()).cloned().unwrap_or_default();
+        self.evaluate(contract, &exp, refused, Some(runs))
+    }
+
+    pub(crate) fn practice_expect(&mut self, exp: &Map<String, Value>, acted: &Map<String, Value>) -> Vec<String> {
+        self.acted.clone_from(acted);
+        self.evaluate(&self.app.contract, exp, None, None)
+    }
+
+    fn evaluate(&self, contract: &Value, exp: &Map<String, Value>, refused: Option<&Value>, runs: Option<&[Value]>) -> Vec<String> {
+        let mut out = vec![];
         match (exp.get("refused").and_then(|r| r.as_str()), refused) {
             (Some(want), Some(got)) if got["code"] == json!(want) => {}
             (Some(want), Some(got)) => out.push(format!("it should have been refused with `{}`, but was refused with `{}`: {}", want, got["code"].as_str().unwrap_or("?"), got["message"].as_str().unwrap_or(""))),
@@ -642,15 +669,17 @@ impl<'a> Case<'a> {
                 Some(got) => compare_view(got, &self.real(want), "view", &mut out),
             }
         }
-        let may_fail = list(exp.get("failed_runs"));
-        for r in runs.iter().filter(|r| r["status"] == "failed") {
-            let a = r["automation"].as_str().unwrap_or("");
-            if !may_fail.iter().any(|m| m == a) {
-                out.push(format!("the automation {} failed on {} {}: {}", a, r["entity"].as_str().unwrap_or(""), r["record_id"].as_str().unwrap_or(""), r["error"].as_str().unwrap_or("")));
+        if let Some(runs) = runs {
+            let may_fail = list(exp.get("failed_runs"));
+            for r in runs.iter().filter(|r| r["status"] == "failed") {
+                let a = r["automation"].as_str().unwrap_or("");
+                if !may_fail.iter().any(|m| m == a) {
+                    out.push(format!("the automation {} failed on {} {}: {}", a, r["entity"].as_str().unwrap_or(""), r["record_id"].as_str().unwrap_or(""), r["error"].as_str().unwrap_or("")));
+                }
             }
-        }
-        for want in may_fail.iter().filter(|m| !runs.iter().any(|r| r["status"] == "failed" && r["automation"] == json!(m))) {
-            out.push(format!("the automation {} should have failed, but did not", want));
+            for want in may_fail.iter().filter(|m| !runs.iter().any(|r| r["status"] == "failed" && r["automation"] == json!(m))) {
+                out.push(format!("the automation {} should have failed, but did not", want));
+            }
         }
         for n in list(exp.get("notified")) {
             let people: Vec<String> = if contract.pointer(&format!("/roles/{}", n)).is_some() {

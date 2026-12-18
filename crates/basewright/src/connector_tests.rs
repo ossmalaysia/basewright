@@ -675,8 +675,15 @@ fn errors_for(entities: &str) -> String {
 fn the_contract_checks_source_and_from() {
     let ok = "  Item:\n    source: { connector: test.items }\n    fields:\n      title: { type: text, required: true, from: title }\n";
     assert_eq!(errors_for(ok), "");
+    let unknown = errors_for("  Item:\n    source: { connector: nowhere.mail }\n    fields:\n      title: { type: text }\n");
+    let listed = unknown
+        .lines()
+        .find_map(|line| line.strip_prefix("Item.source.connector: `nowhere.mail` is not a connector this build has (it has: ")?.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("missing unknown connector error in: {}", unknown));
+    for name in ["microsoft365.mail", "test.items"] {
+        assert!(listed.split(", ").any(|connector| connector == name), "missing {} in: {}", name, listed);
+    }
     let cases = [
-        ("    source: { connector: nowhere.mail }\n    fields:\n      title: { type: text }\n", "Item.source.connector: `nowhere.mail` is not a connector this build has (it has: microsoft365.mail, test.items)"),
         ("    source: test.items\n    fields:\n      title: { type: text }\n", "Item.source: must be a map naming its connector"),
         ("    source: { connector: test.items, colour: red }\n    fields:\n      title: { type: text }\n", "Item.source: `colour` is not an option of test.items"),
         ("    fields:\n      title: { type: text, from: title }\n", "Item.title: `from` takes a value from the entity's connector, but Item has no `source`"),

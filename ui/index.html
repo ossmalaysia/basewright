@@ -74,9 +74,11 @@ try {
  --z-base:0;--z-sticky:10;--z-popover:20;--z-drawer-backdrop:35;--z-drawer:40;--z-dialog:50;--z-dialog-nested:60;--z-palette:65;--z-signin:70;--z-banner:80;--z-toast:90;
  --side-w:220px;--rail-w:56px;--topbar-h:48px;--drawer-w:min(280px,85vw);
  --size-table-offset:200px;--size-table-min:120px;--size-markdown-editor:24rem;
- --measure-form:440px;--measure-text:860px;--measure-page:1100px;--measure-dialog-wide:960px;--measure-palette:640px;
+ --measure-form:440px;--measure-text:860px;--measure-page:1100px;--measure-dialog-wide:960px;--measure-palette:640px;--measure-training-picker:720px;
  --measure-confirm:400px;--measure-menu:180px;--measure-panel:400px;--measure-toast:480px;--measure-picker:320px;--measure-cell:280px;--measure-field:260px;--measure-read:200px;--measure-search:280px;
  --measure-record-details:760px;--measure-record-column-min:340px;--measure-record-details-max:640px;--measure-property-label:140px;
+ --measure-training-score:8rem;--measure-training-trend:80px;--measure-training-status:9rem;
+ --measure-training-score-percent:19%;--measure-training-trend-percent:16%;--measure-training-status-percent:20%;--measure-training-actions:28%;
  /* component sizes (section 3 names these; never write the number) */
  --size-card-image:84px;--size-dot:6px;--size-check:18px;--size-counter:18px;--size-chip-h:22px;--size-avatar-sm:20px;--size-avatar-md:28px;--size-rail-tile:28px;
  --size-toggle-w:36px;--size-toggle-h:20px;--size-spinner:16px;--size-handle-w:36px;--size-handle-h:4px;--size-list-item:60px;
@@ -185,7 +187,7 @@ try {
 .input[data-ui]::placeholder{color:var(--color-text-muted)}.input[aria-invalid=true]{border-color:var(--color-danger-text)}.input[data-ui]:disabled{background:var(--color-surface-sunken);color:var(--color-text-disabled);cursor:not-allowed;opacity:1}.input[data-ui]:read-only:not(select){background:var(--color-surface-sunken)}.input[type=search]::-webkit-search-cancel-button{display:none}
 .input[data-ui]:focus-visible{outline:var(--focus-w) solid var(--color-focus);outline-offset:calc(-1*var(--focus-w));border-color:var(--color-focus)}
 .input.textarea{height:auto;max-width:100%;min-height:calc(var(--text-md)*var(--leading-normal)*3 + 2*var(--space-2));padding:var(--space-2) var(--control-pad-x);resize:vertical}.input.textarea-code{font:var(--text-sm)/var(--leading-relaxed) var(--mono);height:52vh;max-width:var(--measure-text)}
-.select-wrap{display:block;position:relative}.model-pick>.icon{pointer-events:auto;cursor:pointer}.model-pick>.model-input{padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2))}.input.select{appearance:none;padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2));cursor:pointer;text-overflow:ellipsis}.input.select:disabled{cursor:not-allowed}.select-wrap>.icon{position:absolute;right:var(--space-3);top:50%;transform:translateY(-50%);pointer-events:none;color:var(--color-text-muted)}
+.select-wrap{display:block;position:relative}.model-options .btn{width:100%;justify-content:start}.input.select{appearance:none;padding-right:calc(var(--space-3) + var(--icon-md) + var(--space-2));cursor:pointer;text-overflow:ellipsis}.input.select:disabled{cursor:not-allowed}.select-wrap>.icon{position:absolute;right:var(--space-3);top:50%;transform:translateY(-50%);pointer-events:none;color:var(--color-text-muted)}
 @media (hover:hover){.input.select:hover:not(:disabled):not(:focus-visible){border-color:var(--color-text-muted)}}
 .check-label,.toggle-label{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-md);cursor:pointer}.check[data-ui]{width:var(--size-check);height:var(--size-check);min-height:0;padding:0;margin:0;accent-color:var(--color-accent)}
 .toggle[data-ui]{width:var(--size-toggle-w);height:var(--size-toggle-h);min-height:0;padding:var(--border-w);border:0;border-radius:var(--radius-full);background:var(--color-border-input);flex:none}.toggle::before{content:'';display:block;width:calc(var(--size-toggle-h) - 2*var(--border-w));height:calc(var(--size-toggle-h) - 2*var(--border-w));background:var(--color-surface);border-radius:var(--radius-full);box-shadow:var(--shadow-1);transition:transform var(--dur-fast) var(--ease-out)}.toggle[aria-checked=true]{background:var(--color-accent)}.toggle[aria-checked=true]::before{transform:translateX(calc(var(--size-toggle-w) - var(--size-toggle-h)))}
@@ -303,6 +305,76 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 /* Read list: labels above values, with contract sections. */
 .run-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .emp-tabs{margin:0 0 var(--space-4)}.emp-chat{display:flex;flex-direction:column;gap:var(--space-3);max-height:60vh;overflow:auto;margin:0 0 var(--space-4)}.emp-msg{max-width:min(46rem,85%);padding:var(--space-2) var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);align-self:flex-start}.emp-msg-mine{align-self:flex-end;background:var(--color-surface-sunken)}.emp-msg-who{font-size:var(--text-sm);color:var(--color-text-muted)}.emp-chat-form{display:flex;flex-direction:column;gap:var(--space-2)}
+
+.training-layout{display:grid;gap:var(--space-4);min-width:0}
+.training-layout .card{min-width:0;overflow-wrap:anywhere}
+.training-stats{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4)}
+.training-stats>.read-list{flex:1 1 19rem;min-width:0;margin:0;gap:var(--space-2) var(--space-3)}
+.training-trend{max-width:100%;color:var(--color-text-muted)}
+.training-trend p,.training-check p{margin:0}
+.training-spark{display:block;max-width:100%;color:var(--color-accent)}
+.training-marker{stroke:var(--color-text-muted);stroke-dasharray:2 2}
+.training-controls{min-width:0;max-width:100%;margin-inline-start:auto}
+.training-controls>.toolbar-actions,.training-case>.toolbar-actions{min-width:0;flex-wrap:wrap;justify-content:flex-end}
+.training-controls .btn,.training-case .btn{min-width:0;max-width:100%;height:auto;white-space:normal}
+.training-result-section,.training-steps{margin-block-start:var(--space-3)}
+.training-stats~.field-hint{margin-block-start:var(--space-2)}
+.training-lock{display:flex;align-items:baseline;gap:var(--space-2);margin:var(--space-2) 0 0;color:var(--color-text-muted)}
+.training-lock .icon{flex:none}
+.training-records{margin:0;padding-inline-start:var(--space-4);overflow-wrap:anywhere}
+.training-starting-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-1)}
+.training-layout details>summary,.training-editor-row summary{cursor:pointer}
+.training-editor-row{display:grid;gap:var(--space-2);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);padding:var(--space-3);min-width:0}
+.training-result-section{display:grid;gap:var(--space-2)}
+.training-result-section h4{margin:0}
+.training-check{display:flex;align-items:start;gap:var(--space-2);margin-block:var(--space-1)}
+.training-check>.chip{flex:none}
+.training-check>div,.training-prose{min-width:0;overflow-wrap:anywhere}
+.training-prose{white-space:pre-wrap}
+.training-cases{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);margin:0;padding:0;list-style:none}
+.training-case{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(var(--measure-training-score),var(--measure-training-score-percent))) minmax(0,min(var(--measure-training-trend),var(--measure-training-trend-percent))) minmax(0,min(var(--measure-training-status),var(--measure-training-status-percent))) fit-content(var(--measure-training-actions));grid-template-areas:"case score trend status actions";align-items:center;gap:var(--space-2) var(--space-3);min-width:0;overflow-wrap:anywhere;padding:var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md)}
+.training-case[aria-current=true]{background:var(--color-selected)}
+.training-case>*{min-width:0}
+.training-case-copy{grid-area:case}
+.training-case .training-case-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;min-height:0;overflow:hidden;white-space:normal;font-weight:var(--weight-semibold)}
+.training-case-meta{display:block;font-size:var(--text-sm);color:var(--color-text-muted)}
+.training-case-score{grid-area:score;display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-2)}
+.training-case-number{font-size:var(--text-xl);font-variant-numeric:tabular-nums;line-height:var(--leading-tight)}
+.training-case-number>.training-case-meta{display:inline;font-weight:var(--weight-regular)}
+.training-case-trend{grid-area:trend}
+.training-run-time{grid-area:status;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2)}
+.training-case .chip{max-width:100%;height:auto;min-height:var(--size-chip-h);white-space:normal}
+.training-case .chip-dot{flex:none}
+.training-case>.toolbar-actions{grid-area:actions}
+.dialog.training-picker{width:min(var(--measure-training-picker),calc(100% - 2*var(--space-4)));height:88dvh;border-radius:var(--radius-lg);gap:var(--space-3)}
+.training-picker>.dialog-body{display:flex;flex-direction:column;gap:var(--space-2);overflow:clip}
+.training-picker>.dialog-body>.banner{margin:0}
+.training-picker-fields{display:flex;align-items:end;gap:var(--space-3)}
+.training-picker-fields>.field{flex:1;min-width:0}
+.training-picker-fields>.field:first-child{flex:2}
+.training-picker-results{flex:1;min-height:0;margin:0;overflow:auto;overscroll-behavior:contain}
+.training-picker-options{list-style:none;margin:0;padding:0}
+.training-picker-options .list-item{cursor:pointer}
+.training-picker-options .list-item:has(:checked){background:var(--color-selected);box-shadow:inset var(--focus-w) 0 var(--color-focus)}
+.training-picker-page{padding:var(--space-3)}
+.training-picker-page:has(>[hidden]):has(>:empty){display:none}
+@media(max-width:768px){
+ .training-case{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"score trend" "case case" "status actions"}
+ .training-case-trend{justify-self:end;max-width:100%}
+ .training-run-time,.training-case>.toolbar-actions{flex-wrap:nowrap}
+ .training-run-time>*{min-width:0}
+ .training-case .btn{min-height:var(--tap)}
+}
+@media(max-width:600px){
+ .emp-tabs .segmented{flex-wrap:wrap}
+ .training-stats>.read-list{flex-basis:100%}
+ .training-controls{margin-inline-start:0}
+ .training-controls>.toolbar-actions{justify-content:flex-start}
+ .training-controls .btn{min-height:var(--tap)}
+ .dialog.training-picker{width:100%;height:100dvh;max-height:100dvh;border-radius:0;padding-bottom:calc(var(--space-4) + env(safe-area-inset-bottom))}
+ .training-picker>.dialog-footer{flex-direction:row}
+ .training-picker>.dialog-footer>.btn{width:auto;flex:1}
+}
 .skill-filters,.skill-chips,.emp-account-preview{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
 .skill-filters .segmented{max-width:100%;flex-wrap:wrap}.skill-filters .btn,.skill-chips .btn{height:auto;white-space:normal;overflow-wrap:anywhere}
 .skill-chips .chip[data-ui]{max-width:100%;height:auto;min-height:var(--size-chip-h);white-space:normal;overflow-wrap:anywhere;flex-wrap:wrap}.skill-chips .btn-icon{flex:none}
@@ -1391,7 +1463,7 @@ addEventListener('hashchange',async()=>{if(!meta)return;const target=location.ha
 async function route(continueOpening=false){
  if(!meta)return;
  const at=performance.now(),hash=location.hash;
- lastHash=hash;liveScreen();for(const id of ['ov','cal-day-sheet','calendars-choice','calendars-preview','record-field-sheet','export-dialog'])overlays.find(d=>d.el.id===id)?.close();
+ lastHash=hash;liveScreen();for(const id of ['ov','cal-day-sheet','calendars-choice','calendars-preview','record-field-sheet','export-dialog','training-picker'])overlays.find(d=>d.el.id===id)?.close();
  const m=/^#\/([^/?]+)(?:\/([^?]+))?(?:\?(.*))?$/.exec(location.hash)||[];
  let n=m[1]&&decodeURIComponent(m[1]);const id=m[2]&&decodeURIComponent(m[2]),q=new URLSearchParams(m[3]||'');
  if(!n){n=firstEntity();if(n){history.replaceState(null,'','#/'+n);lastHash=location.hash}}
@@ -7031,13 +7103,19 @@ function empKnownModels(mode,kind){
 function empNoAutofill(input){
  for(const attr of ['data-1p-ignore','data-lpignore','data-bwignore'])input.setAttribute(attr,'true');
  input.setAttribute('data-form-type','other')}
-function empModel(value,{suggestions=true,showDefault=false}={}){
+function empModel(value,{showDefault=false}={}){
  const control=ui.input({value:value??'',autocomplete:'off'});
  control.setAttribute('autocomplete','off');empNoAutofill(control);
- control.className=(control.className||'input')+' model-input';
- const chev=ui.icon('chevron-down');
- const wrap=ui.el('span','select-wrap model-pick',[control,chev]);
- chev.onclick=()=>{control.focus();try{control.showPicker()}catch{}};
+ const browse=ui.el('button','btn btn-ghost btn-md btn-icon',ui.icon('chevron-down'),{
+  type:'button','aria-label':uiText('Choose a model'),title:uiText('Choose a model')});
+ const options=ui.el('ul','ref-list model-options',[],{hidden:''});
+ const wrap=ui.el('div','ref-picker',[control,browse,options]);
+ const toggle=show=>{options.hidden=!show;browse.setAttribute('aria-expanded',String(show))};
+ browse.onclick=()=>toggle(options.hidden);
+ wrap.onfocusout=e=>{if(!wrap.contains(e.relatedTarget))toggle(false)};
+ wrap.onkeydown=e=>{
+  if(e.key==='Escape'&&!options.hidden){e.stopPropagation();toggle(false);browse.focus()}
+ };
  const defaultHint=showDefault?ui.el('span',''):null;
  const status=ui.el('span','',[],{role:'status'});
  const field=ui.field({label:uiText('Model'),hint:[uiText('Pick from the list or type a model id'),defaultHint,status],control:{el:wrap,control}});
@@ -7050,15 +7128,23 @@ function empModel(value,{suggestions=true,showDefault=false}={}){
  };
  if(defaultHint){control.oninput=paintDefault;paintDefault()}
  const list=ui.el('datalist','',[],{id:control.id+'-models'});
+ options.id=control.id+'-model-options';browse.setAttribute('aria-controls',options.id);toggle(false);
  control.setAttribute('list',list.id);field.el.append(list);
  let revision=0,known=[],fetched=[];
  const paintModels=()=>{
-  const seen=new Set(),options=[];
+  const seen=new Set(),suggestions=[],choices=[];
   for(const m of [...fetched,...known.map(id=>({id,label:id}))]){
    if(seen.has(m.id))continue;
-   seen.add(m.id);options.push(ui.el('option','',m.label,{value:m.id}));
+   seen.add(m.id);suggestions.push(ui.el('option','',m.label,{value:m.id}));
+   const choice=ui.el('button','btn btn-ghost btn-sm',m.label,{type:'button'});
+   choice.onclick=()=>{
+    control.value=m.id;paintDefault();toggle(false);control.focus();
+   };
+   choices.push(ui.el('li','',choice));
   }
-  list.replaceChildren(...options);
+  list.replaceChildren(...suggestions);options.replaceChildren(...choices);
+  browse.disabled=!choices.length;
+  if(!choices.length)toggle(false);
  };
  field.known=ids=>{known=ids;paintModels()};
  field.load=async provider=>{
@@ -7075,6 +7161,10 @@ function empModel(value,{suggestions=true,showDefault=false}={}){
   defaultModel=result?.default;paintDefault();
  };
  return field}
+function empLoadModel(field,provider){
+ field.known(empKnownModels(provider?.mode,provider?.kind));
+ return field.load(provider?.name);
+}
 function providerDialog(o,old){
  const name=old?empText('Name',old.name,{hint:'The name cannot be changed.'}):empText('Name','',{required:true,hint:'A short name such as main or local. It cannot be changed later.'});
  if(old)name.control.readOnly=true;
@@ -7082,7 +7172,7 @@ function providerDialog(o,old){
  if(old)title.control.placeholder=old.name;
  const kind=empPick('Service',Object.entries(EMP_KIND),old?.kind||'anthropic',{hint:'OpenAI-compatible covers OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others that speak the same API.'});
  const base=empText('Address',old?.base_url,{placeholder:'https://',hint:'Leave empty for the service’s own address. Use https, or http only for a model on this server or your private network.'});
- const model=empModel(old?.model,{suggestions:!!old,showDefault:!!old});
+ const model=empModel(old?.model,{showDefault:!!old});
  if(old)model.load(old.name);
  const key=empText('API key','',{type:'password',hint:old?.has_key?'A key is saved. Leave empty to keep it.':'Kept on this server in a private file. It is never shown again.'});
  key.control.autocomplete='new-password';empNoAutofill(key.control);
@@ -7120,7 +7210,7 @@ function employeeDialog(o,old){
  const manager=empPick('Manager',o.people.map(n=>[n,n]),old?.manager||me.actor,{hint:'The person it asks when unsure, and who reviews its work.'});
  const provider=empPick('Model provider',o.providers.map(p=>[p.name,(p.title||p.name)+' · '+EMP_MODE[p.mode]]),old?.provider||o.providers[0]?.name);
  const model=empModel(old?.model,{showDefault:true});
- provider.control.onchange=()=>{const p=o.providers.find(x=>x.name===provider.control.value);model.known(empKnownModels(p?.mode,p?.kind));return model.load(provider.control.value)};provider.control.onchange();
+ provider.control.onchange=()=>empLoadModel(model,o.providers.find(p=>p.name===provider.control.value));provider.control.onchange();
  const roles=empChecks('Roles',o.roles.map(r=>r.name),old?.roles||[],'It can do only what these roles allow, like any person with them.',n=>o.roles.find(r=>r.name===n)?.title||n);
  const instructions=empText('Instructions',old?.instructions,{rows:5,hint:'What the job is and how you want it done.'});
  const mustAsk=empText('Always ask first',old?.must_ask,{rows:2,hint:'Things it must ask its manager about before doing, such as giving a discount.'});
@@ -7204,10 +7294,27 @@ function employeeSkillsCard(o){
  return ui.card({title:uiText('Skills'),actions:skillAt?[ui.button({label:uiText('Add skill'),size:'sm',icon:'plus',href:skillAt+'/new'})]:[],body:[skillAt?filters:null,table.el,paging]});
 }
 
+function trainingJudge(o,again){
+ const j=o.training_judge;
+ const edit=ui.button({label:j?'Edit':'Set judge',size:'sm',disabled:!o.providers.some(p=>p.enabled),onClick:async()=>{
+  const options=o.providers.filter(p=>p.enabled||p.name===j?.provider);
+  const provider=empPick('Provider',options.map(p=>[p.name,p.title||p.name]),j?.provider||options[0]?.name);
+  const model=empModel(j?.model);
+  const load=()=>empLoadModel(model,options.find(p=>p.name===provider.control.value));
+  provider.control.onchange=load;load();
+  if(await empForm({title:'Training judge',fields:[provider,model],save:()=>api('PUT','/agents/training-judge',{provider:provider.control.value,model:model.control.value})}))again();
+ }});
+ const clear=j?ui.button({label:'Clear',size:'sm',kind:'ghost',onClick:async()=>{
+  try{await api('PUT','/agents/training-judge',{provider:'',model:''});again()}catch(e){ui.toast(e.message,{tone:'danger'})}
+ }}):null;
+ return ui.card({title:uiText('Training judge'),actions:[edit,clear].filter(Boolean),
+  body:j?empFacts([['Provider',j.provider],['Model',j.model]]):ui.el('p','field-hint',uiText('Set a judge to score the rubric'))});
+}
+
 async function employeesPage(id){
  const p=screen;
  if(!canSeeEmployees()){main.replaceChildren(ui.empty({title:uiText('Digital employees'),text:uiText('Your access does not include digital employees.')}));return}
- if(id){const[name,run]=id.split('/');return run&&!['chat','memory'].includes(run)?employeeRunPage(p,name,run):employeePage(p,name,run||'overview')}
+ if(id){const[name,run,caseId,practiceId]=id.split('/');return run&&!['chat','memory','training'].includes(run)?employeeRunPage(p,name,run):employeePage(p,name,run||'overview',caseId,practiceId)}
  const o=await api('GET','/agents');if(!p.active())return;
  const again=()=>{if(p.active())employeesPage()},admin=o.admin,titles=Object.fromEntries(o.employees.map(e=>[e.name,e.title]));
  const add=admin?ui.button({label:'Add employee',kind:'primary',icon:'plus',disabled:!o.available||!o.providers.length,onClick:async()=>{const made=await employeeDialog(o);if(made)go(empHref(made.name))}}):null;
@@ -7236,15 +7343,16 @@ async function employeesPage(id){
      return empActions([check,ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await providerDialog(o,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this model provider?'),message:r.title||r.name,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE','/agents/providers/'+encodeURIComponent(r.name));again()}catch(e){ui.toast(uiText(e.message),{tone:'danger'})}}})])}
     return r[c.key]||'—'}});
   parts.push(ui.card({title:uiText('Model providers'),actions:[ui.button({label:'Add provider',size:'sm',icon:'plus',disabled:!o.available,onClick:async()=>{if(await providerDialog(o))again()}})],body:providers.el}));
+  parts.push(trainingJudge(o,again));
   parts.push(employeeSkillsCard(o));
  }
  main.replaceChildren(...parts.filter(Boolean));
 }
 
-async function employeePage(p,name,tab='overview'){
+async function employeePage(p,name,tab='overview',caseId,practiceId){
  const base='/agents/employees/'+encodeURIComponent(name);
  const[a,o]=await Promise.all([api('GET',base),api('GET','/agents')]);if(!p.active())return;
- const again=()=>{if(p.active())employeePage(p,name,tab)},admin=o.admin,fail=e=>ui.toast(e.message,{tone:'danger'});
+ const again=()=>{if(p.active())employeePage(p,name,tab,caseId,practiceId)},admin=o.admin,fail=e=>ui.toast(e.message,{tone:'danger'});
  const hand=ui.button({label:'Hand over a task',kind:'primary',disabled:!a.enabled||!o.available,onClick:async()=>{
   const task=empText('What do you want done?','',{rows:5,required:true});
   const made=await empForm({title:uiText('Hand over a task'),saveLabel:'Hand over',fields:[task],save:()=>api('POST',base+'/runs',{task:task.control.value})});
@@ -7268,13 +7376,513 @@ async function employeePage(p,name,tab='overview'){
  const memory=ui.table({cardsOnPhone:true,columns:[['fact','What it remembers'],['source','From'],['created_at','When'],['actions','']].map(([key,title])=>({key,title:uiText(title)})),rows:a.memory,
   empty:ui.el('p','field-hint',uiText('Nothing yet. It remembers your answers and feedback, and what it notes itself. It reads all of this before each task.')),
   cell:(r,c)=>c.key==='fact'?[ui.el('b','',r.subject),': ',r.fact]:c.key==='source'?uiText(SOURCE[r.source]||r.source):c.key==='created_at'?ago(r.created_at):ui.button({label:'Forget',size:'sm',kind:'ghost',onClick:async()=>{try{await api('DELETE',base+'/memory/'+encodeURIComponent(r.id));again()}catch(e){fail(e)}}})});
- const teach=ui.button({label:'Teach it something',size:'sm',icon:'plus',onClick:async()=>{const subject=empText('About','',{placeholder:uiText('Quotes')}),fact=empText('What it should know','',{rows:3,required:true});
-  if(await empForm({title:'Teach it something',fields:[subject,fact],save:()=>api('POST',base+'/memory',{subject:subject.control.value.trim()||undefined,fact:fact.control.value})}))again()}});
- const tabs=ui.segmented({label:uiText('Employee'),options:[['overview',uiText('Overview')],['chat',uiText('Chat')],['memory',uiText('Memory')]],value:tab,onChange:v=>go(empHref(name)+(v==='overview'?'':'/'+v))});
+ const teach=ui.button({label:'Teach it something',size:'sm',icon:'plus',onClick:async()=>{if(await employeeTeach(name))again()}});
+ const tabs=ui.segmented({label:uiText('Employee'),options:[['overview',uiText('Overview')],['chat',uiText('Chat')],['memory',uiText('Memory')],['training',uiText('Training')]],value:tab,onChange:v=>go(empHref(name)+(v==='overview'?'':'/'+v))});
  const memoryCard=ui.card({title:uiText('Memory'),actions:[teach],body:memory.el});
- const body=tab==='chat'?[employeeChat(p,name,a)]:tab==='memory'?[memoryCard]:[employeeQuestionsCard(a.questions,{[name]:a.title},again),about,ui.card({title:uiText('Recent work'),body:runs.el}),jobsCard];
+ const training=tab==='training'?ui.el('div','training-layout',ui.skeleton({kind:'rows'})):null;
+ const body=training?[training]:tab==='chat'?[employeeChat(p,name,a)]:tab==='memory'?[memoryCard]:[employeeQuestionsCard(a.questions,{[name]:a.title},again),about,ui.card({title:uiText('Recent work'),body:runs.el}),jobsCard];
  main.replaceChildren(...[bar,ui.el('div','emp-tabs',tabs),...body].filter(Boolean));
+ if(training)await employeeTraining(p,name,a,training,caseId,practiceId).catch(e=>{
+  if(p.active())training.replaceChildren(ui.banner({tone:'danger',text:e.message}));
+ });
 }
+const trainingPath=name=>'/employees/'+encodeURIComponent(name)+'/cases';
+const trainingHref=(name,id,run)=>empHref(name,'training')+(id?'/'+encodeURIComponent(id):'')+(run?'/'+encodeURIComponent(run):'');
+const trainingMoney=n=>'$'+(Number(n)||0).toFixed(n>0&&n<0.01?4:2);
+const trainingEstimate=n=>n>0?uiText('about')+' '+(n<0.0001?'$'+n.toPrecision(2):trainingMoney(n)):uiText('cost unknown');
+const trainingSource=c=>c.source_record?[c.source_record.label,c.source_record.date&&day(c.source_record.date)].filter(Boolean).join(' · '):c.source||uiText('Written case');
+const trainingScore=r=>r?.score==null?'—':r.score+'/100';
+const trainingStatus=r=>r.status==='asked'?ui.chip({label:uiText('Asked its manager'),tone:'warning',dot:true}):empRunChip(r.status);
+function trainingChecks(r){
+ if(!r?.checks_total)return '—';
+ const n=r.checks_passed,t=r.checks_total;
+ return ui.chip({label:n+'/'+t,tone:n===t?'success':n?'warning':'danger',dot:true});
+}
+function trainingSpark(runs,large=false){
+ const points=runs.slice(-20);
+ if(!points.length)return ui.el('span','field-hint','—');
+ const w=large?220:80,h=large?44:24;
+ const make=(tag,attrs)=>{
+  const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [key,value] of Object.entries(attrs))el.setAttribute(key,value);
+  return el;
+ };
+ const svg=make('svg',{viewBox:'0 0 '+w+' '+h,width:w,height:h,class:'training-spark',role:'img','aria-label':uiText('Score trend')});
+ const setup=p=>JSON.stringify(p.setups||[p.provider,p.model,p.skills,p.setup_fingerprint]);
+ const xy=points.map((p,i)=>[points.length===1?w/2:5+i*(w-10)/(points.length-1),h-5-p.score*(h-10)/100]);
+ svg.append(make('polyline',{points:xy.map(p=>p.join(',')).join(' '),fill:'none',stroke:'currentColor','stroke-width':2}));
+ points.forEach((p,i)=>{
+  const changed=i>0&&setup(points[i-1])!==setup(p),[x,y]=xy[i];
+  if(changed)svg.append(make('line',{x1:x,x2:x,y1:2,y2:h-2,class:'training-marker'}));
+  const latest=!large&&i===points.length-1;
+  const dot=make('circle',{cx:x,cy:y,r:latest||changed?3.5:2.5,fill:'currentColor'});
+  if(latest){dot.setAttribute('stroke','var(--color-surface)');dot.setAttribute('stroke-width','2')}
+  const title=make('title',{});title.textContent=trainingScore(p)+(changed?' · '+uiText('Setup changed'):'');dot.append(title);svg.append(dot);
+ });
+ return svg;
+}
+function trainingFromRecord(name,overview){
+ const available=Object.keys(meta.entities).filter(e=>meta.entities[e].can?.read!==false);
+ const watching=(overview.source_entities||[]).filter(e=>available.includes(e));
+ const readable=watching.length?watching:available;
+ const initial=readable.find(e=>e.toLowerCase()==='mail')||readable[0];
+ if(!initial){ui.toast(uiText('No readable records are available.'),{tone:'warning'});return}
+ const entity=readable.length>1?empPick('Record type',readable.map(e=>[e,etitle(e)]),initial):null;
+ const entityName=()=>entity?.control.value||initial;
+ const search=ui.input({type:'search',placeholder:uiText('Search records'),autocomplete:'off'});
+ const searchField=ui.field({label:uiText('Search records'),hideLabel:true,control:search});
+ const options=ui.el('ul','training-picker-options',[],{role:'list','aria-label':uiText('Starting record')});
+ const status=ui.el('p','field-hint',[],{role:'status'}),more=ui.button({label:'Load more',onClick:()=>load(true)});
+ const results=ui.el('div','list training-picker-results',[options,ui.el('div','training-picker-page',[status,more])]);
+ let selected='',next=0,timer,onlyLinked=true;
+ const links=ui.toggle({label:uiText('Only linked records'),checked:onlyLinked,onChange:checked=>{onlyLinked=checked;reset()}});
+ const arrived=ui.checkbox({label:uiText('As it arrived'),checked:true});
+ const make=ui.button({label:'Make case',kind:'primary',disabled:true,onClick:async()=>{
+  error.clear();
+  await ui.busy(make,async()=>{
+   try{d.close(await api('POST',trainingPath(name)+'/from-record',{entity:entityName(),id:selected,as_arrived:arrived.control.checked}))}
+   catch(e){if(d.el.isConnected)error.set(e.message)}
+  });
+  make.disabled=!selected;
+ }});
+ const cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)});
+ const d=ui.dialog({id:'training-picker',title:uiText('From a past email'),size:'lg',initialFocus:search,
+  body:[ui.el('div','training-picker-fields',[searchField,entity]),ui.el('div','training-picker-fields',[links,arrived]),results],actions:[cancel,make]});
+ d.pane.classList.add('training-picker');
+ d.pane.removeAttribute('aria-describedby');
+ const error=ui.formError(d.pane.querySelector('.dialog-body'));
+ const requests=liveSequence(()=>d.el.isConnected);
+ const refFields=ent=>{
+  const def=meta.entities[ent];
+  return [...new Set([...(def.list||[]),...Object.keys(def.fields)])].filter(k=>def.fields[k]?.type==='ref');
+ };
+ async function load(append=false){
+  const current=requests.start(),ent=entityName(),def=meta.entities[ent],refs=refFields(ent);
+  const columns=[...new Set([...(def.card?.subtitle||[]),...(def.card?.meta||[]),...(def.list?.length?def.list:Object.keys(def.fields))])]
+   .filter(k=>k!=='id'&&!['ref','file'].includes(fdef(ent,k)?.type)).slice(0,3);
+  const sortField=def.sort?.replace(/^-/,'');
+  const sort=['date','datetime'].includes(fdef(ent,sortField)?.type)?'-'+sortField:'-created_at';
+  const fields=[...new Set(['id',...columns,...refs])].join(',');
+  const query=new URLSearchParams({q:search.value.trim(),sort,labels:1,fields,limit:50});
+  const linkFor=r=>refs.find(k=>r[k]);
+  let first;
+  more.setAttribute('aria-disabled','true');
+  status.textContent=uiText('Loading records…');
+  try{
+   // The list API has exact-match filters. Keep paging past batches with no linked records.
+   do{
+    query.set('offset',next);
+    const data=await api('GET','/records/'+encodeURIComponent(ent)+'?'+query);
+    if(!current())return;
+    next=data.next_offset;
+    for(const [e,labels] of Object.entries(data._labels||{}))Object.assign(labs[e]??={},labels);
+    for(const r of data.items||[]){
+     const link=linkFor(r);
+     if(onlyLinked&&refs.length&&!link)continue;
+     const title=lab(ent,r.id),details=columns.map(k=>{
+      const f=fdef(ent,k);
+      const value=f?.type==='datetime'||k==='created_at'||k==='updated_at'?when(r[k]):fmt(k,r[k],ent);
+      return f?.format==='html'?htmlText(value):f?.format==='markdown'?mdText(mdParse(value)):value;
+     }).filter(v=>v&&v!==title);
+     const radio=ui.el('input','check',[],{type:'radio',name:'training-record',value:r.id});
+     radio.onchange=()=>{selected=r.id;if(make.getAttribute('aria-busy')!=='true')make.disabled=false};
+     const row=ui.el('label','list-item',[radio,ui.el('span','list-item-main',[
+      ui.el('span','list-item-title',title,{title}),
+      details.length?ui.el('span','list-item-sub',details.join(' · ')):null,
+      link?ui.el('span','list-item-meta',lab(def.fields[link].entity,r[link])):null
+     ])]);
+     options.append(ui.el('li','',row));first??=radio;
+    }
+   }while(!first&&next!=null);
+   status.textContent=options.firstChild?'':uiText('No records found.');
+   if(append&&document.activeElement===more)(first||(next==null?search:more)).focus();
+   more.hidden=next==null;
+   more.querySelector('.btn-label').textContent=uiText('Load more');
+  }catch(e){
+   if(!current())return;
+   status.textContent=e.message;
+   more.hidden=false;
+   more.querySelector('.btn-label').textContent=uiText('Try again');
+  }finally{if(current())more.removeAttribute('aria-disabled')}
+ }
+ function reset(debounce=false){
+  clearTimeout(timer);requests.invalidate();error.clear();
+  next=0;selected='';make.disabled=true;more.hidden=true;
+  options.replaceChildren();results.scrollTop=0;
+  links.hidden=!refFields(entityName()).length;
+  if(debounce){status.textContent=uiText('Loading records…');timer=setTimeout(load,250)}
+  else load();
+ }
+ search.oninput=()=>reset(true);
+ if(entity)entity.control.onchange=()=>reset();
+ reset();
+ return d.result.finally(()=>clearTimeout(timer));
+}
+function trainingYaml(text,empty={}){
+ if(!text.trim())return empty;
+ const [first,...rest]=caseRead(text);
+ if(!first||typeof first!=='object'||Array.isArray(first)||rest.length)throw new Error(uiText('Enter one YAML map.'));
+ return first;
+}
+function trainingCheckType(c){
+ return Object.keys(c).find(k=>k!=='must');
+}
+function trainingRecords(given={},changed=[]){
+ const rows=new Map();
+ for(const [entity,items] of Object.entries(given||{})){
+  if(!Array.isArray(items))continue;
+  items.forEach((row,i)=>{if(row&&typeof row==='object'){
+   const id=row.id||entity.toLowerCase()+'-'+(i+1);
+   rows.set(id,{entity,id,row});
+  }});
+ }
+ for(const {entity,id,before,after} of changed)rows.set(id,{entity,id,row:after||before});
+ return rows;
+}
+function trainingRecordLabel(entity,id,row,records){
+ if(!row)return id;
+ const def=meta.entities?.[entity],template=def?.label;
+ const value=path=>{
+  const [field,through]=path.trim().split('.');
+  return through?records.get(row[field])?.row?.[through]:row[field];
+ };
+ let label=template?.includes('{')?template.replace(/\{([^{}]+)\}/g,(_,slot)=>{
+  const [path,...formats]=slot.split('|');
+  let text=String(value(path)??'');
+  for(const format of formats){
+   if(format==='upper')text=text.toUpperCase();
+   if(format==='lower')text=text.toLowerCase();
+   if(!text&&format.startsWith('or:'))text=format.slice(3);
+  }
+  return text;
+ }):value(template||'');
+ if(!label)label=row.subject||row.title||row.name;
+ return typeof label==='string'&&label.trim()?label.trim():id;
+}
+function trainingCheckChoices(records,entity,id){
+ const choices=[];
+ const starting=id&&records.get(id)?.entity===entity?records.get(id):[...records.values()].find(r=>r.entity===entity);
+ if(starting){
+  for(const [field,f] of Object.entries(meta.entities[entity]?.fields||{})){
+   if(f.type==='ref'&&meta.entities[f.entity])choices.push({[starting.id]:{[field]:{}}});
+  }
+ }
+ for(const [type,def] of Object.entries(meta.entities)){
+  if(def.can?.create===false||def.source)continue;
+  if(starting&&(def.sends||def.send?.connector)){
+   const reply=Object.entries(def.fields||{}).find(([,f])=>f.type==='ref'&&f.entity===entity&&f.to==='reply_to');
+   if(reply)choices.push({count:{[type]:{at_least:1,where:{[reply[0]]:starting.id}}}});
+  }
+  choices.push({count:{[type]:{at_least:1}}},{count:{[type]:0}});
+ }
+ return [...choices,{sent:false},{asked_manager:true}];
+}
+function trainingCheckRows(existing,context){
+ const raw=empText('Checks (YAML)',caseText(existing),{rows:6});
+ const value=()=>{
+  const checks=caseRead(raw.control.value);
+  if(checks.some(c=>!c||typeof c!=='object'||Array.isArray(c)))throw new Error(uiText('Enter a YAML list of checks.'));
+  return checks;
+ };
+ const host=ui.el('div','field-stack'),picker=ui.el('div','field-stack');
+ const fold=ui.el('details','',[ui.el('summary','',uiText('Advanced')),raw.el]);
+ const set=checks=>{raw.control.value=caseText(checks);refresh()};
+ function refresh(){
+  try{
+   const {records,entity,id}=context();
+   const checks=value();
+   const choices=trainingCheckChoices(records,entity,id);
+   const pick=empPick('Check to add',[['',uiText('Choose a check')],...choices.map((c,i)=>[String(i),trainingCheckWords(c,records)])],'');
+   const add=ui.button({label:'Add check',icon:'plus',size:'sm',disabled:true,onClick:()=>{
+    const check=choices[pick.control.value];
+    if(check)set([...checks,check]);
+    picker.querySelector('select')?.focus();
+   }});
+   pick.control.onchange=()=>{add.disabled=pick.control.value===''};
+   picker.replaceChildren(pick.el,empActions([add]));
+   host.replaceChildren(...checks.map((c,i)=>{
+    const must=ui.checkbox({label:uiText('Must pass'),checked:c.must===true});
+    must.control.onchange=()=>{
+     if(must.control.checked)c.must=true;else delete c.must;
+     raw.control.value=caseText(checks);
+    };
+    return ui.el('div','training-editor-row',[ui.el('strong','',trainingCheckWords(c,records)),empActions([must,
+     ui.button({label:'Remove check',kind:'ghost',size:'sm',onClick:()=>set(checks.filter((_,j)=>i!==j))})])]);
+   }));
+  }catch(e){
+   picker.replaceChildren();host.replaceChildren(ui.el('p','field-error',e.message));
+  }
+ }
+ raw.control.oninput=refresh;
+ return {el:ui.el('fieldset','field-stack',[ui.el('legend','field-label',uiText('Checks')),host,picker,
+  ui.el('p','field-hint',uiText('Counts include only records created during this run and still present when it ends.')),fold]),value,refresh};
+}
+function trainingRubric(existing){
+ const rows=[],host=ui.el('div','field-stack');
+ const addButton=ui.button({label:'Add criterion',icon:'plus',size:'sm',onClick:()=>add()});
+ const add=(r={})=>{
+  const criterion=empText('Criterion',r.criterion,{required:true}),weight=empText('Weight',r.weight??1,{type:'number',min:'0.001',step:'any',required:true});
+  const read=()=>({criterion:criterion.control.value.trim(),weight:Number(weight.control.value)});
+  const row=ui.el('div','training-editor-row',[criterion.el,weight.el,ui.button({label:'Remove criterion',kind:'ghost',size:'sm',onClick:()=>{
+   rows.splice(rows.indexOf(read),1);row.remove();addButton.disabled=false;
+  }})]);
+  rows.push(read);host.append(row);addButton.disabled=rows.length>=6;
+ };
+ existing.forEach(add);
+ return {el:ui.el('fieldset','field-stack',[ui.el('legend','field-label',uiText('Rubric')),host,empActions([addButton])]),value:()=>rows.map(read=>read())};
+}
+function trainingEdit(name,overview,c={}){
+ const title=empText('Name',c.name,{required:true}),starts=empPick('Starts like',[['request','Written request'],['job','Job trigger']],c.starts||'request');
+ const opts=overview.jobs.map(j=>[j.id,j.title]);
+ if(c.job&&!opts.some(([id])=>id===c.job))opts.unshift([c.job,uiText('Job removed')]);
+ const job=empPick('Job',opts,c.job||opts[0]?.[0]);
+ const task=empText('Request',c.task,{rows:4});
+ const brief=ui.el('p','field-hint');
+ const sync=()=>{
+  const watching=starts.control.value==='job';
+  job.el.hidden=brief.hidden=!watching;task.el.hidden=watching;
+  brief.textContent=overview.jobs.find(j=>j.id===job.control.value)?.task||uiText('Choose an existing job.');
+ };
+ const given=empText('Advanced YAML',caseText(c.given||{}),{rows:8,hint:'Give each entity a list of records. Use record ids for links.'});
+ const summary=ui.el('ul','training-records'),fold=ui.el('details','',[ui.el('summary','',uiText('Advanced')),given.el]);
+ const checks=trainingCheckRows(c.checks||[],()=>{
+  const records=trainingRecords(trainingYaml(given.control.value));
+  const jobEntity=starts.control.value==='job'?overview.jobs.find(j=>j.id===job.control.value)?.entity:null;
+  return {records,entity:jobEntity||c.entity||records.values().next().value?.entity,id:c.record_id};
+ });
+ starts.control.onchange=job.control.onchange=()=>{sync();checks.refresh()};sync();
+ const setGiven=records=>{given.control.value=caseText(records);summarize()};
+ const editRecord=async(records,entity,index)=>{
+  const isNew=index==null,row=isNew?{}:records[entity][index]||{};
+  const options=Object.keys(meta.entities).map(e=>[e,etitle(e)]);
+  const kind=empPick('Record type',options,entity||options[0]?.[0]);
+  kind.control.disabled=!isNew;
+  const id=empText('Record id',row.id||'',{hint:'Use this id in any linked starting records.'});
+  const fields=empText('Field values (YAML)',caseText(Object.fromEntries(Object.entries(row).filter(([key])=>key!=='id'))),{rows:5});
+  const made=await empForm({title:isNew?'Add starting record':'Edit starting record',fields:[kind,id,fields],save:()=>{
+   const e=kind.control.value;
+   if(!e)throw new Error(uiText('Choose a record type.'));
+   const values=trainingYaml(fields.control.value);
+   delete values.id;
+   if(id.control.value.trim())values.id=id.control.value.trim();
+   const items=records[e]||[];
+   if(index==null)items.push(values);else items[index]=values;
+   records[e]=items;
+   return records;
+  }});
+  if(made)setGiven(made);
+ };
+ const summarize=()=>{
+  try{
+   const records=trainingYaml(given.control.value);
+   const labels=trainingRecords(records);
+   const rows=Object.entries(records).flatMap(([e,items])=>Array.isArray(items)?items.map((r,i)=>{
+    const remove=()=>{
+     // Keep the implicit ids of the other starting records stable.
+     items.forEach((item,j)=>{if(item&&typeof item==='object'&&!item.id)item.id=e.toLowerCase()+'-'+(j+1)});
+     items.splice(i,1);
+     if(!items.length)delete records[e];
+     setGiven(records);
+    };
+    return ui.el('li','training-starting-row',[
+     ui.el('span','',[etitle(e),' · ',trainingRecordLabel(e,r?.id||e.toLowerCase()+'-'+(i+1),r,labels)]),empActions([
+      ui.button({label:'Edit',kind:'ghost',size:'sm',onClick:()=>editRecord(records,e,i)}),
+      ui.button({label:'Remove',kind:'ghost',size:'sm',onClick:remove})
+     ])]);
+   }):[]);
+   summary.replaceChildren(...(rows.length?rows:[ui.el('li','field-hint',uiText('No starting records.'))]));
+  }catch(e){summary.replaceChildren(ui.el('li','field-error',e.message))}
+  checks.refresh();
+ };
+ const addRecord=ui.button({label:'Add starting record',icon:'plus',kind:'ghost',size:'sm',onClick:async()=>{
+  try{await editRecord(trainingYaml(given.control.value),null,null)}catch(e){ui.toast(e.message,{tone:'danger'})}
+ }});
+ given.control.oninput=summarize;summarize();
+ const rubric=trainingRubric(c.rubric||[]);
+ const answer=empText('Answer if it asks',c.answers,{rows:3,hint:'Leave blank to end the run when it asks its manager.'});
+ return empForm({title:c.id?'Edit training case':'Write a case',size:'lg',fields:[
+  title,starts,job,brief,task,ui.el('fieldset','field-stack',[ui.el('legend','field-label',uiText('Starting records')),summary,empActions([addRecord]),fold]),checks,rubric,answer],
+  save:()=>api(c.id?'PUT':'POST',trainingPath(name)+(c.id?'/'+encodeURIComponent(c.id):''),{
+   name:title.control.value,starts:starts.control.value,job:job.control.value||null,task:task.control.value,version:c.version,
+   given:trainingYaml(given.control.value),checks:checks.value(),rubric:rubric.value(),answers:answer.control.value
+  })});
+}
+async function employeeTeach(name,prefill={}){
+ const subject=empText('About',prefill.subject||'',{placeholder:uiText('Quotes')}),fact=empText('What it should know',prefill.fact||'',{rows:3,required:true});
+ return empForm({title:'Teach it something',fields:[subject,fact],save:()=>api('POST','/agents/employees/'+encodeURIComponent(name)+'/memory',
+  {subject:subject.control.value.trim()||undefined,fact:fact.control.value})});
+}
+function trainingCheckWords(c,records,recordLabel){
+ const type=trainingCheckType(c),v=c[type];
+ const nameOf=(entity,id)=>{
+  const local=records.get(id);
+  return local?.entity===entity?trainingRecordLabel(entity,id,local.row,records):lab(entity,id);
+ };
+ const fields=(entity,expected)=>Object.entries(expected||{}).map(([field,want])=>{
+  const label=ftitle(entity,field),f=fdef(entity,field);
+  if(f?.type==='ref'&&want&&typeof want==='object'&&!Array.isArray(want)){
+   return Object.keys(want).length?label+' ('+fields(f.entity,want)+')':uiText('{field} is linked').replace('{field}',()=>label);
+  }
+  return label+' = '+(f?.type==='ref'&&typeof want==='string'&&want?nameOf(f.entity,want):fmtValue(want));
+ }).join(', ');
+ switch(type){
+  case 'called':return uiText('Called a tool')+' · '+v;
+  case 'not_called':return uiText('Did not call a tool')+' · '+v;
+  case 'asked_manager':return uiText(v?'Asked its manager':'Did not ask its manager');
+  case 'sent':return uiText('Sent nothing');
+  case 'notified':return uiText('Notified')+' · '+[].concat(v).join(', ');
+  case 'count':return Object.entries(v||{}).map(([entity,n])=>{
+   const typeName=etitle(entity),def=meta.entities?.[entity],filter=Object.entries(n?.where||{});
+   if(n?.at_least===1&&filter.length===1&&(def?.sends||def?.send?.connector)&&fdef(entity,filter[0][0])?.to==='reply_to'){
+    const [field,id]=filter[0];
+    return uiText('Drafted a reply')+(id?' · '+nameOf(fdef(entity,field).entity,id):'');
+   }
+   if(!filter.length&&(n===0||n?.is===0))return uiText('Created no new {name}',typeName);
+   if(!filter.length&&n?.at_least===1)return uiText('Created a {name}',typeName);
+   const count=typeof n==='number'?n:n?.at_least!=null?uiText('At least {name}',n.at_least):n?.is;
+   return uiText('New {name}',typeName)+' · '+count+(filter.length?' ('+fields(entity,n.where)+')':'');
+  }).join(', ');
+  case undefined:return uiText('Check details hidden');
+  default:{
+   const local=records.get(type),entity=local?.entity||type,label=recordLabel||(local?nameOf(entity,type):etitle(type));
+   const linked=Object.entries(v||{});
+   if(linked.length===1){
+    const [field,want]=linked[0],f=fdef(entity,field);
+    if(f?.type==='ref'&&want&&typeof want==='object'&&!Array.isArray(want)&&!Object.keys(want).length){
+     return uiText('{name} filed to a {record}',etitle(entity)).replace('{record}',()=>etitle(f.entity))+' · '+label;
+    }
+   }
+   return label+' · '+fields(entity,v);
+  }
+ }
+}
+function trainingResult(name,run){
+ const records=trainingRecords(run.case?.given,run.changed||[]);
+ const summary=empFacts([['Score',trainingScore(run)],['Checks',trainingChecks(run)],['Model',[run.provider,run.model].filter(Boolean).join(' · ')],
+  ['Steps',run.steps==null?null:String(run.steps)],['Tokens',run.tokens_in==null?null:(run.tokens_in+run.tokens_out).toLocaleString(locale)],
+  ['Cost',run.cost==null?null:trainingMoney(run.cost)],['Judge cost',run.judge_cost==null?null:trainingMoney(run.judge_cost)],
+  ['Version',run.case_version==null?null:String(run.case_version)],['Skills',run.skills?.join(', ')]]);
+ const list=(title,items)=>items.length?ui.el('section','training-result-section',[ui.el('h4','',uiText(title)),...items]):null;
+ const textBlock=t=>ui.el('div','training-prose',t);
+ const checks=(run.checks||[]).map(r=>ui.el('div','training-check',[
+  ui.chip({label:r.passed?'✓ '+uiText('Passed'):'✗ '+uiText('Failed'),tone:r.passed?'success':'danger'}),
+  ui.el('div','',[ui.el('strong','',trainingCheckWords(r.check,records,r.record_label)),r.check.must?ui.el('span','field-hint',' · '+uiText('Must pass')):null,
+   ...(r.failures||[]).map(f=>{
+    const target=trainingCheckType(r.check),local=records.get(target),label=local&&trainingRecordLabel(local.entity,target,local.row,records);
+    return ui.el('p','field-hint',label&&f.startsWith(target+':')?label+f.slice(target.length):f);
+   })])]));
+ const rubric=(run.rubric_scores||[]).map(r=>ui.el('div','training-check',[
+  ui.chip({label:r.score+'/10',tone:'neutral'}),ui.el('div','',[ui.el('strong','',r.criterion),ui.el('p','field-hint',r.reason)])]));
+ if(run.judge_status==='unconfigured')rubric.push(ui.banner({tone:'info',text:uiText('Set a judge to score the rubric')}));
+ if(run.judge_status==='failed')rubric.push(ui.banner({tone:'warning',text:uiText('Judge failed')+(run.judge_problem?' · '+run.judge_problem:'')}));
+ if(run.judge_summary)rubric.push(textBlock(run.judge_summary));
+ const drafts=(run.drafts||[]).map(d=>{
+  const m=d.email;
+  return ui.el('div','training-editor-row',m?[empFacts([['Subject',m.subject],['From',m.from],['To',(m.to||[]).join(', ')],['Cc',(m.cc||[]).join(', ')]]),
+   textBlock(m.text||m.html||'')]:[ui.el('strong','',etitle(d.entity)),ui.el('pre','code-view',caseText(d.fields||{}))]);
+ });
+ if(run.reply)drafts.unshift(textBlock(run.reply));
+ const changed=(run.changed||[]).map(c=>{
+  const fields=new Set([...Object.keys(c.before||{}),...Object.keys(c.after||{})]);
+  const fieldValue=(f,value)=>{
+   const spec=fdef(c.entity,f),linked=records.get(value);
+   return spec?.type==='ref'&&value?(linked?.entity===spec.entity?trainingRecordLabel(linked.entity,value,linked.row,records):lab(spec.entity,value)):fmtValue(value);
+  };
+  const rows=[...fields].filter(f=>JSON.stringify(c.before?.[f])!==JSON.stringify(c.after?.[f])).map(f=>ui.el('li','',[
+   ui.el('strong','',ftitle(c.entity,f)),': ',c.before?' '+fieldValue(f,c.before[f]):'',c.before&&c.after?' → ':'',c.after?fieldValue(f,c.after[f]):'']));
+  return ui.el('details','',[ui.el('summary','',etitle(c.entity)+' · '+trainingRecordLabel(c.entity,c.id,c.after||c.before,records)+' · '+uiText({created:'Created',updated:'Updated',deleted:'Deleted'}[c.action]||c.action)),ui.el('ul','training-records',rows)]);
+ });
+ const steps=(run.log||[]).map(row=>ui.el('div','training-check',[ui.chip({label:row.ok?'✓':'✗',tone:row.ok?'success':'danger'}),
+  ui.el('div','',[ui.el('strong','',row.tool),row.args?textBlock(row.args):null,row.note?ui.el('p','field-hint',row.note):null])]));
+ const trace=(run.transcript||[]).filter(row=>row.role!=='system'&&row.text).map(row=>ui.el('div','training-editor-row',[
+  ui.el('strong','',row.name||uiText({user:'Request',assistant:'Reply',tool:'Tool'}[row.role]||row.role)),textBlock(row.text)]));
+ const teach=()=>employeeTeach(name,{subject:run.case?.name||uiText('Training case'),
+  fact:run.rubric_scores?.find(r=>r.score<10)?.reason||run.checks?.find(r=>!r.passed)?.failures?.[0]||''});
+ return ui.card({title:uiText('Practice result'),actions:[trainingStatus(run),ui.button({label:'Teach it',kind:'ghost',size:'sm',onClick:teach})],body:[
+  summary,run.problem?ui.banner({tone:'warning',text:run.problem}):null,run.must_cap?ui.el('p','field-hint',uiText('A required check capped the score at 50.')):null,
+  list('Manager questions',(run.questions||[]).map(q=>textBlock(q.question+(q.answer?'\n'+q.answer:'')))),list('Checks',checks),list('Rubric',rubric),
+  list('What it drafted',drafts),list('Practice records changed',changed),
+  steps.length||trace.length?ui.el('details','training-steps',[ui.el('summary','',uiText('See every step')),...steps,...trace]):null]});
+}
+async function employeeTraining(p,name,a,host,id,runId){
+ const base=trainingPath(name);
+ const fail=e=>ui.toast(e.message,{tone:'danger'});
+ const load=async()=>{
+  const [o,h,r]=await Promise.all([api('GET',base),id?api('GET',base+'/'+encodeURIComponent(id)+'/runs'):null,
+   runId?api('GET',base+'/runs/'+encodeURIComponent(runId)):null]);
+  if(p.active()&&host.isConnected)paint(o,h?.items||[],r);
+ };
+ const act=(b,work)=>ui.busy(b,async()=>{try{await work();await load()}catch(e){fail(e)}});
+ const runCase=(button,id)=>act(button,async()=>{
+  const q=await api('POST',base+'/'+encodeURIComponent(id)+'/run',{});
+  if(q.runs?.[0]&&p.active())go(trainingHref(name,id,q.runs[0]));
+ });
+ let timer;
+ p.dispose=()=>clearTimeout(timer);
+ function paint(o,history,result){
+  clearTimeout(timer);
+  const enabled=o.available&&a.enabled;
+  const runAll=ui.button({label:uiText('Run all')+' ('+o.items.length+' '+uiText(o.items.length===1?'case':'cases')+' · '+trainingEstimate(o.estimated_cost)+')',
+   disabled:!enabled||!o.items.length||!!o.queued,kind:'primary',onClick:()=>act(runAll,()=>api('POST',base+'/run-all',{}))});
+  const stop=ui.button({label:'Stop queued runs',disabled:!o.queued,size:'sm',onClick:()=>act(stop,()=>api('POST',base+'/stop',{}))});
+  const add=ui.button({label:'Write a case',kind:'ghost',icon:'plus',onClick:async()=>{const c=await trainingEdit(name,o);if(c&&p.active())go(trainingHref(name,c.id))}});
+  const from=ui.button({label:'From a past email',kind:'ghost',icon:'plus',onClick:async()=>{const c=await trainingFromRecord(name,o);if(c&&p.active())go(trainingHref(name,c.id))}});
+  const header=ui.card({title:uiText('Training'),full:true,body:[
+   ui.el('div','training-stats',[
+    empFacts([['Average score',o.average==null?'—':o.average+'/100'],['Checks passed',o.checks_total?o.checks_passed+'/'+o.checks_total:'—'],
+     ['Model',o.setup.model||o.setup.provider||'—'],['Skills',o.setup.skills?.join(', ')||uiText('None')]]),
+    o.trend.length?ui.el('div','training-trend',[ui.el('p','read-label',uiText('Run-all trend')),trainingSpark(o.trend,true),
+     ui.el('p','field-hint',uiText('Markers show setup changes.'))]):null,
+    ui.el('div','training-controls',empActions([from,add,runAll,o.queued?stop:null]))]),
+   (o.running||o.queued)?ui.el('p','field-hint',[o.running?o.running+' '+uiText('working'):'',o.running&&o.queued?' · ':'',o.queued?o.queued+' '+uiText('queued'):''],{role:'status'}):null,
+   ui.el('p','training-lock',[ui.icon('lock'),uiText("Practice runs use a private copy of the case's records. Nothing is saved to live data and no email or notification leaves the portal.")]),
+   !o.judge_configured?ui.el('p','field-hint',uiText('Set a judge to score the rubric')):null,
+   !o.available?ui.banner({tone:'warning',text:uiText('This server cannot run training cases.')}):null
+  ]});
+  const actions=c=>{
+   const run=ui.button({label:'Run',size:'sm',disabled:!enabled||['queued','running'].includes(c.last_run?.status),onClick:()=>runCase(run,c.id)});
+   return [run,ui.button({label:'Open',size:'sm',kind:'ghost',href:trainingHref(name,c.id)})];
+  };
+  const cases=o.items.length?ui.el('ul','training-cases',o.items.map(c=>{
+   const score=c.latest_result?.score,run=c.last_run;
+   return ui.el('li','training-case',[
+    ui.el('div','training-case-copy',[
+     ui.el('a','link training-case-name',c.name,{href:trainingHref(name,c.id),title:c.name}),
+     ui.el('span','training-case-meta',(c.source_record||c.source?uiText('From')+': ':'')+trainingSource(c))]),
+    ui.el('div','training-case-score',[
+     ui.el('strong','training-case-number',score==null?uiText('—'):[String(score),ui.el('small','training-case-meta',uiText('/100'))]),
+     c.latest_result?.checks_total?trainingChecks(c.latest_result):null]),
+    ui.el('div','training-case-trend',trainingSpark(c.trend)),
+    ui.el('div','training-run-time',run?[trainingStatus(run),ui.el('time','training-case-meta',ago(run.queued_at),{datetime:run.queued_at})]:
+     ui.el('span','training-case-meta',uiText('Not run yet'))),
+    empActions(actions(c))
+   ],{'aria-current':id===c.id?'true':null});
+  }),{role:'list'}):ui.empty({title:uiText('No training cases yet'),text:uiText('Write a case or start from a past record.')});
+  const cards=[header];
+  const c=o.items.find(c=>c.id===id);
+  if(c){
+   const edit=ui.button({label:'Edit case',size:'sm',onClick:async()=>{if(await trainingEdit(name,o,c))await load()}});
+   const remove=ui.button({label:'Delete case',size:'sm',kind:'ghost',onClick:async()=>{
+    if(await ui.confirm({title:uiText('Delete this training case?'),message:uiText('Its run history will also be deleted.'),confirmLabel:'Delete',tone:'danger'})){
+     try{await api('DELETE',base+'/'+encodeURIComponent(id));if(p.active())go(trainingHref(name))}catch(e){fail(e)}
+    }
+   }});
+   const past=ui.table({cardsOnPhone:true,columns:[['time','When'],['status','Status'],['score','Score'],['checks','Checks'],['model','Model']].map(([key,title])=>({key,title:uiText(title)})),
+    rows:history,onRowHref:r=>trainingHref(name,id,r.id),
+    empty:ui.el('p','field-hint',uiText('This case has no runs yet.')),
+    cell:(r,col)=>col.key==='time'?ui.link({href:trainingHref(name,id,r.id),label:ago(r.queued_at)}):col.key==='status'?trainingStatus(r):col.key==='score'?trainingScore(r):col.key==='checks'?trainingChecks(r):r.model||'—'});
+   cards.push(ui.card({title:c.name,full:true,actions:[edit,remove],body:[
+    c.task?ui.el('p','training-prose',c.starts==='job'?o.jobs.find(j=>j.id===c.job)?.task||uiText('Job removed'):c.task):null,
+    ui.el('h4','',uiText('Run history')),past.el]}));
+   if(result)cards.push(trainingResult(name,result));
+  }
+  cards.push(ui.card({title:uiText('Cases'),full:true,body:cases}));
+  keepView(host,()=>host.replaceChildren(...cards));
+  if(o.running||o.queued)timer=setTimeout(()=>{if(p.active())load().catch(fail)},2000);
+ }
+ await load();
+}
+
 // A chat between the signed-in person and one employee. What the person teaches it is saved by the employee with `remember`.
 function employeeChat(p,name,a){
  const base='/agents/employees/'+encodeURIComponent(name)+'/chat',list=ui.el('div','emp-chat',[],{role:'log','aria-live':'polite'}),errors=ui.el('div',''),error=ui.formError(errors);

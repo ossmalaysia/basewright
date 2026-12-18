@@ -300,6 +300,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(stored_rollups::DDL);
     ddl.push_str(merge::DDL);
     ddl.push_str(agents::DDL);
+    ddl.push_str(agents::training::DDL);
     if let Some(ents) = contract.get("entities").and_then(|e| e.as_object()) {
         for name in ents.keys() {
             ddl.push_str(&format!(
@@ -1868,6 +1869,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         // last: the automations this write fires, committed with it or not at all
         let version = target.and_then(|(_, cur)| cur.get("version").and_then(|v| v.as_i64())).map(|v| v + 1).unwrap_or(1);
         connectors::sending::enqueue(db, ent, edef, &id, version, mv.as_ref(), actor)?;
+        agents::training::reached_send_state(db, edef, old_rec.as_ref(), &data)?;
         automations::on_write(db, contract, ent, &id, old_rec.as_ref(), &data, mv.as_ref(), version)
     });
     if !matches!(done, Ok(Ok(()))) {
@@ -2219,6 +2221,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("GET", ["remote-access"]) => Ok((200, remote_access::status(actor, false).map_err(|(c, code, m)| (c, code, m, None))?)),
         (_, ["remote-access", ..]) => Err((403, "local_only", remote_access::LOCAL_ONLY.to_string(), None)),
         // ---- digital employees: model providers, employees, their runs and questions (agents.rs)
+        (method, ["employees", name, "cases", rest @ ..]) if !setup => agents::training::route(app, actor, method, name, rest, body),
         (method, ["agents", rest @ ..]) if !setup => agents::route(app, actor, method, rest, full.split_once('?').map(|x| x.1).unwrap_or(""), body),
         (method, ["calendars", rest @ ..]) => {
             let query = full.split_once('?').map(|(_, query)| query).unwrap_or("");

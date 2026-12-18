@@ -413,6 +413,11 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         None => Runner::Inline,
     };
     let change_kick = write_lock.as_ref().map(|lock| spawn_change_updater(contract_path, db_path, lock.clone()));
+    if !private_db {
+        if let Err(e) = job_runner::start_training(db_path, agent_mgr.clone(), write_lock.clone()) {
+            eprintln!("basewright: cannot start training worker: {e}");
+        }
+    }
     for n in 1..workers {
         let (server, contract_path, db_path, public_url, write_lock, runner) = (server.clone(), contract_path.to_string(), db_path.to_string(), public_url.to_string(), write_lock.clone(), runner.clone());
         let change_kick = change_kick.clone();
@@ -814,6 +819,7 @@ fn answer_in_core(request: &basewright_core::http::Request, core: &mut basewrigh
     queue: Option<&performance::WriteQueue>, timings: &performance::Store, runner: &Runner,
     mut accept: impl FnMut(basewright_core::live::Subscription) -> Result<(), basewright_core::ApiErr>,
 ) -> basewright_core::http::Response {
+    if let Some(response) = basewright_core::agents::training::http(request) { return response; }
     use basewright_core::performance::label;
     use performance::micros;
     let start = std::time::Instant::now();
@@ -883,6 +889,8 @@ fn answer(mut req: tiny_http::Request, core: &mut basewright_core::http::Server,
     basewright_core::files::set_upload_max(max_upload);
     let url = req.url().to_string();
     let (path, query) = url.split_once('?').map(|(p, q)| (p.to_string(), q.to_string())).unwrap_or((url.clone(), String::new()));
+    let practice = req.headers().iter().find(|h| h.field.equiv("Authorization"))
+        .is_some_and(|h| basewright_core::agents::training::practice_bearer(h.value.as_str()).is_some());
     let mut body = Vec::new();
     // a font asset may be larger than the cap (`assets::body_limit`)
     let limit = basewright_core::assets::body_limit(&core.app.contract, req.method().as_str(), &path, max_upload);
@@ -900,7 +908,7 @@ fn answer(mut req: tiny_http::Request, core: &mut basewright_core::http::Server,
     };
     if too_big {
         let start = std::time::Instant::now();
-        let answering = timings.enter();
+        let answering = (!practice).then(|| timings.enter());
         let msg = basewright_core::assets::too_large_message(limit, max_upload, max_upload_mb);
         let mut resp = tiny_http::Response::from_data(json!({"error": {"code": "too_large", "message": msg, "field": null}}).to_string().into_bytes())
             .with_status_code(413)
@@ -911,10 +919,10 @@ fn answer(mut req: tiny_http::Request, core: &mut basewright_core::http::Server,
             }
         }
         let total = performance::micros(start.elapsed());
-        if let Some(value) = server_timing(&path, 413, total) {
+        if let Some(value) = server_timing(&path, 413, total).filter(|_| !practice) {
             resp = resp.with_header(tiny_http::Header::from_bytes(&b"Server-Timing"[..], value.as_bytes()).unwrap());
         }
-        if let Some(label) = basewright_core::performance::label(req.method().as_str(), &path, None, &core.app.contract) {
+        if let Some((answering, label)) = answering.zip(basewright_core::performance::label(req.method().as_str(), &path, None, &core.app.contract)) {
             let times = performance::Times { total, ..Default::default() };
             answering.record(performance::Sample { label, status: 413, times, queries: 0, holder: None });
         }
@@ -937,7 +945,7 @@ fn answer(mut req: tiny_http::Request, core: &mut basewright_core::http::Server,
         Ok(())
     });
     // A proposal can commit on an older base after an approval already woke the updater.
-    let update_changes = (200..300).contains(&out.status) && request.method == "POST"
+    let update_changes = !practice && (200..300).contains(&out.status) && request.method == "POST"
         && (matches!(request.path.as_str(), "/api/v1/changes" | "/mcp")
             || request.path.starts_with("/api/v1/changes/") || request.path.starts_with("/api/v1/versions/")
             || prepares_change(&request, None));
