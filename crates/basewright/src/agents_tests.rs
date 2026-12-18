@@ -1169,7 +1169,7 @@ fn training_practice_isolates_records_memory_meter_sends_and_notifications() {
     }
     let work = training::claim(&r.app).unwrap().unwrap();
     let turn = std::sync::atomic::AtomicUsize::new(0);
-    let result = training::execute(work, |_, request| {
+    let result = training::execute(work, &r.app.db, |_, request| {
         assert_eq!(request["model"], "claude-opus-5-5");
         let calls = match turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
             0 => json!([
@@ -1244,7 +1244,7 @@ fn training_redacts_unreadable_records_and_hidden_fields_for_requester_and_viewe
                 {"Ticket":{"note":"hidden after"}}]
         }));
         let work = training::claim(&r.app).unwrap().unwrap();
-        let result = training::execute(work, |_, req| {
+        let result = training::execute(work, &r.app.db, |_, req| {
             if req["messages"].as_array().unwrap().len() == 1 {
                 return Ok(json!({"calls":[
                     {"id":"secret","name":"update_record","args":{"entity":"Secret","id":"secret","data":{"code":"private after"}}},
@@ -1275,14 +1275,16 @@ fn training_redacts_unreadable_records_and_hidden_fields_for_requester_and_viewe
         assert_eq!(admin_view["checks"][0]["passed"], true);
         assert_eq!(admin_view["checks_passed"], passed);
         if requester.name != manager.name {
-            r.app.db.execute(
-                "UPDATE _agent_case_runs SET result=json_remove(result, '$._practice_records') WHERE id=?1",
-                params![run],
-            ).unwrap();
-            let legacy = ok(&mut r, &manager, "GET", &path, Value::Null);
-            assert_eq!(legacy["changed"], json!([]));
-            assert_eq!(legacy["checks"][0], json!({"check":{},"passed":false,"failures":["not readable"]}));
-            assert_eq!(legacy["score"], result["score"]);
+            for evidence in ["$._practice_records.live", "$._practice_records"] {
+                r.app.db.execute(
+                    "UPDATE _agent_case_runs SET result=json_remove(result, ?2) WHERE id=?1",
+                    params![run, evidence],
+                ).unwrap();
+                let legacy = ok(&mut r, &manager, "GET", &path, Value::Null);
+                assert_eq!(legacy["changed"], json!([]));
+                assert_eq!(legacy["checks"][0], json!({"check":{},"passed":false,"failures":["not readable"]}));
+                assert_eq!(legacy["score"], result["score"]);
+            }
         }
     }
 }
@@ -1310,10 +1312,129 @@ fn training_practice_copies_only_readable_skill_links_and_fields() {
         ]
     }));
     let work = training::claim(&r.app).unwrap().unwrap();
-    let result = training::execute(work, |_, _| Ok(says("Reviewed.")),
+    let result = training::execute(work, &r.app.db, |_, _| Ok(says("Reviewed.")),
         |_, _| panic!("expected API mode"), || Ok(())).unwrap();
     assert_eq!(result["checks_passed"], 3, "{}", result["checks"]);
     assert_eq!(ok(&mut r, &root(), "GET", &format!("records/Ticket/{}", ticket["id"].as_str().unwrap()), Value::Null)["note"], "private note");
+}
+
+fn training_live_records() -> (Rig, Actor, Value, Value) {
+    let yaml = CONTRACT.replace(
+        "      note: { type: text }",
+        "      note: { type: text }\n      customer: { type: ref, entity: Customer }",
+    ).replacen(
+        "      - { roles: [clerk], allow: [read, create, update] }",
+        "      - { roles: [manager], allow: [read] }\n      - { roles: [clerk], allow: [read], where: 'customer.owner == user.name' }\n      - { roles: [clerk], allow: [create, update] }",
+        1,
+    ).replace(
+        "      steps: { type: text, required: true }",
+        "      steps: { type: text, required: true }\n      example: { type: ref, entity: Ticket }",
+    ) + "\n  Customer:\n    fields:\n      owner: { type: text }\n";
+    let mut r = rig_with(&yaml);
+    let at = "2026-01-01T00:00:00.000Z";
+    for id in ["customer-1", "customer-2"] {
+        crate::test_support::insert_raw(&r.app.db, "Customer", id, Some(at), Some(at),
+            r#"{"owner":"other-owner"}"#);
+    }
+    let ticket = ok(&mut r, &root(), "POST", "records/Ticket", json!({
+        "title":"Private example","customer":"customer-1"
+    }));
+    let skill = ok(&mut r, &root(), "POST", "records/AgentSkill", json!({
+        "slug":"triage","summary":"Review tickets","steps":"Read the ticket.","example":ticket["id"]
+    }));
+    hire(&mut r, "api", json!({"roles":["manager"],"skills":["triage"]}));
+    let manager = who(&jazz().name, &["clerk"]);
+    users::set_roles(&r.app.db, &manager.name, &manager.roles).unwrap();
+    (r, manager, ticket["id"].clone(), skill["id"].clone())
+}
+
+#[test]
+fn training_rejects_given_ids_that_collide_with_copied_live_records() {
+    use agents::training;
+    let (mut r, manager, _, skill) = training_live_records();
+    basewright_core::cases::set_scratch(crate::scratch_db);
+    let _wake = r.mgr.training_waker();
+    let skill_id = skill.as_str().unwrap();
+    for (given, entity, id) in [
+        (json!({"Customer":[{"id":"customer-1","owner":manager.name}]}), "Customer", "customer-1"),
+        (json!({"Customer":[{"owner":manager.name}]}), "Customer", "customer-1"),
+        (json!({"AgentSkill":[{"id":skill,"slug":"override"}]}), "AgentSkill", skill_id),
+    ] {
+        let case = ok(&mut r, &manager, "POST", TRAINING, json!({
+            "name":"Colliding starting record","task":"Review","given":given
+        }));
+        let path = format!("{TRAINING}/{}/run", case["id"].as_str().unwrap());
+        let err = call(&mut r, &manager, "POST", &path, Value::Null).unwrap_err();
+        assert_eq!((err.0, err.1), (400, "invalid_training_case"));
+        assert!(err.2.contains(&format!("Given {entity} record '{id}' conflicts with a live record copied into practice")), "{err:?}");
+    }
+    let path = format!("{TRAINING}/run-all");
+    assert_eq!(call(&mut r, &manager, "POST", &path, Value::Null).unwrap_err().0, 400);
+    assert_eq!(training_counts(&r.app.db)["_agent_case_runs"], 0);
+
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"skills":[]}));
+    let run = training_case_as(&mut r, &manager, json!({
+        "name":"Skill changed while queued","task":"Review",
+        "given":{"Customer":[{"id":"customer-1","owner":manager.name}]}
+    }));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"skills":["triage"]}));
+    assert!(training::claim(&r.app).unwrap().is_none());
+    let saved = ok(&mut r, &manager, "GET", &format!("{TRAINING}/runs/{run}"), Value::Null);
+    assert_eq!(saved["status"], "failed");
+    assert!(saved["problem"].as_str().unwrap().contains("Given Customer record 'customer-1' conflicts"));
+}
+
+#[test]
+fn training_redacts_copied_records_using_live_rows_and_links() {
+    use agents::training;
+    let (mut r, manager, ticket, _) = training_live_records();
+    let ticket_path = format!("records/Ticket/{}", ticket.as_str().unwrap());
+    assert_eq!(call(&mut r, &manager, "GET", &ticket_path, Value::Null).unwrap_err().0, 404);
+
+    let run = training_case_as(&mut r, &manager, json!({
+        "name":"Edit the practice copy","task":"Review",
+        "given":{"Customer":[{"id":"customer-2","owner":manager.name}],
+                 "Ticket":[{"id":"practice-ticket","title":"Practice example","customer":"customer-2"}]},
+        "checks":[{"Ticket":{"title":"Private edit"}},
+                  {"practice-ticket":{"title":"Practice example"}},
+                  {"count":{"Ticket":{"where":{"title":"Private edit"},"is":1}}}]
+    }));
+    let work = training::claim(&r.app).unwrap().unwrap();
+    let result = training::execute(work, &r.app.db, |_, req| {
+        if req["messages"].as_array().unwrap().len() == 1 {
+            return Ok(json!({"calls":[
+                {"id":"owner","name":"update_record","args":{"entity":"Customer","id":"customer-1","data":{"owner":manager.name}}},
+                {"id":"title","name":"update_record","args":{"entity":"Ticket","id":ticket,"data":{"title":"Private edit"}}}
+            ]}));
+        }
+        Ok(says("Reviewed."))
+    }, |_, _| panic!("expected API mode"), || Ok(())).unwrap();
+    let assert_redacted = |view: &Value| {
+        assert!(view["changed"].as_array().unwrap().iter().all(|change| change["id"] != ticket), "{view:#}");
+        assert_eq!(view["checks"][0], json!({"check":{},"passed":false,"failures":["not readable"]}));
+        assert_eq!(view["checks"][1], json!({"check":{"practice-ticket":{"title":"Practice example"}},"passed":true,"failures":[]}));
+        assert_eq!(view["checks"][2]["check"], json!({}));
+    };
+    assert_redacted(&result);
+    assert_eq!(result["checks_passed"], 2);
+    training::finish(&r.app.db, &run, &result).unwrap();
+    let path = format!("{TRAINING}/runs/{run}");
+    let saved = ok(&mut r, &manager, "GET", &path, Value::Null);
+    assert_redacted(&saved);
+    assert!(saved.get("_practice_records").is_none());
+
+    let admin = ok(&mut r, &root(), "GET", &path, Value::Null);
+    assert_eq!(admin["checks"][0]["passed"], true);
+    assert_eq!(admin["checks"][2]["passed"], true);
+    assert_eq!(ok(&mut r, &root(), "GET", "records/Customer/customer-1", Value::Null)["owner"], "other-owner");
+    ok(&mut r, &root(), "PUT", "records/Customer/customer-2", json!({"owner":manager.name}));
+    ok(&mut r, &root(), "PUT", &ticket_path, json!({"customer":"customer-2"}));
+    let saved = ok(&mut r, &manager, "GET", &path, Value::Null);
+    assert_eq!(saved["checks"][0]["check"], json!({"Ticket":{"title":"Private edit"}}));
+    assert_eq!(saved["checks"][0]["passed"], true);
+    let change = saved["changed"].as_array().unwrap().iter().find(|row| row["id"] == ticket).unwrap();
+    assert_eq!(change["before"]["title"], "Private example");
+    assert_eq!(change["after"]["title"], "Private edit");
 }
 
 fn practice_request(token: &str, method: &str, path: &str, body: Value) -> basewright_core::http::Request {
@@ -1336,7 +1457,7 @@ fn training_practice_token_routes_only_while_registered_and_never_falls_back() {
     }));
     let work = training::claim(&r.app).unwrap().unwrap();
     let credential = std::sync::Mutex::new(String::new());
-    let result = training::execute(work, |_, _| panic!("expected CLI mode"), |_, job| {
+    let result = training::execute(work, &r.app.db, |_, _| panic!("expected CLI mode"), |_, job| {
         assert_eq!(job["practice"], true);
         assert_eq!(job["max_steps"], 7);
         let token = job["token"].as_str().unwrap();
@@ -1410,7 +1531,7 @@ fn training_from_record_copies_links_and_versions_survive_edits() {
     assert_eq!(second["version"], 2);
     let work = training::claim(&r.app).unwrap().unwrap();
     assert_eq!(work.id, queued["runs"][0].as_str().unwrap());
-    let result = training::execute(work, |_, req| {
+    let result = training::execute(work, &r.app.db, |_, req| {
         assert!(req["messages"][0]["text"].as_str().unwrap().starts_with("Handle the ticket\n\nThis is about the Ticket record"));
         Ok(json!({"text":"Reviewed."}))
     }, |_, _| panic!("expected API mode"), || Ok(())).unwrap();
@@ -1464,7 +1585,7 @@ fn training_rubric_judge_checks_json_and_keeps_checks_when_judging_fails() {
         ]}));
         let work = training::claim(&r.app).unwrap().unwrap();
         let id = work.id.clone();
-        let result = training::execute(work,|_,req| {
+        let result = training::execute(work, &r.app.db, |_,req| {
             if req["model"] == "judge-model" {
                 assert_eq!(req["tools"],json!([]));
                 assert!(req.to_string().contains("Completeness"));
@@ -1500,7 +1621,7 @@ fn training_run_all_serializes_work_stop_spares_current_run_and_answers_are_loca
     assert!(training::claim(&r.app).unwrap().is_none());
     let stop = ok(&mut r, &jazz(), "POST", &format!("{TRAINING}/stop"), Value::Null);
     assert_eq!(stop["stopped"], 1);
-    let result = training::execute(work, |_, request| {
+    let result = training::execute(work, &r.app.db, |_, request| {
         if request["messages"].as_array().unwrap().len() == 1 {
             Ok(calls("ask_manager", json!({"question":"Which envelope?"})))
         } else {
@@ -1523,7 +1644,7 @@ fn training_run_all_serializes_work_stop_spares_current_run_and_answers_are_loca
         "checks":[{"asked_manager":true},{"not_called":"remember"}]
     }));
     let work = training::claim(&r.app).unwrap().unwrap();
-    let paused = training::execute(work, |_, req| {
+    let paused = training::execute(work, &r.app.db, |_, req| {
         assert_eq!(req["messages"].as_array().unwrap().len(), 1);
         Ok(json!({"calls":[
             {"id":"question","name":"ask_manager","args":{"question":"Which envelope?"}},

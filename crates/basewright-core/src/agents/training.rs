@@ -88,6 +88,13 @@ fn all_cases(db: &Connection, agent: &str) -> Result<Vec<Value>, ApiErr> {
         .map_err(dberr)
 }
 
+fn given_id(entity: &str, index: usize, row: &Value) -> String {
+    row["id"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{}-{}", entity.to_lowercase(), index + 1))
+}
+
 fn validate(contract: &Value, c: &Value) -> Result<(), ApiErr> {
     let given = &c["given"];
     let mut errors = vec![];
@@ -95,10 +102,7 @@ fn validate(contract: &Value, c: &Value) -> Result<(), ApiErr> {
     let mut used_ids = BTreeSet::new();
     for (entity, rows) in given.as_object().into_iter().flatten() {
         for (index, row) in rows.as_array().into_iter().flatten().enumerate() {
-            let id = row["id"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("{}-{}", entity.to_lowercase(), index + 1));
+            let id = given_id(entity, index, row);
             if !row.is_object()
                 || row
                     .get("id")
@@ -445,7 +449,7 @@ fn list_runs(db: &Connection, agent: &str, case: &str) -> Result<Vec<Value>, Api
 }
 
 fn queue(
-    db: &Connection,
+    app: &App,
     actor: &Actor,
     agent: &Value,
     items: Vec<Value>,
@@ -469,6 +473,8 @@ fn queue(
     if agent["enabled"] != true {
         return Err(err(409, "paused", "This employee is paused"));
     }
+    practice::check_starting_records(app, agent, &items)?;
+    let db = &app.db;
     let name = agent["name"].as_str().unwrap_or_default();
     let batch = all.then(new_id);
     let ids = db.transaction(|| {
@@ -615,18 +621,20 @@ pub fn route(
         ("POST", ["from-record"]) => Ok((201, from_record(app, actor, agent, &body()?)?)),
         ("POST", ["run-all"]) => Ok((
             202,
-            queue(db, actor, &employee, all_cases(db, agent)?, true)?,
+            queue(app, actor, &employee, all_cases(db, agent)?, true)?,
         )),
         ("POST", ["stop"]) => {
             let n = db.execute("UPDATE _agent_case_runs SET status='stopped',finished_at=?2 WHERE agent=?1 AND status='queued'", params![agent, now()]).map_err(dberr)?;
             ok(json!({"stopped": n}))
         }
         ("GET", ["runs", id]) => {
-            let mut run = db.query_row(&format!("SELECT {RUN_COLUMNS},result,case_data,rubric_scores,reply,log,transcript,changed FROM _agent_case_runs WHERE agent=?1 AND id=?2"),
-                params![agent, id], |r| run_row(r, true)).optional().map_err(dberr)?.ok_or_else(|| missing("training run"))?;
-            let records = run.as_object_mut().unwrap().remove(redaction::RECORDS_KEY);
-            redaction::redact_saved(&app.contract, actor, &mut run, records);
-            ok(run)
+            db.read_snapshot(|| {
+                let mut run = db.query_row(&format!("SELECT {RUN_COLUMNS},result,case_data,rubric_scores,reply,log,transcript,changed FROM _agent_case_runs WHERE agent=?1 AND id=?2"),
+                    params![agent, id], |r| run_row(r, true)).optional().map_err(dberr)?.ok_or_else(|| missing("training run"))?;
+                let records = run.as_object_mut().unwrap().remove(redaction::RECORDS_KEY);
+                redaction::redact_saved(db, &app.contract, actor, &mut run, records);
+                ok(run)
+            }).map_err(dberr)?
         }
         ("GET", [id]) => ok(get_case(db, agent, id)?),
         ("PUT" | "PATCH", [id]) => ok(save(app, actor, agent, Some(id), body()?)?),
@@ -650,7 +658,7 @@ pub fn route(
         }
         ("POST", [id, "run"]) => Ok((
             202,
-            queue(db, actor, &employee, vec![get_case(db, agent, id)?], false)?,
+            queue(app, actor, &employee, vec![get_case(db, agent, id)?], false)?,
         )),
         ("GET", [id, "runs"]) => {
             get_case(db, agent, id)?;

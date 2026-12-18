@@ -161,7 +161,7 @@ pub(super) fn start_training(target: &str, manager: crate::agent_server::Manager
                 };
                 let Some(work) = work else { return Ok(false) };
                 let id = work.id.clone();
-                let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| training::execute(work,
+                let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| training::execute(work, &app.db,
                     |p, r| manager.chat(p, r), |p, j| manager.delegate(p, j), || {
                         let _write = lock.as_ref().map(|l| l.lock("Training"));
                         training::heartbeat(&app.db, &id)

@@ -21,7 +21,7 @@
 //!   inference. The CLI providers use the practice credential and restricted
 //!   tool configuration. Run credentials and internal conversations stay in scratch.
 //!   Practice usage is accumulated separately until the case result is published.
-use super::redaction::{self, RunRecords};
+use super::redaction::{self, LiveRecords, RunRecords};
 use super::*;
 use crate::access::{Links, RecordSnapshot};
 use crate::db::{Cell, Param};
@@ -396,6 +396,92 @@ fn requester(app: &App, by: &str, case: &mut Value) -> Option<Actor> {
     Some(actor)
 }
 
+fn starting_records(
+    app: &App,
+    employee: &Value,
+) -> Result<(Vec<String>, Vec<(String, Value)>), ApiErr> {
+    let db = &app.db;
+    let (versions, mut skills) = used_skills(app, employee)?;
+    let mut visited: BTreeSet<_> = skills
+        .iter()
+        .filter_map(|(e, r)| Some((e.clone(), r["id"].as_str()?.to_owned())))
+        .collect();
+    let actor = bot_actor(db, employee["name"].as_str().unwrap_or(""));
+    let access = Links::new(db, &app.contract);
+    // Skill read/publish guards can follow stored refs.
+    let mut index = 0;
+    while index < skills.len() {
+        let (ent, rec) = &skills[index];
+        for (target, rid) in super::links(&app.contract["entities"][ent], rec) {
+            if !visited.insert((target.clone(), rid.clone())) {
+                continue;
+            }
+            let def = &app.contract["entities"][&target];
+            if let Some(record) = crate::get_one(db, &target, &rid)
+                .ok()
+                .and_then(|record| redaction::readable_record(&access, def, actor.as_ref(), record))
+            {
+                skills.push((target, record));
+            }
+        }
+        index += 1;
+        if visited.len() > 500 {
+            return Err(invalid("Skill records link to too many starting records"));
+        }
+    }
+    Ok((versions, skills))
+}
+
+fn copied_ids(records: &[(String, Value)]) -> LiveRecords {
+    let mut ids = LiveRecords::new();
+    for (entity, record) in records {
+        if let Some(id) = record["id"].as_str() {
+            ids.entry(entity.clone()).or_default().insert(id.to_owned());
+        }
+    }
+    ids
+}
+
+fn reject_given_collisions(case: &Value, live: &LiveRecords) -> Result<(), ApiErr> {
+    for (entity, rows) in case["given"].as_object().into_iter().flatten() {
+        let Some(ids) = live.get(entity) else {
+            continue;
+        };
+        for (index, row) in rows.as_array().into_iter().flatten().enumerate() {
+            let id = given_id(entity, index, row);
+            if ids.contains(&id) {
+                return Err(err(400, "invalid_training_case", format!(
+                    "Given {entity} record '{id}' conflicts with a live record copied into practice. Choose a different id."
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_starting_records(
+    app: &App,
+    employee: &Value,
+    cases: &[Value],
+) -> Result<(), ApiErr> {
+    if cases
+        .iter()
+        .all(|case| case["given"].as_object().is_none_or(Map::is_empty))
+    {
+        return Ok(());
+    }
+    app.db
+        .read_snapshot(|| {
+            let (_, records) = starting_records(app, employee)?;
+            let live = copied_ids(&records);
+            for case in cases {
+                reject_given_collisions(case, &live)?;
+            }
+            Ok(())
+        })
+        .map_err(dberr)?
+}
+
 fn snapshot(app: &App, id: &str, agent: &str, by: String, mut case: Value) -> Result<Work, ApiErr> {
     let db = &app.db;
     let requester = requester(app, &by, &mut case);
@@ -442,35 +528,8 @@ fn snapshot(app: &App, id: &str, agent: &str, by: String, mut case: Value) -> Re
         "WHERE NOT EXISTS (SELECT 1 FROM _suspended_users s WHERE s.name=_users.name)",
         params![],
     )?);
-    let (versions, records) = used_skills(app, &employee)?;
-    let mut visited: BTreeSet<_> = records
-        .iter()
-        .filter_map(|(e, r)| Some((e.clone(), r["id"].as_str()?.to_owned())))
-        .collect();
-    let mut skills = records;
-    let actor = bot_actor(db, agent);
-    let access = Links::new(db, &app.contract);
-    // Skill read/publish guards can follow stored refs.
-    let mut index = 0;
-    while index < skills.len() {
-        let (ent, rec) = &skills[index];
-        for (target, rid) in super::links(&app.contract["entities"][ent], rec) {
-            if !visited.insert((target.clone(), rid.clone())) {
-                continue;
-            }
-            let def = &app.contract["entities"][&target];
-            if let Some(record) = crate::get_one(db, &target, &rid)
-                .ok()
-                .and_then(|record| redaction::readable_record(&access, def, actor.as_ref(), record))
-            {
-                skills.push((target, record));
-            }
-        }
-        index += 1;
-        if visited.len() > 500 {
-            return Err(invalid("Skill records link to too many starting records"));
-        }
-    }
+    let (versions, skills) = starting_records(app, &employee)?;
+    reject_given_collisions(&case, &copied_ids(&skills))?;
     let judge = super::judge(db)?;
     let judge_provider = if judge.is_null() {
         None
@@ -649,14 +708,7 @@ fn start(app: &App, work: &Work) -> Result<String, ApiErr> {
             let id = start_record
                 .filter(|(e, _)| *e == ent)
                 .map(|(_, id)| id.to_owned())
-                .or_else(|| {
-                    first.map(|r| {
-                        r["id"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| format!("{}-1", ent.to_lowercase()))
-                    })
-                })
+                .or_else(|| first.map(|row| given_id(ent, 0, row)))
                 .ok_or_else(|| {
                     invalid(format!("The watching job needs a starting {ent} record"))
                 })?;
@@ -974,6 +1026,7 @@ fn score(
 
 pub fn execute(
     work: Work,
+    live_db: &Connection,
     chat: impl Fn(&Value, &Value) -> Result<Value, String> + Sync,
     cli: impl Fn(&Value, &Value) -> Result<Value, String> + Sync,
     renew: impl Fn() -> Result<(), ApiErr>,
@@ -1086,6 +1139,7 @@ pub fn execute(
         before,
         after: records(&c.app)?,
         acted: acted_on(&c)?,
+        live: copied_ids(&work.skills),
     };
     let (changed, drafts) = diff(&c.app, &records, work.requester.as_ref());
     let log = result["log"].as_array().cloned().unwrap_or_default();
@@ -1113,7 +1167,12 @@ pub fn execute(
         log.len() as i64
     });
     renew()?;
-    records.redact(&work.contract, work.requester.as_ref(), &mut result);
+    live_db
+        .read_snapshot(|| {
+            records.redact(live_db, &work.contract, work.requester.as_ref(), &mut result);
+            Ok::<_, ApiErr>(())
+        })
+        .map_err(dberr)??;
     score(&work, &mut result, &changes, &chat, &cli);
     Ok(RunResult {
         result,

@@ -3,14 +3,16 @@ use crate::access::{self, Links, RecordSnapshot};
 
 pub(super) const RECORDS_KEY: &str = "_practice_records";
 
-/// Private access evidence. A practice id can also exist in the live app with
-/// different data. Evaluate read rules against the corresponding practice
-/// state, including any records the rules follow through refs.
+pub(super) type LiveRecords = BTreeMap<String, BTreeSet<String>>;
+
+/// Private access evidence. Copied records keep their live identity in both
+/// snapshots even if practice updates or replaces them.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct RunRecords {
     pub before: RecordSnapshot,
     pub after: RecordSnapshot,
     pub acted: Map<String, Value>,
+    pub live: LiveRecords,
 }
 
 pub(super) fn readable_record(
@@ -40,14 +42,26 @@ struct View<'a> {
     actor: Option<&'a Actor>,
     records: &'a RecordSnapshot,
     links: Links<'a>,
+    db: &'a Connection,
+    live: &'a LiveRecords,
+    live_links: &'a Links<'a>,
 }
 
 impl<'a> View<'a> {
-    fn new(contract: &'a Value, actor: Option<&'a Actor>, records: &'a RecordSnapshot) -> Self {
+    fn new(
+        db: &'a Connection,
+        live_links: &'a Links<'a>,
+        actor: Option<&'a Actor>,
+        records: &'a RecordSnapshot,
+        live: &'a LiveRecords,
+    ) -> Self {
         Self {
             actor,
             records,
-            links: Links::from_snapshot(contract, records),
+            links: Links::from_snapshot(live_links.contract, records),
+            db,
+            live,
+            live_links,
         }
     }
 
@@ -59,42 +73,51 @@ impl<'a> View<'a> {
         self.links.contract["entities"].get(entity)
     }
 
-    fn can_read(&self, entity: &str, record: &Value) -> bool {
-        self.actor
-            .zip(self.def(entity))
-            .is_some_and(|(actor, def)| access::can_with(&self.links, def, actor, "read", record))
-    }
-
-    fn fields(&self, entity: &str, record: &Value) -> Option<Value> {
+    fn field_filter(
+        &self,
+        entity: &str,
+        row: Option<(&str, &Value)>,
+    ) -> Option<impl Fn(&str) -> bool + '_> {
+        let actor = self.actor?;
         let def = self.def(entity)?;
-        Some(data(crate::visible(
-            def,
-            readable_record(&self.links, def, self.actor, record.clone())?,
-        )))
-    }
-
-    fn hide_fields(&self, entity: &str, fields: &mut Map<String, Value>) {
-        if let Some((actor, def)) = self.actor.zip(self.def(entity)) {
-            let hidden = access::hidden(self.links.contract, def, actor);
-            fields.retain(|field, _| crate::declared(def, field) && !hidden.contains(field));
-        } else {
-            fields.clear();
+        if let Some((id, record)) = row {
+            let live_record;
+            let (links, record) = if self.live.get(entity).is_some_and(|ids| ids.contains(id)) {
+                live_record = crate::get_one(self.db, entity, id).ok()?;
+                (self.live_links, &live_record)
+            } else {
+                (&self.links, record)
+            };
+            if !access::can_with(links, def, actor, "read", record) {
+                return None;
+            }
+        } else if !access::may_ever(self.links.contract, def, actor, "read") {
+            return None;
         }
+        let hidden = access::hidden(self.links.contract, def, actor);
+        Some(move |field: &str| crate::declared(def, field) && !hidden.contains(field))
     }
 
-    fn check_fields(&self, entity: &str, record: &Value, expected: &mut Value) -> bool {
-        if !self.can_read(entity, record) {
+    fn fields(&self, entity: &str, id: &str, record: &Value) -> Option<Value> {
+        let visible = self.field_filter(entity, Some((id, record)))?;
+        let mut fields = record.as_object()?.clone();
+        fields.retain(|field, _| !crate::META.contains(&field.as_str()) && visible(field));
+        Some(Value::Object(fields))
+    }
+
+    fn check_fields(&self, entity: &str, id: &str, record: &Value, expected: &mut Value) -> bool {
+        let Some(visible) = self.field_filter(entity, Some((id, record))) else {
             return false;
-        }
+        };
         if let (Some(def), Some(fields)) = (self.def(entity), expected.as_object_mut()) {
-            self.hide_fields(entity, fields);
+            fields.retain(|field, _| visible(field));
             for (field, want) in fields.iter_mut().filter(|(_, v)| v.is_object()) {
                 if let Some((target, id)) =
                     crate::lookups::ref_target(def, field).zip(record[field].as_str())
                 {
                     if !self
                         .record(target, id)
-                        .is_some_and(|row| self.check_fields(target, row, want))
+                        .is_some_and(|row| self.check_fields(target, id, row, want))
                     {
                         return false;
                     }
@@ -112,21 +135,13 @@ impl<'a> View<'a> {
             .all(|(entity, count)| {
                 let rows = self.records.get(entity);
                 let filter = count["where"].as_object();
-                if filter.is_some_and(|original| {
-                    let mut visible = original.clone();
-                    self.hide_fields(entity, &mut visible);
-                    &visible != original
-                }) {
-                    return false;
-                }
+                let readable = |row| {
+                    self.field_filter(entity, row)
+                        .is_some_and(|visible| filter.is_none_or(|f| f.keys().all(|k| visible(k))))
+                };
                 match rows.filter(|rows| !rows.is_empty()) {
-                    Some(rows) => rows.values().all(|row| self.can_read(entity, row)),
-                    None => self
-                        .actor
-                        .zip(self.def(entity))
-                        .is_some_and(|(actor, def)| {
-                            access::may_ever(self.links.contract, def, actor, "read")
-                        }),
+                    Some(rows) => rows.iter().all(|(id, row)| readable(Some((id, row)))),
+                    None => readable(None),
                 }
             })
     }
@@ -162,9 +177,16 @@ fn hide_check(row: &mut Value, unreadable: bool) {
 }
 
 impl RunRecords {
-    pub fn redact(&self, contract: &Value, actor: Option<&Actor>, result: &mut Value) {
-        let before = View::new(contract, actor, &self.before);
-        let after = View::new(contract, actor, &self.after);
+    pub fn redact(
+        &self,
+        db: &Connection,
+        contract: &Value,
+        actor: Option<&Actor>,
+        result: &mut Value,
+    ) {
+        let live_links = Links::new(db, contract);
+        let before = View::new(db, &live_links, actor, &self.before, &self.live);
+        let after = View::new(db, &live_links, actor, &self.after, &self.live);
         if let Some(changes) = result["changed"].as_array_mut() {
             changes.retain_mut(|change| {
                 let (Some(entity), Some(id)) = (
@@ -177,7 +199,7 @@ impl RunRecords {
                     if !change[key].is_null() {
                         let Some(fields) = view
                             .record(&entity, &id)
-                            .and_then(|row| view.fields(&entity, row))
+                            .and_then(|row| view.fields(&entity, &id, row))
                         else {
                             return false;
                         };
@@ -217,10 +239,10 @@ impl RunRecords {
                 };
                 let readable = target.is_some_and(|(entity, id)| {
                     if let Some(record) = after.record(entity, id) {
-                        after.check_fields(entity, record, &mut check[&key])
+                        after.check_fields(entity, id, record, &mut check[&key])
                     } else {
                         before.record(entity, id).is_some_and(|record| {
-                            before.check_fields(entity, record, &mut check[&key])
+                            before.check_fields(entity, id, record, &mut check[&key])
                         })
                     }
                 });
@@ -242,7 +264,7 @@ impl RunRecords {
                 };
                 let Some(fields) = after
                     .record(entity, id)
-                    .and_then(|row| after.fields(entity, row))
+                    .and_then(|row| after.fields(entity, id, row))
                 else {
                     return false;
                 };
@@ -263,21 +285,18 @@ impl RunRecords {
                 };
                 let mut index = 0;
                 rows.retain_mut(|row| {
+                    let id = given_id(entity, index, row);
                     index += 1;
-                    let id = row["id"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("{}-{index}", entity.to_lowercase()));
                     let Some(original) = before.record(entity, &id) else {
                         return false;
                     };
                     let mut record = original.clone();
                     let fields = row.as_object_mut().unwrap();
                     record.as_object_mut().unwrap().extend(fields.clone());
-                    if !before.can_read(entity, &record) {
+                    let Some(visible) = before.field_filter(entity, Some((&id, &record))) else {
                         return false;
-                    }
-                    before.hide_fields(entity, fields);
+                    };
+                    fields.retain(|field, _| visible(field));
                     true
                 });
                 !rows.is_empty()
@@ -287,20 +306,22 @@ impl RunRecords {
 }
 
 pub(super) fn redact_saved(
+    db: &Connection,
     contract: &Value,
     actor: &Actor,
     run: &mut Value,
     records: Option<Value>,
 ) {
     if let Some(records) = records.and_then(|v| serde_json::from_value::<RunRecords>(v).ok()) {
-        records.redact(contract, Some(actor), run);
+        records.redact(db, contract, Some(actor), run);
         // An email preview can quote or include values from other records.
         // It was rendered with the requester's permissions.
-        let view = View::new(contract, Some(actor), &records.after);
+        let live_links = Links::new(db, contract);
+        let view = View::new(db, &live_links, Some(actor), &records.after, &records.live);
         if let Some(drafts) = run["drafts"].as_array_mut() {
             let can_see_preview = records.after.iter().all(|(entity, rows)| {
-                rows.values().all(|row| {
-                    view.fields(entity, row)
+                rows.iter().all(|(id, row)| {
+                    view.fields(entity, id, row)
                         .is_some_and(|fields| fields == data(row.clone()))
                 })
             });
@@ -311,7 +332,7 @@ pub(super) fn redact_saved(
             }
         }
     } else if !actor.all_data {
-        // Older results have no reliable record state for their access rules
+        // Older results have no reliable record provenance for their access rules
         // and may already contain formatted values in check messages.
         for key in ["changed", "drafts"] {
             if run[key].is_array() {
