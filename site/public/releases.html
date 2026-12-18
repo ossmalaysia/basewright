@@ -88,8 +88,19 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
+    <section class="release" id="v0.0.20">
+      <h2><a href="#v0.0.20">0.0.20</a> <span class="meta">19 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">AI staff get a Training tab for safe practice runs, and names that existing data and deployments depend on stay as they were before the rename.</p>
+      <ul>
+        <li><b>Training</b> tab on each digital employee: its manager keeps practice cases, runs the employee against them exactly as it is set up now, and sees what it did, a score out of 100 and pass/fail checks. Each practice run uses its own scratch copy of the data, so nothing it does reaches live records, mail, notifications, memory or the monthly meter.</li>
+        <li>Backups are named <code>keelson-*.kbak</code> again and <code>backup --out</code> writes <code>keelson.db</code> again, so an older version still finds them after a rollback. Backups made by 0.0.19 are still read.</li>
+        <li>The stock Cloudflare Worker keeps the name <code>keelson</code>, so redeploying an existing Worker keeps its data. With 0.0.19's <code>wrangler.toml</code>, a redeploy started a new, empty data store. The Render and Docker examples keep their old database and volume names for the same reason.</li>
+      </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.20">Downloads and checksums</a></p>
+    </section>
+
     <section class="release" id="v0.0.19">
-      <h2><a href="#v0.0.19">0.0.19</a> <span class="meta">18 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.19">0.0.19</a> <span class="meta">18 Dec 2026</span></h2>
       <p class="summary">Keelson is now Basewright, with a new logo; existing settings, databases and sign-ins keep working.</p>
       <ul>
         <li>Use the <code>basewright</code> command and <code>BASEWRIGHT_</code> environment variables. If a new variable is unset, the corresponding <code>KEELSON_</code> variable still works.</li>
