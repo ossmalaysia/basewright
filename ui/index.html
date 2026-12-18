@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Basewright</title>
-<link rel="icon" href="/assets/icon.png?v=2">
-<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="icon" href="/assets/icon.png?v=5">
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=5">
 <meta name="theme-color" content="#1848c4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#171b21" media="(prefers-color-scheme: dark)"><meta name="basewright-build" content="__BUILD__"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default">
 <script>
@@ -1237,7 +1237,7 @@ function signIn(msg){screenTiming.session(false);return new Promise(res=>{const 
  fm.append(languagePicker());const u=field(fm,'User name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password',{type:'password',autocomplete:'current-password',required:true});
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Sign in',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
  fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();try{const w=await post('/auth/login',{name:u.value.trim(),password:p.value});screenTiming.session(true);dialog.close();locked=false;res(w&&w.name)}catch(x){ui.formError(er).set(x.message)}})};
- locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove();const dialog=ui.dialog({id:'si',title:uiText('Sign in to Basewright'),body:ui.card({body:[...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=2',alt:''}),meta?.app?.name||'Basewright']))})}
+ locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove();const dialog=ui.dialog({id:'si',title:uiText('Sign in to Basewright'),body:ui.card({body:[...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),meta?.app?.name||'Basewright']))})}
 function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hidden;side.hidden=true;const fm=$('form');
  fm.append(languagePicker());const u=field(fm,'Your user name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password (at least 10 characters)',{type:'password',autocomplete:'new-password',required:true,minLength:10}),
   p2=field(fm,'Password again',{type:'password',autocomplete:'new-password',required:true});
@@ -1245,7 +1245,7 @@ function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hid
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Create admin account',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
  fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();if(p.value!==p2.value){ui.formError(er).set('The two passwords do not match.');return}
   try{await post('/auth/setup',{name:u.value.trim(),password:p.value,setup_code:c?c.value:undefined});screenTiming.session(true);dialog.close();side.hidden=sideHidden;res()}catch(x){ui.formError(er).set(x.message)}})};
- main.replaceChildren();a.remove();const dialog=ui.dialog({id:'si',title:uiText('Welcome to Basewright'),body:ui.card({body:[ui.el('p','field-hint','This server has no accounts yet. The first account is the admin: it can add people, approve changes to the app and manage access.'),...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=2',alt:''}),'Basewright']))})}
+ main.replaceChildren();a.remove();const dialog=ui.dialog({id:'si',title:uiText('Welcome to Basewright'),body:ui.card({body:[ui.el('p','field-hint','This server has no accounts yet. The first account is the admin: it can add people, approve changes to the app and manage access.'),...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),'Basewright']))})}
 let locked=false,signing=null;
 // No connection: say so, rather than show what may be out of date (nothing is kept offline).
 const offlineBanner={tone:'neutral-inverse',text:'You’re offline. Nothing shown here is saved or up to date until the connection is back.'};
@@ -1279,7 +1279,7 @@ const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()
 function head(t){const h=$('h1'),b=ui.iconButton({icon:'collapse',label:'Collapse menu'});b.classList.add('nav-collapse','cbtn');
  const lab=()=>{const rail=root.classList.contains('rail'),label=rail?'Expand menu':'Collapse menu';b.title=uiText(label);b.setAttribute('aria-label',uiText(label));b.replaceChildren(ui.icon(rail?'expand':'collapse'))};lab();
  b.onclick=()=>{const r=root.classList.toggle('rail');ls.set('basewright.menu',r?'rail':'full');lab()};
- h.append($('img',{src:'/assets/icon.png?v=2',alt:''}),$('span',0,t),b);return h}
+ h.append($('img',{src:'/assets/icon.png?v=5',alt:''}),$('span',0,t),b);return h}
 // Theme switch and, when known, the running version (linked to what changed in each release)
 // and the contract version this screen was drawn from (its history for builders).
 function foot(v,cv){let c=ls.get('basewright.theme');if(c!=='light'&&c!=='dark')c='system';
@@ -2098,7 +2098,7 @@ function profileContent(ent,rec){
  return[ui.el('div','profile-hero',[intro,actions]),workspaceTabs(tabs,'overview',draw),content]}
 function phoneProfile(ent,rec,page){
  const back=ui.button({label:etitle(ent),kind:'ghost',icon:'chevron-left',href:listState[ent]||'#/'+ent});
- const top=ui.el('div','profile-tools',[back,ui.el('img','',[],{src:'/assets/icon.png?v=2',alt:'Basewright'}),ui.iconButton({label:'Menu',icon:'menu',onClick:()=>document.getElementById('burger').click()})]);
+ const top=ui.el('div','profile-tools',[back,ui.el('img','',[],{src:'/assets/icon.png?v=5',alt:'Basewright'}),ui.iconButton({label:'Menu',icon:'menu',onClick:()=>document.getElementById('burger').click()})]);
  const body=ui.el('section','phone-profile',[top,...profileContent(ent,rec)]);
  main.replaceChildren(body);
  livePageReady(page,async()=>{

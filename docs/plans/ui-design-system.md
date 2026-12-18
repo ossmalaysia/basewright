@@ -135,7 +135,7 @@ Measured values come from computed styles in the running page. Contrast is WCAG 
 | # | Where (component / renderer) | Element | What's wrong | Screens |
 |---|---|---|---|---|
 | A1 | All primary buttons, active nav item, theme switch | `--accent` | In dark mode, primary is light blue `#6b9bff` with near-black text `#0b1220`. In light mode it is mid blue `#2f6fed` with white text. So the "New / Save / Approve" button changes polarity between themes, and in dark mode it reads like a disabled or secondary pill rather than the main action. | list-sample-1440-dark, form-edit-390-dark, dialog-inputs-1440-dark |
-| A2 | Tokens vs brand | `--accent` | The UI accent `#2f6fed` is neither the brand tile `#1848C4` nor the rib `#6599FE` (`brand/README.md`), nor the public site's accent (`#1f4fd1` / dark `#7ea2ff`, `site/public/index.html`). There are three blues for one product. `<meta name=theme-color>` hard-codes a fourth use, `#2f6fed`, outside the tokens, and it ignores dark mode. | all |
+| A2 | Tokens vs brand | `--accent` | The UI accent `#2f6fed` is neither the brand tile `#1848C4` nor the footing `#6599FE` (`brand/README.md`), nor the public site's accent (`#1f4fd1` / dark `#7ea2ff`, `site/public/index.html`). There are three blues for one product. `<meta name=theme-color>` hard-codes a fourth use, `#2f6fed`, outside the tokens, and it ignores dark mode. | all |
 | A3 | Inputs, selects, buttons, cards | `--border` | Control edges against the surface are 1.38:1 in light (`#d8dce2` on `#fff`) and 1.40:1 in dark (`#2f353d` on `#181b20`). Both fail 3:1 (WCAG 1.4.11): the edge of an input is the only cue that it is an input. | form-edit, page-settings |
 | A4 | Warning text | `--warn` | `#b26a00` on white is 4.24:1, which fails AA. It is used for `.warn`, impact lists in `reportBox()`, "Copy this key now", and `.badge.warn` "missing, required". | page-settings-key-created, page-assets |
 | A5 | Counters (bell, Approvals, Notifications, Filter) | `.cnt` | The text colour is `--accent-fg` on `--danger`, a semantic misuse. In dark mode that gives near-black on salmon. `.fbtn .cnt` re-tints the counter to the accent colour. Font weight is 700 in one place and 900 in another (a `<b>` inside a bold parent). | list-sample-390, nav-drawer-390-dark |
@@ -206,7 +206,7 @@ The 10 findings that matter most, in order:
 
 - **Two layers.** Raw values (`--blue-600`, `--gray-50`…) exist only inside the token block. Components use only semantic tokens (`--color-…`, `--space-…`…). Nothing outside the token block contains a hex value, `rgb()`, or a px value that a token covers.
 - **Primary keeps the same polarity in both themes:** a solid blue with white text. Dark mode uses a slightly lighter blue that still passes 4.5:1 with white.
-- **The accent is the brand blue.** The brand tile `#1848C4` is the light-theme accent; the brand rib `#6599FE` family gives the dark-theme link and focus colours.
+- **The accent is the brand blue.** The brand tile `#1848C4` is the light-theme accent. The `#6599FE` accent on the B's footing informs the dark-theme link and focus colours.
 - **The current page in the nav uses a subtle accent** (tinted background, accent text, 3px accent bar). It is not the solid primary.
 - **The dark set appears twice**, in `:root[data-theme=dark]` and in the `prefers-color-scheme` block. A test keeps the two identical (5.3). CSS `light-dark()` would remove the copy, but it needs Safari 17.5 or later, and older installed iOS apps would lose all colour, so it is not used.
 
