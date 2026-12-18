@@ -24,15 +24,17 @@ function setup() {
   return context;
 }
 
-test('training keeps scores and practice history reachable on phone cards', async () => {
+test('training renders case rows with scores, trends, and actions alongside practice history', async () => {
   const context = setup();
   const {main, ui} = context;
   const run = {id: 'practice-1', status: 'done', score: 75, checks_passed: 2, checks_total: 3,
     queued_at: '2026-12-18T00:00:00Z', model: 'Model One', reply: 'A practice reply.', steps: 3};
-  const c = {id: 'case-1', name: 'Draft a reply', source: 'Mail mail_1',
+  const c = {id: 'case-1', name: 'Draft a reply to the customer asking about a revised quote', source: 'Mail mail_1',
     source_record: {label: 'Message ١', date: '2026-12-18'}, task: 'Write a reply',
-    last_run: run, latest_result: run, trend: [run]};
-  const overview = {available: true, items: [c], jobs: [], running: 0, queued: 0, average: 75,
+    last_run: run, latest_result: run, trend: [{...run, score: 56}, run]};
+  const written = {id: 'case-2', name: 'Written reply', trend: []};
+  const queued = {id: 'case-3', name: 'Queued reply', last_run: {...run, status: 'queued'}, trend: []};
+  const overview = {available: true, items: [c, written, queued], jobs: [], running: 0, queued: 0, average: 75,
     checks_passed: 2, checks_total: 3, setup: {model: 'Model One', skills: ['draft@2']},
     estimated_cost: 0.14, judge_configured: false, trend: [{score: 60, setups: ['old']}, {score: 75, setups: ['new']}]};
   const base = '/employees/helper/cases';
@@ -54,22 +56,65 @@ test('training keeps scores and practice history reachable on phone cards', asyn
   await context.employeeTraining({active: () => true}, 'helper', {enabled: true}, host, c.id, run.id);
 
   assert.deepEqual(calls, [['GET', base], ['GET', base + '/case-1/runs'], ['GET', base + '/runs/practice-1']]);
-  const [history, cases] = host.querySelectorAll('.cards');
+  const [history] = host.querySelectorAll('.cards');
   const historyRow = history.querySelector('tbody').firstChild;
-  const trainingCase = cases.querySelector('tbody').firstChild;
   assert.equal(historyRow.querySelector('a').getAttribute('href'), '#/Employees/helper/training/case-1/practice-1');
   assert.match(historyRow.textContent, /75\/100/);
-  assert.match(trainingCase.textContent, /75\/100/);
-  assert.equal(trainingCase.querySelector('.chip').textContent, '2/3');
-  assert.equal(trainingCase.querySelectorAll('td')[1].textContent, 'Message ١ · Dec 18, 2026');
-  assert.equal(trainingCase.querySelector('.toolbar-actions').querySelector('a').href, '#/Employees/helper/training/case-1');
-  assert.equal(host.querySelectorAll('line').filter(line => line.getAttribute('class') === 'training-marker').length, 1);
+  assert.deepEqual(host.querySelectorAll('.card-full').map(card => card.querySelector('h3').textContent), ['Training', c.name, 'Cases']);
+  const casesCard = host.children.at(-1);
+  const list = casesCard.querySelector('.training-cases');
+  assert.equal(list.tagName, 'UL');
+  assert.equal(list.getAttribute('role'), 'list');
+  assert.equal(casesCard.querySelector('table'), null);
+  assert.equal(list.children.length, 3);
+  for (const [i, item] of overview.items.entries()) {
+    const row = list.children[i];
+    const href = '#/Employees/helper/training/' + item.id;
+    const link = row.querySelector('.training-case-name');
+    const actions = row.querySelector('.toolbar-actions');
+    assert.equal(row.tagName, 'LI');
+    assert.equal(row.getAttribute('aria-current'), item === c ? 'true' : null);
+    assert.equal(link.tagName, 'A');
+    assert.equal(link.textContent, item.name);
+    assert.equal(link.getAttribute('title'), item.name);
+    assert.equal(link.getAttribute('href'), href);
+    assert.equal(actions.querySelector('button').textContent, 'Run');
+    assert.equal(actions.querySelector('button').disabled, item === queued);
+    assert.equal(actions.querySelector('a').textContent, 'Open');
+    assert.equal(actions.querySelector('a').href, href);
+  }
+  const [trainingCase, writtenCase] = list.children;
+  assert.equal(trainingCase.querySelector('.training-case-copy').querySelector('.training-case-meta').textContent, 'From: Message ١ · Dec 18, 2026');
+  assert.equal(writtenCase.querySelector('.training-case-copy').querySelector('.training-case-meta').textContent, 'Written case');
+  assert.equal(trainingCase.querySelector('.training-case-number').textContent, '75/100');
+  assert.equal(writtenCase.querySelector('.training-case-number').textContent, '—');
+  assert.equal(trainingCase.querySelector('.training-case-score').querySelector('.chip').textContent, '2/3');
+  assert.equal(trainingCase.querySelector('.training-run-time').querySelector('time').textContent, 'just now');
+  assert.equal(writtenCase.querySelector('.training-run-time').textContent, 'Not run yet');
+
+  const spark = trainingCase.querySelector('.training-case-trend').querySelector('svg');
+  const dots = spark.querySelectorAll('circle');
+  assert.equal(spark.getAttribute('viewBox'), '0 0 80 24');
+  assert.equal(spark.getAttribute('aria-label'), 'Score trend');
+  assert.deepEqual(dots.map(dot => dot.querySelector('title').textContent), ['56/100', '75/100']);
+  assert.deepEqual(dots.map(dot => Number(dot.getAttribute('r'))), [2.5, 3.5]);
+  assert.equal(dots.at(-1).getAttribute('stroke'), 'var(--color-surface)');
+  assert.equal(dots.at(-1).getAttribute('fill'), 'currentColor');
+  const headerSpark = host.querySelector('.training-trend').querySelector('svg');
+  assert.equal(headerSpark.getAttribute('viewBox'), '0 0 220 44');
+  assert.equal(headerSpark.querySelector('line').getAttribute('class'), 'training-marker');
+  assert.equal(headerSpark.querySelectorAll('title').at(-1).textContent, '75/100 · Setup changed');
   assert.match(host.textContent, /A practice reply/);
   assert.match(host.textContent, /Set a judge to score the rubric/);
   assert.match(host.textContent, /about \$0\.14/);
   assert.equal(vm.runInContext('trainingEstimate(0)', context), 'cost unknown');
   assert.equal(vm.runInContext('trainingEstimate(null)', context), 'cost unknown');
   assert.notEqual(vm.runInContext('trainingEstimate(0.00002)', context), 'about $0.00');
+
+  overview.items = [];
+  await context.employeeTraining({active: () => true}, 'helper', {enabled: true}, host);
+  assert.equal(host.querySelector('.training-cases'), null);
+  assert.match(host.children.at(-1).textContent, /No training cases yet/);
 });
 
 test('the training record picker searches, pages, and makes a case from the selected record', async () => {

@@ -306,14 +306,18 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 
 .training-layout{display:grid;gap:var(--space-4);min-width:0}
 .training-layout .card{min-width:0;overflow-wrap:anywhere}
-.training-stats{display:flex;flex-wrap:wrap;align-items:start;gap:var(--space-4)}
-.training-stats>.read-list{flex:1 1 19rem;min-width:0}
+.training-stats{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4)}
+.training-stats>.read-list{flex:1 1 19rem;min-width:0;margin:0;gap:var(--space-2) var(--space-3)}
 .training-trend{max-width:100%;color:var(--color-text-muted)}
 .training-trend p,.training-check p{margin:0}
 .training-spark{display:block;max-width:100%;color:var(--color-accent)}
 .training-marker{stroke:var(--color-text-muted);stroke-dasharray:2 2}
-.training-controls,.training-lock,.training-result-section,.training-steps{margin-block-start:var(--space-3)}
-.training-lock{display:flex;align-items:baseline;gap:var(--space-2);color:var(--color-text-muted)}
+.training-controls{min-width:0;max-width:100%;margin-inline-start:auto}
+.training-controls>.toolbar-actions,.training-case>.toolbar-actions{min-width:0;flex-wrap:wrap;justify-content:flex-end}
+.training-controls .btn,.training-case .btn{min-width:0;max-width:100%;height:auto;white-space:normal}
+.training-result-section,.training-steps{margin-block-start:var(--space-3)}
+.training-stats~.field-hint{margin-block-start:var(--space-2)}
+.training-lock{display:flex;align-items:baseline;gap:var(--space-2);margin:var(--space-2) 0 0;color:var(--color-text-muted)}
 .training-lock .icon{flex:none}
 .training-records{margin:0;padding-inline-start:var(--space-4);overflow-wrap:anywhere}
 .training-starting-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-1)}
@@ -325,7 +329,21 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .training-check>.chip{flex:none}
 .training-check>div,.training-prose{min-width:0;overflow-wrap:anywhere}
 .training-prose{white-space:pre-wrap}
-.training-run-time{display:grid;gap:var(--space-1);justify-items:start}
+.training-cases{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);margin:0;padding:0;list-style:none}
+.training-case{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(8rem,19%)) minmax(0,min(80px,16%)) minmax(0,min(9rem,20%)) fit-content(28%);grid-template-areas:"case score trend status actions";align-items:center;gap:var(--space-2) var(--space-3);min-width:0;overflow-wrap:anywhere;padding:var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md)}
+.training-case[aria-current=true]{background:var(--color-selected)}
+.training-case>*{min-width:0}
+.training-case-copy{grid-area:case}
+.training-case .training-case-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;min-height:0;overflow:hidden;white-space:normal;font-weight:var(--weight-semibold)}
+.training-case-meta{display:block;font-size:var(--text-sm);color:var(--color-text-muted)}
+.training-case-score{grid-area:score;display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-2)}
+.training-case-number{font-size:var(--text-xl);font-variant-numeric:tabular-nums;line-height:var(--leading-tight)}
+.training-case-number>.training-case-meta{display:inline;font-weight:var(--weight-regular)}
+.training-case-trend{grid-area:trend}
+.training-run-time{grid-area:status;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2)}
+.training-case .chip{max-width:100%;height:auto;min-height:var(--size-chip-h);white-space:normal}
+.training-case .chip-dot{flex:none}
+.training-case>.toolbar-actions{grid-area:actions}
 .dialog.training-picker{width:min(var(--measure-training-picker),calc(100% - 2*var(--space-4)));height:88dvh;border-radius:var(--radius-lg);gap:var(--space-3)}
 .training-picker>.dialog-body{display:flex;flex-direction:column;gap:var(--space-2);overflow:clip}
 .training-picker>.dialog-body>.banner{margin:0}
@@ -338,11 +356,19 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .training-picker-options .list-item:has(:checked){background:var(--color-selected);box-shadow:inset var(--focus-w) 0 var(--color-focus)}
 .training-picker-page{padding:var(--space-3)}
 .training-picker-page:has(>[hidden]):has(>:empty){display:none}
+@media(max-width:768px){
+ .training-case{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"score trend" "case case" "status actions"}
+ .training-case-trend{justify-self:end;max-width:100%}
+ .training-run-time,.training-case>.toolbar-actions{flex-wrap:nowrap}
+ .training-run-time>*{min-width:0}
+ .training-case .btn{min-height:var(--tap)}
+}
 @media(max-width:600px){
  .emp-tabs .segmented{flex-wrap:wrap}
  .training-stats>.read-list{flex-basis:100%}
- .training-controls .toolbar-actions{justify-content:flex-start;flex-wrap:wrap}
- .training-controls .btn{height:auto;min-height:var(--tap);white-space:normal}
+ .training-controls{margin-inline-start:0}
+ .training-controls>.toolbar-actions{justify-content:flex-start}
+ .training-controls .btn{min-height:var(--tap)}
  .dialog.training-picker{width:100%;height:100dvh;max-height:100dvh;border-radius:0;padding-bottom:calc(var(--space-4) + env(safe-area-inset-bottom))}
  .training-picker>.dialog-footer{flex-direction:row}
  .training-picker>.dialog-footer>.btn{width:auto;flex:1}
@@ -7373,7 +7399,7 @@ function trainingChecks(r){
 function trainingSpark(runs,large=false){
  const points=runs.slice(-20);
  if(!points.length)return ui.el('span','field-hint','—');
- const w=large?220:92,h=large?44:29;
+ const w=large?220:80,h=large?44:24;
  const make=(tag,attrs)=>{
   const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
   for(const [key,value] of Object.entries(attrs))el.setAttribute(key,value);
@@ -7386,7 +7412,9 @@ function trainingSpark(runs,large=false){
  points.forEach((p,i)=>{
   const changed=i>0&&setup(points[i-1])!==setup(p),[x,y]=xy[i];
   if(changed)svg.append(make('line',{x1:x,x2:x,y1:2,y2:h-2,class:'training-marker'}));
-  const dot=make('circle',{cx:x,cy:y,r:changed?3.5:2.5,fill:'currentColor'});
+  const latest=!large&&i===points.length-1;
+  const dot=make('circle',{cx:x,cy:y,r:latest||changed?3.5:2.5,fill:'currentColor'});
+  if(latest){dot.setAttribute('stroke','var(--color-surface)');dot.setAttribute('stroke-width','2')}
   const title=make('title',{});title.textContent=trainingScore(p)+(changed?' · '+uiText('Setup changed'):'');dot.append(title);svg.append(dot);
  });
  return svg;
@@ -7797,13 +7825,13 @@ async function employeeTraining(p,name,a,host,id,runId){
   const stop=ui.button({label:'Stop queued runs',disabled:!o.queued,size:'sm',onClick:()=>act(stop,()=>api('POST',base+'/stop',{}))});
   const add=ui.button({label:'Write a case',kind:'ghost',icon:'plus',onClick:async()=>{const c=await trainingEdit(name,o);if(c&&p.active())go(trainingHref(name,c.id))}});
   const from=ui.button({label:'From a past email',kind:'ghost',icon:'plus',onClick:async()=>{const c=await trainingFromRecord(name,o);if(c&&p.active())go(trainingHref(name,c.id))}});
-  const header=ui.card({title:uiText('Training'),body:[
+  const header=ui.card({title:uiText('Training'),full:true,body:[
    ui.el('div','training-stats',[
     empFacts([['Average score',o.average==null?'—':o.average+'/100'],['Checks passed',o.checks_total?o.checks_passed+'/'+o.checks_total:'—'],
      ['Model',o.setup.model||o.setup.provider||'—'],['Skills',o.setup.skills?.join(', ')||uiText('None')]]),
     o.trend.length?ui.el('div','training-trend',[ui.el('p','read-label',uiText('Run-all trend')),trainingSpark(o.trend,true),
-     ui.el('p','field-hint',uiText('Markers show setup changes.'))]):null]),
-   ui.el('div','training-controls',empActions([from,add,runAll,o.queued?stop:null])),
+     ui.el('p','field-hint',uiText('Markers show setup changes.'))]):null,
+    ui.el('div','training-controls',empActions([from,add,runAll,o.queued?stop:null]))]),
    (o.running||o.queued)?ui.el('p','field-hint',[o.running?o.running+' '+uiText('working'):'',o.running&&o.queued?' · ':'',o.queued?o.queued+' '+uiText('queued'):''],{role:'status'}):null,
    ui.el('p','training-lock',[ui.icon('lock'),uiText("Practice runs use a private copy of the case's records. Nothing is saved to live data and no email or notification leaves the portal.")]),
    !o.judge_configured?ui.el('p','field-hint',uiText('Set a judge to score the rubric')):null,
@@ -7813,14 +7841,21 @@ async function employeeTraining(p,name,a,host,id,runId){
    const run=ui.button({label:'Run',size:'sm',disabled:!enabled||['queued','running'].includes(c.last_run?.status),onClick:()=>runCase(run,c.id)});
    return [run,ui.button({label:'Open',size:'sm',kind:'ghost',href:trainingHref(name,c.id)})];
   };
-  const cols=[['name','Case'],['source','Built from'],['score','Last score'],['checks','Checks'],['trend','Trend'],['last_run','Last run'],['actions','']];
-  const table=ui.table({cardsOnPhone:true,columns:cols.map(([key,title])=>({key,title:uiText(title)})),rows:o.items,
-   empty:ui.empty({title:uiText('No training cases yet'),text:uiText('Write a case or start from a past record.')}),
-   cell:(c,col)=>({
-    name:()=>ui.link({href:trainingHref(name,c.id),label:c.name}),source:()=>trainingSource(c),score:()=>trainingScore(c.latest_result),
-    checks:()=>trainingChecks(c.latest_result),trend:()=>trainingSpark(c.trend),last_run:()=>c.last_run?ui.el('div','training-run-time',[trainingStatus(c.last_run),ago(c.last_run.queued_at)]):'—',
-    actions:()=>empActions(actions(c))
-   })[col.key]()});
+  const cases=o.items.length?ui.el('ul','training-cases',o.items.map(c=>{
+   const score=c.latest_result?.score,run=c.last_run;
+   return ui.el('li','training-case',[
+    ui.el('div','training-case-copy',[
+     ui.el('a','link training-case-name',c.name,{href:trainingHref(name,c.id),title:c.name}),
+     ui.el('span','training-case-meta',(c.source_record||c.source?uiText('From')+': ':'')+trainingSource(c))]),
+    ui.el('div','training-case-score',[
+     ui.el('strong','training-case-number',score==null?uiText('—'):[String(score),ui.el('small','training-case-meta',uiText('/100'))]),
+     c.latest_result?.checks_total?trainingChecks(c.latest_result):null]),
+    ui.el('div','training-case-trend',trainingSpark(c.trend)),
+    ui.el('div','training-run-time',run?[trainingStatus(run),ui.el('time','training-case-meta',ago(run.queued_at),{datetime:run.queued_at})]:
+     ui.el('span','training-case-meta',uiText('Not run yet'))),
+    empActions(actions(c))
+   ],{'aria-current':id===c.id?'true':null});
+  }),{role:'list'}):ui.empty({title:uiText('No training cases yet'),text:uiText('Write a case or start from a past record.')});
   const cards=[header];
   const c=o.items.find(c=>c.id===id);
   if(c){
@@ -7834,12 +7869,12 @@ async function employeeTraining(p,name,a,host,id,runId){
     rows:history,onRowHref:r=>trainingHref(name,id,r.id),
     empty:ui.el('p','field-hint',uiText('This case has no runs yet.')),
     cell:(r,col)=>col.key==='time'?ui.link({href:trainingHref(name,id,r.id),label:ago(r.queued_at)}):col.key==='status'?trainingStatus(r):col.key==='score'?trainingScore(r):col.key==='checks'?trainingChecks(r):r.model||'—'});
-   cards.push(ui.card({title:c.name,actions:[edit,remove],body:[
+   cards.push(ui.card({title:c.name,full:true,actions:[edit,remove],body:[
     c.task?ui.el('p','training-prose',c.starts==='job'?o.jobs.find(j=>j.id===c.job)?.task||uiText('Job removed'):c.task):null,
     ui.el('h4','',uiText('Run history')),past.el]}));
    if(result)cards.push(trainingResult(name,result));
   }
-  cards.push(ui.card({title:uiText('Cases'),body:table.el}));
+  cards.push(ui.card({title:uiText('Cases'),full:true,body:cases}));
   keepView(host,()=>host.replaceChildren(...cards));
   if(o.running||o.queued)timer=setTimeout(()=>{if(p.active())load().catch(fail)},2000);
  }
