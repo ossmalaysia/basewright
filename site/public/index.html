@@ -168,12 +168,27 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
   .flow li { margin-left: 0; margin-top: -1px; }
   .flow li:first-child { border-radius: 10px 10px 0 0; margin-top: 0; }
   .flow li:last-child { border-radius: 0 0 10px 10px; }
-  nav.links { display: none; }
+  header.top { flex-wrap: wrap; } nav.links { width: 100%; flex-wrap: nowrap; overflow-x: auto; padding: 4px 0 8px; } nav.links a { flex: 0 0 auto; white-space: nowrap; }
 }
 @media (prefers-reduced-motion: no-preference) { .btn { transition: transform .12s ease; } .btn:hover { transform: translateY(-1px); } }
+.hero { position: relative; isolation: isolate; }
+.hero::before { content: ""; position: absolute; inset: -8% -10%; z-index: -1; pointer-events: none; background: radial-gradient(ellipse at 75% 45%, rgba(69, 113, 255, .20), transparent 58%); }
+.hero .shot { transform: perspective(1200px) rotateY(-6deg) rotateX(3deg); transform-origin: center; box-shadow: 12px 12px 0 -4px #26385e, 24px 24px 0 -8px #1e2a48, 0 30px 70px rgba(0, 0, 0, .4); }
+.feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 28px; }
+.feature-card { padding: 24px; border: 1px solid #34466a; border-radius: 14px; background: linear-gradient(145deg, #273955, #1a232f); box-shadow: 0 12px 24px rgba(0, 0, 0, .18), inset 0 1px rgba(255, 255, 255, .06); }
+.feature-card .feature-number { display: block; color: #8eacff; font-size: 12px; letter-spacing: .12em; font-weight: 700; margin-bottom: 14px; }
+.feature-card h3 { margin: 0 0 10px; font-size: 19px; line-height: 1.25; }
+.feature-card p { margin: 0; color: #c3ccdd; line-height: 1.6; }
+.feature-note { margin-top: 22px; color: var(--muted); font-size: 14px; }
+@media (max-width: 860px) { .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .hero .shot { transform: none; } }
+@media (max-width: 580px) { .feature-grid { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: no-preference) { .hero .shot { transition: transform .45s ease; } .hero .shot:hover { transform: perspective(1200px) rotateY(-2deg) rotateX(1deg) translateY(-4px); } }
+.feature-card { color: #f1f4ff; }
+a.skip-link { position: fixed; top: 12px; left: 12px; z-index: 100; transform: translateY(-200%); background: var(--surface); color: var(--fg); padding: 10px 14px; border: 2px solid var(--accent); border-radius: 8px; } a.skip-link:focus { transform: none; }
 </style>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="wrap">
   <header class="top">
     <a class="brand" href="/"><img src="/icon.png" alt="">Basewright</a>
@@ -188,17 +203,20 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
       <a href="https://github.com/ossmalaysia/basewright">GitHub</a>
     </nav>
   </header>
+</div>
+<main id="main">
+  <div class="wrap">
 
   <div class="hero">
     <div>
-      <div class="eyebrow">The backend for AI-built apps · Free to self-host</div>
-      <h1>Build a reliable business app in minutes. Let AI change it safely.</h1>
-      <p class="lede">Start from a template, and Basewright gives you the database, rules, sign-in, roles and audit trail in one program. When Claude or another AI wants to change the app, it proposes the change, you approve it, and nothing breaks your data.</p>
-      <div class="cmd hero-cmd"><p class="label">Try it now: a working CRM on your machine</p><pre>npx @ossmalaysia/basewright dev --template crm</pre><button class="copy" type="button">Copy</button></div>
+      <div class="eyebrow">Business apps that evolve with you · Source available</div>
+      <h1>Build the app you need. Keep control as it changes.</h1>
+      <p class="lede">Start with a template for your business. Connect an AI assistant to propose changes, then review and approve them before they apply. Basewright brings your data, rules, roles and audit trail together.</p>
       <div class="cta">
-        <a class="btn primary" href="#start">Get started in 5 minutes</a>
-        <a class="btn" href="https://demo.basewright.ossmalaysia.com">Try the live demo</a>
+        <a class="btn primary" href="https://demo.basewright.ossmalaysia.com">Try the live demo</a>
+        <a class="btn" href="#start">Get started</a>
       </div>
+      <div class="cmd hero-cmd"><p class="label">Try it now: a working CRM on your machine</p><pre>npx @ossmalaysia/basewright dev --template crm</pre><button class="copy" type="button">Copy</button></div>
       <ul class="proof">
         <li>No runtime to install</li>
         <li>Runs on your PC, your server or Cloudflare</li>
@@ -236,6 +254,21 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
       <li><b>Pick a template</b><span>Start from the CRM or an empty workspace. Records, forms, rules and roles work straight away.</span></li>
       <li><b>Connect your AI</b><span>Claude signs in as you. It can use the app and propose changes, and you approve each one.</span></li>
     </ol>
+  </div>
+</section>
+<section id="features">
+  <div class="wrap">
+    <h2>What comes with Basewright</h2>
+    <p class="sub">A practical foundation for teams, with the connections developers need.</p>
+    <div class="feature-grid">
+      <article class="feature-card"><span class="feature-number">01 / START</span><h3>A working app to build on</h3><p>Start with a template, grids and forms, then adapt it to the way your team works.</p></article>
+      <article class="feature-card"><span class="feature-number">02 / CHANGE</span><h3>People stay in control</h3><p>AI can propose changes. A person reviews and approves them, and versions can be rolled back.</p></article>
+      <article class="feature-card"><span class="feature-number">03 / CONNECT</span><h3>AI and tools, connected</h3><p>REST API and MCP connect your app to other software and AI. MCP Apps work in supported hosts.</p></article>
+      <article class="feature-card"><span class="feature-number">04 / GOVERN</span><h3>Rules that travel with the app</h3><p>One contract drives the UI, API and MCP, with roles and an audit trail for accountability.</p></article>
+      <article class="feature-card"><span class="feature-number">05 / OWN</span><h3>Your data, your deployment</h3><p>Changes preserve existing records. Run locally, on your server or on Cloudflare.</p></article>
+      <article class="feature-card"><span class="feature-number">06 / WORK</span><h3>More than records</h3><p>Use attachments, exports, documents, boards and calendars for everyday workflows.</p></article>
+    </div>
+    <p class="feature-note">Basewright is an early build. Explore the demo and technical design to see where it fits.</p>
   </div>
 </section>
 
@@ -386,6 +419,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </form>
   </div>
 </section>
+</main>
 
 <div class="wrap">
   <footer>
