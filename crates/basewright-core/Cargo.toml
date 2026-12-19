@@ -17,7 +17,7 @@ minijinja = { version = "3.1", default-features = false, features = ["builtins",
 pbkdf2 = "0.13"
 # Documents drawn as PDF by Basewright itself (no browser): small, pure-Rust
 # crates from the Typst ecosystem that build for WebAssembly too.
-pdf-writer = "0.15"
+pdf-writer = "0.16"
 subsetter = { version = "0.2", default-features = false }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 miniz_oxide = "0.8"
