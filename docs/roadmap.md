@@ -145,5 +145,5 @@ acting, other records, or time passing.
 
 ## Recently done
 
-What each release added is in the [release notes](https://basewright.ossmalaysia.com/releases)
+What each release added is in the [release notes](https://basewright.app/releases)
 (source: [`release-notes.json`](../release-notes.json)).

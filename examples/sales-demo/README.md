@@ -1,6 +1,6 @@
 # Basewright sales demo (Next.js)
 
-The live demo at https://demo.basewright.ossmalaysia.com: a Next.js front-end
+The live demo at https://demo.basewright.app: a Next.js front-end
 written by Claude Code on a Basewright backend.
 
 - **People sign in on Basewright** (OAuth 2.1 with PKCE, the same way AI clients

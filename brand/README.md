@@ -18,8 +18,8 @@ Run `python3 brand/make_logo.py` from the repository root to regenerate all thre
 | `ui/assets/icon-maskable-512.png` | 512 | The web app manifest's maskable icon, with full-bleed blue and the stack inside the safe zone |
 | `ui/assets/apple-touch-icon.png` | 180 | The portal's Apple home-screen icon |
 | `ui/assets/badge.png` | 96 | The notification status-bar badge is the stack's solid white outer silhouette on a transparent background, tightly fitted to a square canvas |
-| `site/public/icon.png` | 512 | basewright.ossmalaysia.com (header, favicon, apple-touch-icon) |
-| `site/public/favicon.ico` | 16, 32 | basewright.ossmalaysia.com, for browsers that ask for `/favicon.ico` |
+| `site/public/icon.png` | 512 | basewright.app (header, favicon, apple-touch-icon) |
+| `site/public/favicon.ico` | 16, 32 | basewright.app, for browsers that ask for `/favicon.ico` |
 | `docs/images/icon.png` | 1024 | README and docs |
 | `examples/sales-demo/public/icon.png` | 512 | The sales demo header and favicon |
 

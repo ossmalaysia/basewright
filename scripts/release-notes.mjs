@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SITE = 'https://basewright.ossmalaysia.com';
+const SITE = 'https://basewright.app';
 const REPO = 'https://github.com/ossmalaysia/basewright';
 const PAGE = join(ROOT, 'site/public/releases.html');
 const HOME = join(ROOT, 'site/public/index.html');
