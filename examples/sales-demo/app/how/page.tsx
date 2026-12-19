@@ -38,7 +38,7 @@ Lost needs:    ${life.transitions.find((t: any) => t.guard)?.message ?? "-"}`}</
         <li>Only the moves the contract allows have buttons: a Lead can be qualified or lost, never won directly.</li>
       </ul>
       <p>
-        Run your own: <a href="https://basewright.ossmalaysia.com">basewright.ossmalaysia.com</a>, or the source of this demo on{" "}
+        Run your own: <a href="https://basewright.app">basewright.app</a>, or the source of this demo on{" "}
         <a href="https://github.com/ossmalaysia/basewright/tree/main/examples/sales-demo">GitHub</a>.
       </p>
     </div>

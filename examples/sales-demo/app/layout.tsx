@@ -54,7 +54,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
         </header>
         <main>{children}</main>
         <footer>
-          Backend: <a href="https://basewright.ossmalaysia.com">Basewright</a>, open source.{" "}
+          Backend: <a href="https://basewright.app">Basewright</a>, open source.{" "}
           <a href="https://github.com/ossmalaysia/basewright/tree/main/examples/sales-demo">Source of this demo</a>
         </footer>
       </body>
