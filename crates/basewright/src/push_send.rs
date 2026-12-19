@@ -83,7 +83,7 @@ pub fn vapid(private_pkcs8: &[u8], public_b64: &str, endpoint: &str, subject: &s
 /// (`mailto:` or `https:`), else the public address, else the project's.
 fn subject() -> String {
     let env = |k: &str| basewright_core::env::get(k).filter(|v| !v.trim().is_empty());
-    env("BASEWRIGHT_PUSH_SUBJECT").or_else(|| env("BASEWRIGHT_PUBLIC_URL").filter(|u| u.starts_with("https://"))).unwrap_or_else(|| "https://basewright.ossmalaysia.com".to_string())
+    env("BASEWRIGHT_PUSH_SUBJECT").or_else(|| env("BASEWRIGHT_PUBLIC_URL").filter(|u| u.starts_with("https://"))).unwrap_or_else(|| "https://basewright.app".to_string())
 }
 
 /// Posts one push; answers the status code and body, or why there was none.

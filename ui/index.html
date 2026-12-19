@@ -1356,7 +1356,7 @@ function head(t){const h=$('h1'),b=ui.iconButton({icon:'collapse',label:'Collaps
 // and the contract version this screen was drawn from (its history for builders).
 function foot(v,cv){let c=ls.get('basewright.theme');if(c!=='light'&&c!=='dark')c='system';
  const d=ui.el('div','nav-footer',[languagePicker(),ui.segmented({label:'Theme',options:[['system','System'],['light','Light'],['dark','Dark']],value:c,onChange:theme})]);
- if(v){const a=ui.link({href:'https://basewright.ossmalaysia.com/releases',label:'Basewright v'+v,external:true});a.title='Release notes'+(BUILD&&!BUILD.startsWith('__')?' (screen '+BUILD+')':'');d.append(a)}
+ if(v){const a=ui.link({href:'https://basewright.app/releases',label:'Basewright v'+v,external:true});a.title='Release notes'+(BUILD&&!BUILD.startsWith('__')?' (screen '+BUILD+')':'');d.append(a)}
  if(cv!=null){const t='Contract v'+cv;if(can('build')){const a=ui.link({href:'#/Contract',label:t});a.title='Contract versions';d.append(a)}else d.append(ui.el('span','field-hint',t))}return d}
 function workspaceHeader(){
  const top=document.getElementById('top');

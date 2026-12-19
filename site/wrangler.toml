@@ -1,9 +1,12 @@
-name = "basewright-site"
+# The deployed Worker is still named keelson-site (it holds the custom domains).
+name = "keelson-site"
 compatibility_date = "2026-06-01"
 account_id = "d10123ae33a533932d129c18b35f1b8d"
 main = "src/worker.js"
 workers_dev = false
 routes = [
+  { pattern = "basewright.app", custom_domain = true },
+  { pattern = "www.basewright.app", custom_domain = true },
   { pattern = "basewright.ossmalaysia.com", custom_domain = true },
   { pattern = "keelson.ossmalaysia.com", custom_domain = true }
 ]
