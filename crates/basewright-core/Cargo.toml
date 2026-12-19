@@ -20,7 +20,7 @@ pbkdf2 = "0.13"
 pdf-writer = "0.15"
 subsetter = { version = "0.2", default-features = false }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
-miniz_oxide = "0.8"
+miniz_oxide = "0.9"
 getrandom = "0.2"
 url = "2.5"
 ammonia = "4.2"
