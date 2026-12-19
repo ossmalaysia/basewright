@@ -79,16 +79,21 @@ test('training renders case rows with scores, trends, and actions alongside prac
     const href = '#/Employees/helper/training/' + item.id;
     const link = row.querySelector('.training-case-name');
     const actions = row.querySelector('.toolbar-actions');
+    const runButton = actions.querySelector('button');
+    const openButton = actions.querySelector('a');
     assert.equal(row.tagName, 'LI');
     assert.equal(row.getAttribute('aria-current'), item === c ? 'true' : null);
     assert.equal(link.tagName, 'A');
     assert.equal(link.textContent, item.name);
     assert.equal(link.getAttribute('title'), item.name);
     assert.equal(link.getAttribute('href'), href);
-    assert.equal(actions.querySelector('button').textContent, 'Run');
-    assert.equal(actions.querySelector('button').disabled, item === queued);
-    assert.equal(actions.querySelector('a').textContent, 'Open');
-    assert.equal(actions.querySelector('a').href, href);
+    assert.equal(runButton.textContent, 'Run');
+    assert.equal(runButton.disabled, item === queued);
+    assert.ok(runButton.classList.contains('btn-secondary'));
+    assert.equal(openButton.textContent, 'Open');
+    assert.equal(openButton.href, href);
+    assert.ok(openButton.classList.contains('btn-ghost'));
+    assert.ok(openButton.classList.contains('emp-mobile-secondary'));
   }
   const [trainingCase, writtenCase] = list.children;
   assert.equal(trainingCase.querySelector('.training-case-copy').querySelector('.training-case-meta').textContent, 'From: Message ١ · Dec 18, 2026');

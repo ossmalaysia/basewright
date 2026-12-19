@@ -385,10 +385,15 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .training-picker-page:has(>[hidden]):has(>:empty){display:none}
 @media(max-width:768px){
  .training-layout,.training-result-section,.training-editor-row{grid-template-columns:minmax(0,1fr)}
- .training-case{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"score trend" "case case" "status actions"}
+ .training-cases{gap:0}
+ .training-case{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"score trend" "case case" "status status" "actions actions";padding:var(--space-3) 0;border:0;border-radius:0}
+ .training-case+.training-case{border-top:var(--border-w) solid var(--color-border)}
+ .training-case:first-child{padding-block-start:0}
+ .training-case:last-child{padding-block-end:0}
  .training-case-trend{justify-self:end;max-width:100%}
  .training-run-time>*{min-width:0}
- .training-case .btn{min-height:var(--tap)}
+ .training-case>.toolbar-actions{margin-inline:0}
+ .training-case>.toolbar-actions>.btn{flex:1 1 0;min-height:var(--tap)}
 }
 @media(max-width:600px){
  .training-stats>.read-list{flex-basis:100%}
@@ -8115,7 +8120,9 @@ async function employeeTraining(p,name,a,host,id,runId){
   ]});
   const actions=c=>{
    const run=ui.button({label:'Run',size:'sm',disabled:!enabled||['queued','running'].includes(c.last_run?.status),onClick:()=>runCase(run,c.id)});
-   return [run,ui.button({label:'Open',size:'sm',kind:'ghost',href:trainingHref(name,c.id)})];
+   const open=ui.button({label:'Open',size:'sm',kind:'ghost',href:trainingHref(name,c.id)});
+   open.classList.add('emp-mobile-secondary');
+   return [run,open];
   };
   const cases=o.items.length?ui.el('ul','training-cases',o.items.map(c=>{
    const score=c.latest_result?.score,run=c.last_run;
