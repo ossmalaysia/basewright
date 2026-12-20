@@ -1,9 +1,12 @@
 use super::{contract, quote, text, to_fields};
 use crate::auth::Actor;
+use crate::agents::email;
+use regex_lite::Regex;
 use crate::{access, connectors, documents, files, lookups, params, record, work_out, App};
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
 use serde_json::{json, Value};
 use std::cell::RefCell;
+use std::sync::LazyLock;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recipients {
@@ -93,12 +96,14 @@ pub(super) fn address_ok(s: &str) -> bool {
     crate::is_email(s) && !s.chars().any(|c| c.is_control() || ",;<>".contains(c))
 }
 
+#[derive(Clone)]
 pub(super) struct Draft<'a> {
     pub message: Message,
     signature: String,
     inputs: Vec<(&'a String, &'a Value)>,
     pub(super) values: Value,
     pub(super) bad_recipient: bool,
+    employee_signature: Option<(&'static str, String)>,
 }
 
 impl<'a> Draft<'a> {
@@ -124,7 +129,24 @@ impl<'a> Draft<'a> {
             reply_to: None,
             attachments: vec![],
         };
-        Ok(Self { message, signature: get("signature_html"), inputs, values, bad_recipient })
+        Ok(Self { message, signature: get("signature_html"), inputs, values, bad_recipient, employee_signature: None })
+    }
+
+    pub(super) fn employee_account(&mut self, mailbox: &str, settings: &email::Settings, checked: bool) {
+        self.message.from = mailbox.into();
+        self.message.from_name = Some(settings.display_name.clone()).filter(|n| !n.is_empty());
+        self.message.authority = SendAuthority::default();
+        self.message.text = strip_ai_line(&self.message.text);
+        self.signature.clear();
+        self.employee_signature = Some((
+            if checked { CHECKED_LINE } else { AI_LINE },
+            strip_ai_line(&settings.signature),
+        ));
+        for address in &settings.always_cc {
+            if !self.message.recipients.cc.iter().chain(&self.message.recipients.to).any(|a| a.eq_ignore_ascii_case(address)) {
+                self.message.recipients.cc.push(address.clone());
+            }
+        }
     }
 
     pub(super) fn content_hash(&self) -> String {
@@ -137,6 +159,15 @@ impl<'a> Draft<'a> {
         // Older mail is read as the person who queued the send.
         let reader = sent_by.and_then(|name| crate::users::actor_for(&app.db, name));
         self.build(app, &connectors::actor(connector), reader.as_ref(), redirect, None)
+    }
+
+    pub(super) fn redirect_employee(message: &mut Message, address: &str) {
+        let header = format!("To: {}; Cc: {}", message.recipients.to.join(", "), message.recipients.cc.join(", "));
+        message.subject = format!("[TEST] {}", message.subject);
+        message.text = format!("{header}\n\n{}", message.text);
+        message.html = format!("<div style=\"{}\">{}</div>{}", BODY_STYLE, escape_lines(&header), message.html);
+        message.recipients = Recipients { to: vec![address.into()], cc: vec![] };
+        message.reply_to = None;
     }
 
     pub fn preview(self, app: &App, reader: &Actor, problems: &mut Vec<String>) -> Result<Message, String> {
@@ -222,9 +253,30 @@ impl<'a> Draft<'a> {
             msg.text.push_str("\n\n");
             msg.text.push_str(&history.text);
         }
+        if let Some((line, custom)) = self.employee_signature {
+            msg.subject = strip_ai_line(&msg.subject).trim().to_owned();
+            if msg.subject.is_empty() { problem("The email needs a subject".into())?; }
+            msg.text = strip_ai_line(&msg.text).trim_end().to_owned();
+            msg.html = strip_ai_line(&msg.html);
+            for paragraph in [custom.trim(), line].into_iter().filter(|s| !s.is_empty()) {
+                msg.text.push_str("\n\n");
+                msg.text.push_str(paragraph);
+                msg.html.push_str(&format!("<div style=\"{}\">{}</div>", BODY_STYLE, escape_lines(paragraph)));
+            }
+        }
         msg.reply_to = history.reply;
         Ok((self.message, intended))
     }
+}
+
+const AI_LINE: &str = "Written by an AI assistant.";
+const CHECKED_LINE: &str = "Written by an AI assistant and checked by our team.";
+static AI_LINE_PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+    r"(?i)written\s+by\s+an\s+ai\s+assistant(?:\s+and\s+checked\s+by\s+our\s+team)?[.!]*|(?:and\s+)?checked\s+by\s+our\s+team[.!]*"
+).unwrap());
+
+fn strip_ai_line(text: &str) -> String {
+    AI_LINE_PATTERN.replace_all(text, "").into_owned()
 }
 
 fn label(def: &Value, field: &str) -> String {

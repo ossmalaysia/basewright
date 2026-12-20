@@ -28,6 +28,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+pub(crate) mod email;
 pub mod training;
 
 pub const DDL: &str = "
@@ -42,7 +43,7 @@ CREATE TABLE IF NOT EXISTS _agents (
     model TEXT NOT NULL, instructions TEXT NOT NULL, must_ask TEXT NOT NULL, tools TEXT,
     skills TEXT NOT NULL, max_steps BIGINT NOT NULL, monthly_tokens BIGINT NOT NULL DEFAULT 0,
     monthly_budget BIGINT NOT NULL DEFAULT 0, enabled BIGINT NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL, created_by TEXT NOT NULL, effort TEXT, display_name TEXT, mailbox TEXT
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, effort TEXT, display_name TEXT, mailbox TEXT, email TEXT
 );
 CREATE TABLE IF NOT EXISTS _agent_jobs (
     id TEXT PRIMARY KEY, agent TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL,
@@ -83,7 +84,7 @@ CREATE INDEX IF NOT EXISTS _agent_memory_agent ON _agent_memory(agent);
 CREATE TABLE IF NOT EXISTS _agent_tokens (hash TEXT PRIMARY KEY, run TEXT NOT NULL, agent TEXT NOT NULL, expires BIGINT NOT NULL);
 ";
 
-pub(crate) fn migrate(db: &Connection) -> Result<(), crate::db::DbErr> {
+pub(crate) fn migrate(db: &Connection, contract: &Value) -> Result<(), crate::db::DbErr> {
     let add = |table: &str, column: &str| -> Result<bool, crate::db::DbErr> {
         let name = column.split_whitespace().next().unwrap();
         let exists = if db.is_postgres() {
@@ -103,6 +104,16 @@ pub(crate) fn migrate(db: &Connection) -> Result<(), crate::db::DbErr> {
     add("_agents", "effort TEXT")?;
     add("_agents", "display_name TEXT")?;
     add("_agents", "mailbox TEXT")?;
+    if db.transactional() {
+        db.transaction(|| -> Result<(), crate::db::DbErr> {
+            if add("_agents", "email TEXT")? {
+                email::backfill_drafts(db, contract)?;
+            }
+            Ok(())
+        })??;
+    } else {
+        add("_agents", "email TEXT")?;
+    }
     add("_agent_questions", "suggestions TEXT")?;
     for column in ["title TEXT", "active BIGINT", "hidden_at TEXT", "effort TEXT", "requested_model TEXT",
         "turn BIGINT NOT NULL DEFAULT 0", "progress_at BIGINT NOT NULL DEFAULT 0", "chat_run TEXT", "chat_turn BIGINT"] {
@@ -621,7 +632,17 @@ fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     need_host()?;
     check_name(name, "Employee")?;
     let db = &app.db;
+    db.transaction(|| save_employee(app, actor, name, b)).map_err(dberr)??;
+    detail(app, actor, name)
+}
+
+fn save_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Result<(), ApiErr> {
+    let db = &app.db;
     let old = employee(db, name)?;
+    if old.is_some() {
+        lock_job_owner(db, name)?;
+    }
+    let old = if old.is_some() { employee(db, name)? } else { None };
     if old.is_none() && users::exists(db, name) {
         return Err(field_err("name_taken", "That account id is already taken", "name"));
     }
@@ -682,26 +703,28 @@ fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
         None => old.as_ref().and_then(|o| micros(o.get("monthly_budget"))).unwrap_or(0),
     };
     let enabled = b.get("enabled").and_then(Value::as_bool).or_else(|| old.as_ref().and_then(|o| o["enabled"].as_bool())).unwrap_or(true);
-    let saved: Result<(), ApiErr> = db.transaction(|| {
-        if old.is_none() {
-            users::create_bot(db, name).map_err(|e| field_err("invalid_user", e, "name"))?;
-            db.execute(&format!("INSERT INTO _agents ({AGENT_COLS},created_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"),
-                params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
-                    max_steps, monthly_tokens, monthly_budget, enabled as i64, now(), effort, display_name, mailbox, actor.name]).map_err(dberr)?;
-        } else {
-            db.execute("UPDATE _agents SET title=?2, manager=?3, provider=?4, model=?5, instructions=?6, must_ask=?7, tools=?8, skills=?9, max_steps=?10, monthly_tokens=?11, monthly_budget=?12, enabled=?13, effort=?14,
-                display_name=CASE WHEN CAST(?16 AS BIGINT)=1 THEN ?15 ELSE display_name END,
-                mailbox=CASE WHEN CAST(?18 AS BIGINT)=1 THEN ?17 ELSE mailbox END WHERE name=?1",
-                params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
-                    max_steps, monthly_tokens, monthly_budget, enabled as i64, effort, display_name, b.contains_key("display_name") as i64,
-                    mailbox, b.contains_key("mailbox") as i64]).map_err(dberr)?;
-        }
-        users::set_roles(db, name, &roles).map_err(|e| err(422, "cannot_change", e))?;
-        Ok(())
-    }).map_err(dberr)?;
-    saved?;
+    if old.is_none() {
+        users::create_bot(db, name).map_err(|e| field_err("invalid_user", e, "name"))?;
+        db.execute(&format!("INSERT INTO _agents ({AGENT_COLS},created_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"),
+            params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
+                max_steps, monthly_tokens, monthly_budget, enabled as i64, now(), effort, display_name, mailbox, actor.name]).map_err(dberr)?;
+    } else {
+        db.execute("UPDATE _agents SET title=?2, manager=?3, provider=?4, model=?5, instructions=?6, must_ask=?7, tools=?8, skills=?9, max_steps=?10, monthly_tokens=?11, monthly_budget=?12, enabled=?13, effort=?14,
+            display_name=CASE WHEN CAST(?16 AS BIGINT)=1 THEN ?15 ELSE display_name END,
+            mailbox=CASE WHEN CAST(?18 AS BIGINT)=1 THEN ?17 ELSE mailbox END WHERE name=?1",
+            params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
+                max_steps, monthly_tokens, monthly_budget, enabled as i64, effort, display_name, b.contains_key("display_name") as i64,
+                mailbox, b.contains_key("mailbox") as i64]).map_err(dberr)?;
+    }
+    if let Some(value) = b.get("email") {
+        email::save(app, name, value)?;
+    }
+    if b.contains_key("email") || b.contains_key("mailbox") || !enabled {
+        email::cancel_waiting_mail(db, name)?;
+    }
+    users::set_roles(db, name, &roles).map_err(|e| err(422, "cannot_change", e))?;
     audit(db, "_agent", name, &format!("{} (manager {manager}, roles [{}])", if old.is_some() { "update" } else { "create" }, roles.join(", ")));
-    detail(app, actor, name)
+    Ok(())
 }
 
 fn delete_employee(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
@@ -736,6 +759,7 @@ pub fn bot_actor(db: &Connection, name: &str) -> Option<Actor> {
 fn detail(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
     let db = &app.db;
     let mut a = with_usage(db, actor, managed(db, actor, name)?)?;
+    a["email"] = email::detail(app, name)?;
     let p = provider(db, a["provider"].as_str().unwrap_or(""))?.unwrap_or(Value::Null);
     a["provider_title"] = p["title"].clone();
     a["default_model"] = json!(effective_default_model(&p, host().as_deref()));
@@ -877,7 +901,7 @@ fn audit_position(db: &Connection) -> i64 {
 
 fn put_job(app: &App, actor: &Actor, agent: &str, id: Option<&str>, b: &Map<String, Value>) -> Result<Value, ApiErr> {
     crate::need(actor, Scope::Owner)?;
-    save_job(&app.contract, &app.db, agent, id, b)
+    save_job(&app.contract, &app.db, actor, agent, id, b)
 }
 
 /// The most jobs one employee may have.
@@ -918,9 +942,10 @@ fn lock_job_owner(db: &Connection, agent: &str) -> Result<(), ApiErr> {
         .optional().map_err(dberr)?.ok_or_else(|| missing("digital employee"))
 }
 
-fn save_job(contract: &Value, db: &Connection, agent: &str, id: Option<&str>, b: &Map<String, Value>) -> Result<Value, ApiErr> {
+fn save_job(contract: &Value, db: &Connection, actor: &Actor, agent: &str, id: Option<&str>, b: &Map<String, Value>) -> Result<Value, ApiErr> {
     db.transaction(|| {
         lock_job_owner(db, agent)?;
+        email::check_job_edit(db, actor, agent, id)?;
         let id = write_job(db, agent, id, &job_definition(contract, b)?)?;
         Ok(json!({"id": id, "jobs": jobs(db, agent)?}))
     }).map_err(dberr)?
@@ -967,11 +992,16 @@ fn write_job(db: &Connection, agent: &str, id: Option<&str>, job: &Value) -> Res
 
 fn delete_job(db: &Connection, actor: &Actor, agent: &str, id: &str) -> Result<Value, ApiErr> {
     crate::need(actor, Scope::Owner)?;
-    if db.execute("DELETE FROM _agent_jobs WHERE id = ?1 AND agent = ?2", params![id, agent]).map_err(dberr)? == 0 {
-        return Err(missing("job"));
-    }
-    audit(db, "_agent", agent, "remove job");
-    Ok(json!({"jobs": jobs(db, agent)?}))
+    db.transaction(|| {
+        lock_job_owner(db, agent)?;
+        email::check_job_edit(db, actor, agent, Some(id))?;
+        if db.execute("DELETE FROM _agent_jobs WHERE id = ?1 AND agent = ?2", params![id, agent]).map_err(dberr)? == 0 {
+            return Err(missing("job"));
+        }
+        email::clear_job(db, agent, id)?;
+        audit(db, "_agent", agent, "remove job");
+        Ok(json!({"jobs": jobs(db, agent)?}))
+    }).map_err(dberr)?
 }
 
 // ---- chat job proposals --------------------------------------------------
@@ -1055,6 +1085,7 @@ fn decide_job_proposal(app: &App, actor: &Actor, id: &str, apply: bool, b: &Map<
         let mut applied_job = None;
         let status = if apply {
             if let Some(job) = job.as_deref() {
+                email::check_job_edit(db, actor, &agent, Some(job))?;
                 let current = job_base(db, &agent, job)?.map(|v| v.to_string());
                 if current.is_none() || current != base {
                     db.execute("UPDATE _agent_job_proposals SET status = 'stale', decided_by = ?2, decided_at = ?3 WHERE id = ?1",
@@ -2276,6 +2307,9 @@ fn system_prompt(app: &App, agent: &Value) -> Result<String, ApiErr> {
         - If something is on your must-ask list, or you are not sure what is wanted, call ask_manager and stop.\n\
         - When your manager corrects you or tells you a preference, call remember so you do it right next time.\n\
         - When the task is done, reply with a short plain summary of what you did and what is left.\n");
+    if let Some(mailbox) = email::account(db, name, false)?.and_then(|a| a.mailbox.filter(|_| a.settings.is_some())) {
+        s.push_str(&format!("\nYour email address is {mailbox}. Use it if a draft asks for a From address. Prepare and submit the draft so Basewright can handle sending.\n"));
+    }
     if let Some(m) = agent["must_ask"].as_str().filter(|m| !m.is_empty()) {
         s.push_str("\nAlways ask your manager first about:\n");
         s.push_str(m);
@@ -2651,7 +2685,7 @@ pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
         let rows = st.query_map(params![], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))).map_err(dberr)?;
         rows.collect::<Result<_, _>>().map_err(dberr)?
     };
-    let mut queued = 0;
+    let mut queued = email::drain_inbound(app)?;
     for (id, agent_name, kind, entity, event, every, task, next_due, position) in due {
         let Some(agent) = employee(&app.db, &agent_name)? else { continue };
         if kind == "schedule" {
@@ -2667,6 +2701,10 @@ pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
             continue;
         }
         let Some(entity) = entity else { continue };
+        if email::handles_watch(app, &agent_name, &id, &entity)? {
+            app.db.execute("UPDATE _agent_jobs SET position = ?2 WHERE id = ?1", params![id, audit_position(&app.db)]).map_err(dberr)?;
+            continue;
+        }
         let actions = if event.as_deref() == Some("changed") { "('create','update')" } else { "('create')" };
         // its own writes never wake it, or it would work in a circle
         let changes: Vec<(i64, String)> = {

@@ -300,6 +300,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(stored_rollups::DDL);
     ddl.push_str(merge::DDL);
     ddl.push_str(agents::DDL);
+    ddl.push_str(agents::email::DDL);
     ddl.push_str(agents::training::DDL);
     if let Some(ents) = contract.get("entities").and_then(|e| e.as_object()) {
         for name in ents.keys() {
@@ -317,7 +318,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     connectors::migrate(db).map_err(|e| format!("schema: {}", e))?;
     connectors::sending::migrate(db);
     push::migrate(db);
-    agents::migrate(db).map_err(|e| format!("schema: {}", e))?;
+    agents::migrate(db, contract).map_err(|e| format!("schema: {}", e))?;
     // databases created by an earlier build of automations
     for m in automations::MIGRATIONS {
         let _ = db.execute(m, params![]);
@@ -1381,6 +1382,11 @@ pub fn rules(db: &Connection, contract: &Value, ent: &str, id: Option<&str>, ede
 /// The inbox checks several possible moves against a single read-only page.
 /// Writes always call `rules` with a fresh loader.
 fn rules_with_loader(loader: &lookups::Loader, ent: &str, id: Option<&str>, edef: &Value, old: Option<&Value>, data: Map<String, Value>, actor: &Actor) -> Result<Map<String, Value>, ApiErr> {
+    write_rules(loader, ent, id, edef, old, data, actor, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_rules(loader: &lookups::Loader, ent: &str, id: Option<&str>, edef: &Value, old: Option<&Value>, data: Map<String, Value>, actor: &Actor, automatic: bool) -> Result<Map<String, Value>, ApiErr> {
     let (db, contract) = (loader.db, loader.contract);
     let mut rec = Value::Object(data);
     // who may make this move, and what it fills in (before anything reads those fields)
@@ -1397,7 +1403,8 @@ fn rules_with_loader(loader: &lookups::Loader, ent: &str, id: Option<&str>, edef
         connectors::check_create(ent, edef, actor)?;
     }
     // the send move: the document attached and the mail answered must be ones this person may read
-    if connectors::sending::is_on(edef, mv) {
+    let send_move = connectors::sending::is_on(edef, mv);
+    if send_move {
         connectors::sending::check_refs(db, contract, edef, actor, &rec)?;
     }
     // totals and the records read through links first, so guards and invariants can use them
@@ -1420,6 +1427,9 @@ fn rules_with_loader(loader: &lookups::Loader, ent: &str, id: Option<&str>, edef
             _ => "rule_violation",
         };
         return Err((422, code, x.message, x.field));
+    }
+    if send_move {
+        agents::email::may_send_move(db, actor, ent, id, automatic)?;
     }
     match rec {
         Value::Object(m) => Ok(m),
@@ -1661,7 +1671,8 @@ fn items_len(v: &Value) -> i64 {
 /// rules, so they cannot be used to slip past it), then the checks that read
 /// the database and the writes, all in one transaction so that a failure
 /// leaves nothing behind. It returns the stored record, before `shown`.
-fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, actor: &Actor, input: Map<String, Value>, target: Option<(&str, &Value)>) -> Result<Value, ApiErr> {
+#[allow(clippy::too_many_arguments)]
+fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, actor: &Actor, input: Map<String, Value>, target: Option<(&str, &Value)>, automatic: bool) -> Result<Value, ApiErr> {
     let mut validated;
     let plan;
     let mut data;
@@ -1707,7 +1718,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
             plan = files::check(db, contract, ent, Some(rid), edef, actor, &mut validated, Some(&old))?;
             // in one of `lock_states`, a move and nothing else (before a number is taken)
             check_lock_moves_as(ent, edef, &old, &validated, Some(actor))?;
-            data = rules(db, contract, ent, Some(rid), edef, Some(&old), validated, actor)?;
+            data = write_rules(&lookups::Loader::new(db, contract), ent, Some(rid), edef, Some(&old), validated, actor, automatic)?;
             old_rec = Some(old.clone());
             // the result must still be something this person is allowed to hold. A save that is only a
             // lifecycle move (the stage and what the move fills in changed, nothing else) needs the
@@ -1888,7 +1899,8 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         files::apply(db, ent, &id, &plan);
         // last: the automations this write fires, committed with it or not at all
         let version = target.and_then(|(_, cur)| cur.get("version").and_then(|v| v.as_i64())).map(|v| v + 1).unwrap_or(1);
-        connectors::sending::enqueue(db, ent, edef, &id, version, mv.as_ref(), actor)?;
+        agents::email::on_write(db, ent, edef, &id, version, actor, creating, mv.as_ref(), &data)?;
+        connectors::sending::enqueue(db, ent, edef, &id, version, mv.as_ref(), actor, automatic)?;
         agents::training::reached_send_state(db, edef, old_rec.as_ref(), &data)?;
         automations::on_write(db, contract, ent, &id, old_rec.as_ref(), &data, mv.as_ref(), version)
     });
@@ -2075,7 +2087,7 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                         input.insert(k.clone(), json!(actor.name));
                     }
                 }
-                Ok((201, shown(write_record(db, contract, ent, edef, actor, input, None)?)))
+                Ok((201, shown(write_record(db, contract, ent, edef, actor, input, None, false)?)))
             }
             _ => Err((400, "bad_request", "method not allowed".to_string(), None)),
         }
@@ -2115,7 +2127,7 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                         return Err((409, "conflict", "this record was changed by someone else; reload and try again".to_string(), None));
                     }
                 }
-                Ok((200, shown(write_record(db, contract, ent, edef, actor, input, Some((id, &cur)))?)))
+                Ok((200, shown(write_record(db, contract, ent, edef, actor, input, Some((id, &cur)), false)?)))
             }
             "DELETE" => {
                 if !access::can(db, contract, edef, actor, "delete", &cur) {

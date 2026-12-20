@@ -1,4 +1,7 @@
+mod employee;
+
 use super::{contract, message::Draft, result_fact, sender, text, Delivery, Lookup, Message, SendOutcome};
+use crate::agents::email;
 use crate::auth::{Actor, Scope};
 use crate::db::OptionalExtension;
 use crate::{access, approvals, connectors, dberr, get_one, iso, new_id, params, ApiErr, App, Connection};
@@ -11,6 +14,7 @@ CREATE TABLE IF NOT EXISTS _sends (
     attempt INTEGER NOT NULL, state TEXT NOT NULL, tag TEXT NOT NULL, mailbox TEXT, recipients TEXT, error TEXT, provider_code TEXT,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, owner TEXT, due_at BIGINT, attempt_at BIGINT, first_empty BIGINT,
     apply_at BIGINT, apply_error TEXT, sent_at TEXT, message_id TEXT, content TEXT, personal_connection TEXT, personal_approver TEXT,
+    employee TEXT, employee_mailbox TEXT, employee_auto BIGINT NOT NULL DEFAULT 0,
     UNIQUE (entity, record, record_version, attempt)
 );
 CREATE INDEX IF NOT EXISTS _sends_due ON _sends (due_at);
@@ -21,9 +25,11 @@ CREATE INDEX IF NOT EXISTS _sends_waiting ON _sends (entity, created_at) WHERE s
 
 pub(crate) fn migrate(db: &Connection) {
     let if_missing = if db.is_postgres() { "IF NOT EXISTS " } else { "" };
-    for column in ["content", "personal_connection", "personal_approver"] {
-        let _ = db.execute(&format!("ALTER TABLE _sends ADD COLUMN {if_missing}{column} TEXT"), params![]);
+    for column in ["content TEXT", "personal_connection TEXT", "personal_approver TEXT",
+        "employee TEXT", "employee_mailbox TEXT", "employee_auto BIGINT NOT NULL DEFAULT 0"] {
+        let _ = db.execute(&format!("ALTER TABLE _sends ADD COLUMN {if_missing}{column}"), params![]);
     }
+    let _ = db.execute("CREATE INDEX IF NOT EXISTS _sends_employee ON _sends (employee, attempt_at) WHERE employee IS NOT NULL", params![]);
 }
 
 pub fn last_sent(db: &Connection, entity: Option<&str>, personal: Option<&str>, address: Option<&str>) -> Option<String> {
@@ -69,11 +75,27 @@ pub(crate) fn stalled_record(db: &Connection, ent: &str, edef: &Value, id: &str,
     (state == "queued" && provider == connector).then_some((since, at))
 }
 
-pub(crate) fn enqueue(db: &Connection, ent: &str, edef: &Value, id: &str, version: i64, mv: Option<&Value>, actor: &Actor) -> Result<(), ApiErr> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enqueue(db: &Connection, ent: &str, edef: &Value, id: &str, version: i64, mv: Option<&Value>, actor: &Actor, automatic: bool) -> Result<(), ApiErr> {
     let Some(connector) = super::connector_of(edef) else { return Ok(()) };
-    if !is_on(edef, mv) { return Ok(()); }
-    let authority = (actor.owner.as_deref(), personal_approver(actor));
-    enqueue_attempt(db, ent, id, connector, version, authority, crate::unix_millis() as i64)
+    if !is_on(edef, mv) || email::practice_active() { return Ok(()); }
+    let authored = email::authored(db, ent, id)?;
+    let approver = if authored.is_some() {
+        email::human_screen(db, actor).then(|| actor.name.as_str())
+    } else {
+        personal_approver(actor)
+    };
+    let employee = authored.as_ref().map(|d| d.employee.as_str());
+    let mailbox = authored.as_ref().and_then(|d| d.mailbox.as_deref());
+    let tag = new_id();
+    let now = crate::unix_millis() as i64;
+    db.execute(
+        "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, created_at, updated_at, owner, due_at,
+            personal_approver, employee, employee_mailbox, employee_auto)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, 'queued', ?1, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![tag, ent, id, connector, version, iso(now.max(0) as u64), actor.owner, now, approver, employee, mailbox, automatic as i64],
+    ).map_err(dberr)?;
+    Ok(())
 }
 
 pub(super) fn personal_approver(actor: &Actor) -> Option<&str> {
@@ -111,17 +133,29 @@ struct Attempt {
     message_id: Option<String>,
     owner: Option<String>,
     personal_approver: Option<String>,
+    employee: Option<String>,
+    employee_mailbox: Option<String>,
+    employee_auto: bool,
+    record_version: i64,
 }
 
 fn due(db: &Connection, now: i64) -> Result<Vec<Attempt>, ApiErr> {
-    let mut st = db.prepare("SELECT id, entity, record, connector, attempt, state, mailbox, due_at, attempt_at, first_empty, apply_at, error, sent_at, message_id, owner, personal_approver
-        FROM _sends WHERE due_at <= ?1 OR apply_at <= ?1 ORDER BY COALESCE(apply_at, due_at), id LIMIT 50").map_err(dberr)?;
-    st.query_map(params![now], |r| Ok(Attempt {
+    let mut st = db.prepare(&format!("SELECT {ATTEMPT_COLS} FROM _sends
+        WHERE due_at <= ?1 OR apply_at <= ?1 ORDER BY COALESCE(apply_at, due_at), id LIMIT 50")).map_err(dberr)?;
+    st.query_map(params![now], attempt_from).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)
+}
+
+const ATTEMPT_COLS: &str = "id, entity, record, connector, attempt, state, mailbox, due_at, attempt_at, first_empty, apply_at, error,
+    sent_at, message_id, owner, personal_approver, employee, employee_mailbox, employee_auto, record_version";
+
+fn attempt_from(r: &crate::db::Row) -> Result<Attempt, crate::db::DbErr> {
+    Ok(Attempt {
         id: r.get(0)?, entity: r.get(1)?, record: r.get(2)?, connector: r.get(3)?,
         attempt: r.get(4)?, state: r.get(5)?, mailbox: r.get(6)?, due_at: r.get(7)?, attempt_at: r.get(8)?,
         first_empty: r.get(9)?, apply_at: r.get(10)?, error: r.get(11)?, sent_at: r.get(12)?, message_id: r.get(13)?,
         owner: r.get(14)?, personal_approver: r.get(15)?,
-    })).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)
+        employee: r.get(16)?, employee_mailbox: r.get(17)?, employee_auto: r.get::<_, i64>(18)? != 0, record_version: r.get(19)?,
+    })
 }
 
 impl Attempt {
@@ -172,6 +206,7 @@ impl Settings {
 /// after talking to a provider, so delays start when its answer arrived.
 pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: impl Fn(&str) -> Settings) -> Result<HashSet<String>, ApiErr> {
     let mut refused = HashSet::new();
+    if email::practice_active() { return Ok(refused); }
     for row in due(&app.db, clock())? {
         let now = clock();
         if row.apply_at.is_some_and(|t| t <= now) {
@@ -182,28 +217,7 @@ pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: i
         let edef = &app.contract["entities"][&row.entity];
         match row.state.as_str() {
             "queued" => {
-                if let Some(lease) = row.claim(&app.db, "sending", now)? {
-                    let settings = settings(&row.entity);
-                    let (outcome, down, personal) = send(app, &row, edef, delivery, &settings, lease)?;
-                    let (error, signin) = match &outcome {
-                        SendOutcome::Failed { error, code, .. } => (
-                            Some(settings.redact(error.clone())),
-                            code.as_deref().is_none_or(|c| c == "401") &&
-                                sender(&row.connector).and_then(|s| s.signin_error()) == Some(error.as_str()),
-                        ),
-                        _ => (None, false),
-                    };
-                    let after = clock();
-                    let done = finish(app, &row, "sending", lease, outcome, &settings, now, after)?;
-                    if !personal {
-                        if done == Some("failed") && signin { refused.insert(row.entity.clone()); }
-                        if done == Some("failed") && (down || signin) && !(signin && settings.signin_managed) {
-                            let _ = attempt_down(app, &row, error.as_deref(), after);
-                        } else if done == Some("sent") && !settings.reconnect_needed && !refused.contains(&row.entity) {
-                            let _ = connection_up(app, &row.entity);
-                        }
-                    }
-                }
+                process_queued(app, &row, delivery, &clock, &settings, &mut refused)?;
             }
             "sending" => {
                 if let Some(lease) = row.claim(&app.db, "sending", now)? {
@@ -219,6 +233,11 @@ pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: i
             _ => {}
         }
     }
+    for (entity, id, employee, version) in employee::pending_employee_drafts(&app.db)? {
+        if let Some(row) = employee::send_submitted_employee_draft(app, &entity, &id, &employee, version, delivery, clock())? {
+            process_queued(app, &row, delivery, &clock, &settings, &mut refused)?;
+        }
+    }
     // Apply outcomes written by this turn without waiting for the next poll.
     let now = clock();
     for row in due(&app.db, now)?.into_iter().filter(|row| row.apply_at.is_some_and(|t| t <= now)) {
@@ -227,9 +246,50 @@ pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: i
     Ok(refused)
 }
 
+fn process_queued(app: &App, row: &Attempt, delivery: &Delivery, clock: &impl Fn() -> i64,
+    settings: &impl Fn(&str) -> Settings, refused: &mut HashSet<String>) -> Result<(), ApiErr> {
+    let now = clock();
+    let Some(lease) = row.claim(&app.db, "sending", now)? else { return Ok(()); };
+    let settings = settings(&row.entity);
+    let def = &app.contract["entities"][&row.entity];
+    if row.employee.is_some() {
+        // Claim first, durably, as for all sends. Hold the employee row lock
+        // from revalidation and cap check through dispatch and outcome storage.
+        app.db.transaction(|| {
+            let employee = row.employee.as_deref().expect("employee attempt");
+            let account = email::account(&app.db, employee, true)?;
+            let started = clock();
+            let outcome = employee::send_attempt(app, row, def, delivery, lease, started, account.as_ref())?;
+            finish(app, row, "sending", lease, outcome, &settings, started, clock()).map(|_| ())
+        }).map_err(dberr)??;
+        return Ok(());
+    }
+    let (outcome, down, personal) = send(app, row, def, delivery, &settings, lease)?;
+    let (error, signin) = match &outcome {
+        SendOutcome::Failed { error, code, .. } => (
+            Some(settings.redact(error.clone())),
+            code.as_deref().is_none_or(|c| c == "401") &&
+                sender(&row.connector).and_then(|s| s.signin_error()) == Some(error.as_str()),
+        ),
+        _ => (None, false),
+    };
+    let after = clock();
+    let done = finish(app, row, "sending", lease, outcome, &settings, now, after)?;
+    if !personal {
+        if done == Some("failed") && signin { refused.insert(row.entity.clone()); }
+        if done == Some("failed") && (down || signin) && !(signin && settings.signin_managed) {
+            let _ = attempt_down(app, row, error.as_deref(), after);
+        } else if done == Some("sent") && !settings.reconnect_needed && !refused.contains(&row.entity) {
+            let _ = connection_up(app, &row.entity);
+        }
+    }
+    Ok(())
+}
+
 /// The outcome, whether the sign-in was refused, and whether the attempt used a personal connection.
 fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &Settings, lease: i64) -> Result<(SendOutcome, bool, bool), ApiErr> {
     let failed = |error| Ok((SendOutcome::Failed { error, code: None, retry_after: None }, false, false));
+    if email::practice_active() { return failed("Practice runs cannot send email".into()); }
     if super::connector_of(edef) != Some(row.connector.as_str()) {
         return failed("The record's sending connector has changed".into());
     }
@@ -319,11 +379,21 @@ fn finish(app: &App, row: &Attempt, held: &str, lease: i64, outcome: SendOutcome
             let tag = new_id();
             let due = now.saturating_add(delay);
             db.execute(
-                "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, mailbox, recipients, created_at, updated_at, owner, due_at, personal_approver)
-                 SELECT ?2, entity, record, connector, record_version, attempt + 1, 'queued', ?2, mailbox, recipients, ?3, ?3, owner, ?4, personal_approver FROM _sends WHERE id = ?1",
+                "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, mailbox, recipients, created_at, updated_at, owner, due_at, personal_approver, employee, employee_mailbox, employee_auto)
+                 SELECT ?2, entity, record, connector, record_version, attempt + 1, 'queued', ?2, mailbox, recipients, ?3, ?3, owner, ?4,
+                     personal_approver, employee, employee_mailbox, employee_auto FROM _sends WHERE id = ?1",
                 params![row.id, tag, at, due],
             ).map_err(dberr)?;
             return Ok(None);
+        } else if let Some(employee) = &row.employee {
+            if state == "sent" {
+                db.execute("INSERT INTO _audit (entity, record_id, action, at, actor, surface)
+                    VALUES (?1, ?2, 'send email', ?3, ?4, 'agent')",
+                    params![row.entity, row.record, at, employee]).map_err(dberr)?;
+            } else {
+                email::notify_manager(app, employee, &row.entity, &row.record, &row.id,
+                    error.as_deref().unwrap_or("Check the outgoing email log before sending again."))?;
+            }
         } else if matches!(state, "failed" | "unknown") {
             notify(app, row, state, error.as_deref())?;
         }
@@ -413,7 +483,7 @@ fn attempt_down(app: &App, row: &Attempt, error: Option<&str>, now: i64) -> Resu
 fn reconcile(app: &App, row: &Attempt, edef: &Value, lease: i64, clock: &impl Fn() -> i64) -> Result<(), ApiErr> {
     let started = row.attempt_at.unwrap_or_else(clock);
     let since = iso(started.saturating_sub(2 * MINUTE).max(0) as u64);
-    let lookup = match (sender(&row.connector), edef["send"].as_object(), row.mailbox.as_deref()) {
+    let lookup = match (sender(&row.connector), edef["send"].as_object(), row.mailbox.as_deref().or(row.employee_mailbox.as_deref())) {
         (Some(sender), Some(options), Some(mailbox)) if super::connector_of(edef) == Some(row.connector.as_str()) => {
             sender.lookup(&row.entity, options, mailbox, &row.id, &since)
         }
@@ -525,7 +595,7 @@ fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, 
             "SELECT s.id, s.record, s.record_version, s.owner, s.recipients, s.content, first.created_at, s.personal_approver
              FROM _sends s JOIN _sends first ON first.entity = s.entity AND first.record = s.record
                 AND first.record_version = s.record_version AND first.attempt = 1
-             WHERE s.entity = ?1 AND s.connector = ?2 AND s.state = 'failed' AND s.error = ?3
+             WHERE s.entity = ?1 AND s.connector = ?2 AND s.state = 'failed' AND s.error = ?3 AND s.employee IS NULL
                 AND COALESCE(s.personal_connection, '') = ?6
                 AND (s.provider_code IS NULL OR s.provider_code = '401')
                 AND s.updated_at BETWEEN ?4 AND ?5 AND s.apply_at IS NULL AND s.apply_error IS NULL

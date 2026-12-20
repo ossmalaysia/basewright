@@ -109,6 +109,18 @@ impl Sender for MailPuller {
         self.send_settings(entity).map(|_| ())
     }
 
+    fn employee_send_as(&self, entity: &str, _: &Map<String, Value>, mailbox: &str) -> Result<(), String> {
+        let (raw, _, saved) = self.send_settings(entity)?;
+        if employee_choice(&raw, &saved, mailbox) { Ok(()) } else { Err(sender_choice_error(mailbox)) }
+    }
+
+    fn send_employee(&self, entity: &str, options: &Map<String, Value>, message: &Message, require_thread: bool) -> SendOutcome {
+        if let Err(error) = self.employee_send_as(entity, options, &message.from) {
+            return refused(error);
+        }
+        self.send_mail(entity, message, None, Some(require_thread))
+    }
+
     fn personal_connection(&self, app: &App, entity: &str, mailbox: &str, authority: &SendAuthority) -> Result<Option<String>, String> {
         if let Some(id) = self.personal_for(app, mailbox, authority)? { return Ok(Some(id)); }
         let raw = self.raw(entity).unwrap_or_default();
@@ -130,7 +142,7 @@ impl Sender for MailPuller {
         if !admin_choice(&raw, saved.as_ref(), &message.from) {
             return refused(sender_choice_error(&message.from));
         }
-        self.send_mail(entity, message, None)
+        self.send_mail(entity, message, None, None)
     }
 
     fn send_via(&self, app: &App, entity: &str, _: &Map<String, Value>, message: &Message, personal: Option<&str>) -> SendOutcome {
@@ -141,7 +153,7 @@ impl Sender for MailPuller {
             Ok(current) if current.as_deref() != personal => return refused(RECONNECT.into()),
             Ok(_) => {}
         }
-        self.send_mail(entity, message, personal.map(|id| (app, id)))
+        self.send_mail(entity, message, personal.map(|id| (app, id)), None)
     }
 
     fn lookup(&self, entity: &str, _: &Map<String, Value>, mailbox: &str, tag: &str, since: &str) -> Lookup {
@@ -170,7 +182,8 @@ impl Sender for MailPuller {
 }
 
 impl MailPuller {
-    fn send_mail(&self, entity: &str, message: &Message, personal: Option<(&App, &str)>) -> SendOutcome {
+    fn send_mail(&self, entity: &str, message: &Message, personal: Option<(&App, &str)>, employee_thread_required: Option<bool>) -> SendOutcome {
+        let require_thread = employee_thread_required.unwrap_or(false);
         if let Some(error) = attachment_error(message) { return refused(error); }
         if message.recipients.to.is_empty() || !message.recipients.to.iter().chain(&message.recipients.cc).all(|a| address_ok(a)) {
             return refused("The email needs valid To and Cc addresses and at least one To recipient".into());
@@ -182,13 +195,23 @@ impl MailPuller {
         };
         let mime = message.reply_to.as_ref().and_then(|reply| {
             let original = self.original(reply).unwrap_or(Value::Null);
-            let parent = original["internetMessageId"].as_str().and_then(message_id)
-                .or_else(|| header(&original, "Message-ID").and_then(message_id))
-                .or_else(|| reply.internet_message_id.as_deref().and_then(message_id))?;
-            let refs = header(&original, "References").or_else(|| property(&original, "String 0x1039"));
-            let mut refs = refs.map(references).unwrap_or_default();
-            if refs.is_empty() {
-                refs = header(&original, "In-Reply-To").map(references).unwrap_or_default();
+            let stored_parent = || reply.internet_message_id.as_deref().and_then(message_id);
+            let parent = if require_thread {
+                stored_parent()?
+            } else {
+                original["internetMessageId"].as_str().and_then(message_id)
+                    .or_else(|| header(&original, "Message-ID").and_then(message_id))
+                    .or_else(stored_parent)?
+            };
+            let original_id = original["internetMessageId"].as_str().and_then(message_id)
+                .or_else(|| header(&original, "Message-ID").and_then(message_id));
+            let mut refs = vec![];
+            if !require_thread || original_id.as_ref() == Some(&parent) {
+                let references_header = header(&original, "References").or_else(|| property(&original, "String 0x1039"));
+                refs = references_header.map(references).unwrap_or_default();
+                if refs.is_empty() {
+                    refs = header(&original, "In-Reply-To").map(references).unwrap_or_default();
+                }
             }
             refs.retain(|id| id != &parent);
             refs.push(parent.clone());
@@ -199,6 +222,7 @@ impl MailPuller {
         });
         let (content_type, body) = match mime {
             Some(body) => ("text/plain", body),
+            None if require_thread => return refused("Microsoft 365 could not prepare this email as a threaded reply".into()),
             None => ("application/json", json_mail(message, &subject).to_string()),
         };
         if let Some((app, id)) = personal {
@@ -211,9 +235,12 @@ impl MailPuller {
             Ok(s) => s,
             Err(error) => return refused(error),
         };
-        if !can_send_from(&raw, Some(&saved)).iter().any(|a| a.eq_ignore_ascii_case(&message.from)) {
-            return refused(sender_choice_error(&message.from));
-        }
+        let allowed = if employee_thread_required.is_some() {
+            employee_choice(&raw, &saved, &message.from)
+        } else {
+            can_send_from(&raw, Some(&saved)).iter().any(|a| a.eq_ignore_ascii_case(&message.from))
+        };
+        if !allowed { return refused(sender_choice_error(&message.from)); }
         let token = match self.token(entity, &settings) {
             Ok(token) => token,
             Err(error) => return token_failure(error),
@@ -258,6 +285,11 @@ impl MailPuller {
             },
         }
     }
+}
+
+fn employee_choice(raw: &Value, saved: &Value, mailbox: &str) -> bool {
+    raw["send_from"].as_array().into_iter().flatten().any(|a| a.as_str().is_some_and(|a| a.eq_ignore_ascii_case(mailbox)))
+        && can_send_from(raw, Some(saved)).iter().any(|a| a.eq_ignore_ascii_case(mailbox))
 }
 
 fn admin_choice(raw: &Value, saved: Option<&Value>, mailbox: &str) -> bool {

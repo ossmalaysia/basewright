@@ -176,7 +176,7 @@ pub(super) fn reply_since(app: &App, entity: &str, id: &str, approved: &str) -> 
     Ok((false, from))
 }
 
-fn time_key(at: &str) -> Option<(String, String)> {
+pub(super) fn time_key(at: &str) -> Option<(String, String)> {
     // A datetime fact can also be mapped to text and keep its fractional seconds.
     let utc = basewright_expr::normalize_datetime(at)?;
     let fraction = at.trim().split_once('.').map_or("", |(_, rest)| rest
