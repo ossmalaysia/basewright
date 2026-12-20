@@ -2156,7 +2156,8 @@ assets:
   are refused; at most 2 MB). `kind: font`: a TrueType or OpenType font
   (.ttf, .otf; at most 20 MB, accepted up to that size even when
   `BASEWRIGHT_MAX_UPLOAD_MB` is lower) for PDF documents in scripts the
-  built-in Latin font lacks, named by a layout's `style: { font: name }`.
+  built-in Latin font lacks or for custom typefaces. Layouts name font
+  assets in `style.font` or in families under `style.fonts`.
   On a Cloudflare Worker (128 MB) a 20 MB font is about 60 MB while it is
   uploaded, and a write that may issue a document reads ahead only the
   assets of documents that freeze on a move (a font only when a layout
@@ -2192,8 +2193,8 @@ print only.
         lines: { entity: QuotationLine, via: quotation, sort: position }   # optional; sort: -field for descending
         filename: "{number}.pdf"  # optional; {field} of the record (what the document may show)
         freeze_on: issue          # optional; a named move of the lifecycle
-        page: { size: A4, margin: 14mm, footer: "Page {page} of {pages}" }  # A4 | A5 | Letter | 80mm (receipt roll)
-        style: { color: "#1d3557" }   # optional: font (a font asset), size (pt, default 9.5), fill (light colour for table and box headings), grid: true (cell borders, centred headings, and separate box group heights), leading (line height 1 to 2, default 1.4), gap (space between blocks, default 5mm)
+        page: { size: A4, margin: 14mm, footer: "Page {page} of {pages}" }  # A4 | A5 | Letter | 80mm (receipt roll), orientation: portrait | landscape
+        style: { color: "#1d3557" }   # optional: font, size (pt, default 9.5), fill (light colour for table and box headings), grid: true (cell borders, centred headings, and separate box group heights), leading (line height 1 to 2, default 1.4), gap (space between blocks, default 5mm)
         layout:
           - header: { logo: logo, title: QUOTATION, text: ["**{company_name}**", "{company_address}"] }
           - table:
@@ -2533,6 +2534,23 @@ the preceding block moves with it when both fit on that page.
   and the next issue, never a kept version.
 - **Lengths**: `14mm`, `1.5cm`, `12pt`, `0.5in` (a bare number is mm).
   `margin` takes one to four, as in CSS.
+- `page.orientation` defaults to `portrait`. Use
+  `page: { size: A4, orientation: landscape }` to swap width and height in
+  PDF and HTML printing. `landscape` works with `A4`, `A5` and `Letter`.
+- `style.font` accepts an asset name, such as `style: { font: narrow }`,
+  or a PDF font family, such as
+  `style: { font: { regular: narrow, bold: narrow_bold } }`.
+  `regular` is required. `bold`, `italic` and `bold_italic` are optional.
+  Each face names a declared `kind: font` asset. If a bold face is omitted,
+  the PDF strokes the corresponding regular or italic face. A family
+  without italics uses the built-in italic faces. HTML uses the browser's
+  existing fonts.
+- Declare additional PDF font families under `style.fonts`, for example
+  `style: { fonts: { narrow: { regular: narrow_regular, bold: narrow_bold } } }`.
+  A `font: narrow` inside a `text`, `table` or `box` selects that family.
+  In `boxes`, set `font` on individual boxes or use
+  `boxes: { font: narrow, items: [{ text: Example }] }` for the whole group.
+  Each box can override the group font.
 - **PDF**: `GET /api/v1/documents/{Entity}/{id}/{doc}?format=pdf`. Text is
   measured with real font metrics and wrapped; a table's header repeats on
   every page and a row is not split across pages (unless it is taller than a
@@ -2550,8 +2568,9 @@ the preceding block moves with it when both fit on that page.
   Chinese, Tamil or other scripts, declare a font asset and name it:
   `assets: { cjk: { kind: font, title: Chinese font } }`, `style: { font:
   cjk }`; an admin uploads a .ttf or .otf (up to 20 MB) and each PDF embeds
-  only the letters it uses. Text the font lacks is drawn as empty boxes
-  (copied as U+FFFD) and reported in the `Basewright-Warnings` response header. Scripts that need
+  only the letters it uses from each face. A letter missing from the chosen
+  face uses the built-in font. If neither font has it, the PDF draws an
+  empty box (copied as U+FFFD) and reports it in the `Basewright-Warnings` response header. Scripts that need
   shaping (Tamil, Arabic) show their letters but not their joins.
 - The contract check refuses an unknown block or option, an unknown field,
   asset or format, a bad expression, and (customer and supplier documents)

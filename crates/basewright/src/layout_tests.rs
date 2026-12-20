@@ -11,6 +11,10 @@ const STAMP: &[u8] = include_bytes!("../tests-fixtures/stamp.png");
 const TINY: &[u8] = include_bytes!("../tests-fixtures/pal.png");
 /// A test-only font with three CJK characters (报价单), drawn as boxes.
 const CJK: &[u8] = include_bytes!("../tests-fixtures/test-cjk.ttf");
+const REGULAR: &[u8] = include_bytes!("../../basewright-core/fonts/BasewrightSans-Regular.ttf");
+const BOLD: &[u8] = include_bytes!("../../basewright-core/fonts/BasewrightSans-Bold.ttf");
+const ITALIC: &[u8] = include_bytes!("../../basewright-core/fonts/BasewrightSans-Italic.ttf");
+const BOLD_ITALIC: &[u8] = include_bytes!("../../basewright-core/fonts/BasewrightSans-BoldItalic.ttf");
 
 fn check(y: &str) -> String {
     changes::parse_and_check(y).err().unwrap_or_default().join("\n")
@@ -520,6 +524,127 @@ fn an_80mm_receipt_is_one_page_as_long_as_its_content() {
     assert!(num(&mb[3]) > 500.0, "as long as the quotation: {:?}", mb);
     let text = page_text(&d, 1);
     assert!(text.contains("36,095.00") && text.contains("28,500.00"), "{}", text);
+}
+
+#[test]
+fn page_orientation_sets_pdf_and_html_page_dimensions() {
+    use basewright_core::{blocks, documents::Embeds, pdf};
+
+    for (size, width, height, css) in [
+        ("A4", 595.28, 841.89, "841.9pt 595.3pt"),
+        ("A5", 419.53, 595.28, "595.3pt 419.5pt"),
+        ("Letter", 612.0, 792.0, "792.0pt 612.0pt"),
+    ] {
+        let mut def = json!({"page": {"size": size}, "layout": [{"text": "Example"}]});
+        let draw = |def: &Value| blocks::resolve(def, &json!({}), &Embeds::default(), false).unwrap();
+        let default = draw(&def);
+        def["page"]["orientation"] = json!("portrait");
+        let portrait = draw(&def);
+        assert_eq!(blocks::html(&default).unwrap(), blocks::html(&portrait).unwrap());
+        let portrait_pdf = pdf::render(&portrait).unwrap().bytes;
+        assert_eq!(pdf::render(&default).unwrap().bytes, portrait_pdf);
+
+        def["page"]["orientation"] = json!("landscape");
+        let landscape = draw(&def);
+        assert!(blocks::html(&landscape).unwrap().contains(&format!("@page {{ size: {css};")));
+        let landscape_pdf = pdf::render(&landscape).unwrap().bytes;
+        for (bytes, w, h) in [(&portrait_pdf, width, height), (&landscape_pdf, height, width)] {
+            let doc = pdf_doc(bytes);
+            let page = doc.get_dictionary(doc.get_pages()[&1]).unwrap();
+            let bounds = page.get(b"MediaBox").unwrap().as_array().unwrap();
+            assert!((bounds[2].as_float().unwrap() - w).abs() < 0.01, "{size}: {bounds:?}");
+            assert!((bounds[3].as_float().unwrap() - h).abs() < 0.01, "{size}: {bounds:?}");
+        }
+    }
+}
+
+#[test]
+fn a_frozen_layout_prefetches_every_font_face_and_subsets_only_the_used_faces() {
+    let yaml = SAMPLE
+        .replacen("assets:\n", "assets:\n  narrow: { kind: font }\n  narrow_bold: { kind: font }\n  narrow_italic: { kind: font }\n  narrow_bold_italic: { kind: font }\n", 1)
+        .replace("style: { color: \"#1d3557\" }", "style: { font: { regular: narrow, bold: narrow_bold, italic: narrow_italic, bold_italic: narrow_bold_italic } }")
+        .replacen("        layout:\n", "        layout:\n          - text: 'Missing 报'\n", 1);
+    let mut t = ready(&yaml);
+    let admin = t.admin.clone();
+    let id_of = |t: &T, name| basewright_core::assets::version(&t.s.app.db, name, None).unwrap().file_id;
+    let mut ids = vec![id_of(&t, "logo"), id_of(&t, "stamp")];
+    for (name, bytes) in [("narrow", REGULAR), ("narrow_bold", BOLD), ("narrow_italic", ITALIC), ("narrow_bold_italic", BOLD_ITALIC)] {
+        assert_eq!(t.upload_asset(&admin, name, bytes.to_vec()).0, 201, "{name}");
+        ids.push(id_of(&t, name));
+    }
+    let id = anchor(&mut t, 0);
+    let record = format!("/api/v1/records/Quotation/{id}");
+    let pdf = format!("/api/v1/documents/Quotation/{id}/quotation?format=pdf");
+    let draft = get(&mut t, &admin, &pdf);
+    assert_eq!(draft.status, 200);
+    assert!(T::header(&draft, "Basewright-Warnings").contains("U+62A5"));
+    let mut prefetched = basewright_core::documents::prefetch_file_ids(&t.s.app.db, &t.s.app.contract, &record);
+    ids.sort();
+    prefetched.sort();
+    assert_eq!(prefetched, ids);
+    let (status, body) = t.json(&admin, "PATCH", &record, json!({"status": "Issued"}));
+    assert_eq!(status, 200, "{body}");
+    let r = get(&mut t, &admin, &pdf);
+    assert_eq!(r.status, 200);
+    let doc = pdf_doc(&r.body);
+    let page = doc.get_pages()[&1];
+    let fonts = doc.get_page_fonts(page).unwrap();
+    let name = |resource: &[u8]| std::str::from_utf8(fonts[resource].get(b"BaseFont").unwrap().as_name().unwrap()).unwrap();
+    assert_eq!(fonts.len(), 2);
+    assert!(name(b"F2").ends_with("+BasewrightSans-Regular"));
+    assert!(name(b"F3").ends_with("+BasewrightSans-Bold"));
+    let content = lopdf::content::Content::decode(&doc.get_page_content(page).unwrap()).unwrap();
+    assert!(content.operations.iter().any(|op| op.operator == "Tf" && op.operands[0].as_name().unwrap() == b"F3"));
+    assert!(content.operations.iter().filter(|op| op.operator == "Tr").all(|op| op.operands[0].as_i64().unwrap() == 0));
+    for font in fonts.values() {
+        let cid = font.get(b"DescendantFonts").unwrap().as_array().unwrap()[0].as_reference().unwrap();
+        let descriptor = doc.get_dictionary(cid).unwrap().get(b"FontDescriptor").unwrap().as_reference().unwrap();
+        let file = doc.get_dictionary(descriptor).unwrap().get(b"FontFile2").unwrap().as_reference().unwrap();
+        let subset = doc.get_object(file).unwrap().as_stream().unwrap().decompressed_content().unwrap();
+        assert!(subset.len() < REGULAR.len().min(BOLD.len()));
+    }
+}
+
+#[test]
+fn layout_blocks_can_select_named_font_families() {
+    use basewright_core::{blocks, documents::Embeds, pdf};
+    use std::sync::Arc;
+
+    let def: Value = serde_yaml::from_str(r#"
+style:
+  fonts:
+    cjk: { regular: chinese }
+    latin: { regular: latin }
+layout:
+  - text: { text: 'Text 报价单', font: cjk }
+  - table:
+      font: cjk
+      columns: [{ title: 'Head 报价单', align: right }]
+      rows: [['Cell 报价单']]
+  - boxes:
+      font: cjk
+      items:
+        - { text: 'Inherits 报价单', note: 'Note 报价单' }
+        - { text: 'Overrides 报价单', font: latin }
+  - boxes: [{ text: 'List 报价单', font: cjk }]
+  - box: { text: 'Single 报价单', font: cjk, at: bottom }
+  - text: 'Document 报价单'
+"#).unwrap();
+    let mut embeds = Embeds::default();
+    for (name, bytes) in [("chinese", CJK), ("latin", REGULAR)] {
+        embeds.assets.insert(name.into(), ("font/ttf".into(), Arc::new(bytes.to_vec())));
+    }
+    let doc = blocks::resolve(&def, &json!({}), &embeds, false).unwrap();
+    assert!(blocks::html(&doc).unwrap().contains("Cell 报价单"));
+    let out = pdf::render(&doc).unwrap();
+    assert!(out.warnings.iter().any(|warning| warning.contains("U+62A5")));
+    let text = page_text(&pdf_doc(&out.bytes), 1);
+    for label in ["Text", "Head", "Cell", "Inherits", "Note", "List", "Single"] {
+        assert!(text.contains(&format!("{label} 报价单")), "{text}");
+    }
+    for label in ["Overrides", "Document"] {
+        assert!(text.contains(&format!("{label} \u{fffd}\u{fffd}\u{fffd}")), "{text}");
+    }
 }
 
 #[test]
