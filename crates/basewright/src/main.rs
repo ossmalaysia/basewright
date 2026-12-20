@@ -99,6 +99,9 @@ mod pwa_tests;
 #[cfg(test)]
 mod caching_tests;
 mod agent_server;
+mod cli_proxy;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod cli_sandbox;
 #[cfg(test)]
 mod agents_tests;
 mod live_stream;
@@ -359,7 +362,13 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     // digital employees: model providers and the runner (agent_server.rs)
     let agent_mgr = agent_server::Manager::new(contract_path, db_path);
     // the command-line modes call back to this server on this machine
-    agent_mgr.set_local_url(&format!("http://{}:{}", if matches!(host, "0.0.0.0" | "localhost" | "::" | "") { "127.0.0.1" } else { host }, port));
+    let agent_port = server.server_addr().to_ip().map_or(port, |addr| addr.port());
+    let agent_host = match host {
+        "0.0.0.0" | "localhost" | "::" | "" => "127.0.0.1",
+        "::1" => "localhost",
+        _ => host,
+    };
+    agent_mgr.set_local_url(&format!("http://{agent_host}:{agent_port}"));
     core.agents = Some(std::sync::Arc::new(agent_mgr.clone()));
     if host == "0.0.0.0" {
         println!("basewright: other devices on this network can connect at http://<this computer's IP>:{}", port);

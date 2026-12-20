@@ -142,6 +142,8 @@ pub trait Host: Send + Sync {
     /// Keep (`Some`) or forget (`None`) a provider's API key. Never returned.
     fn set_secret(&self, provider: &str, key: Option<&str>) -> Result<(), String>;
     fn has_secret(&self, provider: &str) -> bool;
+    fn prepare_cli_sign_in(&self, _mode: &str, _name: &str, _has_key: bool) -> Result<(), String> { Ok(()) }
+    fn cli_sign_in(&self, _provider: &Value, _has_key: bool) -> Option<Value> { None }
     /// One small call to the provider; `Ok` says what answered.
     fn check(&self, provider: &Value) -> Result<Value, String>;
     fn models(&self, _provider: &Value) -> Result<Value, String> {
@@ -254,12 +256,20 @@ pub fn provider(db: &Connection, name: &str) -> Result<Option<Value>, ApiErr> {
     db.query_row(&format!("SELECT {PROVIDER_COLS} FROM _model_providers WHERE name = ?1"), params![name], provider_from).optional().map_err(dberr)
 }
 
+fn provider_status(p: &mut Value, host: Option<&dyn Host>) {
+    let has_key = host.is_some_and(|h| h.has_secret(p["name"].as_str().unwrap_or("")));
+    p["has_key"] = json!(has_key);
+    if let Some(sign_in) = host.and_then(|h| h.cli_sign_in(p, has_key)) {
+        p["cli_sign_in"] = sign_in;
+    }
+}
+
 fn providers(db: &Connection) -> Result<Vec<Value>, ApiErr> {
     let mut st = db.prepare(&format!("SELECT {PROVIDER_COLS} FROM _model_providers ORDER BY name")).map_err(dberr)?;
     let rows = st.query_map(params![], provider_from).map_err(dberr)?;
     let host = host();
     rows.map(|r| r.map(|mut p| {
-        p["has_key"] = json!(host.as_ref().is_some_and(|h| h.has_secret(p["name"].as_str().unwrap_or(""))));
+        provider_status(&mut p, host.as_deref());
         p
     }).map_err(dberr)).collect()
 }
@@ -326,18 +336,25 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     };
     let (price_in, price_out) = (price("price_in")?, price("price_out")?);
     let enabled = b.get("enabled").and_then(Value::as_bool).or_else(|| old.as_ref().and_then(|o| o["enabled"].as_bool())).unwrap_or(true);
-    match b.get("api_key") {
+    let key_update = match b.get("api_key") {
         Some(Value::String(k)) if !k.trim().is_empty() => {
             if k.len() > 4096 || k.chars().any(char::is_control) {
                 return Err(field_err("invalid", "That does not look like an API key", "api_key"));
             }
-            host.set_secret(name, Some(k.trim())).map_err(|e| err(500, "state_unwritable", e))?;
+            Some(Some(k.trim()))
         }
         // an empty key forgets the saved one
         Some(Value::String(_)) | Some(Value::Null) if old.is_some() && b.contains_key("api_key") && b.get("forget_key").and_then(Value::as_bool) == Some(true) => {
-            host.set_secret(name, None).map_err(|e| err(500, "state_unwritable", e))?;
+            Some(None)
         }
-        _ => {}
+        _ => None,
+    };
+    if mode != "api" {
+        let has_key = key_update.map_or_else(|| host.has_secret(name), |key| key.is_some());
+        host.prepare_cli_sign_in(&mode, name, has_key).map_err(|e| err(500, "state_unwritable", e))?;
+    }
+    if let Some(key) = key_update {
+        host.set_secret(name, key).map_err(|e| err(500, "state_unwritable", e))?;
     }
     if old.as_ref().is_some_and(|p| p["mode"] != mode.as_str()) {
         host.clear_detected_model(name).map_err(|e| err(500, "state_unwritable", e))?;
@@ -353,7 +370,7 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     host.invalidate_models(name);
     audit(&app.db, "_model_provider", name, &format!("{} ({mode})", if old.is_some() { "update" } else { "create" }));
     let mut out = provider(&app.db, name)?.ok_or_else(|| missing("model provider"))?;
-    out["has_key"] = json!(host.has_secret(name));
+    provider_status(&mut out, Some(host.as_ref()));
     Ok(out)
 }
 
@@ -1332,7 +1349,7 @@ pub(crate) const NO_DECISION: &str = "A digital employee cannot make an approval
 pub enum Step {
     /// Ask the model: `request` is `{system, messages, tools, model, max_tokens}`.
     Chat { provider: Value, request: Value },
-    /// Hand the task to a command line: `job` is `{system, prompt, model, token, session}`.
+    /// Hand the task to a command line: `job` is `{system, prompt, model, token, session, max_steps}`.
     Delegate { provider: Value, job: Value },
     /// Nothing more to do (the run ended, or waits).
     Idle,
@@ -1467,7 +1484,12 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         }
         app.db.execute("UPDATE _agent_questions SET delivered = 1 WHERE run = ?1 AND answer IS NOT NULL", params![run.id]).map_err(dberr)?;
         let token = issue_token(&app.db, &run.id, &run.agent, LEASE_MS / 60_000)?;
-        return Ok(Step::Delegate { provider: p, job: json!({"run": run.id, "system": system, "prompt": prompt.trim(), "model": run.model, "token": token, "session": if answers.is_empty() && !chatting { Value::Null } else { json!(run.session) }}) });
+        return Ok(Step::Delegate { provider: p, job: json!({
+            "run": run.id, "system": system, "prompt": prompt.trim(),
+            "model": run.model,
+            "token": token, "session": if answers.is_empty() && !chatting { Value::Null } else { json!(run.session) },
+            "max_steps": agent["max_steps"],
+        }) });
     }
     // the instructions are written once for a run and then stay as they are:
     // a conversation that only grows at its end is cheaper and keeps the model's own notes valid

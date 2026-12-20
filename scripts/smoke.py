@@ -86,7 +86,9 @@ atexit.register(lambda: srv.kill())
 # no Wrangler on this test server, whatever the machine has
 os.environ["BASEWRIGHT_WRANGLER"] = os.path.join(d, "no-wrangler")
 # a stand-in for the `claude` command, so a digital employee's task can run here
-FAKE_CLAUDE = os.path.join(d, "claude")
+# The macOS CLI sandbox rejects an install folder that contains the temp folder.
+os.makedirs(os.path.join(d, "fake-cli", "bin"))
+FAKE_CLAUDE = os.path.join(d, "fake-cli", "bin", "claude")
 open(FAKE_CLAUDE, "w").write("""#!/bin/sh
 [ "$1" = "--version" ] && exit 0
 cat > /dev/null
