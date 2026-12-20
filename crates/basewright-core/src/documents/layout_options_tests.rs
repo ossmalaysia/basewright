@@ -131,6 +131,46 @@ fn running_header_and_footer_with_a_cover_and_a_long_table() {
 }
 
 #[test]
+fn layout_check_names_bad_orientations_and_font_faces() {
+    let contract = sample_contract();
+    let def = layout("page: { size: A4, orientation: landscape }\nstyle: { font: { regular: wrong_kind } }\nlayout: [{ text: Example }]");
+    assert!(check_layout(&contract, "Paper", "paper", &def).is_empty());
+    for (path, value, message) in [
+        ("/page/orientation", json!("sideways"), "page.orientation: must be portrait or landscape"),
+        ("/page/orientation", json!(true), "page.orientation: must be portrait or landscape"),
+        ("/page/size", json!("80mm"), "page.orientation: landscape is not supported for 80mm"),
+        ("/style/font", json!({"regular": "wrong_kind", "bold": "unknown"}), "style.font.bold: asset `unknown` is not declared"),
+        ("/style/font", json!({"regular": "wrong_kind", "bold": "logo"}), "style.font.bold: asset `logo` is not a font"),
+        ("/style/font", json!({"bold": "wrong_kind"}), "style.font.regular: a regular font asset is required"),
+        ("/style", json!({"fonts": {"narrow": {"regular": "wrong_kind", "bold_italic": "unknown"}}}), "style.fonts.narrow.bold_italic: asset `unknown` is not declared"),
+        ("/layout/0/text", json!({"text": "Example", "font": "unknown"}), "layout[0].text.font: family `unknown` is not declared under style.fonts"),
+    ] {
+        let mut invalid = def.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        let errors = check_layout(&contract, "Paper", "paper", &invalid).join("\n");
+        assert!(errors.contains(message), "{path}: {errors}");
+    }
+}
+
+#[test]
+fn a_string_font_keeps_its_pdf_and_html_output() {
+    let def = layout(r#"
+page: { size: A5, header: { text: "**Title**" }, footer: "Page {page} of {pages}" }
+style: { font: cjk }
+layout:
+  - text: "Latin 报价单 **报价单**"
+  - text: { text: "Italic 报价单 **报价单**", italic: true }
+"#);
+    let mut embeds = Embeds::default();
+    let font = include_bytes!("../../../basewright/tests-fixtures/test-cjk.ttf");
+    embeds.assets.insert("cjk".into(), ("font/ttf".into(), Arc::new(font.to_vec())));
+    let out = render_with(embeds, "paper", &def, &data(), false, true).unwrap();
+    assert!(out.warnings.is_empty());
+    assert_eq!(sha_hex(&out.pdf.unwrap()), "2506f14bc930c9e863a974a6975d9b9438f232554c2c0cf36b9d7b3aa731bd55");
+    assert_eq!(sha_hex(out.html.as_bytes()), "7d5c973ac62504176bc2e5a2405d77416d73174226867bd474bac58acaef1c6f");
+}
+
+#[test]
 fn inline_rows_styled_columns_and_accounting_group_totals() {
     let def = layout(r##"
 style: { grid: true, fill: "#dde4ee" }

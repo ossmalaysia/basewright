@@ -48,6 +48,7 @@ use std::sync::Arc;
 
 pub const BLOCKS: [&str; 10] = ["header", "boxes", "box", "text", "table", "terms", "image", "barcode", "spacer", "page_break"];
 pub const SIZES: [&str; 4] = ["A4", "A5", "Letter", "80mm"];
+const FONT_FACES: [&str; 4] = ["regular", "bold", "italic", "bold_italic"];
 /// Points in a millimetre.
 pub const MM: f32 = 72.0 / 25.4;
 pub const FORMATS_HELP: &str = "money, upper, lower, or:TEXT, lines:1-3 (or lines:4-), before:TEXT, from:TEXT, or a date format such as DD/MM/YYYY; add |labels to bold each line's leading \"Label:\"";
@@ -628,6 +629,21 @@ impl Scope<'_> {
         }
     }
 
+    fn font_family(&self, errs: &mut Vec<String>, at: &str, def: &Value) {
+        if !def.is_object() {
+            errs.push(format!("{at}: must be a map of font assets with a regular face"));
+            return;
+        }
+        keys(errs, at, def, &FONT_FACES);
+        for face in FONT_FACES {
+            if let Some(v) = def.get(face) {
+                self.asset(errs, &format!("{at}.{face}"), v, "font");
+            } else if face == "regular" {
+                errs.push(format!("{at}.regular: a regular font asset is required"));
+            }
+        }
+    }
+
     /// An image read from a file: a file field of the record, a computed
     /// value holding one, or a path through links (`issuing_company.logo`)
     /// ending on a stored file field.
@@ -758,10 +774,17 @@ pub fn check(s: &Scope, ddef: &Value) -> Vec<String> {
     let mut errs = vec![];
     let at = &s.at;
     if let Some(p) = ddef.get("page") {
-        keys(&mut errs, &format!("{}.page", at), p, &["size", "margin", "header", "footer"]);
+        keys(&mut errs, &format!("{}.page", at), p, &["size", "orientation", "margin", "header", "footer"]);
         if let Some(z) = p.get("size") {
             if !z.as_str().map(|z| SIZES.contains(&z)).unwrap_or(false) {
                 errs.push(format!("{}.page.size: must be one of {}", at, SIZES.join(", ")));
+            }
+        }
+        if let Some(orientation) = p.get("orientation") {
+            match orientation.as_str() {
+                Some("landscape") if p["size"] == "80mm" => errs.push(format!("{at}.page.orientation: landscape is not supported for 80mm")),
+                Some("portrait" | "landscape") => (),
+                _ => errs.push(format!("{at}.page.orientation: must be portrait or landscape")),
             }
         }
         if let Some(m) = p.get("margin") {
@@ -804,7 +827,7 @@ pub fn check(s: &Scope, ddef: &Value) -> Vec<String> {
         }
     }
     if let Some(st) = ddef.get("style") {
-        keys(&mut errs, &format!("{}.style", at), st, &["color", "fill", "grid", "leading", "gap", "font", "size"]);
+        keys(&mut errs, &format!("{}.style", at), st, &["color", "fill", "grid", "leading", "gap", "font", "fonts", "size"]);
         for k in ["color", "fill"] {
             if let Some(c) = st.get(k) {
                 if c.as_str().and_then(color).is_none() {
@@ -828,7 +851,21 @@ pub fn check(s: &Scope, ddef: &Value) -> Vec<String> {
             }
         }
         if let Some(f) = st.get("font") {
-            s.asset(&mut errs, &format!("{}.style.font", at), f, "font");
+            let at = format!("{at}.style.font");
+            if f.is_string() {
+                s.asset(&mut errs, &at, f, "font");
+            } else {
+                s.font_family(&mut errs, &at, f);
+            }
+        }
+        if let Some(fonts) = st.get("fonts") {
+            if let Some(fonts) = fonts.as_object() {
+                for (name, family) in fonts {
+                    s.font_family(&mut errs, &format!("{at}.style.fonts.{name}"), family);
+                }
+            } else {
+                errs.push(format!("{at}.style.fonts: must be a map of named font families"));
+            }
         }
         if let Some(z) = st.get("size") {
             if !z.as_f64().map(|z| (6.0..=24.0).contains(&z)).unwrap_or(false) {
@@ -863,6 +900,10 @@ pub fn check(s: &Scope, ddef: &Value) -> Vec<String> {
 }
 
 fn check_block(s: &Scope, errs: &mut Vec<String>, at: &str, kind: &str, body: &Value, ddef: &Value) {
+    let fonts = &ddef["style"]["fonts"];
+    if matches!(kind, "text" | "table" | "box" | "boxes") {
+        check_font_override(errs, at, body, fonts);
+    }
     match kind {
         "page_break" => {
             if !(body.is_null() || body == &json!(true) || body.as_object().map(|o| o.keys().all(|k| k == "when")).unwrap_or(false)) {
@@ -880,7 +921,7 @@ fn check_block(s: &Scope, errs: &mut Vec<String>, at: &str, kind: &str, body: &V
         "text" => match body {
             Value::String(_) | Value::Array(_) => s.texts(errs, at, body, false),
             Value::Object(o) => {
-                keys(errs, at, body, &["text", "size", "align", "color", "when", "list", "italic", "keep_with_next", "keep_with_previous", "numbered", "space_above", "space_below", "rule_color", "rule_gap", "bullet_indent", "bullet_offset", "bullet_gap", "keep_items"]);
+                keys(errs, at, body, &["text", "size", "align", "color", "font", "when", "list", "italic", "keep_with_next", "keep_with_previous", "numbered", "space_above", "space_below", "rule_color", "rule_gap", "bullet_indent", "bullet_offset", "bullet_gap", "keep_items"]);
                 match o.get("text") {
                     Some(t) => s.texts(errs, &format!("{}.text", at), t, false),
                     None => errs.push(format!("{}: needs `text`", at)),
@@ -946,14 +987,24 @@ fn check_block(s: &Scope, errs: &mut Vec<String>, at: &str, kind: &str, body: &V
             }
         }
         "box" => check_box(s, errs, at, body, true),
-        "boxes" => match body.as_array() {
-            Some(a) if !a.is_empty() => {
-                for (i, b) in a.iter().enumerate() {
-                    check_box(s, errs, &format!("{}[{}]", at, i), b, false);
+        "boxes" => {
+            let items_at = if body.is_object() {
+                keys(errs, at, body, &["items", "font", "when"]);
+                format!("{at}.items")
+            } else {
+                at.to_string()
+            };
+            match box_items(body) {
+                Some(a) if !a.is_empty() => {
+                    for (i, b) in a.iter().enumerate() {
+                        let at = format!("{items_at}[{i}]");
+                        check_box(s, errs, &at, b, false);
+                        check_font_override(errs, &at, b, fonts);
+                    }
                 }
+                _ => errs.push(format!("{}: must be a list of boxes, e.g. [{{ title: ADDRESS, width: 2, text: [...] }}, ...]", items_at)),
             }
-            _ => errs.push(format!("{}: must be a list of boxes, e.g. [{{ title: ADDRESS, width: 2, text: [...] }}, ...]", at)),
-        },
+        }
         "terms" => {
             keys(errs, at, body, &["title", "rows", "when", "label_fill", "label_color", "padding_x", "padding_y", "valign"]);
             check_colors(errs, at, body, &["label_fill", "label_color"]);
@@ -1014,7 +1065,7 @@ fn check_block(s: &Scope, errs: &mut Vec<String>, at: &str, kind: &str, body: &V
             _ => errs.push(format!("{}: must be the value to encode, e.g. \"{{code}}\", or {{ value, kind, width, height, align, text }}", at)),
         },
         "table" => {
-            keys(errs, at, body, &["rows", "where", "columns", "notes", "total", "when", "grid_color", "padding_x", "padding_y", "header_align", "header_size", "header", "valign", "keep_together"]);
+            keys(errs, at, body, &["rows", "where", "columns", "notes", "total", "when", "font", "grid_color", "padding_x", "padding_y", "header_align", "header_size", "header", "valign", "keep_together"]);
             check_colors(errs, at, body, &["grid_color"]);
             check_bool(errs, at, body, "header");
             check_bool(errs, at, body, "keep_together");
@@ -1238,8 +1289,22 @@ fn check_bold(errs: &mut Vec<String>, at: &str, def: &Value) {
     }
 }
 
+fn check_font_override(errs: &mut Vec<String>, at: &str, def: &Value, fonts: &Value) {
+    if let Some(font) = def.get("font") {
+        match font.as_str() {
+            Some(name) if fonts.get(name).is_some() => (),
+            Some(name) => errs.push(format!("{at}.font: family `{name}` is not declared under style.fonts")),
+            None => errs.push(format!("{at}.font: must name a family under style.fonts")),
+        }
+    }
+}
+
+fn box_items(def: &Value) -> Option<&Vec<Value>> {
+    def.get("items").unwrap_or(def).as_array()
+}
+
 fn check_box(s: &Scope, errs: &mut Vec<String>, at: &str, b: &Value, single: bool) {
-    let mut allowed = vec!["title", "text", "align", "note", "when", "fill", "color", "image", "entries", "border", "padding"];
+    let mut allowed = vec!["title", "text", "align", "note", "when", "font", "fill", "color", "image", "entries", "border", "padding"];
     allowed.extend(if single { &["at", "panel"][..] } else { &["width", "then", "joined"][..] });
     if !b.is_object() {
         errs.push(format!("{}: must be a map such as {{ title: ADDRESS, text: [...] }}", at));
@@ -1323,14 +1388,25 @@ fn check_box(s: &Scope, errs: &mut Vec<String>, at: &str, b: &Value, single: boo
     }
 }
 
-/// The assets a layout names (logo, images, the font), each once.
+/// The assets a layout names (logo, images and font faces), each once.
 pub fn asset_names(ddef: &Value) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    if let Some(n) = ddef.pointer("/style/font").and_then(Value::as_str) {
-        out.push(n.into());
+    let style = &ddef["style"];
+    for family in std::iter::once(&style["font"]).chain(style["fonts"].as_object().into_iter().flat_map(|fonts| fonts.values())) {
+        for face in font_faces(family).into_iter().flatten() {
+            add_name(&mut out, face);
+        }
     }
     visit_images(ddef, |v| add_name(&mut out, v.get("asset").unwrap_or(v)));
     out
+}
+
+fn font_faces(def: &Value) -> [Option<&Value>; 4] {
+    if def.is_string() {
+        [Some(def), None, None, None]
+    } else {
+        FONT_FACES.map(|face| def.get(face))
+    }
 }
 
 fn add_name(out: &mut Vec<String>, value: &Value) {
@@ -1354,7 +1430,7 @@ fn visit_images(ddef: &Value, mut visit: impl FnMut(&Value)) {
             "header" => body.get("logo").into_iter().for_each(&mut visit),
             "image" => visit(&body),
             "box" => box_images(&body, &mut visit),
-            "boxes" => body.as_array().into_iter().flatten().for_each(|b| box_images(b, &mut visit)),
+            "boxes" => box_items(&body).into_iter().flatten().for_each(|b| box_images(b, &mut visit)),
             _ => {}
         }
     }
@@ -1460,6 +1536,7 @@ pub struct Section {
 
 #[derive(Debug, Clone)]
 pub struct BoxDef {
+    pub font: usize,
     pub share: f32,
     pub sections: Vec<Section>,
     /// Unboxed lines below the whole group, in box order.
@@ -1599,6 +1676,7 @@ pub struct TotalRow {
 
 #[derive(Debug, Clone, Default)]
 pub struct TableStyle {
+    pub font: usize,
     pub grid_color: Option<[u8; 3]>,
     pub padding_x: Option<f32>,
     pub padding_y: Option<f32>,
@@ -1638,6 +1716,7 @@ pub(crate) fn table_rows<'a>(rows: &'a [Vec<Cell>], totals: &'a [TotalRow]) -> i
 
 #[derive(Debug, Clone, Default)]
 pub struct TextStyle {
+    pub font: usize,
     pub italic: bool,
     pub bullet: bool,
     pub keep_with_next: bool,
@@ -1676,6 +1755,14 @@ pub enum Block {
     PageBreak,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FontFamily {
+    /// Regular, bold, italic and bold italic, in that order.
+    pub faces: [Option<Img>; 4],
+    /// A string `style.font` also supplies regular for synthetic italics.
+    pub legacy: bool,
+}
+
 /// A document ready to draw.
 #[derive(Debug, Clone)]
 pub struct Doc {
@@ -1698,7 +1785,8 @@ pub struct Doc {
     /// Space between layout blocks. The default is 5mm.
     pub gap: Option<f32>,
     pub size: f32,
-    pub font: Option<Img>,
+    /// Resolved font families. Index 0 is the document family.
+    pub fonts: Vec<FontFamily>,
     pub blocks: Vec<Block>,
     /// Kept at the foot of the last page.
     pub bottom: Vec<Block>,
@@ -1812,15 +1900,27 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
     let page = ddef.get("page").cloned().unwrap_or(Value::Null);
     let size_name = page.get("size").and_then(|s| s.as_str()).unwrap_or("A4");
     let receipt = size_name == "80mm";
+    let (w, h) = page_size(size_name);
+    let page_size = if page["orientation"] == "landscape" && !receipt { (h, w) } else { (w, h) };
     let margin = page.get("margin").and_then(margins).unwrap_or(if receipt { [4.0 * MM; 4] } else { [14.0 * MM, 14.0 * MM, 18.0 * MM, 14.0 * MM] });
     let style = ddef.get("style").cloned().unwrap_or(Value::Null);
-    let font = match style.get("font").and_then(|f| f.as_str()) {
-        Some(f) if !embeds.placeholders.contains_key(f) => Some(asset(f)?),
-        _ => None,
+    let mut font_placeholders = BTreeSet::new();
+    let mut font_family = |def: &Value| -> Result<FontFamily, String> {
+        let mut family = FontFamily { legacy: def.is_string(), ..Default::default() };
+        for (face, name) in family.faces.iter_mut().zip(font_faces(def)) {
+            if let Some(name) = name.and_then(Value::as_str) {
+                if embeds.placeholders.contains_key(name) {
+                    font_placeholders.insert(name.to_string());
+                } else {
+                    *face = Some(asset(name)?);
+                }
+            }
+        }
+        Ok(family)
     };
     let mut out = Doc {
         title: doc.get("title").and_then(|t| t.as_str()).unwrap_or("Document").to_string(),
-        page: page_size(size_name),
+        page: page_size,
         margin,
         footer: page.get("footer").and_then(|f| f.as_str()).map(|f| f.to_string()),
         page_header: match page.get("header") {
@@ -1846,14 +1946,23 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
         leading: style.get("leading").and_then(|l| l.as_f64()).map(|l| (l as f32).clamp(1.0, 2.0)).unwrap_or(1.4),
         gap: style.get("gap").and_then(length),
         size: style.get("size").and_then(|s| s.as_f64()).map(|s| s as f32).unwrap_or(if receipt { 8.5 } else { 9.5 }),
-        font,
+        fonts: vec![font_family(&style["font"])?],
         blocks: vec![],
         bottom: vec![],
         draft,
     };
-    if let Some(font) = style["font"].as_str().filter(|name| embeds.placeholders.contains_key(*name)) {
-        out.blocks.push(Block::Image { img: asset(font)?, width: None, height: None, align: Align::Left });
-    }
+    let mut font_indices = std::collections::HashMap::new();
+    let mut font_override = |def: &Value, inherited: usize| -> Result<usize, String> {
+        let Some(name) = def.get("font").and_then(Value::as_str) else { return Ok(inherited) };
+        if let Some(&index) = font_indices.get(name) {
+            return Ok(index);
+        }
+        let family = style["fonts"].get(name).ok_or_else(|| format!("font family `{name}` is not declared under style.fonts"))?;
+        let index = out.fonts.len();
+        out.fonts.push(font_family(family)?);
+        font_indices.insert(name.to_string(), index);
+        Ok(index)
+    };
     // the footer's own placeholders, page numbers aside
     let footer_text = |f: &str| {
         let kept = f.replace("{page}", "\u{1}").replace("{pages}", "\u{2}");
@@ -1894,6 +2003,7 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
                         bullet_offset: o.get("bullet_offset").and_then(length),
                         bullet_gap: o.get("bullet_gap").and_then(length),
                         keep_items: enabled(&body, "keep_items"),
+                        ..TextStyle::default()
                     };
                     let mut lines = text_lines(o.get("text"), &ctx);
                     let numbered = enabled(&body, "numbered");
@@ -1908,6 +2018,7 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
                         let bold = lines[0].first().is_some_and(|run| run.bold);
                         lines[0].insert(0, Run { text: format!("{section}. "), bold });
                     }
+                    let style = TextStyle { font: font_override(&body, 0)?, ..style };
                     Block::Text { lines, size: size_at(&body, "size"), align, color: color_at(&body, "color"), style }
                 }
                 other => Block::Text { lines: text_lines(Some(other), &ctx), size: None, align: Align::Left, color: None, style: TextStyle::default() },
@@ -1927,11 +2038,14 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
             },
             "box" => {
                 bottom = body.get("at").and_then(|a| a.as_str()) == Some("bottom");
-                Block::Boxes(vec![box_of(&body, &ctx, &one, &small_image)?])
+                Block::Boxes(vec![box_of(&body, &ctx, &one, &small_image, font_override(&body, 0)?)?])
             }
-            "boxes" => Block::Boxes(body.as_array().into_iter().flatten().filter(|b| shown(b, &ctx))
-                .map(|b| box_of(b, &ctx, &one, &small_image))
-                .collect::<Result<_, String>>()?),
+            "boxes" => {
+                let font = font_override(&body, 0)?;
+                Block::Boxes(box_items(&body).into_iter().flatten().filter(|b| shown(b, &ctx))
+                    .map(|b| box_of(b, &ctx, &one, &small_image, font_override(b, font)?))
+                    .collect::<Result<_, String>>()?)
+            }
             "terms" => Block::Terms {
                 title: body.get("title").map(|t| one(Some(t))).filter(|t| !t.is_empty()),
                 style: TermsStyle {
@@ -2155,6 +2269,7 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
                     }
                 }
                 let style = TableStyle {
+                    font: font_override(&body, 0)?,
                     grid_color: color_at(&body, "grid_color"),
                     padding_x: body.get("padding_x").and_then(length),
                     padding_y: body.get("padding_y").and_then(length),
@@ -2175,12 +2290,17 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
             out.blocks.push(block);
         }
     }
+    let placeholders = font_placeholders.into_iter().map(|name| {
+        Ok(Block::Image { img: asset(&name)?, width: None, height: None, align: Align::Left })
+    }).collect::<Result<Vec<_>, String>>()?;
+    out.blocks.splice(..0, placeholders);
     Ok(out)
 }
 
 fn box_of(
     b: &Value, ctx: &Ctx, one: &dyn Fn(Option<&Value>) -> String,
     small_image: &dyn Fn(Option<&Value>, f32) -> Result<Option<SmallImage>, String>,
+    font: usize,
 ) -> Result<BoxDef, String> {
     let mut sections = vec![Section { title: b.get("title").map(|t| one(Some(t))), lines: text_lines(b.get("text"), ctx) }];
     if let Some(t) = b.get("then") {
@@ -2203,6 +2323,7 @@ fn box_of(
         }).collect::<Result<Vec<_>, String>>()
     }).transpose()?;
     Ok(BoxDef {
+        font,
         share: b.get("width").and_then(|w| w.as_f64()).unwrap_or(1.0) as f32,
         sections,
         note: text_lines(b.get("note"), ctx),
@@ -3036,7 +3157,7 @@ mod tests {
         let f = footer_css("R1\r} } body{background:#ff0000} .x{\u{c}\0'\\\" {page}");
         assert_eq!(f, "\"R1\\D \\7D  \\7D  body\\7B background:#ff0000\\7D  .x\\7B \\C \u{fffd}\\27 \\5C \\22  \" counter(page)");
         assert!(!f.chars().any(|c| c.is_control()) && f.matches('"').count() == 2, "{}", f);
-        let d = Doc { title: "<T>".into(), page: page_size("A4"), margin: [10.0; 4], footer: None, page_header: None, page_footer: None, color: [0, 0, 0], fill: None, grid: false, leading: 1.4, gap: None, size: 9.0, font: None, blocks: vec![Block::Text { lines: vec![vec![Run { text: "<script>".into(), bold: true }]], size: None, align: Align::Left, color: None, style: TextStyle::default() }], bottom: vec![], draft: false };
+        let d = Doc { title: "<T>".into(), page: page_size("A4"), margin: [10.0; 4], footer: None, page_header: None, page_footer: None, color: [0, 0, 0], fill: None, grid: false, leading: 1.4, gap: None, size: 9.0, fonts: vec![], blocks: vec![Block::Text { lines: vec![vec![Run { text: "<script>".into(), bold: true }]], size: None, align: Align::Left, color: None, style: TextStyle::default() }], bottom: vec![], draft: false };
         let h = html(&d).unwrap();
         assert!(h.contains("<b>&lt;script&gt;</b>") && h.contains("&lt;T&gt;") && !h.contains("<script>"));
     }
