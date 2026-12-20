@@ -12,7 +12,7 @@ function setup(write) {
   };
   const context = vm.createContext({...dom, Option, api, meta: {}});
   vm.runInContext([
-    "const catalogs={}, language='en', locale=undefined, me={actor:'manager'}, EMP_MODE={api:'API'}, ICONS={}; let uiId=0;",
+    "const catalogs={}, language='en', locale=undefined, overlays=[], me={actor:'manager'}, EMP_MODE={api:'API'}, ICONS={}; let uiId=0;",
     section('function uiText(', 'function languagePicker('),
     section('const ui={', '// Optional records/searchRecords'),
     section('function humanEnum(', '\n'),

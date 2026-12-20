@@ -2781,3 +2781,149 @@ fn training_run_all_serializes_work_stop_spares_current_run_and_answers_are_loca
     assert_eq!(paused["transcript"].as_array().unwrap().last().unwrap()["id"], "question");
     training::finish(&r.app.db, &id, &paused).unwrap();
 }
+
+#[test]
+fn employee_page_counts_work_and_reports_the_last_training_and_job() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    basewright_core::set_time(Some(1_798_113_600_000));
+    let job = ok(&mut r, &root(), "POST", "agents/employees/pm/jobs",
+        json!({"kind":"schedule","title":"Daily review","every_minutes":1440,"task":"Review tickets"}));
+    let job_id = job["id"].as_str().unwrap();
+    let done = task(&mut r, "Review this week");
+    let failed = task(&mut r, "A failed review");
+    let older = task(&mut r, "Last week's review");
+    let chat = ok(&mut r, &root(), "POST", CHAT, json!({"message":"Private notes"}));
+    r.app.db.execute("UPDATE _agent_runs SET status = 'done', job = ?2 WHERE id = ?1", params![done, job_id]).unwrap();
+    r.app.db.execute("UPDATE _agent_runs SET status = 'failed' WHERE id = ?1", params![failed]).unwrap();
+    r.app.db.execute("UPDATE _agent_runs SET status = 'done', created_at = '2026-12-01T00:00:00.000Z' WHERE id = ?1", params![older]).unwrap();
+    r.app.db.execute("UPDATE _agent_runs SET status = 'failed' WHERE id = ?1", params![chat["conversation"].as_str()]).unwrap();
+    for (id, case, score, at) in [("test-a", "case-a", 72, "2026-12-18T02:00:00.000Z"), ("test-b", "case-b", 88, "2026-12-18T03:00:00.000Z")] {
+        r.app.db.execute("INSERT INTO _agent_case_runs (id,case_id,case_version,agent,batch,status,requested_by,queued_at,case_data,score,finished_at)
+            VALUES (?1,?2,1,'pm','batch','done','alex',?3,'{}',?4,?3)", params![id, case, at, score]).unwrap();
+    }
+
+    let page = ok(&mut r, &alex(), "GET", EMPLOYEE_PATH, Value::Null);
+    assert_eq!(page["tasks_this_week"], 2);
+    assert_eq!(page["month"]["done"], 2);
+    assert_eq!(page["month"]["failed"], 1);
+    assert_eq!(page["last_training"], json!({"score":80,"at":"2026-12-18T03:00:00.000Z","cases":2}));
+    assert_eq!(page["last_job_at"], page["jobs"][0]["last_ran_at"]);
+    assert_eq!(page["last_job_at"], page["runs"].as_array().unwrap().iter().find(|r| r["id"] == done).unwrap()["created_at"]);
+    assert!(page["jobs"][0]["next_at"].is_string());
+    assert_eq!(run_of(&mut r, &done)["job_title"], "Daily review");
+    assert!(!page["runs"].as_array().unwrap().iter().any(|r| r["id"] == chat["conversation"]));
+    let list = ok(&mut r, &alex(), "GET", "agents", Value::Null);
+    assert_eq!(list["employees"][0]["last_training"], page["last_training"]);
+    assert_eq!(list["employees"][0]["tasks_this_week"], 2);
+    let sam = who("sam", &["clerk"]);
+    assert_eq!(call(&mut r, &sam, "GET", EMPLOYEE_PATH, Value::Null).unwrap_err().0, 404);
+    assert_eq!(ok(&mut r, &sam, "GET", "agents", Value::Null)["employees"], json!([]));
+}
+
+#[test]
+fn offered_tasks_reuse_normal_runs_and_saved_memory_belongs_to_the_reply() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let owner = alex();
+    let started = ok(&mut r, &owner, "POST", CHAT, json!({"message":"Use short subjects and check the tickets"}));
+    let id = started["conversation"].as_str().unwrap();
+    let request = work(&mut r, id, vec![
+        calls("remember", json!({"subject":"Subjects","fact":"Use short subjects."})),
+        says("I’d need to read the tickets.\n[[OFFER_TASK]] Review the open tickets."),
+    ]);
+    assert!(request[0]["system"].as_str().unwrap().contains("[[OFFER_TASK]]"));
+    let chat = ok(&mut r, &owner, "GET", CHAT, Value::Null);
+    let reply = chat["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(reply["text"], "I’d need to read the tickets.");
+    assert_eq!(reply["offer_task"], "Review the open tickets.");
+    assert_eq!(reply["saved_memory"][0]["subject"], "Subjects");
+    assert_eq!(reply["saved_memory"][0]["from_chat"], true);
+    assert!(!run_of(&mut r, id)["log"].as_array().unwrap().iter().any(|step| step.get("memory").is_some()));
+    let fact = reply["saved_memory"][0]["id"].as_str().unwrap();
+    let task_body = json!({"task":reply["offer_task"],"conversation":id,"turn":reply["turn"]});
+    assert_eq!(call(&mut r, &root(), "POST", "agents/employees/pm/runs", task_body.clone()).unwrap_err().0, 404);
+    let private = ok(&mut r, &root(), "GET", CHAT, Value::Null);
+    assert_eq!(private["messages"], json!([]));
+    assert!(private["memory"][0]["run"].is_null());
+    assert_eq!(call(&mut r, &owner, "POST", "agents/employees/pm/runs",
+        json!({"task":"A different task","conversation":id,"turn":reply["turn"]})).unwrap_err().0, 422);
+
+    let first = ok(&mut r, &owner, "POST", "agents/employees/pm/runs", task_body.clone());
+    let second = ok(&mut r, &owner, "POST", "agents/employees/pm/runs", task_body);
+    assert_eq!(first["id"], second["id"]);
+    assert_eq!(first["origin"], "task");
+    assert_eq!(first["from_chat"], true);
+    let tasks = ok(&mut r, &owner, "GET", CHAT, Value::Null)["tasks"].clone();
+    assert_eq!(tasks.as_array().unwrap().len(), 1);
+    assert_eq!(tasks[0]["id"], first["id"]);
+    assert_eq!(tasks[0]["chat_turn"], reply["turn"]);
+    assert!(!tasks[0].as_object().unwrap().contains_key("chat_run"));
+    ok(&mut r, &owner, "DELETE", &format!("{EMPLOYEE_PATH}/memory/{fact}"), Value::Null);
+    let chat = ok(&mut r, &owner, "GET", CHAT, Value::Null);
+    assert_eq!(chat["messages"].as_array().unwrap().last().unwrap()["saved_memory"], json!([]));
+}
+
+#[test]
+fn employee_needs_you_includes_job_and_chat_drafts_and_respects_record_and_chat_access() {
+    crate::send_tests::register();
+    let contract = include_str!("send_contract.yaml")
+        .replace("values: [Draft, Sending, Sent, Failed, Unknown]", "values: [Draft, Submitted, Sending, Sent, Failed, Unknown]")
+        .replace("lock_states: [Sending, Unknown]", "lock_states: [Submitted, Sending, Unknown]")
+        .replace("        - { name: send, from: [Draft, Failed]", "        - { name: submit, from: [Draft], to: Submitted }\n        - { name: return, from: [Submitted], to: Draft, guard: \"user.via == 'screen'\", approval: true }\n        - { name: send, from: [Submitted, Failed], approval: true");
+    let mut r = rig_with(&contract);
+    hire(&mut r, "api", json!({}));
+    let manager = who("alex", &["clerk"]);
+    let job = ok(&mut r, &root(), "POST", "agents/employees/pm/jobs",
+        json!({"kind":"schedule","title":"Daily review","every_minutes":60,"task":"Draft a reply"}));
+    let job_id = job["id"].as_str().unwrap();
+    r.app.db.execute("UPDATE _agent_jobs SET next_due=1 WHERE id=?1", params![job_id]).unwrap();
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 1);
+    let job_run: String = r.app.db.query_row("SELECT id FROM _agent_runs WHERE job=?1", params![job_id], |row| row.get(0)).unwrap();
+    for (origin, actor) in [("job", &manager), ("chat", &manager), ("private", &root())] {
+        let id = if origin == "job" { job_run.clone() } else {
+            ok(&mut r, actor, "POST", CHAT, json!({"message":"Draft an email"}))["conversation"].as_str().unwrap().to_string()
+        };
+        work(&mut r, &id, vec![calls("create_record", json!({"entity":"OutgoingMail","data":{
+            "mailbox":"sender@example.test","extra_to":"support@example.test","subject":origin,"draft":"Hello"
+        }}))]);
+        let rows = ok(&mut r, &root(), "GET", "records/OutgoingMail", Value::Null);
+        let draft = rows["items"].as_array().unwrap().iter().find(|r| r["subject"] == origin).unwrap();
+        agents::record_chat(&mut r.app, &id, Ok(calls("update_record", json!({"entity":"OutgoingMail","id":draft["id"],"data":{"stage":"Submitted"}})))).unwrap();
+        if origin == "chat" {
+            r.app.db.execute("UPDATE _agent_runs SET log=?2 WHERE id=?1",
+                params![id, json!([{"tool":"create_record","ok":true,"args":json!({"entity":"OutgoingMail"}).to_string()}]).to_string()]).unwrap();
+            agents::record_chat(&mut r.app, &id, Ok(calls("ask_manager",
+                json!({"question":"Which queue?","suggestions":["First queue","Second queue"," "]})))).unwrap();
+        } else {
+            agents::record_chat(&mut r.app, &id, Ok(says("The draft is ready."))).unwrap();
+        }
+    }
+    let page = ok(&mut r, &manager, "GET", EMPLOYEE_PATH, Value::Null);
+    let drafts = page["drafts"].as_array().unwrap();
+    assert_eq!(drafts.len(), 2);
+    let job = drafts.iter().find(|d| d["subject"] == "job").unwrap();
+    assert_eq!(job["run"], job_run);
+    assert_eq!(job["job_title"], "Daily review");
+    assert_eq!(job["to"], json!(["support@example.test"]));
+    assert_eq!(job["state"], "Submitted");
+    assert!(job["version"].is_number());
+    assert_eq!(job["decisions"][0]["kind"], "send_back");
+    assert_eq!(job["decisions"][1]["kind"], "send");
+    assert_eq!(drafts.iter().find(|d| d["subject"] == "chat").unwrap()["job_title"], Value::Null);
+    assert_eq!(page["questions"][0]["suggestions"], json!(["First queue","Second queue"]));
+    let list = ok(&mut r, &manager, "GET", "agents", Value::Null);
+    assert_eq!(list["employees"][0]["drafts_waiting"], 2);
+    let q = page["questions"][0]["id"].as_str().unwrap();
+    ok(&mut r, &manager, "POST", &format!("agents/questions/{q}/answer"), json!({"answer":"First queue"}));
+
+    for actor in [root(), alex(), Actor { via: basewright_core::auth::Via::Mcp, ..manager.clone() }] {
+        let page = ok(&mut r, &actor, "GET", EMPLOYEE_PATH, Value::Null);
+        assert_eq!(page["drafts"], json!([]));
+    }
+    let path = format!("records/OutgoingMail/{}", job["id"].as_str().unwrap());
+    let away = Actor { via: basewright_core::auth::Via::Mcp, ..manager.clone() };
+    assert_eq!(call(&mut r, &away, "PATCH", &path, json!({"stage":"Sending","version":job["version"]})).unwrap_err().1, "guard_failed");
+    ok(&mut r, &manager, "PATCH", &path, json!({"stage":"Draft","version":job["version"]}));
+    assert_eq!(ok(&mut r, &manager, "GET", EMPLOYEE_PATH, Value::Null)["drafts"].as_array().unwrap().len(), 1);
+}

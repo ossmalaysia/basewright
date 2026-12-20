@@ -5,7 +5,7 @@ const {section, recordDom} = require('./record-test-support.cjs');
 
 function setup() {
   const context = vm.createContext({
-    ...recordDom(), clearTimeout, setTimeout, queueMicrotask, URLSearchParams, screenTiming: {cancel() {}},
+    ...recordDom(), clearTimeout, setTimeout, queueMicrotask, URLSearchParams, meta: {}, screenTiming: {cancel() {}},
   });
   vm.runInContext([
     "const catalogs={}, language='en', locale='en-US', ICONS={};",

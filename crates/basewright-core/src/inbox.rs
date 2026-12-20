@@ -161,7 +161,7 @@ struct Columns {
 }
 
 /// The decisions `actor` may make on `cur` (a stored record of `ent`) right now.
-fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns) -> Vec<Value> {
+fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, mail: bool) -> Vec<Value> {
     let (db, contract, actor) = (scan.loader.db, scan.loader.contract, scan.actor);
     let Some(field) = edef.pointer("/lifecycle/field").and_then(|f| f.as_str()) else { return vec![] };
     let state = cur.get(field).and_then(|s| s.as_str()).unwrap_or("");
@@ -177,7 +177,13 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns) 
     let old = Value::Object(base.clone());
     let mut out = vec![];
     for t in transitions(edef) {
-        let Some(from) = approval_from(t) else { continue };
+        let send = mail && crate::connectors::sending::is_on(edef, Some(t));
+        let send_back = mail && t["to"] == edef["lifecycle"]["initial"];
+        let from = match approval_from(t) {
+            Some(from) if !mail || send || send_back => from,
+            None if send || send_back => strs(t.get("from")).into_iter().map(String::from).collect(),
+            _ => continue,
+        };
         let Some(to) = t.get("to").and_then(|x| x.as_str()) else { continue };
         if !from.iter().any(|s| s == state) || !strs(t.get("from")).contains(&state) || !approvals::may_move_for(contract, edef, actor, t) {
             continue;
@@ -388,7 +394,7 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         let edef = &ents[ent];
         let cols = &columns[ent];
         let ds = if access::can_with(&scan.links, edef, actor, "read", &cur) {
-            decisions(&scan, ent, edef, &cur, cols)
+            decisions(&scan, ent, edef, &cur, cols, false)
         } else { vec![] };
         if ds.is_empty() {
             if items.is_empty() { *cursor.1.entry(ent.into()).or_default() += 1; }
@@ -438,4 +444,40 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         result["next_cursor"] = json!(json!(cursor).to_string());
     }
     Ok(result)
+}
+
+
+pub(crate) fn mail_waiting(edef: &Value, state: &str) -> bool {
+    crate::connectors::sending::connector_of(edef).is_some()
+        && !edef["send"]["results"].as_object().is_some_and(|r| r.values().any(|v| v == state))
+        && transitions(edef).iter().any(|t| crate::connectors::sending::is_on(edef, Some(t)) && strs(t.get("from")).contains(&state))
+}
+
+/// A known outgoing record, checked with the same access and dry-run checks
+/// as the inbox. Some sending contracts name the send move without an approval label.
+pub(crate) fn mail_decision(app: &crate::App, actor: &Actor, ent: &str, id: &str) -> Result<Option<Value>, ApiErr> {
+    let (db, contract) = (&app.db, &app.contract);
+    let edef = &contract["entities"][ent];
+    if crate::connectors::sending::connector_of(edef).is_none() { return Ok(None); }
+    let cur = match crate::get_one(db, ent, id) {
+        Ok(cur) => cur,
+        Err(e) if e.0 == 404 => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some(field) = edef["lifecycle"]["field"].as_str() else { return Ok(None) };
+    let Some(state) = cur[field].as_str() else { return Ok(None) };
+    // Failed and uncertain sends are handled on their record pages.
+    if !mail_waiting(edef, state) { return Ok(None); }
+    let scan = Scan { links: access::Links::new(db, contract), loader: crate::lookups::Loader::new(db, contract), actor };
+    let hide = access::hidden(contract, edef, actor);
+    if hide.contains(field) || !access::can_with(&scan.links, edef, actor, "read", &cur) { return Ok(None); }
+    let cols = Columns { hide, no_write: access::unwritable(contract, edef, actor), summary: vec![] };
+    let mut moves = decisions(&scan, ent, edef, &cur, &cols, true);
+    for decision in &mut moves {
+        decision["kind"] = json!(if decision["move"] == edef["send"]["on"] { "send" } else { "send_back" });
+    }
+    if moves.is_empty() { return Ok(None); }
+    let subject_and_to = crate::connectors::sending::preview::summary(app, actor, ent, edef, id, cur.clone());
+    Ok(Some(json!({"entity": ent, "id": id, "version": cur["version"], "state": state,
+        "subject": subject_and_to.0, "to": subject_and_to.1, "decisions": moves})))
 }

@@ -17,7 +17,7 @@ host does not run employees.
 | Task | One piece of work handed over by a person. |
 | Job | Work that starts by itself: when a record is added or changed, or on a schedule. |
 | Question | The employee asks its manager and waits. The answer continues the task. |
-| Memory | Short facts it reads before every task: answers, feedback and its own notes. |
+| Memory rows include `from_chat` for facts saved in your own chat. | Short facts it reads before every task: answers, feedback and its own notes. |
 | Skill | Instructions it opens when a task needs them, such as how to write a quote. A skill is a record of the app. |
 
 Everything is under **Account → Digital employees**. Admins see all of it. A manager who is
@@ -39,6 +39,9 @@ as the localized defaults. Use single-line text of at most 40 characters with at
 one non-whitespace character. The workspace displays custom labels as written.
 
 ## Model providers
+
+Admins manage **Model providers**, the **Training judge** and **Skills** under
+**Settings → AI models**.
 
 A provider has one of three modes.
 
@@ -133,7 +136,7 @@ Only an admin signed in on the screen can create one (the same rule as adding a 
 - **Manager** is the person it asks, and who is told when a task fails.
 - **Mailbox** lets an admin choose one address from the mail connector's configured read
   mailboxes, or **None**. The field appears when there are mailboxes to choose from, and
-  the assigned address appears under **About** and on the employee's phone card.
+  the assigned address appears on the employee card and under **Email and WhatsApp**.
 - **Instructions** describe the job. **Always ask first** lists what it must check with its
   manager before doing.
 - **Tools** can be narrowed further. It always keeps `ask_manager`, `remember`, `forget`
@@ -185,8 +188,20 @@ log under its own account with the surface `agent`.
 
 ## Tasks, jobs and questions
 
-Hand over a task from the employee's page. Tasks run one at a time on the server, in the
-order they were queued.
+Open an employee from the card grid to see **Chat**, **Work** and **Training**.
+The cards show tasks started this week, monthly spend against budget, and the most
+recent training score. On a phone, **Setup** opens the instructions, memory,
+schedule, email, and role and access cards.
+
+Ask for work in Chat. When the employee needs to use tools or records, choose
+**Run as a task** to queue it, or **Just answer here** to continue in chat.
+The task card shows the status and links to its details. You can save a finished
+task as a training case to practice later. Tasks run one at a time per employee
+on the server, in the order they were queued.
+
+**Work** shows task history. Filter it by the work that needs attention, failed
+runs, a specific job, or work from chat. Use **Retry** on a failed task or job
+run to start a fresh run with the same request.
 
 A job is one of:
 
@@ -194,17 +209,23 @@ A job is one of:
   employee's own changes do not start its own job.
 - **On a schedule**: every N minutes, five or more.
 
-When it is unsure it calls `ask_manager`. The task waits, the manager gets a notification,
-and the answer continues the task where it stopped. Tick **Remember this answer** to save
-it to memory.
+**Needs you** appears when there is something to review. It shows open questions
+and outgoing email drafts the manager can act on, including drafts from jobs.
+Open the draft to review it, or use **Send back** or **Approve and send** to make
+the same decision available on the record page.
+
+When the employee is unsure, it asks its manager and waits. Choose a suggested
+answer to continue the run and save the answer to memory. Choose **Answer…**
+to write an answer and decide whether to remember it.
 
 A task that cannot reach its model fails with the reason. A server restart does not lose
 work: queued tasks stay queued and a task that was mid-step is picked up again.
 
 ## Chat and onboarding
 
-Open an employee and choose **Chat**. Its manager or an admin can talk to the employee,
-which works through its own account with the same roles, tools and limits as any task.
+Chat opens by default on the employee page. Its manager or an admin can talk to
+the employee. The employee uses its own account, with its assigned roles, tools
+and limits.
 **New chat** starts a separate conversation. Your past conversations are listed by
 most recent activity. On a phone, open the list with **Chats**. The first exchange
 supplies a short title. A greeting uses the topic of the reply, skipping greetings
@@ -215,7 +236,7 @@ or use the controls next to it to rename or remove it from your list. Your renam
 are preserved. Only the person who started a conversation can see it and answer its
 questions. Removing a conversation keeps its run for audit and cost history.
 
-The header shows the employee's current model. Replies show the provider-reported
+**Role and access** shows the employee's current model. Replies show the provider-reported
 model, with the requested or default model and then the provider title as fallbacks.
 Replies also show a selected low, medium or high effort. While a reply is running,
 the chat shows the newest step and a count. Expand the steps to read earlier
@@ -233,7 +254,7 @@ A signed-in admin can choose **Create** or **Update**, open the usual job dialog
 with **Edit**, or choose **Dismiss**. The card is read-only for other people.
 The job changes when an administrator applies the card. If the job changed since
 the proposal, **Refresh** asks the employee to make a new proposal. Applied cards
-show who decided and link to the job on the employee's **Overview** tab.
+show who decided and link to the job in the employee's **Schedule**.
 
 Job and skill setup tools are available only in chat. The employee may change
 only the skills on its own list and can have up to 20 jobs.
@@ -284,10 +305,12 @@ every task:
 - answers its manager chose to keep,
 - feedback given on a finished task,
 - corrections and preferences its manager gives it in a chat,
-- facts added by the manager under **Teach it something**,
+- facts added by the manager with **Teach** in the **Memory** card,
 - notes it saves itself with `remember`.
 
-Memory is plain records you can read and delete. The newest 40 are given to the model.
+When a reply saves a fact, **Saved to memory** shows the subject with **Edit**
+and **Undo**. You can also read or remove a fact in the **Memory** card. The
+employee reads the newest 40 facts before each task.
 
 ## API
 
@@ -296,13 +319,13 @@ Employees themselves are refused. The shared live feed uses `/api/v1/live`.
 
 | Route | Does |
 | --- | --- |
-| `GET /agents` | Employees you manage, open questions, and for admins providers, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states`. Each provider includes `supports_effort`. |
+| `GET /agents` | Employees you manage, open questions, and for admins providers, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states`. Each provider includes `supports_effort`. Employee cards include `tasks_this_week`, `month.done`, `month.failed`, `last_training` and `drafts_waiting`. |
 | `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin). For Claude Code, Check probes the CLI's default and returns it in `detail.default_model` when detected. |
 | `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default, supports_effort}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
-| `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen). `name` is the account ID, `title` is the job title, and `display_name` is an optional personal name of 1–40 characters on one line after trimming. Empty or null clears it. Omission on update keeps the saved name. The nullable `effort` setting takes `off`, `low`, `medium`, or `high`. Empty or null uses the provider default. Employee detail includes `default_model`, `provider_title`, and `supports_effort`. |
-| `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }` |
+| `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen). `name` is the account ID, `title` is the job title, and `display_name` is an optional personal name of 1–40 characters on one line after trimming. Empty or null clears it. Omission on update keeps the saved name. The nullable `effort` setting takes `off`, `low`, `medium`, or `high`. Empty or null uses the provider default. Employee detail includes `default_model`, `provider_title`, `supports_effort`, `tasks_this_week`, `month.done`, `month.failed`, `last_training`, `last_job_at`, and each job’s `last_ran_at`. For the manager on screen, `drafts` lists visible outgoing mail decisions with the originating run and job title when available. |
+| `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }`. Add `conversation` and `turn` to accept an offer from your own chat. Repeating the same choice returns the existing task. |
 | `GET /agents/employees/{name}/chats` | List up to 100 of your conversations, most recent activity first |
-| `GET /agents/employees/{name}/chat?conversation={id}` | Open one of your conversations. Omit `conversation` for the most recent visible one. Assistant messages have `model`, `provider_title`, `effort`, and `turn`. The response includes safe `progress` steps and `job_proposals`. |
+| `GET /agents/employees/{name}/chat?conversation={id}` | Open one of your conversations. Omit `conversation` for the most recent visible one. Assistant messages have `model`, `provider_title`, `effort`, and `turn`. Replies may include `offer_task` and `saved_memory`. The response includes safe `progress` steps, `job_proposals` and tasks started from this conversation with their `chat_turn`. |
 | `POST /agents/employees/{name}/chat` | Send `{ "message": "…", "conversation": "…" }` to continue a conversation, or send `"new": true` to start one. Omit both to use the most recent visible conversation, starting a new one if there is no conversation or the last one failed or was stopped. An optional `effort` overrides the employee setting. An explicit empty string or null uses the provider default. Signed-in screen only. |
 | `PATCH /agents/employees/{name}/chats/{id}` | Rename one of your conversations with `{ "title": "…" }`. Use an empty title to restore the first message as its title. Returns the updated list. Signed-in screen only. |
 | `DELETE /agents/employees/{name}/chats/{id}` | Remove one of your conversations from the list and return the updated list. Queued or running conversations return `409`. The run stays in audit and cost history. Signed-in screen only. |
@@ -310,11 +333,11 @@ Employees themselves are refused. The shared live feed uses `/api/v1/live`.
 | `POST /agents/job-proposals/{id}/apply` | Apply one of your chat's proposals with jobs API permissions. An optional body supplies edited job fields. Returns the applied card with `applied_job`, `decided_by`, and `decided_at`. A repeated decision returns `409 job_proposal_decided`. A changed or deleted job returns `409 stale_job_proposal`. |
 | `POST /agents/job-proposals/{id}/dismiss` | Dismiss a proposal in your chat with jobs API permissions. Returns the dismissed card and its decision metadata. |
 | `GET /live/stream`, `GET /live` | Shared live updates include `agent_runs` when the caller has recent visible progress. Each item includes `id`, `status`, `turn`, `revision`, and safe `progress` for the current turn. Poll the run or chat endpoint to recover its full progress. |
-| `POST /agents/employees/{name}/memory`, `DELETE …/memory/{id}` | Memory |
-| `GET /agents/runs`, `GET /agents/runs/{id}` | Runs with `model` and nullable `effort`. Run detail includes the log and its safe `progress` list. Chat runs are visible only to the person who started them. |
+| `POST /agents/employees/{name}/memory`, `DELETE …/memory/{id}` | Memory rows include `from_chat` for facts saved in your own chat. |
+| `GET /agents/runs`, `GET /agents/runs/{id}` | Runs with `model`, nullable `effort` and `from_chat` for work started from a chat offer. Run detail includes `job_title` for jobs that still exist, the log and its safe `progress` list. Chat runs are visible only to the person who started them. |
 | `POST /agents/runs/{id}/retry` | Retry a failed task or job run as a new task with the same text and record link. Available to the employee's manager or a signed-in admin. Returns `201` with the new run's `id` and `status: "queued"`. Ineligible runs return `409`, and runs outside the caller's view return `404`. |
 | `POST /agents/runs/{id}/stop`, `POST …/feedback` | Stop a task, give feedback |
-| `GET /agents/questions`, `POST /agents/questions/{id}/answer` | Questions |
+| `GET /agents/questions`, `POST /agents/questions/{id}/answer` | Questions include `suggestions` when supplied by the employee. |
 
 MCP `describe_app` includes `employee_names` when personal names are set. It maps
 account IDs to `display_name` and `title`, so clients can refer to employees by name
