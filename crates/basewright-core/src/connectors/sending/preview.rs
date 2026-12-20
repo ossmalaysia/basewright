@@ -1,4 +1,5 @@
 use super::{message::{reply_subject, Draft}, quote, text, to_fields, Settings};
+use crate::agents::email;
 use crate::auth::{Actor, Scope};
 use crate::db::OptionalExtension;
 use crate::{access, dberr, get_one, params, ApiErr, App, Connection};
@@ -20,11 +21,34 @@ pub(crate) fn get(app: &App, actor: &Actor, entity: &str, id: &str) -> Result<Va
         let mut draft = Draft::load(app, entity, edef, id, "", record, Some(actor)).map_err(failed)?;
         draft.message.authority.owner = owner;
         let mut problems = vec![];
-        let settings = Settings { send_from: crate::connectors::service::send_from(entity), ..Settings::default() };
-        match crate::connectors::service::personal_from(app, connector, &draft.message.from, &draft.message.authority) {
-            Err(error) => problems.push(error),
-            Ok(false) if !settings.allows(&draft.message.from) => problems.push(super::MAILBOX_NOT_ALLOWED.into()),
-            Ok(_) => {}
+        if let Some(author) = email::authored(&app.db, entity, id)? {
+            if let Some(account) = email::account(&app.db, &author.employee, false)? {
+                match email::bound_settings(edef, &author, &account) {
+                    Ok((mailbox, settings)) => {
+                        let checked = app.db.query_row(
+                            "SELECT 1 FROM _sends WHERE id = (SELECT id FROM _sends WHERE entity = ?1 AND record = ?2
+                                ORDER BY record_version DESC, attempt DESC LIMIT 1)
+                                AND employee_auto = 0 AND personal_approver IS NOT NULL
+                                AND state IN ('queued','sending','sent','unknown')",
+                            params![entity, id], |_| Ok(()),
+                        ).optional().map_err(dberr)?.is_some();
+                        draft.employee_account(mailbox, settings, checked);
+                        if let Err(error) = super::employee_send_as(entity, edef, mailbox) {
+                            problems.push(error);
+                        }
+                    }
+                    Err(problem) => problems.push(problem),
+                }
+            } else {
+                problems.push("The digital employee was removed".into());
+            }
+        } else {
+            let settings = Settings { send_from: crate::connectors::service::send_from(entity), ..Settings::default() };
+            match crate::connectors::service::personal_from(app, connector, &draft.message.from, &draft.message.authority) {
+                Err(error) => problems.push(error),
+                Ok(false) if !settings.allows(&draft.message.from) => problems.push(super::MAILBOX_NOT_ALLOWED.into()),
+                Ok(_) => {}
+            }
         }
         let msg = draft.preview(app, actor, &mut problems).map_err(failed)?;
         let attachments: Vec<_> = msg.attachments.iter().map(|a| json!({"name": a.name, "mime": a.mime, "size": a.bytes.len(), "url": a.url, "from": a.from})).collect();

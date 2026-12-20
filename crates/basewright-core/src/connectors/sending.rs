@@ -7,7 +7,7 @@ mod queue;
 
 pub(crate) use contract::check;
 pub use message::{Attachment, Delivery, Message, Recipients, Reply, SendAuthority};
-pub(crate) use queue::{enqueue, is_on, list, migrate, stalled_record, DDL};
+pub(crate) use queue::{enqueue, enters_send_state, is_on, list, migrate, stalled_record, DDL};
 pub use queue::{connection_down, connection_up, last_sent, personal_connection_notice, resend_personal, resend_refused, tick, waiting, Settings, Waiting};
 
 use super::{Fact, FactType};
@@ -68,6 +68,23 @@ pub trait Sender: Send + Sync {
     fn signin_error(&self) -> Option<&'static str> { None }
     /// Check that the connector is signed in and has permission to send.
     fn ready(&self, entity: &str, options: &Map<String, Value>) -> Result<(), String>;
+    /// Verify the shared connection and its explicit send-as allowlist for an
+    /// employee. Connectors must opt in. Read mailboxes and personal sign-ins
+    /// do not grant unattended sending authority.
+    fn employee_send_as(&self, _entity: &str, _options: &Map<String, Value>, _mailbox: &str) -> Result<(), String> {
+        Err("This connector has no shared sending connection for digital employees".into())
+    }
+    /// Send from the shared connection after checking its current authority.
+    /// A connector must guarantee a threaded reply before opting in to it.
+    fn send_employee(&self, entity: &str, options: &Map<String, Value>, message: &Message, require_thread: bool) -> SendOutcome {
+        let unavailable = "This connector cannot guarantee a threaded reply";
+        let ready = self.employee_send_as(entity, options, &message.from)
+            .and_then(|_| if require_thread { Err(unavailable.into()) } else { Ok(()) });
+        match ready {
+            Ok(()) => self.send(entity, options, message),
+            Err(error) => SendOutcome::Failed { error, code: None, retry_after: None },
+        }
+    }
     /// Select a personal connection for this address. The queue records the
     /// choice before sending and checks shared readiness when there is none.
     fn personal_connection(&self, _app: &App, _entity: &str, _mailbox: &str, _authority: &SendAuthority) -> Result<Option<String>, String> { Ok(None) }
@@ -95,6 +112,12 @@ fn sender(connector: &str) -> Option<&'static dyn Sender> {
 
 pub fn connector_of(edef: &Value) -> Option<&str> {
     edef.pointer("/send/connector")?.as_str()
+}
+
+pub(crate) fn employee_send_as(entity: &str, def: &Value, mailbox: &str) -> Result<(), String> {
+    let connector = connector_of(def).and_then(sender).ok_or("The outgoing mail connector is unavailable")?;
+    let options = def["send"].as_object().ok_or("The sending connector has no options")?;
+    connector.employee_send_as(entity, options, mailbox)
 }
 
 pub(super) fn result_fact(edef: &Value, name: &str) -> Option<&'static Fact> {

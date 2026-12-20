@@ -173,14 +173,82 @@ where: "user.mailbox != null && lower(profile.mailbox) == lower(user.mailbox)"
 
 Use a separate grant for human drafters, and keep the existing approval rules.
 `user.mailbox` belongs to the caller, so on the approval move it reflects the person
-approving. Sending still goes through approval.
+approving. The outgoing entity’s send move controls delivery.
+
+## Email accounts
+
+An admin can open **Email and WhatsApp** on the employee page and choose **Set up
+email** or **Edit**. On a phone, open **Setup** first. Turn on **Can send and receive
+email**, choose the mailbox, and set the approval mode. The same address is used
+for sending and receiving. **When email arrives** can start one of the employee’s
+jobs, and the trigger appears in **Schedule**. For Microsoft 365, the outgoing mail
+entity needs a shared sending sign-in with the mailbox in its allowed **Send from**
+list. The mailbox choices for reading and the personal sending sign-ins do not grant
+this permission. Microsoft 365 checks the signed-in account’s Send As rights when
+it receives the send request.
+
+The employee creates a draft and moves it to the outgoing entity’s submission state.
+That state needs a contract move to send the email. If review is needed, the manager
+gets a notification and can approve on screen if the contract allows the move. The
+contract can also allow other signed-in people to approve. A draft tied to an old
+mailbox or written before the email account was enabled needs to be drafted again.
+If an already queued send loses permission, the outgoing record shows the send
+failure and the manager is notified.
+
+| Approval setting | When Basewright can send automatically |
+| --- | --- |
+| `manager` | Every draft waits for review. |
+| `known_threads` | A reply has a stored incoming message in that thread addressed to the employee’s mailbox and evidence for each recipient. Recognized dates and times can go out automatically. Other numbers, wording about prices, discounts, currencies or percentages, and attachments require review. Recipients configured in **Always CC** can be added to these replies. |
+| `auto` | The employee is below its daily cap. |
+
+Both `known_threads` and `auto` use the same daily cap. Once the limit is
+reached, drafts wait for on-screen approval. Sends approved on screen can go out
+at the limit. All successful employee sends count towards the cap, including
+approved sends. An uncertain send reserves a slot until the provider confirms
+the result. The daily count starts again at midnight in the workspace time zone.
+
+Basewright uses the employee’s mailbox and email display name, adds the configured
+CC addresses, and places the custom signature above the final disclosure. The
+disclosure says “Written by an AI assistant.” When a signed-in person approved the
+send on screen, it says “Written by an AI assistant and checked by our team.”
+Practice runs never send.
+
+The optional incoming job runs once when sync files a new message addressed to the
+assigned mailbox in To or CC. The employee needs read access to the mail record.
+The job gets the readable mail fields as untrusted data in its brief. Automatic
+replies, bulk and list mail, mail from any assigned employee address, and mail
+received while the employee is paused are skipped. Only the selected receive job
+starts from mail filed by sync. Other record changes and scheduled jobs keep their
+usual triggers. An employee can send one automatic response to a correspondent
+from a receive job. Later responses to that correspondent need review until a
+person approves a response. An admin controls the selected job and its instructions.
+
+### Email account API
+
+Set `email` on `PUT /api/v1/agents/employees/{name}` as a signed-in admin. Omit
+it to keep the existing setting, or set it to `null` to turn email off. The employee
+detail returns `email: null` or the following fields.
+
+| Field | Meaning |
+| --- | --- |
+| `connector` | The outgoing entity’s sending connector, such as `microsoft365.mail`. |
+| `mailbox` | The employee’s assigned send and receive address. Read-only inside `email`. Write the top-level `mailbox` field to change the assignment. |
+| `display_name` | The name recipients see on mail from the employee. |
+| `approval` | `manager`, `known_threads`, or `auto`. |
+| `daily_cap` | The daily send limit for automatic sending in `known_threads` and `auto`. Defaults to 20. |
+| `sent_today` | Successful sends by this employee today. Read-only. |
+| `always_cc` | A list of addresses added as CC on every send. Defaults to an empty list. |
+| `on_receive_job` | An existing job ID for this employee, or `null`. |
+| `signature` | Optional plain text above the automatic disclosure. |
+
+Employee lists continue to include the top-level `mailbox` field.
 
 ## What it can never do
 
 - Sign in, or be used with a password.
 - Go beyond its roles or its tool list.
 - Make an approval decision. A move marked `approval:` is refused for an employee even
-  when its role is listed, so a person always decides.
+  when its role is listed. Automatic email sends are handled by Basewright’s sending worker.
 - Manage employees, providers or skills.
 
 Every tool call it makes is in the task's log, and every change it makes is in the audit

@@ -44,7 +44,7 @@ mod known_addresses;
 pub use known_addresses::{known_label, KNOWN_REQUIRED};
 use known_addresses::KnownAddresses;
 
-pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _connector_items (entity TEXT NOT NULL, provider_id TEXT NOT NULL, record_id TEXT, removed INTEGER NOT NULL DEFAULT 0, error TEXT, reread INTEGER NOT NULL DEFAULT 0, match_key TEXT, place TEXT, alias INTEGER NOT NULL DEFAULT 0, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (entity, provider_id));\
+pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _connector_items (entity TEXT NOT NULL, provider_id TEXT NOT NULL, record_id TEXT, removed INTEGER NOT NULL DEFAULT 0, error TEXT, reread INTEGER NOT NULL DEFAULT 0, match_key TEXT, place TEXT, alias INTEGER NOT NULL DEFAULT 0, mail_thread TEXT, mail_context TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (entity, provider_id));\
 CREATE TABLE IF NOT EXISTS _connector_state (entity TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (entity, key));";
 
 /// The fact every connector may declare: the item was removed at the source.
@@ -166,6 +166,9 @@ pub trait Connector: Send + Sync {
     /// Where this copy was found. Two items from the same place stay distinct.
     fn place_of(&self, _facts: &Map<String, Value>) -> Option<String> { None }
     fn can_send(&self) -> bool { false }
+    /// Sync adapters provide the mail envelope as from/to/cc, direction
+    /// (IN/OUT), at, thread and internet_message_id. Auto replies and list
+    /// messages set auto_reply or list_mail before they are filed.
     fn is_mail(&self) -> bool { self.can_send() }
     fn send_facts(&self) -> &'static [Fact] {
         if self.can_send() { sending::INPUTS } else { &[] }
@@ -567,13 +570,14 @@ pub fn item(db: &Connection, ent: &str, provider_id: &str) -> Result<Option<Item
 /// Adds columns to older databases (SQLite and PostgreSQL).
 pub fn migrate(db: &Connection) -> Result<(), crate::db::DbErr> {
     let if_missing = if db.is_postgres() { "IF NOT EXISTS " } else { "" };
-    for column in ["reread INTEGER NOT NULL DEFAULT 0", "match_key TEXT", "place TEXT", "alias INTEGER NOT NULL DEFAULT 0"] {
+    for column in ["reread INTEGER NOT NULL DEFAULT 0", "match_key TEXT", "place TEXT", "alias INTEGER NOT NULL DEFAULT 0", "mail_thread TEXT", "mail_context TEXT"] {
         let _ = db.execute(&format!("ALTER TABLE _connector_items ADD COLUMN {}{}", if_missing, column), params![]);
     }
     // An older database needs the match key before the index can be created.
     db.execute_batch(
         "CREATE INDEX IF NOT EXISTS _connector_items_match ON _connector_items (entity, match_key);\
-         CREATE INDEX IF NOT EXISTS _connector_items_record ON _connector_items (entity, record_id);",
+         CREATE INDEX IF NOT EXISTS _connector_items_record ON _connector_items (entity, record_id);\
+         CREATE INDEX IF NOT EXISTS _connector_mail_thread ON _connector_items (entity, mail_thread) WHERE mail_thread IS NOT NULL;",
     )
 }
 
@@ -1008,6 +1012,10 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
             let (_, rec) = crate::handle(db, &app.contract, who, "POST", &format!("/api/v1/records/{}", ent), &Value::Object(body).to_string())?;
             let rid = rec["id"].as_str().unwrap_or_default().to_string();
             save_item(db, ent, pid, Some(&rid), false, None, Some(&matching))?;
+            if conn.is_mail() {
+                save_mail_context(db, ent, pid, facts)?;
+                crate::agents::email::filed(app, conn.name(), ent, &rec, pid, facts)?;
+            }
             Ok(Outcome::Created)
         }
         Some(cur) => {
@@ -1018,9 +1026,30 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
                 crate::handle(db, &app.contract, who, "PATCH", &path(&rid), &Value::Object(body).to_string())?;
             }
             save_item(db, ent, pid, Some(&rid), false, None, Some(&matching))?;
+            if conn.is_mail() {
+                save_mail_context(db, ent, pid, facts)?;
+                // A newly observed copy can carry a To/CC missing from the first filing.
+                if known.is_none() {
+                    let rec = crate::get_one(db, ent, &rid)?;
+                    crate::agents::email::filed(app, conn.name(), ent, &rec, pid, facts)?;
+                }
+            }
             Ok(if changed || was_removed { Outcome::Updated } else { Outcome::Unchanged })
         }
     }
+}
+
+fn save_mail_context(db: &Connection, entity: &str, provider_id: &str, facts: &Map<String, Value>) -> Result<(), ApiErr> {
+    // Syncs may submit sparse changes. Keep the last complete envelope when
+    // there is no fresh envelope, and only ever record facts supplied by sync.
+    if !["direction", "from", "to", "cc", "thread", "at"].iter().all(|k| facts.contains_key(*k)) {
+        return Ok(());
+    }
+    let context: Map<String, Value> = ["direction", "from", "to", "cc", "at"].into_iter()
+        .filter_map(|name| facts.get(name).map(|value| (name.to_owned(), value.clone()))).collect();
+    db.execute("UPDATE _connector_items SET mail_thread = ?3, mail_context = ?4 WHERE entity = ?1 AND provider_id = ?2",
+        params![entity, provider_id, facts["thread"].as_str(), Value::Object(context).to_string()]).map_err(crate::dberr)?;
+    Ok(())
 }
 
 /// A file fact's value as (name, mime, bytes, sha256): `{name, mime, data}`

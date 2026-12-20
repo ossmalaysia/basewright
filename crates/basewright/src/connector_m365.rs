@@ -1411,7 +1411,11 @@ pub(crate) fn facts_of(folder: &str, m: &Value) -> Map<String, Value> {
     let header = |name: &str| {
         m.get("internetMessageHeaders").and_then(|h| h.as_array()).into_iter().flatten().find(|h| h.get("name").and_then(|n| n.as_str()).map(|n| n.eq_ignore_ascii_case(name)).unwrap_or(false)).and_then(|h| h.get("value").and_then(|v| v.as_str())).map(|v| v.trim().to_string())
     };
-    let auto = header("Auto-Submitted").map(|v| !v.eq_ignore_ascii_case("no")).unwrap_or(false) || header("X-Auto-Response-Suppress").is_some();
+    let auto = header("Auto-Submitted").is_some_and(|v| !v.eq_ignore_ascii_case("no"))
+        || header("X-Auto-Response-Suppress").is_some()
+        || header("X-Basewright-Automated").is_some_and(|v| v.eq_ignore_ascii_case("yes"))
+        || header("Precedence").is_some_and(|v| ["bulk", "auto_reply", "list"]
+            .iter().any(|kind| v.eq_ignore_ascii_case(kind)));
     // received time in the Inbox, sent time in Sent Items
     let at = if sent { Some(s("/sentDateTime")).filter(|v| !v.is_null()).unwrap_or_else(|| s("/receivedDateTime")) } else { s("/receivedDateTime") };
     let mut f = Map::new();
@@ -1430,7 +1434,7 @@ pub(crate) fn facts_of(folder: &str, m: &Value) -> Map<String, Value> {
     f.insert("keelson_send".into(), if sent { json!(send::send_tag(m)) } else { Value::Null });
     f.insert("has_attachments".into(), json!(m.get("hasAttachments").and_then(|h| h.as_bool()).unwrap_or(false)));
     f.insert("auto_reply".into(), json!(auto));
-    f.insert("list_mail".into(), json!(header("List-Id").is_some()));
+    f.insert("list_mail".into(), json!(["List-Id", "List-Post", "List-Unsubscribe"].iter().any(|name| header(name).is_some())));
     f.insert("web_link".into(), s("/webLink"));
     f
 }

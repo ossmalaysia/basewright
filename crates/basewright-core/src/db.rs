@@ -196,6 +196,7 @@ pub trait Backend {
 pub struct Db {
     backend: Box<dyn Backend>,
     in_tx: std::cell::Cell<bool>,
+    practice: bool,
     reads: std::cell::Cell<Reads>,
     #[cfg(not(target_arch = "wasm32"))]
     time: std::cell::Cell<std::time::Duration>,
@@ -223,10 +224,14 @@ impl Stmt<'_> {
 
 impl Db {
     pub fn new(backend: Box<dyn Backend>) -> Db {
-        Db { backend, in_tx: std::cell::Cell::new(false), reads: std::cell::Cell::new(Reads::default()),
+        Db { backend, in_tx: std::cell::Cell::new(false), practice: false, reads: std::cell::Cell::new(Reads::default()),
             #[cfg(not(target_arch = "wasm32"))]
             time: Default::default() }
     }
+
+    pub(crate) fn mark_practice(&mut self) { self.practice = true; }
+
+    pub(crate) fn is_practice(&self) -> bool { self.practice }
 
     /// What has been read so far (see `Reads`).
     pub fn reads(&self) -> Reads {

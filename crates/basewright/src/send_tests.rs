@@ -23,7 +23,7 @@ struct ReadOnly;
 
 impl Connector for TestMail {
     fn name(&self) -> &'static str { "test.mail" }
-    fn facts(&self) -> &'static [Fact] { &[] }
+    fn facts(&self) -> &'static [Fact] { connectors::microsoft365_mail::DESCRIPTION.facts() }
     fn can_send(&self) -> bool { true }
     fn check_options(&self, _: &Map<String, Value>) -> Vec<String> { vec![] }
 }
@@ -42,6 +42,7 @@ struct Mailbox {
     messages: Vec<Message>,
     searched: Vec<(String, String)>,
     personal: Option<(&'static str, &'static str)>,
+    employee_send_from: Vec<String>,
 }
 
 thread_local! {
@@ -53,6 +54,16 @@ impl sending::Sender for TestMail {
     fn signin_error(&self) -> Option<&'static str> { Some(SIGNIN) }
     fn ready(&self, _: &str, _: &Map<String, Value>) -> Result<(), String> {
         MAIL.with_borrow(|m| m.blocked.clone().map_or(Ok(()), Err))
+    }
+    fn employee_send_as(&self, entity: &str, options: &Map<String, Value>, mailbox: &str) -> Result<(), String> {
+        self.ready(entity, options)?;
+        MAIL.with_borrow(|m| m.employee_send_from.iter().any(|a| a.eq_ignore_ascii_case(mailbox)))
+            .then_some(()).ok_or_else(|| "The shared connection cannot send from this mailbox".into())
+    }
+    fn send_employee(&self, entity: &str, options: &Map<String, Value>, message: &Message, require_thread: bool) -> SendOutcome {
+        assert!(!require_thread || message.reply_to.is_some());
+        self.employee_send_as(entity, options, &message.from).unwrap();
+        self.send(entity, options, message)
     }
     fn personal_connection(&self, _: &basewright_core::App, _: &str, mailbox: &str, _: &SendAuthority) -> Result<Option<String>, String> {
         Ok(MAIL.with_borrow(|m| m.personal.filter(|(address, _)| address.eq_ignore_ascii_case(mailbox))
@@ -77,6 +88,23 @@ pub(crate) fn register() {
     connectors::register(&TestMail);
     connectors::register(&ReadOnly);
     sending::register_sender(&TestMail);
+}
+
+pub(crate) fn employee_send_from(mailboxes: &[&str]) {
+    MAIL.with_borrow_mut(|m| m.employee_send_from = mailboxes.iter().map(|a| a.to_string()).collect());
+}
+
+pub(crate) fn reset_employee_sends() {
+    register();
+    MAIL.with_borrow_mut(|m| *m = Mailbox::default());
+}
+
+pub(crate) fn employee_outcome(outcome: SendOutcome) {
+    MAIL.with_borrow_mut(|m| m.sends.push_back(outcome));
+}
+
+pub(crate) fn employee_messages() -> Vec<Message> {
+    MAIL.with_borrow(|m| m.messages.clone())
 }
 
 struct Fixture {
