@@ -168,7 +168,7 @@ test('the provider list and check show CLI sign-in details', async () => {
   const path = '/data/agents/cli/cx/codex';
   const login = `CODEX_HOME=${path} codex login`;
   const codexSignIn = {kind: 'own', path, login};
-  const overview = {available: true, admin: true, questions: [], employees: [], providers: [
+  const overview = {available: true, skills: [], providers: [
     {name: 'cc', mode: 'claude_code', cli_sign_in: {kind: 'server_claude_code'}},
     {name: 'cx', mode: 'codex', cli_sign_in: codexSignIn},
     {name: 'main', mode: 'api', kind: 'openai', has_key: false},
@@ -189,12 +189,13 @@ test('the provider list and check show CLI sign-in details', async () => {
     section('const ICONS={', '// built-in templates'),
     section('const ui={', '// Optional records/searchRecords'),
     section('const canSeeEmployees=', 'function empChecks('),
-    section('function employeeQuestionsCard(', 'function employeeSkillsCard('),
-    section('function trainingJudge(', 'async function employeePage('),
-    'function employeeSkillsCard(){return null} ui.toast=report;',
+    section('function skillHasLinks(', 'function skillPickerOptions('),
+    section('function employeeSkillsCard(', 'const employeeModelsHref='),
+    section('async function employeeModelsPage(', 'function employeeDraftHref('),
+    'ui.toast=report;',
   ].join('\n'), context);
-  await context.employeesPage();
-  const providers = main.querySelectorAll('table')[1];
+  await context.employeeModelsPage();
+  const providers = main.querySelector('#model-providers').querySelector('table');
   assert.ok(providers.classList.contains('cards'));
   const [claude, codex, apiProvider] = providers.querySelector('tbody').children;
   assert.equal(claude.querySelector('.emp-cli-sign-in').textContent, "Uses this server's Claude Code sign-in");
