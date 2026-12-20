@@ -88,6 +88,20 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
+    <section class="release" id="next">
+      <h2>Next release <span class="tag">Not released yet</span></h2>
+      <p class="summary">Merged and tested; included in the next release.</p>
+      <ul>
+        <li>Open a digital employee to review drafts and questions that need you, start a task from chat, or see what it did in Work. Model providers, the training judge and skills are now under Settings → AI models.</li>
+        <li><b>Employee chat</b> keeps a history so you can reopen and continue a past conversation, rename it or remove it from your list.</li>
+        <li><b>Chat visibility</b> is limited to the person who started the conversation, including when viewing employee run logs.</li>
+        <li><b>Employee labels</b> can be customized with <code>app.labels.employee</code> and <code>app.labels.employees</code> in the workspace contract.</li>
+        <li><b>Phone cards</b> show the key details and actions for digital employees, model providers and skills in compact lists.</li>
+        <li><b>Retry</b> on a failed task or job run starts a new task with the same instructions and linked record. The original run stays in the history.</li>
+        <li><b>Banners</b> wrap long messages and move actions onto a new line when space is tight.</li>
+      </ul>
+    </section>
+
     <section class="release" id="v0.0.20">
       <h2><a href="#v0.0.20">0.0.20</a> <span class="meta">19 Dec 2026</span> <span class="tag">Latest</span></h2>
       <p class="summary">AI staff get a Training tab for safe practice runs, and names that existing data and deployments depend on stay as they were before the rename.</p>
@@ -122,12 +136,6 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>In the chat workspace, the light or dark theme you pick is saved on your account and restored in new chat panels; <b>Follow chat</b> stays the default. <b>Ask AI</b> on a record prepares a request, such as drafting an email, that you check before it is sent to the chat; it never sends email or saves the record. Hosts that support app tools can read the selection, navigate, filter and open records in the open panel. <a href="https://github.com/ossmalaysia/keelson/blob/v0.0.18/docs/mcp-apps.md">Guide</a></li>
         <li>Excel and CSV files (<code>.xlsx</code>, <code>.xlsm</code>, <code>.csv</code>) open in a preview over the page instead of downloading, from an email attachment, a file field or the Files page. Each sheet has its own tab, with dates, money and percentages shown as formatted in the file and merged cells kept. Download is one click away for the full file; old <code>.xls</code> and password-protected workbooks still download.</li>
         <li>List filters for a linked record or a person, such as Customer, are now a box you type in to search instead of a long dropdown. Typing narrows the choices across every record, not just the first 200, and the arrow still shows the full list. This applies on every record list, in the Export dialog and on calendar pages.</li>
-        <li><b>Employee chat</b> keeps a history so you can reopen and continue a past conversation, rename it or remove it from your list.</li>
-        <li><b>Chat visibility</b> is limited to the person who started the conversation, including when viewing employee run logs.</li>
-        <li><b>Employee labels</b> can be customized with <code>app.labels.employee</code> and <code>app.labels.employees</code> in the workspace contract.</li>
-        <li><b>Phone cards</b> show the key details and actions for digital employees, model providers and skills in compact lists.</li>
-        <li><b>Retry</b> on a failed task or job run starts a new task with the same instructions and linked record. The original run stays in the history.</li>
-        <li><b>Banners</b> wrap long messages and move actions onto a new line when space is tight.</li>
       </ul>
       <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.18">Downloads and checksums</a></p>
     </section>
