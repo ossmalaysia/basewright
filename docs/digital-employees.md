@@ -177,8 +177,11 @@ approving. The outgoing entity’s send move controls delivery.
 
 ## Email accounts
 
-An admin can enable email on a digital employee with an assigned mailbox. The same
-address is used for sending and receiving. For Microsoft 365, the outgoing mail
+An admin can open **Email and WhatsApp** on the employee page and choose **Set up
+email** or **Edit**. On a phone, open **Setup** first. Turn on **Can send and receive
+email**, choose the mailbox, and set the approval mode. The same address is used
+for sending and receiving. **When email arrives** can start one of the employee’s
+jobs, and the trigger appears in **Schedule**. For Microsoft 365, the outgoing mail
 entity needs a shared sending sign-in with the mailbox in its allowed **Send from**
 list. The mailbox choices for reading and the personal sending sign-ins do not grant
 this permission. Microsoft 365 checks the signed-in account’s Send As rights when
