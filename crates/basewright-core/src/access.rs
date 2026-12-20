@@ -122,7 +122,30 @@ pub fn user_binding(contract: &Value, actor: &Actor) -> Value {
 }
 
 fn user_value(actor: &Actor, mine: &BTreeSet<String>) -> Value {
-    json!({"name": actor.name, "via": actor.via.as_str(), "roles": mine.iter().collect::<Vec<_>>()})
+    json!({
+        "name": actor.name, "via": actor.via.as_str(), "roles": mine.iter().collect::<Vec<_>>(),
+        "mailbox": actor.mailbox,
+    })
+}
+
+fn mailbox_fields(edef: &Value) -> impl Iterator<Item = &str> {
+    edef["fields"].as_object().into_iter().flatten()
+        .filter(|(_, field)| field["from"] == "mailboxes")
+        .map(|(name, _)| name.as_str())
+}
+
+fn mailbox_scoped(edef: &Value, actor: &Actor) -> bool {
+    actor.mailbox.is_some() && crate::connectors::mail_source(edef) && mailbox_fields(edef).next().is_some()
+}
+
+fn mailbox_visible(edef: &Value, actor: &Actor, record: &Value) -> bool {
+    if !mailbox_scoped(edef, actor) {
+        return true;
+    }
+    let address = actor.mailbox.as_deref().unwrap();
+    mailbox_fields(edef).filter_map(|field| record[field].as_str())
+        .flat_map(|joined| joined.split(','))
+        .any(|entry| entry.trim().eq_ignore_ascii_case(address))
 }
 
 /// May this person perform `action` on this record? Reads the records a rule
@@ -133,6 +156,9 @@ pub fn can(db: &Db, contract: &Value, edef: &Value, actor: &Actor, action: &str,
 
 /// `can`, reading linked records through `links` (kept for one operation).
 pub fn can_with(links: &Links, edef: &Value, actor: &Actor, action: &str, record: &Value) -> bool {
+    if action == "read" && !mailbox_visible(edef, actor, record) {
+        return false;
+    }
     if actor.all_data {
         return true;
     }
@@ -149,7 +175,7 @@ pub fn can_with(links: &Links, edef: &Value, actor: &Actor, action: &str, record
     for (e, linked) in conditions {
         if *linked && !attached {
             // a linked record that could not be read: no condition that needs one grants
-            let Some(found) = links.for_record(record, needed) else { return false };
+            let Some(found) = links.for_record(record, needed, actor) else { return false };
             if let Some(o) = bindings.as_object_mut() {
                 o.insert(LINKS_KEY.into(), Value::Object(found));
             }
@@ -384,7 +410,7 @@ impl<'a> Links<'a> {
     /// The linked records `needed` for one record, keyed by the path to each
     /// (`basewright_expr::LINKS_KEY`). A missing one reads `null` at every field.
     /// `None` when one could not be read.
-    fn for_record(&self, rec: &Value, needed: &[(Vec<String>, String)]) -> Option<Map<String, Value>> {
+    fn for_record(&self, rec: &Value, needed: &[(Vec<String>, String)], actor: &Actor) -> Option<Map<String, Value>> {
         let mut out = Map::new();
         for (pre, target) in needed {
             let Some(tdef) = self.contract.get("entities").and_then(|e| e.get(target)) else { continue };
@@ -394,7 +420,7 @@ impl<'a> Links<'a> {
                 Some(id) => self.get(target, &id).ok()?,
                 None => None,
             };
-            let v = match found {
+            let v = match found.filter(|stored| mailbox_visible(tdef, actor, stored)) {
                 Some(stored) => {
                     let mut b = basewright_engine::bindings(tdef, &stored);
                     if let Some(o) = b.as_object_mut() {
@@ -613,7 +639,7 @@ fn leak_for(contract: &Value, edef: &Value, field: &str, blocked: impl Fn(&Actor
         }
     }
     for set in sets {
-        let actor = Actor { via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: crate::auth::Scope::Use, roles: set.clone(), all_data: false };
+        let actor = Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: crate::auth::Scope::Use, roles: set.clone(), all_data: false };
         // reading the record, or the reply to creating or changing it
         if !["read", "create", "update"].iter().any(|a| may_ever(contract, edef, &actor, a)) || hidden(contract, edef, &actor).contains(field) {
             continue;
@@ -654,6 +680,9 @@ fn holding<'a>(edef: &'a Value, mine: &BTreeSet<String>) -> Option<Vec<&'a Value
 /// `to`, or when each condition that lets them read `from` is, seen through
 /// the link, a condition that lets them read `to` (see `implied`).
 fn reaches(contract: &Value, from: &Value, seg: &str, to: &Value, actor: &Actor) -> bool {
+    if mailbox_scoped(to, actor) {
+        return false;
+    }
     if reads_all(contract, to, actor) {
         return true;
     }
@@ -667,6 +696,9 @@ fn reaches(contract: &Value, from: &Value, seg: &str, to: &Value, actor: &Actor)
 /// Whenever this person can read a record of `parent`, can they read every
 /// record of `child` whose link `via` points at it (what a rollup totals)?
 fn reaches_children(contract: &Value, parent: &Value, via: &str, child: &Value, actor: &Actor) -> bool {
+    if mailbox_scoped(child, actor) {
+        return false;
+    }
     if reads_all(contract, child, actor) {
         return true;
     }
@@ -842,7 +874,8 @@ fn hidden_with_paths(contract: &Value, edef: &Value, actor: &Actor, depth: usize
     }
     let cptr = contract as *const Value as usize;
     let shared_key = || (key.0, depth, actor.all_data, effective(contract, &actor.roles).into_iter().collect::<Vec<_>>());
-    let on = !memo.include_secrets && SHARED.with(|s| s.borrow().as_ref().is_some_and(|(c, _)| *c == cptr));
+    let on = actor.mailbox.is_none() && !memo.include_secrets
+        && SHARED.with(|s| s.borrow().as_ref().is_some_and(|(c, _)| *c == cptr));
     if on {
         if let Some(found) = SHARED.with(|s| s.borrow().as_ref().and_then(|(_, m)| m.get(&shared_key()).cloned())) {
             memo.found.insert(key, found.clone());
@@ -1227,7 +1260,7 @@ pub fn summary(contract: &Value) -> Value {
     let defs = role_defs(contract).unwrap_or(&empty);
     let mut roles = Map::new();
     for (role, def) in defs {
-        let actor = Actor { via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: crate::auth::Scope::Use, roles: vec![role.clone()], all_data: false };
+        let actor = Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: crate::auth::Scope::Use, roles: vec![role.clone()], all_data: false };
         let mine = effective(contract, &actor.roles);
         let mut ents = Map::new();
         for (ename, edef) in contract.get("entities").and_then(|e| e.as_object()).into_iter().flatten() {
@@ -1290,7 +1323,7 @@ mod tests {
                 "fields": {"private_owner": {"type": "user", "read": ["system"], "write": ["system"]}}
             }
         }});
-        let person = Actor { via: crate::auth::Via::Mcp, owner: Some("member".into()), client: None,
+        let person = Actor { mailbox: None, via: crate::auth::Via::Mcp, owner: Some("member".into()), client: None,
             name: "member".into(), scope: Scope::Use, roles: vec![], all_data: false, key: false };
         let source = "/entities/Mail/source";
         let send = "/entities/OutgoingMail/send";
@@ -1346,7 +1379,7 @@ mod tests {
     }
 
     fn who(name: &str, roles: &[&str]) -> Actor {
-        Actor { via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
+        Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
     }
 
     fn deal(c: &Value) -> &Value {
@@ -1794,17 +1827,54 @@ entities:
 #[derive(Debug)]
 pub enum AccessSql { All, Pred(String, Vec<crate::db::Param>), Untranslatable }
 
+/// The mailbox-only part also narrows candidate scans with a result limit,
+/// even when a contract's own access rules must be evaluated in Rust.
+pub(crate) fn mailbox_read_sql(db: &Db, edef: &Value, actor: &Actor) -> Option<(String, Vec<crate::db::Param>)> {
+    let address = actor.mailbox.as_deref()?;
+    if !mailbox_scoped(edef, actor) {
+        return None;
+    }
+    // Same whitespace as str::trim. Both backends fold ASCII case only here.
+    const WHITESPACE: &str = "\u{0009}\u{000a}\u{000b}\u{000c}\u{000d}\u{0020}\u{0085}\u{00a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
+    let clauses = mailbox_fields(edef).map(|field| {
+        let value = db.data_field(field);
+        let kind = db.data_kind(field);
+        if db.is_postgres() {
+            format!("({kind} = 'string' AND EXISTS (
+                SELECT 1 FROM unnest(string_to_array({value}, ',')) AS mailbox_entry(value)
+                WHERE lower(btrim(mailbox_entry.value, ?2) COLLATE \"C\") = ?1))")
+        } else {
+            // JSON-escape the text before turning its commas into array delimiters.
+            format!("({kind} = 'text' AND EXISTS (
+                SELECT 1 FROM json_each(replace(json_array(CAST({value} AS TEXT)), ',', '\",\"')) AS mailbox_entry
+                WHERE lower(trim(mailbox_entry.value, ?2)) = ?1))")
+        }
+    }).collect::<Vec<_>>();
+    Some((format!("({})", clauses.join(" OR ")), crate::params![address.to_ascii_lowercase(), WHITESPACE]))
+}
+
 pub fn read_sql(db: &Db, contract: &Value, edef: &Value, actor: &Actor) -> AccessSql {
-    if actor.all_data { return AccessSql::All; }
+    let mailbox = mailbox_read_sql(db, edef, actor);
+    let only_mailbox = || mailbox.clone().map_or(AccessSql::All, |(sql, binds)| AccessSql::Pred(sql, binds));
+    if actor.all_data { return only_mailbox(); }
     let mine = effective(contract, &actor.roles);
-    let Plan::Rules { conditions, .. } = plan_for(contract, edef, &mine, "read") else { return AccessSql::All };
-    let mut binds = vec![];
+    let Plan::Rules { conditions, needed } = plan_for(contract, edef, &mine, "read") else { return only_mailbox() };
+    if needed.iter().any(|(_, target)| mailbox_scoped(&contract["entities"][target], actor)) {
+        return AccessSql::Untranslatable;
+    }
+    let (mailbox_sql, binds) = mailbox.unzip();
+    let mut binds = binds.unwrap_or_default();
     let mut clauses = vec![];
     for (e, _) in conditions {
         let Some(sql) = translate_read(db, contract, edef, actor, &mine, &e, &mut binds) else { return AccessSql::Untranslatable };
         clauses.push(format!("({sql})"));
     }
-    AccessSql::Pred(if clauses.is_empty() { "1 = 0".into() } else { clauses.join(" OR ") }, binds)
+    let rules = if clauses.is_empty() { "1 = 0".into() } else { clauses.join(" OR ") };
+    let sql = match mailbox_sql {
+        Some(mailbox) => format!("{mailbox} AND ({rules})"),
+        None => rules,
+    };
+    AccessSql::Pred(sql, binds)
 }
 
 fn translate_read(db: &Db, contract: &Value, edef: &Value, actor: &Actor, mine: &BTreeSet<String>, e: &Expr, binds: &mut Vec<crate::db::Param>) -> Option<String> {
@@ -1825,6 +1895,7 @@ fn translate_read(db: &Db, contract: &Value, edef: &Value, actor: &Actor, mine: 
     let text = |e: &Expr| match &e.kind {
         Kind::Lit(Value::String(s)) if !s.is_empty() => Some(s.clone()),
         Kind::Path(p) if p == &["user", "name"] && !actor.name.is_empty() => Some(actor.name.clone()),
+        Kind::Path(p) if p == &["user", "mailbox"] => actor.mailbox.clone(),
         _ => None,
     };
     let (p, value) = match (&l.kind, text(r), &r.kind, text(l)) {

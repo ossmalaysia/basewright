@@ -14,7 +14,7 @@ pub trait Host: Send + Sync {
     /// settings, check, sync, reread (mark items to be read again;
     /// `{"since": date}` optional), connect (start a sign-in), connect_state,
     /// disconnect, mailboxes (the choices after sign-in; `{"verify": address}`
-    /// checks one address).
+    /// checks one address; `{"configured": true}` lists mailboxes set up for reading).
     fn call(&self, contract: &Value, action: &str, entity: Option<&str>, body: &Value) -> Result<Value, Refusal>;
 
     fn send_from(&self, _entity: &str) -> Vec<String> { vec![] }
@@ -112,6 +112,26 @@ pub fn configured(contract: &Value) -> Vec<(String, String)> {
     contract["entities"].as_object().into_iter().flatten()
         .filter_map(|(n, d)| super::source_of(d).or_else(|| super::sending::connector_of(d)).map(|c| (n.clone(), c.to_string())))
         .collect()
+}
+
+/// The addresses available for assignment, without requiring a provider round trip.
+pub(crate) fn employee_mailboxes(contract: &Value) -> Vec<String> {
+    HOST.with(|h| {
+        let host = h.borrow();
+        let Some(host) = host.as_ref() else { return vec![] };
+        let mut addresses = std::collections::BTreeSet::new();
+        for (entity, def) in contract["entities"].as_object().into_iter().flatten() {
+            if !super::mail_source(def) {
+                continue;
+            }
+            let Ok(list) = host.call(contract, "mailboxes", Some(entity), &json!({"configured": true})) else { continue };
+            addresses.extend(list["choices"].as_array().into_iter().flatten()
+                .filter_map(|choice| choice["address"].as_str())
+                .filter(|address| super::mailbox_address(address))
+                .map(str::to_ascii_lowercase));
+        }
+        addresses.into_iter().collect()
+    })
 }
 
 pub fn call(actor: &Actor, contract: &Value, action: &str, entity: Option<&str>, body: &Value) -> Result<Value, Refusal> {

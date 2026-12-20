@@ -226,11 +226,17 @@ pub fn set_roles(db: &Connection, name: &str, roles: &[String]) -> Result<(), St
 
 /// The person `name` as they act (their access, roles and contract roles), if they have an account.
 pub fn actor_for(db: &Connection, name: &str) -> Option<Actor> {
-    role_of(db, name).map(|s| actor(db, name, s))
+    let scope = role_of(db, name)?;
+    if crate::agents::is_bot(db, name) {
+        return crate::agents::bot_actor(db, name).map(|employee| Actor {
+            via: crate::auth::Via::Screen, client: None, ..employee
+        });
+    }
+    Some(actor(db, name, scope))
 }
 
 fn actor(db: &Connection, name: &str, scope: Scope) -> Actor {
-    Actor { via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.to_string(), scope, roles: roles_of(db, name), all_data: scope == Scope::Owner }
+    Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.to_string(), scope, roles: roles_of(db, name), all_data: scope == Scope::Owner }
 }
 
 pub fn remove(db: &Connection, name: &str) -> Result<(), String> {
@@ -431,7 +437,7 @@ pub(crate) fn session_hash(db: &Connection, digest: &str) -> Option<Actor> {
     if expires < epoch() {
         return None;
     }
-    Some(actor(db, &user, role_of(db, &user)?))
+    actor_for(db, &user)
 }
 
 pub const COOKIE: &str = "basewright_session";

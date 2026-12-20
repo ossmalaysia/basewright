@@ -216,6 +216,12 @@ impl Manager {
         }
     }
 
+    fn scrub_model(reply: &mut Value, secrets: &[Option<&str>]) {
+        if reply["model"].as_str().is_some_and(|m| secrets.iter().flatten().any(|s| !s.is_empty() && m.contains(s))) {
+            reply["model"] = Value::Null;
+        }
+    }
+
     // ---- api mode --------------------------------------------------------
 
     /// Ask the model once. `request`: `{system, messages, tools, model, max_tokens}`
@@ -225,7 +231,10 @@ impl Manager {
         let key = self.secret(name);
         let base = provider["base_url"].as_str().unwrap_or("");
         let out = if provider["kind"] == "openai" { openai_chat(base, key.as_deref(), request) } else { anthropic_chat(base, key.as_deref(), request) };
-        out.map_err(|e| Self::scrub(key.as_deref(), &e))
+        out.map(|mut reply| {
+            Self::scrub_model(&mut reply, &[key.as_deref()]);
+            reply
+        }).map_err(|e| Self::scrub(key.as_deref(), &e))
     }
 
     fn list_models(&self, provider: &Value, name: &str) -> Result<Value, String> {
@@ -258,7 +267,7 @@ impl Manager {
     // ---- command-line modes ----------------------------------------------
 
     /// Hand a task to Claude Code or Codex on this server and wait for it.
-    /// `job`: `{run, system, prompt, model, token, session, max_steps}`; the answer is
+    /// `job`: `{run, system, prompt, model, effort, token, session, max_steps}`; the answer is
     /// `{text, session, usage: {in, out, cost}}`.
     pub fn delegate(&self, provider: &Value, job: &Value) -> Result<Value, String> {
         let name = provider["name"].as_str().unwrap_or("");
@@ -278,6 +287,7 @@ impl Manager {
         let dir = std::path::absolute(dir).map_err(|e| format!("cannot resolve run directory: {e}"))?;
         let model = job["model"].as_str().unwrap_or("");
         let session = job["session"].as_str().filter(|s| !s.is_empty());
+        let effort = thinking_effort(job);
         let key = self.secret(name);
         let key = key.as_deref().filter(|k| !k.is_empty());
         let sign_in = self.prepare_sign_in(mode, name, key.is_some())?;
@@ -297,6 +307,9 @@ impl Manager {
                 }
             }
             cmd.args(CODEX_LOCKDOWN_GLOBAL);
+            if let Some(effort) = effort {
+                cmd.arg("-c").arg(format!("model_reasoning_effort={effort}"));
+            }
             cmd.arg("exec").args(CODEX_LOCKDOWN_EXEC);
             if practice {
                 cmd.arg("--ephemeral");
@@ -329,6 +342,9 @@ impl Manager {
             if !token.is_empty() || !practice {
                 cmd.args(["--allowedTools", "mcp__basewright"]);
             }
+            if let Some(effort) = effort {
+                cmd.args(["--effort", effort]);
+            }
             if !model.is_empty() {
                 cmd.arg("--model").arg(model);
             }
@@ -346,7 +362,10 @@ impl Manager {
         let (stdout, stderr, ok) = out.map_err(|e| Self::scrub(key, &e))?;
         let parsed = if mode == "codex" { parse_codex(&stdout) } else { parse_claude(&stdout) };
         match parsed {
-            Ok(v) => Ok(v),
+            Ok(mut v) => {
+                Self::scrub_model(&mut v, &[key, Some(token)]);
+                Ok(v)
+            }
             Err(e) if e.is_empty() => Err(Self::scrub(key, &format!("The command line {} and said: {}", if ok { "gave no answer" } else { "failed" }, clip(stderr.trim(), 400)))),
             Err(e) => Err(Self::scrub(key, &e)),
         }
@@ -640,6 +659,10 @@ fn api_models(base: &str, key: Option<&str>, openai: bool) -> Result<Vec<Value>,
     })
 }
 
+fn thinking_effort(request: &Value) -> Option<&str> {
+    request["effort"].as_str().filter(|e| ["low", "medium", "high"].contains(e))
+}
+
 /// Basewright's conversation as Anthropic Messages. An assistant turn goes back
 /// exactly as the API sent it (its thinking blocks included), which the
 /// newest models require.
@@ -680,6 +703,17 @@ pub(crate) fn anthropic_body(request: &Value) -> Value {
         // the instructions and the conversation so far are read from the cache on the next step
         "cache_control": {"type": "ephemeral"},
     });
+    let budget = match thinking_effort(request) {
+        Some("low") => 2_000,
+        Some("medium") => 8_000,
+        Some("high") => 24_000,
+        _ => 0,
+    };
+    if budget > 0 {
+        let max = body["max_tokens"].as_u64().unwrap_or(16_000).max(budget + 8_000);
+        body["max_tokens"] = json!(max);
+        body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+    }
     let tools: Vec<Value> = request["tools"].as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]})).collect();
     if !tools.is_empty() {
         body["tools"] = json!(tools);
@@ -699,7 +733,7 @@ pub(crate) fn anthropic_reply(v: &Value) -> Result<Value, String> {
     let u = &v["usage"];
     let n = |k: &str| u[k].as_i64().unwrap_or(0);
     Ok(json!({
-        "text": text.join("\n"), "calls": calls, "raw": content, "raw_kind": "anthropic",
+        "text": text.join("\n"), "calls": calls, "model": v["model"], "raw": content, "raw_kind": "anthropic",
         "usage": {"in": n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), "out": n("output_tokens")},
     }))
 }
@@ -729,6 +763,9 @@ pub(crate) fn openai_body(request: &Value) -> Value {
         }
     }
     let mut body = json!({"model": request["model"], "messages": messages});
+    if let Some(effort) = thinking_effort(request) {
+        body["reasoning_effort"] = json!(effort);
+    }
     let tools: Vec<Value> = request["tools"].as_array().into_iter().flatten().map(|t| json!({"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}})).collect();
     if !tools.is_empty() {
         body["tools"] = json!(tools);
@@ -752,7 +789,7 @@ pub(crate) fn openai_reply(v: &Value) -> Result<Value, String> {
         return Err("the model's answer was cut off in the middle of a tool call".into());
     }
     let n = |k: &str| v["usage"][k].as_i64().unwrap_or(0);
-    Ok(json!({"text": m["content"].as_str().unwrap_or(""), "calls": calls, "raw_kind": "openai", "usage": {"in": n("prompt_tokens"), "out": n("completion_tokens")}}))
+    Ok(json!({"text": m["content"].as_str().unwrap_or(""), "calls": calls, "model": v["model"], "raw_kind": "openai", "usage": {"in": n("prompt_tokens"), "out": n("completion_tokens")}}))
 }
 
 fn openai_chat(base: &str, key: Option<&str>, request: &Value) -> Result<Value, String> {
@@ -886,6 +923,10 @@ fn claude_result(stdout: &str) -> Option<Value> {
 
 pub(crate) fn parse_claude_model(stdout: &str) -> Option<String> {
     let result = claude_result(stdout)?;
+    claude_model(&result).map(String::from)
+}
+
+fn claude_model(result: &Value) -> Option<&str> {
     if result["is_error"] == true {
         return None;
     }
@@ -893,7 +934,7 @@ pub(crate) fn parse_claude_model(stdout: &str) -> Option<String> {
         .filter(|(id, _)| !id.trim().is_empty())
         .max_by_key(|(_, usage)| usage["outputTokens"].as_u64().unwrap_or(0))
         .map(|(id, _)| id.as_str()));
-    used.or_else(|| result["model"].as_str().filter(|id| !id.trim().is_empty())).map(String::from)
+    used.or_else(|| result["model"].as_str().filter(|id| !id.trim().is_empty()))
 }
 
 /// An empty error means there was nothing to read.
@@ -906,7 +947,7 @@ pub(crate) fn parse_claude(stdout: &str) -> Result<Value, String> {
     let u = &v["usage"];
     let n = |k: &str| u[k].as_i64().unwrap_or(0);
     Ok(json!({
-        "text": said, "session": v["session_id"],
+        "text": said, "session": v["session_id"], "model": claude_model(&v),
         "usage": {"in": n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), "out": n("output_tokens"), "cost": v["total_cost_usd"]},
     }))
 }
@@ -914,8 +955,15 @@ pub(crate) fn parse_claude(stdout: &str) -> Result<Value, String> {
 /// `codex exec --json` prints one event a line.
 pub(crate) fn parse_codex(stdout: &str) -> Result<Value, String> {
     let (mut said, mut session, mut tin, mut tout, mut failed, mut seen) = (String::new(), Value::Null, 0i64, 0i64, None::<String>, false);
+    let mut model = None;
     for v in stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()) {
         seen = true;
+        if matches!(v["type"].as_str(), Some("thread.started" | "turn.started" | "turn.completed")) {
+            if let Some(reported) = [&v["model"], &v["thread"]["model"], &v["turn"]["model"]].into_iter()
+                .filter_map(Value::as_str).find(|m| !m.trim().is_empty()) {
+                model = Some(reported.to_string());
+            }
+        }
         match v["type"].as_str() {
             Some("thread.started") => session = v["thread_id"].clone(),
             Some("item.completed") if v["item"]["type"] == "agent_message" => said = v["item"]["text"].as_str().unwrap_or("").to_string(),
@@ -934,7 +982,7 @@ pub(crate) fn parse_codex(stdout: &str) -> Result<Value, String> {
     if !seen {
         return Err(String::new());
     }
-    Ok(json!({"text": said, "session": session, "usage": {"in": tin, "out": tout}}))
+    Ok(json!({"text": said, "session": session, "model": model, "usage": {"in": tin, "out": tout}}))
 }
 
 /// Runs a program with `input` on its standard input. `(stdout, stderr, succeeded)`.

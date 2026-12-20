@@ -89,3 +89,25 @@ pub(crate) fn subject(db: &Connection, contract: &Value, actor: &Actor, edef: &V
         })
     })
 }
+
+
+/// The address and subject shown before a decision, without rendering the
+/// message, reading its attachments, or resolving the sending connection.
+pub(crate) fn summary(app: &App, actor: &Actor, entity: &str, edef: &Value, id: &str, record: Value) -> (Option<String>, Vec<String>) {
+    let Ok(draft) = Draft::load(app, entity, edef, id, "", record, Some(actor)) else { return (None, vec![]) };
+    let subject = subject(&app.db, &app.contract, actor, edef, &draft.values);
+    let mut to = draft.message.recipients.to;
+    if to.is_empty() {
+        for (field, def) in to_fields(edef).into_iter().filter(|(_, d)| d["to"] == "reply_to") {
+            let (target, id) = (text(def, "entity"), text(&draft.values, field));
+            if id.is_empty() { continue; }
+            if let Ok(row) = quote::readable_answer(&app.db, &app.contract, actor, target, id) {
+                let fields = crate::connectors::from_fields(&app.contract["entities"][target]);
+                if let Some(address) = fields.iter().find(|(_, _, fact)| *fact == "from").and_then(|(f, _, _)| row[*f].as_str()).filter(|s| super::message::address_ok(s)) {
+                    to.push(address.to_string());
+                }
+            }
+        }
+    }
+    (subject, to)
+}

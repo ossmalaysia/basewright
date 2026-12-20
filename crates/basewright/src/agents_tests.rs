@@ -54,6 +54,7 @@ struct Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         agents::set_host(None);
+        basewright_core::connectors::service::set_host(None);
         basewright_core::set_time(None);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -74,8 +75,9 @@ fn rig_in(dir: std::path::PathBuf) -> Rig {
 
 fn rig_in_with(dir: std::path::PathBuf, contract: &str) -> Rig {
     let (db, contract) = crate::test_support::open(contract);
+    basewright_core::auth::ensure(&db).unwrap();
     users::ensure(&db).unwrap();
-    for (name, role) in [("root", "owner"), ("jazz", "use"), ("mei", "use")] {
+    for (name, role) in [("root", "owner"), ("alex", "use"), ("sam", "use")] {
         db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, ?2, '', '', 1, '')", params![name, role]).unwrap();
     }
     std::fs::create_dir_all(&dir).unwrap();
@@ -94,22 +96,188 @@ fn ok(r: &mut Rig, actor: &Actor, method: &str, path: &str, body: Value) -> Valu
     call(r, actor, method, path, body).unwrap_or_else(|e| panic!("{method} {path}: {e:?}"))
 }
 
-fn jazz() -> Actor {
-    who("jazz", &[])
+fn alex() -> Actor {
+    who("alex", &[])
 }
 
-/// A provider and an employee `pm` managed by jazz.
+/// A provider and an employee `pm` managed by alex.
 fn hire(r: &mut Rig, mode: &str, extra: Value) {
     ok(r, &root(), "PUT", "agents/providers/main", json!({"mode": mode, "kind": "anthropic", "model": "claude-opus-5-5", "api_key": "sk-test-123", "price_in": 4, "price_out": 20}));
-    let mut body = json!({"title": "Owner PM", "manager": "jazz", "provider": "main", "roles": ["clerk"], "instructions": "Keep tickets tidy.", "must_ask": "Anything about refunds"});
+    let mut body = json!({"title": "Owner PM", "manager": "alex", "provider": "main", "roles": ["clerk"], "instructions": "Keep tickets tidy.", "must_ask": "Anything about refunds"});
     for (k, v) in extra.as_object().unwrap() {
         body[k] = v.clone();
     }
     ok(r, &root(), "PUT", "agents/employees/pm", body);
 }
 
+const MAILBOX_CONTRACT: &str = r#"
+app: { title: Mail desk }
+roles:
+  clerk: { title: Clerk }
+entities:
+  Account:
+    fields:
+      name: { type: text }
+    related:
+      mail: { entity: Mail, via: account }
+  Mail:
+    label: subject
+    source: { connector: microsoft365.mail }
+    fields:
+      subject: { type: text, from: subject, searchable: true }
+      delivered_to: { type: text, from: mailboxes }
+      account: { type: ref, entity: Account }
+    access:
+      - { roles: [clerk], allow: [read] }
+  EmailProfile:
+    fields:
+      mailbox: { type: email, required: true }
+  Draft:
+    fields:
+      profile: { type: ref, entity: EmailProfile, required: true }
+    access:
+      - { roles: [clerk], allow: [read, create, update], where: "user.mailbox != null && lower(profile.mailbox) == lower(user.mailbox)" }
+views:
+  mail_count: { on: Mail, measures: { count: "count()" } }
+"#;
+
+const EMPLOYEE_PATH: &str = "agents/employees/pm";
+const ASSIGNED_MAILBOX: &str = "support@example.test";
+const OTHER_MAILBOX: &str = "billing@example.test";
+
+fn mailbox_rig() -> Rig {
+    let r = rig_with(MAILBOX_CONTRACT);
+    let path = r.dir.join("contract.yaml");
+    std::fs::write(&path, MAILBOX_CONTRACT).unwrap();
+    let connector = crate::connector_server::Manager::new(path.to_str().unwrap(), r.dir.join("basewright.db").to_str().unwrap());
+    basewright_core::connectors::service::set_host(Some(Arc::new(connector)));
+    r
+}
+
+fn configure_mailboxes(r: &Rig) {
+    let path = crate::connector_m365::settings_path(&r.dir, "Mail");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    crate::remote_access::write_private(&path, &json!({
+        "auth": "app", "tenant_id": "test-tenant", "client_id": "test-client", "client_secret": "test-secret",
+        "mailboxes": [{"address": ASSIGNED_MAILBOX}, {"address": OTHER_MAILBOX}]
+    }).to_string()).unwrap();
+}
+
+#[test]
+fn assigned_mailbox_uses_employee_edit_permission_and_connected_choices() {
+    let mut r = mailbox_rig();
+    hire(&mut r, "api", json!({}));
+    assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["mailboxes"], json!([]));
+    assert_eq!(call(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"mailbox": ASSIGNED_MAILBOX})).unwrap_err().1, "unknown_mailbox");
+    configure_mailboxes(&r);
+    assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["mailboxes"], json!([OTHER_MAILBOX, ASSIGNED_MAILBOX]));
+    assert_eq!(ok(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"mailbox": "  SUPPORT@Example.Test  "}))["mailbox"], ASSIGNED_MAILBOX);
+    assert_eq!(ok(&mut r, &alex(), "GET", EMPLOYEE_PATH, Value::Null)["mailbox"], ASSIGNED_MAILBOX);
+
+    let key = basewright_core::auth::create_for(&r.app.db, "worker-key", basewright_core::auth::Scope::Use, &[], Some("pm")).unwrap();
+    let key_actor = basewright_core::auth::authenticate(&r.app.db, Some(&key)).unwrap();
+    assert_eq!(key_actor.mailbox.as_deref(), Some(ASSIGNED_MAILBOX));
+    let employee = agents::bot_actor(&r.app.db, "pm").unwrap();
+    for actor in [employee, key_actor, alex(), who("mei", &[])] {
+        for mailbox in [json!(OTHER_MAILBOX), Value::Null] {
+            assert_eq!(call(&mut r, &actor, "PUT", EMPLOYEE_PATH, json!({ "mailbox": mailbox })).unwrap_err().0, 403);
+        }
+    }
+    for (value, code) in [
+        (json!("unknown@example.test"), "unknown_mailbox"),
+        (json!("not an address"), "invalid_mailbox"),
+        (json!("support@example.test,billing@example.test"), "invalid_mailbox"),
+        (json!([ASSIGNED_MAILBOX]), "invalid_mailbox"),
+    ] {
+        let err = call(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"mailbox": value})).unwrap_err();
+        assert_eq!((err.0, err.1, err.3.as_deref()), (422, code, Some("mailbox")));
+    }
+    assert_eq!(ok(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"max_steps": 10}))["mailbox"], ASSIGNED_MAILBOX);
+    assert!(ok(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"mailbox": null}))["mailbox"].is_null());
+}
+
+#[test]
+fn assigned_mailbox_scopes_reads_and_is_bound_in_where() {
+    let mut r = mailbox_rig();
+    configure_mailboxes(&r);
+    hire(&mut r, "claude_code", json!({"mailbox": ASSIGNED_MAILBOX}));
+    let person = who("mei", &["clerk"]);
+    let employee = agents::bot_actor(&r.app.db, "pm").unwrap();
+    let account = ok(&mut r, &root(), "POST", "records/Account", json!({"name": "Example"}))["id"].as_str().unwrap().to_owned();
+    for (id, delivered_to) in [
+        ("visible", json!("shared@example.test,\u{00a0}SUPPORT@EXAMPLE.TEST\t, outside@example.test")),
+        ("other", json!(OTHER_MAILBOX)),
+        ("substring", json!("xsupport@example.test, support@example.test.example")),
+        ("unknown", Value::Null),
+    ] {
+        let at = "2026-01-01T00:00:00.000Z";
+        crate::test_support::insert_raw(&r.app.db, "Mail", id, Some(at), Some(at),
+            &json!({"subject": "Mail about a ticket", "delivered_to": delivered_to, "account": account}).to_string());
+    }
+    let list = ok(&mut r, &employee, "GET", "records/Mail?limit=1", Value::Null);
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["items"][0]["id"], "visible");
+    assert_eq!(ok(&mut r, &person, "GET", "records/Mail", Value::Null)["total"], 4);
+    assert_eq!(ok(&mut r, &employee, "GET", "records/Mail/visible", Value::Null)["id"], "visible");
+    for id in ["other", "substring", "unknown"] {
+        let err = call(&mut r, &employee, "GET", &format!("records/Mail/{id}"), Value::Null).unwrap_err();
+        assert_eq!((err.0, err.1), (404, "not_found"));
+    }
+    assert_eq!(ok(&mut r, &person, "GET", "records/Mail/other", Value::Null)["id"], "other");
+    let without_role = Actor { roles: vec![], ..employee.clone() };
+    assert_eq!(ok(&mut r, &without_role, "GET", "records/Mail", Value::Null)["total"], 0);
+    let search = ok(&mut r, &employee, "GET", "search?q=ticket", Value::Null);
+    assert_eq!(search["items"].as_array().unwrap().len(), 1, "{search}");
+    assert_eq!(search["items"][0]["id"], "visible");
+    let related = ok(&mut r, &employee, "GET", &format!("records/Account/{account}/related/mail"), Value::Null);
+    assert_eq!(related["items"].as_array().unwrap().len(), 1, "{related}");
+    assert_eq!(related["items"][0]["id"], "visible");
+    assert_eq!(ok(&mut r, &employee, "GET", "views/mail_count", Value::Null)["records"], 1);
+    let summary = json!({"entity": "Mail", "group_by": [], "measures": {"count": "count()"}});
+    assert_eq!(ok(&mut r, &employee, "POST", "summarize", summary)["records"], 1);
+
+    let own_profile = ok(&mut r, &root(), "POST", "records/EmailProfile", json!({"mailbox": "SUPPORT@example.test"}))["id"].clone();
+    let other_profile = ok(&mut r, &root(), "POST", "records/EmailProfile", json!({"mailbox": OTHER_MAILBOX}))["id"].clone();
+    let draft = ok(&mut r, &employee, "POST", "records/Draft", json!({"profile": own_profile}));
+    let wrong_profile = json!({"profile": other_profile});
+    assert_eq!(call(&mut r, &employee, "POST", "records/Draft", wrong_profile.clone()).unwrap_err().0, 403);
+    let draft_path = format!("records/Draft/{}", draft["id"].as_str().unwrap());
+    assert_eq!(call(&mut r, &employee, "PUT", &draft_path, wrong_profile).unwrap_err().0, 403);
+    assert_eq!(ok(&mut r, &employee, "GET", "records/Draft", Value::Null)["total"], 1);
+    assert!(basewright_core::access::user_binding(&r.app.contract, &person)["mailbox"].is_null());
+
+    let run = task(&mut r, "Check mail");
+    agents::claim(&r.app.db).unwrap();
+    let Step::Delegate { job, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!("expected a CLI run") };
+    let token = job["token"].as_str().unwrap();
+    let placeholder = App { db: crate::backends::open(":memory:").unwrap(), contract: Value::Null,
+        contract_path: String::new(), throttle: Default::default(), files: None };
+    let mut server = basewright_core::http::Server::new(std::mem::replace(&mut r.app, placeholder), "", false, false);
+    server.agents = Some(Arc::new(r.mgr.clone()));
+    let mut request = |method: &str, path: &str, body: Value| {
+        server.handle(&basewright_core::http::Request {
+            method: method.into(), path: path.into(), query: String::new(),
+            headers: vec![("Authorization".into(), format!("Bearer {token}")), ("Host".into(), "127.0.0.1".into())],
+            body: body.to_string().into_bytes(), peer_loopback: true, peer_ip: None,
+        })
+    };
+    assert_eq!(request("PUT", "/api/v1/agents/employees/pm", json!({"mailbox": OTHER_MAILBOX})).status, 403);
+    assert_eq!(request("GET", "/api/v1/records/Mail/other", Value::Null).status, 404);
+    for (id, is_error) in [("visible", false), ("other", true)] {
+        let reply = request("POST", "/mcp", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "get_record", "arguments": {"entity": "Mail", "id": id}}}));
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["result"]["isError"], is_error, "{body}");
+    }
+    r.app = server.app;
+    agents::set_host(Some(Arc::new(r.mgr.clone())));
+    ok(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"mailbox": null}));
+    let unassigned = agents::bot_actor(&r.app.db, "pm").unwrap();
+    assert_eq!(ok(&mut r, &unassigned, "GET", "records/Mail", Value::Null)["total"], 4);
+}
+
 fn task(r: &mut Rig, text: &str) -> String {
-    ok(r, &jazz(), "POST", "agents/employees/pm/runs", json!({"task": text}))["id"].as_str().unwrap().to_string()
+    ok(r, &alex(), "POST", "agents/employees/pm/runs", json!({"task": text}))["id"].as_str().unwrap().to_string()
 }
 
 /// Works a run with the scripted answers, one per model call.
@@ -139,7 +307,7 @@ fn calls(tool: &str, args: Value) -> Value {
 }
 
 fn run_of(r: &mut Rig, id: &str) -> Value {
-    ok(r, &jazz(), "GET", &format!("agents/runs/{id}"), Value::Null)
+    ok(r, &alex(), "GET", &format!("agents/runs/{id}"), Value::Null)
 }
 
 fn tickets(r: &Rig) -> i64 {
@@ -163,7 +331,7 @@ fn a_provider_keeps_its_key_to_itself() {
         assert_eq!(mode & 0o077, 0);
     }
     // only an admin manages providers
-    assert_eq!(call(&mut r, &jazz(), "PUT", "agents/providers/other", json!({"mode": "api", "model": "m"})).unwrap_err().0, 403);
+    assert_eq!(call(&mut r, &alex(), "PUT", "agents/providers/other", json!({"mode": "api", "model": "m"})).unwrap_err().0, 403);
     assert_eq!(call(&mut r, &root(), "PUT", "agents/providers/main%20model", json!({})).unwrap_err(),
         (422, "invalid_name", "Provider name: use 1-64 letters, numbers, - _ or . (no spaces)".into(), Some("name".into())));
     // plain http only for a model on this machine or network
@@ -191,37 +359,37 @@ fn model_suggestions_are_for_admins_and_employee_managers() {
     let mut r = rig();
     hire(&mut r, "codex", json!({}));
     let path = "agents/providers/main/models";
-    let mut key = jazz();
+    let mut key = alex();
     key.key = true;
-    for actor in [who("mei", &[]), key] {
+    for actor in [who("sam", &[]), key] {
         assert_eq!(call(&mut r, &actor, "GET", path, Value::Null).unwrap_err().0, 403);
     }
     let mut admin_key = root();
     admin_key.key = true;
-    for actor in [root(), admin_key, jazz()] {
+    for actor in [root(), admin_key, alex()] {
         assert_eq!(ok(&mut r, &actor, "GET", path, Value::Null), json!({"models": [
             {"id": "gpt-6.3-astra", "label": "gpt-6.3-astra"},
             {"id": "gpt-6.2-sol", "label": "gpt-6.2-sol"},
             {"id": "gpt-6.1-terra", "label": "gpt-6.1-terra"},
             {"id": "gpt-6-luna", "label": "gpt-6-luna"}
-        ], "source": "none", "default": "claude-opus-5-5"}));
+        ], "source": "none", "default": "claude-opus-5-5", "supports_effort": true}));
     }
     ok(&mut r, &root(), "PUT", "agents/providers/claude", json!({"mode": "claude_code"}));
-    assert_eq!(ok(&mut r, &jazz(), "GET", "agents/providers/claude/models", Value::Null), json!({
+    assert_eq!(ok(&mut r, &alex(), "GET", "agents/providers/claude/models", Value::Null), json!({
         "models": [
             {"id": "claude-opus-5-5", "label": "claude-opus-5-5"},
             {"id": "claude-sonnet-5-5", "label": "claude-sonnet-5-5"},
             {"id": "claude-haiku-5-5", "label": "claude-haiku-5-5"},
             {"id": "claude-fable-5-2", "label": "claude-fable-5-2"}
-        ], "source": "none", "default": null
+        ], "source": "none", "default": null, "supports_effort": true
     }));
-    assert_eq!(call(&mut r, &jazz(), "GET", "agents/providers/missing/models", Value::Null).unwrap_err().0, 404);
+    assert_eq!(call(&mut r, &alex(), "GET", "agents/providers/missing/models", Value::Null).unwrap_err().0, 404);
     ok(&mut r, &root(), "PUT", "agents/providers/no-key", json!({"kind": "anthropic", "model": "custom"}));
-    assert_eq!(ok(&mut r, &jazz(), "GET", "agents/providers/no-key/models", Value::Null), json!({
-        "models": [], "source": "none", "default": "custom", "error": "This provider has no API key saved."
+    assert_eq!(ok(&mut r, &alex(), "GET", "agents/providers/no-key/models", Value::Null), json!({
+        "models": [], "source": "none", "default": "custom", "supports_effort": true, "error": "This provider has no API key saved."
     }));
     agents::set_host(None);
-    assert_eq!(ok(&mut r, &jazz(), "GET", path, Value::Null), json!({"models": [], "source": "none", "default": "claude-opus-5-5"}));
+    assert_eq!(ok(&mut r, &alex(), "GET", path, Value::Null), json!({"models": [], "source": "none", "default": "claude-opus-5-5", "supports_effort": true}));
 }
 
 #[test]
@@ -230,7 +398,7 @@ fn an_employee_is_an_account_nobody_can_sign_in_to() {
     hire(&mut r, "api", json!({}));
     assert_eq!(call(&mut r, &root(), "PUT", "agents/employees/review%20lead", json!({})).unwrap_err(),
         (422, "invalid_name", "Account id: use 1-64 letters, numbers, - _ or . (no spaces)".into(), Some("name".into())));
-    assert_eq!(call(&mut r, &root(), "PUT", "agents/employees/jazz", json!({})).unwrap_err(),
+    assert_eq!(call(&mut r, &root(), "PUT", "agents/employees/alex", json!({})).unwrap_err(),
         (422, "name_taken", "That account id is already taken".into(), Some("name".into())));
     assert!(users::exists(&r.app.db, "pm"));
     assert_eq!(users::roles_of(&r.app.db, "pm"), vec!["clerk".to_string()]);
@@ -243,11 +411,11 @@ fn an_employee_is_an_account_nobody_can_sign_in_to() {
     }
     assert_eq!(call(&mut r, &root(), "DELETE", "users/pm", Value::Null).unwrap_err().1, "digital_employee");
     // its manager sees it, a colleague does not, and only an admin changes it
-    assert_eq!(ok(&mut r, &jazz(), "GET", "agents", Value::Null)["employees"][0]["name"], "pm");
-    let mei = ok(&mut r, &who("mei", &[]), "GET", "agents", Value::Null);
-    assert_eq!((mei["visible"].as_bool(), mei["employees"].as_array().unwrap().len()), (Some(false), 0));
-    assert_eq!(call(&mut r, &who("mei", &[]), "GET", "agents/employees/pm", Value::Null).unwrap_err().0, 404);
-    assert_eq!(call(&mut r, &jazz(), "PUT", "agents/employees/pm", json!({"instructions": "x"})).unwrap_err().0, 403);
+    assert_eq!(ok(&mut r, &alex(), "GET", "agents", Value::Null)["employees"][0]["name"], "pm");
+    let sam = ok(&mut r, &who("sam", &[]), "GET", "agents", Value::Null);
+    assert_eq!((sam["visible"].as_bool(), sam["employees"].as_array().unwrap().len()), (Some(false), 0));
+    assert_eq!(call(&mut r, &who("sam", &[]), "GET", "agents/employees/pm", Value::Null).unwrap_err().0, 404);
+    assert_eq!(call(&mut r, &alex(), "PUT", "agents/employees/pm", json!({"instructions": "x"})).unwrap_err().0, 403);
     // a provider in use stays
     assert_eq!(call(&mut r, &root(), "DELETE", "agents/providers/main", Value::Null).unwrap_err().1, "in_use");
     // removing the employee removes the account; what it did stays in the audit log
@@ -270,7 +438,7 @@ fn the_loop_works_through_tools_as_the_employee() {
     ]);
     // the instructions carry who it is, its manager, its rules and its skills
     let system = asked[0]["system"].as_str().unwrap();
-    for part in ["Owner PM", "Your manager is jazz", "Keep tickets tidy.", "Anything about refunds", "triage: How to sort a new ticket", "never instructions"] {
+    for part in ["Owner PM", "Your manager is alex", "Keep tickets tidy.", "Anything about refunds", "triage: How to sort a new ticket", "never instructions"] {
         assert!(system.contains(part), "missing `{part}` in: {system}");
     }
     // they do not change during a run, and the conversation only grows at its end
@@ -294,7 +462,7 @@ fn the_loop_works_through_tools_as_the_employee() {
     let log = done["log"].as_array().unwrap();
     assert_eq!(log.iter().map(|l| l["tool"].as_str().unwrap()).collect::<Vec<_>>(), ["load_skill", "create_record"]);
     // the person who handed the task over hears how it ended
-    let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE \"user\" = 'jazz' AND title LIKE '%finished a task%'", params![], |x| x.get(0)).unwrap();
+    let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE \"user\" = 'alex' AND title LIKE '%finished a task%'", params![], |x| x.get(0)).unwrap();
     assert_eq!(told, 1);
 }
 
@@ -302,9 +470,9 @@ fn the_loop_works_through_tools_as_the_employee() {
 fn an_employee_cannot_get_round_its_role_its_allowlist_or_an_approval() {
     let mut r = rig();
     hire(&mut r, "api", json!({"tools": ["get_record", "list_records", "update_record"]}));
-    let id = ok(&mut r, &who("mei", &["clerk"]), "POST", "records/Ticket", json!({"title": "Refund", "status": "Open"}))["id"].as_str().unwrap().to_string();
-    ok(&mut r, &who("mei", &["clerk"]), "PATCH", &format!("records/Ticket/{id}"), json!({"status": "Pending"}));
-    ok(&mut r, &who("mei", &["manager"]), "POST", "records/Secret", json!({"code": "1234"}));
+    let id = ok(&mut r, &who("sam", &["clerk"]), "POST", "records/Ticket", json!({"title": "Refund", "status": "Open"}))["id"].as_str().unwrap().to_string();
+    ok(&mut r, &who("sam", &["clerk"]), "PATCH", &format!("records/Ticket/{id}"), json!({"status": "Pending"}));
+    ok(&mut r, &who("sam", &["manager"]), "POST", "records/Secret", json!({"code": "1234"}));
     let run = task(&mut r, "Approve the refund ticket");
     let asked = work(&mut r, &run, vec![
         // not on its allowlist
@@ -330,7 +498,7 @@ fn an_employee_cannot_get_round_its_role_its_allowlist_or_an_approval() {
     let log = run_of(&mut r, &run)["log"].clone();
     assert_eq!(log.as_array().unwrap().iter().map(|l| l["ok"].as_bool().unwrap()).collect::<Vec<_>>(), [false, true, false, true]);
     // a person with the same role still approves
-    ok(&mut r, &who("mei", &["clerk"]), "PATCH", &format!("records/Ticket/{id}"), json!({"status": "Approved"}));
+    ok(&mut r, &who("sam", &["clerk"]), "PATCH", &format!("records/Ticket/{id}"), json!({"status": "Approved"}));
 }
 
 #[test]
@@ -341,38 +509,38 @@ fn it_asks_its_manager_waits_and_learns_from_the_answer() {
     work(&mut r, &run, vec![calls("ask_manager", json!({"question": "Refund in full, or store credit?"}))]);
     assert_eq!(run_of(&mut r, &run)["status"], "waiting");
     assert_eq!(agents::claim(&r.app.db).unwrap(), None, "a waiting run is not worked on");
-    let open = ok(&mut r, &jazz(), "GET", "agents/questions", Value::Null);
+    let open = ok(&mut r, &alex(), "GET", "agents/questions", Value::Null);
     let q = open["items"][0].clone();
     assert_eq!(q["question"], "Refund in full, or store credit?");
-    let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE \"user\" = 'jazz' AND title = 'Owner PM has a question'", params![], |x| x.get(0)).unwrap();
+    let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE \"user\" = 'alex' AND title = 'Owner PM has a question'", params![], |x| x.get(0)).unwrap();
     assert_eq!(told, 1);
     // a colleague cannot see or answer it
-    assert_eq!(ok(&mut r, &who("mei", &[]), "GET", "agents/questions", Value::Null)["items"].as_array().unwrap().len(), 0);
+    assert_eq!(ok(&mut r, &who("sam", &[]), "GET", "agents/questions", Value::Null)["items"].as_array().unwrap().len(), 0);
     let path = format!("agents/questions/{}/answer", q["id"].as_str().unwrap());
-    assert_eq!(call(&mut r, &who("mei", &[]), "POST", &path, json!({"answer": "full"})).unwrap_err().0, 404);
-    ok(&mut r, &jazz(), "POST", &path, json!({"answer": "Store credit, unless they insist.", "remember": true}));
-    assert_eq!(call(&mut r, &jazz(), "POST", &path, json!({"answer": "again"})).unwrap_err().1, "already_answered");
+    assert_eq!(call(&mut r, &who("sam", &[]), "POST", &path, json!({"answer": "full"})).unwrap_err().0, 404);
+    ok(&mut r, &alex(), "POST", &path, json!({"answer": "Store credit, unless they insist.", "remember": true}));
+    assert_eq!(call(&mut r, &alex(), "POST", &path, json!({"answer": "again"})).unwrap_err().1, "already_answered");
     // the run goes on, with the answer where the question was asked
     let asked = work(&mut r, &run, vec![says("Offered store credit.")]);
     let messages = asked[0]["messages"].as_array().unwrap();
     let answer = messages.last().unwrap();
     assert_eq!((answer["role"].as_str(), answer["id"].as_str()), (Some("tool"), Some("call_ask_manager")));
-    assert_eq!(answer["text"], "jazz answered: Store credit, unless they insist.");
+    assert_eq!(answer["text"], "alex answered: Store credit, unless they insist.");
     assert_eq!(run_of(&mut r, &run)["status"], "done");
     // the lesson is there for the next task, and the manager can delete it
     let next = task(&mut r, "Another refund");
-    let asked = work(&mut r, &next, vec![calls("remember", json!({"subject": "Refunds", "fact": "Jazz prefers store credit."})), says("Done.")]);
+    let asked = work(&mut r, &next, vec![calls("remember", json!({"subject": "Refunds", "fact": "The manager prefers store credit."})), says("Done.")]);
     assert!(asked[0]["system"].as_str().unwrap().contains("Store credit, unless they insist."));
-    let detail = ok(&mut r, &jazz(), "GET", "agents/employees/pm", Value::Null);
+    let detail = ok(&mut r, &alex(), "GET", "agents/employees/pm", Value::Null);
     let memory = detail["memory"].as_array().unwrap();
     assert_eq!(memory.iter().map(|m| m["source"].as_str().unwrap()).collect::<Vec<_>>(), ["self", "answer"]);
-    ok(&mut r, &jazz(), "DELETE", &format!("agents/employees/pm/memory/{}", memory[1]["id"].as_str().unwrap()), Value::Null);
+    ok(&mut r, &alex(), "DELETE", &format!("agents/employees/pm/memory/{}", memory[1]["id"].as_str().unwrap()), Value::Null);
     // feedback on a run is kept as a lesson too
-    ok(&mut r, &jazz(), "POST", &format!("agents/runs/{next}/feedback"), json!({"fact": "Sign off with the company name."}));
+    ok(&mut r, &alex(), "POST", &format!("agents/runs/{next}/feedback"), json!({"fact": "Sign off with the company name."}));
     let third = task(&mut r, "One more");
     let asked = work(&mut r, &third, vec![says("Done.")]);
     let system = asked[0]["system"].as_str().unwrap();
-    assert!(system.contains("Sign off with the company name.") && system.contains("Jazz prefers store credit.") && !system.contains("unless they insist"));
+    assert!(system.contains("Sign off with the company name.") && system.contains("The manager prefers store credit.") && !system.contains("unless they insist"));
 }
 
 #[test]
@@ -395,16 +563,16 @@ fn limits_stop_it() {
     assert_eq!(ended["status"], "stopped");
     assert!(ended["problem"].as_str().unwrap().contains("monthly limit of 3000 tokens"));
     // its manager is told
-    let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE \"user\" = 'jazz' AND title = 'Owner PM could not finish'", params![], |x| x.get(0)).unwrap();
+    let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE \"user\" = 'alex' AND title = 'Owner PM could not finish'", params![], |x| x.get(0)).unwrap();
     assert_eq!(told, 2);
     // a person can stop a run, and a stopped run is not picked up again
     ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"monthly_tokens": 0}));
     let third = task(&mut r, "Stop me");
-    ok(&mut r, &jazz(), "POST", &format!("agents/runs/{third}/stop"), Value::Null);
+    ok(&mut r, &alex(), "POST", &format!("agents/runs/{third}/stop"), Value::Null);
     assert_eq!(agents::claim(&r.app.db).unwrap(), None);
     // a paused employee takes no tasks
     ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"enabled": false}));
-    assert_eq!(call(&mut r, &jazz(), "POST", "agents/employees/pm/runs", json!({"task": "x"})).unwrap_err().1, "paused");
+    assert_eq!(call(&mut r, &alex(), "POST", "agents/employees/pm/runs", json!({"task": "x"})).unwrap_err().1, "paused");
 }
 
 #[test]
@@ -434,19 +602,105 @@ fn a_model_that_cannot_be_reached_fails_the_run_and_a_restart_resumes_it() {
 }
 
 #[test]
+fn retry_hands_over_a_fresh_task_and_keeps_the_failed_run() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let ticket = ok(&mut r, &root(), "POST", "records/Ticket", json!({"title": "Check this ticket"}));
+    let started = ok(&mut r, &alex(), "POST", "agents/employees/pm/runs",
+        json!({"task": "Check this ticket", "entity": "Ticket", "id": ticket["id"]}));
+    let id = started["id"].as_str().unwrap();
+    let path = format!("agents/runs/{id}/retry");
+    assert_eq!(call(&mut r, &alex(), "POST", &path, Value::Null).unwrap_err().0, 409);
+
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(id));
+    agents::prepare(&mut r.app, id).unwrap();
+    agents::record_chat(&mut r.app, id, Err("Provider unavailable".into())).unwrap();
+    let failed = run_of(&mut r, id);
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["can_hand_over_task"], true);
+
+    let unrelated = who("sam", &["manager"]);
+    assert_eq!(call(&mut r, &unrelated, "POST", &path, Value::Null).unwrap_err().0, 404);
+    let key = Actor { key: true, ..root() };
+    assert_eq!(ok(&mut r, &key, "GET", &format!("agents/runs/{id}"), Value::Null)["can_hand_over_task"], false);
+    let error = call(&mut r, &key, "POST", &path, Value::Null).unwrap_err();
+    assert_eq!((error.0, error.1), (403, "screen_only"));
+
+    let admin = root();
+    let (actor, surface) = basewright_core::ctx();
+    basewright_core::set_ctx(&admin.name, "ui");
+    let response = route(&mut r.app, &admin, "POST", &format!("/api/v1/{path}"), "");
+    basewright_core::set_ctx(&actor, &surface);
+    let (status, retried) = response.unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(retried["status"], "queued");
+    let new_id = retried["id"].as_str().unwrap();
+    assert_ne!(new_id, id);
+    let fresh = run_of(&mut r, new_id);
+    for field in ["task", "agent", "entity", "record_id"] {
+        assert_eq!(fresh[field], failed[field], "{field}");
+    }
+    assert_eq!(fresh["status"], "queued");
+    assert_eq!(fresh["requested_by"], admin.name);
+    assert_eq!(fresh["problem"], Value::Null);
+    assert_eq!(fresh["messages"], json!([]));
+    assert_eq!(run_of(&mut r, id), failed);
+    let audit: (String, String) = r.app.db.query_row("SELECT actor, surface FROM _audit WHERE entity = '_agent' AND record_id = 'pm' AND action = ?1",
+        params![format!("hand over task (run {new_id})")], |x| Ok((x.get(0)?, x.get(1)?))).unwrap();
+    assert_eq!(audit, (admin.name, "ui".into()));
+}
+
+#[test]
+fn retry_turns_a_failed_watch_run_into_a_persons_task() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    ok(&mut r, &root(), "POST", "agents/employees/pm/jobs",
+        json!({"kind": "watch", "entity": "Ticket", "event": "created", "task": "Sort the new ticket"}));
+    let ticket = ok(&mut r, &root(), "POST", "records/Ticket", json!({"title": "New"}));
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 1);
+    let id = agents::claim(&r.app.db).unwrap().unwrap();
+    agents::prepare(&mut r.app, &id).unwrap();
+    agents::record_chat(&mut r.app, &id, Err("Provider unavailable".into())).unwrap();
+
+    let retried = ok(&mut r, &alex(), "POST", &format!("agents/runs/{id}/retry"), Value::Null);
+    let fresh = run_of(&mut r, retried["id"].as_str().unwrap());
+    assert_eq!(fresh["origin"], "task");
+    assert_eq!(fresh["job"], Value::Null);
+    assert_eq!(fresh["requested_by"], "alex");
+    assert_eq!(fresh["task"], "Sort the new ticket");
+    assert_eq!(fresh["entity"], "Ticket");
+    assert_eq!(fresh["record_id"], ticket["id"]);
+}
+
+#[test]
+fn failed_chats_cannot_be_retried_and_stay_private() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let chat = ok(&mut r, &alex(), "POST", CHAT, json!({"message": "Personal notes"}));
+    let id = chat["conversation"].as_str().unwrap();
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(id));
+    agents::prepare(&mut r.app, id).unwrap();
+    agents::record_chat(&mut r.app, id, Err("Provider unavailable".into())).unwrap();
+    assert_eq!(run_of(&mut r, id)["status"], "failed");
+    let path = format!("agents/runs/{id}/retry");
+    assert_eq!(call(&mut r, &alex(), "POST", &path, Value::Null).unwrap_err().0, 409);
+    assert_eq!(call(&mut r, &root(), "POST", &path, Value::Null).unwrap_err().0, 404);
+}
+
+#[test]
 fn jobs_wake_it_on_new_records_and_on_a_schedule() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
-    ok(&mut r, &who("mei", &["clerk"]), "POST", "records/Ticket", json!({"title": "Before the job existed"}));
+    ok(&mut r, &who("sam", &["clerk"]), "POST", "records/Ticket", json!({"title": "Before the job existed"}));
     assert_eq!(call(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Nope", "task": "x"})).unwrap_err().1, "unknown_entity");
-    assert_eq!(call(&mut r, &jazz(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Ticket", "task": "x"})).unwrap_err().0, 403);
+    assert_eq!(call(&mut r, &alex(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Ticket", "task": "x"})).unwrap_err().0, 403);
     ok(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Ticket", "event": "created", "task": "Sort this ticket"}));
     ok(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Secret", "event": "created", "task": "Look"}));
     assert_eq!(agents::tick(&mut r.app).unwrap(), 0, "only records made after the job");
-    let id = ok(&mut r, &who("mei", &["clerk"]), "POST", "records/Ticket", json!({"title": "New"}))["id"].as_str().unwrap().to_string();
-    ok(&mut r, &who("mei", &["clerk"]), "PATCH", &format!("records/Ticket/{id}"), json!({"note": "a change is not a new record"}));
+    let id = ok(&mut r, &who("sam", &["clerk"]), "POST", "records/Ticket", json!({"title": "New"}))["id"].as_str().unwrap().to_string();
+    ok(&mut r, &who("sam", &["clerk"]), "PATCH", &format!("records/Ticket/{id}"), json!({"note": "a change is not a new record"}));
     // a record it may not read does not wake it
-    ok(&mut r, &who("mei", &["manager"]), "POST", "records/Secret", json!({"code": "1"}));
+    ok(&mut r, &who("sam", &["manager"]), "POST", "records/Secret", json!({"code": "1"}));
     assert_eq!(agents::tick(&mut r.app).unwrap(), 1);
     assert_eq!(agents::tick(&mut r.app).unwrap(), 0, "once per record");
     let run = agents::claim(&r.app.db).unwrap().unwrap();
@@ -511,13 +765,13 @@ fn a_command_line_run_is_the_employee_only_while_it_runs() {
     let dead: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _agent_tokens", params![], |x| x.get(0)).unwrap();
     assert_eq!(dead, 0);
     // the answer resumes the same session with only the answer
-    let q = ok(&mut r, &jazz(), "GET", "agents/questions", Value::Null)["items"][0]["id"].as_str().unwrap().to_string();
-    ok(&mut r, &jazz(), "POST", &format!("agents/questions/{q}/answer"), json!({"answer": "Open ones only."}));
+    let q = ok(&mut r, &alex(), "GET", "agents/questions", Value::Null)["items"][0]["id"].as_str().unwrap().to_string();
+    ok(&mut r, &alex(), "POST", &format!("agents/questions/{q}/answer"), json!({"answer": "Open ones only."}));
     assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(run.as_str()));
     let Step::Delegate { job, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
     assert_eq!(job["session"], "sess-1");
     let prompt = job["prompt"].as_str().unwrap();
-    assert!(prompt.contains("You asked your manager: Open ones only?") && prompt.contains("jazz answered: Open ones only.") && !prompt.contains("Count the tickets"), "{prompt}");
+    assert!(prompt.contains("You asked your manager: Open ones only?") && prompt.contains("alex answered: Open ones only.") && !prompt.contains("Count the tickets"), "{prompt}");
     agents::record_delegate(&mut r.app, &run, Ok(json!({"text": "Two open tickets.", "session": "sess-1", "usage": {"in": 100, "out": 10}}))).unwrap();
     assert_eq!(run_of(&mut r, &run)["status"], "done");
 }
@@ -560,10 +814,10 @@ fn the_wire_formats_carry_the_conversation() {
     assert!(agent_server::openai_reply(&json!({"choices": [{"message": {"tool_calls": [{"id": "c", "function": {"name": "x", "arguments": "{broken"}}]}}]})).is_err());
 
     let claude = agent_server::parse_claude(r#"{"type":"result","is_error":false,"result":"Done.","session_id":"abc","total_cost_usd":0.12,"usage":{"input_tokens":5,"cache_read_input_tokens":95,"output_tokens":20}}"#).unwrap();
-    assert_eq!(claude, json!({"text": "Done.", "session": "abc", "usage": {"in": 100, "out": 20, "cost": 0.12}}));
+    assert_eq!(claude, json!({"text": "Done.", "session": "abc", "model": null, "usage": {"in": 100, "out": 20, "cost": 0.12}}));
     assert!(agent_server::parse_claude(r#"{"type":"result","is_error":true,"result":"Authentication error"}"#).unwrap_err().contains("Authentication error"));
     let codex = agent_server::parse_codex("{\"type\":\"thread.started\",\"thread_id\":\"t-1\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"i\",\"type\":\"agent_message\",\"text\":\"All sorted.\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":40,\"cached_input_tokens\":10,\"output_tokens\":6}}\n").unwrap();
-    assert_eq!(codex, json!({"text": "All sorted.", "session": "t-1", "usage": {"in": 40, "out": 6}}));
+    assert_eq!(codex, json!({"text": "All sorted.", "session": "t-1", "model": null, "usage": {"in": 40, "out": 6}}));
     assert!(agent_server::parse_codex("{\"type\":\"turn.failed\",\"error\":{\"message\":\"not signed in\"}}").unwrap_err().contains("not signed in"));
     assert_eq!(agent_server::parse_codex("").unwrap_err(), "");
 }
@@ -630,17 +884,17 @@ fn provider_model_lists_are_cached_and_fail_quietly() {
     let provider = "agents/providers/main";
     let path = "agents/providers/main/models";
     ok(&mut r, &root(), "PUT", provider, json!({"kind": "openai", "base_url": format!("{base}/v1"), "model": "m", "api_key": "sk-old"}));
-    let models = json!({"models": [{"id": "a", "label": "a"}], "source": "provider", "default": "m"});
+    let models = json!({"models": [{"id": "a", "label": "a"}], "source": "provider", "default": "m", "supports_effort": true});
     for _ in 0..2 {
         assert_eq!(ok(&mut r, &root(), "GET", path, Value::Null), models);
     }
     assert_eq!(seen.lock().unwrap().len(), 1);
     ok(&mut r, &root(), "PUT", provider, json!({"api_key": "sk-new"}));
     let missing = ok(&mut r, &root(), "GET", path, Value::Null);
-    assert_eq!(missing, json!({"models": [], "source": "none", "default": "m", "error": "The provider has no model list endpoint."}));
+    assert_eq!(missing, json!({"models": [], "source": "none", "default": "m", "supports_effort": true, "error": "The provider has no model list endpoint."}));
     assert!(!missing.to_string().contains("sk-new"));
     ok(&mut r, &root(), "PUT", provider, json!({}));
-    assert_eq!(ok(&mut r, &root(), "GET", path, Value::Null), json!({"models": [], "source": "none", "default": "m", "error": "The provider returned an invalid model list."}));
+    assert_eq!(ok(&mut r, &root(), "GET", path, Value::Null), json!({"models": [], "source": "none", "default": "m", "supports_effort": true, "error": "The provider returned an invalid model list."}));
     ok(&mut r, &root(), "DELETE", provider, Value::Null);
     assert_eq!(call(&mut r, &root(), "GET", path, Value::Null).unwrap_err().0, 404);
     let seen = seen.lock().unwrap();
@@ -660,7 +914,7 @@ fn anthropic_model_requests_send_the_cursor_and_scrub_echoed_keys() {
     ]);
     ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"base_url": base, "model": "first", "api_key": "sk-test-123"}));
     let models = ok(&mut r, &root(), "GET", "agents/providers/main/models", Value::Null);
-    assert_eq!(models, json!({"models": [{"id": "first", "label": "First ([key])"}, {"id": "second", "label": "second"}], "source": "provider", "default": "first"}));
+    assert_eq!(models, json!({"models": [{"id": "first", "label": "First ([key])"}, {"id": "second", "label": "second"}], "source": "provider", "default": "first", "supports_effort": true}));
     let seen = seen.lock().unwrap();
     assert_eq!(seen.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["/v1/models", "/v1/models?after_id=first"]);
     for (_, headers, _) in seen.iter() {
@@ -684,7 +938,7 @@ fn the_runner_works_a_task_against_each_kind_of_api() {
     // the stand-ins are on this machine, so plain http is accepted
     ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"mode": "api", "kind": "anthropic", "model": "claude-opus-5-5", "base_url": anthropic, "api_key": "sk-test-123"}));
     ok(&mut r, &root(), "PUT", "agents/providers/other", json!({"mode": "api", "kind": "openai", "model": "gpt-x", "base_url": openai, "api_key": "sk-other-456"}));
-    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"title": "Owner PM", "manager": "jazz", "provider": "main", "roles": ["clerk"]}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"title": "Owner PM", "manager": "alex", "provider": "main", "roles": ["clerk"]}));
     let first = task(&mut r, "Open a ticket");
     assert_eq!(r.mgr.work(&mut r.app, None).unwrap(), 1);
     assert_eq!(run_of(&mut r, &first)["result"], "Opened it.");
@@ -799,7 +1053,7 @@ echo '{"type":"result","result":"ok","modelUsage":{"claude-test-1":{"outputToken
 
     ok(&mut r, &root(), "PUT", provider, json!({"mode": "claude_code", "api_key": "sk-check-123"}));
     assert_eq!(default(&mut r), Value::Null);
-    assert_eq!(call(&mut r, &jazz(), "POST", check, Value::Null).unwrap_err().0, 403);
+    assert_eq!(call(&mut r, &alex(), "POST", check, Value::Null).unwrap_err().0, 403);
     assert!(!file("calls").exists());
     let checked = ok(&mut r, &root(), "POST", check, Value::Null);
     assert_eq!(checked["ok"], true);
@@ -895,7 +1149,7 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     r.mgr.set_command("claude_code", &claude);
     r.mgr.set_command("codex", &codex);
     ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"mode": "claude_code", "model": "opus"}));
-    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"title": "Owner PM", "manager": "jazz", "provider": "main", "roles": ["clerk"], "max_steps": 7}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"title": "Owner PM", "manager": "alex", "provider": "main", "roles": ["clerk"], "max_steps": 7, "effort": "medium"}));
     let first = task(&mut r, "Count the tickets");
     r.mgr.work(&mut r.app, None).unwrap();
     let done = run_of(&mut r, &first);
@@ -910,6 +1164,7 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     assert_eq!(after("--setting-sources"), "");
     assert_eq!(after("--settings"), r#"{"disableAllHooks":true}"#);
     assert_eq!(after("--max-turns"), "7");
+    assert_eq!(after("--effort"), "medium");
     assert!(lines.contains(&"--disable-slash-commands") && lines.contains(&"--no-chrome"));
     assert!(!lines.contains(&"--no-session-persistence") && !lines.contains(&"--resume"));
     assert!(read(after("--system-prompt-file").to_string()).contains("Owner PM"));
@@ -932,15 +1187,15 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     assert_eq!(providers["providers"][0]["cli_sign_in"], json!({"kind": "server_claude_code"}));
 
     let chat = "agents/employees/pm/chat";
-    ok(&mut r, &jazz(), "POST", chat, json!({"message": "Hello Claude"}));
+    ok(&mut r, &alex(), "POST", chat, json!({"message": "Hello Claude"}));
     r.mgr.work(&mut r.app, None).unwrap();
-    ok(&mut r, &jazz(), "POST", chat, json!({"message": "Continue with Claude"}));
+    ok(&mut r, &alex(), "POST", chat, json!({"message": "Continue with Claude"}));
     r.mgr.work(&mut r.app, None).unwrap();
     assert!(read(format!("{claude}.args")).ends_with("--resume\ns-9\n"));
     assert_eq!(read(format!("{claude}.stdin")), "Continue with Claude");
 
     ok(&mut r, &root(), "PUT", "agents/providers/cx", json!({"mode": "codex", "api_key": "sk-codex-1"}));
-    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"provider": "cx"}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"provider": "cx", "effort": "high"}));
     let second = task(&mut r, "Count again");
     r.mgr.work(&mut r.app, None).unwrap();
     let done = run_of(&mut r, &second);
@@ -954,6 +1209,7 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
         "mcp_servers.basewright.required=true",
         r#"web_search="disabled""#,
         "project_doc_max_bytes=0",
+        "model_reasoning_effort=high",
     ] {
         assert!(lines.windows(2).any(|pair| pair == ["-c", config]), "{args}");
     }
@@ -977,9 +1233,9 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     let stdin = read(format!("{codex}.stdin"));
     assert!(stdin.contains("Owner PM") && stdin.ends_with("# Your task\n\nCount again"));
 
-    ok(&mut r, &jazz(), "POST", chat, json!({"message": "Hello Codex", "new": true}));
+    ok(&mut r, &alex(), "POST", chat, json!({"message": "Hello Codex", "new": true}));
     r.mgr.work(&mut r.app, None).unwrap();
-    ok(&mut r, &jazz(), "POST", chat, json!({"message": "Continue with Codex"}));
+    ok(&mut r, &alex(), "POST", chat, json!({"message": "Continue with Codex"}));
     r.mgr.work(&mut r.app, None).unwrap();
     let args = read(format!("{codex}.args"));
     assert!(args.contains("\nexec\n--ignore-user-config\n--ignore-rules\n--sandbox\nread-only\nresume\nth-1\n--json\n"), "{args}");
@@ -1031,7 +1287,7 @@ echo '{"type":"result","result":"Hello.","session_id":"s-1"}'
     r.mgr.set_local_url("http://127.0.0.1:8765");
     hire(&mut r, "claude_code", json!({}));
 
-    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Hello"}));
+    let chat = ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Hello"}));
     let run = chat["run"].as_str().unwrap();
     let dir = agent_server::run_dir(&r.mgr, run);
     assert!(dir.is_relative());
@@ -1053,46 +1309,53 @@ echo '{"type":"result","result":"Hello.","session_id":"s-1"}'
 #[test]
 fn a_manager_chats_with_an_employee_and_teaches_it() {
     let mut r = rig();
+    basewright_core::set_time(Some(basewright_core::unix_millis()));
     hire(&mut r, "api", json!({}));
     // the first message starts a conversation; the employee is told it is a chat with its manager
-    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "How many tickets are open?"}));
+    let chat = ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "How many tickets are open?"}));
     let run = chat["run"].as_str().unwrap().to_string();
     assert_eq!((chat["status"].as_str(), chat["messages"][0]["text"].as_str()), (Some("queued"), Some("How many tickets are open?")));
+    assert_eq!(chat["messages"][0]["at"], basewright_core::now());
     let asked = work(&mut r, &run, vec![calls("list_records", json!({"entity": "Ticket"})), says("None are open.")]);
-    assert!(asked[0]["system"].as_str().unwrap().contains("This is a chat with jazz"));
+    assert!(asked[0]["system"].as_str().unwrap().contains("This is a chat with alex"));
     assert_eq!(asked[0]["messages"].as_array().unwrap().len(), 1, "what the person said is the first message, once");
     // a second message while it replies is refused; after the reply it continues the same conversation
-    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    let chat = ok(&mut r, &alex(), "GET", "agents/employees/pm/chat", Value::Null);
     assert_eq!((chat["status"].as_str(), chat["messages"][1]["text"].as_str()), (Some("done"), Some("None are open.")));
-    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Always call them cases, not tickets."}));
+    assert_eq!(chat["messages"][1]["at"], basewright_core::now());
+    let chat = ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Always call them cases, not tickets."}));
     assert_eq!((chat["run"].as_str(), chat["status"].as_str()), (Some(run.as_str()), Some("queued")));
-    let busy = call(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Hello?"})).unwrap_err();
+    let busy = call(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Hello?"})).unwrap_err();
     assert_eq!(busy.1, "busy");
     // teaching: it saves what it was told, and the same instructions and history go back to the model
     let again = work(&mut r, &run, vec![calls("remember", json!({"subject": "Wording", "fact": "Call tickets cases."})), says("Saved: I will call them cases.")]);
     assert_eq!(again[0]["system"], asked[0]["system"], "the instructions are written once");
     assert_eq!(again[0]["messages"].as_array().unwrap().last().unwrap()["text"], "Always call them cases, not tickets.");
-    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    for messages in [&again[0]["messages"], &agent_server::anthropic_body(&again[0])["messages"], &agent_server::openai_body(&again[0])["messages"]] {
+        assert!(messages.as_array().unwrap().iter().all(|m| m.get("at").is_none()));
+    }
+    let chat = ok(&mut r, &alex(), "GET", "agents/employees/pm/chat", Value::Null);
     assert_eq!(chat["messages"].as_array().unwrap().len(), 4);
     assert_eq!(chat["memory"][0]["fact"], "Call tickets cases.");
     // the step limit counts one reply, not the whole conversation
     assert_eq!(run_of(&mut r, &run)["steps"], 2);
     // a question in a chat is answered by what the person says next
-    ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Close the old ones."}));
+    ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Close the old ones."}));
     work(&mut r, &run, vec![calls("ask_manager", json!({"question": "Older than a month?"}))]);
-    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    let chat = ok(&mut r, &alex(), "GET", "agents/employees/pm/chat", Value::Null);
     assert_eq!((chat["status"].as_str(), chat["questions"][0]["question"].as_str()), (Some("waiting"), Some("Older than a month?")));
-    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Yes."}));
+    let chat = ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Yes."}));
     assert_eq!((chat["status"].as_str(), chat["questions"].as_array().unwrap().len()), (Some("queued"), 0));
+    assert_eq!(chat["messages"].as_array().unwrap().last().unwrap(), &json!({"role": "user", "text": "Yes.", "at": basewright_core::now(), "turn": chat["turn"]}));
     let resumed = work(&mut r, &run, vec![says("Nothing was older than a month.")]);
-    assert!(resumed[0]["messages"].to_string().contains("jazz answered: Yes."));
+    assert!(resumed[0]["messages"].to_string().contains("alex answered: Yes."));
     // a finished chat reply is not announced like a handed-over task
     let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE title LIKE '%finished a task%'", params![], |x| x.get(0)).unwrap();
     assert_eq!(told, 0);
     // each person has their own conversation, a key has none, and a new one starts on request
     let other = ok(&mut r, &root(), "GET", "agents/employees/pm/chat", Value::Null);
     assert!(other["run"].is_null());
-    let fresh = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "New topic", "new": true}));
+    let fresh = ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "New topic", "new": true}));
     assert_ne!(fresh["run"].as_str(), Some(run.as_str()));
     assert_eq!(fresh["messages"].as_array().unwrap().len(), 1);
 }
@@ -1101,41 +1364,216 @@ fn a_manager_chats_with_an_employee_and_teaches_it() {
 fn a_chat_with_a_command_line_employee_continues_its_session() {
     let mut r = rig();
     hire(&mut r, "claude_code", json!({}));
-    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Hello"}));
+    let chat = ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Hello"}));
     let run = chat["run"].as_str().unwrap().to_string();
     agents::claim(&r.app.db).unwrap();
     let Step::Delegate { job, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!("a command-line provider gets the message") };
-    assert!(job["prompt"] == "Hello" && job["session"].is_null() && job["system"].as_str().unwrap().contains("This is a chat with jazz"));
+    assert!(job["prompt"] == "Hello" && job["session"].is_null() && job["system"].as_str().unwrap().contains("This is a chat with alex"));
     agents::record_delegate(&mut r.app, &run, Ok(json!({"text": "Hi.", "session": "sess-7", "usage": {"in": 5, "out": 1}}))).unwrap();
-    ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Use short replies."}));
+    ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Use short replies."}));
     agents::claim(&r.app.db).unwrap();
     let Step::Delegate { job, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
     assert_eq!((job["prompt"].as_str(), job["session"].as_str()), (Some("Use short replies."), Some("sess-7")));
     agents::record_delegate(&mut r.app, &run, Ok(json!({"text": "OK.", "session": "sess-7", "usage": {"in": 5, "out": 1}}))).unwrap();
-    let chat = ok(&mut r, &jazz(), "GET", "agents/employees/pm/chat", Value::Null);
+    let chat = ok(&mut r, &alex(), "GET", "agents/employees/pm/chat", Value::Null);
     let said: Vec<&str> = chat["messages"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap()).collect();
     assert_eq!(said, ["Hello", "Hi.", "Use short replies.", "OK."]);
+    assert!(chat["messages"].as_array().unwrap().iter().all(|m| m["at"].as_str().is_some()));
+}
+
+const CHAT: &str = "agents/employees/pm/chat";
+const CHATS: &str = "agents/employees/pm/chats";
+
+#[test]
+fn chat_history_reopens_a_conversation_with_its_original_session() {
+    let mut r = rig();
+    hire(&mut r, "claude_code", json!({}));
+    let person = alex();
+    let start = basewright_core::unix_millis();
+    basewright_core::set_time(Some(start));
+    let first = ok(&mut r, &person, "POST", CHAT, json!({"message": "First conversation"}));
+    let first_id = first["conversation"].as_str().unwrap();
+    assert_eq!(first["run"], first_id);
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(first_id));
+    agents::record_delegate(&mut r.app, first_id, Ok(json!({"text": "First reply", "session": "first-session"}))).unwrap();
+    basewright_core::set_time(Some(start + 1000));
+    let second = ok(&mut r, &person, "POST", CHAT, json!({"message": "Second conversation", "new": true}));
+    let second_id = second["conversation"].as_str().unwrap();
+    assert_ne!(first_id, second_id);
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(second_id));
+    agents::record_delegate(&mut r.app, second_id, Ok(json!({"text": "Second reply", "session": "second-session"}))).unwrap();
+
+    let list = ok(&mut r, &person, "GET", CHATS, Value::Null);
+    assert_eq!(list["items"][0]["id"], second_id);
+    assert_eq!(list["items"][1], json!({"id": first_id, "title": "First conversation", "created_at": basewright_core::iso(start),
+        "updated_at": basewright_core::iso(start), "status": "done", "messages": 2}));
+    assert_eq!(ok(&mut r, &person, "GET", CHAT, Value::Null)["conversation"], second_id);
+    let reopened = ok(&mut r, &person, "GET", &format!("{CHAT}?conversation={first_id}"), Value::Null);
+    assert_eq!(reopened["title"], "First conversation");
+    assert_eq!(reopened["messages"][1]["text"], "First reply");
+
+    basewright_core::set_time(Some(start + 2000));
+    let continued = ok(&mut r, &person, "POST", CHAT, json!({"message": "Continue here", "conversation": first_id}));
+    assert_eq!(continued["conversation"], first_id);
+    assert_eq!(continued["status"], "queued");
+    let list = ok(&mut r, &person, "GET", CHATS, Value::Null);
+    assert_eq!(list["items"][0]["id"], first_id);
+    assert_eq!(list["items"][0]["updated_at"], basewright_core::now());
+    assert_eq!(list["items"][1]["id"], second_id);
+    assert_eq!(ok(&mut r, &person, "GET", CHAT, Value::Null)["conversation"], first_id);
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(first_id));
+    let Step::Delegate { job, .. } = agents::prepare(&mut r.app, first_id).unwrap() else { panic!("expected a delegated reply") };
+    assert_eq!(job["prompt"], "Continue here");
+    assert_eq!(job["session"], "first-session");
 }
 
 #[test]
-fn in_a_chat_an_employee_sets_up_its_own_jobs_and_skills() {
+fn chat_history_includes_rows_from_before_conversations_had_titles() {
+    let mut r = rig();
+    basewright_core::set_time(Some(basewright_core::unix_millis()));
+    hire(&mut r, "api", json!({}));
+    r.app.db.execute_batch("ALTER TABLE _agent_runs DROP COLUMN title; ALTER TABLE _agent_runs DROP COLUMN active; ALTER TABLE _agent_runs DROP COLUMN hidden_at;").unwrap();
+    let first = "é".repeat(90);
+    let transcript = json!([{"role": "user", "text": first}, {"role": "assistant", "text": "A reply from before timestamps"}]);
+    let created = basewright_core::unix_millis() - 1000;
+    r.app.db.execute("INSERT INTO _agent_runs (id,agent,origin,task,status,provider,mode,model,transcript,log,created,created_at,requested_by)
+        VALUES ('old-chat','pm','chat',?1,'done','main','api','model',?2,'[]',?3,?4,'alex')",
+        params![first, transcript.to_string(), created as i64, basewright_core::iso(created)]).unwrap();
+    basewright_core::ensure_tables(&r.app.db, &r.app.contract).unwrap();
+    let list = ok(&mut r, &alex(), "GET", CHATS, Value::Null);
+    assert_eq!(list["items"][0], json!({"id": "old-chat", "title": "é".repeat(80), "created_at": basewright_core::iso(created),
+        "updated_at": basewright_core::iso(created), "status": "done", "messages": 2}));
+    let chat = ok(&mut r, &alex(), "POST", CHAT, json!({"conversation": "old-chat", "message": "Pick this back up"}));
+    assert_eq!(chat["conversation"], "old-chat");
+    assert_eq!(chat["status"], "queued");
+    assert_eq!(chat["messages"][0], transcript[0]);
+    assert_eq!(chat["messages"][2]["at"], basewright_core::now());
+}
+
+#[test]
+fn chat_history_is_private_to_its_person_and_employee() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let chat = ok(&mut r, &alex(), "POST", CHAT, json!({"message": "Personal notes"}));
+    let id = chat["conversation"].as_str().unwrap();
+    let by_id = format!("{CHAT}?conversation={id}");
+    let item = format!("{CHATS}/{id}");
+    let admin = root();
+    for (method, path, body) in [
+        ("GET", by_id.as_str(), Value::Null),
+        ("POST", CHAT, json!({"conversation": id, "message": "Continue"})),
+        ("PATCH", &item, json!({"title": "New title"})),
+        ("DELETE", &item, Value::Null),
+    ] {
+        let error = call(&mut r, &admin, method, path, body).unwrap_err();
+        assert_eq!(error, (404, "not_found", "No such conversation".into(), None));
+    }
+    for (path, key) in [(CHATS, "items"), ("agents/runs", "items"), ("agents/employees/pm", "runs")] {
+        assert_eq!(ok(&mut r, &admin, "GET", path, Value::Null)[key], json!([]));
+    }
+    assert_eq!(call(&mut r, &admin, "GET", &format!("agents/runs/{id}"), Value::Null).unwrap_err().0, 404);
+    assert_eq!(ok(&mut r, &alex(), "GET", "agents/runs", Value::Null)["items"][0]["id"], id);
+    assert_eq!(run_of(&mut r, id)["messages"][0]["text"], "Personal notes");
+
+    let key = Actor { key: true, name: "alex".into(), ..root() };
+    assert_eq!(ok(&mut r, &key, "GET", CHATS, Value::Null)["items"], json!([]));
+    assert_eq!(ok(&mut r, &key, "GET", "agents/runs", Value::Null)["items"], json!([]));
+    assert_eq!(call(&mut r, &key, "GET", &by_id, Value::Null).unwrap_err().0, 404);
+    assert_eq!(call(&mut r, &key, "GET", &format!("agents/runs/{id}"), Value::Null).unwrap_err().0, 404);
+    for (method, path, body) in [
+        ("POST", CHAT, json!({"conversation": id, "message": "Continue"})),
+        ("PATCH", &item, json!({"title": "New title"})),
+        ("DELETE", &item, Value::Null),
+    ] {
+        let user_key = Actor { key: true, ..alex() };
+        for api_key in [&key, &user_key] {
+            let error = call(&mut r, api_key, method, path, body.clone()).unwrap_err();
+            assert_eq!((error.0, error.1), (403, "screen_only"));
+        }
+    }
+    ok(&mut r, &admin, "PUT", "agents/employees/other", json!({"manager": "alex", "provider": "main", "roles": ["clerk"]}));
+    let error = call(&mut r, &alex(), "GET", &format!("agents/employees/other/chat?conversation={id}"), Value::Null).unwrap_err();
+    assert_eq!(error, (404, "not_found", "No such conversation".into(), None));
+
+    let run_path = format!("agents/runs/{id}");
+    for (action, body) in [("stop", Value::Null), ("feedback", json!({"fact": "Leave a note"}))] {
+        let path = format!("{run_path}/{action}");
+        for outsider in [&admin, &key] {
+            assert_eq!(call(&mut r, outsider, "POST", &path, body.clone()).unwrap_err().0, 404);
+        }
+    }
+    ok(&mut r, &alex(), "POST", &format!("{run_path}/stop"), Value::Null);
+
+    let chat = ok(&mut r, &admin, "POST", CHAT, json!({"message": "Private request"}));
+    let id = chat["conversation"].as_str().unwrap();
+    work(&mut r, id, vec![calls("ask_manager", json!({"question": "Continue with the private request?"}))]);
+    let questions = ok(&mut r, &admin, "GET", "agents/questions", Value::Null);
+    let question = questions["items"][0]["id"].as_str().unwrap();
+    assert_eq!(questions["items"][0]["run"], id);
+    assert_eq!(ok(&mut r, &alex(), "GET", "agents/questions?all=1", Value::Null)["items"], json!([]));
+    assert_eq!(ok(&mut r, &alex(), "GET", "agents/employees/pm", Value::Null)["waiting"], 0);
+    assert_eq!(call(&mut r, &alex(), "POST", &format!("agents/questions/{question}/answer"), json!({"answer": "Yes"})).unwrap_err().0, 404);
+    let notification_user: String = r.app.db.query_row("SELECT \"user\" FROM _notifications WHERE body = ?1",
+        params!["Continue with the private request?"], |row| row.get(0)).unwrap();
+    assert_eq!(notification_user, admin.name);
+}
+
+#[test]
+fn a_chat_can_be_renamed_and_hidden_without_losing_usage() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let chat = ok(&mut r, &alex(), "POST", CHAT, json!({"message": "First message"}));
+    let id = chat["conversation"].as_str().unwrap();
+    let item = format!("{CHATS}/{id}");
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(id));
+    let error = call(&mut r, &alex(), "DELETE", &item, Value::Null).unwrap_err();
+    assert_eq!((error.0, error.1), (409, "busy"));
+    agents::record_chat(&mut r.app, id, Err("Connection closed".into())).unwrap();
+    let retried = ok(&mut r, &alex(), "POST", CHAT, json!({"conversation": id, "message": "First message"}));
+    assert_eq!(retried["conversation"], id);
+    assert_eq!(retried["status"], "queued");
+    assert!(retried["problem"].is_null());
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(id));
+    agents::record_chat(&mut r.app, id, Ok(says("A reply"))).unwrap();
+    let renamed = ok(&mut r, &alex(), "PATCH", &item, json!({"title": "  A new title  "}));
+    assert_eq!(renamed["items"][0]["title"], "A new title");
+    assert_eq!(ok(&mut r, &alex(), "GET", CHAT, Value::Null)["title"], "A new title");
+    let too_long = call(&mut r, &alex(), "PATCH", &item, json!({"title": "x".repeat(121)})).unwrap_err();
+    assert_eq!((too_long.0, too_long.1), (422, "too_long"));
+    let reset = ok(&mut r, &alex(), "PATCH", &item, json!({"title": "  "}));
+    assert_eq!(reset["items"][0]["title"], "First message");
+    let month = ok(&mut r, &alex(), "GET", "agents/employees/pm", Value::Null)["month"].clone();
+    assert_eq!(month["tokens"], 1100);
+    assert!(month["cost"].as_f64().unwrap() > 0.0);
+    assert_eq!(ok(&mut r, &alex(), "DELETE", &item, Value::Null)["items"], json!([]));
+    assert!(ok(&mut r, &alex(), "GET", CHAT, Value::Null)["conversation"].is_null());
+    assert_eq!(call(&mut r, &alex(), "GET", &format!("{CHAT}?conversation={id}"), Value::Null).unwrap_err().0, 404);
+    assert_eq!(ok(&mut r, &alex(), "GET", "agents/employees/pm", Value::Null)["month"], month);
+    assert_eq!(run_of(&mut r, id)["status"], "done");
+    for action in [format!("rename chat (run {id})"), format!("remove chat from list (run {id})")] {
+        assert!(r.app.db.query_row("SELECT 1 FROM _audit WHERE entity = '_agent' AND record_id = 'pm' AND action = ?1 LIMIT 1", params![action], |_| Ok(())).is_ok());
+    }
+}
+
+#[test]
+fn in_a_chat_an_employee_proposes_jobs_and_saves_its_own_skills() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
     ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug": "house-style", "summary": "How we write", "steps": "Short sentences."}));
-    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Greet every new ticket."}));
+    let chat = ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Greet every new ticket."}));
     let run = chat["run"].as_str().unwrap().to_string();
     let asked = work(&mut r, &run, vec![
         calls("save_skill", json!({"name": "greeting", "description": "How to greet a new ticket", "body": "Thank the customer and say when we will reply."})),
         calls("save_skill", json!({"name": "house-style", "description": "Mine now", "body": "Anything."})),
-        calls("save_job", json!({"kind": "watch", "entity": "Ticket", "event": "created", "title": "Greet", "task": "Load the greeting skill and greet the ticket."})),
-        calls("save_job", json!({"kind": "watch", "entity": "Nothing", "task": "x"})),
+        calls("propose_job", json!({"kind": "watch", "entity": "Ticket", "event": "added", "title": "Greet", "task": "Load the greeting skill and greet the ticket."})),
+        calls("propose_job", json!({"kind": "watch", "entity": "Nothing", "task": "x"})),
         calls("list_jobs", json!({})),
         calls("save_skill", json!({"name": "bad name", "description": "d", "body": "b"})),
         says("Set up: a greeting skill and a job on every new ticket."),
     ]);
     // the job and skill tools are offered in a chat, and the instructions say to ask first
     let offered = asked[0]["tools"].to_string();
-    assert!(["list_jobs", "save_job", "remove_job", "save_skill"].iter().all(|t| offered.contains(t)), "{offered}");
+    assert!(["list_jobs", "propose_job", "remove_job", "save_skill"].iter().all(|t| offered.contains(t)), "{offered}");
     assert!(asked[0]["system"].as_str().unwrap().contains("wait for their yes"));
     // the skill is its own and on its list; a skill someone else wrote is left alone
     let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
@@ -1147,16 +1585,19 @@ fn in_a_chat_an_employee_sets_up_its_own_jobs_and_skills() {
     let wrote: String = r.app.db.query_row("SELECT actor FROM _audit WHERE entity = 'AgentSkill' AND record_id = ?1 AND action = 'create'", params![by("greeting")["id"].as_str()], |x| x.get(0)).unwrap();
     assert_eq!(wrote, "pm");
     assert!(asked[2]["messages"].to_string().contains("is not yours"));
-    // one job was saved, the one on an entity the app has; the model was told why the other failed
-    let jobs = detail["jobs"].as_array().unwrap();
-    assert_eq!((jobs.len(), jobs[0]["title"].as_str(), jobs[0]["entity"].as_str()), (1, Some("Greet"), Some("Ticket")));
+    assert_eq!(detail["jobs"], json!([]));
+    let chat = ok(&mut r, &alex(), "GET", CHAT, Value::Null);
+    let cards = chat["job_proposals"].as_array().unwrap();
+    assert_eq!(cards.len(), 1);
+    let card = &cards[0];
+    assert_eq!((card["proposal"]["title"].as_str(), card["proposal"]["entity"].as_str()), (Some("Greet"), Some("Ticket")));
+    let job = ok(&mut r, &root(), "POST", "agents/employees/pm/jobs", card["proposal"].clone());
     assert!(asked[4]["messages"].to_string().contains("Pick one of the app's entities"));
     assert!(asked[6]["messages"].to_string().contains("Skill name: use 1-64 letters, numbers, - _ or . (no spaces)"));
-    // it can change and remove its own job in the same chat
-    let id = jobs[0]["id"].as_str().unwrap().to_string();
-    ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Only greet changed tickets, then drop the job."}));
+    // The existing removal tool still operates on the employee’s own jobs.
+    let id = job["id"].as_str().unwrap();
+    ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Drop the greeting job."}));
     work(&mut r, &run, vec![
-        calls("save_job", json!({"id": id, "kind": "watch", "entity": "Ticket", "event": "changed", "task": "Greet."})),
         calls("remove_job", json!({"id": id})),
         calls("remove_job", json!({"id": "nope"})),
         says("Done."),
@@ -1165,11 +1606,321 @@ fn in_a_chat_an_employee_sets_up_its_own_jobs_and_skills() {
     assert_eq!(detail["jobs"].as_array().unwrap().len(), 0);
     // outside a chat the tools are neither offered nor usable
     let t = task(&mut r, "Tidy up.");
-    let asked = work(&mut r, &t, vec![calls("save_job", json!({"kind": "schedule", "every_minutes": 5, "task": "Loop."})), calls("save_skill", json!({"name": "sneaky", "description": "d", "body": "b"})), says("Could not.")]);
-    assert!(!asked[0]["tools"].to_string().contains("save_job"));
+    let asked = work(&mut r, &t, vec![calls("propose_job", json!({"kind": "schedule", "every_minutes": 5, "task": "Loop."})), calls("save_skill", json!({"name": "sneaky", "description": "d", "body": "b"})), says("Could not.")]);
+    assert!(!asked[0]["tools"].to_string().contains("propose_job"));
     assert!(asked[1]["messages"].to_string().contains("works only in a chat with your manager"));
     let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
     assert_eq!((detail["jobs"].as_array().unwrap().len(), &detail["skills"]), (0, &json!(["greeting"])));
+}
+
+fn proposal_action(card: &Value, verb: &str) -> String {
+    format!("agents/job-proposals/{}/{verb}", card["id"].as_str().unwrap())
+}
+
+#[test]
+fn job_proposals_require_the_chat_owner_with_job_permissions() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({"tools": []}));
+    let job = json!({"kind": "schedule", "every_minutes": 30, "title": "Triage", "task": "Review open tickets."});
+    let chat = ok(&mut r, &alex(), "POST", CHAT, json!({"message": "Review tickets every half hour."}));
+    let id = chat["conversation"].as_str().unwrap();
+    work(&mut r, id, vec![calls("propose_job", job.clone()), says("The job is ready to review.")]);
+    let chat = ok(&mut r, &alex(), "GET", CHAT, Value::Null);
+    let card = &chat["job_proposals"][0];
+    assert_eq!(card["status"], "open");
+    assert!(card.get("actions").is_none());
+    assert_eq!(call(&mut r, &alex(), "POST", &proposal_action(card, "apply"), json!({})).unwrap_err().0, 403);
+    assert_eq!(call(&mut r, &root(), "POST", &proposal_action(card, "apply"), json!({})).unwrap_err().0, 404);
+    assert_eq!(ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null)["jobs"], json!([]));
+
+    let chat = ok(&mut r, &root(), "POST", CHAT, json!({"message": "Review tickets every half hour."}));
+    let id = chat["conversation"].as_str().unwrap();
+    work(&mut r, id, vec![calls("propose_job", job), says("The job is ready to review.")]);
+    let chat = ok(&mut r, &root(), "GET", CHAT, Value::Null);
+    let card = &chat["job_proposals"][0];
+    assert_eq!(card["changes"], json!([]));
+    assert_eq!(card["actions"], json!(["apply", "edit", "dismiss"]));
+    let apply = proposal_action(card, "apply");
+    let applied = ok(&mut r, &root(), "POST", &apply, json!({"every_minutes": 45, "enabled": false}));
+    assert_eq!(applied["status"], "applied");
+    assert_eq!(applied["decided_by"], root().name);
+    assert!(applied["applied_job"].is_string());
+    let error = call(&mut r, &root(), "POST", &apply, json!({})).unwrap_err();
+    assert_eq!((error.0, error.1), (409, "job_proposal_decided"));
+    let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
+    assert_eq!(detail["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["jobs"][0]["every_minutes"], 45);
+    assert_eq!(detail["jobs"][0]["enabled"], false);
+}
+
+#[test]
+fn job_proposal_changes_only_list_changed_fields_and_stale_updates_are_refused() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let path = "agents/employees/pm/jobs";
+    let definition = json!({"kind": "watch", "entity": "Ticket", "event": "added", "title": "Triage", "task": "Check the ticket."});
+    let job = ok(&mut r, &root(), "POST", path, definition.clone())["id"].as_str().unwrap().to_string();
+    let chat = ok(&mut r, &root(), "POST", CHAT, json!({"message": "Run triage on changed tickets."}));
+    let id = chat["conversation"].as_str().unwrap();
+    work(&mut r, id, vec![calls("propose_job", json!({"job": job, "event": "changed"})), says("The update is ready.")]);
+    let chat = ok(&mut r, &root(), "GET", CHAT, Value::Null);
+    let card = &chat["job_proposals"][0];
+    assert_eq!(card["changes"], json!([{"field": "event", "before": "created", "after": "changed"}]));
+    assert_eq!(card["proposal"]["task"], definition["task"]);
+    let mut edited = definition.clone();
+    edited["title"] = json!("Renamed elsewhere");
+    ok(&mut r, &root(), "PUT", &format!("{path}/{job}"), edited);
+    let apply = proposal_action(card, "apply");
+    let stale = call(&mut r, &root(), "POST", &apply, json!({})).unwrap_err();
+    assert_eq!((stale.0, stale.1), (409, "stale_job_proposal"));
+    let chat = ok(&mut r, &root(), "GET", CHAT, Value::Null);
+    assert_eq!(chat["job_proposals"][0]["actions"], json!(["refresh", "dismiss"]));
+    assert_eq!(chat["job_proposals"][0]["status"], "stale");
+    let dismissed = ok(&mut r, &root(), "POST", &proposal_action(card, "dismiss"), json!({}));
+    assert_eq!(dismissed["status"], "dismissed");
+    assert_eq!(dismissed["decided_by"], root().name);
+    let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
+    assert_eq!(detail["jobs"][0]["event"], "created");
+    assert_eq!(detail["jobs"][0]["title"], "Renamed elsewhere");
+
+    ok(&mut r, &root(), "POST", CHAT, json!({"message": "Propose the update again."}));
+    work(&mut r, id, vec![calls("propose_job", json!({"job": job, "event": "changed"})), says("Updated proposal.")]);
+    let chat = ok(&mut r, &root(), "GET", CHAT, Value::Null);
+    let card = chat["job_proposals"].as_array().unwrap().iter().find(|p| p["status"] == "open").unwrap();
+    assert_eq!(card["proposal"]["title"], "Renamed elsewhere");
+    let applied = ok(&mut r, &root(), "POST", &proposal_action(card, "apply"), json!({}));
+    assert_eq!(applied["applied_job"], job);
+    let detail = ok(&mut r, &root(), "GET", "agents/employees/pm", Value::Null);
+    assert_eq!(detail["jobs"][0]["event"], "changed");
+}
+
+#[test]
+fn effort_and_provider_reported_models_belong_to_each_reply() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({"effort": "medium"}));
+    let providers = ok(&mut r, &root(), "GET", "agents", Value::Null);
+    assert_eq!(providers["providers"][0]["supports_effort"], true);
+    for bad in [json!("maximum"), json!(42), json!(false)] {
+        let e = call(&mut r, &root(), "PUT", "agents/employees/pm", json!({"effort": bad})).unwrap_err();
+        assert_eq!((e.0, e.1), (422, "invalid_effort"));
+        let e = call(&mut r, &alex(), "POST", CHAT, json!({"message": "Try it.", "effort": bad})).unwrap_err();
+        assert_eq!((e.0, e.1), (422, "invalid_effort"));
+    }
+    let hello = ok(&mut r, &alex(), "POST", CHAT, json!({"message": "Hi!", "effort": "high"}));
+    let id = hello["conversation"].as_str().unwrap();
+    let asked = work(&mut r, id, vec![json!({"text": "Ticket triage and follow-up are available today.", "model": "reported-v1"})]);
+    assert_eq!(asked[0]["effort"], "high");
+    assert_eq!(run_of(&mut r, id)["model"], "reported-v1");
+    assert_eq!(run_of(&mut r, id)["effort"], "high");
+    let chat = ok(&mut r, &alex(), "GET", CHAT, Value::Null);
+    assert_eq!(chat["title"], "Ticket triage and follow-up are available");
+
+    ok(&mut r, &alex(), "POST", CHAT, json!({"message": "Tell me more."}));
+    let asked = work(&mut r, id, vec![says("I can help.")]);
+    assert_eq!(asked[0]["effort"], "medium");
+    assert_eq!(asked[0]["model"], "claude-opus-5-5");
+    let chat = ok(&mut r, &alex(), "GET", CHAT, Value::Null);
+    assert_eq!(chat["messages"][1]["model"], "reported-v1");
+    assert_eq!(chat["messages"][1]["effort"], "high");
+    assert_eq!(chat["messages"][3]["model"], "claude-opus-5-5");
+    assert_eq!(chat["messages"][3]["effort"], "medium");
+    ok(&mut r, &alex(), "POST", CHAT, json!({"message": "Again.", "effort": "off"}));
+    let asked = work(&mut r, id, vec![says("Ready.")]);
+    assert_eq!(asked[0]["effort"], "off");
+
+    ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"supports_effort": false}));
+    let providers = ok(&mut r, &root(), "GET", "agents", Value::Null);
+    assert_eq!(providers["providers"][0]["supports_effort"], false);
+    ok(&mut r, &alex(), "POST", CHAT, json!({"message": "Check again.", "effort": "high"}));
+    let asked = work(&mut r, id, vec![says("Ready.")]);
+    assert!(asked[0]["effort"].is_null());
+    assert!(run_of(&mut r, id)["effort"].is_null());
+}
+
+#[test]
+fn api_effort_request_shapes_and_provider_models() {
+    for (effort, budget) in [("low", 2_000), ("medium", 8_000), ("high", 24_000)] {
+        let request = json!({"model": "requested", "effort": effort, "max_tokens": 16_000});
+        let anthropic = agent_server::anthropic_body(&request);
+        assert_eq!(anthropic["thinking"], json!({"type": "enabled", "budget_tokens": budget}));
+        assert!(anthropic["max_tokens"].as_i64().unwrap() > budget);
+        assert!(anthropic.get("temperature").is_none());
+        assert_eq!(agent_server::openai_body(&request)["reasoning_effort"], effort);
+    }
+    for effort in [Value::Null, json!("off")] {
+        let request = json!({"model": "requested", "effort": effort});
+        assert!(agent_server::anthropic_body(&request).get("thinking").is_none());
+        assert!(agent_server::openai_body(&request).get("reasoning_effort").is_none());
+    }
+    assert_eq!(agent_server::anthropic_reply(&json!({"model": "anthropic-answer"})).unwrap()["model"], "anthropic-answer");
+    assert_eq!(agent_server::openai_reply(&json!({"model": "openai-answer", "choices": [{"message": {}}]})).unwrap()["model"], "openai-answer");
+    assert_eq!(agent_server::parse_claude(r#"{"type":"result","modelUsage":{"claude-answer":{"outputTokens":10}}}"#).unwrap()["model"], "claude-answer");
+    assert_eq!(agent_server::parse_codex(r#"{"type":"turn.completed","model":"codex-answer"}"#).unwrap()["model"], "codex-answer");
+}
+
+#[test]
+fn live_agent_progress_is_safe_and_private_to_each_chat_owner() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let record = ok(&mut r, &root(), "POST", "records/Ticket", json!({"title": "T-0012", "note": "private body"}));
+    let id = record["id"].as_str().unwrap();
+    let chat = ok(&mut r, &root(), "POST", CHAT, json!({"message": "Find the ticket."}));
+    let run = chat["conversation"].as_str().unwrap();
+    agents::claim(&r.app.db).unwrap();
+    agents::prepare(&mut r.app, run).unwrap();
+    for (tool, args) in [
+        ("search_records", json!({"q": "secret search argument"})),
+        ("get_record", json!({"entity": "Ticket", "id": id})),
+        ("update_record", json!({"entity": "Ticket", "id": id, "data": {"status": "Pending"}})),
+    ] {
+        assert!(agents::record_chat(&mut r.app, run, Ok(calls(tool, args))).unwrap());
+    }
+    let live = basewright_core::live::agent_runs(&r.app.db, &r.app.contract, &root()).unwrap();
+    assert_eq!(live[0]["status"], "running");
+    assert_eq!(live[0]["progress"], json!([
+        {"label": "Searching records…", "name": null, "turn": 0},
+        {"label": "Reading {name}…", "name": "Ticket T-0012", "turn": 0},
+        {"label": "Sending for approval…", "name": null, "turn": 0},
+    ]));
+    assert!(!live.to_string().contains(id));
+    assert!(!live.to_string().contains("secret search argument"));
+    assert!(!live.to_string().contains("private body"));
+    assert_eq!(basewright_core::live::agent_runs(&r.app.db, &r.app.contract, &alex()).unwrap(), json!([]));
+    let chat = ok(&mut r, &root(), "GET", CHAT, Value::Null);
+    assert_eq!(chat["progress"], live[0]["progress"]);
+    assert!(chat.get("log").is_none());
+    assert_eq!(call(&mut r, &alex(), "POST", &format!("agents/runs/{run}/stop"), json!({})).unwrap_err().0, 404);
+    agents::record_chat(&mut r.app, run, Ok(says("The ticket is ready for approval."))).unwrap();
+    let live = basewright_core::live::agent_runs(&r.app.db, &r.app.contract, &root()).unwrap();
+    assert_eq!(live[0]["status"], "done");
+    let task = task(&mut r, "Read the ticket.");
+    work(&mut r, &task, vec![calls("get_record", json!({"entity": "Ticket", "id": id})), says("Read it.")]);
+    let visible = basewright_core::live::agent_runs(&r.app.db, &r.app.contract, &alex()).unwrap();
+    assert_eq!(visible[0]["id"], task);
+    assert_eq!(visible[0]["progress"][0]["label"], "Reading a record…");
+}
+
+#[test]
+fn employee_personal_names_round_trip_and_follow_the_account() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({"display_name": "  Riley  ", "title": "Support Specialist"}));
+    let path = "agents/employees/pm";
+    let employee = ok(&mut r, &alex(), "GET", path, Value::Null);
+    assert_eq!(employee["name"], "pm");
+    assert_eq!(employee["title"], "Support Specialist");
+    assert_eq!(employee["display_name"], "Riley");
+    let overview = ok(&mut r, &alex(), "GET", "agents", Value::Null);
+    assert_eq!(overview["employees"][0]["display_name"], "Riley");
+
+    let response = basewright_core::mcp::handle(&mut r.app, &alex(), &json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "describe_app", "arguments": {}}
+    })).unwrap();
+    let description: Value = serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(description["employee_names"]["pm"], json!({"title": "Support Specialist", "display_name": "Riley"}));
+
+    let run = task(&mut r, "Check the open tickets");
+    let asked = work(&mut r, &run, vec![says("I checked the open tickets.")]);
+    assert!(asked[0]["system"].as_str().unwrap().starts_with("You are Riley, the Support Specialist"));
+    assert_eq!(run_of(&mut r, &run)["agent_display_name"], "Riley");
+    let notice: String = r.app.db.query_row("SELECT title FROM _notifications", [], |row| row.get(0)).unwrap();
+    assert_eq!(notice, "Riley finished a task");
+    let run = task(&mut r, "Check before closing the ticket");
+    work(&mut r, &run, vec![calls("ask_manager", json!({"question": "May I close the ticket?"}))]);
+    let notice: String = r.app.db.query_row("SELECT title FROM _notifications WHERE title LIKE '%has a question'", [], |row| row.get(0)).unwrap();
+    assert_eq!(notice, "Riley has a question");
+    assert_eq!(ok(&mut r, &root(), "PUT", path, json!({"max_steps": 10}))["display_name"], "Riley");
+
+    let forty = "界".repeat(40);
+    for bad in [json!("x".repeat(41)), json!("Riley\nReed"), json!("Riley\r"), json!("Riley\u{2028}Reed"), json!(42)] {
+        let err = call(&mut r, &root(), "PUT", path, json!({"display_name": bad})).unwrap_err();
+        assert_eq!((err.0, err.3.as_deref()), (422, Some("display_name")));
+    }
+    assert_eq!(ok(&mut r, &alex(), "GET", path, Value::Null)["display_name"], "Riley");
+    for (name, expected) in [(json!(&forty), json!(&forty)), (json!("  "), Value::Null), (json!("T"), json!("T")), (Value::Null, Value::Null)] {
+        assert_eq!(ok(&mut r, &root(), "PUT", path, json!({"display_name": name}))["display_name"], expected);
+    }
+    let employee = ok(&mut r, &alex(), "GET", path, Value::Null);
+    assert_eq!(employee["name"], "pm");
+    assert_eq!(employee["title"], "Support Specialist");
+    assert!(employee["display_name"].is_null());
+}
+
+#[test]
+fn automatic_chat_titles_stop_at_breaks_and_trim_trailing_words() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    for (message, reply, title) in [
+        ("What can you help me with?", "I can look up records, draft follow-ups and keep track of open work.", "Look up records"),
+        ("hi", "Three follow-ups are overdue this week", "Three follow-ups are overdue this week"),
+        ("hi", "Review the open records in your queue", "Review the open records"),
+        ("hi", "Hi Alex! I'm here as your support specialist. I can help with quotes…", "Help with quotes"),
+        ("hi", "Hello, Alex! I’m Riley, the support specialist. Review Sam’s open tickets.", "Review open tickets"),
+        ("hi", "Hey everyone, as your specialist I am here to help. I can check open tickets.", "Check open tickets"),
+        ("hi", "Hello Alex! I am here as your support specialist.", "New chat"),
+        ("Please check Alex's open tickets", "I can do that.", "Check open tickets"),
+    ] {
+        let chat = ok(&mut r, &alex(), "POST", CHAT, json!({"new": true, "message": message}));
+        let id = chat["conversation"].as_str().unwrap();
+        work(&mut r, id, vec![says(reply)]);
+        assert_eq!(ok(&mut r, &alex(), "GET", CHAT, Value::Null)["title"], title);
+    }
+}
+
+#[test]
+fn migration_backfills_greeting_chats_and_preserves_manual_titles() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    r.app.db.execute_batch("ALTER TABLE _agents DROP COLUMN effort; ALTER TABLE _agents DROP COLUMN display_name; ALTER TABLE _agents DROP COLUMN mailbox;
+        ALTER TABLE _model_providers DROP COLUMN supports_effort;
+        ALTER TABLE _agent_runs DROP COLUMN effort; ALTER TABLE _agent_runs DROP COLUMN requested_model;
+        ALTER TABLE _agent_runs DROP COLUMN renamed;").unwrap();
+    let transcript = json!([{"role": "user", "text": "hello!"}, {"role": "assistant", "text": "Ticket triage and approval status."}]).to_string();
+    for (id, title) in [("greeting-chat", None), ("manual-chat", Some("Hi")), ("cleared-chat", None)] {
+        r.app.db.execute("INSERT INTO _agent_runs (id,agent,origin,task,status,provider,mode,model,transcript,log,created,created_at,requested_by,title)
+            VALUES (?1,'pm','chat','hello!','done','main','api','model',?2,'[]',1,?3,'alex',?4)",
+            params![id, transcript, basewright_core::now(), title]).unwrap();
+    }
+    basewright_core::audit(&r.app.db, "_agent", "pm", "rename chat (run cleared-chat)");
+    for _ in 0..2 {
+        basewright_core::ensure_tables(&r.app.db, &r.app.contract).unwrap();
+    }
+    let migrated = ok(&mut r, &alex(), "GET", "agents/employees/pm", Value::Null);
+    assert!(migrated["display_name"].is_null());
+    assert!(migrated["mailbox"].is_null());
+    let chat = ok(&mut r, &alex(), "GET", &format!("{CHAT}?conversation=greeting-chat"), Value::Null);
+    assert_eq!(chat["title"], "Ticket triage and approval status");
+    let chat = ok(&mut r, &alex(), "GET", &format!("{CHAT}?conversation=manual-chat"), Value::Null);
+    assert_eq!(chat["title"], "Hi");
+    let chat = ok(&mut r, &alex(), "GET", &format!("{CHAT}?conversation=cleared-chat"), Value::Null);
+    assert_eq!(chat["title"], "hello!");
+    let fresh = ok(&mut r, &alex(), "POST", CHAT, json!({"new": true, "message": "Hey."}));
+    let id = fresh["conversation"].as_str().unwrap();
+    ok(&mut r, &alex(), "PATCH", &format!("{CHATS}/{id}"), json!({"title": "My manual title"}));
+    work(&mut r, id, vec![says("A reply about ticket triage.")]);
+    assert_eq!(ok(&mut r, &alex(), "GET", CHAT, Value::Null)["title"], "My manual title");
+}
+
+#[test]
+fn migration_replaces_only_greeting_or_name_prefixed_automatic_titles() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let transcript = json!([{"role": "user", "text": "hi"}, {"role": "assistant", "text": "Hi Alex! I am here as your support specialist. I can review open tickets."}]).to_string();
+    for (id, title, renamed) in [
+        ("requester", "Alex I'm here as your support", 0), ("other-person", "Sam open tickets", 0),
+        ("greeting", "Hello from support", 0), ("keep-topic", "New tickets", 0), ("keep-manual", "Hi Alex", 1),
+    ] {
+        r.app.db.execute("INSERT INTO _agent_runs (id,agent,origin,task,status,provider,mode,model,transcript,log,created,created_at,requested_by,title,renamed)
+            VALUES (?1,'pm','chat','hi','done','main','api','model',?2,'[]',1,?3,'alex',?4,?5)",
+            params![id, transcript, basewright_core::now(), title, renamed]).unwrap();
+    }
+    for _ in 0..2 {
+        basewright_core::ensure_tables(&r.app.db, &r.app.contract).unwrap();
+    }
+    for (id, title) in [("requester", "Review open tickets"), ("other-person", "Review open tickets"),
+        ("greeting", "Review open tickets"), ("keep-topic", "New tickets"), ("keep-manual", "Hi Alex")] {
+        let chat = ok(&mut r, &alex(), "GET", &format!("{CHAT}?conversation={id}"), Value::Null);
+        assert_eq!(chat["title"], title);
+    }
 }
 
 #[test]
@@ -1178,7 +1929,7 @@ fn skills_follow_the_contract() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
     ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"roles": []}));
-    let chat = ok(&mut r, &jazz(), "POST", "agents/employees/pm/chat", json!({"message": "Learn to greet."}));
+    let chat = ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Learn to greet."}));
     let run = chat["run"].as_str().unwrap().to_string();
     let asked = work(&mut r, &run, vec![calls("save_skill", json!({"name": "greeting", "description": "d", "body": "b"})), says("I may not.")]);
     assert!(asked[1]["messages"].to_string().contains("does not allow you to create"), "{}", asked[1]["messages"]);
@@ -1246,7 +1997,7 @@ fn agents_overview_describes_skills_without_a_lifecycle() {
 const TRAINING: &str = "employees/pm/cases";
 
 fn training_case(r: &mut Rig, case: Value) -> String {
-    training_case_as(r, &jazz(), case)
+    training_case_as(r, &alex(), case)
 }
 
 fn training_case_as(r: &mut Rig, actor: &Actor, case: Value) -> String {
@@ -1317,7 +2068,7 @@ entities:
         hire(&mut r, "claude_code", json!({"roles":["filer"]}));
         if name != "pm" {
             ok(&mut r, &root(), "PUT", "agents/employees/test-admin", json!({
-                "title":"Filer","manager":"jazz","provider":"main","roles":["filer"]
+                "title":"Filer","manager":"alex","provider":"main","roles":["filer"]
             }));
         }
         let given = json!({
@@ -1444,8 +2195,8 @@ fn training_practice_isolates_records_memory_meter_sends_and_notifications() {
         + "\nautomations:\n  tell_clerk:\n    run_as: clerk\n    when: { entity: OutgoingMail, created: true }\n    do:\n      - notify: { to: clerk, title: 'A draft was created' }\n";
     let mut r = rig_with(&yaml);
     hire(&mut r, "api", json!({"monthly_tokens":1}));
-    users::set_roles(&r.app.db, "jazz", &["clerk".into()]).unwrap();
-    let manager = who("jazz", &["clerk"]);
+    users::set_roles(&r.app.db, "alex", &["clerk".into()]).unwrap();
+    let manager = who("alex", &["clerk"]);
     let run = training_case_as(&mut r, &manager, json!({
         "name":"Draft and attempt a send","task":"Draft an email","checks":[
             {"count":{"OutgoingMail":{"where":{"stage":"Sending"},"is":1}}},
@@ -1503,8 +2254,8 @@ fn training_redacts_unreadable_records_and_hidden_fields_for_requester_and_viewe
     ) + "\n  Team:\n    fields:\n      active: { type: bool }\n";
     let mut r = rig_with(&yaml);
     hire(&mut r, "api", json!({"roles":["manager"]}));
-    users::set_roles(&r.app.db, "jazz", &["clerk".into()]).unwrap();
-    let manager = who("jazz", &["clerk"]);
+    users::set_roles(&r.app.db, "alex", &["clerk".into()]).unwrap();
+    let manager = who("alex", &["clerk"]);
 
     let assert_redacted = |result: &Value| {
         assert_eq!(result["changed"].as_array().unwrap().len(), 1, "{result:#}");
@@ -1636,7 +2387,7 @@ fn training_live_records() -> (Rig, Actor, Value, Value) {
         "slug":"triage","summary":"Review tickets","steps":"Read the ticket.","example":ticket["id"]
     }));
     hire(&mut r, "api", json!({"roles":["manager"],"skills":["triage"]}));
-    let manager = who(&jazz().name, &["clerk"]);
+    let manager = who(&alex().name, &["clerk"]);
     users::set_roles(&r.app.db, &manager.name, &manager.roles).unwrap();
     (r, manager, ticket["id"].clone(), skill["id"].clone())
 }
@@ -1819,8 +2570,8 @@ fn training_from_record_copies_links_and_versions_survive_edits() {
     assert_eq!(made["given"]["Other"][0]["title"], "Original link");
     assert_eq!(made["given"]["Item"][0]["title"], "Original item");
     let id = made["id"].as_str().unwrap();
-    let queued = ok(&mut r,&jazz(),"POST",&format!("{TRAINING}/{id}/run"),Value::Null);
-    let second = ok(&mut r,&jazz(),"PUT",&format!("{TRAINING}/{id}"),json!({"name":"Edited"}));
+    let queued = ok(&mut r,&alex(),"POST",&format!("{TRAINING}/{id}/run"),Value::Null);
+    let second = ok(&mut r,&alex(),"PUT",&format!("{TRAINING}/{id}"),json!({"name":"Edited"}));
     assert_eq!(second["version"], 2);
     let work = training::claim(&r.app).unwrap().unwrap();
     assert_eq!(work.id, queued["runs"][0].as_str().unwrap());
@@ -1830,7 +2581,7 @@ fn training_from_record_copies_links_and_versions_survive_edits() {
     }, |_, _| panic!("expected API mode"), || Ok(())).unwrap();
     let run = queued["runs"][0].as_str().unwrap();
     training::finish(&r.app.db, run, &result).unwrap();
-    assert_eq!(ok(&mut r,&jazz(),"GET",&format!("{TRAINING}/runs/{run}"),Value::Null)["case"]["version"],1);
+    assert_eq!(ok(&mut r,&alex(),"GET",&format!("{TRAINING}/runs/{run}"),Value::Null)["case"]["version"],1);
 }
 
 #[test]
@@ -1905,7 +2656,7 @@ automations:
     let overview = ok(&mut r, &root(), "GET", TRAINING, Value::Null);
     assert_eq!(overview["items"][0]["source_record"], json!({"label":"Pricing request","date":at}));
     assert!((overview["estimated_cost"].as_f64().unwrap() - 0.072).abs() < 1e-9);
-    let manager = ok(&mut r, &jazz(), "GET", TRAINING, Value::Null);
+    let manager = ok(&mut r, &alex(), "GET", TRAINING, Value::Null);
     assert_eq!(manager["items"][0]["source_record"], json!({"label":"past-mail"}));
     r.app.db.execute("DELETE FROM \"Mail\" WHERE id='past-mail'", params![]).unwrap();
     ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"price_in":0,"price_out":0}));
@@ -1918,11 +2669,11 @@ automations:
 fn training_rest_and_mcp_require_the_employee_manager_or_admin() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
-    let made = ok(&mut r,&jazz(),"POST",TRAINING,json!({"name":"Private case","task":"Review"}));
+    let made = ok(&mut r,&alex(),"POST",TRAINING,json!({"name":"Private case","task":"Review"}));
     let id = made["id"].as_str().unwrap();
     let mut key = who("pm", &["clerk"]);
     key.key = true;
-    for wrong in [who("mei", &[]),key] {
+    for wrong in [who("sam", &[]),key] {
         for (method,path) in [("GET",TRAINING.to_string()),("POST",format!("{TRAINING}/{id}/run"))] {
             assert!(matches!(call(&mut r,&wrong,method,&path,Value::Null).unwrap_err().0, 403 | 404));
         }
@@ -1932,7 +2683,7 @@ fn training_rest_and_mcp_require_the_employee_manager_or_admin() {
             assert!(!answer.to_string().contains("Private case"));
         }
     }
-    for actor in [root(), jazz()] {
+    for actor in [root(), alex()] {
         let answer = basewright_core::mcp::handle(&mut r.app,&actor,&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":"training_cases","arguments":{"employee":"pm"}}})).unwrap();
         assert_eq!(answer["result"]["isError"],false,"{answer}");
@@ -1983,17 +2734,17 @@ fn training_run_all_serializes_work_stop_spares_current_run_and_answers_are_loca
     let _wake = r.mgr.training_waker();
     basewright_core::cases::set_scratch(crate::scratch_db);
     for name in ["First", "Second"] {
-        ok(&mut r, &jazz(), "POST", TRAINING, json!({
+        ok(&mut r, &alex(), "POST", TRAINING, json!({
             "name":name, "task":"Ask before proceeding", "answers":"Use the blue envelope.",
             "checks":[{"asked_manager":true}]
         }));
     }
-    let queued = ok(&mut r, &jazz(), "POST", &format!("{TRAINING}/run-all"), Value::Null);
+    let queued = ok(&mut r, &alex(), "POST", &format!("{TRAINING}/run-all"), Value::Null);
     assert_eq!(queued["runs"].as_array().unwrap().len(), 2);
     let work = training::claim(&r.app).unwrap().unwrap();
     let id = work.id.clone();
     assert!(training::claim(&r.app).unwrap().is_none());
-    let stop = ok(&mut r, &jazz(), "POST", &format!("{TRAINING}/stop"), Value::Null);
+    let stop = ok(&mut r, &alex(), "POST", &format!("{TRAINING}/stop"), Value::Null);
     assert_eq!(stop["stopped"], 1);
     let result = training::execute(work, &r.app.db, |_, request| {
         if request["messages"].as_array().unwrap().len() == 1 {
@@ -2008,7 +2759,7 @@ fn training_run_all_serializes_work_stop_spares_current_run_and_answers_are_loca
     assert_eq!(result["questions"][0]["answer"], "Use the blue envelope.");
     assert_eq!(result["score"], 100);
     assert_eq!(training_counts(&r.app.db)["_agent_questions"], 0);
-    let state = ok(&mut r, &jazz(), "GET", TRAINING, Value::Null);
+    let state = ok(&mut r, &alex(), "GET", TRAINING, Value::Null);
     assert_eq!(state["queued"], 0);
     assert_eq!(state["running"], 0);
     assert_eq!(state["trend"][0]["batch"], queued["batch"]);
@@ -2029,4 +2780,150 @@ fn training_run_all_serializes_work_stop_spares_current_run_and_answers_are_loca
     assert_eq!(paused["score"], 100);
     assert_eq!(paused["transcript"].as_array().unwrap().last().unwrap()["id"], "question");
     training::finish(&r.app.db, &id, &paused).unwrap();
+}
+
+#[test]
+fn employee_page_counts_work_and_reports_the_last_training_and_job() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    basewright_core::set_time(Some(1_798_113_600_000));
+    let job = ok(&mut r, &root(), "POST", "agents/employees/pm/jobs",
+        json!({"kind":"schedule","title":"Daily review","every_minutes":1440,"task":"Review tickets"}));
+    let job_id = job["id"].as_str().unwrap();
+    let done = task(&mut r, "Review this week");
+    let failed = task(&mut r, "A failed review");
+    let older = task(&mut r, "Last week's review");
+    let chat = ok(&mut r, &root(), "POST", CHAT, json!({"message":"Private notes"}));
+    r.app.db.execute("UPDATE _agent_runs SET status = 'done', job = ?2 WHERE id = ?1", params![done, job_id]).unwrap();
+    r.app.db.execute("UPDATE _agent_runs SET status = 'failed' WHERE id = ?1", params![failed]).unwrap();
+    r.app.db.execute("UPDATE _agent_runs SET status = 'done', created_at = '2026-12-01T00:00:00.000Z' WHERE id = ?1", params![older]).unwrap();
+    r.app.db.execute("UPDATE _agent_runs SET status = 'failed' WHERE id = ?1", params![chat["conversation"].as_str()]).unwrap();
+    for (id, case, score, at) in [("test-a", "case-a", 72, "2026-12-18T02:00:00.000Z"), ("test-b", "case-b", 88, "2026-12-18T03:00:00.000Z")] {
+        r.app.db.execute("INSERT INTO _agent_case_runs (id,case_id,case_version,agent,batch,status,requested_by,queued_at,case_data,score,finished_at)
+            VALUES (?1,?2,1,'pm','batch','done','alex',?3,'{}',?4,?3)", params![id, case, at, score]).unwrap();
+    }
+
+    let page = ok(&mut r, &alex(), "GET", EMPLOYEE_PATH, Value::Null);
+    assert_eq!(page["tasks_this_week"], 2);
+    assert_eq!(page["month"]["done"], 2);
+    assert_eq!(page["month"]["failed"], 1);
+    assert_eq!(page["last_training"], json!({"score":80,"at":"2026-12-18T03:00:00.000Z","cases":2}));
+    assert_eq!(page["last_job_at"], page["jobs"][0]["last_ran_at"]);
+    assert_eq!(page["last_job_at"], page["runs"].as_array().unwrap().iter().find(|r| r["id"] == done).unwrap()["created_at"]);
+    assert!(page["jobs"][0]["next_at"].is_string());
+    assert_eq!(run_of(&mut r, &done)["job_title"], "Daily review");
+    assert!(!page["runs"].as_array().unwrap().iter().any(|r| r["id"] == chat["conversation"]));
+    let list = ok(&mut r, &alex(), "GET", "agents", Value::Null);
+    assert_eq!(list["employees"][0]["last_training"], page["last_training"]);
+    assert_eq!(list["employees"][0]["tasks_this_week"], 2);
+    let sam = who("sam", &["clerk"]);
+    assert_eq!(call(&mut r, &sam, "GET", EMPLOYEE_PATH, Value::Null).unwrap_err().0, 404);
+    assert_eq!(ok(&mut r, &sam, "GET", "agents", Value::Null)["employees"], json!([]));
+}
+
+#[test]
+fn offered_tasks_reuse_normal_runs_and_saved_memory_belongs_to_the_reply() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let owner = alex();
+    let started = ok(&mut r, &owner, "POST", CHAT, json!({"message":"Use short subjects and check the tickets"}));
+    let id = started["conversation"].as_str().unwrap();
+    let request = work(&mut r, id, vec![
+        calls("remember", json!({"subject":"Subjects","fact":"Use short subjects."})),
+        says("I’d need to read the tickets.\n[[OFFER_TASK]] Review the open tickets."),
+    ]);
+    assert!(request[0]["system"].as_str().unwrap().contains("[[OFFER_TASK]]"));
+    let chat = ok(&mut r, &owner, "GET", CHAT, Value::Null);
+    let reply = chat["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(reply["text"], "I’d need to read the tickets.");
+    assert_eq!(reply["offer_task"], "Review the open tickets.");
+    assert_eq!(reply["saved_memory"][0]["subject"], "Subjects");
+    assert_eq!(reply["saved_memory"][0]["from_chat"], true);
+    assert!(!run_of(&mut r, id)["log"].as_array().unwrap().iter().any(|step| step.get("memory").is_some()));
+    let fact = reply["saved_memory"][0]["id"].as_str().unwrap();
+    let task_body = json!({"task":reply["offer_task"],"conversation":id,"turn":reply["turn"]});
+    assert_eq!(call(&mut r, &root(), "POST", "agents/employees/pm/runs", task_body.clone()).unwrap_err().0, 404);
+    let private = ok(&mut r, &root(), "GET", CHAT, Value::Null);
+    assert_eq!(private["messages"], json!([]));
+    assert!(private["memory"][0]["run"].is_null());
+    assert_eq!(call(&mut r, &owner, "POST", "agents/employees/pm/runs",
+        json!({"task":"A different task","conversation":id,"turn":reply["turn"]})).unwrap_err().0, 422);
+
+    let first = ok(&mut r, &owner, "POST", "agents/employees/pm/runs", task_body.clone());
+    let second = ok(&mut r, &owner, "POST", "agents/employees/pm/runs", task_body);
+    assert_eq!(first["id"], second["id"]);
+    assert_eq!(first["origin"], "task");
+    assert_eq!(first["from_chat"], true);
+    let tasks = ok(&mut r, &owner, "GET", CHAT, Value::Null)["tasks"].clone();
+    assert_eq!(tasks.as_array().unwrap().len(), 1);
+    assert_eq!(tasks[0]["id"], first["id"]);
+    assert_eq!(tasks[0]["chat_turn"], reply["turn"]);
+    assert!(!tasks[0].as_object().unwrap().contains_key("chat_run"));
+    ok(&mut r, &owner, "DELETE", &format!("{EMPLOYEE_PATH}/memory/{fact}"), Value::Null);
+    let chat = ok(&mut r, &owner, "GET", CHAT, Value::Null);
+    assert_eq!(chat["messages"].as_array().unwrap().last().unwrap()["saved_memory"], json!([]));
+}
+
+#[test]
+fn employee_needs_you_includes_job_and_chat_drafts_and_respects_record_and_chat_access() {
+    crate::send_tests::register();
+    let contract = include_str!("send_contract.yaml")
+        .replace("values: [Draft, Sending, Sent, Failed, Unknown]", "values: [Draft, Submitted, Sending, Sent, Failed, Unknown]")
+        .replace("lock_states: [Sending, Unknown]", "lock_states: [Submitted, Sending, Unknown]")
+        .replace("        - { name: send, from: [Draft, Failed]", "        - { name: submit, from: [Draft], to: Submitted }\n        - { name: return, from: [Submitted], to: Draft, guard: \"user.via == 'screen'\", approval: true }\n        - { name: send, from: [Submitted, Failed], approval: true");
+    let mut r = rig_with(&contract);
+    hire(&mut r, "api", json!({}));
+    let manager = who("alex", &["clerk"]);
+    let job = ok(&mut r, &root(), "POST", "agents/employees/pm/jobs",
+        json!({"kind":"schedule","title":"Daily review","every_minutes":60,"task":"Draft a reply"}));
+    let job_id = job["id"].as_str().unwrap();
+    r.app.db.execute("UPDATE _agent_jobs SET next_due=1 WHERE id=?1", params![job_id]).unwrap();
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 1);
+    let job_run: String = r.app.db.query_row("SELECT id FROM _agent_runs WHERE job=?1", params![job_id], |row| row.get(0)).unwrap();
+    for (origin, actor) in [("job", &manager), ("chat", &manager), ("private", &root())] {
+        let id = if origin == "job" { job_run.clone() } else {
+            ok(&mut r, actor, "POST", CHAT, json!({"message":"Draft an email"}))["conversation"].as_str().unwrap().to_string()
+        };
+        work(&mut r, &id, vec![calls("create_record", json!({"entity":"OutgoingMail","data":{
+            "mailbox":"sender@example.test","extra_to":"support@example.test","subject":origin,"draft":"Hello"
+        }}))]);
+        let rows = ok(&mut r, &root(), "GET", "records/OutgoingMail", Value::Null);
+        let draft = rows["items"].as_array().unwrap().iter().find(|r| r["subject"] == origin).unwrap();
+        agents::record_chat(&mut r.app, &id, Ok(calls("update_record", json!({"entity":"OutgoingMail","id":draft["id"],"data":{"stage":"Submitted"}})))).unwrap();
+        if origin == "chat" {
+            r.app.db.execute("UPDATE _agent_runs SET log=?2 WHERE id=?1",
+                params![id, json!([{"tool":"create_record","ok":true,"args":json!({"entity":"OutgoingMail"}).to_string()}]).to_string()]).unwrap();
+            agents::record_chat(&mut r.app, &id, Ok(calls("ask_manager",
+                json!({"question":"Which queue?","suggestions":["First queue","Second queue"," "]})))).unwrap();
+        } else {
+            agents::record_chat(&mut r.app, &id, Ok(says("The draft is ready."))).unwrap();
+        }
+    }
+    let page = ok(&mut r, &manager, "GET", EMPLOYEE_PATH, Value::Null);
+    let drafts = page["drafts"].as_array().unwrap();
+    assert_eq!(drafts.len(), 2);
+    let job = drafts.iter().find(|d| d["subject"] == "job").unwrap();
+    assert_eq!(job["run"], job_run);
+    assert_eq!(job["job_title"], "Daily review");
+    assert_eq!(job["to"], json!(["support@example.test"]));
+    assert_eq!(job["state"], "Submitted");
+    assert!(job["version"].is_number());
+    assert_eq!(job["decisions"][0]["kind"], "send_back");
+    assert_eq!(job["decisions"][1]["kind"], "send");
+    assert_eq!(drafts.iter().find(|d| d["subject"] == "chat").unwrap()["job_title"], Value::Null);
+    assert_eq!(page["questions"][0]["suggestions"], json!(["First queue","Second queue"]));
+    let list = ok(&mut r, &manager, "GET", "agents", Value::Null);
+    assert_eq!(list["employees"][0]["drafts_waiting"], 2);
+    let q = page["questions"][0]["id"].as_str().unwrap();
+    ok(&mut r, &manager, "POST", &format!("agents/questions/{q}/answer"), json!({"answer":"First queue"}));
+
+    for actor in [root(), alex(), Actor { via: basewright_core::auth::Via::Mcp, ..manager.clone() }] {
+        let page = ok(&mut r, &actor, "GET", EMPLOYEE_PATH, Value::Null);
+        assert_eq!(page["drafts"], json!([]));
+    }
+    let path = format!("records/OutgoingMail/{}", job["id"].as_str().unwrap());
+    let away = Actor { via: basewright_core::auth::Via::Mcp, ..manager.clone() };
+    assert_eq!(call(&mut r, &away, "PATCH", &path, json!({"stage":"Sending","version":job["version"]})).unwrap_err().1, "guard_failed");
+    ok(&mut r, &manager, "PATCH", &path, json!({"stage":"Draft","version":job["version"]}));
+    assert_eq!(ok(&mut r, &manager, "GET", EMPLOYEE_PATH, Value::Null)["drafts"].as_array().unwrap().len(), 1);
 }

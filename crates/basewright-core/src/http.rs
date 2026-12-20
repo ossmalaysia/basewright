@@ -586,7 +586,12 @@ impl Server {
                                     let (version, contract) = self.live_contract.get(db)?;
                                     let delta = live::delta(db, since.as_deref())?;
                                     let unread = crate::push::unread_count(db, &actor)?;
-                                    Ok(delta.answer(delta.visible_types(contract, &actor), unread, version, &ui_build()))
+                                    let mut data = delta.answer(delta.visible_types(contract, &actor), unread, version, &ui_build());
+                                    let runs = live::agent_runs(db, contract, &actor)?;
+                                    if runs.as_array().is_some_and(|runs| !runs.is_empty()) {
+                                        data["agent_runs"] = runs;
+                                    }
+                                    Ok(data)
                                 }).map_err(crate::dberr)?.map_err(crate::dberr)?;
                                 Ok(json_out(200, data))
                             }

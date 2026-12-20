@@ -624,7 +624,7 @@ pub fn report(db: &Connection, old: &Value, new: &Value) -> Value {
         let (kind, verb) = if ov.contains_key(name) { ("view_changed", "Change") } else { ("view_added", "Add") };
         push(kind, format!("{verb} view {name} on {}", v["on"].as_str().unwrap_or("")), &mut lines);
         for role in nr.keys() {
-            let actor = Actor { via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
+            let actor = Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
             let gets = match crate::views::visible(new, &actor, v) {
                 None => "nothing (withheld)".to_string(),
                 Some(_) if v["layout"] == "calendar" && crate::views::readable_calendar(new, &actor, v) != v["calendar"] => {
@@ -1032,7 +1032,7 @@ pub fn part(yaml: &str, name: &str) -> Option<(String, [usize; 2])> {
 
 // The library validation entry points have no signed-in actor.
 fn validation_viewer(all_data: bool) -> Actor {
-    Actor { via: Via::System, owner: None, client: None, name: String::new(),
+    Actor { mailbox: None, via: Via::System, owner: None, client: None, name: String::new(),
         scope: Scope::Build, roles: vec![], all_data, key: false }
 }
 

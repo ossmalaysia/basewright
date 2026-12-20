@@ -317,6 +317,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     connectors::migrate(db).map_err(|e| format!("schema: {}", e))?;
     connectors::sending::migrate(db);
     push::migrate(db);
+    agents::migrate(db).map_err(|e| format!("schema: {}", e))?;
     // databases created by an earlier build of automations
     for m in automations::MIGRATIONS {
         let _ = db.execute(m, params![]);
@@ -585,11 +586,30 @@ pub fn create_workspace(db: &Connection, contract_path: &str, body: &str) -> Res
     Ok(c)
 }
 
+fn check_app_labels(c: &Value) -> Vec<String> {
+    let Some(labels) = c["app"].get("labels") else { return vec![] };
+    let Some(labels) = labels.as_object() else { return vec!["app.labels: must be a map".into()] };
+    let mut errs = vec![];
+    for name in ["employee", "employees"] {
+        let Some(value) = labels.get(name) else { continue };
+        let problem = match value.as_str() {
+            None => "must be text",
+            Some(label) if label.trim().is_empty() => "must not be empty or whitespace only",
+            Some(label) if label.contains(['\n', '\r', '\x0b', '\x0c', '\u{85}', '\u{2028}', '\u{2029}']) => "must not contain newlines",
+            Some(label) if label.chars().count() > 40 => "must be at most 40 characters",
+            Some(_) => continue,
+        };
+        errs.push(format!("app.labels.{name}: {problem}"));
+    }
+    errs
+}
+
 pub fn check_contract(c: &Value) -> Vec<String> {
     let mut errs = views::check(c);
     errs.extend(exports::check(c));
     errs.extend(related::check(c));
     errs.extend(create_from::check(c));
+    errs.extend(check_app_labels(c));
     if let Err(e) = timezone_offset(c) {
         errs.push(e);
     }
@@ -2293,7 +2313,15 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             need(actor, Scope::Owner)?;
             let suspended = users::suspension::names(&app.db)?;
             let bots = agents::bots(&app.db);
-            let items: Vec<Value> = users::list(&app.db).into_iter().map(|(n, r, c, roles)| json!({"name": n, "role": r, "created_at": c, "roles": roles, "suspended": suspended.contains(&n), "bot": bots.contains(&n)})).collect();
+            let names = agents::employee_names(&app.db)?;
+            let items: Vec<Value> = users::list(&app.db).into_iter().map(|(n, r, c, roles)| {
+                let mut user = json!({"name": n, "role": r, "created_at": c, "roles": roles, "suspended": suspended.contains(&n), "bot": bots.contains(&n)});
+                if let Some(employee) = names.get(&n) {
+                    user["display_name"] = employee["display_name"].clone();
+                    user["title"] = employee["title"].clone();
+                }
+                user
+            }).collect();
             Ok((200, json!({ "items": items })))
         }
         ("POST", ["users"]) => {
@@ -2525,6 +2553,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
                 "SELECT COALESCE((SELECT design FROM _workspace_appearance WHERE singleton=1),'classic')",
                 [], |row| row.get(0)).map_err(dberr)?;
             m["appearance"] = json!({"design":design});
+            let employee_names = agents::employee_names(&app.db)?;
+            if !employee_names.is_empty() { m["employee_names"] = json!(employee_names); }
             m["background_exports"] = json!(jobs::supported(&app.db, actor));
             if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
                 entities.values().any(|e| e.get("calendar_push").is_some())) {
@@ -2692,6 +2722,63 @@ pub fn err_json(code: &str, msg: &str) -> String {
     json!({"error": {"code": code, "message": msg, "field": null}}).to_string()
 }
 
+
+#[cfg(test)]
+mod contract_label_tests {
+    use super::*;
+
+    const CONTRACT: &str = "app:\n  name: test\n  title: Test\nentities: {}\n";
+
+    #[test]
+    fn employee_labels_are_optional_and_pass_through_to_meta() {
+        let contract = changes::parse_and_check(CONTRACT).unwrap();
+        let db = Connection::new(Box::new(db::test_sqlite::Sqlite(rusqlite::Connection::open_in_memory().unwrap())));
+        ensure_tables(&db, &contract).unwrap();
+        let mut app = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
+        let actor = Actor { mailbox: None, via: auth::Via::Screen, key: false, scope: Scope::Owner, name: "test".into(), owner: None, client: None, roles: vec![], all_data: true };
+        let serialized = serde_yaml::to_string(&app.contract).unwrap();
+        assert_eq!(changes::parse_and_check(&serialized).unwrap(), app.contract);
+        assert!(!serialized.contains("labels:"));
+        let (_, meta) = route(&mut app, &actor, "GET", "/api/v1/meta", "").unwrap();
+        assert_eq!(meta["app"], json!({"name": "test", "title": "Test"}));
+
+        let custom = CONTRACT.replace("entities:", "  labels: { employee: workspace assistant, employees: Workspace assistants }\nentities:");
+        app.contract = changes::parse_and_check(&custom).unwrap();
+        let expected = json!({"employee": "workspace assistant", "employees": "Workspace assistants"});
+        assert_eq!(app.contract["app"]["labels"], expected);
+        let (_, meta) = route(&mut app, &actor, "GET", "/api/v1/meta?lang=ms", "").unwrap();
+        assert_eq!(meta["app"]["labels"], expected);
+        let response = mcp::handle(&mut app, &actor, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "describe_app", "arguments": {}}
+        })).unwrap();
+        let description: Value = serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(description["app"]["labels"], expected);
+    }
+
+    #[test]
+    fn employee_labels_must_be_short_nonempty_single_line_text() {
+        let with_labels = |labels: &str| CONTRACT.replace("entities:", &format!("  labels: {labels}\nentities:"));
+        for name in ["employee", "employees"] {
+            let label = "员".repeat(40);
+            let contract = changes::parse_and_check(&with_labels(&format!("{{ {name}: {label} }}"))).unwrap();
+            assert_eq!(contract["app"]["labels"], json!({(name): label}));
+            for (value, problem) in [
+                ("\"\"".into(), "empty or whitespace"),
+                ("\"   \"".into(), "empty or whitespace"),
+                ("\"Workspace\\nassistant\"".into(), "newlines"),
+                ("\"Workspace\\rassistant\"".into(), "newlines"),
+                ("员".repeat(41), "at most 40 characters"),
+                ("42".into(), "must be text"),
+                ("null".into(), "must be text"),
+            ] {
+                let errors = changes::parse_and_check(&with_labels(&format!("{{ {name}: {value} }}"))).unwrap_err();
+                assert!(errors.iter().any(|e| e.starts_with(&format!("app.labels.{name}:")) && e.contains(problem)), "{errors:?}");
+            }
+        }
+        let errors = changes::parse_and_check(&with_labels("[Workspace assistants]")).unwrap_err();
+        assert!(errors.iter().any(|e| e == "app.labels: must be a map"), "{errors:?}");
+    }
+}
 
 #[cfg(test)]
 mod field_type_tests {

@@ -320,7 +320,7 @@ fn bad_user_paths(e: &basewright_expr::Expr, out: &mut Vec<String>) {
     use basewright_expr::Kind;
     match &e.kind {
         Kind::Path(p) if p.first().map(|s| s == "user").unwrap_or(false) => {
-            if !(p.len() == 2 && matches!(p[1].as_str(), "name" | "roles" | "via")) {
+            if !(p.len() == 2 && matches!(p[1].as_str(), "name" | "roles" | "via" | "mailbox")) {
                 out.push(p.join("."));
             }
         }
@@ -477,7 +477,7 @@ fn check_guard_user(t: &Value, ename: &str, edef: &Value, at: &str, errs: &mut V
     let mut bad = vec![];
     bad_user_paths(&ast, &mut bad);
     for p in bad {
-        errs.push(format!("{}.guard: `{}` is not known; a guard can use `user.name`, `user.roles` and `user.via`", at, p));
+        errs.push(format!("{}.guard: `{}` is not known; a guard can use `user.name`, `user.roles`, `user.via` and `user.mailbox`", at, p));
     }
     if basewright_expr::references(&ast).0.iter().any(|f| f == "user") && edef.pointer("/fields/user").is_some() {
         errs.push(format!("{}: a field cannot be called `user` when a guard uses `user` (the person making the move)", ename));
@@ -506,7 +506,7 @@ mod tests {
     }
 
     fn who(name: &str, roles: &[&str]) -> Actor {
-        Actor { via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
+        Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
     }
 
     fn approve(c: &Value) -> &Value {

@@ -10,12 +10,13 @@ function setup(write) {
     if (method === 'GET' && path === '/agents/providers/model/models') return {models: []};
     return write(method, path, body);
   };
-  const context = vm.createContext({...dom, Option, api});
+  const context = vm.createContext({...dom, Option, api, meta: {}});
   vm.runInContext([
-    "const catalogs={}, language='en', locale=undefined, me={actor:'manager'}, EMP_MODE={api:'API'}, ICONS={}; let uiId=0;",
+    "const catalogs={}, language='en', locale=undefined, overlays=[], me={actor:'manager'}, EMP_MODE={api:'API'}, ICONS={}; let uiId=0;",
     section('function uiText(', 'function languagePicker('),
     section('const ui={', '// Optional records/searchRecords'),
     section('function humanEnum(', '\n'),
+    section('const EMP_EFFORT=', 'const empUsd='),
     section('function empChecks(', 'function providerDialog('),
     section('function employeeDialog(', 'function employeeJobDialog('),
     section('function employeeSkillsCard(', 'async function employeesPage('),
@@ -56,28 +57,59 @@ test('uses numeric suffixes as versions only when version links are unavailable'
   assert.deepEqual(names(skillLatest(records.map(s=>({...s,replaces:null})))), names(records));
 });
 
+test('the Skills phone card shows the name, status and description and links to the record', () => {
+  const {employeeSkillsCard} = setup();
+  const record = skill('quote review', 'review-v2', 'PUBLISHED',
+    'Review <draft> quotes against https://example.test/' + 'long-reference'.repeat(20));
+  const view = employeeSkillsCard({skills:[record], skill_entity:'Agent Skill', skill_states:[{value:'PUBLISHED',label:'Ready to use'}]});
+  const card = view.querySelector('.table-phone-card-body');
+  const href = '#/Agent%20Skill/quote%20review';
+  assert.equal(card.tagName, 'A');
+  assert.equal(card.getAttribute('href'), href);
+  assert.equal(card.querySelector('.table-phone-card-title').textContent, record.name);
+  assert.equal(card.querySelector('.table-phone-card-meta').textContent, record.description);
+  assert.equal(card.querySelector('draft'), null);
+  assert.equal(card.querySelector('.table-phone-card-sub'), null);
+  const chip = card.querySelector('.chip');
+  assert.equal(chip.textContent, 'Ready to use');
+  assert.equal(chip.className, view.querySelector('table').querySelector('.chip').className);
+  assert.ok(chip.querySelector('.chip-dot'));
+
+  const row = view.querySelector('tbody').querySelector('tr');
+  assert.equal(row.dataset.focusItem, href);
+  const nameLink = row.querySelectorAll('a').find(link => link.textContent === record.name);
+  assert.equal(nameLink.getAttribute('href'), href);
+});
+
 test('the card pages by ten and resets both controls to page one', async () => {
   const {employeeSkillsCard} = setup();
   const skills = [...chain, ...Array.from({length:20}, (_,i) => linked(`item-${i}`,`item-${i}`,null))];
   const view = employeeSkillsCard({skills, skill_entity:'Skill', skill_states:['DRAFT','PUBLISHED','RETIRED'].map(value=>({value,label:value}))});
   const table = view.querySelector('table');
+  const phoneNames = () => view.querySelectorAll('.table-phone-card-title').map(title => title.textContent);
   const range = () => view.querySelector('.pager-range').textContent;
   const pagerButtons = () => view.querySelector('.pager').querySelectorAll('button');
   const buttons = view.querySelector('.segmented').querySelectorAll('button');
   const toggle = view.querySelector('.check');
   assert.match(range(), /1–10 of 21/);
+  assert.equal(phoneNames()[0], 'review-v3');
   await pagerButtons()[1].click();
   assert.match(range(), /11–20 of 21/);
+  assert.equal(phoneNames()[0], 'item-9');
   await pagerButtons()[1].click();
   assert.match(range(), /21–21 of 21/);
+  assert.deepEqual(phoneNames(), ['item-19']);
   toggle.checked=false;
   toggle.dispatch('change');
   assert.match(range(), /1–10 of 23/);
+  assert.deepEqual(phoneNames().slice(0,3), ['review','review-v2','review-v3']);
   await pagerButtons()[1].click();
   buttons[0].click();
   assert.match(range(), /1–10 of 24/);
+  assert.equal(phoneNames()[3], 'review-v4');
   buttons[3].click();
   assert.match(table.textContent, /No skills match this filter\./);
+  assert.deepEqual(phoneNames(), []);
   assert.equal(view.querySelector('table'), table);
   assert.equal(employeeSkillsCard({skills:[],skill_entity:'Skill',skill_states:[]}).querySelector('.segmented'), null);
 });
@@ -124,11 +156,11 @@ test('account ids derive from a name and overrides mirror the server rule', () =
   assert.equal(empAccountId('-- / ! --'), '');
   assert.equal(empAccountId('A'.repeat(70)), 'a'.repeat(64));
   assert.equal(empAccountId('A'.repeat(63)+'-b--'), 'a'.repeat(63)+'-');
-  assert.equal(empAccountError('','',taken), 'Enter a name');
-  assert.equal(empAccountError('Review Lead','review-lead',taken), takenAccount);
-  assert.equal(empAccountError('Review Lead','Review Lead',taken), invalidAccount);
-  assert.equal(empAccountError('Review Lead','A'.repeat(65),taken), invalidAccount);
-  assert.equal(empAccountError('Review Lead','Review_Lead.2',taken), null);
+  assert.equal(empAccountError('',taken), invalidAccount);
+  assert.equal(empAccountError('review-lead',taken), takenAccount);
+  assert.equal(empAccountError('Review Lead',taken), invalidAccount);
+  assert.equal(empAccountError('A'.repeat(65),taken), invalidAccount);
+  assert.equal(empAccountError('Review_Lead.2',taken), null);
 });
 
 test('Add employee saves the display name and shows account errors inline', async () => {
@@ -140,13 +172,16 @@ test('Add employee saves the display name and shows account errors inline', asyn
   });
   employeeDialog({people:['manager'], employees:[{name:'review-lead'}], roles:[], providers:[{name:'model',mode:'api'}], skills:[]});
   const form = document.body.querySelector('form');
-  const [name, account] = form.querySelectorAll('input');
+  const [name, title, account] = form.querySelectorAll('input');
   const accountLine = form.querySelector('.emp-account-preview');
   const accountError = account.parentElement.querySelector('.field-error');
   const banner = form.querySelector('.banner');
   const submit = () => form.dispatch('submit');
   await submit();
-  assert.match(name.parentElement.querySelector('.field-error').textContent, /Enter a name/);
+  assert.match(title.parentElement.querySelector('.field-error').textContent, /Enter a job title/);
+  title.value = 'Support Specialist';
+  title.dispatch('input');
+  assert.match(accountLine.textContent, /Account id: support-specialist/);
   name.value = 'Review Lead';
   name.dispatch('input');
   assert.match(accountLine.textContent, /Account id: review-lead/);
@@ -169,7 +204,8 @@ test('Add employee saves the display name and shows account errors inline', asyn
   account.value = 'review-lead-2';
   await submit();
   assert.deepEqual(writes[1].slice(0, 2), ['PUT', '/agents/employees/review-lead-2']);
-  assert.equal(writes[1][2].title, 'Review Lead Two');
+  assert.equal(writes[1][2].display_name, 'Review Lead Two');
+  assert.equal(writes[1][2].title, 'Support Specialist');
   assert.equal(accountError.textContent.trim(), invalidAccount);
   assert.equal(banner.hidden, true);
 });
@@ -180,12 +216,38 @@ test('Edit employee shows the fixed account id and submits existing skill chips'
   employeeDialog({people:['manager'], employees:[], roles:[], providers:[{name:'model',mode:'api'}], skills:chain},
     {name:'review-lead',title:'Review Lead',manager:'manager',provider:'model',skills:['review','missing']});
   const form = document.body.querySelector('form');
-  const [title, account] = form.querySelectorAll('input');
+  const [name, title, account] = form.querySelectorAll('input');
+  assert.equal(name.value, '');
   assert.equal(title.value, 'Review Lead');
   assert.equal(account.parentElement.querySelector('label').textContent, 'Account id');
   assert.equal(account.readOnly, true);
   assert.equal(account.value, 'review-lead');
   await form.dispatch('submit');
   assert.deepEqual(writes[0].slice(0, 2), ['PUT', '/agents/employees/review-lead']);
+  assert.equal(writes[0][2].display_name, '');
   assert.deepEqual(Array.from(writes[0][2].skills), ['review','missing']);
+});
+
+test('the employee form offers connected mailboxes and can clear the assignment', async () => {
+  const writes = [];
+  const {employeeDialog, document} = setup((...args)=>writes.push(args));
+  const overview = {people:['manager'], employees:[], roles:[], providers:[{name:'model',mode:'api'}], skills:[]};
+  const old = {name:'review-lead',title:'Review Lead',manager:'manager',provider:'model',mailbox:'support@example.test'};
+
+  employeeDialog(overview, old);
+  const hiddenForm = document.body.querySelector('form');
+  assert.ok(!hiddenForm.querySelectorAll('label').some(label=>label.textContent==='Mailbox'));
+  await hiddenForm.dispatch('submit');
+  assert.ok(!Object.hasOwn(writes[0][2],'mailbox'));
+
+  employeeDialog({...overview,mailboxes:['billing@example.test','support@example.test']}, old);
+  const form = document.body.querySelectorAll('form')[1];
+  const field = form.querySelectorAll('label').find(label=>label.textContent==='Mailbox').parentElement;
+  const select = field.querySelector('select');
+  assert.deepEqual(select.querySelectorAll('option').map(option=>option.textContent), ['None','billing@example.test','support@example.test']);
+  assert.equal(select.value, old.mailbox);
+  assert.equal(field.querySelector('.field-hint').textContent, 'It reads only mail that reached this mailbox. Sending still goes through approval.');
+  select.value = '';
+  await form.dispatch('submit');
+  assert.equal(writes[1][2].mailbox, null);
 });

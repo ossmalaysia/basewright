@@ -195,6 +195,24 @@ settings:
 
 Every element (entity, field, command, rule, policy, view) MAY carry `description` and `why`. These are REQUIRED for elements created through Build mode, because AI relies on them to extend correctly.
 
+`app.labels` optionally sets the names shown for [digital employees](digital-employees.md).
+
+```yaml
+app:
+  name: crm
+  title: Example Co CRM
+  labels:
+    employee: workspace assistant
+    employees: Workspace assistants
+```
+
+Set `employee` for singular uses such as **Add workspace assistant**. Set `employees` for plural uses
+such as the page title and side menu. Either key can be omitted independently. The UI then
+uses the localized default, **Digital employee** or **Digital employees**. Each supplied
+value must be 1–40 characters of text with at least one non-whitespace character and no
+newlines. The UI preserves the supplied wording and case. Configured labels are
+available under `app.labels` in `/api/v1/meta` and MCP `describe_app`.
+
 ### 4.3 Entities and fields
 
 ```yaml
@@ -406,7 +424,7 @@ lifecycle:
 
 A `state` field can only change through a transition's command. Guards are CEL. Failed guard returns a structured error with trace (§13).
 
-Basewright move guards can use `user.name`, `user.roles` and `user.via`. `user.via` is
+Basewright move guards can use `user.name`, `user.roles`, `user.mailbox` and `user.via`. `user.via` is
 `screen` for a browser session, `mcp` for any MCP request, `api` for REST using a key or an
 OAuth token, or `system` for automations and connectors.
 Permissions depend on the caller's identity, scope and roles. A move's `set:` can fill a user
@@ -1229,11 +1247,24 @@ What Basewright builds on top (the crate does not provide these):
 |---|---|
 | fields of the current record (bare names), `self` | computed, invariants, guards, preconditions, effects |
 | `input` | commands |
-| `user.name`, `user.roles`, `user.via` | move guards and access conditions |
+| `user.name`, `user.roles`, `user.via`, `user.mailbox` | move guards and access conditions |
 | `principal` (`user_id`, `roles`, `team_ids`, `managed_team_member_ids`) | everywhere except stored computed |
 | `now`, `today` | everywhere except stored computed; fixed once per request |
 | `event`, `item` | automations |
 | ref traversal `company.tier` | one hop in v1 (planner preloads) |
+
+`user.mailbox` is the caller's assigned digital employee mailbox, or `null` for
+people and unassigned employees. An admin sets the optional `mailbox` field on the
+employee using a read address configured in the app's mail connector. For an entity
+with a mail `source.connector` and a field mapped `from: mailboxes`, employees with
+an assignment can only read records with that address in the comma-separated list,
+ignoring case and whitespace around each address. This filter also applies to MCP,
+related records, searches, summaries and views. Contract conditions can restrict
+an employee's draft to the matching sender profile with
+`user.mailbox != null && lower(profile.mailbox) == lower(user.mailbox)` when the
+draft links via `profile` to a profile with a stored `mailbox` field. Apply it to
+employee draft writes so the check uses the drafter's identity. Sending remains
+subject to its approval rules. See [Digital employees](digital-employees.md#reading-and-drafting-mail).
 
 ### 5.3 Function library v1
 
@@ -1632,13 +1663,14 @@ Base: `/api/v1`. One deployment serves one environment (environment is bound by 
 | `GET /meta/ui` | UI metadata for renderer |
 | `GET /openapi.json` | OpenAPI 3.1, regenerated per version |
 | `GET /workflows` | live contract `version`, lifecycle graphs, role titles and inheritance, and entity titles (Build scope) |
-| `GET /live?since=<cursor>` | read-only invalidation hints for visible entity types, own unread notifications, contract version and build |
+| `GET /live?since=<cursor>` | read-only hints for visible entity types, own unread notifications, contract version, build and recent employee progress |
 | `GET /live/stream` | native Server-Sent Events with the same live payload |
 | `GET /notifications` | caller's inbox and read and unread counts |
 | `POST /notifications/{id}/read`, `POST /notifications/read-all` | mark one or all notifications read |
 | `POST /notifications/{id}/clear`, `POST /notifications/clear-read` | clear one notification or all read notifications from the inbox |
 | `/changes/*` | Change requests (build scope to read or propose, owner to decide). `GET /changes` returns `{items, total, limit, offset, next_offset?}` with proposed changes first, each group newest first with id as the tie-breaker. `limit` defaults to 25 (1–200), `offset` to 0. Light items include the applied version, change class and test counts when known. `report=1` includes full reports with viewer redaction. `GET /changes/{id}` includes the report, proposed contract and test cases. Use `contract=0` to read just the change and its report. |
 | `/approvals/*` | pending operations + CR approvals |
+| `/agents/*` | Native [digital employee API](digital-employees.md#api), including chat, jobs, runs and job proposals |
 
 `GET /api/v1/workflows` uses the same Build gate as `GET /api/v1/contract`.
 Signed-in people and credentials with Build scope or above may read the declared
@@ -1653,7 +1685,7 @@ Barcode and QR rectangles in layout blocks and table cells count toward the
 in both PDF and HTML with `422 render_failed` and the "too large to draw" message.
 
 Both live routes accept a session cookie or bearer credential with Use scope.
-`GET /live` returns `{cursor, reset, types, unread, contract_version, build}`.
+`GET /live` returns `{cursor, reset, types, unread, contract_version, build, agent_runs?}`.
 Keep the opaque cursor for the next call. A missing or invalid cursor resets
 to the log head. A check reads up to 4,096 new audit rows. PostgreSQL also
 checks the previous 64 sequence slots for late commits. A transaction that
@@ -1667,13 +1699,33 @@ API keys receive an empty inbox, `unread: 0` on `GET /live`, and 403
 AI apps act as the person who authorized them.
 
 The stream sends an initial `live` event, then events for visible type
-changes, resets, unread counts or new contract versions. Its event ID is the
+changes, resets, unread counts, new contract versions or changed employee
+progress. Its event ID is the
 cursor. Send `Last-Event-ID` or `?since=` to resume, with the header taking
 precedence. A heartbeat comment arrives every 15 seconds. Revoked
 credentials end the stream. The server closes streams after about an hour
 so clients reconnect through any sign-in gate. Use
 `GET /live` when the stream is unavailable, including 501
 `stream_not_supported` on the Worker or 429 `too_many_streams`.
+
+`agent_runs` contains recent snapshots of visible employee runs, each with
+`id`, `status`, `turn`, `revision` and a `progress` list. Progress contains
+short labels with an optional record display name checked against the caller's
+read permissions. For chat runs both the live snapshot and run detail are
+visible only to the person who started the chat. The audit cursor can stay
+the same across progress updates. Use the chat or run detail endpoint to
+recover older steps.
+
+Employee runs store the model reported by the provider when available, with
+the requested or provider default model as a fallback. Nullable `effort`
+records the selected thinking setting. Chat transcripts keep attribution for
+each reply and preserve manually renamed conversation titles.
+
+The chat-only `propose_job` tool stores a proposal and its base job definition.
+The native server applies job proposals in a transaction only after a signed-in
+caller with jobs API permissions applies their card. The transaction checks
+that the proposal is still open and that the existing job matches its saved
+base. The proposal records its decision status, actor and timestamp.
 
 #### Current and kept documents
 

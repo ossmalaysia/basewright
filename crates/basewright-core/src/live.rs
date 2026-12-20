@@ -152,6 +152,30 @@ impl Delta {
     }
 }
 
+/// Recent employee run snapshots for the live feed. Run details hold the full
+/// history, so a disconnected client can recover by polling its open run.
+pub fn agent_runs(db: &Db, contract: &Value, actor: &Actor) -> Result<Value, DbErr> {
+    let person = (!actor.key).then_some(actor.name.as_str());
+    let owner = i64::from(actor.scope == auth::Scope::Owner);
+    let since = crate::unix_millis().saturating_sub(120_000) as i64;
+    let mut st = db.prepare("SELECT r.id,r.status,r.turn,r.log,r.progress_at FROM _agent_runs r
+        JOIN _agents a ON a.name = r.agent WHERE r.progress_at > ?1 AND r.hidden_at IS NULL
+        AND (r.origin != 'chat' OR r.requested_by = ?2) AND (CAST(?3 AS BIGINT) = 1 OR a.manager = ?2)
+        ORDER BY r.progress_at DESC, r.id DESC LIMIT 20")?;
+    let rows = st.query_map(params![since, person, owner], |r| Ok((
+        r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?,
+        r.get::<_, String>(3)?, r.get::<_, i64>(4)?,
+    )))?;
+    let mut runs = Vec::new();
+    for row in rows {
+        let (id, status, turn, log, revision) = row?;
+        let log = serde_json::from_str(&log).unwrap_or(Value::Null);
+        let progress = crate::agents::progress_steps(db, contract, actor, &log, Some(turn));
+        runs.push(json!({"id": id, "status": status, "turn": turn, "progress": progress, "revision": revision}));
+    }
+    Ok(json!(runs))
+}
+
 /// Call in a read snapshot so the page and overlap see the same commits.
 pub fn delta(db: &Db, since: Option<&str>) -> Result<Delta, DbErr> {
     let key = cursor_key()?;

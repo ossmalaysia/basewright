@@ -866,7 +866,7 @@ fn manual_send_and_resolve_share_the_ticks_claim_without_holding_a_database_lock
 }
 
 fn actor(scope: Scope, via: Via, key: bool) -> Actor {
-    Actor { via, key, scope, name: "test".into(), owner: None, client: None, roles: vec![], all_data: scope == Scope::Owner }
+    Actor { mailbox: None, via, key, scope, name: "test".into(), owner: None, client: None, roles: vec![], all_data: scope == Scope::Owner }
 }
 
 fn mcp_call(f: &mut Fixture, actor: &Actor, name: &str, arguments: Value) -> Result<Value, String> {
