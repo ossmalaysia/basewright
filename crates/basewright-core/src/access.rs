@@ -92,7 +92,7 @@ fn holds(mine: &BTreeSet<String>, wanted: &[&str]) -> bool {
 /// The access rules of an entity that give someone holding `mine` the right to
 /// `action` (each may still have a `where`). `None` means the entity has no
 /// access rules, so it is open to everyone who can sign in.
-fn granting<'a>(edef: &'a Value, mine: &BTreeSet<String>, action: &str) -> Option<Vec<&'a Value>> {
+pub(crate) fn granting<'a>(edef: &'a Value, mine: &BTreeSet<String>, action: &str) -> Option<Vec<&'a Value>> {
     let rules = edef.get("access")?.as_array()?;
     Some(
         rules
@@ -466,7 +466,7 @@ pub fn may_ever(contract: &Value, edef: &Value, actor: &Actor, action: &str) -> 
     granting(edef, &effective(contract, &actor.roles), action).map(|r| !r.is_empty()).unwrap_or(true)
 }
 
-fn field_blocked(contract: &Value, fdef: &Value, actor: &Actor, key: &str) -> bool {
+pub(crate) fn field_blocked(contract: &Value, fdef: &Value, actor: &Actor, key: &str) -> bool {
     match fdef.get(key) {
         None => false,
         Some(list) => !actor.all_data && !holds(&effective(contract, &actor.roles), &names(Some(list))),

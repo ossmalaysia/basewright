@@ -357,6 +357,14 @@ pub fn app_guide(app: &mut App, actor: &Actor) -> String {
     } else {
         o.push_str("- Changing the app itself (fields, rules, roles) is not open to your account: tell the user what an admin would need to change.\n");
     }
+    if build {
+        o.push_str("\n## Declaring guarantees\n\nAdd a guarantee whenever the owner says someone must never do something or only certain roles may do it. In the top-level `guarantees` list, give each a unique `id` and the owner's rule in `says`. Put `who` and the action under `never` or `only`.\n\n\
+- `do: [read, create, update, delete]` with `on: Entity` checks record actions.\n\
+- `move: transition_name` with `on: Entity` checks a lifecycle move.\n\
+- `write: [Entity.field]` checks field writes.\n\
+- `see: Entity.field` or a list of fields checks visibility, including lookups and rollups.\n\n\
+Use declared roles, `any` or `{ any_but: [roles] }` in `who`. An optional `via` list limits the check to `screen`, `api` or `mcp`. The change tools refuse new breaks with `guarantee_broken` and show conditional paths and access changes in the review. Ask the owner before editing or removing a guarantee.\n");
+    }
     o.push_str(
         "\n## When a write is refused\n\n\
 The engine checks every write and a refusal says why: a `code`, a plain `message` and usually the `field`. Common codes: `required`, `invalid_reference` (a link to a record that does not exist), `not_unique`, `invariant_failed` (a rule above), `transition_not_allowed` (not one of the moves above, or not yours to make), `guard_failed`, `record_locked` (a finished record), `forbidden`. Read the message, fix the input or ask the user; do not retry the same call unchanged. A batch saves nothing if any operation fails, and the error names the operation. To explain a value or a rule, call explain_record.\n",
