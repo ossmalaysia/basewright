@@ -531,7 +531,7 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-email-choice>label{display:flex;align-items:flex-start;gap:var(--space-2);min-height:var(--tap);padding:var(--space-2) var(--space-3);cursor:pointer}
 .emp-email-choice input[type=radio]{flex:none}
 .emp-email-choice .chip{margin-inline-start:var(--space-2)}
-.emp-email-choice>.field{padding:0 var(--space-3) var(--space-2);max-width:var(--measure-read)}
+.emp-email-approval>.field{max-width:var(--measure-read)}
 .emp-email-disclosure{display:flex;align-items:flex-start;gap:var(--space-2);padding:var(--space-2);border-radius:var(--radius-sm);background:var(--color-surface-sunken);color:var(--color-text-muted)}
 .emp-email-disclosure>.icon{flex:none}
 .emp-phone-stats,.emp-phone-setup{display:none}
@@ -7863,9 +7863,13 @@ function employeeSetup(a,o,actions){
 }
 
 function employeeEmailSummary(email,manager){
- const approval=email.approval==='auto'?
-  uiText('Sends by itself, up to {name} a day',email.daily_cap.toLocaleString(locale))+' · '+uiText('{name} sent today',email.sent_today.toLocaleString(locale)):
-  uiText(email.approval==='known_threads'?'Replies in existing threads by itself · {name} approves the rest':'{name} approves every email',manager);
+ let approval=uiText('{name} approves every email',manager);
+ if(email.approval==='auto'||email.approval==='known_threads'){
+  const cap=email.daily_cap.toLocaleString(locale);
+  approval=email.approval==='auto'?uiText('Sends by itself, up to {name} a day',cap):
+   uiText('Replies in existing threads by itself, up to {name} a day · {manager} approves the rest',cap).replace('{manager}',()=>manager);
+  approval+=' · '+uiText('{name} sent today',email.sent_today.toLocaleString(locale));
+ }
  return email.always_cc?.length?approval+' · '+uiText('CC {name}',email.always_cc.join(', ')):approval;
 }
 
@@ -7896,20 +7900,23 @@ function employeeEmailAccount(o,a){
  const validCap=()=>Number.isSafeInteger(capValue())&&capValue()>=0;
  const addresses=()=>cc.control.value.split(',').map(address=>address.trim()).filter(Boolean);
  const validAddress=address=>/^[^@\s,;<>\p{Cc}]+@[^@.\s,;<>\p{Cc}][^@\s,;<>\p{Cc}]*\.[^@.\s,;<>\p{Cc}]{2,}$/u.test(address);
- const autoWords=ui.el('span','');
- const paintCap=()=>{autoWords.textContent=uiText('Sends everything by itself, up to {name} emails a day',
-  (validCap()?capValue():savedCap).toLocaleString(locale))};
+ const replyWords=ui.el('span',''),autoWords=ui.el('span','');
+ const paintCap=()=>{
+  const limit=(validCap()?capValue():savedCap).toLocaleString(locale);
+  replyWords.textContent=uiText('Replies in existing email threads by itself, up to {name} a day. Anything with a price, discount, number or attachment still waits for {manager}',limit).replace('{manager}',()=>manager);
+  autoWords.textContent=uiText('Sends everything by itself, up to {name} emails a day',limit);
+ };
  let mode=old?.approval||'manager',confirming=false,enabled=!!old;
  const radios=[];
  const paintApproval=()=>{
   for(const radio of radios)radio.checked=radio.value===mode;
-  cap.el.hidden=mode!=='auto';
+  cap.el.hidden=mode==='manager';
   paintCap();
  };
  const approval=ui.el('fieldset','field emp-email-approval',[ui.el('legend','field-label',uiText('Before an email goes out'))]);
  for(const [value,words] of [
   ['manager',uiText('{name} approves every email',manager)],
-  ['known_threads',uiText('Replies in existing email threads by itself. Anything with a price, discount, number or attachment still waits for {name}',manager)],
+  ['known_threads',replyWords],
   ['auto',autoWords],
  ]){
   const radio=ui.el('input','check',[],{type:'radio',name:'email-approval',value});
@@ -7928,9 +7935,9 @@ function employeeEmailAccount(o,a){
   };
   approval.append(ui.el('div','emp-email-choice',[
    ui.el('label','',[radio,ui.el('span','',[words,value==='manager'?ui.chip({label:uiText('Recommended'),tone:'accent'}):null])]),
-   value==='auto'?cap.el:null,
   ]));
  }
+ approval.append(cap.el);
  paintApproval();
  const disclosure=ui.el('div','field',[
   ui.el('div','emp-email-disclosure',[ui.icon('lock','sm'),uiText('Written by an AI assistant and checked by our team.')]),
@@ -7950,7 +7957,7 @@ function employeeEmailAccount(o,a){
    if(!enabled)return true;
    if(!chosenConnector())return !fieldError(mailbox,uiText('Add an outgoing mail connector to this app.'));
    if(!mailbox.control.value)return !fieldError(mailbox,uiText('Choose a mailbox.'));
-   if(mode==='auto'&&!validCap())return !fieldError(cap,uiText(capError));
+   if(mode!=='manager'&&!validCap())return !fieldError(cap,uiText(capError));
    if(!addresses().every(validAddress))return !fieldError(cc,uiText(ccError));
    return true;
   },onError:e=>{

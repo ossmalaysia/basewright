@@ -164,7 +164,9 @@ fn automatic_hold(
         email::Approval::KnownThreads if !permitted(app, actor, policy, draft, message)? => {
             Ok(Some("The reply, recipients, wording or attachments need your approval."))
         }
-        email::Approval::Auto if !email::below_cap(app, &actor.name, policy.daily_cap, now, own)? => {
+        email::Approval::Auto | email::Approval::KnownThreads
+            if !email::below_cap(app, &actor.name, policy.daily_cap, now, own)? =>
+        {
             Ok(Some("The digital employee reached its daily send limit."))
         }
         _ => Ok(None),
@@ -252,8 +254,6 @@ pub(super) fn send_attempt(
         if let Some(error) = automatic_hold(app, &reader, policy, &draft, &message, now, Some(&row.id))? {
             return fail(error.into());
         }
-    } else if policy.approval == email::Approval::Auto && !email::below_cap(app, employee, policy.daily_cap, now, Some(&row.id))? {
-        return fail("The digital employee reached its daily send limit.".into());
     }
     let redirect = match delivery.target() {
         Ok(Some(_)) if row.employee_auto && policy.approval == email::Approval::KnownThreads => {

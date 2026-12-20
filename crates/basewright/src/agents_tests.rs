@@ -3187,7 +3187,7 @@ fn employee_email_auto_enforces_the_signature_and_counts_actual_sends_by_local_d
 
 #[test]
 fn employee_email_known_threads_checks_the_rendered_reply_and_stored_participants() {
-    let mut r = employee_email_rig("api", "known_threads", json!({"daily_cap":0}));
+    let mut r = employee_email_rig("api", "known_threads", json!({}));
     let reply = sync_employee_mail(&r, "incoming", json!({}));
     let safe = create_and_submit_email(&mut r, json!({"reply":reply,"extra_to":null}));
     fake_email_success();
@@ -3226,6 +3226,36 @@ fn employee_email_known_threads_checks_the_rendered_reply_and_stored_participant
     employee_email_tick(&r);
     assert_eq!(message_status(&r, &id), "Submitted");
     assert_eq!(crate::send_tests::employee_messages().len(), 1);
+}
+
+#[test]
+fn employee_email_known_threads_leaves_replies_at_the_cap_for_screen_approval() {
+    let mut r = employee_email_rig("api", "known_threads", json!({"daily_cap":1}));
+    basewright_core::set_time(Some(1_797_174_000_000));
+    let (run, incoming) = inbound_email_run(&mut r, "first-message", json!({}));
+    let first = draft_email_in_run(&mut r, &run, json!({"reply":incoming,"extra_to":null}));
+    submit_email_draft(&mut r, &run, &first);
+    fake_email_success();
+    employee_email_tick(&r);
+    assert_eq!(message_status(&r, &first), "Sent", "{:?}", employee_review_reasons(&r));
+
+    let (run, incoming) = inbound_email_run(&mut r, "second-message",
+        json!({"from":"another@example.test","thread":"another-thread"}));
+    let next = draft_email_in_run(&mut r, &run, json!({"reply":incoming,"extra_to":null}));
+    submit_email_draft(&mut r, &run, &next);
+    employee_email_tick(&r);
+    assert_eq!(message_status(&r, &next), "Submitted");
+    assert_eq!(crate::send_tests::employee_messages().len(), 1);
+    assert_eq!(employee_review_reasons(&r), ["The digital employee reached its daily send limit."]);
+
+    fake_email_success();
+    ok(&mut r, &mail_manager(), "PATCH", &email_record(&next), json!({"stage":"Sending"}));
+    employee_email_tick(&r);
+    assert_eq!(message_status(&r, &next), "Sent");
+    let messages = crate::send_tests::employee_messages();
+    assert_eq!(messages.len(), 2);
+    assert!(messages[1].text.ends_with(CHECKED_LINE));
+    assert_eq!(ok(&mut r, &mail_manager(), "GET", EMPLOYEE_PATH, Value::Null)["email"]["sent_today"], 2);
 }
 
 #[test]
@@ -3912,11 +3942,12 @@ fn employee_email_cap_rechecks_retries_changed_caps_and_send_back() {
     employee_email_tick(&r);
     assert_eq!(message_status(&r, &submitted), "Submitted");
 
+    fake_email_success();
     ok(&mut r, &mail_manager(), "PATCH", &email_record(&submitted), json!({"stage":"Sending"}));
     employee_email_tick(&r);
-    assert_eq!(message_status(&r, &submitted), "Failed");
-    assert_eq!(crate::send_tests::employee_messages().len(), 2);
-    assert_eq!(ok(&mut r, &mail_manager(), "GET", EMPLOYEE_PATH, Value::Null)["email"]["sent_today"], 1);
+    assert_eq!(message_status(&r, &submitted), "Sent");
+    assert_eq!(crate::send_tests::employee_messages().len(), 3);
+    assert_eq!(ok(&mut r, &mail_manager(), "GET", EMPLOYEE_PATH, Value::Null)["email"]["sent_today"], 2);
 }
 
 #[test]

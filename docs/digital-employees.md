@@ -199,7 +199,13 @@ failure and the manager is notified.
 | --- | --- |
 | `manager` | Every draft waits for review. |
 | `known_threads` | A reply has a stored incoming message in that thread addressed to the employee’s mailbox and evidence for each recipient. Attachments and wording about prices, discounts, currencies, percentages or amounts send the draft for review. Recipients configured in **Always CC** can be added to these replies. |
-| `auto` | The employee is below its daily cap. Successful employee sends, including approved sends, count towards the cap. An uncertain send reserves a slot until the provider confirms the result. The daily count starts again at midnight in the workspace time zone. |
+| `auto` | The employee is below its daily cap. |
+
+Both `known_threads` and `auto` use the same daily cap. Once the limit is
+reached, drafts wait for on-screen approval. Sends approved on screen can go out
+at the limit. All successful employee sends count towards the cap, including
+approved sends. An uncertain send reserves a slot until the provider confirms
+the result. The daily count starts again at midnight in the workspace time zone.
 
 Basewright uses the employee’s mailbox and email display name, adds the configured
 CC addresses, and places the custom signature above the final disclosure. The
@@ -229,7 +235,7 @@ detail returns `email: null` or the following fields.
 | `mailbox` | The employee’s assigned send and receive address. Read-only inside `email`. Write the top-level `mailbox` field to change the assignment. |
 | `display_name` | The name recipients see on mail from the employee. |
 | `approval` | `manager`, `known_threads`, or `auto`. |
-| `daily_cap` | The number of sends allowed per day in `auto` mode. Defaults to 20. |
+| `daily_cap` | The daily send limit for automatic sending in `known_threads` and `auto`. Defaults to 20. |
 | `sent_today` | Successful sends by this employee today. Read-only. |
 | `always_cc` | A list of addresses added as CC on every send. Defaults to an empty list. |
 | `on_receive_job` | An existing job ID for this employee, or `null`. |

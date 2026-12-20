@@ -66,7 +66,7 @@ function field(pane, name) {
 test('setup shows the email mode, CC and receive trigger to non-admins without edit actions', async () => {
   const cases = [
     ['manager', 'Riley approves every email'],
-    ['known_threads', 'Replies in existing threads by itself · Riley approves the rest'],
+    ['known_threads', 'Replies in existing threads by itself, up to 20 a day · Riley approves the rest · 3 sent today'],
     ['auto', 'Sends by itself, up to 20 a day · 3 sent today'],
     [null, 'No email yet'],
   ];
@@ -111,6 +111,7 @@ test('auto mode requires confirmation and cancelling keeps the previous selectio
   await confirmAuto;
   assert.equal(active(), 'auto');
   const cap = field(pane, 'Daily email cap');
+  assert.equal(cap.closest('.field').hidden, false);
   assert.equal(Number(cap.value), 20);
   cap.value = '12';
   cap.dispatch('input');
@@ -131,14 +132,28 @@ test('Save uses the assigned mailbox field and writes only the email settings ac
   assert.ok(pane.textContent.includes('Mailboxes your Microsoft 365 sign-in can send as.'));
   sendFrom.value = otherMailbox;
   field(pane, 'Name shown to customers').value = ' Sam Sales ';
-  pane.querySelector('[value=known_threads]').dispatch('change');
+  const cap = field(pane, 'Daily email cap');
+  const capField = cap.closest('.field');
+  assert.equal(capField.hidden, true);
+  const knownThreads = pane.querySelector('[value=known_threads]');
+  knownThreads.dispatch('change');
+  assert.equal(capField.hidden, false);
+  assert.match(knownThreads.closest('label').textContent, /up to 20 a day.*waits for Riley/);
+  cap.value = '-1';
+  cap.dispatch('input');
+  await button(pane, 'Save').click();
+  assert.deepEqual(calls, []);
+  assert.match(capField.querySelector('.field-error').textContent, /nonnegative whole number/);
+  cap.value = '12';
+  cap.dispatch('input');
+  assert.match(knownThreads.closest('label').textContent, /up to 12 a day.*waits for Riley/);
   field(pane, 'Always CC').value = 'sales-ops@example.test, manager@example.test';
   field(pane, 'When email arrives').value = 'daily';
   field(pane, 'Signature').value = 'Sam · Sales';
   await button(pane, 'Save').click();
   await closed;
   assert.deepEqual(calls, [['PUT', base, {mailbox: otherMailbox, email: {
-    connector: 'microsoft365.mail', display_name: 'Sam Sales', approval: 'known_threads', daily_cap: 20,
+    connector: 'microsoft365.mail', display_name: 'Sam Sales', approval: 'known_threads', daily_cap: 12,
     always_cc: ['sales-ops@example.test', 'manager@example.test'], on_receive_job: 'daily', signature: 'Sam · Sales',
   }}]]);
   assert.ok(card('email').textContent.includes(otherMailbox));

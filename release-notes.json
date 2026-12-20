@@ -3,7 +3,7 @@
   "next": {
     "summary": "Merged and tested; included in the next release.",
     "changes": [
-      "Admins can choose **Set up email** under **Email and WhatsApp** on the employee page. Digital employees can use their assigned mailbox to send email with manager approval, handle routine replies, or send up to a daily limit. Incoming email can start a job, and employee replies always disclose that an AI assistant wrote them.",
+      "Admins can choose **Set up email** under **Email and WhatsApp** on the employee page. Digital employees can use their assigned mailbox to send email with manager approval, reply automatically in existing threads, or send new emails and replies automatically. Both automatic modes stop at the same daily limit. Incoming email can start a job, and employee replies always disclose that an AI assistant wrote them.",
       "Open a digital employee to review drafts and questions that need you, start a task from chat, or see what it did in Work. Model providers, the training judge and skills are now under Settings → AI models.",
       "**Employee chat** keeps a history so you can reopen and continue a past conversation, rename it or remove it from your list.",
       "**Chat visibility** is limited to the person who started the conversation, including when viewing employee run logs.",
