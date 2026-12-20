@@ -10,6 +10,12 @@ access rules, guards) can be checked in two ways without touching its data:
 
 Plan: `docs/plans/contract-tests.md`.
 
+Use [guarantees](spec.md#guarantees) for an owner's never or only rules. The
+guarantee checker walks access paths in the contract, including paths the test
+fixtures never exercise. Contract tests give concrete examples with records,
+actors and expected results. Keep examples for behavior that depends on data
+and for rules that span multiple steps.
+
 ## A case
 
 Cases are YAML, in `tests/*.yaml` beside the contract. A file holds a list of

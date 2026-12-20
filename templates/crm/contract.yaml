@@ -7,6 +7,10 @@ app:
   timezone: "+08:00"
 settings:
   currency_default: MYR
+guarantees:
+  - id: weighted_deal_amount_is_calculated
+    says: The app calculates the weighted deal amount and nobody else can set it.
+    never: { who: [any], write: [Deal.weighted_amount] }
 entities:
   Company:
     description: An organisation we sell to.

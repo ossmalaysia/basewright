@@ -1,5 +1,11 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+  "next": {
+    "summary": "Contract guarantees and access changes in review.",
+    "changes": [
+      "Declare rules about who can see or change records, and review what each role gains or loses before approving a change."
+    ]
+  },
   "releases": [
     {
       "version": "0.0.20",

@@ -503,6 +503,12 @@ summary.property-heading{cursor:pointer}.property-row{position:relative;display:
 .changes-page>.field-hint,.changes-page>div>.banner{margin-bottom:var(--space-4)}
 .changes-page .card-body>.read-section:not([open]),.changes-page .card-body>.read-section:not([open])>summary{margin-bottom:var(--space-0)}
 .changes-page>div>.pager{max-width:var(--measure-text)}
+.change-review-section{margin-block:var(--space-4);overflow-wrap:anywhere}
+.change-review-section h3{margin-bottom:var(--space-2)}
+.guarantee-status{display:inline-block;min-width:1.4em;font-weight:var(--weight-semibold)}
+.guarantee-status[data-status=holds]{color:var(--color-success-text)}
+.guarantee-status[data-status=conditional],.access-widened{color:var(--color-warning-text);font-weight:var(--weight-semibold)}
+.guarantee-status[data-status=broken]{color:var(--color-danger-text)}
 /* Contract version history */
 .version-history{min-width:0}
 .version-results[aria-busy=true]{cursor:progress}
@@ -2420,11 +2426,27 @@ async function render(){const aud=cur==='Audit',e=meta.entities[cur],phone=isPho
 function localDT(v){if(!v){return''}const d=new Date(v);if(Number.isNaN(d.getTime())){return''}const p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes())+(d.getSeconds()?':'+p(d.getSeconds()):'')}
 // mcp-shared:end
 function reportBox(r){const d=$('div');if(!r)return d;
- if(r.changes&&r.changes.length){const u=$('ul');for(const c of r.changes)u.append($('li',0,c.text));d.append(u)}else d.append(ui.el('p','field-hint','No differences from the live contract.'));
+ if(r.changes&&r.changes.length){const u=$('ul');for(const c of r.changes)u.append($('li',0,c.text));d.append(u)}else if(r.class==='none')d.append(ui.el('p','field-hint','No differences from the live contract.'));
  if(r.impact&&r.impact.length){d.append($('b',0,'Impact on existing data'));const u=$('ul');for(const c of r.impact)u.append($('li',0,c));const banner=ui.banner({tone:'warning'});banner.querySelector('.banner-content').append(u);d.append(banner)}
  else if(r.already_true)d.append(ui.el('p','field-hint','Impact on existing data: none. This change brings in nothing new.'));
  // findings already true on the live contract are not caused by this change: folded, for information
  if(r.already_true&&r.already_true.length){const f=$('details',{className:'read-section'});const u=$('ul');for(const c of r.already_true)u.append($('li',0,c));f.append($('summary',0,'Already true on the live contract ('+r.already_true.length+')'),ui.el('p','field-hint','For information: these are true today, with or without this change. Some are by design, such as issued documents being locked.'),u);d.append(f)}
+ if(r.guarantees?.length){
+  const section=ui.el('section','change-review-section',[ui.el('h3','','Guarantees'),ui.el('p','field-hint',r.guarantees_summary)]);
+  const statuses={holds:['✓','Holds'],conditional:['◐','Holds only when'],broken:['✗','Broken']};
+  for(const g of r.guarantees){
+   const [symbol,label]=statuses[g.status],mark=ui.el('span','guarantee-status',symbol,{role:'img','aria-label':label,'data-status':g.status});
+   if(g.paths.length){
+    const paths=$('ul');for(const path of g.paths)paths.append($('li',0,path.join(' → ')));if(g.more)paths.append(ui.el('li','field-hint','and '+g.more+' more '+(g.more===1?'way':'ways')));
+    section.append(ui.el('details','read-section',[ui.el('summary','',[mark,g.says]),paths]));
+   }else section.append(ui.el('p','',[mark,g.says]));
+  }
+  d.append(section);
+ }
+ if(r.access_diff?.length){
+  const lines=$('ul');for(const change of r.access_diff)lines.append(ui.el('li',change.widens?'access-widened':'',change.text));
+  d.append(ui.el('section','change-review-section',[ui.el('h3','','Access changes'),lines]));
+ }
  d.append(ui.el('p','field-hint',(r.class==='breaking'?'Breaking change: hides fields or entities from the app. ':r.class==='additive'?'Additive change. ':'')+'No stored data is deleted.'));return d}
 async function changesPage(){
  const LIM=25,st={off:0};let seq=0,timer,shown=new Map();

@@ -1251,6 +1251,38 @@ entities:
   Read it before proposing a change to access rules, and tell the admin what
   each role gains or loses.
 
+### Declaring guarantees
+
+Add a top-level `guarantees` entry whenever the owner says a role must never
+do something or only certain roles may do it. Give each a unique lowercase
+`id` (letters, digits and underscores) and put the owner's rule in `says`.
+Use exactly one of `never` or `only`. These are the four action forms.
+
+```yaml
+guarantees:
+  - id: agent_never_voids_invoice
+    says: Only people can void an invoice.
+    never: { who: [ai_agent], move: void, on: Invoice }
+  - id: bank_details_finance_only
+    says: Only finance can see supplier bank details.
+    only: { who: [finance], see: Supplier.bank_account }
+  - id: keys_cannot_change_people
+    says: API keys and AI agents can never change people.
+    never: { who: [any], via: [api, mcp], do: [create, update, delete], on: People }
+  - id: agent_cannot_edit_mailbox
+    says: The AI agent cannot change its own mailbox or display name.
+    never: { who: [ai_agent], write: [Employee.mailbox, Employee.display_name] }
+```
+
+`who` takes declared roles, `any` or `{ any_but: [roles] }`. Inherited roles
+count and admins are outside the check. Omit `via` to cover every surface.
+`do` also accepts `read`, and `see` accepts a list of fields.
+
+`validate_change` and `propose_change` check these rules before running
+contract tests. A new break returns `guarantee_broken` with the access path.
+A conditional path appears in the review with its conditions. Ask the owner
+before editing or removing a guarantee, and show them the access diff.
+
 #### Access through a link: "the accounts I own or back up, and their jobs"
 
 A `where` may read a stored field of a linked record, up to 3 links away,

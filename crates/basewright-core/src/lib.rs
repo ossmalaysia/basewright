@@ -27,6 +27,7 @@ mod fill_from;
 mod filter_by;
 pub mod filelist;
 pub mod guides;
+pub mod guarantees;
 pub mod http;
 mod i18n;
 pub mod import;
@@ -563,6 +564,7 @@ pub fn create_workspace(db: &Connection, contract_path: &str, body: &str) -> Res
     let text = template_text(id).ok_or((422, "unknown_template", format!("unknown template `{}`", id), Some("template".to_string())))?;
     // the same checks as any other contract: names, types, expressions, access rules
     let c = changes::parse_and_check(&text).map_err(|errs| (422, "invalid_template", errs.join("; "), None))?;
+    guarantees::review(&Value::Null, &c).enforce()?;
     if let Some(dir) = std::path::Path::new(contract_path).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -674,6 +676,7 @@ pub fn check_contract(c: &Value) -> Vec<String> {
     errs.extend(check_locks(c));
     errs.extend(users::suspension::check(c));
     errs.extend(merge::check(c));
+    errs.extend(guarantees::validate(c));
     errs
 }
 

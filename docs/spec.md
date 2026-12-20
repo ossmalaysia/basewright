@@ -386,6 +386,44 @@ invariants:
 
 Checked by the kernel after every command, before commit. Where an invariant is in the SQL-translatable subset and only references its own row, the compiler ALSO emits a `CHECK` constraint (defence in depth). Cross-record invariants (e.g. "sum of line items = total") are kernel-only in v1.
 
+### Guarantees
+
+The top-level `guarantees` list records access rules the owner wants future
+changes to preserve. Each entry needs a unique `id` matching `[a-z0-9_]+`,
+plain words in `says`, and exactly one of `never` or `only`.
+
+```yaml
+guarantees:
+  - { id: agent_never_voids_invoice, says: "Only people can void an invoice.", never: { who: [ai_agent], move: void, on: Invoice } }
+  - { id: bank_details_finance_only, says: "Only finance can see supplier bank details.", only: { who: [finance], see: Supplier.bank_account } }
+  - { id: keys_cannot_change_people, says: "API keys and AI agents can never change people.", never: { who: [any], via: [api, mcp], do: [create, update, delete], on: People } }
+  - { id: agent_cannot_edit_mailbox, says: "The AI agent cannot change its own mailbox.", never: { who: [ai_agent], write: [Employee.mailbox, Employee.display_name] } }
+```
+
+`who` accepts declared roles, `any`, or `{ any_but: [roles] }`. Role
+membership includes inherited roles. A `never` rule checks actors in the
+selection, and an `only` rule checks those outside it. Admins are outside
+both checks. Set `via` to a list of `screen`, `api`, or `mcp` to restrict
+the check to those surfaces. By default it covers every surface, including
+system actors. An action is one of `do` (a list of `read`, `create`,
+`update`, and `delete`, with `on: Entity`), `move` (a transition name,
+with `on: Entity`), `write` (a list of `Entity.field` names), or `see`
+(a single `Entity.field` name or a list).
+
+The checker uses the contract alone. It checks access grants, field lists,
+lookups and rollups, transitions and merge paths. An unconditional path
+breaks the guarantee. A path with a record-dependent `where` or move guard
+is conditional. The review shows each guarantee, its status and paths, and
+the per-role access changes. A new or worsened break refuses the change with
+`guarantee_broken` before contract tests run. Existing breaks appear under
+`already_true`. Removing or editing a guarantee appears at the top of the
+impact report. Any remaining guarantee is checked against the proposed
+contract.
+
+This phase covers direct permissions for automation roles. Following what
+triggers an automation, and visibility through exports, documents, email
+templates, views and copies made by creates, are future coverage.
+
 ### 4.7 Lifecycles (state machines)
 
 ```yaml
