@@ -79,6 +79,7 @@ try {
  --measure-record-details:760px;--measure-record-column-min:340px;--measure-record-details-max:640px;--measure-property-label:140px;
  --measure-training-score:8rem;--measure-training-trend:80px;--measure-training-status:9rem;
  --measure-training-score-percent:19%;--measure-training-trend-percent:16%;--measure-training-status-percent:20%;--measure-training-actions:28%;
+ --measure-employee-work-min:600px;--emp-col-status:120px;--emp-col-origin:100px;--emp-col-when:90px;--emp-col-cost:60px;--emp-col-actions:96px;
  /* component sizes (section 3 names these; never write the number) */
  --size-card-image:84px;--size-dot:6px;--size-check:18px;--size-counter:18px;--size-chip-h:22px;--size-avatar-sm:20px;--size-avatar-md:28px;--size-rail-tile:28px;
  --size-toggle-w:36px;--size-toggle-h:20px;--size-spinner:16px;--size-handle-w:36px;--size-handle-h:4px;--size-list-item:60px;
@@ -523,14 +524,14 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-setup-row+.emp-setup-row{border-top:var(--border-w) solid var(--color-border);padding-block-start:var(--space-2)}
 .emp-phone-stats,.emp-phone-setup{display:none}
 .emp-work .table-wrap{min-width:0;overflow-x:auto;container-type:inline-size}
-.emp-work .table{width:100%;min-width:600px;table-layout:fixed}
+.emp-work .table{width:100%;min-width:var(--measure-employee-work-min);table-layout:fixed}
 .emp-work .table :is(td,th){white-space:normal;overflow-wrap:anywhere}
-/* Leave at least 40% for the task at the 600px table minimum and above. */
-.emp-work .table th:nth-child(2){width:min(120px,14cqw)}
-.emp-work .table th:nth-child(3){width:min(100px,12cqw)}
-.emp-work .table th:nth-child(4){width:min(90px,11.5cqw)}
-.emp-work .table th:nth-child(5){width:60px}
-.emp-work .table th:nth-child(6){width:min(96px,12.5cqw)}
+/* Leave at least 40% for the task at the table's minimum width and above. */
+.emp-work .table th:nth-child(2){width:min(var(--emp-col-status),14cqw)}
+.emp-work .table th:nth-child(3){width:min(var(--emp-col-origin),12cqw)}
+.emp-work .table th:nth-child(4){width:min(var(--emp-col-when),11.5cqw)}
+.emp-work .table th:nth-child(5){width:var(--emp-col-cost)}
+.emp-work .table th:nth-child(6){width:min(var(--emp-col-actions),12.5cqw)}
 .emp-work .table td:is(:nth-child(4),:nth-child(5)){white-space:nowrap}
 .emp-work .table .chip{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;line-height:calc(var(--size-chip-h) - 2 * var(--border-w))}
 .emp-work .table .chip-dot{display:inline-block;margin-inline-end:var(--space-1)}
@@ -565,8 +566,8 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
  .emp-needs-text{flex-basis:calc(100% - var(--space-8) * 2)}
  .emp-work .table{min-width:0}
  .emp-work .table :is(td,th):nth-child(n+3):nth-child(-n+5){display:none}
- .emp-work .table th:nth-child(2){width:min(120px,32cqw)}
- .emp-work .table th:nth-child(6){width:min(96px,28cqw)}
+ .emp-work .table th:nth-child(2){width:min(var(--emp-col-status),32cqw)}
+ .emp-work .table th:nth-child(6){width:min(var(--emp-col-actions),28cqw)}
  .emp-chat-layout{height:clamp(27rem,68dvh,47rem)}
 }
 
