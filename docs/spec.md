@@ -1786,6 +1786,28 @@ an empty table. Omit `where` to use every visible line.
 
 These options are opt-in for PDF and HTML layout documents.
 
+- `page.orientation` defaults to `portrait`. `landscape` swaps the width
+  and height of `A4`, `A5` and `Letter` pages in PDF and the HTML `@page`
+  rule. The contract check rejects other orientation values and
+  `landscape` with `80mm` receipt paper.
+- `style.font` accepts a declared `kind: font` asset name or a family
+  such as `{ regular: narrow, bold: narrow_bold }`. The family requires
+  `regular` and accepts optional `bold`, `italic` and `bold_italic` faces.
+  Every face names a declared font asset. If a bold face is omitted,
+  PDF draws synthetic bold by stroking the corresponding regular or
+  italic face. Italic text falls back to the built-in italic faces when
+  the family has no suitable italic face. The string form retains its
+  existing rendering behavior.
+  PDFs embed subsets of the faces used. A glyph absent from the chosen
+  face falls back to the built-in font. If both lack it, the PDF draws
+  a replacement glyph and reports it in `Basewright-Warnings`. The
+  browser continues to use its existing fonts for HTML. Move-time asset
+  read-ahead includes all font assets named by the layout.
+- `style.fonts` declares additional families by name using the same face
+  map. `font: narrow` inside a `text`, `table` or `box` uses family `narrow`
+  for that block. `boxes: { font: narrow, items: [...] }` sets the default
+  for a group. `font` on an individual box overrides that default and also
+  works in a `boxes` list.
 - `text.numbered: true` prefixes the first line of a visible, non-empty text
   block with its sequence number. Hidden and empty blocks do not advance
   the shared counter, which starts at 1 in each document.

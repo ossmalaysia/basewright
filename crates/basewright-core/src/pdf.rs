@@ -19,16 +19,15 @@
 //!   written as glyph ids of a font embedded as a subset of only the glyphs
 //!   used (`subsetter`), with a ToUnicode map so it can be searched and copied.
 //! - Fonts: the built-in Basewright Sans (Liberation Sans cut down to Latin,
-//!   see `fonts/README.md`), regular and bold; or a font asset named by
-//!   `style.font` (a TrueType or OpenType font, for Chinese or Tamil), with
-//!   bold drawn by stroking. A character the chosen font lacks is drawn in
-//!   the built-in font; one neither has is drawn as the font's empty box
+//!   see `fonts/README.md`), or TrueType or OpenType font assets named by
+//!   `style.font` or a block's chosen family. A character the chosen font
+//!   lacks is drawn in the built-in font; one neither has is drawn as its empty box
 //!   (never `?`) and reported in `warnings`. There is no shaping: scripts
 //!   that need it (Tamil, Arabic) show their letters but not their joins.
 //! - Images: PNG (decoded, with transparency) and JPEG (embedded as they
 //!   are). WebP is not drawn in a PDF and is reported.
 //! - The output is deterministic: the same document gives the same bytes.
-use crate::blocks::{cell_code_size, table_rows, Align, Block, BoxDef, Cell, Column, Doc, Img, Line, PageHeader, Run, SmallImage, TableRow, TableStyle, TotalRow, Width, DRAFT_TEXT, MM};
+use crate::blocks::{cell_code_size, table_rows, Align, Block, BoxDef, Cell, Column, Doc, FontFamily, Img, Line, PageHeader, Run, SmallImage, TableRow, TableStyle, TotalRow, Width, DRAFT_TEXT, MM};
 use pdf_writer::types::{CidFontType, FontFlags, Predictor, SystemInfo, TextRenderingMode, UnicodeCmap};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 use std::cell::RefCell;
@@ -78,12 +77,19 @@ const HAIR: f32 = 0.75;
 /// The face, glyph id and advance (per em) a character is drawn with.
 type Glyph = (usize, u16, f32);
 
-/// The faces a document draws with: regular, bold, an optional custom face, and italics when used.
+struct Face<'a> {
+    parsed: ttf_parser::Face<'a>,
+    data: &'a [u8],
+    italic: bool,
+}
+
+/// The built-in and custom faces a document can draw with.
 struct Fonts<'a> {
-    faces: Vec<ttf_parser::Face<'a>>,
-    data: Vec<&'a [u8]>,
-    custom: bool,
-    cache: RefCell<HashMap<(char, bool, bool), Glyph>>,
+    faces: Vec<Face<'a>>,
+    families: Vec<[Option<usize>; 4]>,
+    legacy: bool,
+    italic_start: usize,
+    cache: RefCell<HashMap<(char, usize, usize), Glyph>>,
     missing: RefCell<BTreeSet<char>>,
     /// Ascent and descent of the built-in font, per em.
     asc: f32,
@@ -91,50 +97,69 @@ struct Fonts<'a> {
 }
 
 impl<'a> Fonts<'a> {
-    fn new(custom: Option<&'a [u8]>) -> Result<Self, String> {
-        Self::with_italics(custom, false)
-    }
-
-    fn with_italics(custom: Option<&'a [u8]>, italic: bool) -> Result<Self, String> {
-        let mut data: Vec<&'a [u8]> = vec![REGULAR, BOLD];
-        if let Some(c) = custom {
-            data.push(c);
-        }
+    fn new(families: &'a [FontFamily], italic: bool) -> Result<Self, String> {
+        let mut data: Vec<(&[u8], bool)> = vec![(REGULAR, false), (BOLD, false)];
+        let mut indices = HashMap::new();
+        let custom = families.iter().map(|family| {
+            std::array::from_fn(|slot| family.faces[slot].as_ref().map(|face| {
+                *indices.entry((face.name.as_str(), slot >= 2)).or_insert_with(|| {
+                    let index = data.len();
+                    data.push((&face.bytes, slot >= 2));
+                    index
+                })
+            }))
+        }).collect();
+        let italic_start = data.len();
         if italic {
-            data.extend([ITALIC, BOLD_ITALIC]);
+            data.extend([(ITALIC, true), (BOLD_ITALIC, true)]);
         }
-        let faces = data.iter().map(|d| ttf_parser::Face::parse(d, 0)).collect::<Result<Vec<_>, _>>().map_err(|e| format!("the document's font cannot be read: {}", e))?;
-        let em = faces[0].units_per_em() as f32;
-        let (asc, desc) = (faces[0].ascender() as f32 / em, -(faces[0].descender() as f32) / em);
-        Ok(Fonts { faces, data, custom: custom.is_some(), cache: RefCell::new(HashMap::new()), missing: RefCell::new(BTreeSet::new()), asc, desc })
+        let faces = data.into_iter().map(|(data, italic)| {
+            let parsed = ttf_parser::Face::parse(data, 0).map_err(|e| format!("the document's font cannot be read: {e}"))?;
+            Ok(Face { parsed, data, italic })
+        }).collect::<Result<Vec<_>, String>>()?;
+        let regular = &faces[0].parsed;
+        let em = regular.units_per_em() as f32;
+        let (asc, desc) = (regular.ascender() as f32 / em, -(regular.descender() as f32) / em);
+        let legacy = families.first().is_some_and(|f| f.legacy && f.faces[0].is_some());
+        Ok(Fonts { faces, families: custom, legacy, italic_start, cache: RefCell::new(HashMap::new()), missing: RefCell::new(BTreeSet::new()), asc, desc })
     }
 
     fn advance(&self, i: usize, gid: u16) -> f32 {
-        let f = &self.faces[i];
+        let f = &self.faces[i].parsed;
         f.glyph_hor_advance(ttf_parser::GlyphId(gid)).unwrap_or(0) as f32 / f.units_per_em() as f32
     }
 
+    /// The custom face and whether bold needs to be synthesized by stroking.
+    fn custom_face(&self, family: usize, bold: bool, italic: bool) -> (Option<usize>, bool) {
+        let Some(faces) = self.families.get(family) else { return (None, false) };
+        let regular = if italic && !(self.legacy && family == 0) { 2 } else { 0 };
+        let requested = faces[regular + usize::from(bold)];
+        (requested.or(faces[regular]), bold && requested.is_none())
+    }
+
     /// The face, glyph and advance (per em) a character is drawn with.
-    fn glyph(&self, c: char, bold: bool, italic: bool) -> (usize, u16, f32) {
+    fn glyph(&self, c: char, bold: bool, italic: bool, family: usize) -> Glyph {
         let c = if c == '\t' || c == '\u{a0}' { ' ' } else { c };
-        if let Some(g) = self.cache.borrow().get(&(c, bold, italic)) {
+        let builtin = usize::from(bold) + if italic { self.italic_start } else { 0 };
+        let custom = self.custom_face(family, bold, italic).0;
+        let key = (c, custom.unwrap_or(builtin), builtin);
+        if let Some(g) = self.cache.borrow().get(&key) {
             return *g;
         }
-        let try_face = |i: usize| self.faces[i].glyph_index(c).filter(|g| g.0 != 0).map(|g| (i, g.0, self.advance(i, g.0)));
-        let builtin = usize::from(bold) + if italic { 2 + usize::from(self.custom) } else { 0 };
-        let g = if self.custom { try_face(2) } else { None }.or_else(|| try_face(builtin)).unwrap_or_else(|| {
+        let try_face = |i: usize| self.faces[i].parsed.glyph_index(c).filter(|g| g.0 != 0).map(|g| (i, g.0, self.advance(i, g.0)));
+        let g = custom.and_then(try_face).or_else(|| try_face(builtin)).unwrap_or_else(|| {
             if !c.is_whitespace() && !c.is_control() {
                 self.missing.borrow_mut().insert(c);
             }
-            let i = if self.custom { 2 } else { builtin };
+            let i = custom.unwrap_or(builtin);
             (i, 0, self.advance(i, 0))
         });
-        self.cache.borrow_mut().insert((c, bold, italic), g);
+        self.cache.borrow_mut().insert(key, g);
         g
     }
 
-    fn width(&self, s: &str, bold: bool, size: f32, spacing: f32, italic: bool) -> f32 {
-        s.chars().filter(|c| !c.is_control()).map(|c| self.glyph(c, bold, italic).2 * size + spacing).sum()
+    fn width(&self, s: &str, bold: bool, size: f32, spacing: f32, italic: bool, family: usize) -> f32 {
+        s.chars().filter(|c| !c.is_control()).map(|c| self.glyph(c, bold, italic, family).2 * size + spacing).sum()
     }
 }
 
@@ -143,7 +168,7 @@ impl<'a> Fonts<'a> {
 #[derive(Debug, Clone)]
 enum Op {
     /// `y` is the baseline.
-    Text { x: f32, y: f32, size: f32, bold: bool, color: Rgb, spacing: f32, italic: bool, text: String },
+    Text { x: f32, y: f32, size: f32, bold: bool, color: Rgb, spacing: f32, italic: bool, font: usize, text: String },
     Rect { x: f32, y: f32, w: f32, h: f32, fill: Option<Rgb>, stroke: Option<(Rgb, f32)>, dash: bool },
     Rule { x1: f32, y1: f32, x2: f32, y2: f32, color: Rgb, width: f32 },
     Image { idx: usize, x: f32, y: f32, w: f32, h: f32 },
@@ -508,6 +533,7 @@ struct Style {
     spacing: f32,
     bold: bool,
     italic: bool,
+    font: usize,
 }
 
 struct Lay<'a> {
@@ -560,11 +586,11 @@ impl<'a> Lay<'a> {
             }
             flush(&mut cur, &mut space, &mut words);
         }
-        let sw = self.f.width(" ", st.bold, st.size, st.spacing, st.italic);
+        let sw = self.text_w(" ", st);
         let mut out: Vec<VLine> = vec![];
         let empty = || VLine { segs: vec![], w: 0.0, last: false };
         let mut cur = empty();
-        let wid = |s: &str, b: bool| self.f.width(s, b, st.size, st.spacing, st.italic);
+        let wid = |s: &str, bold| self.text_w(s, Style { bold, ..st });
         for wd in words {
             let ww: f32 = wd.parts.iter().map(|(t, b)| wid(t, *b)).sum();
             let gap = if wd.space && !cur.segs.is_empty() { sw } else { 0.0 };
@@ -643,7 +669,7 @@ impl<'a> Lay<'a> {
         for (sx, t, bold) in &v.segs {
             let mut at = x + dx + sx + shift;
             let mut push = |x, text: &str| ops.push(Op::Text {
-                x, y, size: st.size, bold: *bold, color: st.color, spacing: st.spacing, italic: st.italic, text: text.into(),
+                x, y, size: st.size, bold: *bold, color: st.color, spacing: st.spacing, italic: st.italic, font: st.font, text: text.into(),
             });
             if extra == 0.0 {
                 push(at, t);
@@ -652,8 +678,7 @@ impl<'a> Lay<'a> {
             for word in t.split_inclusive(' ') {
                 push(at, word);
                 if let Some(chars) = word.strip_suffix(' ') {
-                    at += self.f.width(chars, *bold, st.size, st.spacing, st.italic)
-                        + self.f.width(" ", st.bold, st.size, st.spacing, st.italic) + extra;
+                    at += self.text_w(chars, Style { bold: *bold, ..st }) + self.text_w(" ", st) + extra;
                     shift += extra;
                 }
             }
@@ -674,11 +699,11 @@ impl<'a> Lay<'a> {
     }
 
     fn text_w(&self, s: &str, st: Style) -> f32 {
-        self.f.width(s, st.bold, st.size, st.spacing, st.italic)
+        self.f.width(s, st.bold, st.size, st.spacing, st.italic, st.font)
     }
 
     fn base(&self) -> Style {
-        Style { size: self.d.size, color: INK, spacing: 0.0, bold: false, italic: false }
+        Style { size: self.d.size, color: INK, spacing: 0.0, bold: false, italic: false, font: 0 }
     }
 
     /// The index of a decoded image, or `None` (reported) when it cannot be drawn.
@@ -745,7 +770,7 @@ impl<'a> Lay<'a> {
             Block::PageBreak => items.push(Item::Break),
             Block::Spacer(h) => items.push(Item::Atom(Atom { h: *h, ..Default::default() })),
             Block::Text { lines, size, align, color, style } => {
-                let st = Style { size: size.unwrap_or(self.d.size), color: color.unwrap_or(INK), italic: style.italic, ..self.base() };
+                let st = Style { size: size.unwrap_or(self.d.size), color: color.unwrap_or(INK), italic: style.italic, font: style.font, ..self.base() };
                 let mut heading = Atom { keep_block: style.keep_with_next, ..Default::default() };
                 let grouped = style.keep_with_next || style.keep_with_previous || style.rule_color.is_some();
                 let keep_items = style.bullet && style.keep_items && !grouped;
@@ -764,7 +789,7 @@ impl<'a> Lay<'a> {
                         let mut a = Atom { h: self.line_h(st.size), ..Default::default() };
                         if style.bullet && i == 0 {
                             a.ops.push(Op::Text { x: style.bullet_offset.unwrap_or(0.0).min(indent), y: self.baseline(st.size), size: st.size, bold: false,
-                                color: st.color, spacing: 0.0, italic: st.italic, text: "•".into() });
+                                color: st.color, spacing: 0.0, italic: st.italic, font: st.font, text: "•".into() });
                         }
                         self.draw_line(&mut a.ops, &v, indent, 0.0, width, *align, st);
                         if grouped {
@@ -809,7 +834,7 @@ impl<'a> Lay<'a> {
                 let mut y = if stacked { lh + 3.0 * MM } else { 0.0 };
                 if !title.is_empty() {
                     let (size, spacing) = if *bold { (22.0, 2.25) } else { (24.0, 0.0) };
-                    let st = Style { size: title_size.unwrap_or(size), color: self.d.color, spacing: letter_spacing.unwrap_or(spacing), bold: *bold, italic: false };
+                    let st = Style { size: title_size.unwrap_or(size), color: self.d.color, spacing: letter_spacing.unwrap_or(spacing), bold: *bold, ..self.base() };
                     y += self.para(&mut a.ops, &[vec![Run { text: title.clone(), bold: *bold }]], rx, y, rw, Align::Right, st) + 2.0 * MM;
                 }
                 y += self.para(&mut a.ops, lines, rx, y, rw, Align::Right, Style { size: 8.5, ..self.base() });
@@ -832,7 +857,7 @@ impl<'a> Lay<'a> {
             Block::Terms { title, rows, style } => {
                 if let Some(t) = title {
                     let mut a = Atom { keep_next: true, ..Default::default() };
-                    let st = Style { size: 9.0, color: self.d.color, spacing: 0.75, bold: true, italic: false };
+                    let st = Style { size: 9.0, color: self.d.color, spacing: 0.75, bold: true, ..self.base() };
                     a.h = self.para(&mut a.ops, &[vec![Run { text: t.clone(), bold: true }]], 0.0, 0.0, self.w, Align::Left, st) + 2.0 * MM;
                     items.push(Item::Atom(a));
                 }
@@ -959,8 +984,8 @@ impl<'a> Lay<'a> {
     /// light `style.fill` with dark text.
     fn bar(&self) -> (Rgb, Style) {
         match self.d.fill {
-            Some(f) => (f, Style { size: 8.0, color: INK, spacing: 0.5, bold: true, italic: false }),
-            None => (self.d.color, Style { size: 8.0, color: WHITE, spacing: 0.75, bold: true, italic: false }),
+            Some(f) => (f, Style { size: 8.0, color: INK, spacing: 0.5, bold: true, ..self.base() }),
+            None => (self.d.color, Style { size: 8.0, color: WHITE, spacing: 0.75, bold: true, ..self.base() }),
         }
     }
 
@@ -1006,8 +1031,8 @@ impl<'a> Lay<'a> {
             let bw = free * b.share.max(0.01) / shares;
             let px = b.appearance.padding.map(|p| p.min((bw - 1.0).max(0.0) / 2.0)).unwrap_or(2.0 * MM);
             let py = b.appearance.padding.unwrap_or(py);
-            let body = Style { color: b.color.unwrap_or(INK), ..self.base() };
-            let bar = Style { color: b.color.unwrap_or(bar.color), ..bar };
+            let body = Style { color: b.color.unwrap_or(INK), font: b.font, ..self.base() };
+            let bar = Style { color: b.color.unwrap_or(bar.color), font: b.font, ..bar };
             let mut y = 0.0;
             if b.panel {
                 y += 1.0 * MM;
@@ -1049,7 +1074,7 @@ impl<'a> Lay<'a> {
                     let mut text = vec![];
                     if b.panel {
                         // the title as coloured text; the section's lines follow below it
-                        let st = Style { size: 8.5, color: b.color.unwrap_or(self.d.color), spacing: 0.5, bold: true, italic: false };
+                        let st = Style { size: 8.5, color: b.color.unwrap_or(self.d.color), spacing: 0.5, bold: true, ..body };
                         y += self.para(&mut text, &[vec![Run { text: t.clone(), bold: true }]], x + px, y + py, bw - 2.0 * px, b.align, st);
                         a.ops.extend(text);
                         y += self.para(&mut a.ops, &s.lines, x + px, y + py, bw - 2.0 * px, b.align, body) + 2.0 * py;
@@ -1105,7 +1130,7 @@ impl<'a> Lay<'a> {
             let mut y = h;
             for b in group.iter().filter(|b| !b.note.is_empty()) {
                 y += 1.5 * MM;
-                y += self.para(&mut a.ops, &b.note, x, y, w, Align::Left, Style { color: b.color.unwrap_or(INK), ..self.base() });
+                y += self.para(&mut a.ops, &b.note, x, y, w, Align::Left, Style { color: b.color.unwrap_or(INK), font: b.font, ..self.base() });
             }
             a.h = a.h.max(y);
         }
@@ -1119,7 +1144,7 @@ impl<'a> Lay<'a> {
 
     fn col_widths(&self, columns: &[Column], rows: &[Vec<Cell>], totals: &[TotalRow], style: &TableStyle) -> Vec<f32> {
         let px = style.padding_x.unwrap_or(2.0 * MM);
-        let head = Style { size: style.header_size.unwrap_or(8.0), color: WHITE, spacing: 0.0, bold: true, italic: false };
+        let head = Style { size: style.header_size.unwrap_or(8.0), bold: true, font: style.font, ..self.base() };
         let mut ws: Vec<f32> = vec![0.0; columns.len()];
         let (mut fixed, mut auto, mut shares) = (0.0, 0.0, 0.0);
         for (i, c) in columns.iter().enumerate() {
@@ -1136,12 +1161,12 @@ impl<'a> Lay<'a> {
                     let mut m = if style.hide_header { 0.0 } else { c.title.split('\n').map(|line| self.text_w(line, head)).fold(0.0, f32::max) };
                     for r in rows {
                         for l in &r[i].lines {
-                            m = m.max(l.line.iter().map(|run| self.f.width(&run.text, run.bold, l.size.unwrap_or(self.d.size), 0.0, false)).sum());
+                            m = m.max(l.line.iter().map(|run| self.f.width(&run.text, run.bold, l.size.unwrap_or(self.d.size), 0.0, false, style.font)).sum());
                         }
                     }
                     for t in totals {
                         if let Some(v) = t.cells.get(i).and_then(Option::as_ref) {
-                            m = m.max(self.f.width(v, t.bold, t.size.unwrap_or(self.d.size), 0.0, false));
+                            m = m.max(self.f.width(v, t.bold, t.size.unwrap_or(self.d.size), 0.0, false, style.font));
                         }
                     }
                     ws[i] = m + 2.0 * px + 0.5;
@@ -1190,7 +1215,7 @@ impl<'a> Lay<'a> {
         let py = style.padding_y.unwrap_or(2.0 * MM);
         // the header, drawn again on every page the table continues on
         let (head_fill, bar) = self.bar();
-        let head = Style { size: style.header_size.unwrap_or(bar.size), spacing: 0.0, ..bar };
+        let head = Style { size: style.header_size.unwrap_or(bar.size), spacing: 0.0, font: style.font, ..bar };
         let grid = self.d.grid;
         let frame = style.grid_color.unwrap_or_else(|| self.frame());
         // a grid: every cell bordered
@@ -1230,7 +1255,7 @@ impl<'a> Lay<'a> {
             items.push(Item::Atom(h));
             Some(headers.len() - 1)
         };
-        let base = self.base();
+        let base = Style { font: style.font, ..self.base() };
         // Give fixed-width figures more room on the left while keeping their right edge.
         let left_pads: Vec<f32> = columns.iter().map(|c| {
             if style.padding_x.is_none() && c.align == Align::Right && matches!(c.width, Width::Fixed(_)) { 1.5 * MM } else { px }
@@ -1338,7 +1363,7 @@ impl<'a> Lay<'a> {
                     let indent = 4.0 * MM;
                     for b in &cell.bullets {
                         let vs = self.wrap(&vec![Run { text: b.clone(), bold: false }], base, cw - indent);
-                        a.ops.push(Op::Text { x: xs[i] + left + indent - 3.0 * MM, y: y + self.baseline(base.size), size: base.size, bold: false, color: base.color, spacing: 0.0, italic: false, text: "•".into() });
+                        a.ops.push(Op::Text { x: xs[i] + left + indent - 3.0 * MM, y: y + self.baseline(base.size), size: base.size, bold: false, color: base.color, spacing: 0.0, italic: false, font: base.font, text: "•".into() });
                         for v in vs {
                             self.draw_line(&mut a.ops, &v, xs[i] + left + indent, y, cw - indent, Align::Left, base);
                             y += self.line_h(base.size);
@@ -1414,7 +1439,8 @@ impl PageBands {
         let skip_first = d.page_header.as_ref().is_some_and(|h| h.skip_first);
         // Reserve for the widest possible counters even with a custom font.
         let footer = if d.page_footer.is_some() {
-            let digit = ('0'..='9').max_by(|a, b| lay.f.glyph(*a, false, false).2.total_cmp(&lay.f.glyph(*b, false, false).2)).unwrap();
+            let width = |digit| lay.f.glyph(digit, false, false, 0).2;
+            let digit = ('0'..='9').max_by(|a, b| width(*a).total_cmp(&width(*b))).unwrap();
             let counter = digit.to_string().repeat(MAX_PAGES.to_string().len());
             lay.running_footer(&counter, &counter).h
         } else {
@@ -1455,7 +1481,8 @@ pub(crate) fn print_bands(d: &Doc) -> Result<PrintBands, String> {
     use crate::blocks::{esc, hex};
     use std::fmt::Write;
 
-    let fonts = Fonts::new(d.font.as_ref().map(|f| f.bytes.as_slice()))?;
+    let families = d.fonts.first().filter(|f| f.legacy).map_or(&[][..], std::slice::from_ref);
+    let fonts = Fonts::new(families, false)?;
     let w = (d.page.0 - d.margin[1] - d.margin[3]).max(20.0);
     let mut lay = Lay { f: &fonts, d, w, pics: vec![], pic_of: HashMap::new(), pixels: 0, warnings: vec![] };
     let bands = PageBands::measure(&mut lay)?;
@@ -1729,7 +1756,7 @@ pub fn render(d: &Doc) -> Result<Output, String> {
         }
     }
     let italic = d.blocks.iter().any(|b| matches!(b, Block::Text { style, .. } if style.italic));
-    let fonts = Fonts::with_italics(d.font.as_ref().map(|f| f.bytes.as_slice()), italic)?;
+    let fonts = Fonts::new(&d.fonts, italic)?;
     let drawing = draw(d, &fonts)?;
     let bytes = write(&fonts, &drawing.pages, &drawing.heights, &drawing.pics, d.page.0, &d.title)?;
     Ok(Output { bytes, pages: drawing.pages.len(), warnings: drawing.warnings })
@@ -1756,7 +1783,7 @@ fn draw(d: &Doc, fonts: &Fonts) -> Result<Drawing, String> {
         const BANNER_TOP: f32 = 8.0;
         let text = vec![Run { text: DRAFT_TEXT.into(), bold: true }];
         let red = [0xb4, 0x23, 0x18];
-        let st = Style { size: 9.0, color: red, spacing: 0.0, bold: true, italic: false };
+        let st = Style { size: 9.0, color: red, bold: true, ..lay.base() };
         let lines = lay.wrap(&text, st, width - 18.0);
         let text_h = lines.len() as f32 * lay.line_h(st.size);
         let h = (text_h + 4.0).max(20.0);
@@ -1769,7 +1796,7 @@ fn draw(d: &Doc, fonts: &Fonts) -> Result<Drawing, String> {
             }
             margin_banner = Some(ops);
         } else {
-            let st = Style { size: 10.5, color: [0x5c, 0x44, 0x00], spacing: 0.0, bold: true, italic: false };
+            let st = Style { size: 10.5, color: [0x5c, 0x44, 0x00], bold: true, ..lay.base() };
             let mut a = Atom::default();
             let th = lay.para(&mut a.ops, &[text], 9.0, 6.0, width - 18.0, Align::Center, st);
             a.h = th + 12.0;
@@ -1874,10 +1901,10 @@ fn draw(d: &Doc, fonts: &Fonts) -> Result<Drawing, String> {
     if d.draft {
         pager.count(n * (1 + margin_banner.as_ref().map_or(0, Vec::len)))?;
         let mark = "DRAFT";
-        let size = 120.0 * (width / fonts.width(mark, true, 120.0, 0.0, false)).min(1.0);
-        let x = ml + (width - fonts.width(mark, true, size, 0.0, false)) / 2.0;
+        let size = 120.0 * (width / fonts.width(mark, true, 120.0, 0.0, false, 0)).min(1.0);
+        let x = ml + (width - fonts.width(mark, true, size, 0.0, false, 0)) / 2.0;
         for (page, &h) in pager.pages.iter_mut().zip(&heights) {
-            page.insert(0, Op::Text { x, y: h / 2.0 + size / 3.0, size, bold: true, color: [0xf6, 0xe5, 0xe3], spacing: 0.0, italic: false, text: mark.into() });
+            page.insert(0, Op::Text { x, y: h / 2.0 + size / 3.0, size, bold: true, color: [0xf6, 0xe5, 0xe3], spacing: 0.0, italic: false, font: 0, text: mark.into() });
             if let Some(ops) = &margin_banner {
                 page.extend(ops.iter().cloned());
             }
@@ -1885,13 +1912,13 @@ fn draw(d: &Doc, fonts: &Fonts) -> Result<Drawing, String> {
     }
     // footers, now that the page count is known
     if let Some(f) = &d.footer {
-        let st = Style { size: 8.0, color: MUTED, spacing: 0.0, bold: false, italic: false };
+        let st = Style { size: 8.0, color: MUTED, ..lay.base() };
         for (i, page) in pager.pages.iter_mut().enumerate() {
             let text = f.replace("{pages}", &n.to_string()).replace("{page}", &(i + 1).to_string());
             let w = lay.text_w(&text, st);
             let top = heights[i] - mb + (mb - lay.line_h(8.0)) / 2.0;
             let y = top + lay.baseline(8.0);
-            page.push(Op::Text { x: pw - mr - w, y, size: 8.0, bold: false, color: MUTED, spacing: 0.0, italic: false, text });
+            page.push(Op::Text { x: pw - mr - w, y, size: 8.0, bold: false, color: MUTED, spacing: 0.0, italic: false, font: 0, text });
         }
     }
     if bands.header.h > 0.0 {
@@ -2109,7 +2136,7 @@ fn write(fonts: &Fonts, pages: &[Vec<Op>], heights: &[f32], pics: &[Picture], pw
                 Op::Unclip => {
                     c.restore_state();
                 }
-                Op::Text { x, y, size, bold, color, spacing, italic, text } => {
+                Op::Text { x, y, size, bold, color, spacing, italic, font, text } => {
                     let (r, g, b) = rgb(*color);
                     c.save_state();
                     c.set_fill_rgb(r, g, b);
@@ -2122,14 +2149,15 @@ fn write(fonts: &Fonts, pages: &[Vec<Op>], heights: &[f32], pics: &[Picture], pw
                     // runs of glyphs in one face
                     let mut run: Vec<u8> = vec![];
                     let mut face: Option<(usize, bool)> = None;
-                    let positioned = *italic && fonts.custom;
+                    let (custom, stroke) = fonts.custom_face(*font, *bold, *italic);
+                    let positioned = *italic && *font == 0 && fonts.legacy;
                     let mut next_x = *x;
                     let mut run_x = *x;
                     let flush = |c: &mut Content, run: &mut Vec<u8>, face: Option<(usize, bool)>, run_x| {
                         if let Some((i, fake)) = face {
                             if !run.is_empty() {
                                 if positioned {
-                                    c.set_text_matrix([1.0, 0.0, if i == 2 { 0.21 } else { 0.0 }, 1.0, run_x, ph - y]);
+                                    c.set_text_matrix([1.0, 0.0, if Some(i) == custom { 0.21 } else { 0.0 }, 1.0, run_x, ph - y]);
                                 }
                                 c.set_font(Name(format!("F{}", i).as_bytes()), *size);
                                 c.set_text_rendering_mode(if fake { TextRenderingMode::FillStroke } else { TextRenderingMode::Fill });
@@ -2142,8 +2170,8 @@ fn write(fonts: &Fonts, pages: &[Vec<Op>], heights: &[f32], pics: &[Picture], pw
                         }
                     };
                     for ch in text.chars().filter(|c| !c.is_control()) {
-                        let (i, gid, advance) = fonts.glyph(ch, *bold, *italic);
-                        let fake = *bold && fonts.custom && i == 2;
+                        let (i, gid, advance) = fonts.glyph(ch, *bold, *italic, *font);
+                        let fake = stroke && Some(i) == custom;
                         if face != Some((i, fake)) {
                             flush(&mut c, &mut run, face, run_x);
                             face = Some((i, fake));
@@ -2168,14 +2196,14 @@ fn write(fonts: &Fonts, pages: &[Vec<Op>], heights: &[f32], pics: &[Picture], pw
     // fonts
     let mut font_refs = BTreeMap::new();
     for &i in &used_fonts {
-        let face = &fonts.faces[i];
+        let Face { parsed: face, data, italic } = &fonts.faces[i];
         let t0 = refs.next();
         let cid = refs.next();
         let desc = refs.next();
         let file = refs.next();
         let cmap_ref = refs.next();
         font_refs.insert(i, t0);
-        let sub = subsetter::subset(fonts.data[i], 0, &remap[i]).map_err(|e| format!("the font could not be embedded: {}", e))?;
+        let sub = subsetter::subset(data, 0, &remap[i]).map_err(|e| format!("the font could not be embedded: {}", e))?;
         let ps = face
             .names()
             .into_iter()
@@ -2207,11 +2235,10 @@ fn write(fonts: &Fonts, pages: &[Vec<Op>], heights: &[f32], pics: &[Picture], pw
         let bb = face.global_bounding_box();
         let s = |v: i16| v as f32 * 1000.0 / em;
         let mut fd = pdf.font_descriptor(desc);
-        let italic = i >= 2 + usize::from(fonts.custom);
         fd.name(Name(base.as_bytes()))
-            .flags(if italic { FontFlags::NON_SYMBOLIC | FontFlags::ITALIC } else { FontFlags::NON_SYMBOLIC })
+            .flags(if *italic { FontFlags::NON_SYMBOLIC | FontFlags::ITALIC } else { FontFlags::NON_SYMBOLIC })
             .bbox(Rect::new(s(bb.x_min), s(bb.y_min), s(bb.x_max), s(bb.y_max)))
-            .italic_angle(if italic { face.italic_angle() } else { 0.0 })
+            .italic_angle(if *italic { face.italic_angle() } else { 0.0 })
             .ascent(s(face.ascender()))
             .descent(s(face.descender()))
             .cap_height(s(face.capital_height().unwrap_or(face.ascender())))
@@ -2319,7 +2346,7 @@ mod tests {
     use serde_json::json;
 
     fn doc(blocks: Vec<Block>) -> Doc {
-        Doc { title: "T".into(), page: page_size("A4"), margin: [40.0; 4], footer: Some("Page {page} of {pages}".into()), page_header: None, page_footer: None, color: [0x1d, 0x35, 0x57], fill: None, grid: false, leading: 1.4, gap: None, size: 9.5, font: None, blocks, bottom: vec![], draft: false }
+        Doc { title: "T".into(), page: page_size("A4"), margin: [40.0; 4], footer: Some("Page {page} of {pages}".into()), page_header: None, page_footer: None, color: [0x1d, 0x35, 0x57], fill: None, grid: false, leading: 1.4, gap: None, size: 9.5, fonts: vec![], blocks, bottom: vec![], draft: false }
     }
 
     fn text(s: &str) -> Block {
@@ -2351,7 +2378,7 @@ mod tests {
         embeds.assets.insert("test".into(), ("image/png".into(),
             std::sync::Arc::new(include_bytes!("../../basewright/tests-fixtures/logo.png").to_vec())));
         let doc = crate::blocks::resolve(&def, &json!({}), &embeds, false).unwrap();
-        let fonts = Fonts::new(None).unwrap();
+        let fonts = Fonts::new(&[], false).unwrap();
         let drawing = draw(&doc, &fonts).unwrap();
         let page = &drawing.pages[0];
         let blue = [0x1b, 0x4f, 0x8a];
@@ -2389,7 +2416,7 @@ mod tests {
         });
         let data = json!({"record": {"currency": "EX"}, "lines": [{"item": "First", "amount": 5}, {"item": "Last", "amount": -10}]});
         let doc = crate::blocks::resolve(&def, &data, &Embeds::default(), false).unwrap();
-        let drawing = draw(&doc, &Fonts::new(None).unwrap()).unwrap();
+        let drawing = draw(&doc, &Fonts::new(&[], false).unwrap()).unwrap();
         let [first, second] = drawing.pages.as_slice() else { panic!("expected two pages") };
         assert!(first.iter().any(|op| matches!(op, Op::Text { text, .. } if text == "First")));
         assert!(!first.iter().any(|op| matches!(op, Op::Text { text, .. } if text == "Last")));
@@ -2417,7 +2444,7 @@ mod tests {
             ]
         });
         let data = json!({"lines": [{"item": "First", "amount": 5}, {"item": "Last", "amount": 10}]});
-        let fonts = Fonts::new(None).unwrap();
+        let fonts = Fonts::new(&[], false).unwrap();
         for keep in [false, true] {
             def["layout"][2]["text"]["keep_with_previous"] = json!(keep);
             let doc = crate::blocks::resolve(&def, &data, &Embeds::default(), false).unwrap();
@@ -2449,7 +2476,7 @@ mod tests {
                 }}
             ]
         });
-        let fonts = Fonts::new(None).unwrap();
+        let fonts = Fonts::new(&[], false).unwrap();
         for (keep, count, first_page) in [(false, 5, 0), (true, 5, 1), (true, 40, 0)] {
             def["layout"][1]["table"]["keep_together"] = json!(keep);
             let lines: Vec<_> = (1..=count).map(|n| json!({"item": format!("Phase {n:02}")})).collect();
@@ -2484,7 +2511,7 @@ mod tests {
             std::sync::Arc::new(include_bytes!("../../basewright/tests-fixtures/logo.png").to_vec())));
         let lines: Vec<_> = (1..=70).map(|n| json!({"item": format!("Row {n:03}")})).collect();
         let data = json!({"lines": lines});
-        let fonts = Fonts::new(None).unwrap();
+        let fonts = Fonts::new(&[], false).unwrap();
         for skip in [true, false] {
             def["page"]["header"]["skip_first"] = json!(skip);
             let doc = crate::blocks::resolve(&def, &data, &embeds, false).unwrap();
@@ -2499,7 +2526,7 @@ mod tests {
                 assert_eq!(page.iter().filter(|op| matches!(op, Op::Image { h, .. } if (*h - 20.0).abs() < 0.01)).count(), usize::from(with_header));
                 assert_eq!(page.iter().filter(|op| matches!(op, Op::Rule { color, .. } if *color == [0x80; 3])).count(), 1 + usize::from(with_header));
                 let Some(Op::Text { x, y: footer_y, .. }) = find(&footer) else { panic!("missing footer {footer}") };
-                assert!((*x + fonts.width(&footer, false, 8.0, 0.0, false) / 2.0 - doc.page.0 / 2.0).abs() < 0.01);
+                assert!((*x + fonts.width(&footer, false, 8.0, 0.0, false, 0) / 2.0 - doc.page.0 / 2.0).abs() < 0.01);
                 if index > 0 {
                     let Some(Op::Text { x, y: table_y, .. }) = find("Running table") else { panic!("missing table header") };
                     let Some(Op::Text { y: header_y, .. }) = find("Running title") else { panic!("missing running title") };
@@ -2535,7 +2562,7 @@ mod tests {
         ]});
         let data = json!({"record": {}, "lines":[{"item":"Credit", "net":-5, "group":"Work"},{"item":"Adjustment","net":-10}]});
         let doc = crate::blocks::resolve(&def, &data, &Embeds::default(), false).unwrap();
-        let fonts = Fonts::new(None).unwrap();
+        let fonts = Fonts::new(&[], false).unwrap();
         let drawing = draw(&doc, &fonts).unwrap();
         assert_eq!(drawing.pages.len(), 1);
         let page = &drawing.pages[0];
@@ -2568,7 +2595,7 @@ mod tests {
                 {"text":"Send the signed copy"},
             ]});
         let doc = crate::blocks::resolve(&def, &json!({}), &Embeds::default(), false).unwrap();
-        let fonts = Fonts::new(None).unwrap();
+        let fonts = Fonts::new(&[], false).unwrap();
         let drawing = draw(&doc, &fonts).unwrap();
         let contains = |i: usize, s| drawing.pages[i].iter().any(|op| matches!(op, Op::Text {text, ..} if text == s));
         assert_eq!(drawing.pages.len(), 2);
@@ -2586,7 +2613,7 @@ mod tests {
             lay.draw_line(&mut left, v, 0.0, 0.0, lay.w, Align::Left, style);
             lay.draw_line(&mut justified, v, 0.0, 0.0, lay.w, Align::Justify, style);
             let right = |ops: &[Op]| match ops.last().unwrap() {
-                Op::Text { x, size, bold, text, .. } => x + fonts.width(text, *bold, *size, 0.0, false),
+                Op::Text { x, size, bold, text, .. } => x + fonts.width(text, *bold, *size, 0.0, false, 0),
                 _ => unreachable!(),
             };
             if v.last {
@@ -2599,7 +2626,7 @@ mod tests {
 
     #[test]
     fn a_short_document_is_one_valid_page() {
-        let out = render(&doc(vec![text("Hello Q-2026-0001"), Block::Boxes(vec![BoxDef { share: 1.0, sections: vec![Section { title: Some("ADDRESS".into()), lines: vec![] }], align: Align::Left, joined: false, panel: false, note: vec![], fill: None, color: None, image: None, appearance: Default::default() }])])).unwrap();
+        let out = render(&doc(vec![text("Hello Q-2026-0001"), Block::Boxes(vec![BoxDef { font: 0, share: 1.0, sections: vec![Section { title: Some("ADDRESS".into()), lines: vec![] }], align: Align::Left, joined: false, panel: false, note: vec![], fill: None, color: None, image: None, appearance: Default::default() }])])).unwrap();
         assert!(out.bytes.starts_with(b"%PDF-1.7") && out.bytes.ends_with(b"%%EOF\n") || out.bytes.ends_with(b"%%EOF"));
         assert_eq!(out.pages, 1);
         assert!(out.warnings.is_empty());
@@ -2614,17 +2641,17 @@ mod tests {
         // rendering reached it. No barcode rectangles are laid out.
         let code = crate::barcode::Code::Bars([true, false].repeat(MAX_OPS + 1));
         let mut d = doc(vec![Block::Barcode { code, width: 80.0, height: 30.0, align: Align::Left, text: None }]);
-        d.font = Some(crate::blocks::Img { name: "invalid".into(), mime: "font/ttf".into(), bytes: std::sync::Arc::new(vec![]), placeholder: None });
+        d.fonts = vec![FontFamily { faces: [Some(Img { name: "invalid".into(), mime: "font/ttf".into(), bytes: std::sync::Arc::new(vec![]), placeholder: None }), None, None, None], legacy: true }];
         let error = render(&d).err().unwrap();
         assert!(error.contains("too large to draw") && error.contains("drawing commands"), "{error}");
     }
 
     #[test]
     fn long_text_wraps_and_breaks_pages() {
-        let f = Fonts::new(None).unwrap();
+        let f = Fonts::new(&[], false).unwrap();
         let d = doc(vec![]);
         let lay = Lay { f: &f, d: &d, w: 100.0, pics: vec![], pic_of: HashMap::new(), pixels: 0, warnings: vec![] };
-        let st = Style { size: 10.0, color: INK, spacing: 0.0, bold: false, italic: false };
+        let st = Style { size: 10.0, color: INK, spacing: 0.0, bold: false, italic: false, font: 0 };
         let v = lay.wrap(&vec![Run { text: "one two three four five six seven eight nine ten".into(), bold: false }], st, 100.0);
         assert!(v.len() > 2 && v.iter().all(|l| l.w <= 100.01), "{}", v.len());
         let v = lay.wrap(&vec![Run { text: "x".repeat(200), bold: false }], st, 100.0);
@@ -2659,7 +2686,7 @@ mod tests {
 
     fn lines_box(n: usize) -> Block {
         let lines = (0..n).map(|i| vec![Run { text: format!("w{}", i), bold: false }]).collect();
-        Block::Boxes(vec![BoxDef { share: 1.0, sections: vec![Section { title: Some("NOTES".into()), lines }], align: Align::Left, joined: false, panel: false, note: vec![], fill: None, color: None, image: None, appearance: Default::default() }])
+        Block::Boxes(vec![BoxDef { font: 0, share: 1.0, sections: vec![Section { title: Some("NOTES".into()), lines }], align: Align::Left, joined: false, panel: false, note: vec![], fill: None, color: None, image: None, appearance: Default::default() }])
     }
 
     #[test]
@@ -2670,7 +2697,7 @@ mod tests {
         assert!(out.pages > 600 && out.pages < 800, "{}", out.pages);
         assert!(out.bytes.len() < 2_000_000, "{} bytes", out.bytes.len());
         // each line is drawn once, whole, on one page: never cut by the page end
-        let f = Fonts::new(None).unwrap();
+        let f = Fonts::new(&[], false).unwrap();
         let d = doc(vec![]);
         let mut lay = Lay { f: &f, d: &d, w: 500.0, pics: vec![], pic_of: HashMap::new(), pixels: 0, warnings: vec![] };
         let (mut items, mut headers) = (vec![], vec![]);
