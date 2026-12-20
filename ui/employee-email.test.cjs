@@ -138,7 +138,7 @@ test('Save uses the assigned mailbox field and writes only the email settings ac
   const knownThreads = pane.querySelector('[value=known_threads]');
   knownThreads.dispatch('change');
   assert.equal(capField.hidden, false);
-  assert.match(knownThreads.closest('label').textContent, /up to 20 a day.*waits for Riley/);
+  assert.match(knownThreads.closest('label').textContent, /up to 20 a day\. Dates and times are fine\. Anything with a price, discount, other numbers or an attachment still waits for Riley/);
   cap.value = '-1';
   cap.dispatch('input');
   await button(pane, 'Save').click();

@@ -280,10 +280,9 @@ pub(super) fn send_attempt(
 
 const REDIRECT_REVIEW: &str = "This server redirects outgoing mail, so this reply cannot be sent automatically in the original thread.";
 
-static MONEY: LazyLock<Regex> = LazyLock::new(|| {
+static MONEY_TERMS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)[%％‰‱٪$＄¢￠€£￡¥￥¤₠-₿֏؋৲৳૱௹฿៛﷼]",
-        r"|[0-9][.,٫，．][0-9]|[.,٫，．][0-9]",
         r"|折|优惠|優惠|价格|價格|报价|報價|百分[之比]|人民币|人民幣|美元|欧元|歐元|日元|费用|費用|收费|收費|付款|退款|免费|免費",
         r"|(?:^|[^a-z])(?:",
         // ISO currency codes and common aliases. Check ambiguous English words
@@ -299,6 +298,74 @@ static MONEY: LazyLock<Regex> = LazyLock::new(|| {
     )).unwrap()
 });
 
+static DECIMAL_AMOUNT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[.,٫，．][0-9]").unwrap());
+
+static DATE_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    let day = r"(?:3[01]|[12][0-9]|0?[1-9])";
+    let month = r"(?:1[0-2]|0?[1-9])";
+    let year = r"[0-9]{4}";
+    let month_name = concat!(
+        r"(?:jan(?:uary|uari)?|feb(?:ruary|ruari)?|mar(?:ch)?|mac|apr(?:il)?|may|mei|jun(?:e)?",
+        r"|jul(?:y|ai)?|aug(?:ust)?|ogos|sep(?:t(?:ember)?)?|oct(?:ober)?|okt(?:ober)?",
+        r"|nov(?:ember)?|dec(?:ember)?|dis(?:ember)?)",
+    );
+    let hour12 = r"(?:1[0-2]|0?[1-9])";
+    let minute = r"[0-5][0-9]";
+    let meridiem = r"(?:[ap](?:m|\.m\.?)|pagi|tengah[\x20\t]+hari|petang|malam)";
+    Regex::new(&format!(
+        r"(?ix)
+        {year}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])
+        | {day}/{month}(?:/{year})?
+        | {day}[\x20\t]+{month_name}(?:[\x20\t]+{year})?
+        | {month_name}[\x20\t]+{day}(?:,?[\x20\t]+{year})?
+        | (?P<hour>[01]?[0-9]|2[0-3]):{minute}(?:[\x20\t]*(?P<meridiem>{meridiem}))?
+        | {hour12}[\x20\t]*{meridiem}
+        | (?P<chinese>
+            (?:{year}年)?{month}月{day}[日号號]
+            | (?:凌晨|早上|上午|中午|下午|晚上){hour12}[点點时時](?:{minute}分)?
+        )"
+    )).unwrap()
+});
+
+fn date_time_boundary(mut chars: impl Iterator<Item = char>, chinese: bool, before: bool) -> bool {
+    match chars.next() {
+        None => true,
+        // A leading decimal separator can be part of an amount. A comma after
+        // a word can also introduce a date, as in "Monday,21 December".
+        Some('.') if before => false,
+        Some(',') if before => chars.next().is_some_and(char::is_alphabetic),
+        Some('.' | ',') => !chars.next().is_some_and(char::is_numeric),
+        Some(ch) => ch.is_whitespace()
+            || matches!(ch, '(' | ')' | '[' | ']' | '?' | '!' | ';' | '\'' | '"' | '。' | '、' | '“' | '”' | '‘' | '’')
+            || (chinese && matches!(ch, '\u{3400}'..='\u{9fff}')),
+    }
+}
+
+fn without_date_times(text: &str) -> String {
+    let mut remaining = String::with_capacity(text.len());
+    let mut copied = 0;
+    for captures in DATE_TIME.captures_iter(text) {
+        let token = captures.get(0).unwrap();
+        let chinese = captures.name("chinese").is_some();
+        if !date_time_boundary(text[..token.start()].chars().rev(), chinese, true)
+            || !date_time_boundary(text[token.end()..].chars(), chinese, false)
+        {
+            continue;
+        }
+        if captures.name("meridiem").is_some()
+            && !captures["hour"].parse::<u8>().is_ok_and(|hour| (1..=12).contains(&hour))
+        {
+            continue;
+        }
+        remaining.push_str(&text[copied..token.start()]);
+        remaining.push(' ');
+        copied = token.end();
+    }
+    remaining.push_str(&text[copied..]);
+    remaining
+}
+
 fn financial(text: &str, draft: bool) -> bool {
     let normalized: String = text
         .chars()
@@ -307,12 +374,20 @@ fn financial(text: &str, draft: bool) -> bool {
             _ => ch,
         })
         .collect();
-    // A bare number in new text may be a price. The quote renderer adds its
-    // own numeric timestamps to the history, so check that history for money
-    // wording and amounts with a decimal separator.
-    MONEY.is_match(&normalized) || normalized.chars().any(|ch| {
-        (draft && ch.is_numeric()) || super::super::message::invisible_mail_char(ch)
-    })
+    // Check financial terms before removing dates or times, including a currency
+    // or percent sign next to an otherwise valid token.
+    if MONEY_TERMS.is_match(&normalized)
+        || normalized.chars().any(super::super::message::invisible_mail_char)
+    {
+        return true;
+    }
+    // The quote renderer adds numeric timestamps to the history, where the
+    // numeric check is limited to amounts with a decimal separator.
+    if draft {
+        without_date_times(&normalized).chars().any(char::is_numeric)
+    } else {
+        DECIMAL_AMOUNT.is_match(&normalized) && DECIMAL_AMOUNT.is_match(&without_date_times(&normalized))
+    }
 }
 
 fn permitted(
@@ -465,4 +540,42 @@ fn permitted(
         && message.recipients.to.iter().chain(&message.recipients.cc).all(|a| {
             known.contains(&a.to_ascii_lowercase()) || settings.always_cc.iter().any(|cc| cc.eq_ignore_ascii_case(a))
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::financial;
+
+    #[test]
+    fn known_threads_allows_dates_and_times() {
+        for text in [
+            "20 Dec", "Dec 20", "20 December 2026", "2026-12-21", "21/12", "21/12/2026",
+            "3pm", "3 pm", "10am", "15:30", "Monday 10am", "9:30 a.m.",
+            "20 Disember", "3 petang", "12月21日", "下午3点", "在12月21日下午3点见",
+            "1/1 at 00:00", "31/12 at 23:59", "Can we meet Monday 10am, 21/12?", "星期一，12月21日",
+        ] {
+            assert!(!financial(text, true), "{text}");
+            assert!(!financial(text, false), "{text}");
+        }
+    }
+
+    #[test]
+    fn known_threads_holds_amounts_other_numbers_and_malformed_dates_and_times() {
+        for text in [
+            "RM 500", "RM500", "10%", "$20", "USD 20", "5 units", "3 pcs", "price is 120",
+            "discount 15", "a 2-year contract", "+60 12-345 6789", "1234567890123456",
+            "5 units on 21/12", "RM 15:30", "USD21/12", "3pm%", "15:30 ＄", "21/12 ％",
+            "discount on 21/12", "harga pada 20 Disember", "12月21日的价格",
+            "00 Dec", "Dec 32", "20 Dec 20261", "2026-13-21", "2026-12-00", "30/00", "21/13",
+            "21/12/26", "21/12/2026/21/12", "0am", "13pm", "24:00", "15:60", "15:30 pm",
+            "00:30 a.m.", "9:3 am", "15:30:20:30", "15:30.20:30", "ref21/12", "4x9:30am",
+            "13月21日", "12月32日", "下午13点", "下午3点60分", "21/12\u{200b}", ".25/12", "123,21/12",
+        ] {
+            assert!(financial(text, true), "{text}");
+        }
+        assert!(!financial("Sent: Monday, 21 December 2026 15:30", false));
+        assert!(financial("Previous amount was 10.25", false));
+        assert!(financial(".25/12", false));
+        assert!(financial("123,21/12", false));
+    }
 }

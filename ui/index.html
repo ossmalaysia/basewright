@@ -7903,7 +7903,7 @@ function employeeEmailAccount(o,a){
  const replyWords=ui.el('span',''),autoWords=ui.el('span','');
  const paintCap=()=>{
   const limit=(validCap()?capValue():savedCap).toLocaleString(locale);
-  replyWords.textContent=uiText('Replies in existing email threads by itself, up to {name} a day. Anything with a price, discount, number or attachment still waits for {manager}',limit).replace('{manager}',()=>manager);
+  replyWords.textContent=uiText('Replies in existing email threads by itself, up to {name} a day. Dates and times are fine. Anything with a price, discount, other numbers or an attachment still waits for {manager}',limit).replace('{manager}',()=>manager);
   autoWords.textContent=uiText('Sends everything by itself, up to {name} emails a day',limit);
  };
  let mode=old?.approval||'manager',confirming=false,enabled=!!old;

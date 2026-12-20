@@ -3210,7 +3210,7 @@ fn employee_email_known_threads_checks_the_rendered_reply_and_stored_participant
     for fields in [
         json!({"reply":reply,"copy":"unrelated@example.test"}),
         json!({"reply":reply,"extra_to":"unrelated@example.test"}),
-        json!({"reply":reply,"files":[attachment["id"]]}),
+        json!({"reply":reply,"draft":"Can we meet on 21/12?","files":[attachment["id"]]}),
         json!({"extra_to":RILEY_MAIL}),
     ] {
         let id = create_and_submit_email(&mut r, fields);
@@ -3226,6 +3226,25 @@ fn employee_email_known_threads_checks_the_rendered_reply_and_stored_participant
     employee_email_tick(&r);
     assert_eq!(message_status(&r, &id), "Submitted");
     assert_eq!(crate::send_tests::employee_messages().len(), 1);
+}
+
+#[test]
+fn employee_email_known_threads_sends_scheduling_replies_and_holds_amounts() {
+    let mut r = employee_email_rig("api", "known_threads", json!({}));
+    let reply = sync_employee_mail(&r, "scheduling-message", json!({}));
+    let scheduling = "Can we meet Monday 10am, 21/12?";
+    let sent = create_and_submit_email(&mut r, json!({"reply":reply,"extra_to":null,"draft":scheduling}));
+    fake_email_success();
+    employee_email_tick(&r);
+    assert_eq!(message_status(&r, &sent), "Sent", "{:?}", employee_review_reasons(&r));
+
+    let held = create_and_submit_email(&mut r, json!({"reply":reply,"extra_to":null,"draft":"RM 500"}));
+    employee_email_tick(&r);
+    assert_eq!(message_status(&r, &held), "Submitted");
+    let messages = crate::send_tests::employee_messages();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].text.contains(scheduling));
+    assert_eq!(manager_review_notices(&r), 1);
 }
 
 #[test]

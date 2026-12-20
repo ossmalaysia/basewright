@@ -511,7 +511,7 @@
   "{name} approves every email": "{name} meluluskan setiap e-mel",
   "Recommended": "Disyorkan",
   "Replies in existing threads by itself, up to {name} a day · {manager} approves the rest": "Membalas e-mel dalam perbualan sedia ada secara automatik, sehingga {name} e-mel sehari · {manager} meluluskan e-mel lain",
-  "Replies in existing email threads by itself, up to {name} a day. Anything with a price, discount, number or attachment still waits for {manager}": "Membalas e-mel dalam perbualan sedia ada secara automatik, sehingga {name} e-mel sehari. E-mel yang mengandungi harga, diskaun, nombor atau lampiran masih memerlukan kelulusan {manager}",
+  "Replies in existing email threads by itself, up to {name} a day. Dates and times are fine. Anything with a price, discount, other numbers or an attachment still waits for {manager}": "Membalas e-mel dalam perbualan sedia ada secara automatik, sehingga {name} e-mel sehari. Tarikh dan masa dibenarkan. E-mel yang mengandungi harga, diskaun, nombor lain atau lampiran masih memerlukan kelulusan {manager}",
   "Sends by itself, up to {name} a day": "Menghantar sendiri sehingga {name} e-mel sehari",
   "{name} sent today": "{name} e-mel dihantar hari ini",
   "Sends everything by itself, up to {name} emails a day": "Menghantar semua e-mel sendiri, sehingga {name} e-mel sehari",

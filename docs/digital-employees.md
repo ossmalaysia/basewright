@@ -198,7 +198,7 @@ failure and the manager is notified.
 | Approval setting | When Basewright can send automatically |
 | --- | --- |
 | `manager` | Every draft waits for review. |
-| `known_threads` | A reply has a stored incoming message in that thread addressed to the employee’s mailbox and evidence for each recipient. Attachments and wording about prices, discounts, currencies, percentages or amounts send the draft for review. Recipients configured in **Always CC** can be added to these replies. |
+| `known_threads` | A reply has a stored incoming message in that thread addressed to the employee’s mailbox and evidence for each recipient. Recognized dates and times can go out automatically. Other numbers, wording about prices, discounts, currencies or percentages, and attachments require review. Recipients configured in **Always CC** can be added to these replies. |
 | `auto` | The employee is below its daily cap. |
 
 Both `known_threads` and `auto` use the same daily cap. Once the limit is
