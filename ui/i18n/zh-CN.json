@@ -399,6 +399,7 @@
   "medium": "中",
   "high": "高",
   "Working… ({name} steps)": "处理中…（{name} 个步骤）",
+  "Show {name} step": "显示 {name} 个步骤",
   "Show {name} steps": "显示 {name} 个步骤",
   "Searching records…": "正在搜索记录…",
   "Reading a record…": "正在读取记录…",

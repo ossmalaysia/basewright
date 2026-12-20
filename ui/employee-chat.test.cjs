@@ -84,6 +84,20 @@ test('working steps show the newest label and completed steps start collapsed', 
   assert.equal(finished.querySelectorAll('li').length, 2);
 });
 
+test('completed step counts use singular and plural labels in each language', t => {
+  t.after(() => { context.language = 'en'; });
+  const step = {label: 'Searching records…'};
+  for (const [language, singular, plural] of [
+    ['en', 'Show 1 step', 'Show 2 steps'],
+    ['ms', 'Tunjukkan 1 langkah', 'Tunjukkan 2 langkah'],
+    ['zh-CN', '显示 1 个步骤', '显示 2 个步骤'],
+  ]) {
+    context.language = language;
+    assert.equal(employeeSteps([step]).querySelector('summary').textContent, singular);
+    assert.equal(employeeSteps([step, step]).querySelector('summary').textContent, plural);
+  }
+});
+
 const proposal = {
   id: 'proposal-id', agent: 'helper', status: 'open', actions: ['apply','edit','dismiss'],
   proposal: {title: 'Triage', kind: 'schedule', every_minutes: 15, task: 'Review open tickets.', enabled: true},

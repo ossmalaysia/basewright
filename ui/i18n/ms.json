@@ -399,6 +399,7 @@
   "medium": "sederhana",
   "high": "tinggi",
   "Working… ({name} steps)": "Sedang bekerja… ({name} langkah)",
+  "Show {name} step": "Tunjukkan {name} langkah",
   "Show {name} steps": "Tunjukkan {name} langkah",
   "Searching records…": "Mencari rekod…",
   "Reading a record…": "Membaca rekod…",

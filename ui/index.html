@@ -410,8 +410,7 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .skill-matches{max-height:12rem;overflow:auto;margin:0;padding:var(--space-1);list-style:none;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm)}
 .skill-matches .menu-item{display:block;width:100%;padding-block:var(--space-1);overflow-wrap:anywhere;cursor:pointer}.skill-matches .menu-item:hover{background:var(--color-surface-sunken)}
 .skill-matches .field-hint{display:block}.emp-account-preview{overflow-wrap:anywhere}.emp-account-preview .link{padding:0;border:0;background:transparent;font-size:inherit;cursor:pointer}
-#main:has(>.emp-chat-layout){display:flex;flex-direction:column}
-.emp-chat-layout{display:grid;grid-template-columns:var(--measure-field) minmax(0,1fr);gap:var(--space-4);flex:1 0 0;min-height:min(calc(7 * var(--space-8)),70dvh)}
+.emp-chat-layout{display:grid;grid-template-columns:clamp(var(--measure-read),34%,var(--measure-field)) minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:var(--space-4);height:clamp(29rem,65dvh,58rem)}
 .emp-chat-nav,.emp-chat-thread{display:flex;flex-direction:column;min-width:0;min-height:0}
 .emp-chat-nav{gap:var(--space-3);padding:var(--space-3)}
 .emp-chat-layout>.emp-chat-nav,.emp-chat-thread{border:var(--border-w) solid var(--color-border);border-radius:var(--radius-lg);background:var(--color-surface)}
@@ -420,18 +419,20 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-chat-entry{display:flex;align-items:center;min-width:0;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);padding-inline-end:var(--space-1)}
 .emp-chat-entry:has([aria-current=true]){background:var(--color-accent-subtle);border-color:var(--color-accent)}
 .emp-chat-entry .emp-chat-select{flex:1;min-width:0;height:auto;align-items:stretch;flex-direction:column;gap:0;padding:var(--space-2);border-radius:var(--radius-md);text-align:start}
-.emp-chat-title,.emp-chat-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:var(--weight-semibold)}
+.emp-chat-title,.emp-chat-name{min-width:0;overflow:hidden;font-weight:var(--weight-semibold)}
+.emp-chat-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
+.emp-chat-name{text-overflow:ellipsis;white-space:nowrap}
 .emp-role{color:var(--color-text-muted);font-size:var(--text-sm);font-weight:normal}
 .emp-chat-role{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .emp-chat-date,.emp-chat-time,.emp-chat-status{color:var(--color-text-muted);font-size:var(--text-xs)}
 .emp-chat-entry>.btn-icon,.emp-chat-copy.btn-icon{flex:none;width:var(--control-h-sm);height:var(--control-h-sm);min-height:var(--control-h-sm)}
 .emp-chat-entry>.btn-icon>.icon,.emp-chat-copy>.icon{width:var(--icon-sm);height:var(--icon-sm)}
-.emp-chat-header{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);padding:var(--space-3);border-bottom:var(--border-w) solid var(--color-border)}
+.emp-chat-header{display:flex;flex:none;align-items:center;flex-wrap:wrap;gap:var(--space-2);padding:var(--space-3);border-bottom:var(--border-w) solid var(--color-border)}
 .emp-chat-identity{display:flex;align-items:center;gap:var(--space-2);flex:1 1 auto;min-width:0}
 .emp-chat-identity>div{min-width:0}.emp-chat-avatar{display:grid;place-items:center;flex:none;width:var(--control-h-md);height:var(--control-h-md);border-radius:var(--radius-full);background:var(--color-accent-subtle);color:var(--color-accent-subtle-text);font-weight:var(--weight-semibold)}
 .emp-chat-mobile.btn{display:none}
 .emp-chat-mobile.btn-icon>.btn-label{display:none}
-.emp-chat-thread>.emp-chat{flex:1;min-height:0;max-height:none;margin:0;padding:var(--space-4);overscroll-behavior:contain;overflow-anchor:none}
+.emp-chat-thread>.emp-chat{flex:1 1 0;min-height:0;max-height:none;margin:0;padding:var(--space-4);overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none}
 .emp-chat-line{max-width:min(var(--measure-text),90%);display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);flex:none}
 .emp-chat-line:has(.emp-msg-mine){align-self:flex-end;align-items:flex-end}
 .emp-chat-who{display:flex;align-items:center;gap:var(--space-2)}
@@ -465,8 +466,6 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-chat-composer>.emp-chat-send{position:absolute;inset-inline-end:var(--space-2);inset-block-end:var(--space-2);border-radius:var(--radius-full)}
 .emp-chat-send>.icon{transform:rotate(-90deg)}
 @media not all and (min-width:900px){
- .emp-chat-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:none;height:calc(100dvh - var(--size-top-desktop) - var(--space-6) - var(--banner-stack-h));min-height:calc(9 * var(--space-8))}
- .emp-chat-layout>.emp-chat-nav{display:none}.emp-chat-mobile.btn{display:inline-flex}
  .emp-chat-header{flex-wrap:nowrap;gap:var(--space-1)}.emp-chat-header>.btn{flex:none}
  .emp-chat-header,.emp-chat-thread>.emp-chat,.emp-chat-thread>.emp-chat-form{padding-inline:var(--space-3)}
  .emp-chat-thread>.emp-chat{overscroll-behavior:auto}
@@ -477,7 +476,6 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
  .emp-chat-backdrop{align-items:flex-end}.emp-chat-sheet.dialog{width:100%;max-width:none;border-end-start-radius:0;border-end-end-radius:0}
 }
 @media (max-width:768px){
- .emp-chat-layout{height:calc(100dvh - var(--topbar-h) - var(--space-3) - var(--banner-stack-h))}
  .emp-chat-header,.emp-chat-effort{flex-wrap:wrap}
  .emp-chat-identity{flex-basis:var(--space-8)}
  .emp-chat-who,.emp-chat-model,.emp-chat-status,.emp-chat-line>.emp-steps{min-width:0;max-width:100%;overflow-wrap:anywhere}
@@ -503,8 +501,8 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-profile-header .page-header-title{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;min-width:0}
 .emp-profile-header .page-header-title>span:nth-child(2){overflow-wrap:anywhere}
 .emp-profile-header .emp-reports{margin-block-start:var(--space-2)}
-.emp-workspace{display:grid;grid-template-columns:minmax(0,1fr) min(var(--measure-employee-setup),43%);gap:var(--space-4);align-items:start}
-.emp-workspace-main,.emp-workspace-body,.emp-setup{display:grid;min-width:0;gap:var(--space-3)}
+.emp-workspace{display:grid;grid-template-columns:minmax(0,1fr) var(--measure-employee-setup);gap:var(--space-4);align-items:start}
+.emp-workspace-main,.emp-workspace-body,.emp-setup{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:var(--space-3)}
 .emp-needs-slot:empty{display:none}
 .emp-needs{display:grid;gap:var(--space-2);padding:var(--space-3);background:var(--color-warning-subtle);color:var(--color-warning-text);border:var(--border-w) solid var(--color-warning);border-radius:var(--radius-lg)}
 .emp-needs h3,.emp-needs p,.emp-setup p,.emp-task-card p,.emp-task-choice p{margin:0}
@@ -524,11 +522,19 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-setup-row{display:grid;justify-items:start;gap:var(--space-1)}
 .emp-setup-row+.emp-setup-row{border-top:var(--border-w) solid var(--color-border);padding-block-start:var(--space-2)}
 .emp-phone-stats,.emp-phone-setup{display:none}
-.emp-work .table{table-layout:fixed}
-.emp-work .table th:first-child{width:33%}
-.emp-work .table th:last-child{width:22%}
+.emp-work .table-wrap{min-width:0;overflow-x:auto;container-type:inline-size}
+.emp-work .table{width:100%;min-width:600px;table-layout:fixed}
 .emp-work .table :is(td,th){white-space:normal;overflow-wrap:anywhere}
-.emp-work-line{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Leave at least 40% for the task at the 600px table minimum and above. */
+.emp-work .table th:nth-child(2){width:min(120px,14cqw)}
+.emp-work .table th:nth-child(3){width:min(100px,12cqw)}
+.emp-work .table th:nth-child(4){width:min(90px,11.5cqw)}
+.emp-work .table th:nth-child(5){width:60px}
+.emp-work .table th:nth-child(6){width:min(96px,12.5cqw)}
+.emp-work .table td:is(:nth-child(4),:nth-child(5)){white-space:nowrap}
+.emp-work .table .chip{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;line-height:calc(var(--size-chip-h) - 2 * var(--border-w))}
+.emp-work .table .chip-dot{display:inline-block;margin-inline-end:var(--space-1)}
+.emp-work-line,.emp-work-outcome{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .emp-work-filters .segmented{display:flex;flex-wrap:wrap;max-width:100%}
 .emp-work-filters .btn{white-space:normal;overflow-wrap:anywhere;height:auto}
 .emp-task-card,.emp-task-choice,.emp-memory-saved{max-width:100%;overflow-wrap:anywhere}
@@ -536,15 +542,16 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-task-card .card{margin:0}
 .emp-task-card .card-title{overflow-wrap:anywhere;min-width:0}
 .emp-task-choice{display:grid;gap:var(--space-2);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);padding:var(--space-2)}
-.emp-memory-saved{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1)}
+.emp-memory-saved{display:flex;align-items:center;gap:var(--space-1)}
+.emp-memory-saved>.chip{min-width:0}
+.emp-memory-actions{display:inline-flex;flex:none;align-items:center;gap:var(--space-1);white-space:nowrap}
 .emp-memory-saved .chip,.emp-profile-header .chip,.emp-task-card .chip{white-space:normal;height:auto;min-height:var(--size-chip-h)}
-.emp-workspace .emp-chat-layout{height:clamp(29rem,65dvh,58rem);min-height:0;grid-template-columns:clamp(10rem,24%,var(--measure-field)) minmax(0,1fr)}
 .emp-chat-composer>.textarea[data-ui]{padding-inline-end:calc(var(--space-8) + var(--space-8));min-height:calc(var(--tap) + var(--space-4))}
 .emp-chat-composer>.emp-chat-send{white-space:nowrap;max-width:45%;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:1220px){
- .emp-workspace .emp-chat-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
- .emp-workspace .emp-chat-nav{display:none}
- .emp-workspace .emp-chat-mobile.btn{display:inline-flex}
+ .emp-chat-layout{grid-template-columns:minmax(0,1fr)}
+ .emp-chat-layout>.emp-chat-nav{display:none}
+ .emp-chat-mobile.btn{display:inline-flex}
 }
 @media(max-width:700px){
  .emp-workspace{grid-template-columns:minmax(0,1fr)}
@@ -556,10 +563,11 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
  .emp-profile-header .page-header-row{flex-wrap:wrap}
  .emp-tabs>.segmented{grid-template-columns:repeat(3,minmax(0,1fr))}
  .emp-needs-text{flex-basis:calc(100% - var(--space-8) * 2)}
+ .emp-work .table{min-width:0}
  .emp-work .table :is(td,th):nth-child(n+3):nth-child(-n+5){display:none}
- .emp-work .table th:first-child{width:45%}
- .emp-work .table th:last-child{width:32%}
- .emp-workspace .emp-chat-layout{height:clamp(27rem,68dvh,47rem)}
+ .emp-work .table th:nth-child(2){width:min(120px,32cqw)}
+ .emp-work .table th:nth-child(6){width:min(96px,28cqw)}
+ .emp-chat-layout{height:clamp(27rem,68dvh,47rem)}
 }
 
 .read-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--measure-read)),1fr));gap:var(--space-3) var(--space-6);margin:0 0 var(--space-3)}
@@ -7872,9 +7880,13 @@ function employeeWork(a,p){
   cell:(r,c)=>{
    if(c.key==='task'){
     const outcome=r.problem&&r.status==='stopped'?uiText('Stopped: {name}',r.problem):r.problem||r.result;
-    return [ui.el('strong','emp-work-line',r.task),outcome?ui.el('span','field-hint emp-work-line',outcome):null];
+    return [ui.el('strong','emp-work-line',r.task),outcome?ui.el('span','field-hint emp-work-outcome',outcome):null];
    }
-   if(c.key==='status')return employeeTaskStatus(r,a);
+   if(c.key==='status'){
+    const chip=employeeTaskStatus(r,a);
+    chip.title=chip.textContent;
+    return chip;
+   }
    if(c.key==='origin')return employeeRunStarter(r,jobs);
    if(c.key==='created_at')return ago(r.created_at);
    if(c.key==='cost')return empMoney(r.cost);
@@ -7882,7 +7894,7 @@ function employeeWork(a,p){
   }});
  const chips=ui.segmented({label:uiText('Filter work'),options:filters.map(([key,label])=>[key,label]),value:selected()[0],
   onChange:key=>{p.employeeWorkFilter=key;table.setRows(all.filter(selected()[2]))}});
- const section=ui.card({body:[ui.el('div','emp-work-filters',chips),table.el]});
+ const section=ui.card({full:true,body:[ui.el('div','emp-work-filters',chips),table.el]});
  section.classList.add('emp-work');
  return section;
 }
@@ -8512,9 +8524,10 @@ function employeeModelLine(message){
 function employeeSteps(steps,{working=false,workingName,open=false,onToggle}={}){
  if(!working&&!steps.length)return null;
  const label=step=>uiText(step.label,step.name??undefined);
+ const showSteps=steps.length===1?'Show {name} step':'Show {name} steps';
  const summary=working&&workingName
   ?[uiText('{name} is working…',workingName),steps.length?' '+uiText('({name} steps)',steps.length):null]
-  :[uiText(working?(steps.length?'Working… ({name} steps)':'Working…'):'Show {name} steps',steps.length)];
+  :[uiText(working?(steps.length?'Working… ({name} steps)':'Working…'):showSteps,steps.length)];
  const latest=working&&steps.length?ui.el('span','emp-steps-latest',label(steps.at(-1))):null;
  const el=ui.el('details','emp-steps',[
   ui.el('summary','',[...summary,latest]),
@@ -8589,8 +8602,10 @@ function employeeSavedMemory(fact,{edit,undo}){
  const revert=ui.button({label:'Undo',size:'sm',kind:'ghost',onClick:()=>ui.busy(revert,undo)});
  return ui.el('div','emp-memory-saved',[
   ui.chip({label:uiText('✓ Saved to memory: {name}',fact.subject||fact.fact),tone:'success'}),
-  ui.el('span','','·',{'aria-hidden':'true'}),ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:edit}),
-  ui.el('span','','·',{'aria-hidden':'true'}),revert,
+  ui.el('span','emp-memory-actions',[
+   ui.el('span','','·',{'aria-hidden':'true'}),ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:edit}),
+   ui.el('span','','·',{'aria-hidden':'true'}),revert,
+  ]),
  ]);
 }
 function employeeUndoMemory(name,fact){
