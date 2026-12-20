@@ -88,9 +88,9 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
-    <section class="release" id="next">
-      <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Merged and tested; included in the next release.</p>
+    <section class="release" id="v0.0.21">
+      <h2><a href="#v0.0.21">0.0.21</a> <span class="meta">21 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">Digital employees get a simpler page, chat history and their own email account, their command-line runs are sandboxed, and documents can be printed in landscape with your own fonts.</p>
       <ul>
         <li>Admins can choose <b>Set up email</b> under <b>Email and WhatsApp</b> on the employee page. Digital employees can use their assigned mailbox to send email with manager approval, reply automatically in existing threads, or send new emails and replies automatically. Existing-thread replies can include dates and times. Prices, discounts, other numbers and attachments still require approval in that mode. Both automatic modes stop at the same daily limit. Incoming email can start a job, and employee replies always disclose that an AI assistant wrote them.</li>
         <li>Open a digital employee to review drafts and questions that need you, start a task from chat, or see what it did in Work. Model providers, the training judge and skills are now under Settings → AI models.</li>
@@ -100,12 +100,15 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li><b>Phone cards</b> show the key details and actions for digital employees, model providers and skills in compact lists.</li>
         <li><b>Retry</b> on a failed task or job run starts a new task with the same instructions and linked record. The original run stays in the history.</li>
         <li><b>Banners</b> wrap long messages and move actions onto a new line when space is tight.</li>
+        <li><b>Command-line runs are locked down</b>: digital employees that run through Claude Code or Codex no longer load the server's own CLI settings, hooks or plugins, and on macOS each run starts in its own sandbox that can reach only its run folder, its sign-in, this server and the model provider. <code>BASEWRIGHT_CLI_SANDBOX=off</code> turns the sandbox off.</li>
+        <li>The app name at the top of the side menu no longer splits mid-word; long names wrap between words and end in ….</li>
         <li><b>Documents</b> can be printed in landscape (<code>page.orientation: landscape</code> on A4, A5 and Letter) and use your own fonts: <code>style.font</code> takes regular, bold, italic and bold-italic font assets, and named families under <code>style.fonts</code> can be chosen per block with <code>font:</code>.</li>
       </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.21">Downloads and checksums</a></p>
     </section>
 
     <section class="release" id="v0.0.20">
-      <h2><a href="#v0.0.20">0.0.20</a> <span class="meta">19 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.20">0.0.20</a> <span class="meta">19 Dec 2026</span></h2>
       <p class="summary">AI staff get a Training tab for safe practice runs, and names that existing data and deployments depend on stay as they were before the rename.</p>
       <ul>
         <li><b>Training</b> tab on each digital employee: its manager keeps practice cases, runs the employee against them exactly as it is set up now, and sees what it did, a score out of 100 and pass/fail checks. Each practice run uses its own scratch copy of the data, so nothing it does reaches live records, mail, notifications, memory or the monthly meter.</li>
