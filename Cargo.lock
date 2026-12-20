@@ -68,7 +68,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "basewright"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "basewright-core",
  "basewright-engine",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "basewright-core"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "ammonia",
  "basewright-engine",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "basewright-engine"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "basewright-expr",
  "serde_json",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "basewright-expr"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "regex-lite",
  "serde_json",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "basewright-worker"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "basewright-core",
  "serde_json",
