@@ -33,7 +33,7 @@
 //!   `handle`, made by the actor `automation:<name>` holding only the
 //!   `run_as` role, so every rule, access check and audit row applies.
 use crate::auth::{Actor, Scope};
-use crate::db::Db as Connection;
+use crate::db::{Db as Connection, OptionalExtension};
 use crate::{params, ApiErr};
 use serde_json::{json, Map, Value};
 use std::cell::{Cell, RefCell};
@@ -48,7 +48,7 @@ pub use run::{run_due, Slice};
 
 /// The queue and the pause switches. The switches live outside the contract:
 /// pausing is an operational decision, not a change to the app.
-pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _automation_runs (id TEXT PRIMARY KEY, automation TEXT NOT NULL, entity TEXT NOT NULL, record_id TEXT NOT NULL, \"trigger\" TEXT NOT NULL, \"key\" TEXT NOT NULL UNIQUE, due_at BIGINT NOT NULL, step INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, error TEXT, error_count INTEGER NOT NULL DEFAULT 0, contract_version INTEGER, fired_by TEXT, depth INTEGER NOT NULL DEFAULT 1, root TEXT NOT NULL, def_hash TEXT, named TEXT, created_at TEXT, updated_at TEXT);
+pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _automation_runs (id TEXT PRIMARY KEY, automation TEXT NOT NULL, entity TEXT NOT NULL, record_id TEXT NOT NULL, \"trigger\" TEXT NOT NULL, \"key\" TEXT NOT NULL UNIQUE, due_at BIGINT NOT NULL, step INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, error TEXT, error_count INTEGER NOT NULL DEFAULT 0, contract_version INTEGER, fired_by TEXT, depth INTEGER NOT NULL DEFAULT 1, root TEXT NOT NULL, def_hash TEXT, named TEXT, created_at TEXT, updated_at TEXT, agent_run TEXT);
 CREATE INDEX IF NOT EXISTS kq_automation_runs_due ON _automation_runs (status, due_at);
 CREATE INDEX IF NOT EXISTS kq_automation_runs_root ON _automation_runs (root);
 CREATE INDEX IF NOT EXISTS kq_automation_runs_record ON _automation_runs (entity, record_id, automation);
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS _automation_children (run_id TEXT NOT NULL, step INTE
 CREATE INDEX IF NOT EXISTS kq_automation_children_root ON _automation_children (root);";
 
 /// Columns added since the first build of these tables, for databases that have it.
-pub const MIGRATIONS: [&str; 8] = [
+pub const MIGRATIONS: [&str; 9] = [
     "ALTER TABLE _automation_runs ADD COLUMN def_hash TEXT",
     // replaced by kq_automation_runs_recent: counting a minute's runs must not read an automation's whole history
     "DROP INDEX IF EXISTS kq_automation_runs_automation",
@@ -69,6 +69,7 @@ pub const MIGRATIONS: [&str; 8] = [
     "ALTER TABLE _automation_settings ADD COLUMN scan_cursor TEXT",
     // the records a run's `create ... as: <name>` steps made, by name
     "ALTER TABLE _automation_runs ADD COLUMN named TEXT",
+    "ALTER TABLE _automation_runs ADD COLUMN agent_run TEXT",
 ];
 
 /// How long a chain of automations may grow: a person's change fires runs
@@ -181,7 +182,7 @@ pub fn trigger_label(def: &Value) -> String {
 /// admin.
 pub fn actor(name: &str, def: &Value) -> Actor {
     let roles = def.get("run_as").and_then(|r| r.as_str()).map(|r| vec![r.to_string()]).unwrap_or_default();
-    Actor { via: crate::auth::Via::System, client: Some(name.to_string()), owner: None, name: format!("automation:{}", name), scope: Scope::Use, roles, all_data: false, key: true }
+    Actor { mailbox: None, via: crate::auth::Via::System, client: Some(name.to_string()), owner: None, name: format!("automation:{}", name), scope: Scope::Use, roles, all_data: false, key: true }
 }
 
 // ---- what a write fires
@@ -245,6 +246,17 @@ thread_local! {
 
 pub(crate) fn set_chain(c: Option<Chain>) {
     CHAIN.with(|x| *x.borrow_mut() = c);
+}
+
+pub(crate) fn fired_by() -> Option<String> {
+    CHAIN.with(|chain| chain.borrow().as_ref()?.fired_by.clone())
+}
+
+pub(crate) fn triggering_agent_run(db: &Connection) -> Result<Option<String>, ApiErr> {
+    let run_id = CHAIN.with(|chain| chain.borrow().as_ref().map(|c| c.run_id.clone()));
+    let Some(run_id) = run_id else { return Ok(None) };
+    db.query_row("SELECT agent_run FROM _automation_runs WHERE id = ?1", params![run_id], |r| r.get(0))
+        .optional().map(Option::flatten).map_err(crate::dberr)
 }
 
 /// Did a request queue a run since the last call? The host then wakes its runner.
@@ -398,10 +410,16 @@ impl<'a> NewRun<'a> {
 /// Adds a run unless one with its key exists. Returns how many were added.
 pub fn insert_run(db: &Connection, r: &NewRun) -> Result<usize, ApiErr> {
     let t = crate::now();
+    // Carry the employee run across automation steps, including runs picked up by another worker.
+    let agent_run = if r.fired_by.is_some() && r.fired_by == fired_by() {
+        triggering_agent_run(db)?
+    } else {
+        crate::agents::current().filter(|c| Some(c.agent.as_str()) == r.fired_by.as_deref()).map(|c| c.run)
+    };
     let n = db
         .execute(
-            "INSERT INTO _automation_runs (id, automation, entity, record_id, \"trigger\", \"key\", due_at, status, error, error_count, contract_version, fired_by, depth, root, def_hash, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16) ON CONFLICT (\"key\") DO NOTHING",
+            "INSERT INTO _automation_runs (id, automation, entity, record_id, \"trigger\", \"key\", due_at, status, error, error_count, contract_version, fired_by, depth, root, def_hash, created_at, updated_at, agent_run) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17) ON CONFLICT (\"key\") DO NOTHING",
             params![
                 format!("run_{}", crate::new_id()),
                 r.name,
@@ -418,7 +436,8 @@ pub fn insert_run(db: &Connection, r: &NewRun) -> Result<usize, ApiErr> {
                 r.depth,
                 r.root,
                 def_hash(r.def),
-                t
+                t,
+                agent_run
             ],
         )
         .map_err(crate::dberr)?;

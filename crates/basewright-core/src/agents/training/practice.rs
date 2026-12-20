@@ -308,7 +308,7 @@ pub struct Work {
     judge_provider: Option<Value>,
 }
 
-const AGENT_COLUMNS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,created_by";
+const AGENT_COLUMNS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,created_by,display_name,mailbox";
 const PROVIDER_COLUMNS: &str =
     "name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,created_by";
 const JOB_COLUMNS: &str =
@@ -1150,7 +1150,8 @@ pub fn execute(
 ) -> Result<RunResult, ApiErr> {
     let _settings = cases::Restore::new();
     validate(&work.contract, &work.case)?;
-    let db = cases::scratch().map_err(invalid)?;
+    let mut db = cases::scratch().map_err(invalid)?;
+    db.mark_practice();
     let mut c = cases::Case::new(db, &work.contract, &work.case).map_err(invalid)?;
     c.insert_given().map_err(invalid)?;
     restore_rows(&c.app, &work)?;

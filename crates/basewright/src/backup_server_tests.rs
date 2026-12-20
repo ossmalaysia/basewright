@@ -49,7 +49,7 @@ fn backup_settings_secrets_once_private_and_rotation() {
 #[test]
 fn backup_scope_checks_and_worker_status() {
     for scope in [Scope::Use, Scope::Build, Scope::Owner] {
-        let actor = Actor { via: basewright_core::auth::Via::Screen, client: Some("test".into()), owner: None, name:"test".into(), scope, all_data:false, key:true, roles:vec![] };
+        let actor = Actor { mailbox: None, via: basewright_core::auth::Via::Screen, client: Some("test".into()), owner: None, name:"test".into(), scope, all_data:false, key:true, roles:vec![] };
         basewright_core::backups::set_host(None);
         let status = basewright_core::backups::call(&actor, "status", &json!({}));
         assert_eq!(status.is_ok(), scope >= Scope::Build);
@@ -469,7 +469,7 @@ fn backup_rest_and_mcp_share_scopes_and_redaction() {
             let text = String::from_utf8(response.body).unwrap();
             assert!(!text.contains(key) && !text.contains("never-return-this"));
         }
-        let actor = Actor { via: basewright_core::auth::Via::Screen, client: Some("test".into()), owner: None, name:"test".into(), scope, all_data:false, key:true, roles:vec![] };
+        let actor = Actor { mailbox: None, via: basewright_core::auth::Via::Screen, client: Some("test".into()), owner: None, name:"test".into(), scope, all_data:false, key:true, roles:vec![] };
         basewright_core::backups::set_host(server.backups.clone());
         let tools = basewright_core::mcp::handle(&mut server.app, &actor, &json!({"id":1,"method":"tools/list"})).unwrap();
         let names: Vec<_> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|v| v["name"].as_str()).collect();

@@ -262,13 +262,16 @@ pub(super) fn on_write(db: &Connection, contract: &Value, name: &str, def: &Valu
     if ev.old.as_ref().map(|o| o.get(dt.field).cloned().unwrap_or(Value::Null) == new).unwrap_or(false) {
         return Ok(());
     }
-    arm(db, contract, name, def, (&ev.entity, &ev.id), &new, chain.map_or("", |c| &c.run_id))
+    let fired_by = chain.map_or_else(|| Some(crate::ctx().0), |c| c.fired_by.clone())
+        .filter(|name| crate::agents::is_bot(db, name));
+    arm(db, contract, name, def, (&ev.entity, &ev.id), &new, chain.map_or("", |c| &c.run_id), fired_by)
 }
 
 /// Queues the run for a record's date (`value`), replacing a row queued for
 /// another date. A run already made for this date is not made again; a due
 /// time before the automation was armed is history and is not queued.
-fn arm(db: &Connection, contract: &Value, name: &str, def: &Value, (ent, id): (&str, &str), value: &Value, active_run: &str) -> Result<(), ApiErr> {
+#[allow(clippy::too_many_arguments)]
+fn arm(db: &Connection, contract: &Value, name: &str, def: &Value, (ent, id): (&str, &str), value: &Value, active_run: &str, fired_by: Option<String>) -> Result<(), ApiErr> {
     let Some(dt) = date_trigger(def) else { return Ok(()) };
     let key = format!("{}/{}/{}/date:{}", name, ent, id, value.as_str().unwrap_or(""));
     // A run may change or clear the date that fired it in its first step.
@@ -288,7 +291,13 @@ fn arm(db: &Connection, contract: &Value, name: &str, def: &Value, (ent, id): (&
         }
         Some(_) => Ok(()),
         None if due < state(db, name).armed_from.unwrap_or(i64::MIN) => Ok(()),
-        None => insert_run(db, &NewRun::timed(name, def, ent, id, key, due)).map(|_| ()),
+        None => {
+            let mut run = NewRun::timed(name, def, ent, id, key, due);
+            if fired_by.is_some() {
+                run.fired_by = fired_by;
+            }
+            insert_run(db, &run).map(|_| ())
+        }
     }
 }
 
@@ -337,7 +346,7 @@ fn backfill(app: &App, name: &str, def: &Value, cursor: &str) {
     let (Some(dt), ent) = (date_trigger(def), super::entity_of(def)) else { return };
     let recs = page(&app.db, ent, cursor);
     for r in &recs {
-        let _ = arm(&app.db, &app.contract, name, def, (ent, r["id"].as_str().unwrap_or("")), r.get(dt.field).unwrap_or(&Value::Null), "");
+        let _ = arm(&app.db, &app.contract, name, def, (ent, r["id"].as_str().unwrap_or("")), r.get(dt.field).unwrap_or(&Value::Null), "", None);
     }
     advance(&app.db, name, &recs);
 }

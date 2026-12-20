@@ -33,3 +33,37 @@ test('each language falls back to original wording and treats interpolated text 
     assert.ok(ctx.uiText('All {name}','$&').endsWith('$&'));
   }
 });
+
+test('employee labels fall back independently to translated defaults', () => {
+  for (const [language,singular,plural] of [
+    ['en','Digital employee','Digital employees'],
+    ['ms','Pekerja digital','Pekerja digital'],
+    ['zh-CN','数字员工','数字员工'],
+  ]) {
+    const ctx = vm.createContext({language,catalogs,meta:{app:{title:'Workspace'}}});
+    vm.runInContext(section('function uiText(', 'function languagePicker('),ctx);
+    assert.equal(ctx.empLabel(),singular);
+    assert.equal(ctx.empLabel(true),plural);
+    assert.equal(ctx.empLabel(true,true),plural.toLowerCase());
+
+    ctx.meta.app.labels = {employee:'workspace assistant'};
+    assert.equal(ctx.empLabel(), 'workspace assistant');
+    assert.equal(ctx.empLabel(true), plural);
+    ctx.meta.app.labels = {employees:'Workspace assistants'};
+    assert.equal(ctx.empLabel(), singular);
+    assert.equal(ctx.empLabel(true), 'Workspace assistants');
+  }
+});
+
+test('configured employee labels keep their wording and case inside translated copy', () => {
+  const ctx = vm.createContext({language:'ms',catalogs,meta:{app:{labels:{employee:'Settings',employees:' Workspace assistants '}}}});
+  vm.runInContext(section('function uiText(', 'function languagePicker('),ctx);
+  assert.equal(ctx.empLabel(), 'Settings');
+  assert.equal(ctx.uiText('Add {name}',ctx.empLabel(false,true)), 'Tambah Settings');
+  assert.equal(ctx.empLabel(true), ' Workspace assistants ');
+
+  ctx.language = 'en';
+  ctx.meta.app.labels = {employee:'workspace assistant',employees:'Workspace assistants'};
+  assert.equal(ctx.uiText('No {name} yet',ctx.empLabel(true,true)), 'No Workspace assistants yet');
+  assert.equal(ctx.uiText('Your access does not include {name}.',ctx.empLabel(true,true)), 'Your access does not include Workspace assistants.');
+});

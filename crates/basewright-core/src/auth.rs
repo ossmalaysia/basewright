@@ -57,6 +57,8 @@ impl Via {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Actor {
+    /// The digital employee's assigned read mailbox, when set.
+    pub mailbox: Option<String>,
     pub via: Via,
     pub owner: Option<String>,
     /// The caller's client label, used only as descriptive context.
@@ -138,7 +140,11 @@ pub(crate) fn authenticate_hash(db: &Connection, digest: &str) -> Result<Actor, 
         .query_row("SELECT name, scope, roles, created_by FROM _keys WHERE hash = ?1", params![digest], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .map_err(|_| ())?;
     let scope = Scope::parse(&scope).ok_or(())?;
-    Ok(Actor { via: Via::Api, owner, client: Some(name.clone()), name, scope, roles: parse_roles(roles), all_data: scope == Scope::Owner, key: true })
+    if let Some(employee) = owner.as_deref().filter(|owner| crate::agents::is_bot(db, owner)) {
+        let actor = crate::agents::bot_actor(db, employee).filter(|_| crate::users::active(db, employee)).ok_or(())?;
+        return Ok(Actor { via: Via::Api, client: Some(name), key: true, ..actor });
+    }
+    Ok(Actor { mailbox: None, via: Via::Api, owner, client: Some(name.clone()), name, scope, roles: parse_roles(roles), all_data: scope == Scope::Owner, key: true })
 }
 
 pub(crate) fn bearer_actor(db: &Connection, bearer: &str) -> Option<Actor> {
@@ -147,5 +153,5 @@ pub(crate) fn bearer_actor(db: &Connection, bearer: &str) -> Option<Actor> {
 }
 
 pub(crate) fn dev_actor() -> Actor {
-    Actor { via: Via::Api, client: None, owner: None, key: false, name: "dev".into(), scope: Scope::Owner, roles: vec![], all_data: true }
+    Actor { mailbox: None, via: Via::Api, client: None, owner: None, key: false, name: "dev".into(), scope: Scope::Owner, roles: vec![], all_data: true }
 }

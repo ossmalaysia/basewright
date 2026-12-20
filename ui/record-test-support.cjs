@@ -5,6 +5,7 @@ const recordSource = [
   "const catalogs={}, language='en',locale=undefined;",
   section('function uiText(', 'function languagePicker('),
   section('const ui={', '// Optional records/searchRecords'),
+  section('const empName=', 'function rememberEmployeeLabel('),
   section('function fieldInput(', '// Saved records open'),
   section('function sameFormValue(', '// The fields a move asks for'),
 ].join('\n');

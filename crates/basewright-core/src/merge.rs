@@ -350,6 +350,11 @@ fn plan_with_vias<'a>(db: &Connection, contract: &'a Value, ent: &str, keep_id: 
         }
         None => json!("delete"),
     };
+    if crate::connectors::sending::enters_send_state(edef, Some(&keep), &Value::Object(keep_set.clone()))
+        || crate::connectors::sending::enters_send_state(edef, Some(&drop), &drop_action["set"])
+    {
+        return Err((422, "merge_refused", "A merge cannot move an email into its sending state".into(), None));
+    }
     Ok((json!({
         "entity": ent,
         "keep": {"id": keep_id, "label": label_of(db, edef, &keep)},

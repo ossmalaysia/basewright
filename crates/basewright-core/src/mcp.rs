@@ -148,7 +148,7 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         t.push(tool("backup_now", "Run an encrypted backup using saved settings.", json!({}), &[], false, false));
         t.push(tool("performance_status", "Read ranked screen and server timings and the observed causes of slow moments. Owner scope. Defaults to all retained history, up to 7 days. Use from/to for inclusive app-local dates, period for a rolling range, or the legacy window on its own. Returns the covered UTC bounds and the sort and order used for both rankings.",
             crate::performance::parameters(), &[], true, false));
-        t.push(tool("list_people", "List the accounts that can sign in (admin only, read only): each has name (the sign-in name a `user` field holds), role (its access: use, build or owner), created_at and roles (the app roles from the contract, which decide what records and fields the person can see and change). Roles are changed by an admin in Settings > People, not here and not on a record.", json!({}), &[], true, false));
+        t.push(tool("list_people", "List accounts (admin only, read only): each has name (the account ID a `user` field holds), role (use, build or owner), created_at and roles (the app roles from the contract). Digital employees have bot=true and, when set, display_name (their personal name) and title (their job title). Use display_name when referring to a named employee in conversation.", json!({}), &[], true, false));
         t.push(tool("connector_settings", "Update settings for a connector entity. Set send_from to the list of addresses it may send from.",
             json!({"entity": {"type": "string"}, "settings": {"type": "object", "properties": {"send_from": {"type": "array", "items": {"type": "string"}}}}}), &["entity", "settings"], false, false));
         t.push(tool("connector_sync_now", "Start a sync of one connector entity now, in the background (connector_status shows how it went). Refused while one is running, or when it is off or not set up.",
@@ -770,12 +770,12 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
                 if !failed {
                     crate::agents::skill_saved(&app.db, cur, args["name"].as_str().unwrap_or("").trim());
                 }
-                crate::agents::log_call(&app.db, cur, name, &args, !failed, note);
+                crate::agents::log_call(app, cur, name, &args, !failed, note, None);
                 return answer;
             }
             if let Some(cur) = &employee {
                 if let Some(own) = crate::agents::mcp_call(&app.contract, &app.db, cur, name, &args) {
-                    crate::agents::log_call(&app.db, cur, name, &args, own.is_ok(), own.as_ref().err().map_or("", |e| e));
+                    crate::agents::log_call(app, cur, name, &args, own.is_ok(), own.as_ref().err().map_or("", |e| e), own.as_ref().ok());
                     return match own {
                         Ok(v) => ok(json!({ "content": [{ "type": "text", "text": v.to_string() }], "isError": false })),
                         Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
@@ -789,7 +789,10 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
                 let answer = handle_call(app, actor, name, &args, write_gate, &ok);
                 let failed = answer.as_ref().is_some_and(|a| a["result"]["isError"] == true);
                 let note = if failed { answer.as_ref().and_then(|a| a["result"]["content"][0]["text"].as_str()).unwrap_or("") } else { "" };
-                crate::agents::log_call(&app.db, cur, name, &args, !failed, note);
+                let saved = answer.as_ref().filter(|_| !failed && matches!(name, "create_record" | "update_record" | "batch_records"))
+                    .and_then(|a| a["result"]["content"][0]["text"].as_str())
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok());
+                crate::agents::log_call(app, cur, name, &args, !failed, note, saved.as_ref());
                 return answer;
             }
             handle_call(app, actor, name, &args, write_gate, &ok)
@@ -854,7 +857,7 @@ automations:
 "#).unwrap();
 
         for scope in [Scope::Use, Scope::Build, Scope::Owner] {
-            let actor = Actor { via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
+            let actor = Actor { mailbox: None, via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
                 name: "admin".into(), scope, roles: vec![], all_data: true, key: false };
             for tool in tools(&actor, &contract) {
                 let name = tool["name"].as_str().unwrap();

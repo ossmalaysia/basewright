@@ -1,8 +1,16 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "next": {
-    "summary": "Contract guarantees and access changes in review.",
+    "summary": "Merged and tested; included in the next release.",
     "changes": [
+      "Admins can choose **Set up email** under **Email and WhatsApp** on the employee page. Digital employees can use their assigned mailbox to send email with manager approval, reply automatically in existing threads, or send new emails and replies automatically. Existing-thread replies can include dates and times. Prices, discounts, other numbers and attachments still require approval in that mode. Both automatic modes stop at the same daily limit. Incoming email can start a job, and employee replies always disclose that an AI assistant wrote them.",
+      "Open a digital employee to review drafts and questions that need you, start a task from chat, or see what it did in Work. Model providers, the training judge and skills are now under Settings → AI models.",
+      "**Employee chat** keeps a history so you can reopen and continue a past conversation, rename it or remove it from your list.",
+      "**Chat visibility** is limited to the person who started the conversation, including when viewing employee run logs.",
+      "**Employee labels** can be customized with `app.labels.employee` and `app.labels.employees` in the workspace contract.",
+      "**Phone cards** show the key details and actions for digital employees, model providers and skills in compact lists.",
+      "**Retry** on a failed task or job run starts a new task with the same instructions and linked record. The original run stays in the history.",
+      "**Banners** wrap long messages and move actions onto a new line when space is tight.",
       "Declare rules about who can see or change records, and review what each role gains or loses before approving a change."
     ]
   },

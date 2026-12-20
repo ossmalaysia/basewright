@@ -1002,7 +1002,7 @@ fn mcp_stdio(contract_path: &str, db_path: &str, scope: Scope) -> i32 {
         }
     };
     // a local tool on the server machine is trusted with the data, but still cannot approve
-    let actor = Actor { via: basewright_core::auth::Via::Mcp, client: None, owner: None, key: false, name: "stdio".to_string(), scope, roles: vec![], all_data: true };
+    let actor = Actor { mailbox: None, via: basewright_core::auth::Via::Mcp, client: None, owner: None, key: false, name: "stdio".to_string(), scope, roles: vec![], all_data: true };
     set_ctx("stdio", "mcp-stdio");
     // no request body limit here, but upload_file keeps to the same cap as the server
     let max_upload_mb: f64 = basewright_core::env::get("BASEWRIGHT_MAX_UPLOAD_MB").and_then(|v| v.trim().parse().ok()).filter(|n: &f64| *n > 0.0).unwrap_or(10.0);
@@ -1218,7 +1218,7 @@ fn automation_cmd(rest: &[String]) -> i32 {
         }
     };
     let batch: i64 = opt(rest, "--batch", "200").parse().unwrap_or(200);
-    let actor = Actor { via: basewright_core::auth::Via::Api, client: None, owner: None, name: "local operator (cli)".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false };
+    let actor = Actor { mailbox: None, via: basewright_core::auth::Via::Api, client: None, owner: None, name: "local operator (cli)".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false };
     set_ctx(&actor.name, "cli");
     let mut after = String::new();
     loop {

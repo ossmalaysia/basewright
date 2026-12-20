@@ -90,8 +90,16 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
     <section class="release" id="next">
       <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Contract guarantees and access changes in review.</p>
+      <p class="summary">Merged and tested; included in the next release.</p>
       <ul>
+        <li>Admins can choose <b>Set up email</b> under <b>Email and WhatsApp</b> on the employee page. Digital employees can use their assigned mailbox to send email with manager approval, reply automatically in existing threads, or send new emails and replies automatically. Existing-thread replies can include dates and times. Prices, discounts, other numbers and attachments still require approval in that mode. Both automatic modes stop at the same daily limit. Incoming email can start a job, and employee replies always disclose that an AI assistant wrote them.</li>
+        <li>Open a digital employee to review drafts and questions that need you, start a task from chat, or see what it did in Work. Model providers, the training judge and skills are now under Settings → AI models.</li>
+        <li><b>Employee chat</b> keeps a history so you can reopen and continue a past conversation, rename it or remove it from your list.</li>
+        <li><b>Chat visibility</b> is limited to the person who started the conversation, including when viewing employee run logs.</li>
+        <li><b>Employee labels</b> can be customized with <code>app.labels.employee</code> and <code>app.labels.employees</code> in the workspace contract.</li>
+        <li><b>Phone cards</b> show the key details and actions for digital employees, model providers and skills in compact lists.</li>
+        <li><b>Retry</b> on a failed task or job run starts a new task with the same instructions and linked record. The original run stays in the history.</li>
+        <li><b>Banners</b> wrap long messages and move actions onto a new line when space is tight.</li>
         <li>Declare rules about who can see or change records, and review what each role gains or loses before approving a change.</li>
       </ul>
     </section>

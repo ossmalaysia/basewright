@@ -764,6 +764,15 @@ impl Manager {
         Ok(out)
     }
 
+    fn configured_mailboxes(&self, ent: &str) -> Result<Value, Refusal> {
+        let Some(raw) = self.raw(ent)? else { return Ok(json!({"choices": []})) };
+        let Ok(settings) = m365::Settings::parse(&raw) else { return Ok(json!({"choices": []})) };
+        if m365::auth_mode(&raw) == "signin" && self.0.mail.signed_in(ent).ok().flatten().is_none() {
+            return Ok(json!({"choices": []}));
+        }
+        Ok(json!({"choices": settings.mailboxes.iter().map(|mailbox| mailbox.public_value()).collect::<Vec<_>>()}))
+    }
+
     /// "Check connection" with the saved settings.
     fn check(&self, ent: &str, connector: &str) -> Result<Value, Refusal> {
         if connector != self.0.mail.connector() {
@@ -1210,6 +1219,9 @@ impl Host for Manager {
                 connectors::sending::connector_of(&contract["entities"][e]) == Some(m365::NAME)),
             ("connect_state", Some(e)) => Ok(self.connect_state(e)),
             ("disconnect", Some(e)) => self.disconnect(e),
+            ("mailboxes", Some(e)) if body["configured"] == true => {
+                if connector == m365::NAME { self.configured_mailboxes(e) } else { Ok(json!({"choices": []})) }
+            }
             ("mailboxes", Some(e)) => self.mailboxes(e, body.get("verify").and_then(|v| v.as_str())),
             _ => Err((400, "bad_request", "unknown connector action".into())),
         }

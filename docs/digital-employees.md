@@ -13,18 +13,35 @@ host does not run employees.
 | Part | What it is |
 | --- | --- |
 | Model provider | Where the thinking runs: a model API, Claude Code or Codex. Admins add these. |
-| Employee | An account nobody can sign in to, with a job title, roles, a manager and instructions. |
+| Employee | An account nobody can sign in to, with a job title, an optional personal name, roles, a manager and instructions. |
 | Task | One piece of work handed over by a person. |
 | Job | Work that starts by itself: when a record is added or changed, or on a schedule. |
 | Question | The employee asks its manager and waits. The answer continues the task. |
-| Memory | Short facts it reads before every task: answers, feedback and its own notes. |
+| Memory rows include `from_chat` for facts saved in your own chat. | Short facts it reads before every task: answers, feedback and its own notes. |
 | Skill | Instructions it opens when a task needs them, such as how to write a quote. A skill is a record of the app. |
 
 Everything is under **Account → Digital employees**. Admins see all of it. A manager who is
 not an admin sees their own employees, hands over tasks, answers questions, gives feedback
 and edits memory.
 
+## Naming in the workspace
+
+Use [`app.labels`](spec.md#42-top-level) to choose what the workspace calls digital employees.
+
+```yaml
+app:
+  labels: { employee: workspace assistant, employees: Workspace assistants }
+```
+
+With these labels, the menu shows **Workspace assistants** and the add button says **Add workspace assistant**.
+Each label is optional. The workspace uses **Digital employee** and **Digital employees**
+as the localized defaults. Use single-line text of at most 40 characters with at least
+one non-whitespace character. The workspace displays custom labels as written.
+
 ## Model providers
+
+Admins manage **Model providers**, the **Training judge** and **Skills** under
+**Settings → AI models**.
 
 A provider has one of three modes.
 
@@ -69,6 +86,15 @@ Basewright loads API model suggestions from the saved provider settings and cach
 suggestions `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. Codex accepts
 typed IDs. Both command-line modes use `source: "none"`.
 
+**Supports thinking settings** lets the administrator disable effort controls for a
+provider endpoint or CLI that does not accept them. The employee's **Thinking effort**
+defaults to the provider setting. Choose **Off**, **Low**, **Medium** or **High** to
+override it. A chat message can override the employee's setting for its reply.
+**Off** and **Provider default** both omit the effort parameter on the provider
+request. Anthropic uses extended thinking with budgets of 2,000, 8,000 and 24,000
+tokens. OpenAI-compatible APIs receive `reasoning_effort`. Claude Code receives
+`--effort` and Codex receives `-c model_reasoning_effort=<level>`.
+
 The commands are found on the server's `PATH`. To point at another location, set
 `BASEWRIGHT_CLAUDE_BIN` or `BASEWRIGHT_CODEX_BIN` before starting Basewright. The path is never
 taken from a request.
@@ -101,8 +127,16 @@ system does not enforce its use.
 
 Only an admin signed in on the screen can create one (the same rule as adding a person).
 
+- **Name** is an optional personal name. When supplied, it appears first, with the
+  **Job title** shown alongside it. With no name, the job title remains the main label.
+- **Account id** is suggested from the personal name, or from the job title when the name
+  is blank. Choose **Edit** to set the ID before saving. Later changes to the personal
+  name or job title leave the account ID and existing assignments intact.
 - **Roles** decide what it can read and change. Give it the narrowest roles that do the job.
 - **Manager** is the person it asks, and who is told when a task fails.
+- **Mailbox** lets an admin choose one address from the mail connector's configured read
+  mailboxes, or **None**. The field appears when there are mailboxes to choose from, and
+  the assigned address appears on the employee card and under **Email and WhatsApp**.
 - **Instructions** describe the job. **Always ask first** lists what it must check with its
   manager before doing.
 - **Tools** can be narrowed further. It always keeps `ask_manager`, `remember`, `forget`
@@ -114,12 +148,107 @@ Only an admin signed in on the screen can create one (the same rule as adding a 
 An employee's account appears in People marked as a digital employee. Its password,
 roles and removal are managed from the Digital employees page.
 
+## Reading and drafting mail
+
+For a mail-sourced entity with a field mapped as `{ type: text, from: mailboxes }`,
+an employee with an assigned mailbox can read a record only if that address is in the
+record's comma-separated mailbox list. Addresses are matched individually, ignoring
+case and surrounding whitespace. The employee's role rules still apply. Lists, search,
+related sections, summaries, views and MCP use the same restriction. Direct reads of
+out-of-scope records return `not_found`. People and employees with **None** keep their
+usual access.
+
+An admin sets the assignment when creating or updating an employee with
+`PUT /api/v1/agents/employees/<name>`. Omit `mailbox` to preserve the assignment on
+update, or send `"mailbox": null` to clear it. Employee detail and the employee list
+include the saved address. The employee, its run token and API keys cannot set it.
+
+To require an employee's draft to use the sender profile for its assigned address,
+add the following condition to the draft role's create and update rules. Here
+`profile` is a reference to the sender profile and `mailbox` is its stored email field.
+
+```yaml
+where: "user.mailbox != null && lower(profile.mailbox) == lower(user.mailbox)"
+```
+
+Use a separate grant for human drafters, and keep the existing approval rules.
+`user.mailbox` belongs to the caller, so on the approval move it reflects the person
+approving. The outgoing entity’s send move controls delivery.
+
+## Email accounts
+
+An admin can open **Email and WhatsApp** on the employee page and choose **Set up
+email** or **Edit**. On a phone, open **Setup** first. Turn on **Can send and receive
+email**, choose the mailbox, and set the approval mode. The same address is used
+for sending and receiving. **When email arrives** can start one of the employee’s
+jobs, and the trigger appears in **Schedule**. For Microsoft 365, the outgoing mail
+entity needs a shared sending sign-in with the mailbox in its allowed **Send from**
+list. The mailbox choices for reading and the personal sending sign-ins do not grant
+this permission. Microsoft 365 checks the signed-in account’s Send As rights when
+it receives the send request.
+
+The employee creates a draft and moves it to the outgoing entity’s submission state.
+That state needs a contract move to send the email. If review is needed, the manager
+gets a notification and can approve on screen if the contract allows the move. The
+contract can also allow other signed-in people to approve. A draft tied to an old
+mailbox or written before the email account was enabled needs to be drafted again.
+If an already queued send loses permission, the outgoing record shows the send
+failure and the manager is notified.
+
+| Approval setting | When Basewright can send automatically |
+| --- | --- |
+| `manager` | Every draft waits for review. |
+| `known_threads` | A reply has a stored incoming message in that thread addressed to the employee’s mailbox and evidence for each recipient. Recognized dates and times can go out automatically. Other numbers, wording about prices, discounts, currencies or percentages, and attachments require review. Recipients configured in **Always CC** can be added to these replies. |
+| `auto` | The employee is below its daily cap. |
+
+Both `known_threads` and `auto` use the same daily cap. Once the limit is
+reached, drafts wait for on-screen approval. Sends approved on screen can go out
+at the limit. All successful employee sends count towards the cap, including
+approved sends. An uncertain send reserves a slot until the provider confirms
+the result. The daily count starts again at midnight in the workspace time zone.
+
+Basewright uses the employee’s mailbox and email display name, adds the configured
+CC addresses, and places the custom signature above the final disclosure. The
+disclosure says “Written by an AI assistant.” When a signed-in person approved the
+send on screen, it says “Written by an AI assistant and checked by our team.”
+Practice runs never send.
+
+The optional incoming job runs once when sync files a new message addressed to the
+assigned mailbox in To or CC. The employee needs read access to the mail record.
+The job gets the readable mail fields as untrusted data in its brief. Automatic
+replies, bulk and list mail, mail from any assigned employee address, and mail
+received while the employee is paused are skipped. Only the selected receive job
+starts from mail filed by sync. Other record changes and scheduled jobs keep their
+usual triggers. An employee can send one automatic response to a correspondent
+from a receive job. Later responses to that correspondent need review until a
+person approves a response. An admin controls the selected job and its instructions.
+
+### Email account API
+
+Set `email` on `PUT /api/v1/agents/employees/{name}` as a signed-in admin. Omit
+it to keep the existing setting, or set it to `null` to turn email off. The employee
+detail returns `email: null` or the following fields.
+
+| Field | Meaning |
+| --- | --- |
+| `connector` | The outgoing entity’s sending connector, such as `microsoft365.mail`. |
+| `mailbox` | The employee’s assigned send and receive address. Read-only inside `email`. Write the top-level `mailbox` field to change the assignment. |
+| `display_name` | The name recipients see on mail from the employee. |
+| `approval` | `manager`, `known_threads`, or `auto`. |
+| `daily_cap` | The daily send limit for automatic sending in `known_threads` and `auto`. Defaults to 20. |
+| `sent_today` | Successful sends by this employee today. Read-only. |
+| `always_cc` | A list of addresses added as CC on every send. Defaults to an empty list. |
+| `on_receive_job` | An existing job ID for this employee, or `null`. |
+| `signature` | Optional plain text above the automatic disclosure. |
+
+Employee lists continue to include the top-level `mailbox` field.
+
 ## What it can never do
 
 - Sign in, or be used with a password.
 - Go beyond its roles or its tool list.
 - Make an approval decision. A move marked `approval:` is refused for an employee even
-  when its role is listed, so a person always decides.
+  when its role is listed. Automatic email sends are handled by Basewright’s sending worker.
 - Manage employees, providers or skills.
 
 Every tool call it makes is in the task's log, and every change it makes is in the audit
@@ -127,8 +256,20 @@ log under its own account with the surface `agent`.
 
 ## Tasks, jobs and questions
 
-Hand over a task from the employee's page. Tasks run one at a time on the server, in the
-order they were queued.
+Open an employee from the card grid to see **Chat**, **Work** and **Training**.
+The cards show tasks started this week, monthly spend against budget, and the most
+recent training score. On a phone, **Setup** opens the instructions, memory,
+schedule, email, and role and access cards.
+
+Ask for work in Chat. When the employee needs to use tools or records, choose
+**Run as a task** to queue it, or **Just answer here** to continue in chat.
+The task card shows the status and links to its details. You can save a finished
+task as a training case to practice later. Tasks run one at a time per employee
+on the server, in the order they were queued.
+
+**Work** shows task history. Filter it by the work that needs attention, failed
+runs, a specific job, or work from chat. Use **Retry** on a failed task or job
+run to start a fresh run with the same request.
 
 A job is one of:
 
@@ -136,33 +277,55 @@ A job is one of:
   employee's own changes do not start its own job.
 - **On a schedule**: every N minutes, five or more.
 
-When it is unsure it calls `ask_manager`. The task waits, the manager gets a notification,
-and the answer continues the task where it stopped. Tick **Remember this answer** to save
-it to memory.
+**Needs you** appears when there is something to review. It shows open questions
+and outgoing email drafts the manager can act on, including drafts from jobs.
+Open the draft to review it, or use **Send back** or **Approve and send** to make
+the same decision available on the record page.
+
+When the employee is unsure, it asks its manager and waits. Choose a suggested
+answer to continue the run and save the answer to memory. Choose **Answer…**
+to write an answer and decide whether to remember it.
 
 A task that cannot reach its model fails with the reason. A server restart does not lose
 work: queued tasks stay queued and a task that was mid-step is picked up again.
 
 ## Chat and onboarding
 
-Open an employee and choose **Chat**. Its manager, or an admin, talks to it the way you
-would brief a new member of staff. Each person has their own conversation with it; it
-keeps going until you press **New conversation**. A chat is the employee working as its
-own account, with the same roles, tools and limits as any task.
+Chat opens by default on the employee page. Its manager or an admin can talk to
+the employee. The employee uses its own account, with its assigned roles, tools
+and limits.
+**New chat** starts a separate conversation. Your past conversations are listed by
+most recent activity. On a phone, open the list with **Chats**. The first exchange
+supplies a short title. A greeting uses the topic of the reply, skipping greetings
+and self-introductions and omitting known people’s names. If neither message supplies
+a topic, the title is **New chat**. Existing automatic titles that begin with a greeting
+or a known person’s name are refreshed on upgrade. Select a conversation to reopen it
+or use the controls next to it to rename or remove it from your list. Your renamed titles
+are preserved. Only the person who started a conversation can see it and answer its
+questions. Removing a conversation keeps its run for audit and cost history.
 
-You do not have to fill in jobs and skills by hand. Tell it what it is responsible for,
-and in the chat it can:
+**Role and access** shows the employee's current model. Replies show the provider-reported
+model, with the requested or default model and then the provider title as fallbacks.
+Replies also show a selected low, medium or high effort. While a reply is running,
+the chat shows the newest step and a count. Expand the steps to read earlier
+ones from that reply. The list starts collapsed under a finished reply and is
+also available on the task page. Chat runs and their live steps are private to
+the person who started the chat.
 
-- save what you said to its memory with `remember`,
-- write a skill for the work with `save_skill`,
-- give itself a job with `save_job`, and list or remove its jobs with `list_jobs` and
-  `remove_job`.
+In chat the employee can use `remember` to save a preference, `save_skill` to
+draft a procedure, and `list_jobs` and `remove_job` to list or remove its own jobs.
+When you ask it to do recurring work, `propose_job` displays a card with the
+trigger, task, and whether the job is on. An update shows the changed fields
+with their previous and proposed values.
 
-It is told to say what it will set up and wait for your yes before saving. These job and
-skill tools exist only inside a chat with a person: a task or a job cannot give the
-employee more work. It may change only the skills on its own list, never one somebody
-else wrote, and it keeps at most 20 jobs. Everything it sets up shows on the **Overview**
-tab, where you can edit or remove it.
+A signed-in admin can choose **Create** or **Update**, open the usual job dialog
+with **Edit**, or choose **Dismiss**. The card is read-only for other people.
+The job changes when an administrator applies the card. If the job changed since
+the proposal, **Refresh** asks the employee to make a new proposal. Applied cards
+show who decided and link to the job in the employee's **Schedule**.
+
+Job and skill setup tools are available only in chat. The employee may change
+only the skills on its own list and can have up to 20 jobs.
 
 ## Skills
 
@@ -210,29 +373,51 @@ every task:
 - answers its manager chose to keep,
 - feedback given on a finished task,
 - corrections and preferences its manager gives it in a chat,
-- facts added by the manager under **Teach it something**,
+- facts added by the manager with **Teach** in the **Memory** card,
 - notes it saves itself with `remember`.
 
-Memory is plain records you can read and delete. The newest 40 are given to the model.
+When a reply saves a fact, **Saved to memory** shows the subject with **Edit**
+and **Undo**. You can also read or remove a fact in the **Memory** card. The
+employee reads the newest 40 facts before each task.
 
 ## API
 
-All routes are under `/api/v1/agents` and need a signed-in person or an admin key.
-Employees themselves are refused.
+Employee routes under `/api/v1/agents` need a signed-in person or an admin key.
+Employees themselves are refused. The shared live feed uses `/api/v1/live`.
 
 | Route | Does |
 | --- | --- |
-| `GET /agents` | Employees you manage, open questions, and for admins providers, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states` |
+| `GET /agents` | Employees you manage, open questions, and for admins providers, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states`. Each provider includes `supports_effort`. Employee cards include `tasks_this_week`, `month.done`, `month.failed`, `last_training` and `drafts_waiting`. |
 | `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin). For Claude Code, Check probes the CLI's default and returns it in `detail.default_model` when detected. |
-| `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
-| `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen) |
-| `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }` |
-| `GET /agents/employees/{name}/chat`, `POST` | Your conversation with it; say something with `{ "message": "…" }`, add `"new": true` to start again (screen only) |
+| `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default, supports_effort}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
+| `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen). `name` is the account ID, `title` is the job title, and `display_name` is an optional personal name of 1–40 characters on one line after trimming. Empty or null clears it. Omission on update keeps the saved name. The nullable `effort` setting takes `off`, `low`, `medium`, or `high`. Empty or null uses the provider default. Employee detail includes `default_model`, `provider_title`, `supports_effort`, `tasks_this_week`, `month.done`, `month.failed`, `last_training`, `last_job_at`, and each job’s `last_ran_at`. For the manager on screen, `drafts` lists visible outgoing mail decisions with the originating run and job title when available. |
+| `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }`. Add `conversation` and `turn` to accept an offer from your own chat. Repeating the same choice returns the existing task. |
+| `GET /agents/employees/{name}/chats` | List up to 100 of your conversations, most recent activity first |
+| `GET /agents/employees/{name}/chat?conversation={id}` | Open one of your conversations. Omit `conversation` for the most recent visible one. Assistant messages have `model`, `provider_title`, `effort`, and `turn`. Replies may include `offer_task` and `saved_memory`. The response includes safe `progress` steps, `job_proposals` and tasks started from this conversation with their `chat_turn`. |
+| `POST /agents/employees/{name}/chat` | Send `{ "message": "…", "conversation": "…" }` to continue a conversation, or send `"new": true` to start one. Omit both to use the most recent visible conversation, starting a new one if there is no conversation or the last one failed or was stopped. An optional `effort` overrides the employee setting. An explicit empty string or null uses the provider default. Signed-in screen only. |
+| `PATCH /agents/employees/{name}/chats/{id}` | Rename one of your conversations with `{ "title": "…" }`. Use an empty title to restore the first message as its title. Returns the updated list. Signed-in screen only. |
+| `DELETE /agents/employees/{name}/chats/{id}` | Remove one of your conversations from the list and return the updated list. Queued or running conversations return `409`. The run stays in audit and cost history. Signed-in screen only. |
 | `POST /agents/employees/{name}/jobs`, `PUT …/jobs/{id}`, `DELETE` | Jobs (admin) |
-| `POST /agents/employees/{name}/memory`, `DELETE …/memory/{id}` | Memory |
-| `GET /agents/runs`, `GET /agents/runs/{id}` | Tasks and their logs |
+| `POST /agents/job-proposals/{id}/apply` | Apply one of your chat's proposals with jobs API permissions. An optional body supplies edited job fields. Returns the applied card with `applied_job`, `decided_by`, and `decided_at`. A repeated decision returns `409 job_proposal_decided`. A changed or deleted job returns `409 stale_job_proposal`. |
+| `POST /agents/job-proposals/{id}/dismiss` | Dismiss a proposal in your chat with jobs API permissions. Returns the dismissed card and its decision metadata. |
+| `GET /live/stream`, `GET /live` | Shared live updates include `agent_runs` when the caller has recent visible progress. Each item includes `id`, `status`, `turn`, `revision`, and safe `progress` for the current turn. Poll the run or chat endpoint to recover its full progress. |
+| `POST /agents/employees/{name}/memory`, `DELETE …/memory/{id}` | Memory rows include `from_chat` for facts saved in your own chat. |
+| `GET /agents/runs`, `GET /agents/runs/{id}` | Runs with `model`, nullable `effort` and `from_chat` for work started from a chat offer. Run detail includes `job_title` for jobs that still exist, the log and its safe `progress` list. Chat runs are visible only to the person who started them. |
+| `POST /agents/runs/{id}/retry` | Retry a failed task or job run as a new task with the same text and record link. Available to the employee's manager or a signed-in admin. Returns `201` with the new run's `id` and `status: "queued"`. Ineligible runs return `409`, and runs outside the caller's view return `404`. |
 | `POST /agents/runs/{id}/stop`, `POST …/feedback` | Stop a task, give feedback |
-| `GET /agents/questions`, `POST /agents/questions/{id}/answer` | Questions |
+| `GET /agents/questions`, `POST /agents/questions/{id}/answer` | Questions include `suggestions` when supplied by the employee. |
+
+MCP `describe_app` includes `employee_names` when personal names are set. It maps
+account IDs to `display_name` and `title`, so clients can refer to employees by name
+while still using their account IDs for record fields.
+
+The chat-only `propose_job` tool accepts `job` (the existing job ID for an update),
+`title`, `kind` (`watch` or `schedule`), `entity`, `event` (`added` or
+`changed`), `every_minutes`, `task`, and `enabled`. An update may supply
+only the fields it wants to change. Watch jobs use the jobs API's stored
+`created` value for `added`. The chat's proposal payload includes `changes`
+as `{field, before, after}` entries and only includes `actions` when the
+caller may make a decision.
 
 ## Limits to know
 
