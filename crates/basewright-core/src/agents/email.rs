@@ -371,13 +371,18 @@ pub(crate) fn on_write(
             let (mailbox, connector) = account
                 .map(|a| (a.mailbox, a.settings.map(|s| s.connector)))
                 .unwrap_or_default();
-            let inbound_sender = if let Some(run) = current {
+            let run_id = match current {
+                Some(run) => Some(run.run),
+                None if actor.via == Via::System => crate::automations::triggering_agent_run(db)?,
+                None => None,
+            };
+            let inbound_sender = if let Some(run_id) = run_id {
                 db.query_row(
-                    "SELECT COALESCE(m.sender, '') FROM _agent_runs r JOIN _employee_mail_received m
+                    "SELECT m.sender FROM _agent_runs r JOIN _employee_mail_received m
                      ON r.agent = m.employee AND r.job = m.job AND r.entity = m.entity AND r.record_id = m.record
-                     WHERE r.id = ?1 ORDER BY m.message_id LIMIT 1",
-                    params![run.run], |row| row.get::<_, String>(0),
-                ).optional().map_err(dberr)?
+                     WHERE r.id = ?1 AND r.agent = ?2 ORDER BY m.message_id LIMIT 1",
+                    params![run_id, employee], |row| row.get::<_, Option<String>>(0),
+                ).optional().map_err(dberr)?.flatten()
             } else {
                 None
             };
@@ -455,12 +460,13 @@ pub(crate) fn bound_settings<'a>(
     Ok((mailbox, settings))
 }
 
-/// A correspondent may trigger one automatic response until someone approves a
-/// later response. This also covers responders that invent new conversations
-/// and omit automation headers.
-pub(crate) fn inbound_response_used(db: &Connection, draft: &Authored, own: Option<&str>) -> Result<bool, ApiErr> {
-    let Some(sender) = &draft.inbound_sender else { return Ok(false) };
-    db.query_row(
+/// A verified correspondent may trigger one automatic response until someone
+/// approves a later response, even across conversations without automation headers.
+pub(crate) fn inbound_review_reason(db: &Connection, draft: &Authored, own: Option<&str>) -> Result<Option<&'static str>, ApiErr> {
+    let Some(sender) = draft.inbound_sender.as_deref().filter(|s| connectors::mailbox_address(s)) else {
+        return Ok(Some("The inbound sender could not be verified. Review this email before sending."));
+    };
+    let used = db.query_row(
         "SELECT 1 FROM _sends s JOIN _employee_mail_drafts d ON d.entity = s.entity AND d.record = s.record
          WHERE s.employee = ?1 AND d.inbound_sender = ?2 AND s.employee_auto = 1
            AND (CAST(?3 AS TEXT) IS NULL OR s.id <> ?3)
@@ -471,7 +477,8 @@ pub(crate) fn inbound_response_used(db: &Connection, draft: &Authored, own: Opti
                    AND h.state = 'sent' AND h.personal_approver IS NOT NULL AND h.attempt_at > s.attempt_at)))
          LIMIT 1",
         params![draft.employee, sender, own], |_| Ok(()),
-    ).optional().map(|row| row.is_some()).map_err(dberr)
+    ).optional().map_err(dberr)?.is_some();
+    Ok(used.then_some("The digital employee already responded automatically to this correspondent. Approve any further reply."))
 }
 
 pub(crate) fn live_settings<'a>(

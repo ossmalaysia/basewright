@@ -256,14 +256,23 @@ impl<'a> Draft<'a> {
             msg.text.push_str(&history.text);
         }
         if let Some((line, custom)) = self.employee_signature {
-            msg.subject = strip_ai_line(&msg.subject).trim().to_owned();
-            if msg.subject.is_empty() { problem("The email needs a subject".into())?; }
-            msg.text.truncate(msg.text.trim_end().len());
-            for paragraph in [custom.trim(), line].into_iter().filter(|s| !s.is_empty()) {
+            let append = |msg: &mut Message, paragraph: &str| {
                 msg.text.push_str("\n\n");
                 msg.text.push_str(paragraph);
                 msg.html.push_str(&format!("<div style=\"{}\">{}</div>", BODY_STYLE, escape_lines(paragraph)));
+            };
+            if !custom.trim().is_empty() {
+                msg.text.truncate(msg.text.trim_end().len());
+                append(msg, custom.trim());
             }
+            msg.subject = strip_ai_line(&msg.subject).trim().to_owned();
+            if msg.subject.is_empty() { problem("The email needs a subject".into())?; }
+            msg.from_name = msg.from_name.as_deref().map(|name| strip_ai_line(name).trim().to_owned())
+                .filter(|name| !name.is_empty());
+            msg.text = strip_ai_line(&msg.text);
+            msg.text.truncate(msg.text.trim_end().len());
+            msg.html = strip_ai_line(&msg.html);
+            append(msg, line);
         }
         msg.reply_to = history.reply;
         Ok((self.message, intended))
@@ -286,8 +295,11 @@ pub(super) fn invisible_mail_char(ch: char) -> bool {
 }
 
 pub(super) fn strip_ai_line(text: &str) -> String {
-    let visible: String = text.chars().filter(|ch| !invisible_mail_char(*ch)).collect();
-    AI_LINE_PATTERN.replace_all(&visible, "").into_owned()
+    let mut visible: String = text.chars().filter(|ch| !invisible_mail_char(*ch)).collect();
+    while let std::borrow::Cow::Owned(cleaned) = AI_LINE_PATTERN.replace_all(&visible, "") {
+        visible = cleaned;
+    }
+    visible
 }
 
 fn label(def: &Value, field: &str) -> String {

@@ -3003,14 +3003,20 @@ fn create_and_submit_email(r: &mut Rig, fields: Value) -> String {
 }
 
 fn create_email_draft(r: &mut Rig, fields: Value) -> (String, String) {
+    // Give each draft independent inbound provenance so policy tests can exercise their own send limits.
+    let id = basewright_core::new_id();
+    let (run, _) = inbound_email_run(r, &id, json!({"from":format!("correspondent-{id}@example.test"),"thread":id}));
+    let id = draft_email_in_run(r, &run, fields);
+    (run, id)
+}
+
+fn draft_email_in_run(r: &mut Rig, run: &str, fields: Value) -> String {
     let mut data = json!({"mailbox":SPOOF_FROM,"sender_label":"Riley","extra_to":RILEY_MAIL,"subject":"Follow-up","draft":"Thanks for your message"});
     data.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
-    let run = task(r, "Prepare a reply for Riley");
-    work(r, &run, vec![calls("create_record", json!({"entity":"OutgoingMail","data":data}))]);
+    work(r, run, vec![calls("create_record", json!({"entity":"OutgoingMail","data":data}))]);
     let log: String = r.app.db.query_row("SELECT log FROM _agent_runs WHERE id = ?1", params![run], |row| row.get(0)).unwrap();
     let log: Value = serde_json::from_str(&log).unwrap();
-    let id = log[0]["mail"][0]["id"].as_str().unwrap_or_else(|| panic!("no draft: {log}")).to_owned();
-    (run, id)
+    log[0]["mail"][0]["id"].as_str().unwrap_or_else(|| panic!("no draft: {log}")).to_owned()
 }
 
 fn submit_email_draft(r: &mut Rig, run: &str, id: &str) {
@@ -3057,6 +3063,25 @@ fn sync_employee_mail(r: &Rig, id: &str, facts: Value) -> String {
     let report = connectors::apply(&r.app, "IncomingMail", &[Change::Upsert { id:id.into(), facts:data.as_object().unwrap().clone() }]).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     connectors::item(&r.app.db, "IncomingMail", id).unwrap().unwrap().record_id.unwrap()
+}
+
+fn inbound_email_run(r: &mut Rig, id: &str, facts: Value) -> (String, String) {
+    let detail = ok(r, &root(), "GET", EMPLOYEE_PATH, Value::Null);
+    let title = "Draft a reply to received mail";
+    let job = detail["jobs"].as_array().unwrap().iter().find(|job| job["title"] == title).cloned()
+        .unwrap_or_else(|| ok(r, &root(), "POST", &format!("{EMPLOYEE_PATH}/jobs"),
+            json!({"kind":"watch","entity":"IncomingMail","title":title,"task":title})));
+    let mut settings = detail["email"].as_object().unwrap().clone();
+    settings.remove("mailbox");
+    settings.remove("sent_today");
+    let mut receiving = settings.clone();
+    receiving.insert("on_receive_job".into(), job["id"].clone());
+    ok(r, &root(), "PUT", EMPLOYEE_PATH, json!({"email":receiving}));
+    let record = sync_employee_mail(r, id, facts);
+    ok(r, &root(), "PUT", EMPLOYEE_PATH, json!({"email":settings}));
+    let run = r.app.db.query_row("SELECT id FROM _agent_runs WHERE job = ?1 AND record_id = ?2",
+        params![job["id"].as_str(), record], |row| row.get(0)).unwrap();
+    (run, record)
 }
 
 #[test]
@@ -3318,7 +3343,7 @@ fn employee_email_incoming_sync_wakes_the_selected_job_once_with_untrusted_data(
 #[test]
 fn employee_email_key_can_submit_but_cannot_approve_or_call_the_worker() {
     let mut r = employee_email_rig("claude_code", "auto", json!({}));
-    let run = task(&mut r, "Draft a reply to Riley");
+    let (run, _) = inbound_email_run(&mut r, "key-inbound", json!({}));
     agents::claim(&r.app.db).unwrap();
     let Step::Delegate { job, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!("expected CLI run") };
     let token = job["token"].as_str().unwrap();
@@ -3553,7 +3578,7 @@ fn employee_email_known_threads_allows_reply_all_by_address_and_refuses_bcc() {
     let copied = "teammate@example.test";
     let prior = "prior@example.test";
     sync_employee_mail(&r, "earlier-sent-note", json!({
-        "direction":"OUT","from":ASSIGNED_MAILBOX,"to":RILEY_MAIL,"cc":prior,"at":"2020-01-01T00:00:00Z"
+        "direction":"OUT","from":ASSIGNED_MAILBOX,"to":format!("{RILEY_MAIL}, {copied}"),"cc":prior,"at":"2020-01-01T00:00:00Z"
     }));
     let reply = sync_employee_mail(&r, "group-note", json!({
         "to":format!("{ASSIGNED_MAILBOX}, colleague@example.test"),
@@ -3578,6 +3603,30 @@ fn employee_email_known_threads_allows_reply_all_by_address_and_refuses_bcc() {
     assert_eq!(messages[0].recipients.to, [RILEY_MAIL]);
     assert!(messages[0].recipients.cc.iter().any(|address| address == copied));
     assert!(messages[0].recipients.cc.iter().any(|address| address == prior));
+}
+
+#[test]
+fn employee_email_known_threads_holds_reply_all_to_an_inbound_cc() {
+    let mut r = employee_email_rig("api", "known_threads", json!({}));
+    let new_person = "newperson@example.test";
+    let (run, reply) = inbound_email_run(&mut r, "customer-note", json!({"cc":new_person}));
+    let reply_all = draft_email_in_run(&mut r, &run, json!({"reply":reply,"extra_to":null,"copy":new_person}));
+    submit_email_draft(&mut r, &run, &reply_all);
+    fake_email_success();
+    employee_email_tick(&r);
+    assert_eq!(message_status(&r, &reply_all), "Submitted");
+    assert_eq!(manager_review_notices(&r), 1);
+    assert!(crate::send_tests::employee_messages().is_empty());
+
+    let (run, _) = inbound_email_run(&mut r, "customer-follow-up", json!({"cc":new_person}));
+    let customer_only = draft_email_in_run(&mut r, &run, json!({"reply":reply,"extra_to":null}));
+    submit_email_draft(&mut r, &run, &customer_only);
+    employee_email_tick(&r);
+    assert_eq!(message_status(&r, &customer_only), "Sent", "{:?}", employee_review_reasons(&r));
+    let messages = crate::send_tests::employee_messages();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].recipients.to, [RILEY_MAIL]);
+    assert_eq!(messages[0].recipients.cc, [COPY_MAIL]);
 }
 
 #[test]
@@ -3626,6 +3675,57 @@ fn employee_email_disclosure_cleans_invisible_characters_in_body_signature_and_q
 }
 
 #[test]
+fn employee_email_disclosure_strips_nested_and_assembled_copies() {
+    let nested = format!("Written by an A{AI_LINE}I assistant.");
+    let nested_checked = format!("Written by an A{CHECKED_LINE}I assis\u{200b}tant and checked by our team.");
+    for (approval, line) in [("auto", AI_LINE), ("manager", CHECKED_LINE)] {
+        let mut r = employee_email_rig("api", approval, json!({
+            "display_name":format!("Sam {nested}"), "signature":format!("Support\n{nested_checked}")
+        }));
+        let (run, reply) = inbound_email_run(&mut r, "disclosure-quote", json!({
+            "subject":format!("A follow-up {nested}"),
+            "text":format!("Hello Sam\n{nested_checked}\nWritten by an AI assis[cid:logo]tant.")
+        }));
+        let id = draft_email_in_run(&mut r, &run, json!({"reply":reply,"draft":format!("Hello Riley\n{nested}\n{nested_checked}")}));
+        submit_email_draft(&mut r, &run, &id);
+        if approval == "manager" {
+            ok(&mut r, &mail_manager(), "PATCH", &email_record(&id), json!({"stage":"Sending"}));
+        }
+        fake_email_success();
+        employee_email_tick(&r);
+        assert_eq!(message_status(&r, &id), "Sent", "{:?}", employee_review_reasons(&r));
+        let messages = crate::send_tests::employee_messages();
+        let message = &messages[0];
+        assert_eq!(message.subject, "RE: A follow-up");
+        assert_eq!(message.from_name.as_deref(), Some("Sam"));
+        assert!(message.text.ends_with(line), "{}", message.text);
+        assert!(message.html.ends_with(&format!("{line}</div>")), "{}", message.html);
+        for body in [&message.text, &message.html] {
+            assert!(body.contains("Hello Riley") && body.contains("Hello Sam"), "{body}");
+            assert_eq!(body.matches("Written by an AI assistant").count(), 1, "{body}");
+            assert_eq!(body.matches("checked by our team").count(), usize::from(approval == "manager"), "{body}");
+        }
+    }
+}
+
+#[test]
+fn employee_email_disclosure_strips_a_copy_recreated_during_quote_assembly() {
+    let mut r = employee_email_rig("api", "auto", json!({}));
+    let (run, reply) = inbound_email_run(&mut r, "disclosure-cid", json!({
+        "text":"Hello Sam\nWritten by an AI assis[cid:logo]tant."
+    }));
+    let id = draft_email_in_run(&mut r, &run, json!({"reply":reply}));
+    submit_email_draft(&mut r, &run, &id);
+    fake_email_success();
+    employee_email_tick(&r);
+    let messages = crate::send_tests::employee_messages();
+    let message = &messages[0];
+    for body in [&message.text, &message.html] {
+        assert_eq!(body.matches(AI_LINE).count(), 1, "{body}");
+    }
+}
+
+#[test]
 fn employee_email_chat_cannot_remove_the_receive_job() {
     let mut r = employee_email_rig("api", "manager", json!({}));
     let job = ok(&mut r, &root(), "POST", &format!("{EMPLOYEE_PATH}/jobs"),
@@ -3652,6 +3752,63 @@ fn employee_email_inbound_ignores_other_employee_mailboxes() {
     sync_employee_mail(&r, "bot-peer", json!({"from":OTHER_MAILBOX,"from_name":"Human name"}));
     agents::tick(&mut r.app).unwrap();
     assert_eq!(r.app.db.query_row("SELECT COUNT(*) FROM _agent_runs WHERE job = ?1", params![id], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn employee_email_auto_holds_when_the_inbound_sender_is_unknown() {
+    let mut r = employee_email_rig("api", "auto", json!({}));
+    let run = task(&mut r, "Draft a reply without an incoming email");
+    let id = draft_email_in_run(&mut r, &run, json!({}));
+    submit_email_draft(&mut r, &run, &id);
+    fake_email_success();
+    employee_email_tick(&r);
+    assert_eq!(message_status(&r, &id), "Submitted");
+    assert_eq!(manager_review_notices(&r), 1);
+    assert!(employee_review_reasons(&r)[0].contains("inbound sender"));
+    assert!(crate::send_tests::employee_messages().is_empty());
+
+    ok(&mut r, &mail_manager(), "PATCH", &email_record(&id), json!({"stage":"Sending"}));
+    employee_email_tick(&r);
+    assert_eq!(message_status(&r, &id), "Sent");
+    assert!(crate::send_tests::employee_messages()[0].text.ends_with(CHECKED_LINE));
+}
+
+#[test]
+fn employee_email_automation_uses_the_triggering_inbound_run_for_the_responder_limit() {
+    let mut r = employee_email_rig("api", "auto", json!({}));
+    r.app.contract["entities"]["ClientLabel"]["access"] = json!([{"roles":["clerk"],"allow":["all"]}]);
+    r.app.contract["automations"] = json!({
+        "prepare_mail":{
+            "run_as":"clerk","when":{"entity":"ClientLabel","created":true},
+            "do":[{"create":{"entity":"Paper","data":{}}}]
+        },
+        "draft_mail":{
+            "run_as":"clerk","when":{"entity":"Paper","created":true},
+            "do":[{"create":{"entity":"OutgoingMail","data":{
+                "mailbox":format!("'{ASSIGNED_MAILBOX}'"),"extra_to":format!("'{RILEY_MAIL}'"),
+                "subject":"'An employee note'","draft":"'Hello Riley'"
+            }}}]
+        }
+    });
+    for (seq, expected) in [("automation-first", "Sent"), ("automation-second", "Submitted")] {
+        let (run, _) = inbound_email_run(&mut r, seq, json!({"thread":seq}));
+        work(&mut r, &run, vec![calls("create_record", json!({"entity":"ClientLabel","data":{}})), says("Done.")]);
+        basewright_core::automations::run_due(&r.app, 10, 1000);
+        let (draft, sender): (String, Option<String>) = r.app.db.query_row(
+            &format!("SELECT d.record, d.inbound_sender FROM _employee_mail_drafts d
+             JOIN \"OutgoingMail\" m ON m.id = d.record WHERE d.entity = 'OutgoingMail' AND {} = 'Draft'",
+                r.app.db.data_field("stage")),
+            [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        let submission = task(&mut r, "Submit the draft");
+        work(&mut r, &submission, vec![calls("update_record", json!({
+            "entity":"OutgoingMail","id":draft,"data":{"stage":"Submitted"}
+        })), says("Submitted.")]);
+        fake_email_success();
+        employee_email_tick(&r);
+        assert_eq!(sender.as_deref(), Some(RILEY_MAIL));
+        assert_eq!(message_status(&r, &draft), expected, "{:?}", employee_review_reasons(&r));
+    }
+    assert_eq!(crate::send_tests::employee_messages().len(), 1);
 }
 
 #[test]

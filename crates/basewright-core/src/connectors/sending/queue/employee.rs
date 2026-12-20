@@ -76,8 +76,8 @@ pub(super) fn send_submitted_employee_draft(
         if policy.approval == email::Approval::Manager {
             return wait("A digital employee submitted an email for your approval.");
         }
-        if email::inbound_response_used(db, &draft, None)? {
-            return wait(INBOUND_REVIEW);
+        if let Some(reason) = email::inbound_review_reason(db, &draft, None)? {
+            return wait(reason);
         }
         match delivery.target() {
             Ok(Some(_)) if policy.approval == email::Approval::KnownThreads => return wait(REDIRECT_REVIEW),
@@ -246,8 +246,8 @@ pub(super) fn send_attempt(
         Err(error) => return fail(error),
     };
     if row.employee_auto {
-        if email::inbound_response_used(&app.db, &authored, Some(&row.id))? {
-            return fail(INBOUND_REVIEW.into());
+        if let Some(reason) = email::inbound_review_reason(&app.db, &authored, Some(&row.id))? {
+            return fail(reason.into());
         }
         if let Some(error) = automatic_hold(app, &reader, policy, &draft, &message, now, Some(&row.id))? {
             return fail(error.into());
@@ -278,7 +278,6 @@ pub(super) fn send_attempt(
     Ok(sender.send_employee(&row.entity, options, &message, require_thread))
 }
 
-const INBOUND_REVIEW: &str = "The digital employee already responded automatically to this correspondent. Approve any further reply.";
 const REDIRECT_REVIEW: &str = "This server redirects outgoing mail, so this reply cannot be sent automatically in the original thread.";
 
 static MONEY: LazyLock<Regex> = LazyLock::new(|| {
@@ -413,11 +412,17 @@ fn permitted(
     let mut include = |id: &str, facts: Map<String, Value>| {
         let sent_from_mailbox = facts.get("direction").and_then(Value::as_str) == Some("OUT")
             && facts.get("from").and_then(Value::as_str).is_some_and(|a| a.eq_ignore_ascii_case(mailbox));
-        if (matching(&facts) || sent_from_mailbox)
-            && facts.get("at").and_then(stamp).is_some_and(|at| at <= through)
+        let fields: &[&str] = if sent_from_mailbox {
+            &["to", "cc"]
+        } else if matching(&facts) {
+            &["from"]
+        } else {
+            return;
+        };
+        if facts.get("at").and_then(stamp).is_some_and(|at| at <= through)
             && get_one(db, &reply.entity, id).is_ok_and(|rec| access::can(db, &app.contract, def, reader, "read", &rec))
         {
-            for field in ["from", "to", "cc"] {
+            for &field in fields {
                 known.extend(facts.get(field).and_then(Value::as_str).unwrap_or_default().split(',')
                     .map(str::trim).filter(|address| connectors::mailbox_address(address)).map(str::to_ascii_lowercase));
             }
