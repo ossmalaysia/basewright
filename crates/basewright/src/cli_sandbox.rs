@@ -57,9 +57,10 @@ fn profile(
             let home_regex = regex_escape(home);
             // Claude Code replaces every character outside ASCII letters and digits with '-'.
             let project = run.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+            // Claude Code needs Keychain write access to save refreshed sign-in tokens.
             format!(
-                r##"(allow file-read* file-write* (literal "{home}/.claude.json") (regex #"^{home_regex}/\.claude\.json\..*") (subpath "{home}/.claude/projects/{project}") (subpath "{home}/.claude/statsig") (subpath "{home}/.claude/todos") (subpath "{home}/.claude/session-env") (subpath "{home}/.claude/shell-snapshots") (subpath "{home}/.claude/debug") (subpath "{home}/.claude/telemetry"))
-(allow file-read* (literal "{home}/.claude") (literal "{home}/.claude/projects") (subpath "{home}/Library/Keychains") (literal "{home}"))"##
+                r##"(allow file-read* file-write* (literal "{home}/.claude.json") (regex #"^{home_regex}/\.claude\.json\..*") (subpath "{home}/.claude/projects/{project}") (subpath "{home}/.claude/statsig") (subpath "{home}/.claude/todos") (subpath "{home}/.claude/session-env") (subpath "{home}/.claude/shell-snapshots") (subpath "{home}/.claude/debug") (subpath "{home}/.claude/telemetry") (subpath "{home}/Library/Keychains"))
+(allow file-read* (literal "{home}/.claude") (literal "{home}/.claude/projects") (literal "{home}"))"##
             )
         }
     };
@@ -203,6 +204,10 @@ mod tests {
             3
         );
         assert!(!shared.contains("/private/var/folders"));
+        assert!(shared.lines().any(|rule| {
+            rule.starts_with("(allow file-read* file-write* ")
+                && rule.contains(r#"(subpath "/Users/test.home/Library/Keychains")"#)
+        }));
         let home_rules: Vec<_> = shared
             .split('"')
             .filter(|part| part.starts_with("/Users/test.home") || part.starts_with("^/Users"))
@@ -219,9 +224,9 @@ mod tests {
                 "/Users/test.home/.claude/shell-snapshots",
                 "/Users/test.home/.claude/debug",
                 "/Users/test.home/.claude/telemetry",
+                "/Users/test.home/Library/Keychains",
                 "/Users/test.home/.claude",
                 "/Users/test.home/.claude/projects",
-                "/Users/test.home/Library/Keychains",
                 "/Users/test.home",
             ]
         );
@@ -236,6 +241,7 @@ mod tests {
         assert!(own
             .contains(r#"(allow file-read* file-write* (subpath "/data/agents/cli/test/codex"))"#));
         assert!(!own.contains("/Users/"));
+        assert!(!own.contains("Library/Keychains"));
     }
 
     #[test]

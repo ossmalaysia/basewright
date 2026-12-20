@@ -1,7 +1,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const {section} = require('./record-test-support.cjs');
+const {section, recordDom} = require('./record-test-support.cjs');
 
 function el(tag, _, children = [], attrs = {}) {
   return {
@@ -156,4 +156,48 @@ test('add provider suggests Claude models and discourages autofill', () => {
   assert.deepEqual(listOf(model).children.map(c => c.value), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
   assert.equal(model.control.getAttribute('data-1p-ignore'), 'true');
   assert.equal(field(dialog, 'API key').control.autocomplete, 'new-password');
+});
+
+test('the provider list and check show CLI sign-in details', async () => {
+  const {document, main, $} = recordDom();
+  const path = '/data/agents/cli/cx/codex';
+  const login = `CODEX_HOME=${path} codex login`;
+  const codexSignIn = {kind: 'own', path, login};
+  const overview = {available: true, admin: true, questions: [], employees: [], providers: [
+    {name: 'cc', mode: 'claude_code', cli_sign_in: {kind: 'server_claude_code'}},
+    {name: 'cx', mode: 'codex', cli_sign_in: codexSignIn},
+    {name: 'main', mode: 'api', kind: 'openai', has_key: false},
+  ]};
+  const messages = [];
+  const requests = [];
+  const context = vm.createContext({
+    document, main, $, screen: {active: () => true}, can: () => true,
+    async api(method, path) {
+      requests.push([method, path]);
+      return method === 'GET' ? overview : {ok: true, detail: {cli_sign_in: codexSignIn}};
+    },
+    report: message => messages.push(message),
+  });
+  vm.runInContext([
+    "const catalogs={}, language='en', locale='en-US';",
+    section('function uiText(', 'function languagePicker('),
+    section('const ICONS={', '// built-in templates'),
+    section('const ui={', '// Optional records/searchRecords'),
+    section('const canSeeEmployees=', 'function empChecks('),
+    section('function employeeQuestionsCard(', 'function employeeSkillsCard('),
+    section('function trainingJudge(', 'async function employeePage('),
+    'function employeeSkillsCard(){return null} ui.toast=report;',
+  ].join('\n'), context);
+  await context.employeesPage();
+  const providers = main.querySelectorAll('table')[1];
+  assert.ok(providers.classList.contains('cards'));
+  const [claude, codex, apiProvider] = providers.querySelector('tbody').children;
+  assert.equal(claude.querySelector('.emp-cli-sign-in').textContent, "Uses this server's Claude Code sign-in");
+  assert.deepEqual(codex.querySelectorAll('.emp-cli-sign-in').map(node => node.textContent), [
+    `Own sign-in folder: ${path}`, `To sign in on the server, run ${login}`,
+  ]);
+  assert.equal(apiProvider.querySelector('.chip').textContent, 'Missing');
+  await codex.querySelector('button').click();
+  assert.deepEqual(requests.at(-1), ['POST', '/agents/providers/cx/check']);
+  assert.ok(messages[0].includes(login));
 });

@@ -931,9 +931,10 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     let providers = ok(&mut r, &root(), "GET", "agents", Value::Null);
     assert_eq!(providers["providers"][0]["cli_sign_in"], json!({"kind": "server_claude_code"}));
 
-    ok(&mut r, &jazz(), "POST", CHAT, json!({"message": "Hello Claude"}));
+    let chat = "agents/employees/pm/chat";
+    ok(&mut r, &jazz(), "POST", chat, json!({"message": "Hello Claude"}));
     r.mgr.work(&mut r.app, None).unwrap();
-    ok(&mut r, &jazz(), "POST", CHAT, json!({"message": "Continue with Claude"}));
+    ok(&mut r, &jazz(), "POST", chat, json!({"message": "Continue with Claude"}));
     r.mgr.work(&mut r.app, None).unwrap();
     assert!(read(format!("{claude}.args")).ends_with("--resume\ns-9\n"));
     assert_eq!(read(format!("{claude}.stdin")), "Continue with Claude");
@@ -976,9 +977,9 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     let stdin = read(format!("{codex}.stdin"));
     assert!(stdin.contains("Owner PM") && stdin.ends_with("# Your task\n\nCount again"));
 
-    ok(&mut r, &jazz(), "POST", CHAT, json!({"message": "Hello Codex", "new": true}));
+    ok(&mut r, &jazz(), "POST", chat, json!({"message": "Hello Codex", "new": true}));
     r.mgr.work(&mut r.app, None).unwrap();
-    ok(&mut r, &jazz(), "POST", CHAT, json!({"message": "Continue with Codex"}));
+    ok(&mut r, &jazz(), "POST", chat, json!({"message": "Continue with Codex"}));
     r.mgr.work(&mut r.app, None).unwrap();
     let args = read(format!("{codex}.args"));
     assert!(args.contains("\nexec\n--ignore-user-config\n--ignore-rules\n--sandbox\nread-only\nresume\nth-1\n--json\n"), "{args}");
