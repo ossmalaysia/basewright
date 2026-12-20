@@ -246,7 +246,7 @@ try {
 #side>.user .avatar{flex-shrink:0}#side>.user{flex-wrap:wrap;flex-shrink:0;margin:0 var(--space-4) var(--space-2);font-size:var(--text-sm);min-width:0;overflow-wrap:anywhere}#side>.user>small{flex-basis:100%;color:var(--color-text-muted);font-size:var(--text-xs)}.nav-footer{margin-top:auto;padding:var(--space-3) var(--space-4) 0;display:flex;flex-direction:column;gap:var(--space-2)}.nav-footer .segmented .btn{flex:1;padding-inline:var(--space-2)}.nav-footer>.link{font-size:var(--text-xs)}.nav-search{margin:0 var(--space-3) var(--space-2);flex-shrink:0}.nav-search .btn-label{flex:1;text-align:left}.nav-item{flex-shrink:0}.nav-item-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nav-tile{flex-shrink:0;font-size:var(--text-xs);font-weight:var(--weight-semibold)}.nav-tile.nav-tile-icon{background:transparent}.nav-item:focus-visible{outline-offset:calc(-1*var(--focus-offset))}.nav-group-label{width:calc(100% - 2*var(--space-2));margin-inline:var(--space-2);text-align:left}.nav-group-label .icon{flex-shrink:0}
 @media (min-width:769px){
  html.rail #side{width:var(--rail-w)}html.rail #side h1{flex-direction:column;margin:0 0 var(--space-2);gap:var(--space-2)}
- html.rail #side h1 span,html.rail .nav-item-label,html.rail .nav-group-label,html.rail #side>.user,html.rail .nav-search .btn-label,html.rail .nav-search kbd,html.rail .nav-footer{display:none}
+ html.rail #side h1>span,html.rail .nav-item-label,html.rail .nav-group-label,html.rail #side>.user,html.rail .nav-search .btn-label,html.rail .nav-search kbd,html.rail .nav-footer{display:none}
  html.rail .nav-item{justify-content:center;padding:0}html.rail .nav-group{border-top:var(--border-w) solid var(--color-border);margin:var(--space-2) 0 0;padding-top:var(--space-2)}html.rail .nav-group-items[hidden]{display:block!important}html.rail .nav-search{margin:0 var(--space-2) var(--space-2);padding:0}
 }
 @media (max-width:768px){.btn.nav-collapse,.btn.cbtn{display:none}.nav-footer>.link{min-height:var(--tap)}}
@@ -607,7 +607,7 @@ pre{font:var(--text-xs)/1.5 var(--mono);background:var(--color-surface-sunken);b
 #side{width:var(--side-w);background:var(--color-surface);border-right:var(--border-w) solid var(--color-border);padding:var(--space-3) 0;overflow-x:hidden;overflow-y:auto;flex:none;display:flex;flex-direction:column}
 #side h1{display:flex;align-items:center;gap:var(--space-2);font-size:var(--text-lg);margin:0 var(--space-3) var(--space-3) var(--space-4)}
 #side h1 img{width:var(--icon-lg);height:var(--icon-lg);border-radius:var(--radius-sm)}
-#side h1 span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#side h1>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #main{flex:1;padding:var(--space-6);padding-bottom:calc(var(--space-6) + var(--banner-stack-h));overflow:auto;min-width:0}
 #top,#bk{display:none}
 /* Phones: drawer menu, top bar, full-width content, full-screen dialog */
@@ -716,8 +716,13 @@ pre{font:var(--text-xs)/1.5 var(--mono);background:var(--color-surface-sunken);b
 }
 /* Shared typography should reach nested primitive labels. */
 .btn-label,.nav-item-label,.pager-range,.link-quiet[data-ui]{font:inherit}
-#side h1 span{white-space:normal;overflow-wrap:anywhere;line-height:var(--leading-tight)}
+#side h1>span{white-space:normal;overflow-wrap:anywhere;line-height:var(--leading-tight)}
 #side h1{flex-shrink:0}
+@media (min-width:769px){
+ html:not(.rail) #side h1>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:normal}
+ html:not(.rail) #side h1>span>span{white-space:nowrap}
+ html:not(.rail) #side h1>span:has(>span:only-child){display:block;white-space:nowrap}
+}
 #side .nav-group,.nav-footer{flex-shrink:0}
 .table[data-ui] thead.table-head th{font-size:var(--text-sm);font-weight:var(--weight-semibold)}
 .th-sort[data-ui]{font:inherit}
@@ -770,6 +775,8 @@ html[data-design=modern]:not(.rail) #side .nav-tile>svg{display:inline-block;wid
 @media(min-width:769px){
  [data-design=modern] #app-shell{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
  [data-design=modern] #side{grid-column:1;grid-row:1/3;min-height:0}
+ html[data-design=modern]:not(.rail) #side{scrollbar-width:thin}
+ html[data-design=modern]:not(.rail) #side h1{font-size:var(--text-lg)}
  [data-design=modern] #main{grid-column:2;grid-row:2;min-height:0}
  [data-design=modern] #top{display:flex;grid-column:2;grid-row:1;align-items:center;background:var(--color-surface);height:var(--size-top-desktop);border-bottom:var(--border-w) solid var(--color-border);gap:var(--space-3);padding:0 var(--space-6)}
  [data-design=modern] #top :is(#burger,#ttl),[data-design=modern] #side>.user{display:none}
@@ -1352,7 +1359,10 @@ const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()
 function head(t){const h=$('h1'),b=ui.iconButton({icon:'collapse',label:'Collapse menu'});b.classList.add('nav-collapse','cbtn');
  const lab=()=>{const rail=root.classList.contains('rail'),label=rail?'Expand menu':'Collapse menu';b.title=uiText(label);b.setAttribute('aria-label',uiText(label));b.replaceChildren(ui.icon(rail?'expand':'collapse'))};lab();
  b.onclick=()=>{const r=root.classList.toggle('rail');ls.set('basewright.menu',r?'rail':'full');lab()};
- h.append($('img',{src:'/assets/icon.png?v=5',alt:''}),$('span',0,t),b);return h}
+ const name=$('span',{title:t});
+ // Leave the original spaces between words so punctuated names wrap only there.
+ for(const part of t.split(/([ \t\r\n\f]+)/))name.append(part.trim()?$('span',0,part):part);
+ h.append($('img',{src:'/assets/icon.png?v=5',alt:''}),name,b);return h}
 // Theme switch and, when known, the running version (linked to what changed in each release)
 // and the contract version this screen was drawn from (its history for builders).
 function foot(v,cv){let c=ls.get('basewright.theme');if(c!=='light'&&c!=='dark')c='system';
