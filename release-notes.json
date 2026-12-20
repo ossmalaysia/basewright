@@ -1,20 +1,24 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
-  "next": {
-    "summary": "Merged and tested; included in the next release.",
-    "changes": [
-      "Admins can choose **Set up email** under **Email and WhatsApp** on the employee page. Digital employees can use their assigned mailbox to send email with manager approval, reply automatically in existing threads, or send new emails and replies automatically. Existing-thread replies can include dates and times. Prices, discounts, other numbers and attachments still require approval in that mode. Both automatic modes stop at the same daily limit. Incoming email can start a job, and employee replies always disclose that an AI assistant wrote them.",
-      "Open a digital employee to review drafts and questions that need you, start a task from chat, or see what it did in Work. Model providers, the training judge and skills are now under Settings → AI models.",
-      "**Employee chat** keeps a history so you can reopen and continue a past conversation, rename it or remove it from your list.",
-      "**Chat visibility** is limited to the person who started the conversation, including when viewing employee run logs.",
-      "**Employee labels** can be customized with `app.labels.employee` and `app.labels.employees` in the workspace contract.",
-      "**Phone cards** show the key details and actions for digital employees, model providers and skills in compact lists.",
-      "**Retry** on a failed task or job run starts a new task with the same instructions and linked record. The original run stays in the history.",
-      "**Banners** wrap long messages and move actions onto a new line when space is tight.",
-      "**Documents** can be printed in landscape (`page.orientation: landscape` on A4, A5 and Letter) and use your own fonts: `style.font` takes regular, bold, italic and bold-italic font assets, and named families under `style.fonts` can be chosen per block with `font:`."
-    ]
-  },
   "releases": [
+    {
+      "version": "0.0.21",
+      "date": "2026-12-21",
+      "summary": "Digital employees get a simpler page, chat history and their own email account, their command-line runs are sandboxed, and documents can be printed in landscape with your own fonts.",
+      "changes": [
+        "Admins can choose **Set up email** under **Email and WhatsApp** on the employee page. Digital employees can use their assigned mailbox to send email with manager approval, reply automatically in existing threads, or send new emails and replies automatically. Existing-thread replies can include dates and times. Prices, discounts, other numbers and attachments still require approval in that mode. Both automatic modes stop at the same daily limit. Incoming email can start a job, and employee replies always disclose that an AI assistant wrote them.",
+        "Open a digital employee to review drafts and questions that need you, start a task from chat, or see what it did in Work. Model providers, the training judge and skills are now under Settings → AI models.",
+        "**Employee chat** keeps a history so you can reopen and continue a past conversation, rename it or remove it from your list.",
+        "**Chat visibility** is limited to the person who started the conversation, including when viewing employee run logs.",
+        "**Employee labels** can be customized with `app.labels.employee` and `app.labels.employees` in the workspace contract.",
+        "**Phone cards** show the key details and actions for digital employees, model providers and skills in compact lists.",
+        "**Retry** on a failed task or job run starts a new task with the same instructions and linked record. The original run stays in the history.",
+        "**Banners** wrap long messages and move actions onto a new line when space is tight.",
+        "**Command-line runs are locked down**: digital employees that run through Claude Code or Codex no longer load the server's own CLI settings, hooks or plugins, and on macOS each run starts in its own sandbox that can reach only its run folder, its sign-in, this server and the model provider. `BASEWRIGHT_CLI_SANDBOX=off` turns the sandbox off.",
+        "The app name at the top of the side menu no longer splits mid-word; long names wrap between words and end in ….",
+        "**Documents** can be printed in landscape (`page.orientation: landscape` on A4, A5 and Letter) and use your own fonts: `style.font` takes regular, bold, italic and bold-italic font assets, and named families under `style.fonts` can be chosen per block with `font:`."
+      ]
+    },
     {
       "version": "0.0.20",
       "date": "2026-12-19",
