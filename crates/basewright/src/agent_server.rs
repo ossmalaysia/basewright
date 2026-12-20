@@ -36,6 +36,27 @@ const ANTHROPIC_VERSION: &str = "2026-10-21";
 const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 const MODELS_TTL: Duration = Duration::from_secs(600);
 
+const CLAUDE_LOCKDOWN: &[&str] = &[
+    "--setting-sources", "",
+    "--disable-slash-commands",
+    "--no-chrome",
+    "--settings", r#"{"disableAllHooks":true}"#,
+];
+const CODEX_LOCKDOWN_GLOBAL: &[&str] = &[
+    "-a", "never",
+    "--disable", "shell_tool",
+    "--disable", "shell_snapshot",
+    "--disable", "apps",
+    "--disable", "plugins",
+    "--disable", "multi_agent",
+    "--disable", "hooks",
+    "--disable", "memories",
+    "--disable", "goals",
+    "-c", r#"web_search="disabled""#,
+    "-c", "project_doc_max_bytes=0",
+];
+const CODEX_LOCKDOWN_EXEC: &[&str] = &["--ignore-user-config", "--ignore-rules", "--sandbox", "read-only"];
+
 struct CachedModels {
     provider: Value,
     until: Instant,
@@ -176,7 +197,7 @@ impl Manager {
     // ---- command-line modes ----------------------------------------------
 
     /// Hand a task to Claude Code or Codex on this server and wait for it.
-    /// `job`: `{run, system, prompt, model, token, session}`; the answer is
+    /// `job`: `{run, system, prompt, model, token, session, max_steps}`; the answer is
     /// `{text, session, usage: {in, out, cost}}`.
     pub fn delegate(&self, provider: &Value, job: &Value) -> Result<Value, String> {
         let name = provider["name"].as_str().unwrap_or("");
@@ -190,14 +211,17 @@ impl Manager {
         let run = job["run"].as_str().unwrap_or("run");
         // Practice starts outside workspace configuration and removes CLI inputs
         // when the subprocess exits. Live work keeps its resumable run directory.
-        let scratch = practice.then(PracticeDir::new).transpose()?;
+        let scratch = practice.then(|| CliScratchDir::new("practice")).transpose()?;
         let dir = scratch.as_ref().map(|d| d.0.clone()).unwrap_or_else(|| self.0.dir.join("runs").join(run));
         remote_access::ensure_dir(&dir)?;
         let dir = std::path::absolute(dir).map_err(|e| format!("cannot resolve run directory: {e}"))?;
         let model = job["model"].as_str().unwrap_or("");
         let session = job["session"].as_str().filter(|s| !s.is_empty());
         let key = self.secret(name);
-        let mut cmd = piped_command(&self.command(mode), &dir);
+        let mut cmd = piped_command(&self.command(mode), &dir, mode != "codex")?;
+        if mode == "codex" || !practice {
+            cmd.env("BASEWRIGHT_AGENT_TOKEN", token);
+        }
         let mut cleanup = vec![];
         let input = if mode == "codex" {
             if practice {
@@ -208,15 +232,10 @@ impl Manager {
                     cmd.arg("-c").arg(format!("{k}={v}"));
                 }
             }
+            cmd.args(CODEX_LOCKDOWN_GLOBAL);
+            cmd.arg("exec").args(CODEX_LOCKDOWN_EXEC);
             if practice {
-                cmd.args(["-a", "never", "--disable", "shell_tool", "--disable", "shell_snapshot",
-                    "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent",
-                    "--disable", "hooks", "--disable", "memories", "--disable", "goals",
-                    "-c", r#"web_search="disabled""#, "-c", "project_doc_max_bytes=0"]);
-            }
-            cmd.arg("exec");
-            if practice {
-                cmd.args(["--ignore-user-config", "--ignore-rules", "--ephemeral", "--sandbox", "read-only"]);
+                cmd.arg("--ephemeral");
             }
             if let Some(s) = session {
                 cmd.arg("resume").arg(s);
@@ -226,7 +245,6 @@ impl Manager {
                 cmd.arg("-m").arg(model);
             }
             cmd.arg("-");
-            cmd.env("BASEWRIGHT_AGENT_TOKEN", token);
             if let Some(k) = &key {
                 cmd.env("CODEX_API_KEY", k);
             }
@@ -239,11 +257,10 @@ impl Manager {
             remote_access::write_private(&system, job["system"].as_str().unwrap_or(""))?;
             configure_claude(&mut cmd, &config, &system, key.as_deref());
             if practice {
-                cmd.args(["--setting-sources", "", "--no-session-persistence", "--disable-slash-commands", "--no-chrome",
-                    "--settings", r#"{"disableAllHooks":true}"#]);
-                if let Some(limit) = job["max_steps"].as_i64() {
-                    cmd.arg("--max-turns").arg(limit.to_string());
-                }
+                cmd.arg("--no-session-persistence");
+            }
+            if let Some(limit) = job["max_steps"].as_i64() {
+                cmd.arg("--max-turns").arg(limit.to_string());
             }
             if !token.is_empty() || !practice {
                 cmd.args(["--allowedTools", "mcp__basewright"]);
@@ -356,7 +373,7 @@ impl agents::Host for Manager {
         let key = self.secret(name);
         let key = key.as_deref().filter(|k| !k.is_empty());
         let program = self.command(mode);
-        let out = Command::new(&program).arg("--version").output()
+        let out = command_version(&program, mode != "codex", true)
             .map_err(|_| Self::scrub(key, &format!("`{program}` is not installed on this server, or not on the server's PATH")))?;
         if !out.status.success() {
             return Err(Self::scrub(key, &format!("`{program} --version` failed on this server")));
@@ -412,7 +429,7 @@ impl agents::Host for Manager {
     }
 
     fn commands(&self) -> Value {
-        let found = |mode: &str| std::process::Command::new(self.command(mode)).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+        let found = |mode: &str| command_version(&self.command(mode), mode != "codex", false).is_ok_and(|out| out.status.success());
         json!({"claude_code": found("claude_code"), "codex": found("codex")})
     }
 
@@ -654,66 +671,83 @@ fn openai_chat(base: &str, key: Option<&str>, request: &Value) -> Result<Value, 
 
 // ---- the command lines ------------------------------------------------------
 
-struct PracticeDir(PathBuf);
+struct CliScratchDir(PathBuf);
 
-impl PracticeDir {
-    fn new() -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!("basewright-practice-{}", basewright_core::new_id()));
+impl CliScratchDir {
+    fn new(purpose: &str) -> Result<Self, String> {
+        let path = std::path::absolute(std::env::temp_dir()).map_err(|e| format!("cannot resolve temporary directory: {e}"))?
+            .join(format!("basewright-{purpose}-{}", basewright_core::new_id()));
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder.create(&path).map_err(|e| format!("Cannot make the practice CLI directory: {e}"))?;
+        builder.create(&path).map_err(|e| format!("Cannot make the {purpose} CLI directory: {e}"))?;
         Ok(Self(path))
     }
 }
 
-impl Drop for PracticeDir {
+impl Drop for CliScratchDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-fn piped_command(program: &str, dir: &Path) -> Command {
+/// Build an allowlisted environment so the CLI cannot inherit the server's settings or secrets.
+fn cli_command(program: &str, dir: &Path, claude: bool) -> Result<Command, String> {
+    let tmp = dir.join("tmp");
+    remote_access::ensure_dir(&tmp)?;
     let mut cmd = Command::new(program);
+    cmd.env_clear();
+    for name in ["HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TERM"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
+    cmd.env("TMPDIR", &tmp);
+    if claude {
+        cmd.env("CLAUDE_CODE_TMPDIR", &tmp);
+    }
+    Ok(cmd)
+}
+
+fn command_version(program: &str, claude: bool, capture_output: bool) -> Result<std::process::Output, String> {
+    let scratch = CliScratchDir::new("cli-version")?;
+    let mut cmd = cli_command(program, &scratch.0, claude)?;
+    if !capture_output {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    cmd.arg("--version").output().map_err(|e| e.to_string())
+}
+
+fn piped_command(program: &str, dir: &Path, claude: bool) -> Result<Command, String> {
+    let mut cmd = cli_command(program, dir, claude)?;
     cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    cmd
+    Ok(cmd)
 }
 
 fn configure_claude(cmd: &mut Command, config: &Path, system: &Path, key: Option<&str>) {
     cmd.args(["-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config"]).arg(config)
-        .args(["--tools", "", "--system-prompt-file"]).arg(system);
+        .args(["--tools", "", "--system-prompt-file"]).arg(system).args(CLAUDE_LOCKDOWN);
     if let Some(key) = key {
         cmd.env("ANTHROPIC_API_KEY", key);
     }
 }
 
 fn probe_claude_model(program: &str, key: Option<&str>) -> Option<String> {
-    let dir = std::path::absolute(std::env::temp_dir()).ok()?
-        .join(format!("basewright-claude-check-{}", basewright_core::new_id()));
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+    let scratch = CliScratchDir::new("claude-check").ok()?;
+    let dir = &scratch.0;
+    let (config, system) = (dir.join("mcp.json"), dir.join("system.txt"));
+    remote_access::write_private(&config, r#"{"mcpServers":{}}"#).ok()?;
+    remote_access::write_private(&system, "Reply ok.").ok()?;
+    let mut cmd = piped_command(program, dir, true).ok()?;
+    configure_claude(&mut cmd, &config, &system, key);
+    let (stdout, _, ok) = run_command(cmd, "reply ok", CLAUDE_CHECK_TIMEOUT).ok()?;
+    if !ok {
+        return None;
     }
-    builder.create(&dir).ok()?;
-    let model = (|| {
-        let (config, system) = (dir.join("mcp.json"), dir.join("system.txt"));
-        remote_access::write_private(&config, r#"{"mcpServers":{}}"#).ok()?;
-        remote_access::write_private(&system, "Reply ok.").ok()?;
-        let mut cmd = piped_command(program, &dir);
-        configure_claude(&mut cmd, &config, &system, key);
-        let (stdout, _, ok) = run_command(cmd, "reply ok", CLAUDE_CHECK_TIMEOUT).ok()?;
-        if !ok {
-            return None;
-        }
-        parse_claude_model(&stdout).filter(|model| !key.is_some_and(|key| model.contains(key)))
-    })();
-    let _ = std::fs::remove_dir_all(dir);
-    model
+    parse_claude_model(&stdout).filter(|model| !key.is_some_and(|key| model.contains(key)))
 }
 
 /// Claude Code's only MCP server for the run: Basewright, as the employee.

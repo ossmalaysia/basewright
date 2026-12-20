@@ -34,9 +34,11 @@ A provider has one of three modes.
 | Claude Code | Basewright starts `claude -p` on the server for each task. | The `claude` command installed on the server, signed in there or with an API key saved on the provider. |
 | Codex | Basewright starts `codex exec` on the server for each task. | The `codex` command installed on the server, signed in there or with an API key saved on the provider. |
 
-In the two command-line modes the command gets no tools of its own: no shell, no files, no
-web. It is given only this app's MCP server and a token that is the employee for that one
-task. The token stops working when the task ends, pauses or is stopped.
+Both command-line modes can resume live chats and use Basewright's MCP tools with a
+token that stops working when the task ends, pauses or is stopped. Claude Code runs
+with built-in tools, user settings, hooks, slash commands and Chrome disabled.
+Codex runs in a read-only sandbox with shell access, web search, apps, plugins, hooks,
+user configuration, rules and project instructions disabled.
 
 For an API provider:
 

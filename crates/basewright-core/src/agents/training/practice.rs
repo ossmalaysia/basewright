@@ -1202,7 +1202,6 @@ pub fn execute(
             }
             Step::Delegate { provider, mut job } => {
                 job["practice"] = json!(true);
-                job["max_steps"] = agent["max_steps"].clone();
                 let outcome = delegate(&mut c.app, &provider, &job, &cli);
                 record_delegate(&mut c.app, &id, outcome)?;
                 c.drain();

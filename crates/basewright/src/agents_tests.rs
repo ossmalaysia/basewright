@@ -719,14 +719,34 @@ fn claude_code_model_usage_identifies_the_default() {
 }
 
 #[cfg(unix)]
+fn cli_env_value<'a>(env: &'a str, name: &str) -> Option<&'a str> {
+    env.lines().filter_map(|line| line.split_once('='))
+        .find_map(|(key, value)| (key == name).then_some(value))
+}
+
+#[cfg(unix)]
+fn assert_cli_environment(env: &str, dir: &std::path::Path, claude: bool, secret: &str) {
+    assert_eq!(cli_env_value(env, secret), None);
+    for name in ["HOME", "PATH"] {
+        assert_eq!(cli_env_value(env, name), Some(std::env::var(name).unwrap().as_str()));
+    }
+    let tmp = dir.join("tmp");
+    assert_eq!(cli_env_value(env, "TMPDIR"), tmp.to_str());
+    assert_eq!(cli_env_value(env, "CLAUDE_CODE_TMPDIR"), if claude { tmp.to_str() } else { None });
+}
+
+#[cfg(unix)]
 #[test]
 fn claude_code_default_is_detected_on_check_and_persisted_per_provider() {
     use std::os::unix::fs::PermissionsExt;
+    let secret = "BASEWRIGHT_TEST_CLAUDE_PROBE_SECRET";
+    std::env::set_var(secret, "leak");
     let mut r = rig();
     let claude = r.dir.join("claude");
     std::fs::write(&claude, r#"#!/bin/sh
 if [ "$1" = '--version' ]; then
     echo version >> "$0.calls"
+    env > "$0.version-env"
     echo 'Claude Code 1.0'
     exit 0
 fi
@@ -734,7 +754,9 @@ echo probe >> "$0.calls"
 printf '%s\n' "$@" > "$0.args"
 printf '%s' "$PWD" > "$0.cwd"
 printf '%s' "$ANTHROPIC_API_KEY" > "$0.key"
+env > "$0.env"
 cat > "$0.stdin"
+test "$TMPDIR" -ef tmp || exit 1
 test "$6" -ef mcp.json && test "${10}" -ef system.txt || exit 1
 cp "$6" "$0.mcp" && cp "${10}" "$0.system" || exit 1
 if [ -f "$0.fail" ]; then
@@ -774,7 +796,15 @@ echo '{"type":"result","result":"ok","modelUsage":{"claude-test-1":{"outputToken
     let args: Vec<_> = args.lines().collect();
     assert_eq!(args[..5], ["-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config"]);
     assert_eq!(args[6..9], ["--tools", "", "--system-prompt-file"]);
-    assert_eq!(args.len(), 10);
+    assert_eq!(args[10..], ["--setting-sources", "", "--disable-slash-commands", "--no-chrome", "--settings", r#"{"disableAllHooks":true}"#]);
+    let dir = std::path::Path::new(args[5]).parent().unwrap();
+    let env = read("env");
+    assert_cli_environment(&env, dir, true, secret);
+    assert_eq!(cli_env_value(&env, "BASEWRIGHT_AGENT_TOKEN"), None);
+    let version_env = read("version-env");
+    let version_tmp = std::path::Path::new(cli_env_value(&version_env, "TMPDIR").unwrap());
+    assert_cli_environment(&version_env, version_tmp.parent().unwrap(), true, secret);
+    assert!(!version_tmp.exists());
     let cwd = std::path::PathBuf::from(read("cwd"));
     assert!(cwd.is_absolute());
     for path in [args[5], args[9]] {
@@ -825,12 +855,14 @@ echo '{"type":"result","result":"ok","modelUsage":{"claude-test-1":{"outputToken
 #[test]
 fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     use std::os::unix::fs::PermissionsExt;
+    let secret = "BASEWRIGHT_TEST_DELEGATE_SECRET";
+    std::env::set_var(secret, "leak");
     let mut r = rig();
     r.mgr.set_local_url("http://127.0.0.1:8765/");
     // stand-ins that write down how they were started and answer as the real ones do
     let script = |name: &str, body: &str| {
         let path = r.dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{0}.args\"\ncat > \"{0}.stdin\"\nenv | grep -E 'BASEWRIGHT_AGENT_TOKEN|ANTHROPIC_API_KEY|CODEX_API_KEY' > \"{0}.env\"\n{1}\n", path.display(), body)).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\ncat > \"$0.stdin\"\nenv > \"$0.env\"\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path.to_string_lossy().to_string()
     };
@@ -839,7 +871,7 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     r.mgr.set_command("claude_code", &claude);
     r.mgr.set_command("codex", &codex);
     ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"mode": "claude_code", "model": "opus"}));
-    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"title": "Owner PM", "manager": "jazz", "provider": "main", "roles": ["clerk"]}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"title": "Owner PM", "manager": "jazz", "provider": "main", "roles": ["clerk"], "max_steps": 7}));
     let first = task(&mut r, "Count the tickets");
     r.mgr.work(&mut r.app, None).unwrap();
     let done = run_of(&mut r, &first);
@@ -851,6 +883,11 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     assert_eq!(lines[..4], ["-p", "--output-format", "json", "--strict-mcp-config"]);
     let after = |flag: &str| lines[lines.iter().position(|l| *l == flag).unwrap_or_else(|| panic!("{flag} in {lines:?}")) + 1];
     assert_eq!((after("--tools"), after("--allowedTools"), after("--model")), ("", "mcp__basewright", "opus"));
+    assert_eq!(after("--setting-sources"), "");
+    assert_eq!(after("--settings"), r#"{"disableAllHooks":true}"#);
+    assert_eq!(after("--max-turns"), "7");
+    assert!(lines.contains(&"--disable-slash-commands") && lines.contains(&"--no-chrome"));
+    assert!(!lines.contains(&"--no-session-persistence") && !lines.contains(&"--resume"));
     assert!(read(after("--system-prompt-file").to_string()).contains("Owner PM"));
     assert_eq!(read(format!("{claude}.stdin")), "Count the tickets");
     let mcp: Value = serde_json::from_str(&read(format!("{claude}.mcp"))).unwrap();
@@ -858,9 +895,21 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     let token = mcp["mcpServers"]["basewright"]["headers"]["Authorization"].as_str().unwrap().to_string();
     assert!(token.starts_with("Bearer kae_") && !args.contains("kae_"), "the token is in a private file, not on the command line");
     // afterwards the token's file is gone and the token is nobody
-    assert!(!agent_server::run_dir(&r.mgr, &first).join("mcp.json").exists());
+    let dir = std::path::absolute(agent_server::run_dir(&r.mgr, &first)).unwrap();
+    assert!(!dir.join("mcp.json").exists());
     assert!(basewright_core::auth::authenticate(&r.app.db, Some(token.trim_start_matches("Bearer "))).is_err());
-    assert_eq!(read(format!("{claude}.env")), "", "without a saved key it uses the command line's own sign-in");
+    let env = read(format!("{claude}.env"));
+    assert_cli_environment(&env, &dir, true, secret);
+    assert_eq!(std::fs::metadata(dir.join("tmp")).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(cli_env_value(&env, "BASEWRIGHT_AGENT_TOKEN"), token.strip_prefix("Bearer "));
+    assert_eq!(cli_env_value(&env, "ANTHROPIC_API_KEY"), None, "without a saved key it uses the command line's own sign-in");
+
+    ok(&mut r, &jazz(), "POST", CHAT, json!({"message": "Hello Claude"}));
+    r.mgr.work(&mut r.app, None).unwrap();
+    ok(&mut r, &jazz(), "POST", CHAT, json!({"message": "Continue with Claude"}));
+    r.mgr.work(&mut r.app, None).unwrap();
+    assert!(read(format!("{claude}.args")).ends_with("--resume\ns-9\n"));
+    assert_eq!(read(format!("{claude}.stdin")), "Continue with Claude");
 
     ok(&mut r, &root(), "PUT", "agents/providers/cx", json!({"mode": "codex", "api_key": "sk-codex-1"}));
     ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"provider": "cx"}));
@@ -869,12 +918,40 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     let done = run_of(&mut r, &second);
     assert_eq!((done["result"].as_str(), done["tokens_in"].as_i64(), done["mode"].as_str()), (Some("Three tickets."), Some(7), Some("codex")));
     let args = read(format!("{codex}.args"));
-    assert!(args.contains("mcp_servers.basewright.url=\"http://127.0.0.1:8765/mcp\"") && args.contains("bearer_token_env_var=\"BASEWRIGHT_AGENT_TOKEN\""), "{args}");
-    assert!(args.contains("\nexec\n--json\n--skip-git-repo-check\n-\n") && !args.contains("kae_") && !args.contains("sk-codex-1"), "{args}");
+    let lines: Vec<_> = args.lines().collect();
+    for config in [
+        r#"mcp_servers.basewright.url="http://127.0.0.1:8765/mcp""#,
+        r#"mcp_servers.basewright.bearer_token_env_var="BASEWRIGHT_AGENT_TOKEN""#,
+        r#"mcp_servers.basewright.default_tools_approval_mode="approve""#,
+        "mcp_servers.basewright.required=true",
+        r#"web_search="disabled""#,
+        "project_doc_max_bytes=0",
+    ] {
+        assert!(lines.windows(2).any(|pair| pair == ["-c", config]), "{args}");
+    }
+    for feature in ["shell_tool", "shell_snapshot", "apps", "plugins", "multi_agent", "hooks", "memories", "goals"] {
+        assert!(lines.windows(2).any(|pair| pair == ["--disable", feature]), "{args}");
+    }
+    assert!(lines.windows(2).any(|pair| pair == ["-a", "never"]), "{args}");
+    assert!(lines.ends_with(&["exec", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only", "--json", "--skip-git-repo-check", "-"]), "{args}");
+    assert!(!lines.contains(&"--ephemeral") && !lines.contains(&"mcp_servers={}"), "{args}");
+    assert!(!args.contains("kae_") && !args.contains("sk-codex-1"), "{args}");
     let env = read(format!("{codex}.env"));
-    assert!(env.contains("BASEWRIGHT_AGENT_TOKEN=kae_") && env.contains("CODEX_API_KEY=sk-codex-1"));
+    let dir = std::path::absolute(agent_server::run_dir(&r.mgr, &second)).unwrap();
+    assert_cli_environment(&env, &dir, false, secret);
+    assert_eq!(std::fs::metadata(dir.join("tmp")).unwrap().permissions().mode() & 0o777, 0o700);
+    assert!(cli_env_value(&env, "BASEWRIGHT_AGENT_TOKEN").is_some_and(|token| token.starts_with("kae_")));
+    assert_eq!(cli_env_value(&env, "CODEX_API_KEY"), Some("sk-codex-1"));
     let stdin = read(format!("{codex}.stdin"));
     assert!(stdin.contains("Owner PM") && stdin.ends_with("# Your task\n\nCount again"));
+
+    ok(&mut r, &jazz(), "POST", CHAT, json!({"message": "Hello Codex", "new": true}));
+    r.mgr.work(&mut r.app, None).unwrap();
+    ok(&mut r, &jazz(), "POST", CHAT, json!({"message": "Continue with Codex"}));
+    r.mgr.work(&mut r.app, None).unwrap();
+    let args = read(format!("{codex}.args"));
+    assert!(args.contains("\nexec\n--ignore-user-config\n--ignore-rules\n--sandbox\nread-only\nresume\nth-1\n--json\n"), "{args}");
+    assert!(read(format!("{codex}.stdin")).starts_with("Continue with Codex"));
     // a command line that is not installed: the run fails with a plain reason
     r.mgr.set_command("codex", "/nonexistent/codex");
     let third = task(&mut r, "Once more");

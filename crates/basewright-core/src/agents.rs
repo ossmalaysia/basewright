@@ -1332,7 +1332,7 @@ pub(crate) const NO_DECISION: &str = "A digital employee cannot make an approval
 pub enum Step {
     /// Ask the model: `request` is `{system, messages, tools, model, max_tokens}`.
     Chat { provider: Value, request: Value },
-    /// Hand the task to a command line: `job` is `{system, prompt, model, token, session}`.
+    /// Hand the task to a command line: `job` is `{system, prompt, model, token, session, max_steps}`.
     Delegate { provider: Value, job: Value },
     /// Nothing more to do (the run ended, or waits).
     Idle,
@@ -1467,7 +1467,12 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         }
         app.db.execute("UPDATE _agent_questions SET delivered = 1 WHERE run = ?1 AND answer IS NOT NULL", params![run.id]).map_err(dberr)?;
         let token = issue_token(&app.db, &run.id, &run.agent, LEASE_MS / 60_000)?;
-        return Ok(Step::Delegate { provider: p, job: json!({"run": run.id, "system": system, "prompt": prompt.trim(), "model": run.model, "token": token, "session": if answers.is_empty() && !chatting { Value::Null } else { json!(run.session) }}) });
+        return Ok(Step::Delegate { provider: p, job: json!({
+            "run": run.id, "system": system, "prompt": prompt.trim(),
+            "model": run.model,
+            "token": token, "session": if answers.is_empty() && !chatting { Value::Null } else { json!(run.session) },
+            "max_steps": agent["max_steps"],
+        }) });
     }
     // the instructions are written once for a run and then stay as they are:
     // a conversation that only grows at its end is cheaper and keeps the model's own notes valid
