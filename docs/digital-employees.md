@@ -32,7 +32,7 @@ A provider has one of three modes.
 | --- | --- | --- |
 | API | Basewright calls the model and runs every step itself. | An API key. Service is **Anthropic** (Messages API) or **OpenAI-compatible** (chat completions: OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others). |
 | Claude Code | Basewright starts `claude -p` on the server for each task. | The `claude` command installed on the server, signed in there or with an API key saved on the provider. |
-| Codex | Basewright starts `codex exec` on the server for each task. | The `codex` command installed on the server, signed in there or with an API key saved on the provider. |
+| Codex | Basewright starts `codex exec` on the server for each task. | The `codex` command installed on the server, with an API key saved on the provider or a sign-in in that provider's folder. |
 
 Both command-line modes can resume live chats and use Basewright's MCP tools with a
 token that stops working when the task ends, pauses or is stopped. Claude Code runs
@@ -72,6 +72,30 @@ typed IDs. Both command-line modes use `source: "none"`.
 The commands are found on the server's `PATH`. To point at another location, set
 `BASEWRIGHT_CLAUDE_BIN` or `BASEWRIGHT_CODEX_BIN` before starting Basewright. The path is never
 taken from a request.
+
+### How command-line runs are isolated
+
+On macOS, each Claude Code or Codex process starts in its own `sandbox-exec`
+profile. This includes live tasks, practice, CLI version checks and the Claude
+default-model probe. The CLI can write within its run directory, which also holds
+its temporary files, and the sign-in paths described below. It can call the local
+Basewright server over loopback. For external connections, a per-process loopback
+proxy accepts HTTPS tunnels on port 443 to a fixed list of the provider's hosts.
+
+- Codex uses `<data dir>/agents/cli/<provider>/codex`. Without a saved API key,
+  run the `CODEX_HOME=… codex login` command shown in the provider list on the
+  server as the user running Basewright.
+- Claude Code with a saved API key uses `<data dir>/agents/cli/<provider>/claude`.
+  Without a key, it uses this server's Claude Code sign-in. The macOS profile
+  allows access to the Keychain and the Claude config and state paths needed for
+  that sign-in and the current run.
+
+Both private sign-in folders are created with mode `0700` on Unix. If the macOS
+sandbox is unavailable or its profile cannot be built, the CLI launch fails.
+Set `BASEWRIGHT_CLI_SANDBOX=off` in the server environment to roll back the macOS
+wrapper. On other platforms and with the wrapper off, Basewright uses the CLI
+lockdown flags and clean environment. The proxy still runs, and the operating
+system does not enforce its use.
 
 ## Creating an employee
 

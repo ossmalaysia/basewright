@@ -86,8 +86,10 @@ dependencies = [
  "serde_yaml",
  "sha2 0.11.3",
  "tiny_http",
+ "tokio",
  "tokio-postgres-rustls",
  "ureq",
+ "url",
  "webpki-roots 0.26.11",
  "windows-service",
 ]

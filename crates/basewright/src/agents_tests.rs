@@ -172,6 +172,18 @@ fn a_provider_keeps_its_key_to_itself() {
     // a command-line provider needs no model or address
     let cli = ok(&mut r, &root(), "PUT", "agents/providers/cc", json!({"mode": "claude_code"}));
     assert_eq!((cli["kind"].as_str(), cli["base_url"].as_str()), (Some("anthropic"), Some("")));
+    assert_eq!(cli["cli_sign_in"], json!({"kind": "server_claude_code"}));
+    let cli = ok(&mut r, &root(), "PUT", "agents/providers/cc", json!({"api_key": "sk-claude"}));
+    let claude_home = r.dir.join("agents/cli/cc/claude");
+    assert_eq!(cli["cli_sign_in"], json!({"kind": "own", "path": claude_home}));
+    assert!(claude_home.is_dir());
+    let cli = ok(&mut r, &root(), "PUT", "agents/providers/cx", json!({"mode": "codex"}));
+    let codex_home = r.dir.join("agents/cli/cx/codex");
+    assert_eq!(cli["cli_sign_in"]["path"], json!(codex_home));
+    assert!(cli["cli_sign_in"]["login"].as_str().unwrap().ends_with(" codex login"));
+    assert!(codex_home.is_dir());
+    let cli = ok(&mut r, &root(), "PUT", "agents/providers/cx", json!({"api_key": "sk-codex"}));
+    assert_eq!(cli["cli_sign_in"], json!({"kind": "own", "path": codex_home}));
 }
 
 #[test]
@@ -733,6 +745,12 @@ fn assert_cli_environment(env: &str, dir: &std::path::Path, claude: bool, secret
     let tmp = dir.join("tmp");
     assert_eq!(cli_env_value(env, "TMPDIR"), tmp.to_str());
     assert_eq!(cli_env_value(env, "CLAUDE_CODE_TMPDIR"), if claude { tmp.to_str() } else { None });
+    let proxy = cli_env_value(env, "HTTPS_PROXY").unwrap();
+    assert!(proxy.strip_prefix("http://127.0.0.1:").and_then(|port| port.parse::<u16>().ok()).is_some_and(|port| port != 0));
+    for name in ["HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy"] {
+        assert_eq!(cli_env_value(env, name), Some(proxy));
+    }
+    assert_eq!(cli_env_value(env, "NO_PROXY"), Some("localhost,127.0.0.1"));
 }
 
 #[cfg(unix)]
@@ -800,10 +818,16 @@ echo '{"type":"result","result":"ok","modelUsage":{"claude-test-1":{"outputToken
     let dir = std::path::Path::new(args[5]).parent().unwrap();
     let env = read("env");
     assert_cli_environment(&env, dir, true, secret);
+    let home = r.dir.join("agents/cli/main/claude");
+    assert_eq!(cli_env_value(&env, "CLAUDE_CONFIG_DIR"), home.to_str());
+    assert_eq!(cli_env_value(&env, "CODEX_HOME"), None);
+    assert_eq!(checked["detail"]["cli_sign_in"], json!({"kind": "own", "path": home}));
+    assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(cli_env_value(&env, "BASEWRIGHT_AGENT_TOKEN"), None);
     let version_env = read("version-env");
     let version_tmp = std::path::Path::new(cli_env_value(&version_env, "TMPDIR").unwrap());
     assert_cli_environment(&version_env, version_tmp.parent().unwrap(), true, secret);
+    assert_eq!(cli_env_value(&version_env, "CLAUDE_CONFIG_DIR"), home.to_str());
     assert!(!version_tmp.exists());
     let cwd = std::path::PathBuf::from(read("cwd"));
     assert!(cwd.is_absolute());
@@ -903,6 +927,9 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     assert_eq!(std::fs::metadata(dir.join("tmp")).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(cli_env_value(&env, "BASEWRIGHT_AGENT_TOKEN"), token.strip_prefix("Bearer "));
     assert_eq!(cli_env_value(&env, "ANTHROPIC_API_KEY"), None, "without a saved key it uses the command line's own sign-in");
+    assert_eq!(cli_env_value(&env, "CLAUDE_CONFIG_DIR"), None);
+    let providers = ok(&mut r, &root(), "GET", "agents", Value::Null);
+    assert_eq!(providers["providers"][0]["cli_sign_in"], json!({"kind": "server_claude_code"}));
 
     ok(&mut r, &jazz(), "POST", CHAT, json!({"message": "Hello Claude"}));
     r.mgr.work(&mut r.app, None).unwrap();
@@ -942,6 +969,10 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     assert_eq!(std::fs::metadata(dir.join("tmp")).unwrap().permissions().mode() & 0o777, 0o700);
     assert!(cli_env_value(&env, "BASEWRIGHT_AGENT_TOKEN").is_some_and(|token| token.starts_with("kae_")));
     assert_eq!(cli_env_value(&env, "CODEX_API_KEY"), Some("sk-codex-1"));
+    let home = r.dir.join("agents/cli/cx/codex");
+    assert_eq!(cli_env_value(&env, "CODEX_HOME"), home.to_str());
+    assert_eq!(cli_env_value(&env, "CLAUDE_CONFIG_DIR"), None);
+    assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
     let stdin = read(format!("{codex}.stdin"));
     assert!(stdin.contains("Owner PM") && stdin.ends_with("# Your task\n\nCount again"));
 
@@ -952,6 +983,18 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     let args = read(format!("{codex}.args"));
     assert!(args.contains("\nexec\n--ignore-user-config\n--ignore-rules\n--sandbox\nread-only\nresume\nth-1\n--json\n"), "{args}");
     assert!(read(format!("{codex}.stdin")).starts_with("Continue with Codex"));
+
+    let without_key = ok(&mut r, &root(), "PUT", "agents/providers/cx", json!({"api_key": null, "forget_key": true}));
+    assert_eq!(without_key["cli_sign_in"], json!({
+        "kind": "own", "path": home, "login": format!("CODEX_HOME={} codex login", home.display())
+    }));
+    r.mgr.delegate(&without_key, &json!({"practice": true, "prompt": "Practice with Codex"})).unwrap();
+    let env = read(format!("{codex}.env"));
+    assert_eq!(cli_env_value(&env, "CODEX_HOME"), home.to_str());
+    assert_eq!(cli_env_value(&env, "CODEX_API_KEY"), None);
+    let tmp = std::path::Path::new(cli_env_value(&env, "TMPDIR").unwrap());
+    assert_cli_environment(&env, tmp.parent().unwrap(), false, secret);
+    assert!(!tmp.exists());
     // a command line that is not installed: the run fails with a plain reason
     r.mgr.set_command("codex", "/nonexistent/codex");
     let third = task(&mut r, "Once more");

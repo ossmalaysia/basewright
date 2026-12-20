@@ -9,6 +9,8 @@ serde_json.workspace = true
 serde_yaml.workspace = true
 rusqlite = { version = "0.44", features = ["bundled"] }
 tiny_http = "0.12"
+tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time"] }
+url = "2.5"
 basewright-core = { path = "../basewright-core" }
 basewright-expr = { path = "../basewright-expr" }
 basewright-engine = { path = "../basewright-engine" }

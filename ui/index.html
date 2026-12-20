@@ -493,6 +493,7 @@ summary.property-heading{cursor:pointer}.property-row{position:relative;display:
 .tok-ln{display:inline-block;min-width:var(--space-7);margin-right:var(--space-3);color:var(--color-text-disabled);text-align:right;user-select:none}
 .tok-key{color:var(--color-info-text);font-weight:var(--weight-semibold)}.tok-str{color:var(--color-success-text)}.tok-num{color:var(--color-warning-text)}.tok-com{color:var(--color-text-muted)}
 .table td .read-section,.table td .read-section *,.table td .field-hint{white-space:normal}.read-section{margin-bottom:var(--space-3)}.read-section summary{cursor:pointer;font-weight:var(--weight-semibold);margin-bottom:var(--space-3)}
+.emp-cli-sign-in{overflow-wrap:anywhere;max-width:28rem}
 #calendars-preview .table :is(th,td),#calendars-events .table :is(th,td){white-space:normal;overflow-wrap:anywhere}
 .signin-code{margin:0;font:var(--weight-bold) var(--text-2xl)/var(--leading-normal) var(--mono);letter-spacing:.15em;overflow-wrap:anywhere}.read-heading{margin:var(--space-3) 0 var(--space-2);font-size:var(--text-sm);text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-muted)}.field-grid>.read-heading{grid-column:1/-1}
 .card-body>.table-wrap,.card-body>div>.table-wrap{border:0;box-shadow:none}.dialog-footer>.action-bar{width:100%;margin:0}.action-bar-group:nth-child(3){margin-left:auto}
@@ -7311,6 +7312,13 @@ function trainingJudge(o,again){
   body:j?empFacts([['Provider',j.provider],['Model',j.model]]):ui.el('p','field-hint',uiText('Set a judge to score the rubric'))});
 }
 
+function empCliSignIn(signIn){
+ if(signIn?.kind==='server_claude_code')return [uiText("Uses this server's Claude Code sign-in")];
+ if(signIn?.kind==='own')return [uiText('Own sign-in folder: {name}',signIn.path),
+  signIn.login&&uiText('To sign in on the server, run {name}',signIn.login)].filter(Boolean);
+ return [];
+}
+
 async function employeesPage(id){
  const p=screen;
  if(!canSeeEmployees()){main.replaceChildren(ui.empty({title:uiText('Digital employees'),text:uiText('Your access does not include digital employees.')}));return}
@@ -7332,12 +7340,16 @@ async function employeesPage(id){
    cell:(r,c)=>{
     if(c.key==='title')return[r.title||r.name,' ',ui.el('span','field-hint',r.name)];
     if(c.key==='mode')return EMP_MODE[r.mode]+(r.mode==='api'?' · '+EMP_KIND[r.kind]:o.commands?.[r.mode]===false?' · '+uiText('command not found'):'');
-    if(c.key==='key')return r.has_key?uiText('Saved'):r.mode==='api'?ui.chip({label:uiText('Missing'),tone:'warning'}):uiText('Uses the command’s sign-in');
+    if(c.key==='key'){
+     const signIn=empCliSignIn(r.cli_sign_in);
+     const key=r.has_key?uiText('Saved'):r.mode==='api'?ui.chip({label:uiText('Missing'),tone:'warning'}):signIn.length?null:uiText('Uses the command’s sign-in');
+     return [key,...signIn.map(text=>ui.el('div','field-hint emp-cli-sign-in',text))];
+    }
     if(c.key==='actions'){const check=ui.button({label:'Check',size:'sm',onClick:()=>run(check,async()=>{
      const v=await api('POST','/agents/providers/'+encodeURIComponent(r.name)+'/check',{});
      if(!v.ok){ui.toast(v.error||uiText('The provider did not answer.'),{tone:'danger'});return}
      const model=r.mode==='claude_code'?v.detail?.default_model:null;
-     const message=[uiText('The provider answered.'),model&&uiText('Default model: {model}').replace('{model}',()=>model),v.detail?.note&&uiText(v.detail.note)];
+     const message=[uiText('The provider answered.'),model&&uiText('Default model: {model}').replace('{model}',()=>model),v.detail?.note&&uiText(v.detail.note),...empCliSignIn(v.detail?.cli_sign_in)];
      ui.toast(message.filter(Boolean).join(' '))
     })});
      return empActions([check,ui.button({label:'Edit',size:'sm',kind:'ghost',onClick:async()=>{if(await providerDialog(o,r))again()}}),ui.button({label:'Remove',size:'sm',kind:'ghost',onClick:async()=>{if(await ui.confirm({title:uiText('Remove this model provider?'),message:r.title||r.name,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE','/agents/providers/'+encodeURIComponent(r.name));again()}catch(e){ui.toast(uiText(e.message),{tone:'danger'})}}})])}

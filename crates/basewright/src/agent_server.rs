@@ -12,7 +12,7 @@
 //!
 //! Keys are kept in `<data dir>/agents/providers.json` (a private folder, the
 //! file 0600 and written atomically) and are never returned.
-use crate::remote_access;
+use crate::{cli_proxy::Proxy, remote_access};
 use basewright_core::agents::{self, Step};
 use basewright_core::App;
 use serde_json::{json, Map, Value};
@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 const CHAT_TIMEOUT: Duration = Duration::from_secs(300);
 /// A command line may work on one task this long.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
+const CLI_VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const CLAUDE_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MODEL_UNREADABLE: &str = "Could not read the default model.";
 const DEFAULT_MODEL_UNWRITABLE: &str = "Could not save the default model.";
@@ -63,6 +64,20 @@ struct CachedModels {
     result: Value,
 }
 
+enum CliSignIn {
+    ServerClaude,
+    Own(PathBuf),
+}
+
+impl CliSignIn {
+    fn home(&self) -> Option<&Path> {
+        match self {
+            Self::Own(path) => Some(path),
+            Self::ServerClaude => None,
+        }
+    }
+}
+
 struct Inner {
     dir: PathBuf,
     /// Where this server answers on this machine, for the command lines' way back.
@@ -93,6 +108,10 @@ impl Manager {
         *self.0.local_url.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = url.trim_end_matches('/').to_string();
     }
 
+    fn local_url(&self) -> String {
+        self.0.local_url.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
     /// The program a mode runs. The server's operator may point at another
     /// one with `BASEWRIGHT_CLAUDE_BIN` / `BASEWRIGHT_CODEX_BIN`; it is never taken
     /// from a request.
@@ -106,7 +125,49 @@ impl Manager {
 
     #[cfg(test)]
     pub fn set_command(&self, mode: &str, program: &str) {
+        // Stand-ins run outside Seatbelt so fixtures can record what they were sent.
         self.0.commands.lock().unwrap().insert(mode.into(), json!(program));
+    }
+
+    fn provider_sign_in(&self, mode: &str, name: &str, has_key: bool) -> Result<CliSignIn, String> {
+        if mode == "claude_code" && !has_key {
+            return Ok(CliSignIn::ServerClaude);
+        }
+        let mut components = Path::new(name).components();
+        if !matches!(components.next(), Some(std::path::Component::Normal(n)) if n == name) || components.next().is_some() {
+            return Err("The provider name cannot be used for a CLI sign-in folder.".into());
+        }
+        let dir = std::path::absolute(&self.0.dir).map_err(|_| "Could not resolve the CLI sign-in folder.")?;
+        let cli = if mode == "codex" { "codex" } else { "claude" };
+        Ok(CliSignIn::Own(dir.join("cli").join(name).join(cli)))
+    }
+
+    fn prepare_sign_in(&self, mode: &str, name: &str, has_key: bool) -> Result<CliSignIn, String> {
+        let sign_in = self.provider_sign_in(mode, name, has_key)?;
+        if let Some(home) = sign_in.home() {
+            let root = home.ancestors().nth(2).unwrap();
+            let provider = root.join(name);
+            let create = || -> Result<(), String> {
+                remote_access::ensure_dir(root.parent().unwrap())?;
+                remote_access::ensure_dir(root)?;
+                remote_access::ensure_dir(&provider)?;
+                // A case-insensitive filesystem can map different provider IDs to the same directory.
+                if !std::fs::read_dir(root).map_err(|e| e.to_string())?
+                    .any(|entry| entry.is_ok_and(|entry| entry.file_name() == name))
+                {
+                    return Err("A different provider already uses this folder name.".into());
+                }
+                remote_access::ensure_dir(home)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            };
+            create().map_err(|e| format!("Could not prepare the CLI sign-in folder: {e}"))?;
+        }
+        Ok(sign_in)
     }
 
     fn secrets_path(&self) -> PathBuf {
@@ -202,7 +263,7 @@ impl Manager {
     pub fn delegate(&self, provider: &Value, job: &Value) -> Result<Value, String> {
         let name = provider["name"].as_str().unwrap_or("");
         let mode = provider["mode"].as_str().unwrap_or("");
-        let url = self.0.local_url.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let url = self.local_url();
         let practice = job["practice"] == true;
         let token = job["token"].as_str().unwrap_or("");
         if url.is_empty() && (!practice || !token.is_empty()) {
@@ -218,7 +279,10 @@ impl Manager {
         let model = job["model"].as_str().unwrap_or("");
         let session = job["session"].as_str().filter(|s| !s.is_empty());
         let key = self.secret(name);
-        let mut cmd = piped_command(&self.command(mode), &dir, mode != "codex")?;
+        let key = key.as_deref().filter(|k| !k.is_empty());
+        let sign_in = self.prepare_sign_in(mode, name, key.is_some())?;
+        let (mut cmd, proxy) = self.cli_command(mode, &dir, &sign_in, &url)?;
+        cmd.current_dir(&dir);
         if mode == "codex" || !practice {
             cmd.env("BASEWRIGHT_AGENT_TOKEN", token);
         }
@@ -245,7 +309,7 @@ impl Manager {
                 cmd.arg("-m").arg(model);
             }
             cmd.arg("-");
-            if let Some(k) = &key {
+            if let Some(k) = key {
                 cmd.env("CODEX_API_KEY", k);
             }
             // Codex has no separate place for instructions: they lead the task
@@ -255,7 +319,7 @@ impl Manager {
             let mcp = if practice && token.is_empty() { json!({"mcpServers":{}}) } else { claude_mcp_config(&url, token) };
             remote_access::write_private(&config, &mcp.to_string())?;
             remote_access::write_private(&system, job["system"].as_str().unwrap_or(""))?;
-            configure_claude(&mut cmd, &config, &system, key.as_deref());
+            configure_claude(&mut cmd, &config, &system, key);
             if practice {
                 cmd.arg("--no-session-persistence");
             }
@@ -275,10 +339,10 @@ impl Manager {
             job["prompt"].as_str().unwrap_or("").to_string()
         };
         let out = run_command(cmd, &input, COMMAND_TIMEOUT);
+        drop(proxy);
         for f in cleanup {
             let _ = std::fs::remove_file(f);
         }
-        let key = key.as_deref();
         let (stdout, stderr, ok) = out.map_err(|e| Self::scrub(key, &e))?;
         let parsed = if mode == "codex" { parse_codex(&stdout) } else { parse_claude(&stdout) };
         match parsed {
@@ -362,6 +426,34 @@ impl agents::Host for Manager {
         self.secret(provider).is_some_and(|k| !k.is_empty())
     }
 
+    fn prepare_cli_sign_in(&self, mode: &str, name: &str, has_key: bool) -> Result<(), String> {
+        self.prepare_sign_in(mode, name, has_key).map(|_| ())
+    }
+
+    fn cli_sign_in(&self, provider: &Value, has_key: bool) -> Option<Value> {
+        let mode = provider["mode"].as_str()?;
+        if !matches!(mode, "claude_code" | "codex") {
+            return None;
+        }
+        let name = provider["name"].as_str()?;
+        Some(match self.provider_sign_in(mode, name, has_key).ok()? {
+            CliSignIn::ServerClaude => json!({"kind": "server_claude_code"}),
+            CliSignIn::Own(path) => {
+                let mut detail = json!({"kind": "own", "path": path.to_string_lossy()});
+                if mode == "codex" && !has_key {
+                    let path = path.to_string_lossy();
+                    let shell_path = if path.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b)) {
+                        path.into_owned()
+                    } else {
+                        format!("'{}'", path.replace('\'', "'\\''"))
+                    };
+                    detail["login"] = json!(format!("CODEX_HOME={shell_path} codex login"));
+                }
+                detail
+            }
+        })
+    }
+
     fn check(&self, provider: &Value) -> Result<Value, String> {
         let mode = provider["mode"].as_str().unwrap_or("");
         if mode == "api" {
@@ -373,19 +465,20 @@ impl agents::Host for Manager {
         let key = self.secret(name);
         let key = key.as_deref().filter(|k| !k.is_empty());
         let program = self.command(mode);
-        let out = command_version(&program, mode != "codex", true)
-            .map_err(|_| Self::scrub(key, &format!("`{program}` is not installed on this server, or not on the server's PATH")))?;
-        if !out.status.success() {
+        let sign_in = self.prepare_sign_in(mode, name, key.is_some())?;
+        let (version, ok) = self.command_version(mode, Some(&sign_in)).map_err(|e| Self::scrub(key, &e))?;
+        if !ok {
             return Err(Self::scrub(key, &format!("`{program} --version` failed on this server")));
         }
         let mut detail = json!({
             "command": Self::scrub(key, &program),
-            "version": clip(&Self::scrub(key, String::from_utf8_lossy(&out.stdout).trim()), 80),
+            "version": clip(&Self::scrub(key, version.trim()), 80),
             "signed_in": key.map(|_| "with the saved key"),
+            "cli_sign_in": self.cli_sign_in(provider, key.is_some()),
         });
         if mode == "claude_code" {
             detail["default_model"] = Value::Null;
-            match probe_claude_model(&program, key) {
+            match self.probe_claude_model(&sign_in, key).map_err(|e| Self::scrub(key, &e))? {
                 Some(model) => {
                     detail["default_model"] = json!(model);
                     if self.set_detected_model(name, Some(&model)).is_ok() {
@@ -429,7 +522,7 @@ impl agents::Host for Manager {
     }
 
     fn commands(&self) -> Value {
-        let found = |mode: &str| command_version(&self.command(mode), mode != "codex", false).is_ok_and(|out| out.status.success());
+        let found = |mode: &str| self.command_version(mode, None).is_ok_and(|(_, ok)| ok);
         json!({"claude_code": found("claude_code"), "codex": found("codex")})
     }
 
@@ -694,37 +787,71 @@ impl Drop for CliScratchDir {
     }
 }
 
-/// Build an allowlisted environment so the CLI cannot inherit the server's settings or secrets.
-fn cli_command(program: &str, dir: &Path, claude: bool) -> Result<Command, String> {
-    let tmp = dir.join("tmp");
-    remote_access::ensure_dir(&tmp)?;
-    let mut cmd = Command::new(program);
-    cmd.env_clear();
-    for name in ["HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TERM"] {
-        if let Some(value) = std::env::var_os(name) {
-            cmd.env(name, value);
+impl Manager {
+    /// All CLI entry points share the sandbox, clean environment and per-process proxy.
+    fn cli_command(&self, mode: &str, dir: &Path, sign_in: &CliSignIn, _url: &str) -> Result<(Command, Proxy), String> {
+        let claude = mode != "codex";
+        let program = self.command(mode);
+        let tmp = dir.join("tmp");
+        remote_access::ensure_dir(&tmp)?;
+        let proxy = Proxy::start(claude)?;
+        let mut cmd = Command::new(&program);
+        #[cfg(target_os = "macos")]
+        {
+            let setting = std::env::var("BASEWRIGHT_CLI_SANDBOX").ok();
+            #[cfg(test)]
+            let stand_in = self.0.commands.lock().unwrap().contains_key(mode);
+            #[cfg(not(test))]
+            let stand_in = false;
+            if crate::cli_sandbox::enabled(setting.as_deref()) && !stand_in {
+                cmd = crate::cli_sandbox::command(&program, dir, sign_in.home(), _url, proxy.port())?;
+            }
         }
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.env_clear();
+        for name in ["HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TERM"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+        cmd.env("TMPDIR", &tmp);
+        if claude {
+            cmd.env("CLAUDE_CODE_TMPDIR", &tmp);
+        }
+        if let Some(home) = sign_in.home() {
+            cmd.env(if claude { "CLAUDE_CONFIG_DIR" } else { "CODEX_HOME" }, home);
+        }
+        proxy.configure(&mut cmd);
+        Ok((cmd, proxy))
     }
-    cmd.env("TMPDIR", &tmp);
-    if claude {
-        cmd.env("CLAUDE_CODE_TMPDIR", &tmp);
-    }
-    Ok(cmd)
-}
 
-fn command_version(program: &str, claude: bool, capture_output: bool) -> Result<std::process::Output, String> {
-    let scratch = CliScratchDir::new("cli-version")?;
-    let mut cmd = cli_command(program, &scratch.0, claude)?;
-    if !capture_output {
-        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    fn command_version(&self, mode: &str, sign_in: Option<&CliSignIn>) -> Result<(String, bool), String> {
+        let scratch = CliScratchDir::new("cli-version")?;
+        let config = scratch.0.join("config");
+        if sign_in.is_none() {
+            remote_access::ensure_dir(&config)?;
+        }
+        let temporary = CliSignIn::Own(config);
+        let (mut cmd, _proxy) = self.cli_command(mode, &scratch.0, sign_in.unwrap_or(&temporary), &self.local_url())?;
+        cmd.arg("--version");
+        let (stdout, _, ok) = run_command(cmd, "", CLI_VERSION_TIMEOUT)?;
+        Ok((stdout, ok))
     }
-    cmd.arg("--version").output().map_err(|e| e.to_string())
-}
 
-fn piped_command(program: &str, dir: &Path, claude: bool) -> Result<Command, String> {
-    let mut cmd = cli_command(program, dir, claude)?;
-    cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    Ok(cmd)
+    fn probe_claude_model(&self, sign_in: &CliSignIn, key: Option<&str>) -> Result<Option<String>, String> {
+        let scratch = CliScratchDir::new("claude-check")?;
+        let dir = &scratch.0;
+        let (mut cmd, _proxy) = self.cli_command("claude_code", dir, sign_in, &self.local_url())?;
+        cmd.current_dir(dir);
+        let (config, system) = (dir.join("mcp.json"), dir.join("system.txt"));
+        remote_access::write_private(&config, r#"{"mcpServers":{}}"#)?;
+        remote_access::write_private(&system, "Reply ok.")?;
+        configure_claude(&mut cmd, &config, &system, key);
+        let Ok((stdout, _, true)) = run_command(cmd, "reply ok", CLAUDE_CHECK_TIMEOUT) else {
+            return Ok(None);
+        };
+        Ok(parse_claude_model(&stdout).filter(|model| !key.is_some_and(|key| model.contains(key))))
+    }
 }
 
 fn configure_claude(cmd: &mut Command, config: &Path, system: &Path, key: Option<&str>) {
@@ -733,21 +860,6 @@ fn configure_claude(cmd: &mut Command, config: &Path, system: &Path, key: Option
     if let Some(key) = key {
         cmd.env("ANTHROPIC_API_KEY", key);
     }
-}
-
-fn probe_claude_model(program: &str, key: Option<&str>) -> Option<String> {
-    let scratch = CliScratchDir::new("claude-check").ok()?;
-    let dir = &scratch.0;
-    let (config, system) = (dir.join("mcp.json"), dir.join("system.txt"));
-    remote_access::write_private(&config, r#"{"mcpServers":{}}"#).ok()?;
-    remote_access::write_private(&system, "Reply ok.").ok()?;
-    let mut cmd = piped_command(program, dir, true).ok()?;
-    configure_claude(&mut cmd, &config, &system, key);
-    let (stdout, _, ok) = run_command(cmd, "reply ok", CLAUDE_CHECK_TIMEOUT).ok()?;
-    if !ok {
-        return None;
-    }
-    parse_claude_model(&stdout).filter(|model| !key.is_some_and(|key| model.contains(key)))
 }
 
 /// Claude Code's only MCP server for the run: Basewright, as the employee.
@@ -853,7 +965,9 @@ fn run_command(mut cmd: std::process::Command, input: &str, limit: Duration) -> 
             Ok(None) if started.elapsed() > limit => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("`{program}` was stopped after {} minutes without finishing", limit.as_secs() / 60));
+                let seconds = limit.as_secs();
+                let elapsed = if seconds < 60 { format!("{seconds} seconds") } else { format!("{} minutes", seconds / 60) };
+                return Err(format!("`{program}` was stopped after {elapsed} without finishing"));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => return Err(format!("`{program}` could not be waited for: {e}")),
