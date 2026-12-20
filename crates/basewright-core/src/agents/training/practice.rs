@@ -1150,7 +1150,8 @@ pub fn execute(
 ) -> Result<RunResult, ApiErr> {
     let _settings = cases::Restore::new();
     validate(&work.contract, &work.case)?;
-    let db = cases::scratch().map_err(invalid)?;
+    let mut db = cases::scratch().map_err(invalid)?;
+    db.mark_practice();
     let mut c = cases::Case::new(db, &work.contract, &work.case).map_err(invalid)?;
     c.insert_given().map_err(invalid)?;
     restore_rows(&c.app, &work)?;

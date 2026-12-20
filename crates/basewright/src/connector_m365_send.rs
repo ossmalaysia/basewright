@@ -379,6 +379,10 @@ fn json_mail(m: &Message, subject: &str) -> Value {
     }
     let (content_type, content) = if m.html.is_empty() { ("Text", &m.text) } else { ("HTML", &m.html) };
     let (name, value) = m.tag_header();
+    let mut headers = vec![json!({"name": name, "value": value})];
+    if m.automatic_reply {
+        headers.push(json!({"name": "X-Basewright-Automated", "value": "yes"}));
+    }
     let attachments: Vec<_> = m.attachments.iter().map(|a| json!({
         "@odata.type": "#microsoft.graph.fileAttachment", "name": a.name, "contentType": a.mime,
         "contentBytes": base64(&a.bytes),
@@ -387,7 +391,7 @@ fn json_mail(m: &Message, subject: &str) -> Value {
         "message": {
             "subject": subject, "from": from, "toRecipients": addresses(&m.recipients.to), "ccRecipients": addresses(&m.recipients.cc),
             "body": {"contentType": content_type, "content": content}, "attachments": attachments,
-            "internetMessageHeaders": [{"name": name, "value": value}],
+            "internetMessageHeaders": headers,
             "singleValueExtendedProperties": [{"id": SENT_PROPERTY_ID, "value": value}],
         },
         "saveToSentItems": true,
@@ -457,6 +461,9 @@ fn reply_mime(m: &Message, subject: &str, parent: &str, refs: &[String]) -> Stri
     }
     write!(out, "Subject: {}\r\nIn-Reply-To: {}\r\nReferences: {}\r\n{}: {}\r\nMIME-Version: 1.0\r\n",
         header_text(subject), parent, refs.join("\r\n "), tag, header_text(value)).unwrap();
+    if m.automatic_reply {
+        out.push_str("Auto-Submitted: auto-replied\r\nX-Basewright-Automated: yes\r\n");
+    }
     // The boundaries cannot occur in the base64 parts.
     if !m.attachments.is_empty() {
         out.push_str("Content-Type: multipart/mixed; boundary=\"basewright-mixed\"\r\n\r\n--basewright-mixed\r\n");

@@ -72,6 +72,7 @@ fn write_settings(dir: &Path, entity: &str, value: &Value) {
 
 fn message() -> Message {
     Message {
+        automatic_reply: false,
         tag: TAG.into(), from: MAILBOX.into(), from_name: Some("Shared".into()),
         authority: SendAuthority::default(),
         recipients: Recipients { to: vec!["one@example.test".into(), "two@example.test".into()], cc: vec!["copy@example.test".into()] },

@@ -43,6 +43,7 @@ pub struct Reply {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
+    pub automatic_reply: bool,
     pub tag: String,
     pub from: String,
     pub authority: SendAuthority,
@@ -118,6 +119,7 @@ impl<'a> Draft<'a> {
         let get = |fact| inputs.iter().filter(|(_, d)| d["to"] == fact).map(|(f, _)| text(&values, f)).find(|s| !s.trim().is_empty()).unwrap_or("").to_string();
         let (recipients, bad_recipient) = recipients(app, entity, id, &edef["send"], &values, reader)?;
         let message = Message {
+            automatic_reply: false,
             tag: tag.into(),
             from: get("from"),
             authority: SendAuthority { owner: None, drafted_for },
@@ -134,7 +136,7 @@ impl<'a> Draft<'a> {
 
     pub(super) fn employee_account(&mut self, mailbox: &str, settings: &email::Settings, checked: bool) {
         self.message.from = mailbox.into();
-        self.message.from_name = Some(settings.display_name.clone()).filter(|n| !n.is_empty());
+        self.message.from_name = Some(strip_ai_line(&settings.display_name).trim().to_owned()).filter(|n| !n.is_empty());
         self.message.authority = SendAuthority::default();
         self.message.text = strip_ai_line(&self.message.text);
         self.signature.clear();
@@ -214,7 +216,7 @@ impl<'a> Draft<'a> {
                     }
                 }
                 "reply_to" if !text(&self.values, f).is_empty() => {
-                    match quote::load(app, quote_reader, target, text(&self.values, f), &msg.from, redirect.is_none(), preview) {
+                    match quote::load(app, quote_reader, target, text(&self.values, f), &msg.from, redirect.is_none(), preview, self.employee_signature.is_some()) {
                         Ok(quote) => history = quote,
                         Err(error) => problem(error)?,
                     }
@@ -256,8 +258,7 @@ impl<'a> Draft<'a> {
         if let Some((line, custom)) = self.employee_signature {
             msg.subject = strip_ai_line(&msg.subject).trim().to_owned();
             if msg.subject.is_empty() { problem("The email needs a subject".into())?; }
-            msg.text = strip_ai_line(&msg.text).trim_end().to_owned();
-            msg.html = strip_ai_line(&msg.html);
+            msg.text.truncate(msg.text.trim_end().len());
             for paragraph in [custom.trim(), line].into_iter().filter(|s| !s.is_empty()) {
                 msg.text.push_str("\n\n");
                 msg.text.push_str(paragraph);
@@ -275,8 +276,18 @@ static AI_LINE_PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(
     r"(?i)written\s+by\s+an\s+ai\s+assistant(?:\s+and\s+checked\s+by\s+our\s+team)?[.!]*|(?:and\s+)?checked\s+by\s+our\s+team[.!]*"
 ).unwrap());
 
-fn strip_ai_line(text: &str) -> String {
-    AI_LINE_PATTERN.replace_all(text, "").into_owned()
+pub(super) fn invisible_mail_char(ch: char) -> bool {
+    (ch.is_control() && !matches!(ch, '\t' | '\r' | '\n'))
+        || matches!(ch, '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+pub(super) fn strip_ai_line(text: &str) -> String {
+    let visible: String = text.chars().filter(|ch| !invisible_mail_char(*ch)).collect();
+    AI_LINE_PATTERN.replace_all(&visible, "").into_owned()
 }
 
 fn label(def: &Value, field: &str) -> String {

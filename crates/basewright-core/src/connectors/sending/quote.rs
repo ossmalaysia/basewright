@@ -1,4 +1,4 @@
-use super::{message::escape_lines, text, Reply};
+use super::{message::{escape_lines, strip_ai_line}, text, Reply};
 use crate::auth::Actor;
 use crate::db::OptionalExtension;
 use crate::{access, connectors, dberr, get_one, params, timezone_offset, ApiErr, App, Connection};
@@ -78,7 +78,8 @@ pub(super) fn subject(def: &Value, record: &Value) -> Option<String> {
     MailFields(connectors::from_fields(def)).subject(record)
 }
 
-pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, mailbox: &str, threaded: bool, preview: bool) -> Result<Quote, String> {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, mailbox: &str, threaded: bool, preview: bool, employee: bool) -> Result<Quote, String> {
     let def = &app.contract["entities"][entity];
     let Some(source) = connectors::source_of(def) else { return Ok(Quote::default()) };
     let fields = MailFields(connectors::from_fields(def));
@@ -127,7 +128,7 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
     let mut quote = Quote { reply, subject, sender, ..Quote::default() };
     let offset = timezone_offset(&app.contract).unwrap_or(0);
     for row in rows {
-        quote.append(&fields, &row, mailbox, offset);
+        quote.append(&fields, &row, mailbox, offset, employee);
     }
     Ok(quote)
 }
@@ -313,7 +314,8 @@ fn quoted_html(body: &str) -> String {
 }
 
 impl Quote {
-    fn append(&mut self, fields: &MailFields<'_>, row: &Value, mailbox: &str, offset: i32) {
+    fn append(&mut self, fields: &MailFields<'_>, row: &Value, mailbox: &str, offset: i32, employee: bool) {
+        let clean = |value: &str| if employee { strip_ai_line(value) } else { value.to_owned() };
         let get = |fact| fields.get(row, fact);
         let from = match nonempty(get("from_name")) {
             Some(name) => format!("{} <{}>", name, get("from")),
@@ -326,10 +328,11 @@ impl Quote {
         self.html.push_str("<div><hr>");
         for (label, value) in [("From", from.as_str()), ("Sent", &sent),
             ("To", nonempty(get("to")).unwrap_or(mailbox)), ("Subject", get("subject"))] {
+            let value = clean(value);
             writeln!(self.text, "{}: {}", label, value).unwrap();
-            write!(self.html, "<b>{}:</b> {}<br>", label, escape_lines(value)).unwrap();
+            write!(self.html, "<b>{}:</b> {}<br>", label, escape_lines(&value)).unwrap();
         }
-        let body = trimmed_body(get("text"));
+        let body = trimmed_body(&clean(get("text")));
         self.text.push('\n');
         self.text.push_str(&body);
         write!(self.html, "<br>{}</div>", quoted_html(&body)).unwrap();

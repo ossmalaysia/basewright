@@ -247,6 +247,10 @@ pub(crate) fn set_chain(c: Option<Chain>) {
     CHAIN.with(|x| *x.borrow_mut() = c);
 }
 
+pub(crate) fn fired_by() -> Option<String> {
+    CHAIN.with(|chain| chain.borrow().as_ref()?.fired_by.clone())
+}
+
 /// Did a request queue a run since the last call? The host then wakes its runner.
 pub fn take_queued() -> bool {
     QUEUED.with(|q| q.replace(false))

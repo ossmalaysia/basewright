@@ -7,7 +7,7 @@ mod queue;
 
 pub(crate) use contract::check;
 pub use message::{Attachment, Delivery, Message, Recipients, Reply, SendAuthority};
-pub(crate) use queue::{enqueue, is_on, list, migrate, stalled_record, DDL};
+pub(crate) use queue::{enqueue, enters_send_state, is_on, list, migrate, stalled_record, DDL};
 pub use queue::{connection_down, connection_up, last_sent, personal_connection_notice, resend_personal, resend_refused, tick, waiting, Settings, Waiting};
 
 use super::{Fact, FactType};

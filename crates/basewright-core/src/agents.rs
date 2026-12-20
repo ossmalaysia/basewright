@@ -114,6 +114,8 @@ pub(crate) fn migrate(db: &Connection, contract: &Value) -> Result<(), crate::db
     } else {
         add("_agents", "email TEXT")?;
     }
+    add("_employee_mail_drafts", "inbound_sender TEXT")?;
+    add("_employee_mail_received", "sender TEXT")?;
     add("_agent_questions", "suggestions TEXT")?;
     for column in ["title TEXT", "active BIGINT", "hidden_at TEXT", "effort TEXT", "requested_model TEXT",
         "turn BIGINT NOT NULL DEFAULT 0", "progress_at BIGINT NOT NULL DEFAULT 0", "chat_run TEXT", "chat_turn BIGINT"] {
@@ -627,8 +629,7 @@ fn employees(db: &Connection, actor: &Actor) -> Result<Vec<Value>, ApiErr> {
 }
 
 fn put_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Result<Value, ApiErr> {
-    // an account is made here, so the same rule as People: an owner on the screen
-    crate::need_people_owner(actor)?;
+    email::need_admin(&app.db, actor)?;
     need_host()?;
     check_name(name, "Employee")?;
     let db = &app.db;
@@ -723,26 +724,32 @@ fn save_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -
         email::cancel_waiting_mail(db, name)?;
     }
     users::set_roles(db, name, &roles).map_err(|e| err(422, "cannot_change", e))?;
-    audit(db, "_agent", name, &format!("{} (manager {manager}, roles [{}])", if old.is_some() { "update" } else { "create" }, roles.join(", ")));
+    let mailbox = email::account(db, name, false)?.and_then(|account| account.mailbox).unwrap_or_default();
+    crate::audit_checked(db, "_agent", name, &format!("{} (manager {manager}, roles [{}], mailbox {mailbox}, enabled {enabled})",
+        if old.is_some() { "update" } else { "create" }, roles.join(", ")))?;
     Ok(())
 }
 
 fn delete_employee(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
-    crate::need_people_owner(actor)?;
+    email::need_admin(&app.db, actor)?;
     let db = &app.db;
     employee(db, name)?.ok_or_else(|| missing("digital employee"))?;
     let done: Result<(), ApiErr> = db.transaction(|| {
+        lock_job_owner(db, name)?;
         // what it did stays in the audit log and its runs; it only stops existing as a worker
         db.execute("UPDATE _agent_runs SET status='stopped', problem='The employee was removed', finished_at=?2 WHERE agent=?1 AND status IN ('queued','running','waiting')", params![name, now()]).map_err(dberr)?;
+        db.execute("UPDATE _employee_mail_drafts SET connector = NULL, pending_version = NULL WHERE employee = ?1",
+            params![name]).map_err(dberr)?;
+        email::cancel_waiting_mail(db, name)?;
         for table in ["_agent_jobs", "_agent_tokens", "_agent_memory", "_agent_case_runs", "_agent_cases", "_agents"] {
             db.execute(&format!("DELETE FROM {table} WHERE {} = ?1", if table == "_agents" { "name" } else { "agent" }), params![name]).map_err(dberr)?;
         }
         db.execute("DELETE FROM _keys WHERE created_by = ?1", params![name]).map_err(dberr)?;
+        users::remove(db, name).map_err(|e| err(422, "cannot_remove", e))?;
+        crate::audit_checked(db, "_agent", name, "remove")?;
         Ok(())
     }).map_err(dberr)?;
     done?;
-    users::remove(db, name).map_err(|e| err(422, "cannot_remove", e))?;
-    audit(db, "_agent", name, "remove");
     Ok(json!({"removed": name}))
 }
 
@@ -986,12 +993,17 @@ fn write_job(db: &Connection, agent: &str, id: Option<&str>, job: &Value) -> Res
             id
         }
     };
-    audit(db, "_agent", agent, &format!("save job {} ({})", title.unwrap_or(""), kind.unwrap_or("")));
+    crate::audit_checked(db, "_agent", agent, &format!("save job {} ({})", title.unwrap_or(""), kind.unwrap_or("")))?;
     Ok(id)
 }
 
 fn delete_job(db: &Connection, actor: &Actor, agent: &str, id: &str) -> Result<Value, ApiErr> {
     crate::need(actor, Scope::Owner)?;
+    remove_job(db, actor, agent, id)?;
+    Ok(json!({"jobs": jobs(db, agent)?}))
+}
+
+fn remove_job(db: &Connection, actor: &Actor, agent: &str, id: &str) -> Result<(), ApiErr> {
     db.transaction(|| {
         lock_job_owner(db, agent)?;
         email::check_job_edit(db, actor, agent, Some(id))?;
@@ -999,8 +1011,8 @@ fn delete_job(db: &Connection, actor: &Actor, agent: &str, id: &str) -> Result<V
             return Err(missing("job"));
         }
         email::clear_job(db, agent, id)?;
-        audit(db, "_agent", agent, "remove job");
-        Ok(json!({"jobs": jobs(db, agent)?}))
+        crate::audit_checked(db, "_agent", agent, "remove job")?;
+        Ok(())
     }).map_err(dberr)?
 }
 
@@ -2074,13 +2086,12 @@ fn chat_call(contract: &Value, db: &Connection, cur: &Current, name: &str, args:
     match name {
         "list_jobs" => jobs(db, &cur.agent).map(|j| json!({"jobs": j})).map_err(|e| e.2),
         "propose_job" | "save_job" => propose_job(contract, db, cur, &b).map_err(|e| e.2),
-        "remove_job" => match db.execute("DELETE FROM _agent_jobs WHERE id = ?1 AND agent = ?2", params![s("id"), cur.agent]) {
-            Ok(0) => Err("you have no job with that id".to_string()),
-            Ok(_) => {
-                audit(db, "_agent", &cur.agent, "remove job");
-                Ok(json!({"removed": s("id")}))
-            }
-            Err(e) => Err(e.to_string()),
+        "remove_job" => {
+            let id = s("id");
+            let actor = bot_actor(db, &cur.agent).ok_or("no such employee")?;
+            remove_job(db, &actor, &cur.agent, &id)
+                .map(|()| json!({"removed": id}))
+                .map_err(|e| if e.0 == 404 { "you have no job with that id".into() } else { e.2 })
         },
         _ => Err("no such tool".to_string()),
     }
@@ -2674,7 +2685,7 @@ pub fn record_delegate(app: &mut App, run_id: &str, outcome: Result<Value, Strin
 /// Queue the runs that are due: schedules whose time has come, and records
 /// that were created or changed since a watching job last looked.
 pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
-    if app.contract.is_null() {
+    if app.contract.is_null() || email::practice_active(&app.db) {
         return Ok(0);
     }
     let now_ms = unix_millis() as i64;
@@ -2707,9 +2718,15 @@ pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
         }
         let actions = if event.as_deref() == Some("changed") { "('create','update')" } else { "('create')" };
         // its own writes never wake it, or it would work in a circle
+        let def = &app.contract["entities"][&entity];
+        // Mail filed by sync is handled only by the mailbox job, with its
+        // envelope checks, deduplication and quoted brief.
+        let mail_filer = crate::connectors::source_of(def)
+            .filter(|_| crate::connectors::mail_source(def))
+            .map(crate::connectors::actor).map(|actor| actor.name);
         let changes: Vec<(i64, String)> = {
-            let mut st = app.db.prepare(&format!("SELECT {order}, record_id FROM _audit WHERE {order} > ?1 AND entity = ?2 AND action IN {actions} AND (actor IS NULL OR actor <> ?3) ORDER BY {order} LIMIT ?4")).map_err(dberr)?;
-            let rows = st.query_map(params![position, entity, agent_name, WATCH_BATCH as i64 * 5], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?;
+            let mut st = app.db.prepare(&format!("SELECT {order}, record_id FROM _audit WHERE {order} > ?1 AND entity = ?2 AND action IN {actions} AND (actor IS NULL OR (actor <> ?3 AND (CAST(?5 AS TEXT) IS NULL OR actor <> ?5))) ORDER BY {order} LIMIT ?4")).map_err(dberr)?;
+            let rows = st.query_map(params![position, entity, agent_name, WATCH_BATCH as i64 * 5, mail_filer], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?;
             rows.collect::<Result<_, _>>().map_err(dberr)?
         };
         let Some(actor) = bot_actor(&app.db, &agent_name) else { continue };

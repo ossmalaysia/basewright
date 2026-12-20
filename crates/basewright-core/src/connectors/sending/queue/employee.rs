@@ -76,7 +76,14 @@ pub(super) fn send_submitted_employee_draft(
         if policy.approval == email::Approval::Manager {
             return wait("A digital employee submitted an email for your approval.");
         }
-        if let Err(reason) = delivery.target() { return wait(&reason); }
+        if email::inbound_response_used(db, &draft, None)? {
+            return wait(INBOUND_REVIEW);
+        }
+        match delivery.target() {
+            Ok(Some(_)) if policy.approval == email::Approval::KnownThreads => return wait(REDIRECT_REVIEW),
+            Ok(_) => {}
+            Err(reason) => return wait(&reason),
+        }
         let Some(actor) = crate::agents::bot_actor(db, name) else { return Ok(None); };
         let mut preview = match Draft::load(app, entity, def, id, "", rec.clone(), None) {
             Ok(draft) => draft,
@@ -180,7 +187,7 @@ pub(super) fn send_attempt(
             retry_after: None,
         })
     };
-    if email::practice_active() {
+    if email::practice_active(&app.db) {
         return fail("Practice runs cannot send email".into());
     }
     let Some(employee) = row.employee.as_deref() else {
@@ -189,16 +196,16 @@ pub(super) fn send_attempt(
     let Some(account) = account else {
         return fail("The digital employee was removed".into());
     };
-    let Some(draft) = email::authored(&app.db, &row.entity, &row.record)? else {
+    let Some(authored) = email::authored(&app.db, &row.entity, &row.record)? else {
         return fail("The email author is missing".into());
     };
-    if draft.employee != employee
-        || draft.mailbox != row.employee_mailbox
-        || draft.connector.as_deref() != Some(&row.connector)
+    if authored.employee != employee
+        || authored.mailbox != row.employee_mailbox
+        || authored.connector.as_deref() != Some(&row.connector)
     {
         return fail("The digital employee’s sending account changed".into());
     }
-    let (mailbox, policy) = match email::live_settings(app, &row.entity, def, &draft, account) {
+    let (mailbox, policy) = match email::live_settings(app, &row.entity, def, &authored, account) {
         Ok(settings) => settings,
         Err(error) => return fail(error),
     };
@@ -239,11 +246,19 @@ pub(super) fn send_attempt(
         Err(error) => return fail(error),
     };
     if row.employee_auto {
+        if email::inbound_response_used(&app.db, &authored, Some(&row.id))? {
+            return fail(INBOUND_REVIEW.into());
+        }
         if let Some(error) = automatic_hold(app, &reader, policy, &draft, &message, now, Some(&row.id))? {
             return fail(error.into());
         }
+    } else if policy.approval == email::Approval::Auto && !email::below_cap(app, employee, policy.daily_cap, now, Some(&row.id))? {
+        return fail("The digital employee reached its daily send limit.".into());
     }
     let redirect = match delivery.target() {
+        Ok(Some(_)) if row.employee_auto && policy.approval == email::Approval::KnownThreads => {
+            return fail(REDIRECT_REVIEW.into());
+        }
         Ok(redirect) => redirect,
         Err(error) => return fail(error),
     };
@@ -258,15 +273,19 @@ pub(super) fn send_attempt(
     let (Some(sender), Some(options)) = (sender(&row.connector), def["send"].as_object()) else {
         return fail("This server has no sender for the connector".into());
     };
+    message.automatic_reply = row.employee_auto;
     let require_thread = row.employee_auto && policy.approval == email::Approval::KnownThreads && redirect.is_none();
     Ok(sender.send_employee(&row.entity, options, &message, require_thread))
 }
+
+const INBOUND_REVIEW: &str = "The digital employee already responded automatically to this correspondent. Approve any further reply.";
+const REDIRECT_REVIEW: &str = "This server redirects outgoing mail, so this reply cannot be sent automatically in the original thread.";
 
 static MONEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)[%％‰‱٪$＄¢￠€£￡¥￥¤₠-₿֏؋৲৳૱௹฿៛﷼]",
         r"|[0-9][.,٫，．][0-9]|[.,٫，．][0-9]",
-        r"|折|优惠|優惠|价格|價格|报价|報價|百分[之比]|人民币|人民幣|美元|欧元|歐元|日元",
+        r"|折|优惠|優惠|价格|價格|报价|報價|百分[之比]|人民币|人民幣|美元|欧元|歐元|日元|费用|費用|收费|收費|付款|退款|免费|免費",
         r"|(?:^|[^a-z])(?:",
         // ISO currency codes and common aliases. Check ambiguous English words
         // as codes when capitalized. Amounts and surrounding wording are checked separately.
@@ -277,7 +296,7 @@ static MONEY: LazyLock<Regex> = LazyLock::new(|| {
         r"|nad|ngn|nio|nok|npr|nzd|omr|pab|pgk|php|pkr|pln|pyg|qar|ron|rsd|rub|rwf|sar|sbd|scr|sdg|sek|sgd|shp|sle|sll|sos|srd|ssp|stn|svc|syp|szl",
         r"|thb|tjs|tmt|tnd|ttd|twd|tzs|uah|ugx|usd|usn|uyi|uyu|uyw|uzs|ved|ves|vnd|vuv|wst|xaf|xag|xau|xba|xbb|xbc|xbd|xcd|xcg|xdr|xof|xpd|xpf|xpt|xsu|xts|xua|xxx|yer|zar|zmw|zwg",
         r"|(?-i:ALL|ANG|BOB|COP|CUP|GEL|MAD|PEN|TOP|TRY)",
-        r"|discounts?|discounted|discounting|rebates?|prices?|priced|pricing|quotes?|quoted|quoting|quotations?|off|offers?|percent(?:age)?s?|per\s+cent|money|costs?|rates?|savings?|coupons?|dollars?|ringgit|sen|pounds?|euros?|yen|yuan|diskaun|harga|potongan|sebut\s+harga|peratus|baucar)(?:$|[^a-z])",
+        r"|discounts?|discounted|discounting|rebates?|prices?|priced|pricing|quotes?|quoted|quoting|quotations?|off|offers?|percent(?:age)?s?|per\s+cent|money|costs?|rates?|fees?|charges?|payments?|invoices?|refunds?|deposits?|free|waiv(?:e|ed|er)|savings?|coupons?|dollars?|ringgit|sen|pounds?|euros?|yen|yuan|diskaun|harga|potongan|sebut\s+harga|peratus|baucar|bayaran|percuma)(?:$|[^a-z])",
     )).unwrap()
 });
 
@@ -293,8 +312,7 @@ fn financial(text: &str, draft: bool) -> bool {
     // own numeric timestamps to the history, so check that history for money
     // wording and amounts with a decimal separator.
     MONEY.is_match(&normalized) || normalized.chars().any(|ch| {
-        (draft && ch.is_numeric()) || (ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
-            || matches!(ch, '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        (draft && ch.is_numeric()) || super::super::message::invisible_mail_char(ch)
     })
 }
 
@@ -306,6 +324,7 @@ fn permitted(
     message: &Message,
 ) -> Result<bool, ApiErr> {
     if !message.attachments.is_empty()
+        || message.from_name.as_deref().is_some_and(|name| financial(name, true))
         || financial(&draft.message.subject, true)
         || financial(&draft.message.text, true)
         || financial(&settings.signature, true)
@@ -392,17 +411,16 @@ fn permitted(
 
     let mut known = HashSet::new();
     let mut include = |id: &str, facts: Map<String, Value>| {
-        if matching(&facts)
+        let sent_from_mailbox = facts.get("direction").and_then(Value::as_str) == Some("OUT")
+            && facts.get("from").and_then(Value::as_str).is_some_and(|a| a.eq_ignore_ascii_case(mailbox));
+        if (matching(&facts) || sent_from_mailbox)
             && facts.get("at").and_then(stamp).is_some_and(|at| at <= through)
             && get_one(db, &reply.entity, id).is_ok_and(|rec| access::can(db, &app.contract, def, reader, "read", &rec))
         {
-            known.insert(
-                facts
-                    .get("from")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_ascii_lowercase(),
-            );
+            for field in ["from", "to", "cc"] {
+                known.extend(facts.get(field).and_then(Value::as_str).unwrap_or_default().split(',')
+                    .map(str::trim).filter(|address| connectors::mailbox_address(address)).map(str::to_ascii_lowercase));
+            }
         }
     };
     let mut stmt = db
@@ -439,8 +457,7 @@ fn permitted(
         }
     }
     Ok(!message.recipients.to.is_empty()
-        && message.recipients.to.iter().all(|a| known.contains(&a.to_ascii_lowercase()))
-        && message.recipients.cc.iter().all(|a| {
+        && message.recipients.to.iter().chain(&message.recipients.cc).all(|a| {
             known.contains(&a.to_ascii_lowercase()) || settings.always_cc.iter().any(|cc| cc.eq_ignore_ascii_case(a))
         }))
 }

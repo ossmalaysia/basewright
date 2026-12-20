@@ -1428,8 +1428,8 @@ fn write_rules(loader: &lookups::Loader, ent: &str, id: Option<&str>, edef: &Val
         };
         return Err((422, code, x.message, x.field));
     }
-    if send_move {
-        agents::email::may_send_move(db, actor, ent, id, automatic)?;
+    if send_move || connectors::sending::enters_send_state(edef, old, &rec) {
+        agents::email::may_send_move(db, actor, ent, id, automatic, send_move)?;
     }
     match rec {
         Value::Object(m) => Ok(m),

@@ -78,7 +78,7 @@ pub(crate) fn stalled_record(db: &Connection, ent: &str, edef: &Value, id: &str,
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enqueue(db: &Connection, ent: &str, edef: &Value, id: &str, version: i64, mv: Option<&Value>, actor: &Actor, automatic: bool) -> Result<(), ApiErr> {
     let Some(connector) = super::connector_of(edef) else { return Ok(()) };
-    if !is_on(edef, mv) || email::practice_active() { return Ok(()); }
+    if !is_on(edef, mv) || email::practice_active(db) { return Ok(()); }
     let authored = email::authored(db, ent, id)?;
     let approver = if authored.is_some() {
         email::human_screen(db, actor).then(|| actor.name.as_str())
@@ -114,6 +114,12 @@ fn enqueue_attempt(db: &Connection, ent: &str, id: &str, connector: &str, versio
 
 pub(crate) fn is_on(edef: &Value, mv: Option<&Value>) -> bool {
     mv.is_some_and(|m| edef.pointer("/send/on").is_some_and(|on| m.get("name") == Some(on)))
+}
+
+pub(crate) fn enters_send_state(edef: &Value, old: Option<&Value>, record: &Value) -> bool {
+    contract::on_move(edef)
+        .zip(edef["lifecycle"]["field"].as_str())
+        .is_some_and(|(mv, field)| record[field] == mv["to"] && old.is_none_or(|old| old[field] != record[field]))
 }
 
 struct Attempt {
@@ -206,7 +212,7 @@ impl Settings {
 /// after talking to a provider, so delays start when its answer arrived.
 pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: impl Fn(&str) -> Settings) -> Result<HashSet<String>, ApiErr> {
     let mut refused = HashSet::new();
-    if email::practice_active() { return Ok(refused); }
+    if email::practice_active(&app.db) { return Ok(refused); }
     for row in due(&app.db, clock())? {
         let now = clock();
         if row.apply_at.is_some_and(|t| t <= now) {
@@ -289,7 +295,10 @@ fn process_queued(app: &App, row: &Attempt, delivery: &Delivery, clock: &impl Fn
 /// The outcome, whether the sign-in was refused, and whether the attempt used a personal connection.
 fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &Settings, lease: i64) -> Result<(SendOutcome, bool, bool), ApiErr> {
     let failed = |error| Ok((SendOutcome::Failed { error, code: None, retry_after: None }, false, false));
-    if email::practice_active() { return failed("Practice runs cannot send email".into()); }
+    if email::practice_active(&app.db) { return failed("Practice runs cannot send email".into()); }
+    if email::authored(&app.db, &row.entity, &row.record)?.is_some() {
+        return failed("The employee draft needs a new approval".into());
+    }
     if super::connector_of(edef) != Some(row.connector.as_str()) {
         return failed("The record's sending connector has changed".into());
     }
@@ -358,7 +367,14 @@ fn retry_ms(attempt: i64, code: Option<&str>, after: Option<std::time::Duration>
 /// or the claim had expired.
 fn finish(app: &App, row: &Attempt, held: &str, lease: i64, outcome: SendOutcome, settings: &Settings, started: i64, now: i64) -> Result<Option<&'static str>, ApiErr> {
     let (state, error, code, sent_at, message_id, next, retry) = match outcome {
-        SendOutcome::Sent { sent_at, message_id } => ("sent", None, None, Some(sent_at), Some(message_id), None, None),
+        SendOutcome::Sent { sent_at, message_id } => {
+            let sent_at = if row.employee.is_some() {
+                basewright_expr::normalize_datetime(&sent_at).unwrap_or_else(|| iso(now.max(0) as u64))
+            } else {
+                sent_at
+            };
+            ("sent", None, None, Some(sent_at), Some(message_id), None, None)
+        }
         SendOutcome::Unknown { error } => ("unknown", Some(settings.redact(error)), None, None, None, Some(now), None),
         SendOutcome::Failed { error, code, retry_after } => {
             let retry = (held == "sending").then(|| retry_ms(row.attempt, code.as_deref(), retry_after)).flatten();
@@ -581,6 +597,7 @@ pub fn resend_personal(app: &App, entity: &str, now: i64, id: &str, address: &st
 }
 
 fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, can_send: impl Fn(&Message) -> bool) -> Result<(), ApiErr> {
+    if email::practice_active(&app.db) { return Ok(()); }
     let edef = &app.contract["entities"][entity];
     if connectors::source_of(edef).is_some() || !app.db.transactional() { return Ok(()); }
     let Some(connector) = super::connector_of(edef) else { return Ok(()) };
@@ -649,6 +666,7 @@ fn resend_one(app: &App, entity: &str, edef: &Value, connector: &str, on: &Value
     can_send: &impl Fn(&Message) -> bool, now: i64) -> Result<Option<String>, ApiErr> {
     let Some(content) = row.content.as_deref() else { return Ok(None) };
     let db = &app.db;
+    if email::authored(db, entity, &row.record)?.is_some() { return Ok(None); }
     crate::documents::lock_template_writes(db, &app.contract)?;
     let stage = text(&edef["lifecycle"], "field");
     let Some((raw, created, updated)) = db.query_row(

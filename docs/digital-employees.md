@@ -196,7 +196,7 @@ failure and the manager is notified.
 | --- | --- |
 | `manager` | Every draft waits for review. |
 | `known_threads` | A reply has a stored incoming message in that thread addressed to the employee’s mailbox and evidence for each recipient. Attachments and wording about prices, discounts, currencies, percentages or amounts send the draft for review. Recipients configured in **Always CC** can be added to these replies. |
-| `auto` | The employee is below its daily cap. Successful employee sends count towards the cap. It starts again at midnight in the workspace time zone. |
+| `auto` | The employee is below its daily cap. Successful employee sends, including approved sends, count towards the cap. An uncertain send reserves a slot until the provider confirms the result. The daily count starts again at midnight in the workspace time zone. |
 
 Basewright uses the employee’s mailbox and email display name, adds the configured
 CC addresses, and places the custom signature above the final disclosure. The
@@ -207,11 +207,12 @@ Practice runs never send.
 The optional incoming job runs once when sync files a new message addressed to the
 assigned mailbox in To or CC. The employee needs read access to the mail record.
 The job gets the readable mail fields as untrusted data in its brief. Automatic
-replies, bulk and list mail, mail from the employee’s own address, and mail received
-while the employee is paused are skipped. A selected watch job on the same mail
-source uses this mailbox trigger. Its triggers on other sources, and scheduled jobs,
-continue to work on their usual schedule. An admin controls the selected job and
-its instructions.
+replies, bulk and list mail, mail from any assigned employee address, and mail
+received while the employee is paused are skipped. Only the selected receive job
+starts from mail filed by sync. Other record changes and scheduled jobs keep their
+usual triggers. An employee can send one automatic response to a correspondent
+from a receive job. Later responses to that correspondent need review until a
+person approves a response. An admin controls the selected job and its instructions.
 
 ### Email account API
 
