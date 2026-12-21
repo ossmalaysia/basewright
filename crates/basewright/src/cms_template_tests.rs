@@ -45,6 +45,13 @@ fn cms_template_reviews_before_publishing_and_limits_the_site_key() {
     // slugs: format and uniqueness
     assert!(call(&writer, "POST", "Article", json!({"title":"x", "slug":"Not A Slug"})).is_err());
     assert!(call(&writer, "POST", "Article", json!({"title":"x", "slug":"plain-rules"})).is_err());
+    let made = call(&writer, "POST", "Article", json!({"title":"Plain Rules"})).unwrap();
+    assert_eq!(made["slug"], "plain-rules-2", "an empty slug is made from the title");
+
+    // history: each save of an article keeps what it changed
+    let h = basewright_core::history::list(db, &app.contract, &publisher, "Article", &a, "").map_err(|e| e.1.to_string()).unwrap();
+    assert_eq!(h["enabled"], true);
+    assert!(h["items"].as_array().unwrap().iter().any(|i| i["changes"]["meta_description"]["to"] == "Five rules for clearer manuals."));
 
     // a page needs a section; sections of a page in review are frozen for writers
     let p = create(&writer, "Page", json!({"title":"Home", "slug":"home", "kind":"Home", "meta_description":"Home page"}));

@@ -54,8 +54,9 @@ export function create(entity: string, data: object) {
 }
 
 /** The bytes of a file the site key may read (an image on published content). */
-export async function fileBytes(id: string): Promise<Response> {
-  return fetch(`${URL}/api/v1/files/${encodeURIComponent(id)}`, { headers: headers(false), next: { revalidate: 86400 } });
+/** A public image (a `public:` file field), from Basewright's /media route: no key needed. */
+export async function mediaBytes(id: string): Promise<Response> {
+  return fetch(`${URL}/media/${encodeURIComponent(id)}`, { next: { revalidate: 86400 } });
 }
 
 /** Content for this site: records marked for it or for both sites. */
