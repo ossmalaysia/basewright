@@ -542,7 +542,70 @@ pub fn check_field(where_: &str, fdef: &Value) -> Vec<String> {
             errs.push(format!("{}: a file field cannot be `{}`", where_, flag));
         }
     }
+    errs.extend(check_public(where_, fdef));
     errs
+}
+
+/// Image types a `public` file field may hold: shown inline by browsers, never scripts.
+pub const PUBLIC_TYPES: &[&str] = &["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"];
+const PUBLIC_ACCEPT: &[&str] = &["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "jpg", "jpeg", "png", "webp", "gif", "avif"];
+
+/// The `public:` option of a file field: `true`, or a condition on the record
+/// (`"status == 'Published'"`) that must hold for its files to be public.
+fn check_public(where_: &str, fdef: &Value) -> Vec<String> {
+    let Some(p) = fdef.get("public") else { return vec![] };
+    let mut errs = vec![];
+    match p {
+        Value::Bool(_) => {}
+        Value::String(src) => {
+            if let Err(e) = basewright_expr::parse(src) {
+                errs.push(format!("{}.public: the condition does not parse: {:?}", where_, e));
+            }
+        }
+        _ => errs.push(format!("{}.public: `true`, or a condition on the record such as \"status == 'Published'\"", where_)),
+    }
+    if p.as_bool() != Some(false) {
+        let ok = fdef.get("accept").and_then(|a| a.as_array()).is_some_and(|a| !a.is_empty() && a.iter().all(|x| x.as_str().is_some_and(|s| PUBLIC_ACCEPT.contains(&s.trim().to_lowercase().as_str()))));
+        if !ok {
+            errs.push(format!("{}.public: list the image types it takes, e.g. accept: [image/jpeg, image/png, image/webp]; a public field holds only JPEG, PNG, WebP, GIF or AVIF images", where_));
+        }
+    }
+    errs
+}
+
+/// Is this file field's file public on this record right now?
+fn public_on(db: &Connection, contract: &Value, ent: &str, rid: &str, field: &str) -> bool {
+    let Some(edef) = contract.get("entities").and_then(|e| e.get(ent)) else { return false };
+    let Some(fdef) = edef.get("fields").and_then(|fs| fs.get(field)) else { return false };
+    match fdef.get("public") {
+        Some(Value::Bool(true)) => true,
+        Some(Value::String(src)) => {
+            let Ok(rec) = get_one(db, ent, rid) else { return false };
+            let Ok(e) = basewright_expr::parse(src) else { return false };
+            basewright_expr::eval(&e, &basewright_engine::bindings(edef, &rec)) == Ok(Value::Bool(true))
+        }
+        _ => false,
+    }
+}
+
+/// A file anyone may see: held in a `public` file field of a record whose
+/// condition holds, and an image type. Anything else is "not found".
+pub fn public_row(app: &App, id: &str) -> Result<FileRow, ApiErr> {
+    app.files.as_ref().ok_or_else(not_configured)?;
+    let missing = || (404, "not_found", format!("file `{}` not found", id), None);
+    let f = row(&app.db, id).ok_or_else(missing)?;
+    if f.detached || f.pending() || !PUBLIC_TYPES.contains(&f.mime.as_str()) {
+        return Err(missing());
+    }
+    let owner = match (&f.entity, &f.record_id, &f.field) {
+        (Some(e), Some(r), Some(fl)) => public_on(&app.db, &app.contract, e, r, fl),
+        _ => false,
+    };
+    if owner || links_of(&app.db, &f.id).iter().any(|(e, r, fl)| public_on(&app.db, &app.contract, e, r, fl)) {
+        Ok(f)
+    } else {
+        Err(missing())
+    }
 }
 
 /// `Content-Disposition` for a download: always an attachment, never shown inline.
