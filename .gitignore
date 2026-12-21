@@ -12,3 +12,5 @@ node_modules/
 .claude/learning-candidates.log
 .claude/.learning-asked-*
 .claude/worktrees/
+# graphify code graph output (see CLAUDE.md)
+graphify-out/
