@@ -81,6 +81,8 @@ mod accounting_template_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
+mod cms_template_tests;
+#[cfg(test)]
 mod hr_template_tests;
 #[cfg(test)]
 mod wms_template_tests;
