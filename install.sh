@@ -44,9 +44,10 @@ echo "basewright: downloading basewright-$target"
 # Downloads use HTTPS only. A plain-HTTP base is accepted only on this machine
 # (the install test serves the files locally), and then without redirects.
 fetch() {
-  case "$1" in
-    http://127.0.0.1:*|http://localhost:*) curl -fsS "$1" -o "$2" ;;
-    *) curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2" ;;
+  url=$1 dest=$2
+  case "$url" in
+    http://127.0.0.1:*|http://localhost:*) curl -fsS "$url" -o "$dest" ;;
+    *) curl --proto '=https' --tlsv1.2 -fsSL "$url" -o "$dest" ;;
   esac
 }
 fetch "$base/basewright-$target" "$tmp/basewright"
