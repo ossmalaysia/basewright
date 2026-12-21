@@ -69,10 +69,10 @@ jobs:
           sha256sum -c "$asset.sha256"
           mv "$asset" basewright-previous && chmod +x basewright-previous
           cd "$GITHUB_WORKSPACE"
-          python3 scripts/upgrade-test.py "$RUNNER_TEMP/basewright-previous" target/debug/basewright
+          BASEWRIGHT_UPGRADE_FROM="$RUNNER_TEMP/basewright-previous" python3 scripts/upgrade-test.py
           docker run -d --name basewright-pg-upgrade -p 127.0.0.1:5434:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 >/dev/null
           for _ in $(seq 1 60); do psql postgres://postgres@127.0.0.1:5434/postgres -qc 'select 1' >/dev/null 2>&1 && break; sleep 1; done
-          BASEWRIGHT_TEST_POSTGRES=postgres://postgres@127.0.0.1:5434 python3 scripts/upgrade-test.py "$RUNNER_TEMP/basewright-previous" target/debug/basewright
+          BASEWRIGHT_TEST_POSTGRES=postgres://postgres@127.0.0.1:5434 BASEWRIGHT_UPGRADE_FROM="$RUNNER_TEMP/basewright-previous" python3 scripts/upgrade-test.py
           docker rm -f basewright-pg-upgrade >/dev/null
       - name: Container image (build, first admin, backup, data survives replacement)
         run: bash scripts/docker-test.sh

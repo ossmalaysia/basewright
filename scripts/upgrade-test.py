@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Upgrade test: a workspace made by an earlier release opens in this build
-with nothing lost. Usage: python3 scripts/upgrade-test.py OLD_BIN NEW_BIN
+with nothing lost. Usage:
+  BASEWRIGHT_UPGRADE_FROM=path/to/earlier/basewright python3 scripts/upgrade-test.py
+BASEWRIGHT_UPGRADE_TO names the build to test (default target/debug/basewright).
 
 The earlier release builds a CRM workspace (records, a lifecycle move, an
 approved contract change, an API key, a second account), then stops. This
@@ -15,7 +17,10 @@ from basewright_env import basewright_env, clean_engine_environment
 import json, os, subprocess, sys, tempfile, time, urllib.request
 from http.client import HTTPConnection
 
-OLD, NEW = (os.path.abspath(p) for p in sys.argv[1:3])
+OLD = os.path.abspath(basewright_env("UPGRADE_FROM", ""))
+NEW = os.path.abspath(basewright_env("UPGRADE_TO", "target/debug/basewright"))
+if not basewright_env("UPGRADE_FROM", "") or not os.path.isfile(OLD):
+    sys.exit("set BASEWRIGHT_UPGRADE_FROM to an earlier release's program")
 PORT = int(basewright_env("UPGRADE_PORT", "8937"))
 PG = basewright_env("TEST_POSTGRES", "").rstrip("/")
 d = tempfile.mkdtemp(prefix="basewright-upgrade-")
@@ -89,10 +94,11 @@ def http(method, path, body=None, key=None, anon=False):
 
 
 def login(name, password):
-    st, r, hd = http("POST", "/api/v1/auth/login", {"name": name, "password": password}, anon=True)
+    st, _, hd = http("POST", "/api/v1/auth/login", {"name": name, "password": password}, anon=True)
     return st, hd.get("set-cookie", "").split(";")[0]
 
 
+AUDIT_ONE = "/api/v1/audit?limit=1"
 ADMIN, ADMIN_PW = "owner", "upgrade test owner pw"
 MEMBER, MEMBER_PW = "member", "upgrade test member pw"
 
@@ -145,7 +151,7 @@ for entity, ids in made.items():
         st, r, _ = http("GET", f"/api/v1/records/{entity}/{rid}")
         snapshot[(entity, rid)] = r
 st, versions, _ = http("GET", "/api/v1/versions")
-st, audit, _ = http("GET", "/api/v1/audit?limit=1")
+st, audit, _ = http("GET", AUDIT_ONE)
 old_audit_total = audit["total"]
 stop()
 
@@ -168,7 +174,7 @@ for run in (1, 2):
         st, r, _ = http("GET", f"/api/v1/records/{entity}")
         listed = {x["id"] for x in r.get("items", [])} if st == 200 else set()
         check(f"{p} {entity} list has every record", set(ids) <= listed, r if st != 200 else "")
-    st, a, _ = http("GET", "/api/v1/audit?limit=1")
+    st, a, _ = http("GET", AUDIT_ONE)
     check(f"{p} audit log kept", st == 200 and a["total"] >= old_audit_total, (a.get("total"), old_audit_total))
 
     # rules still hold, and new writes work
@@ -188,7 +194,7 @@ for run in (1, 2):
         check(f"{p} new record", st == 201, r)
         made["Task"].append(r["id"])
         snapshot[("Task", r["id"])] = r
-        st, a, _ = http("GET", "/api/v1/audit?limit=1")
+        st, a, _ = http("GET", AUDIT_ONE)
         old_audit_total = a["total"]
     stop()
 
