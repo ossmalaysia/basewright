@@ -1,6 +1,6 @@
 {
   "name": "@ossmalaysia/basewright",
-  "version": "0.0.23",
+  "version": "0.0.24",
   "description": "Contract-driven backend for business apps that AI can extend safely: REST, MCP and a grid/form UI from one contract file.",
   "license": "FSL-1.1-ALv2",
   "repository": { "type": "git", "url": "git+https://github.com/ossmalaysia/basewright.git", "directory": "npm" },
