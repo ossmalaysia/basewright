@@ -5857,7 +5857,7 @@ function readVal(ent,k,f,v,live=false,inLabel=false){const s=fmt(k,v,ent);
  if(inLabel&&(f.type==='text'||f.type==='user'))return $('span',0,s);
  if(f.type==='user')return userVal(s,v);
  if(f.type==='ref'&&meta.entities[f.entity])return ui.link({href:'#/'+f.entity+'/'+encodeURIComponent(v),label:s});
- if(f.type==='refs'&&Array.isArray(v)){const d=$('span','refs-view');v.forEach((x,n)=>{if(n)d.append(', ');d.append(meta.entities[f.entity]?ui.link({href:'#/'+f.entity+'/'+encodeURIComponent(x),label:lab(f.entity,x)}):lab(f.entity,x))});return d}
+ if(f.type==='refs'&&Array.isArray(v)){const d=$('span','refs-view');v.forEach((x,n)=>{if(n){d.append(', ')}d.append(meta.entities[f.entity]?ui.link({href:'#/'+f.entity+'/'+encodeURIComponent(x),label:lab(f.entity,x)}):lab(f.entity,x))});return d}
  if(f.format==='html'&&s)return htmlView(s,f.title||f.label||k);
  if(f.format==='markdown'&&s)return live?mdRender(mdParse(s)):markdownView(s,f.title||f.label||k);
  const href={url:/^https?:\/\//.test(s)?s:'',email:'mailto:'+s,phone:'tel:'+s.replace(/[^+\d]/g,'')}[f.type];
