@@ -213,6 +213,22 @@ value must be 1–40 characters of text with at least one non-whitespace charact
 newlines. The UI preserves the supplied wording and case. Configured labels are
 available under `app.labels` in `/api/v1/meta` and MCP `describe_app`.
 
+**Public forms** (`forms:`, opt-in) let a website's contact or sign-up form post straight to the app, with no key and no sign-in:
+
+```yaml
+forms:
+  contact:
+    entity: Enquiry
+    run_as: site_forms                       # the role each entry is created as
+    fields: [name, email, topic, message]    # the only fields taken
+    origins: [https://www.example.com]       # optional: browsers on these sites may post (CORS)
+    limit: 5                                 # optional: entries per address per hour, 1-100 (default 5)
+    honeypot: website                        # optional: a hidden input people leave empty
+    turnstile_secret_env: TURNSTILE_SECRET   # optional: also needs a Cloudflare Turnstile token
+```
+
+`POST /forms/<name>` takes a JSON object or an HTML form (`application/x-www-form-urlencoded`) and answers `201 {"ok": true}`; it never returns the record. The entry is created through the kernel as `run_as`, so every rule applies, the role's `create` access with its `where` included; an empty input counts as left out. A refusal by a rule names the field and says what is wrong; a refusal by access is `404 form_closed`. Each address may send `limit` entries an hour and a form takes at most 20 × `limit` from everyone in an hour, then `429 too_many` (addresses are kept only as a hash, for a day; a refused entry does not count). A filled `honeypot` is answered `201` and stored nowhere. With `turnstile_secret_env` the host (native program or Worker) checks the `cf-turnstile-response` token with Cloudflare before the core sees the entry; without a good token the entry is `403 not_verified`. A browser on an unlisted origin is `403 cross_site`; a listed one gets `Access-Control-Allow-Origin` and `OPTIONS` answers its preflight; a request with no `Origin` (a server) is not limited by `origins`. Checks: the entity and role exist; fields are listed, exist, and are not `file`, `user`, computed or the lifecycle field; origins are `https://host` (or `http://localhost`); the honeypot is not a field.
+
 ### 4.3 Entities and fields
 
 ```yaml

@@ -647,6 +647,35 @@ c, tg = dj("POST", "/api/v1/records/Tag", {"name": "x"}); c, h = dj("GET", f"/ap
 check("history: off unless the entity asks", c == 200 and h["enabled"] is False and h["items"] == [], str(h))
 bad = os.path.join(dev_dir, "bad-history.yaml"); open(bad, "w").write(HIST.replace("history: true", "history: maybe"))
 r = cli("validate", bad); check("history: must be true or left out", r.returncode == 1 and "Note.history" in r.stderr, r.stderr)
+# --- public forms: a website form posts with no key; only the listed fields are taken
+FORMS = """basewright: 1
+app: { name: site, title: Site }
+roles:
+  web: { title: Website forms }
+entities:
+  Enquiry:
+    fields:
+      name: { type: text, required: true }
+      email: { type: email, required: true }
+      priority: { type: enum, values: [Low, High], default: Low }
+    access:
+      - { roles: [web], allow: [create] }
+forms:
+  contact: { entity: Enquiry, run_as: web, fields: [name, email], origins: [https://www.example.com], limit: 2, honeypot: website }
+"""
+open(DEVC, "w").write(FORMS)
+st, h, t = raw("POST", "/forms/contact", json.dumps({"name": "Ana", "email": "ana@example.com", "priority": "High"}), {"Content-Type": "application/json", "Origin": "https://www.example.com"})
+check("form: an entry with no key is taken", st == 201 and json.loads(t) == {"ok": True} and h.get("access-control-allow-origin") == "https://www.example.com", f"{st} {t}")
+c, r = dj("GET", "/api/v1/records/Enquiry"); check("form: only the listed fields are kept", c == 200 and r["items"][0]["name"] == "Ana" and r["items"][0]["priority"] == "Low", str(r))
+st, h, t = raw("POST", "/forms/contact", "name=Bo&email=bad", {"Content-Type": "application/x-www-form-urlencoded"})
+check("form: an HTML form gets the engine's refusal", st == 422 and json.loads(t)["error"]["field"] == "email", f"{st} {t}")
+st, h, t = raw("POST", "/forms/contact", json.dumps({"name": "C", "email": "c@example.com"}), {"Content-Type": "application/json", "Origin": "https://evil.example"})
+check("form: a browser on another site is refused", st == 403 and "access-control-allow-origin" not in h, f"{st} {t}")
+raw("POST", "/forms/contact", json.dumps({"name": "D", "email": "d@example.com"}), {"Content-Type": "application/json"})
+st, h, t = raw("POST", "/forms/contact", json.dumps({"name": "E", "email": "e@example.com"}), {"Content-Type": "application/json"})
+check("form: limited per address per hour", st == 429, f"{st} {t}")
+bad = os.path.join(dev_dir, "bad-forms.yaml"); open(bad, "w").write(FORMS.replace("fields: [name, email]", "fields: [name, nope]"))
+r = cli("validate", bad); check("form: fields must exist", r.returncode == 1 and "forms.contact.fields" in r.stderr, r.stderr)
 # --- slugs: code: with style: slug makes a web address part from the title
 SLUG = """basewright: 1
 app: { name: blog, title: Blog }

@@ -1817,6 +1817,14 @@ tool:
   `<X-Basewright-Timestamp>.<body>`). It is sent after the run, retried 3
   times on 5xx/429/no answer, and listed at `GET /api/v1/webhooks/deliveries`.
   Not inside a `for_each`.
+- **Public forms** (top-level `forms:`): a website form posts to
+  `POST /forms/<name>` with no key. `forms: { contact: { entity: Enquiry,
+  run_as: site_forms, fields: [name, email, message], origins:
+  [https://www.example.com], limit: 5, honeypot: website } }`. Only the
+  listed fields are taken; the record is created as `run_as` with every rule
+  and the role's `create` access (its `where` too). Answers `201 {"ok":true}`,
+  never the record. Optional `turnstile_secret_env: TURNSTILE_SECRET` needs a
+  Cloudflare Turnstile token (`cf-turnstile-response`).
 - **`notify: { to, title, body, url }`** tells people: `to` is a `user`
   field of the record (`owner`), a path through links ending at a `user`
   field (`owner.login` when people are kept as Staff records with their
