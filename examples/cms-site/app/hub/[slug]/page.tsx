@@ -11,12 +11,12 @@ export async function generateStaticParams() {
   return (await wikiPages()).map((p) => ({ slug: p.slug }));
 }
 
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
+export async function generateMetadata({ params }: Readonly<Props>): Promise<Metadata> {
   const p = await wikiBySlug((await params).slug);
   return p ? { title: p.title, description: p.summary, alternates: { canonical: `/hub/${p.slug}` } } : {};
 }
 
-export default async function HubPage({ params }: Props) {
+export default async function HubPage({ params }: Readonly<Props>) {
   const p = await wikiBySlug((await params).slug);
   if (!p) notFound();
   const [pages, allTags] = await Promise.all([wikiPages(), tags()]);

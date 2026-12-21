@@ -3,7 +3,7 @@
 import Link from "next/link";
 import type { WikiPage } from "@/lib/content";
 
-export function HubNav({ pages, current }: { pages: WikiPage[]; current?: string }) {
+export function HubNav({ pages, current }: Readonly<{ pages: WikiPage[]; current?: string }>) {
   const under = (parent?: string) => pages.filter((p) => (p.parent ?? undefined) === parent);
   const tree = (parent?: string): React.ReactNode => {
     const kids = under(parent);
@@ -24,7 +24,7 @@ export function HubNav({ pages, current }: { pages: WikiPage[]; current?: string
       <form className="hub-search" action="/hub/search" role="search">
         <input name="q" type="search" placeholder="Search the hub" aria-label="Search the hub" />
       </form>
-      {tree(undefined)}
+      {tree()}
     </nav>
   );
 }
