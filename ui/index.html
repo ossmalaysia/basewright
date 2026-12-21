@@ -6509,6 +6509,10 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   if(live&&danger)destructive.push(b);else if(live&&t===primary)primaryButton=b;else moveButtons.push(b);
  }
  if(live&&Object.keys(E.documents||{}).length){const b=ui.button({label:'Documents'});b.onclick=()=>ui.busy(b,()=>documents(rec,xb,ent));tools.push(b)}
+ // `preview:` on the entity: open this record on the website as it is now, drafts included (a link that works for an hour)
+ if(live&&E.preview){const b=ui.button({label:'Preview on site',title:'Open this record on the website as it is now, before it is published'});
+  b.onclick=()=>{const win=window.open('about:blank','_blank');ui.busy(b,async()=>{try{const j=await api('POST',recordPath(ent,rec.id)+'/preview');
+   if(win){win.opener=null;win.location.replace(j.url)}else location.assign(j.url)}catch(e){win?.close();ui.toast(e.message,{tone:'danger'})}})};tools.push(b)}
  if(live){const b=ui.button({label:'Explain',title:'How each worked-out value and rule came out'});b.onclick=()=>ui.busy(b,()=>explain(rec,xb,ent));tools.push(b)}
  // buttons that start another record from this one (`create_from`), when they apply to it now
  if(live&&E.create_from){const got=await api('GET',recordPath(ent,rec.id)+'/create_from').catch(()=>null);

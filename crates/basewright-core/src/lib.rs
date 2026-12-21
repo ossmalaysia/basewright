@@ -28,6 +28,7 @@ mod filter_by;
 pub mod filelist;
 pub mod guides;
 pub mod history;
+pub mod preview;
 pub mod guarantees;
 pub mod http;
 mod i18n;
@@ -298,6 +299,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(automations::DDL);
     ddl.push_str(push::DDL);
     ddl.push_str(webhooks::DDL);
+    ddl.push_str(preview::DDL);
     ddl.push_str("CREATE TABLE IF NOT EXISTS _workspace_appearance (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         design TEXT NOT NULL CHECK (design IN ('classic', 'modern'))
@@ -2565,6 +2567,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         // ---- merging two records into one: preview, then confirm (merge.rs)
         ("POST", ["records", ent, id, "merge"]) if !setup => { need(actor, Scope::Use)?; merge::run(&app.db, &app.contract, actor, ent, id, body) }
         // ---- related records on a record's page (related.rs)
+        ("POST", ["records", ent, id, "preview"]) if !setup => { need(actor, Scope::Use)?; Ok((201, preview::create(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "history"]) if !setup => { need(actor, Scope::Use)?; Ok((200, history::list(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
         ("GET", ["records", ent, id, "related"]) if !setup => { need(actor, Scope::Use)?; Ok((200, related::run_all(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
         ("GET", ["records", ent, id, "create_from"]) if !setup => { need(actor, Scope::Use)?; Ok((200, create_from::run_all(&app.db, &app.contract, actor, ent, id)?)) }

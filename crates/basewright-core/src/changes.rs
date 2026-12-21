@@ -217,6 +217,7 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
         errs.extend(crate::pwa::check(&c));
         errs.extend(crate::automations::check(&c));
         errs.extend(crate::webhooks::check(&c));
+        errs.extend(crate::preview::check(&c));
         // the records a move makes: each copied value is checked against every
         // role, the same walks as above, so they share the answers too
         for (name, def) in c.get("entities").and_then(|e| e.as_object()).into_iter().flatten() {

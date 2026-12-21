@@ -370,6 +370,7 @@ entities:
   holds on the Files page (`file_kind: kind` on a Document with kinds RFP,
   PO, OTHER). Without it, a record's files show under the entity's title
   (Mail, Quotation). See Files.
+- **Draft preview on the website** (`preview: { site: https://www.example.com, path: "/blog/{slug}" }` on the entity, optional): the record page gets **Preview on site**, which opens `<site>/api/preview?token=...&path=...`. The website's key reads with `X-Basewright-Preview: <token>` as the person who made the link for an hour (records and files of entities the key may read). `GET /api/v1/preview` checks a token.
 - **Record history** (`history: true` on the entity, optional): every save
   of such a record keeps what it changed, field by field, with the version,
   time, who and through which surface (screen, api, mcp, automation). Read it
