@@ -210,6 +210,7 @@ fn parse_and_check_text(yaml: &str) -> Result<Value, Vec<String>> {
         errs.extend(crate::documents::check(&c));
         errs.extend(crate::labels::check(&c));
         errs.extend(crate::filelist::check(&c));
+        errs.extend(crate::history::check(&c));
         errs.extend(crate::display::check(&c));
         errs.extend(crate::connectors::check(&c));
         errs.extend(crate::calendars::check(&c));

@@ -45,6 +45,8 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
             json!({"entity": ent, "fields": fields, "filter": {"type": "object", "description": "Field filters support field.from, field.to and field.in as well as exact matches, e.g. {\"stage\": \"Proposal\"}"}, "limit": {"type": "integer"}, "offset": {"type": "integer", "description": "Records to skip; use next_offset from the previous call"}, "labels": {"type": "boolean", "description": "Also return the names (labels) of these records and of the records they link to"}, "all_fields": {"type": "boolean", "description": "Return every field you may read. Without it (and without fields), an entity with a `card` in describe_app lists only the card's fields, and the result says which under summary"}}), &["entity"], true, false),
         tool("related", "A record's related records, as its page shows them: the sections its entity declares under `related` (e.g. a customer's contacts, deals and unpaid invoices), only those you may see, each with total. Without section: the first rows of every section. A timeline section merges several entities newest first by date (items: entity, id, at, title, text, direction; total and left_out, records with no date, come with its first page only; a section that cannot be read has error instead of items). With section: one page of it; pass offset=next_offset (a list) or cursor=next_cursor (a timeline) for the next page (limit default 20, max 100).",
             json!({"entity": ent, "id": id, "section": {"type": "string", "description": "A section name from describe_app (entity's `related`)"}, "limit": {"type": "integer"}, "offset": {"type": "integer", "description": "Rows to skip in a list section; use next_offset from the previous call"}, "cursor": {"type": "string", "description": "A timeline section's next page: next_cursor from the previous call, as given"}}), &["entity", "id"], true, false),
+        tool("record_history", "What each save of a record changed, newest first: version, when, who, through which surface, and changes {field: {from, to}} (fields you may not read are left out). Only for entities with `history: true` in describe_app; others answer enabled=false. To undo a change, update_record with the `from` values and the record's current `version`.",
+            json!({"entity": ent, "id": id, "limit": {"type": "integer", "description": "Default 20, max 100"}, "offset": {"type": "integer", "description": "next_offset from the previous call"}, "version": {"type": "integer", "description": "Only the entry that made this version"}}), &["entity", "id"], true, false),
         tool("start_from", "Start a record from another one, as a button on its page does (the entity's `create_from` in describe_app, e.g. an invoice's Record payment): returns the new record's filled-in values, its one filled-in line when it has one, and `batch`, the operations that save both. Nothing is saved: show the person the values, change what they ask, then send `batch` with batch_records (keep `$new.id` and `$new.<field>` as they are). Without name: every button that applies to the record now. With name: that one; not_available when it does not apply now.",
             json!({"entity": ent, "id": id, "name": {"type": "string", "description": "A button name from describe_app (the entity's `create_from`)"}}), &["entity", "id"], true, false),
         tool("search_records", "Find records anywhere in the app by name or by a searchable field (a customer name, a quotation number, an email) when you do not know the entity or the id. Returns {items: [{entity, id, label, match: {field, value}}], truncated}: only records you may read, in menu order, names starting with the text first. Then use get_record with the entity and id.",
@@ -62,7 +64,7 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         tool("get_record","Get one record by id. Prefer labels=true for interactive tables. With labels=true the result also has _labels: {Entity: {id: name}} for it and the records its ref fields point at. A readable email waiting to be sent during a stall includes $sending with stalled_since (Unix milliseconds) and queued_at (the record's own approval time).", json!({"entity": ent, "id": id, "fields": fields, "labels": {"type": "boolean", "description": "Also return the names (labels) of this record and of the records it links to"}}), &["entity", "id"], true, false),
         tool("create_record", &format!("Create a record. The engine applies defaults, validation, lifecycle and invariants; errors explain what to fix.{}", fed_note),
             json!({"entity": ent, "data": data}), &["entity", "data"], false, false),
-        tool("update_record", "Update fields of a record (partial). Lifecycle transitions, guards and who may make each move are enforced, e.g. a Deal cannot skip stages; describe_app marks each move `allowed` for you.",
+        tool("update_record", "Update fields of a record (partial). Lifecycle transitions, guards and who may make each move are enforced, e.g. a Deal cannot skip stages; describe_app marks each move `allowed` for you. Put the record's `version` (from get_record) in data so a change someone made since you read it is never overwritten: a stale version is refused with conflict; read the record again and redo your edit on the new text.",
             json!({"entity": ent, "id": id, "data": data}), &["entity", "id", "data"], false, false),
         tool("delete_record", &format!("Permanently delete a record. Ask the user to confirm first, then pass confirm=true.{}", fed_note),
             json!({"entity": ent, "id": id, "confirm": {"type": "boolean"}, "version":{"type":"integer"}}), &["entity", "id", "confirm"], false, true),
@@ -511,6 +513,15 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
             }
             let tail = if section.is_empty() { String::new() } else { format!("/{}", crate::path_encode(&section)) };
             ("GET", format!("/api/v1/records/{}/{}/related{}?{}", seg("entity")?, seg("id")?, tail, q.join("&")), String::new())
+        }
+        "record_history" => {
+            let mut q = vec![];
+            for k in ["limit", "offset", "version"] {
+                if let Some(v) = a.get(k).and_then(|v| v.as_i64()) {
+                    q.push(format!("{}={}", k, v));
+                }
+            }
+            ("GET", format!("/api/v1/records/{}/{}/history?{}", seg("entity")?, seg("id")?, q.join("&")), String::new())
         }
         "start_from" => {
             let name = s("name");
