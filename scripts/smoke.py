@@ -623,6 +623,30 @@ c, r = dj("GET", "/api/v1/webhooks/deliveries"); check("webhook: the delivery is
 bad = os.path.join(dev_dir, "bad-hook.yaml"); open(bad, "w").write(HOOKS.replace("http://127.0.0.1", "http://example.com"))
 r = cli("validate", bad); check("webhook: only https (or local http) addresses", r.returncode == 1 and "https://" in r.stderr, r.stderr)
 _hsrv.shutdown()
+
+# --- record history: an entity with history: true keeps what each save changed
+HIST = """basewright: 1
+app: { name: notes, title: Notes }
+entities:
+  Note:
+    history: true
+    fields:
+      title: { type: text, required: true }
+      body: { type: text, format: markdown }
+  Tag:
+    fields:
+      name: { type: text }
+"""
+open(DEVC, "w").write(HIST)
+c, hn = dj("POST", "/api/v1/records/Note", {"title": "First", "body": "One."})
+c, r = dj("PATCH", f"/api/v1/records/Note/{hn['id']}", {"body": "One. Two.", "version": hn["version"]})
+c, r = dj("PATCH", f"/api/v1/records/Note/{hn['id']}", {"body": "stale", "version": hn["version"]}); check("history: a stale version is refused", c == 409, str(r))
+c, h = dj("GET", f"/api/v1/records/Note/{hn['id']}/history")
+check("history: each save's changes, newest first", c == 200 and h["total"] == 2 and h["items"][0]["changes"]["body"] == {"from": "One.", "to": "One. Two."}, str(h))
+c, tg = dj("POST", "/api/v1/records/Tag", {"name": "x"}); c, h = dj("GET", f"/api/v1/records/Tag/{tg['id']}/history")
+check("history: off unless the entity asks", c == 200 and h["enabled"] is False and h["items"] == [], str(h))
+bad = os.path.join(dev_dir, "bad-history.yaml"); open(bad, "w").write(HIST.replace("history: true", "history: maybe"))
+r = cli("validate", bad); check("history: must be true or left out", r.returncode == 1 and "Note.history" in r.stderr, r.stderr)
 # --- slugs: code: with style: slug makes a web address part from the title
 SLUG = """basewright: 1
 app: { name: blog, title: Blog }

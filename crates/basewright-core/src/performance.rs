@@ -246,7 +246,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
         let ent = args.and_then(|a| a["entity"].as_str()).filter(|n| entity(n));
         return match name {
             "performance_status" => None,
-            "workspace_html_document" | "open_workspace" | "summarize" | "list_records" | "related" | "start_from" | "get_record" | "create_record" | "update_record"
+            "workspace_html_document" | "open_workspace" | "summarize" | "list_records" | "related" | "record_history" | "start_from" | "get_record" | "create_record" | "update_record"
             | "delete_record" | "preview_merge" | "merge_records" | "list_documents" | "preview_email"
             | "get_document" | "get_document_data" | "explain_record" | "connector_sends" | "connector_settings"
             | "connector_sync_now" | "connector_reread" | "my_pending_approvals" | "list_files" => Some(match ent {
@@ -294,7 +294,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
             let kind = match method { "GET" => "read", "PATCH" => "update", _ => "delete" };
             (format!("records/{ent}/:id"), kind, Some(*ent))
         }
-        ("GET", ["records", ent, _, part @ ("related" | "create_from" | "email")])
+        ("GET", ["records", ent, _, part @ ("related" | "history" | "create_from" | "email")])
         | ("POST", ["records", ent, _, part @ "merge"]) if entity(ent) => (format!("records/{ent}/:id/{part}"), "rest", Some(*ent)),
         ("GET", ["records", ent, _, part @ ("related" | "create_from"), _]) if entity(ent) => (format!("records/{ent}/:id/{part}/:id"), "rest", Some(*ent)),
         ("POST", ["exports", name]) if contract["exports"].get(name).is_some() => (format!("exports/{name}"), "export", None),

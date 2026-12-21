@@ -27,6 +27,7 @@ mod fill_from;
 mod filter_by;
 pub mod filelist;
 pub mod guides;
+pub mod history;
 pub mod guarantees;
 pub mod http;
 mod i18n;
@@ -286,6 +287,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
         let _ = db.execute("ALTER TABLE _audit ADD COLUMN surface TEXT", params![]);
     }
     ddl.push_str(files::DDL);
+    ddl.push_str(history::DDL);
     ddl.push_str(uploadlink::DDL);
     ddl.push_str(connectors::DDL);
     ddl.push_str(connectors::sending::DDL);
@@ -1863,6 +1865,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                 )
                 .map_err(dberr)?;
                 audit(db, ent, &id, "create");
+                history::record(db, ent, edef, &id, 1, None, &data)?;
             }
             Some((_, cur)) => {
                 // carry over values of fields the contract no longer declares
@@ -1874,6 +1877,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                         }
                     }
                 }
+                history::record(db, ent, edef, &id, cur["version"].as_i64().unwrap_or(0) + 1, Some(cur), &data)?;
                 let mut sql = format!("UPDATE \"{}\" SET data = ?1, version = version + 1, updated_at = ?2 WHERE id = ?3", ent);
                 let mut args = params![Value::Object(data).to_string(), at, id];
                 let check_version = template_writes || edef.get("send").is_some() || edef.get("no_overlap").is_some() || users::suspension::enabled(edef);
@@ -2189,6 +2193,7 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                         db.execute("DELETE FROM _suspension_links WHERE entity = ?1 AND record_id = ?2", params![ent, id]).map_err(dberr)?;
                     }
                     audit(db, ent, id, "delete");
+                    history::forget(db, ent, id);
                     automations::clock::on_delete(db, ent, id);
                     files::detach_record(db, ent, id);
                     push::on_delete(db, ent, id)?;
@@ -2560,6 +2565,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         // ---- merging two records into one: preview, then confirm (merge.rs)
         ("POST", ["records", ent, id, "merge"]) if !setup => { need(actor, Scope::Use)?; merge::run(&app.db, &app.contract, actor, ent, id, body) }
         // ---- related records on a record's page (related.rs)
+        ("GET", ["records", ent, id, "history"]) if !setup => { need(actor, Scope::Use)?; Ok((200, history::list(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
         ("GET", ["records", ent, id, "related"]) if !setup => { need(actor, Scope::Use)?; Ok((200, related::run_all(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
         ("GET", ["records", ent, id, "create_from"]) if !setup => { need(actor, Scope::Use)?; Ok((200, create_from::run_all(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "create_from", name]) if !setup => { need(actor, Scope::Use)?; Ok((200, create_from::run_one(&app.db, &app.contract, actor, ent, id, name)?)) }
