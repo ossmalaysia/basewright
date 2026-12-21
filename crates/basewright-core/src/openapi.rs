@@ -14,6 +14,7 @@ fn field_schema(f: &Value) -> Value {
         "enum" => json!({"type": "string", "enum": f.get("values").cloned().unwrap_or(json!([]))}),
         "user" => json!({"type": "string", "description": "user name of an account; `default: current_user` fills in the caller"}),
         "ref" => json!({"type": "string", "description": format!("id of a {} record", f.get("entity").and_then(|e| e.as_str()).unwrap_or("?"))}),
+        "refs" => json!({"type": "array", "items": {"type": "string"}, "description": format!("ids of {} records", f.get("entity").and_then(|e| e.as_str()).unwrap_or("?"))}),
         "file" => {
             let one = json!({"type": "string", "description": "id returned by POST /api/v1/files; sending back an existing value object unchanged keeps it; null clears it"});
             if multiple(f) { json!({"type": "array", "items": one}) } else { one }

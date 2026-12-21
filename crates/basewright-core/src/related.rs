@@ -165,7 +165,7 @@ fn check_source(c: &Value, ename: &str, at: &str, sec: &Value) -> Vec<String> {
     };
     let via = sec["via"].as_str().unwrap_or("");
     let v = &child["fields"][via];
-    if v["type"] != "ref" || v["entity"] != ename {
+    if !(v["type"] == "ref" || v["type"] == "refs") || v["entity"] != ename {
         errs.push(format!("{at}.via: must be a ref field of {child_name} that points to {ename}; `{via}` is not"));
     } else if LIST_WORDS.contains(&via) {
         errs.push(format!("{at}.via: a link named `{via}` cannot be listed by (it is a word of the list's query: {}); rename the field", LIST_WORDS.join(", ")));

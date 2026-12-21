@@ -597,6 +597,7 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .html-source{margin:0;padding:var(--space-2);max-height:24rem;overflow:auto;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm);background:var(--color-surface-sunken);font:var(--text-sm)/var(--leading-relaxed) var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .html-preview-label{color:var(--color-text-muted);font-size:var(--text-sm)}.field-grid>.field:has(.html-editor){grid-column:1/-1}
 .md-view,.md-editor{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0}.md-view>.segmented,.md-editor>.segmented{justify-self:start}
+.refs-control{display:grid;gap:var(--space-2)}.refs-add{min-width:0}.refs-chips{display:flex;flex-wrap:wrap;gap:var(--space-1)}.refs-chips:empty{display:none}.refs-chip{display:inline-flex;align-items:center;gap:var(--space-1);padding:0 0 0 var(--space-2);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-full);background:var(--color-surface-sunken)}
 .field-grid>.field:has(.md-editor){grid-column:1/-1;min-width:0}.md-editor .textarea-code{height:var(--size-markdown-editor);max-width:none}
 .md-head{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center}.md-toolbar{display:flex;flex-wrap:wrap;gap:var(--space-1)}.md-panes{display:grid;gap:var(--space-3)}.md-editor[data-mode=split] .md-panes{grid-template-columns:1fr 1fr}.md-editor[data-mode=split] .md-preview,.md-editor[data-mode=preview] .md-preview{max-height:var(--size-markdown-editor);overflow:auto;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm);padding:var(--space-3)}.md-editor[data-mode=preview] .md-preview{max-height:none}.md img{max-width:100%;height:auto}
 @media (max-width:768px){.md-editor[data-mode=split] .md-panes{grid-template-columns:1fr}}
@@ -2146,6 +2147,7 @@ function fmt(c,v,ent){ent=ent||cur;if(v==null)return'';if(typeof v==='boolean')r
    return v.toLocaleString(locale,{maximumFractionDigits:4,useGrouping:year?false:undefined})
   }
   if(f&&f.type==='ref')return lab(f.entity,v)
+  if(f&&f.type==='refs'&&Array.isArray(v))return v.map(x=>lab(f.entity,x)).join(', ')
   if(f&&f.type==='user')return empAccountLabel(String(v))
   if(f&&f.type==='file')return[].concat(v).map(x=>x.name).join(', ')}
  return typeof v==='object'?JSON.stringify(v):String(v)}
@@ -2590,7 +2592,7 @@ function editGrid(ent,items,href,sp){
  const keys=cols().filter(k=>{
   const f=e.fields[k];
   return f&&!f.readonly&&!f.read_only&&!f.numbering&&!f.computed&&!managed.has(k)&&!f.filter_by&&
-   !['user','file','ref'].includes(f.type)&&!['markdown','html'].includes(f.format)&&(!e.form||e.form.includes(k));
+   !['user','file','ref','refs'].includes(f.type)&&!['markdown','html'].includes(f.format)&&(!e.form||e.form.includes(k));
  });
  const editable=x=>!lc||!((lc.lock_states||[]).includes(x[lc.field])||lc.lock_terminal&&(lc.terminal||[]).includes(x[lc.field]));
  const label=x=>cardOf(sp,x).t;
@@ -5794,6 +5796,18 @@ function fileInput(k,f,v,fl,inline){
  const control=ui.fileInput({multiple:!!f.multiple,accept:(f.accept||[]).map(a=>a.includes('/')?a:/^(image|audio|video|text)$/.test(a)?a+'/*':'.'+a.replace(/^\./,'')).join(','),maxMb:f.max_mb,files,focusOnRemove:inline,onChange:files=>{fl[k]={files,changed:true,add:control.add,accept:f.accept};control.input.dispatchEvent(new Event('input',{bubbles:true}))}});
  fl[k].add=control.add;fl[k].accept=f.accept;
  return{i:control.input,control}}
+// A `refs` field: the chosen records as removable chips, and a search to add one more (up to `max`).
+function refsInput(f,v,inline){
+ const holder=ui.el('input','',[],{type:'hidden'});holder.refs=Array.isArray(v)?[...v]:[];
+ const chips=ui.el('div','refs-chips',[],{role:'list'}),slot=ui.el('div','refs-add'),el=ui.el('div','refs-control',[chips,slot]);
+ const max=f.max||50,changed=()=>holder.dispatchEvent(new Event('input',{bubbles:true}));
+ const paint=()=>{chips.replaceChildren(...holder.refs.map(id=>{const name=lab(f.entity,id);
+   return ui.el('span','refs-chip',[ui.el('span','',name),ui.iconButton({icon:'close',label:'Remove '+name,onClick:()=>{holder.refs=holder.refs.filter(x=>x!==id);paint();changed()}})],{role:'listitem'})}));
+  const picker=ui.refPicker({entity:f.entity,value:'',searchable:true,browseAll:true,inline:true,placeholder:holder.refs.length>=max?'Up to '+max:'Add '+(meta.entities[f.entity]?.title||f.entity).toLowerCase(),
+   disabled:holder.refs.length>=max,onChange:id=>{if(id&&!holder.refs.includes(id)&&holder.refs.length<max){holder.refs.push(id);paint();changed();slot.querySelector('input')?.focus()}}});
+  slot.replaceChildren(picker.el)};
+ paint();if(holder.refs.some(id=>lab(f.entity,id)===id))refList(f.entity).then(paint).catch(()=>{});
+ el.append(holder);return{i:holder,control:{el,control:slot}}}
 function fieldInput(k,f,v,rec,lc,fl,{inline=false,long=false,inLabel=false,recordValue=key=>rec?.[key]}={}){const val=v==null?'':v,wrap=control=>({i:control.control||control,control});
  switch(f.type){
   case'enum':return wrap(ui.select({blank:!f.required||!f.default,options:stageValues(f,k,v,rec,lc).map(o=>[o,humanEnum(o)]),value:val}));
@@ -5804,6 +5818,7 @@ function fieldInput(k,f,v,rec,lc,fl,{inline=false,long=false,inLabel=false,recor
   case'user':{const chosen=v==null||(!rec&&v==='current_user')?(f.default==='current_user'&&!rec?me.actor:''):v;const options=people?people.map(n=>[n,empAccountLabel(n)]):[];if(chosen&&!options.some(o=>o[0]===chosen))options.unshift([chosen,empAccountLabel(chosen)]);const control=ui.select({blank:true,options,value:chosen});lazyOptions(control.control,async()=>{await peopleList();return people.map(n=>[n,empAccountLabel(n)])});return wrap(control)};
   case'bool':return wrap(ui.checkbox({label:inline?'':f.title||f.label||k,checked:!!v}));
   case'file':return fileInput(k,f,v,fl,inline);
+  case'refs':return refsInput(f,v,inline);
   // `default: today` / `now` on a new record: the current date or time, which the person may change
   case'date':return wrap(ui.input({type:'date',value:!rec&&v==='today'?calToday(meta.app?.timezone,Date.now()):v||''}));
   case'datetime':{const t=!rec&&v==='now'?new Date().toISOString():v;return wrap(ui.input({type:'datetime-local',step:t&&new Date(t).getSeconds()?1:60,value:localDT(t)}))}
@@ -5814,7 +5829,7 @@ function fieldInput(k,f,v,rec,lc,fl,{inline=false,long=false,inLabel=false,recor
    if(f.type==='text'&&f.input==='barcode')return scanInput(val,inline);
    return wrap(ui.input({type:{email:'email',phone:'tel',url:'url'}[f.type]||'text',value:val,placeholder:{email:'name@example.com',phone:'+60 12-345 6789',url:'https://'}[f.type]||''}))}}
 // What the form sends for one field: undefined leaves it out of a new record.
-function readValue(f,i,rec){if(f.type==='bool'){return i.checked}if(i.value===''){return rec?null:undefined}
+function readValue(f,i,rec){if(f.type==='bool'){return i.checked}if(f.type==='refs'){return i.refs.length?[...i.refs]:rec?[]:undefined}if(i.value===''){return rec?null:undefined}
  if(f.type==='number'||f.type==='money'){return Number(i.value)}
  if(f.type==='datetime'){const d=new Date(i.value);return Number.isNaN(d.getTime())?i.value:d.toISOString()}
  return i.value}
@@ -5845,6 +5860,7 @@ function readVal(ent,k,f,v,live=false,inLabel=false){const s=fmt(k,v,ent);
  if(inLabel&&(f.type==='text'||f.type==='user'))return $('span',0,s);
  if(f.type==='user')return userVal(s,v);
  if(f.type==='ref'&&meta.entities[f.entity])return ui.link({href:'#/'+f.entity+'/'+encodeURIComponent(v),label:s});
+ if(f.type==='refs'&&Array.isArray(v)){const d=$('span','refs-view');v.forEach((x,n)=>{if(n)d.append(', ');d.append(meta.entities[f.entity]?ui.link({href:'#/'+f.entity+'/'+encodeURIComponent(x),label:lab(f.entity,x)}):lab(f.entity,x))});return d}
  if(f.format==='html'&&s)return htmlView(s,f.title||f.label||k);
  if(f.format==='markdown'&&s)return live?mdRender(mdParse(s)):markdownView(s,f.title||f.label||k);
  const href={url:/^https?:\/\//.test(s)?s:'',email:'mailto:'+s,phone:'tel:'+s.replace(/[^+\d]/g,'')}[f.type];
@@ -6259,6 +6275,7 @@ function queuedEmailNotice(header,record,normalChip){
  return {note,paint};
 }
 function sameFormValue(f,a,b){
+ if(f.type==='refs')return JSON.stringify(a||[])===JSON.stringify(b||[]);
  if(f.type!=='file')return Object.is(a,b);
  const list=v=>v==null?[]:[v].flat(),x=list(a),y=list(b);
  return x.length===y.length&&x.every((file,i)=>file===y[i]||file.id!=null&&file.id===y[i].id);
