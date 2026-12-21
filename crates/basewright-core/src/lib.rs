@@ -41,6 +41,7 @@ pub mod webhooks;
 pub mod lookups;
 pub mod move_creates;
 pub mod mcp;
+pub mod order;
 pub mod merge;
 pub mod merge3;
 pub mod numbering;
@@ -1690,6 +1691,8 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
             // an empty `code:` field gets the first free code made from its name
             let mut input = input.clone();
             codes::fill(db, ent, edef, &mut input)?;
+            // a hand-set order (`order:`): a new record with no position goes last
+            order::fill(db, ent, edef, &mut input)?;
             validated = input_with_defaults(edef, &input, None)?;
             if fill_from::applies(edef, &validated) {
                 validate_values(edef, &mut validated, false)?;
@@ -2563,6 +2566,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("GET", ["meta"]) if setup => Ok((200, json!({"setup": true, "entities": {}}))),
         ("GET", ["records", ent, id, "email"]) => Ok((200, connectors::sending::preview::get(app, actor, ent, id)?)),
         // ---- merging two records into one: preview, then confirm (merge.rs)
+        // ---- moving a record in a hand-set order (order.rs)
+        ("POST", ["records", ent, id, "move"]) if !setup => { need(actor, Scope::Use)?; order::move_record(&app.db, &app.contract, actor, ent, id, body) }
         ("POST", ["records", ent, id, "merge"]) if !setup => { need(actor, Scope::Use)?; merge::run(&app.db, &app.contract, actor, ent, id, body) }
         // ---- related records on a record's page (related.rs)
         ("GET", ["records", ent, id, "history"]) if !setup => { need(actor, Scope::Use)?; Ok((200, history::list(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }

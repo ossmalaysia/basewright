@@ -370,6 +370,14 @@ entities:
   holds on the Files page (`file_kind: kind` on a Document with kinds RFP,
   PO, OTHER). Without it, a record's files show under the entity's title
   (Mail, Quotation). See Files.
+- **Hand-set order** (`order: { field: position, within: parent }` on the
+  entity, optional, e.g. wiki pages under each parent): `position` is a stored
+  `number` field, `within` an optional `ref`; add `sort: position` so lists
+  follow it. A new record goes last among its siblings. Move one with
+  `POST /api/v1/records/{Entity}/{id}/move` and `{"to": "up"|"down"|"first"|"last"}`,
+  `{"before": id}` or `{"after": id}`; it is an ordinary update of the position
+  (siblings are renumbered 10, 20, 30 when there is no gap). An agent can also
+  just update `position`. The record page shows Move up and Move down.
 - **Record history** (`history: true` on the entity, optional): every save
   of such a record keeps what it changed, field by field, with the version,
   time, who and through which surface (screen, api, mcp, automation). Read it

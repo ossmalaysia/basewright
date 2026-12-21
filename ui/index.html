@@ -6525,6 +6525,11 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   const defaults=Object.fromEntries(editKeys.filter(k=>!lockedField(k,fields[k])&&!fields[k].unique&&!fields[k].code&&!mvin.has(k)&&!['file','user'].includes(fields[k].type)&&!fields[k].secret).map(k=>[k,rec[k]]));
   dirty=false;history.replaceState(null,'','#/'+ent+'/new');lastHash=location.hash;liveScreen([ent]);await form(null,ent,null,null,{defaults});
  }}));
+ // a hand-set order (`order:` in the contract): move this record among its siblings
+ if(live&&E.order&&canEdit&&!fin&&!held)for(const [label,to] of [['Move up','up'],['Move down','down']])tools.push(ui.button({label,onClick:async()=>{
+  if(writing||!await leaveOk())return;
+  try{const r=await api('POST',recordPath(ent,rec.id)+'/move',{to});dirty=false;await openRecord(ent,rec.id,true);ui.toast(name+' · '+(r.position+1)+' / '+r.siblings)}catch(e){ui.toast(e.message,{tone:'danger'})}
+ }}));
  if(delOK&&!view){const b=ui.button({label:'Delete',kind:'danger-secondary'});b.onclick=()=>ui.busy(b,delFn);destructive.push(b)}
  if(live){
   header.classList.add('record-header');
