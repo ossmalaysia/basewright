@@ -121,9 +121,11 @@ check("login gives a session", st == 200 and "basewright_session=" in hd.get("se
 
 # --- setup mode: gallery, start from EMPTY workspace
 c, r = http("GET", "/api/v1/meta"); check("setup mode", c == 200 and r.get("setup") is True)
-c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"accounting", "crm", "distribution", "empty", "hr", "wms"})
+c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"accounting", "cms", "crm", "distribution", "empty", "hr", "wms"})
 check("distribution combines order, stock and ledger workflows", any(t["id"] == "distribution" and {"SalesOrder", "Delivery", "PurchaseOrder", "Item", "Posting"} <= set(t["entities"]) for t in r["items"]), str(r))
 check("the HR template is offered", any(t["id"] == "hr" and t["title"] == "Human Resources" and len(t["entities"]) == 8 for t in r["items"]), str(r))
+check("the CMS template is offered", any(t["id"] == "cms" and t["title"] == "Company website" and len(t["entities"]) == 13 for t in r["items"]), str(r))
+c, picture = http("GET", "/assets/template-cms.jpg"); check("CMS gallery image served", c == 200 and picture[:2] == bytes([255, 216]))
 c, picture = http("GET", "/assets/template-hr.jpg"); check("HR gallery image served", c == 200 and picture[:2] == bytes([255, 216]))
 check("the warehouse template is offered", any(t["id"] == "wms" and t["title"] == "Warehouse" and len(t["entities"]) == 18 for t in r["items"]), str(r))
 check("the accounting template is offered", any(t["id"] == "accounting" and t["title"] == "Accounting" and len(t["entities"]) == 22 for t in r["items"]), str(r))
@@ -579,6 +581,23 @@ c, r = dj("PATCH", f"/api/v1/records/Move/{m1['id']}", {"qty": 8}); c, r = dj("G
 c, r = dj("DELETE", f"/api/v1/records/Move/{m1['id']}"); c, r = dj("GET", KB); check("kept total: follows a deleted child", r["on_hand"] == 0 and r["moves"] == 0, str(r))
 bad = os.path.join(dev_dir, "bad-kept.yaml"); open(bad, "w").write(KEPT.replace("op: count, store: true", "op: max, field: qty, store: true"))
 r = cli("validate", bad); check("kept total: only sum and count can be kept", r.returncode == 1 and "can be kept" in r.stderr, r.stderr)
+# --- slugs: code: with style: slug makes a web address part from the title
+SLUG = """basewright: 1
+app: { name: blog, title: Blog }
+entities:
+  Post:
+    fields:
+      title: { type: text, required: true }
+      slug: { type: text, unique: true, code: { from: title, style: slug, length: 40, drop: [a, the] } }
+"""
+open(DEVC, "w").write(SLUG)
+c, p1 = dj("POST", "/api/v1/records/Post", {"title": "The Five Plain-English Rules!"})
+c, p2 = dj("POST", "/api/v1/records/Post", {"title": "Five plain English rules"})
+check("slug: made from the title, lowercase words joined by hyphens", p1.get("slug") == "five-plain-english-rules", str(p1))
+check("slug: a taken slug gets -2", p2.get("slug") == "five-plain-english-rules-2", str(p2))
+c, p3 = dj("POST", "/api/v1/records/Post", {"title": "Typed", "slug": "my-own-slug"}); check("slug: a typed slug is kept", p3.get("slug") == "my-own-slug", str(p3))
+bad = os.path.join(dev_dir, "bad-slug.yaml"); open(bad, "w").write(SLUG.replace("style: slug", "style: kebab"))
+r = cli("validate", bad); check("slug: only code or slug styles", r.returncode == 1 and "style" in r.stderr, r.stderr)
 # --- locked stages: an issued record takes its moves and nothing else
 LOCKS = """basewright: 1
 app: { name: billing, title: Billing }

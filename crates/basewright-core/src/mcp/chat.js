@@ -16,7 +16,7 @@ const chat = (() => {
       {q:text,filters:{type:'object',additionalProperties:{type:['string','number','boolean']}},layout}),
     tool('select_record','Open one permitted record in this workspace.',{entity,id:text},['id']),
     tool('refresh','Reload this screen with current data.'),
-    tool('prefill_form','Stage editable fields on the open new or existing record for human review. Never saves. Use get_selection for field names.',
+    tool('prefill_form','Stage editable fields on the open new or existing record for human review. Never saves. Use get_selection for field names. Markdown fields take the whole new text; the person sees a diff and keeps or undoes each change.',
       {values:{type:'object',minProperties:1,additionalProperties:{type:['string','number','boolean']}}},['values'])
   ];
   const fail = message => {throw Error(message)};
@@ -25,6 +25,7 @@ const chat = (() => {
   const validId = id => typeof id==='string' && id.trim() && !['new','.','..'].includes(id) && !/[/?#\\\s]/.test(id);
   const scalarTypes = ['text','email','url','phone','number','money','enum','date','bool'];
   const safe = f => f && !f.secret && f.type!=='file' && f.type!=='password' && !f.sensitive;
+  const markdown = f => f?.type==='text' && f.format==='markdown';
   let sharing=false, lastContext='', timer, running=false;
   // State is attached to the current Thin UI screen. Navigation invalidates it.
   function current(){
@@ -74,7 +75,7 @@ const chat = (() => {
   function form(p,ent,rec,options){
     const editable=options.editable.filter(k=>{
       const f=meta.entities[ent].fields[k];
-      return safe(f)&&scalarTypes.includes(f.type)&&!f.from&&!f.format&&!f.computed&&!f.numbering;
+      return safe(f)&&scalarTypes.includes(f.type)&&!f.from&&(!f.format||markdown(f))&&!f.computed&&!f.numbering;
     });
     p.chat={kind:rec?'record':'new',entity:ent,id:rec?.id,rec,...options,editable};
     changed();
@@ -88,14 +89,72 @@ const chat = (() => {
       const f=fdef(state.entity,k);
       if(f.type==='bool'?typeof v!=='boolean':['money','number'].includes(f.type)?!Number.isFinite(v):typeof v!=='string')
         fail('Invalid field type.');
-      if(typeof v==='string'&&(v.length>16000||v.includes('\0')||f.max&&v.length>f.max))fail('Invalid field length.');
+      if(typeof v==='string'&&(v.length>(markdown(f)?60000:16000)||v.includes('\0')||f.max&&v.length>f.max))fail('Invalid field length.');
       if(f.type==='enum'&&!f.values.includes(v))fail('Unknown choice.');
       if(f.type==='date'&&(!/^\d{4}-\d\d-\d\d$/.test(v)||!Number.isFinite(Date.parse(v))||
         new Date(v).toISOString().slice(0,10)!==v))fail('Invalid date.');
     }
+    // what each markdown field held before, so the person can compare and undo
+    const before=entries.filter(([k])=>markdown(fdef(state.entity,k))).map(([k,v])=>[k,state.value?.(k)??state.rec?.[k]??'',v])
+      .filter(([,old,v])=>old!==v);
     state.prefill(entries);
-    ui.toast(uiText('Review changes before saving'));
-    return {...snapshot(),saved:false};
+    if(before.some(([,old])=>old))review(state,before);else ui.toast(uiText('Review changes before saving'));
+    return {...snapshot(),saved:false,review:before.length?'diff':'form'};
+  }
+  // Line diff (longest common subsequence). Very long texts fall back to before and after.
+  function diffLines(a,b){
+    const x=a.split('\n'),y=b.split('\n');
+    if(x.length*y.length>1500000)return [...x.map(t=>['-',t]),...y.map(t=>['+',t])];
+    const n=x.length,m=y.length,w=m+1,len=new Uint32Array((n+1)*w);
+    for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)len[i*w+j]=x[i]===y[j]?len[(i+1)*w+j+1]+1:Math.max(len[(i+1)*w+j],len[i*w+j+1]);
+    const out=[];let i=0,j=0;
+    while(i<n&&j<m){
+      if(x[i]===y[j]){out.push([' ',x[i]]);i++;j++}
+      else if(len[(i+1)*w+j]>=len[i*w+j+1])out.push(['-',x[i++]]);
+      else out.push(['+',y[j++]]);
+    }
+    while(i<n)out.push(['-',x[i++]]);
+    while(j<m)out.push(['+',y[j++]]);
+    return out;
+  }
+  // Unchanged runs longer than six lines are folded to their first and last two.
+  function diffView(old,next){
+    const rows=diffLines(old,next),pre=ui.el('pre','ai-diff',[],{tabindex:'0'});
+    let added=0,removed=0;
+    for(let k=0;k<rows.length;k++){
+      const [sign,t]=rows[k];
+      if(sign===' '){
+        let end=k;while(end<rows.length&&rows[end][0]===' ')end++;
+        if(end-k>6){
+          for(const r of rows.slice(k,k+2))pre.append(ui.el('span','diff-same','  '+r[1]+'\n'));
+          pre.append(ui.el('span','diff-fold','  … '+uiText('{n} unchanged lines').replace('{n}',end-k-4)+'\n'));
+          for(const r of rows.slice(end-2,end))pre.append(ui.el('span','diff-same','  '+r[1]+'\n'));
+          k=end-1;continue;
+        }
+        pre.append(ui.el('span','diff-same','  '+t+'\n'));
+      }else{
+        if(sign==='+')added++;else removed++;
+        pre.append(ui.el('span',sign==='+'?'diff-add':'diff-del',sign+' '+t+'\n'));
+      }
+    }
+    pre.setAttribute('aria-label',uiText('{a} lines added, {r} removed').replace('{a}',added).replace('{r}',removed));
+    return {el:pre,added,removed};
+  }
+  // Suggested text is staged in the form already; here the person compares it and keeps or undoes each field.
+  function review(state,changes){
+    const body=ui.el('div','ai-panel');
+    body.append(ui.el('p','field-hint',uiText('Suggested changes are in the form, not saved. Undo any you do not want, then save the record.')));
+    for(const [k,old,next] of changes){
+      const d=diffView(old,next),status=ui.el('span','field-hint',[],{role:'status'});
+      const undo=ui.button({label:'Undo',size:'sm',kind:'ghost',onClick:()=>{
+        state.prefill([[k,old]]);undo.disabled=true;status.textContent=uiText('Undone');
+      }});
+      body.append(ui.el('section','ai-change',[
+        ui.el('div','ai-change-head',[ui.el('strong','',ftitle(state.entity,k)),
+          ui.chip({label:'+'+d.added+' / −'+d.removed,tone:'neutral'}),undo,status]),d.el]));
+    }
+    const done=ui.button({label:'Keep changes',kind:'primary',onClick:()=>dialog.close()});
+    const dialog=ui.dialog({id:'ai-review',initialFocus:done,title:uiText('Review suggested changes'),body,actions:[done],size:'lg'});
   }
   function validate(name,args){
     const schema=tools.find(t=>t.name===name)?.inputSchema;
@@ -176,8 +235,15 @@ const chat = (() => {
     'Analyse':'Analyse the supplied rows. Identify patterns and explain important differences.',
     'Find anomalies':'Flag possible anomalies in the supplied rows and explain what to check.',
     'Compare':'Compare the supplied rows side by side and highlight meaningful differences.',
-    'Ask a question':''
+    'Ask a question':'',
+    'Improve writing':'Improve the writing of the text fields of this record: clearer, shorter sentences, same meaning and facts.',
+    'Shorten':'Shorten the text fields of this record by about a third without losing facts.',
+    'Plain language check':'Check the text fields of this record for plain language: long sentences, passive voice, jargon. Fix what you find.',
+    'Write SEO fields':'Write a search title and meta description for this record from its text, within the field limits.'
   };
+  // Content actions stage new text in the open form; the person reviews a diff and saves.
+  const edits = {'Improve writing':1,'Shorten':1,'Plain language check':1,'Write SEO fields':1,
+    how:'Read the full record with get_record, then stage the new text with the prefill_form app tool so I can review the changes. Do not save or update the record yourself.'};
   const clean = value => String(value).replace(/[\p{Cf}\p{Cc}]/gu,' ').replace(/\s+/gu,' ').trim();
   function line(label,value){
     return clean(label).slice(0,100)+': '+clean(value);
@@ -241,7 +307,8 @@ const chat = (() => {
     const cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>dialog.close()});
     actions.push(cancel);
     if(caps.message?.text){
-      const keys=single?['Summarise','Explain','Next steps','Draft email']:
+      const texts=single&&!quick?(state.editable||[]).filter(k=>markdown(fdef(state.entity,k))):[];
+      const keys=texts.length?['Improve writing','Shorten','Plain language check','Write SEO fields','Summarise','Explain']:single?['Summarise','Explain','Next steps','Draft email']:
         lines.length?['Summarise','Analyse','Find anomalies',...(lines.length>1?['Compare']:[])]:['Next steps'];
       keys.push('Ask a question');
       const choices=ui.el('div','ai-choices',[],{role:'group','aria-label':uiText('AI actions')});
@@ -263,7 +330,9 @@ const chat = (() => {
       input.addEventListener('input',check);context.addEventListener('input',check);
       function choose(key){
         for(const [i,b] of [...choices.children].entries())b.setAttribute('aria-pressed',String(keys[i]===key));
-        picker.control.value=key;input.value=uiText(prompts[key]);check();
+        picker.control.value=key;
+        const where=single?' ('+uiText('{e} {id}, fields: {f}').replace('{e}',state.entity).replace('{id}',single.id).replace('{f}',texts.join(', '))+')':'';
+        input.value=uiText(prompts[key])+(texts.length&&Object.hasOwn(edits,key)?where+' '+uiText(edits.how):'');check();
         if(!input.value)input.focus();
       }
       for(const key of keys)choices.append(ui.button({label:key,size:'sm',onClick:()=>choose(key)}));

@@ -1191,7 +1191,7 @@ const ICONS={
  'sort-asc':'M12 3l6 6h-5v12h-2V9H6z','sort-desc':'M11 3h2v12h5l-6 6-6-6h5z',collapse:'M2 3h2v18H2zm14 1 2 2-6 6 6 6-2 2-8-8z',expand:'M2 3h2v18H2zm8 1 8 8-8 8-2-2 6-6-6-6z',file:'M4 2h10l6 6v14H4zm10 2v6h4V9zM7 13v2h10v-2zm0 4v2h10v-2z',user:'M12 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM3 22v-3a9 6 0 0 1 18 0v3z','arrow-right':'M13 3l9 9-9 9-2-2 6-6H2v-2h15l-6-6z'
 };
 // built-in templates with a card image (ui/assets/template-<id>.jpg)
-const TEMPLATE_IMAGES=['accounting','crm','distribution','hr','wms'];
+const TEMPLATE_IMAGES=['accounting','cms','crm','distribution','hr','wms'];
 const NEG=/^(decline|reject|withdraw|cancel|delete|discard|void|abandon|lose|lost|remove|expire|fail|refuse|deny)/i;
 let uiId=0;
 const overlays=[],inertBefore=new Map();
@@ -6384,10 +6384,12 @@ function recordFields(ent,rec,{fixed,keys,computed,sections,sources,labelKeys,ed
   for(const [k,v] of values){
    const item=fields.get(k);
    if(!sameFormValue(item.f,rec[k],v)){drafts.set(k,v);paint(k);if(item.group.tagName==='DETAILS')item.group.open=true}
+   else if(drafts.delete(k))paint(k); // back to the saved value: an undo
   }
   onChange();
  }
- return{el,main,open,discard,changedValues,updateLayout,prefill,keep:()=>close(!active?.phone),editing:()=>!!(active||sheet),sheetOpen:()=>!!sheet};
+ const current=k=>drafts.has(k)?drafts.get(k):rec[k];
+ return{el,main,open,discard,changedValues,updateLayout,prefill,value:current,keep:()=>close(!active?.phone),editing:()=>!!(active||sheet),sheetOpen:()=>!!sheet};
 }
 async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=opts||{};const E=meta.entities[ent],fields=E.fields,lc=E.lifecycle,cando=E.can||{create:true,update:true,delete:true};
  // a record opens on its own page; a header's line (`back`) opens over its header
@@ -6617,6 +6619,11 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
    sources,visible:[...editKeys.filter(k=>!onlyIn(k)),...order(comp,true)],
    editable:editKeys.filter(k=>canSave&&!lockedField(k,fields[k])&&!mvin.has(k)&&!sources.has(k)&&(live||enabled(k))),
    busy:()=>writing||!!liveFields?.editing()||!fm.isConnected,
+   value(k){
+    if(live)return liveFields.value(k);
+    const [input,f]=inp[k]||[];
+    return input?(f.type==='bool'?input.checked:input.value):rec?.[k];
+   },
    prefill(values){
     if(live)return liveFields.prefill(values);
     for(const [k,v] of values){
