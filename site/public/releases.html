@@ -89,8 +89,24 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
+    <section class="release" id="v0.0.24">
+      <h2><a href="#v0.0.24">0.0.24</a> <span class="meta">21 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">Websites built on Basewright get public forms, draft previews, tags and related links, scaled images, a hand-ordered wiki with word search, and a richer Markdown editor.</p>
+      <ul>
+        <li><b>Public forms</b>: declare a form under top-level <code>forms:</code> and a website can post entries to <code>POST /forms/{name}</code> from the visitor's browser with no key. Only the listed fields are taken, entries are limited per address, a honeypot field drops bots, Cloudflare Turnstile is optional, and only the listed site origins are accepted.</li>
+        <li><b>Markdown editor</b>: Markdown fields get a toolbar, a side-by-side preview and <b>Insert image</b>. Add <code>images:</code> to a Markdown field to upload pictures into the text.</li>
+        <li><b>Draft previews</b>: <code>preview:</code> on an entity adds <b>Preview on site</b>, a link valid for an hour that shows the draft on the real website before it is published.</li>
+        <li><b>Lists of links</b>: the <code>refs</code> field type holds several links to other records, for tags or related articles.</li>
+        <li><b>Scaled images</b>: <code>sizes:</code> on a public image field serves smaller copies at <code>/media/{id}?w=480</code>, made once and kept, so pages load faster on phones.</li>
+        <li><b>Hand-set order</b>: <code>order:</code> on an entity keeps records in the order people choose, with <b>Move up</b> and <b>Move down</b> on the record page and <code>POST /api/v1/records/{entity}/{id}/move</code>.</li>
+        <li><b>Word search</b>: <code>match=words</code> on <code>/api/v1/search</code> and the MCP tool <code>search_records</code> finds records holding every word in any order, Markdown text included, ranked with a quote around the match.</li>
+        <li>The website template now uses all of these: contact and event forms, tags, a hub wiki with search and ordering, draft previews and responsive images. The app guide served over MCP and the build skill describe each feature, so an AI agent can use them.</li>
+      </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.24">Downloads and checksums</a></p>
+    </section>
+
     <section class="release" id="v0.0.23">
-      <h2><a href="#v0.0.23">0.0.23</a> <span class="meta">21 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.23">0.0.23</a> <span class="meta">21 Dec 2026</span></h2>
       <p class="summary">A new website and wiki template shows Basewright as a headless CMS behind a Next.js site, with record history, slugs, public images, signed webhooks and AI-assisted editing in the MCP app.</p>
       <ul>
         <li><b>Website template</b>: <code>basewright init --template cms</code> starts a company website and wiki with articles, pages, sections, authors, redirects and a review-and-publish flow. <code>examples/cms-site</code> is a Next.js site that reads it.</li>
