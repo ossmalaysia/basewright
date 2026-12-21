@@ -28,7 +28,26 @@ export const testimonials = () => list<Testimonial>("Testimonial", { sort: "orde
 export const clients = () => list<Client>("Client", { sort: "order" });
 export const redirects = () => list<Redirect>("Redirect", {});
 
-/** Markdown from the CMS as HTML. Content is approved by the publisher before it is readable by the site key. */
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const safeUrl = (href: string) => /^(https?:|mailto:|\/|#)/i.test(href.trim()) ? href : "#";
+
+// Raw HTML in a body is shown as text, and links and images may only use web, mail or site addresses,
+// so a writer cannot put a script on the site (the same rule as the Basewright editor's preview).
+marked.use({
+  renderer: {
+    html: ({ text }) => escapeHtml(text),
+    link({ href, title, tokens }) {
+      const t = title ? ` title="${escapeHtml(title)}"` : "";
+      return `<a href="${escapeHtml(safeUrl(href))}"${t}>${this.parser.parseInline(tokens)}</a>`;
+    },
+    image({ href, title, text }) {
+      const t = title ? ` title="${escapeHtml(title)}"` : "";
+      return `<img src="${escapeHtml(safeUrl(href))}" alt="${escapeHtml(text)}"${t}>`;
+    },
+  },
+});
+
+/** Markdown from the CMS as HTML, with raw HTML escaped and unsafe links dropped. */
 export function md(text?: string | null): string {
   return text ? (marked.parse(text, { async: false }) as string) : "";
 }
