@@ -22,6 +22,13 @@ html[data-embedded] #main{position:relative;inset:auto;margin:0;min-height:0;min
 #bar .ask-ai::before{content:'✦';font-size:var(--text-lg)}
 .ai-panel,.ai-sharing{display:grid;gap:var(--space-3);min-width:0}
 .ai-panel>*{min-width:0}
+.ai-change{display:grid;gap:var(--space-2);min-width:0}
+.ai-change-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.ai-diff{margin:0;max-height:22rem;overflow:auto;padding:var(--space-2);border:1px solid var(--color-border);border-radius:var(--radius-md,6px);font-size:var(--text-sm);white-space:pre-wrap;overflow-wrap:anywhere}
+.ai-diff span{display:block}
+.ai-diff .diff-add{background:var(--color-success-subtle);color:var(--color-success-text)}
+.ai-diff .diff-del{background:var(--color-danger-subtle);color:var(--color-danger-text);text-decoration:line-through}
+.ai-diff .diff-fold{color:var(--color-text-muted,inherit);font-style:italic}
 .ai-sharing{border-top:var(--border-w) solid var(--color-border);padding-top:var(--space-3);gap:var(--space-1)}
 .ai-sharing p,.ai-panel>p{margin:0}
 .ai-panel>p:empty{display:none}

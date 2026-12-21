@@ -6384,10 +6384,12 @@ function recordFields(ent,rec,{fixed,keys,computed,sections,sources,labelKeys,ed
   for(const [k,v] of values){
    const item=fields.get(k);
    if(!sameFormValue(item.f,rec[k],v)){drafts.set(k,v);paint(k);if(item.group.tagName==='DETAILS')item.group.open=true}
+   else if(drafts.delete(k))paint(k); // back to the saved value: an undo
   }
   onChange();
  }
- return{el,main,open,discard,changedValues,updateLayout,prefill,keep:()=>close(!active?.phone),editing:()=>!!(active||sheet),sheetOpen:()=>!!sheet};
+ const current=k=>drafts.has(k)?drafts.get(k):rec[k];
+ return{el,main,open,discard,changedValues,updateLayout,prefill,value:current,keep:()=>close(!active?.phone),editing:()=>!!(active||sheet),sheetOpen:()=>!!sheet};
 }
 async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=opts||{};const E=meta.entities[ent],fields=E.fields,lc=E.lifecycle,cando=E.can||{create:true,update:true,delete:true};
  // a record opens on its own page; a header's line (`back`) opens over its header
@@ -6617,6 +6619,11 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
    sources,visible:[...editKeys.filter(k=>!onlyIn(k)),...order(comp,true)],
    editable:editKeys.filter(k=>canSave&&!lockedField(k,fields[k])&&!mvin.has(k)&&!sources.has(k)&&(live||enabled(k))),
    busy:()=>writing||!!liveFields?.editing()||!fm.isConnected,
+   value(k){
+    if(live)return liveFields.value(k);
+    const [input,f]=inp[k]||[];
+    return input?(f.type==='bool'?input.checked:input.value):rec?.[k];
+   },
    prefill(values){
     if(live)return liveFields.prefill(values);
     for(const [k,v] of values){

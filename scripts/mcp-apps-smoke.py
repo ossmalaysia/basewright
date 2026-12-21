@@ -95,12 +95,15 @@ def patch(api, entity, record, **data):
 
 
 @contextmanager
-def workspace(browser, template):
+def workspace(browser, template, contract=None):
     with tempfile.TemporaryDirectory() as wd, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         sock.close()
-        shutil.copy(ROOT / "templates" / template / "contract.yaml", Path(wd) / "contract.yaml")
+        if contract:
+            (Path(wd) / "contract.yaml").write_text(contract)
+        else:
+            shutil.copy(ROOT / "templates" / template / "contract.yaml", Path(wd) / "contract.yaml")
         env = clean_engine_environment()
         proc = subprocess.Popen(
             [BIN, "serve", "--host", "127.0.0.1", "--port", str(port)],
@@ -637,6 +640,54 @@ def hr(browser, ctx, url, bundle):
     )
 
 
+ARTICLES = """basewright: 1
+app: { name: articles, title: Articles }
+entities:
+  Article:
+    label: "{title}"
+    fields:
+      title: { type: text, required: true }
+      meta_description: { type: text, max: 160 }
+      body: { type: text, format: markdown }
+"""
+
+
+def markdown_review(ctx, bundle):
+    """An assistant stages new markdown in the open record; the person sees a diff and can undo it."""
+    ui = Preview(ctx, bundle)
+    api = ctx.request
+    old = "# Plain English\n\nIt is considered advisable that sentences be kept short.\n\nKeep one idea per sentence."
+    art = post(api, "records/Article", {"title": "Plain English", "body": old})
+    ui.show("Improve this article.", "open_workspace", {"entity": "Article", "id": art["id"]})
+    expect(ui.frame.locator(".record-header")).to_be_visible()
+    assert "body" in ui.app_tool("get_selection")["editable_fields"]
+    # content actions name the record and tell the assistant to stage, not save
+    ui.click("Ask AI")
+    ui.frame.locator("#ai-request").get_by_role("button", name="Improve writing").click()
+    req = ui.frame.get_by_label("Your request").input_value()
+    assert art["id"] in req and "prefill_form" in req and "body" in req, req
+    ui.click("Cancel")
+    new = "# Plain English\n\nKeep sentences short.\n\nKeep one idea per sentence."
+    r = ui.app_tool("prefill_form", values={"body": new, "meta_description": "How to keep sentences short."})
+    assert r["review"] == "diff" and not r["saved"] and r["unsaved"], r
+    dialog = ui.frame.locator("#ai-review")
+    expect(dialog).to_be_visible()
+    expect(dialog.locator(".diff-del")).to_contain_text("It is considered advisable")
+    expect(dialog.locator(".diff-add")).to_contain_text("Keep sentences short.")
+    expect(dialog.locator(".diff-same").first).to_contain_text("# Plain English")
+    ui.capture("ai-diff")
+    dialog.get_by_role("button", name="Undo").click()
+    expect(dialog).to_contain_text("Undone")
+    dialog.get_by_role("button", name="Keep changes").click()
+    expect(dialog).to_have_count(0)
+    # the body is back to the saved text; the plain field stays staged, nothing was saved
+    assert ui.app_tool("get_selection")["unsaved"]
+    assert ui.call("get_record", {"entity": "Article", "id": art["id"]})["structuredContent"]["body"] == old
+    assert "update_record" not in ui.calls
+    assert not ui.errors, ui.errors
+    print("Markdown review passed: content actions, staged markdown, diff and undo")
+
+
 def distribution(ctx, bundle):
     api = ctx.request
     customer = post(api, "records/Customer", {"name": "Orchid Retail"})
@@ -686,6 +737,8 @@ with sync_playwright() as pw:
         hr(browser, ctx, url, bundle)
     with workspace(browser, "distribution") as (ctx, url):
         distribution(ctx, bundle)
+    with workspace(browser, None, ARTICLES) as (ctx, url):
+        markdown_review(ctx, bundle)
     # Exercise the other templates (including one without entities) in a
     # real sandbox as well. New templates join this check automatically.
     for contract in sorted((ROOT / "templates").glob("*/contract.yaml")):
