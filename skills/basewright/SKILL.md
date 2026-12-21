@@ -370,6 +370,17 @@ entities:
   holds on the Files page (`file_kind: kind` on a Document with kinds RFP,
   PO, OTHER). Without it, a record's files show under the entity's title
   (Mail, Quotation). See Files.
+- **Record history** (`history: true` on the entity, optional): every save
+  of such a record keeps what it changed, field by field, with the version,
+  time, who and through which surface (screen, api, mcp, automation). Read it
+  with `GET /api/v1/records/{Entity}/{id}/history` (MCP `record_history`):
+  `{enabled, items: [{version, at, actor, surface, changes: {field: {from,
+  to}}}], total, next_offset?}` newest first, `?limit=` (default 20, max
+  100), `?offset=`, `?version=N`. Fields the reader may not read are left
+  out. To undo, update the record with the `from` values and its current
+  `version`; the undo is itself an entry. Use it for content people and AI
+  agents edit together (articles, policies, quotations' terms), not for
+  high-volume ledgers: each save adds a row. Off by default.
 - **Fields unique together**: `unique: [item, currency]` on the entity (next
   to `fields`) means no two records may share that pair (one price per item
   and currency). Give a list of lists for several sets:

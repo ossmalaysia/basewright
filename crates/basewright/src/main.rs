@@ -79,6 +79,8 @@ mod move_creates_tests;
 #[cfg(test)]
 mod accounting_template_tests;
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod hr_template_tests;
 #[cfg(test)]
 mod wms_template_tests;

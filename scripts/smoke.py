@@ -579,6 +579,29 @@ c, r = dj("PATCH", f"/api/v1/records/Move/{m1['id']}", {"qty": 8}); c, r = dj("G
 c, r = dj("DELETE", f"/api/v1/records/Move/{m1['id']}"); c, r = dj("GET", KB); check("kept total: follows a deleted child", r["on_hand"] == 0 and r["moves"] == 0, str(r))
 bad = os.path.join(dev_dir, "bad-kept.yaml"); open(bad, "w").write(KEPT.replace("op: count, store: true", "op: max, field: qty, store: true"))
 r = cli("validate", bad); check("kept total: only sum and count can be kept", r.returncode == 1 and "can be kept" in r.stderr, r.stderr)
+# --- record history: an entity with history: true keeps what each save changed
+HIST = """basewright: 1
+app: { name: notes, title: Notes }
+entities:
+  Note:
+    history: true
+    fields:
+      title: { type: text, required: true }
+      body: { type: text, format: markdown }
+  Tag:
+    fields:
+      name: { type: text }
+"""
+open(DEVC, "w").write(HIST)
+c, hn = dj("POST", "/api/v1/records/Note", {"title": "First", "body": "One."})
+c, r = dj("PATCH", f"/api/v1/records/Note/{hn['id']}", {"body": "One. Two.", "version": hn["version"]})
+c, r = dj("PATCH", f"/api/v1/records/Note/{hn['id']}", {"body": "stale", "version": hn["version"]}); check("history: a stale version is refused", c == 409, str(r))
+c, h = dj("GET", f"/api/v1/records/Note/{hn['id']}/history")
+check("history: each save's changes, newest first", c == 200 and h["total"] == 2 and h["items"][0]["changes"]["body"] == {"from": "One.", "to": "One. Two."}, str(h))
+c, tg = dj("POST", "/api/v1/records/Tag", {"name": "x"}); c, h = dj("GET", f"/api/v1/records/Tag/{tg['id']}/history")
+check("history: off unless the entity asks", c == 200 and h["enabled"] is False and h["items"] == [], str(h))
+bad = os.path.join(dev_dir, "bad-history.yaml"); open(bad, "w").write(HIST.replace("history: true", "history: maybe"))
+r = cli("validate", bad); check("history: must be true or left out", r.returncode == 1 and "Note.history" in r.stderr, r.stderr)
 # --- locked stages: an issued record takes its moves and nothing else
 LOCKS = """basewright: 1
 app: { name: billing, title: Billing }
