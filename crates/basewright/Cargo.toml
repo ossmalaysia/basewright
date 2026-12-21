@@ -36,3 +36,5 @@ windows-service = "0.8"
 basewright-core = { path = "../basewright-core", features = ["test-hooks"] }
 # reads the PDFs Basewright writes back, to check them
 lopdf = { version = "0.42", default-features = false }
+# makes and measures images for the `sizes:` tests
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

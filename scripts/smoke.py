@@ -1185,8 +1185,8 @@ check("a request over BASEWRIGHT_MAX_UPLOAD_MB -> 413", too_large)
 c, r = http("DELETE", f"{DEALS}/{fd['id']}", session=mei); check("deleting the record works", c == 200)
 check("and its file is no longer downloadable", download(mei, up2["id"])[0] == 404)
 # --- public images: `public:` on an image field serves it at /media/{id} without sign-in (websites)
-PUBLIC = FILES.replace("      quote: { type: file", "      photo: { type: file, public: \"title == 'Public'\", accept: [image/png] }\n      quote: { type: file", 1)
-c, r = http("POST", "/api/v1/changes/validate", {"contract": PUBLIC.replace("accept: [image/png] }", "accept: [pdf] }")}); check("public: only image types", c == 422 and "image types" in r["error"]["message"], str(r))
+PUBLIC = FILES.replace("      quote: { type: file", "      photo: { type: file, public: \"title == 'Public'\", accept: [image/png], sizes: [40] }\n      quote: { type: file", 1)
+c, r = http("POST", "/api/v1/changes/validate", {"contract": PUBLIC.replace("accept: [image/png], sizes: [40] }", "accept: [pdf] }")}); check("public: only image types", c == 422 and "image types" in r["error"]["message"], str(r))
 c, chg = http("POST", "/api/v1/changes", {"contract": PUBLIC, "summary": "Deals carry a public photo"}); c, r = http("POST", f"/api/v1/changes/{chg['id']}/approve", {}); check("public field contract applied", c == 200, str(r))
 PNG = b"\x89PNG\r\n\x1a\nsmoke photo"
 c, ph = upload(mei, "photo.png", PNG, "image/png")
@@ -1195,6 +1195,18 @@ st, hd, _ = raw("GET", f"/media/{ph['id']}"); check("public: hidden while the co
 http("PATCH", f"{DEALS}/{pd['id']}", {"title": "Public"}, session=mei)
 st, hd, body = raw("GET", f"/media/{ph['id']}"); check("public: served without sign-in, inline, cached", st == 200 and hd.get("content-type") == "image/png" and body.encode("latin-1") == PNG and hd.get("content-disposition", "").startswith("inline") and "public" in hd.get("cache-control", ""), str(hd))
 st, hd, _ = raw("GET", f"/api/v1/files/{ph['id']}"); check("public: the signed-in download still needs sign-in", st == 401)
+st, hd, body = raw("GET", f"/media/{ph['id']}?w=40"); check("sizes: an image that cannot be read is served as uploaded", st == 200 and body.encode("latin-1") == PNG, str(st))
+st, hd, body = raw("GET", f"/media/{ph['id']}?w=41"); check("sizes: an unlisted width is refused", st == 400 and "40" in body)
+import struct as _st, zlib as _zl
+def _png(w, h):
+    chunk = lambda t, d: _st.pack(">I", len(d)) + t + d + _st.pack(">I", _zl.crc32(t + d) & 0xffffffff)
+    rows = b"".join(b"\x00" + b"\x10\x80\xc0" * w for _ in range(h))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", _st.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", _zl.compress(rows)) + chunk(b"IEND", b"")
+c, ph2 = upload(mei, "wide.png", _png(100, 50), "image/png")
+c, pd2 = http("POST", DEALS, {"title": "Public", "company": co["id"], "amount": 1, "source": "Event", "photo": ph2["id"]}, session=mei)
+st, hd, body = raw("GET", f"/media/{ph2['id']}?w=40"); b = body.encode("latin-1")
+check("sizes: scaled down to the width asked for, still a PNG", st == 200 and hd.get("content-type") == "image/png" and b[:8] == b"\x89PNG\r\n\x1a\n" and _st.unpack(">II", b[16:24]) == (40, 20), str((st, b[:24])))
+check("sizes: the copy is kept beside the original", raw("GET", f"/media/{ph2['id']}?w=40")[2] == body)
 c, chg = http("POST", "/api/v1/changes", {"contract": FILES, "summary": "back"}); http("POST", f"/api/v1/changes/{chg['id']}/approve", {})
 
 # --- asset library and documents: a customer document never shows an internal field

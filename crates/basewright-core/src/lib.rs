@@ -43,6 +43,7 @@ pub mod webhooks;
 pub mod lookups;
 pub mod move_creates;
 pub mod mcp;
+pub mod media;
 pub mod merge;
 pub mod merge3;
 pub mod numbering;
