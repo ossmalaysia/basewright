@@ -2075,6 +2075,14 @@ Errors: 422 `invalid_file`, `file_type_not_allowed`, `file_too_large`,
 `required`; 413 `too_large` (server cap `BASEWRIGHT_MAX_UPLOAD_MB`, default 10);
 501 `files_not_configured` when the server has no file storage (a Cloudflare Worker without an R2 bucket bound as `FILES`). Storage is a server setting; the contract never changes for it. Do not sort or filter on a file field.
 
+**Public images for a website** (`public:` on an image field, e.g. an
+article's cover or a client logo): `public: true`, or a condition on the record
+such as `public: "status == 'Published'"`, serves the field's files at
+`/media/{id}` with no sign-in while it holds, so a website can use them in
+`<img src>`. The field must list `accept` with image types only (JPEG, PNG,
+WebP, GIF, AVIF). Anything else under `/media/` is not found. Leave it off
+for anything private: it is the only file route that needs no key.
+
 **Reusing a file already in the app** (`reuse: true` on the field, e.g. an
 email's attachments): the field also takes the id of a file already attached
 to another record (a proposal version, a mail attachment), when the writer may

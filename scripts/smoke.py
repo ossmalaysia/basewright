@@ -1112,6 +1112,18 @@ except (ConnectionError, OSError):
 check("a request over BASEWRIGHT_MAX_UPLOAD_MB -> 413", too_large)
 c, r = http("DELETE", f"{DEALS}/{fd['id']}", session=mei); check("deleting the record works", c == 200)
 check("and its file is no longer downloadable", download(mei, up2["id"])[0] == 404)
+# --- public images: `public:` on an image field serves it at /media/{id} without sign-in (websites)
+PUBLIC = FILES.replace("      quote: { type: file", "      photo: { type: file, public: \"title == 'Public'\", accept: [image/png] }\n      quote: { type: file", 1)
+c, r = http("POST", "/api/v1/changes/validate", {"contract": PUBLIC.replace("accept: [image/png] }", "accept: [pdf] }")}); check("public: only image types", c == 422 and "image types" in r["error"]["message"], str(r))
+c, chg = http("POST", "/api/v1/changes", {"contract": PUBLIC, "summary": "Deals carry a public photo"}); c, r = http("POST", f"/api/v1/changes/{chg['id']}/approve", {}); check("public field contract applied", c == 200, str(r))
+PNG = b"\x89PNG\r\n\x1a\nsmoke photo"
+c, ph = upload(mei, "photo.png", PNG, "image/png")
+c, pd = http("POST", DEALS, {"title": "Draft", "company": co["id"], "amount": 1, "source": "Event", "photo": ph["id"]}, session=mei); check("record with a public photo", c == 201, str(pd))
+st, hd, _ = raw("GET", f"/media/{ph['id']}"); check("public: hidden while the condition does not hold", st == 404)
+http("PATCH", f"{DEALS}/{pd['id']}", {"title": "Public"}, session=mei)
+st, hd, body = raw("GET", f"/media/{ph['id']}"); check("public: served without sign-in, inline, cached", st == 200 and hd.get("content-type") == "image/png" and body.encode("latin-1") == PNG and hd.get("content-disposition", "").startswith("inline") and "public" in hd.get("cache-control", ""), str(hd))
+st, hd, _ = raw("GET", f"/api/v1/files/{ph['id']}"); check("public: the signed-in download still needs sign-in", st == 401)
+c, chg = http("POST", "/api/v1/changes", {"contract": FILES, "summary": "back"}); http("POST", f"/api/v1/changes/{chg['id']}/approve", {})
 
 # --- asset library and documents: a customer document never shows an internal field
 OFFER = """    documents:
