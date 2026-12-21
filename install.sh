@@ -41,8 +41,17 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 echo "basewright: downloading basewright-$target"
-curl -fsSL "$base/basewright-$target" -o "$tmp/basewright"
-curl -fsSL "$base/basewright-$target.sha256" -o "$tmp/basewright.sha256"
+# Downloads use HTTPS only. A plain-HTTP base is accepted only on this machine
+# (the install test serves the files locally), and then without redirects.
+fetch() {
+  url=$1 dest=$2
+  case "$url" in
+    http://127.0.0.1:*|http://localhost:*) curl -fsS "$url" -o "$dest" ;;
+    *) curl --proto '=https' --tlsv1.2 -fsSL "$url" -o "$dest" ;;
+  esac
+}
+fetch "$base/basewright-$target" "$tmp/basewright"
+fetch "$base/basewright-$target.sha256" "$tmp/basewright.sha256"
 
 expected=$(cut -d' ' -f1 < "$tmp/basewright.sha256" | tr 'A-F' 'a-f')
 if command -v sha256sum >/dev/null 2>&1; then

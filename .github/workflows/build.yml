@@ -46,8 +46,8 @@ jobs:
         run: |
           node scripts/release-notes.mjs --check
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then node scripts/release-notes.mjs --github "$GITHUB_REF_NAME"; fi
-      - run: cargo test --workspace
-      - run: cargo build -p basewright
+      - run: cargo test --workspace --locked
+      - run: cargo build --locked -p basewright
       - name: End-to-end smoke test (REST, MCP, OAuth, accounts, changes, dev/propose)
         run: python3 scripts/smoke.py target/debug/basewright
       - name: The same end-to-end test on PostgreSQL
@@ -85,7 +85,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release -p basewright --target ${{ matrix.target }}
+      - run: cargo build --locked --release -p basewright --target ${{ matrix.target }}
       - name: Service mode (install, start, stop, uninstall as a real OS service)
         run: |
           EXE="target/${{ matrix.target }}/release/basewright"

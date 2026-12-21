@@ -6,7 +6,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
   const screenTiming={open(){},skip(){},drawn(){},cancel(){}};
   const history={replaceState(_state,_title,h){hash=h}};
   let hash='', active=false, trail=[], generation=0;
-  const location={get hash(){return hash},set hash(h){navigateTo(h)}};
+  const location={get hash(){return hash},set hash(h){void navigateTo(h)}};
   /*thin-components*/
   /*chat-controls*/
 
@@ -96,7 +96,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
     const pick=preference('Workspace',destinations,chosen,h=>go(h));
     pick.id='destination';
     const lang=preference('Language',languages,language,k=>{
-      language=root.lang=k;locale=k==='ms'?'ms-MY':k==='en'?undefined:k;start(hash)
+      language=root.lang=k;locale=k==='ms'?'ms-MY':k==='en'?undefined:k;void start(hash)
     });
     const command=(label,icon,onClick)=>ui.iconButton({label:uiText(label),icon,onClick});
     const more=ui.el('div','commands',[
@@ -110,7 +110,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
     ]);
     byId('bar').replaceChildren(command('Back','chevron-left',async()=>{
       if(!trail.length)return close();
-      if(await leaveOk()){dirty=false;navigateTo(trail.pop(),false)}
+      if(await leaveOk()){dirty=false;void navigateTo(trail.pop(),false)}
     }),pick,more);
   }
   function enable(on){
@@ -196,7 +196,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
     if(!link)return;
     const href=link.getAttribute('href');
     if(href.startsWith(A+'/files/')||href.startsWith(A+'/documents/')){
-      e.preventDefault();e.stopPropagation();viewDoc(href,link.textContent,null,link.hasAttribute('download')&&!href.startsWith(A+'/files/'));
+      e.preventDefault();e.stopPropagation();void viewDoc(href,link.textContent,null,link.hasAttribute('download')&&!href.startsWith(A+'/files/'));
     }else if(!href.startsWith('#/')){
       e.preventDefault();
       if(/^https?:\/\//i.test(href)&&capabilities().openLinks)request('ui/open-link',{url:href}).catch(e=>ui.toast(e.message));

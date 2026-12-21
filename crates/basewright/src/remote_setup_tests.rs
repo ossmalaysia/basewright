@@ -508,7 +508,7 @@ fn fake_cloudflared(dir: &Path) -> PathBuf {
     );
     let exe = dir.join("cloudflared");
     std::fs::write(&exe, script).unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
     exe
 }
 

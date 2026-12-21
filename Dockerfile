@@ -5,7 +5,7 @@ FROM rust:1-alpine AS build
 RUN apk add --no-cache build-base
 WORKDIR /src
 COPY . .
-RUN cargo build --release -p basewright && strip target/release/basewright
+RUN cargo build --locked --release -p basewright && strip target/release/basewright
 
 FROM alpine:3
 RUN adduser -D -u 10001 basewright && mkdir /data && chown basewright /data
