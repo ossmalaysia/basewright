@@ -693,6 +693,16 @@ pub fn check_contract(c: &Value) -> Vec<String> {
                                 _ => errs.push(format!("{name}.{fname}: format must be `html` or `markdown`")),
                             }
                         }
+                        // `images: <file field>`: the editor's Insert image keeps pictures in that field
+                        if let Some(images) = fdef.get("images") {
+                            let target = images.as_str().and_then(|t| def["fields"].get(t));
+                            let ok = target.is_some_and(|t| t["type"] == "file" && t["multiple"] == true);
+                            if fdef.get("format").and_then(|f| f.as_str()) != Some("markdown") {
+                                errs.push(format!("{name}.{fname}: images is only for `format: markdown` fields"));
+                            } else if !ok {
+                                errs.push(format!("{name}.{fname}.images: name a file field of {name} with `multiple: true` that holds the pictures in the text"));
+                            }
+                        }
                     }
                 }
                 errs.extend(check_unique_keys(name, def));
@@ -2876,6 +2886,17 @@ mod field_type_tests {
         }
         assert_eq!(check_contract(&stored(json!({"type": "text", "format": "plain"}))),
             vec!["Runbook.body: format must be `html` or `markdown`"]);
+    }
+
+    #[test]
+    fn markdown_images_name_a_multiple_file_field() {
+        let with = |body: Value, pics: Value| json!({"entities": {"Post": {"fields": {"body": body, "pics": pics}}}});
+        let pics = json!({"type": "file", "multiple": true, "accept": ["image/png"]});
+        assert!(check_contract(&with(json!({"type": "text", "format": "markdown", "images": "pics"}), pics.clone())).is_empty());
+        let one = check_contract(&with(json!({"type": "text", "format": "markdown", "images": "pics"}), json!({"type": "file"})));
+        assert!(one.iter().any(|e| e.contains("Post.body.images") && e.contains("multiple: true")), "{one:?}");
+        let plain = check_contract(&with(json!({"type": "text", "images": "pics"}), pics));
+        assert!(plain.iter().any(|e| e.contains("only for `format: markdown`")), "{plain:?}");
     }
 
     #[test]

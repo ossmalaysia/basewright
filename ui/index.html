@@ -598,6 +598,8 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .html-preview-label{color:var(--color-text-muted);font-size:var(--text-sm)}.field-grid>.field:has(.html-editor){grid-column:1/-1}
 .md-view,.md-editor{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0}.md-view>.segmented,.md-editor>.segmented{justify-self:start}
 .field-grid>.field:has(.md-editor){grid-column:1/-1;min-width:0}.md-editor .textarea-code{height:var(--size-markdown-editor);max-width:none}
+.md-head{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center}.md-toolbar{display:flex;flex-wrap:wrap;gap:var(--space-1)}.md-panes{display:grid;gap:var(--space-3)}.md-editor[data-mode=split] .md-panes{grid-template-columns:1fr 1fr}.md-editor[data-mode=split] .md-preview,.md-editor[data-mode=preview] .md-preview{max-height:var(--size-markdown-editor);overflow:auto;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm);padding:var(--space-3)}.md-editor[data-mode=preview] .md-preview{max-height:none}.md img{max-width:100%;height:auto}
+@media (max-width:768px){.md-editor[data-mode=split] .md-panes{grid-template-columns:1fr}}
 .field-grid>.field:has(.template-source){grid-column:1/-1}
 .input.template-source{display:block;width:100%;max-width:none;height:var(--size-markdown-editor);white-space:pre;overflow:auto;overflow-wrap:normal}
 .field-grid+.template-preview{margin-top:var(--space-4)}
@@ -1212,7 +1214,7 @@ const ui={
  select({id,options=[],value='',blank=false,blankLabel='',disabled=false}={}){const s=ui.el('select','input select',[],{id});for(const[v,label]of [...(blank?[['',blankLabel]]:[]),...options])s.append(new Option(blank&&v===''?uiText(label):label,v));s.value=value;s.disabled=disabled;const w=ui.el('span','select-wrap',[s,ui.icon('chevron-down')]);w.control=s;return w},
  checkbox({id,label,checked=false,disabled=false}){const i=ui.el('input','check',[],{id,type:'checkbox'});i.checked=checked;i.disabled=disabled;const w=ui.el('label','check-label',[i,label]);if(!('control' in w))w.control=i;return w},
  toggle({id,label,checked=false,disabled=false,onChange}){const b=ui.el('button','toggle',[],{id,type:'button',role:'switch','aria-label':label,'aria-checked':checked});b.disabled=disabled;const w=ui.el('label','toggle-label',[b,label]);b.onclick=()=>{checked=!checked;b.setAttribute('aria-checked',String(checked));onChange?.(checked)};return w},
- fileInput({id,multiple=false,accept='',maxMb,files=[],onChange,focusOnRemove=false}={}){const input=ui.el('input','file-input',[],{id,type:'file',accept}),list=ui.el('div','file-list');input.multiple=multiple;const hint=[accept,maxMb?'up to '+maxMb+' MB':''].filter(Boolean).join(', '),drop=ui.el('label','file-drop',[input,'Choose a file or drop it here',ui.el('span','field-hint',hint)]),el=ui.el('div','file-control',[drop,list]);let current=[...files];const paint=()=>{list.replaceChildren();for(const f of current){const name=f.name||f.label||'File',link=f.url?ui.link({href:f.url,label:name,onClick:e=>openFile(e,f.url,f)}):name;if(f.url)link.download=name;list.append(ui.el('div','file-row',[ui.icon('file'),link,ui.el('span','field-hint',f.size!=null?f.size+' bytes':''),ui.button({label:'Remove',kind:'danger-secondary',size:'sm',onClick:()=>{current=current.filter(x=>x!==f);if(focusOnRemove)input.focus();paint();onChange?.(current)}})]))}};const change=fs=>{current=multiple?[...current.filter(f=>!(f instanceof File)),...fs]:[...fs].slice(0,1);input.value='';paint();onChange?.(current)};input.onchange=()=>{if(input.files.length)change(input.files)};input.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();input.click()}};drop.ondragover=e=>{e.preventDefault();drop.classList.add('is-active')};drop.ondragleave=()=>drop.classList.remove('is-active');drop.ondrop=e=>{e.preventDefault();drop.classList.remove('is-active');if(e.dataTransfer.files.length)change(e.dataTransfer.files)};paint();return{el,input,list}},
+ fileInput({id,multiple=false,accept='',maxMb,files=[],onChange,focusOnRemove=false}={}){const input=ui.el('input','file-input',[],{id,type:'file',accept}),list=ui.el('div','file-list');input.multiple=multiple;const hint=[accept,maxMb?'up to '+maxMb+' MB':''].filter(Boolean).join(', '),drop=ui.el('label','file-drop',[input,'Choose a file or drop it here',ui.el('span','field-hint',hint)]),el=ui.el('div','file-control',[drop,list]);let current=[...files];const paint=()=>{list.replaceChildren();for(const f of current){const name=f.name||f.label||'File',link=f.url?ui.link({href:f.url,label:name,onClick:e=>openFile(e,f.url,f)}):name;if(f.url)link.download=name;list.append(ui.el('div','file-row',[ui.icon('file'),link,ui.el('span','field-hint',f.size!=null?f.size+' bytes':''),ui.button({label:'Remove',kind:'danger-secondary',size:'sm',onClick:()=>{current=current.filter(x=>x!==f);if(focusOnRemove)input.focus();paint();onChange?.(current)}})]))}};const change=fs=>{current=multiple?[...current.filter(f=>!(f instanceof File)),...fs]:[...fs].slice(0,1);input.value='';paint();onChange?.(current)};input.onchange=()=>{if(input.files.length)change(input.files)};input.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();input.click()}};drop.ondragover=e=>{e.preventDefault();drop.classList.add('is-active')};drop.ondragleave=()=>drop.classList.remove('is-active');drop.ondrop=e=>{e.preventDefault();drop.classList.remove('is-active');if(e.dataTransfer.files.length)change(e.dataTransfer.files)};paint();return{el,input,list,add:f=>{current=multiple?[...current,f]:[f];paint();onChange?.(current)}}},
  field({id='ui-field-'+(++uiId),label,required=false,hint,control,hideLabel=false}){const node=control.el||control,c=control.control||control.input||node,labelEl=ui.el('label',hideLabel?'field-label is-sr':'field-label',label,{for:id}),error=ui.el('p','field-error',[],{id:id+'-err',role:'alert',hidden:''}),el=ui.el('div','field',[labelEl,node]);c.id=id;if(required){labelEl.append(ui.el('span','field-req',' *',{'aria-hidden':true}));c.required=true;c.setAttribute('aria-required','true')}const described=[];if(hint){el.append(ui.el('p','field-hint',hint,{id:id+'-hint'}));described.push(id+'-hint')}described.push(id+'-err');el.append(error);c.setAttribute('aria-describedby',described.join(' '));return{el,get control(){return control.control||control.input||c},setError(msg){const c=this.control;error.replaceChildren();error.hidden=!msg;el.classList.toggle('is-invalid',!!msg);c.setAttribute('aria-invalid',String(!!msg));if(msg)error.append(ui.icon('alert','sm'),' '+msg)}}},
  formError(container){const e=ui.banner({tone:'danger',text:''});e.hidden=true;container.append(e);return{set(msg){e.querySelector('.banner-text').textContent=msg;e.hidden=false;e.scrollIntoView({block:'nearest'})},clear(){e.hidden=true}}},
  card({title,actions=[],body=[],flush=false,full=false,footer}={}){const c=ui.el('section','card'+(flush?' card-flush':'')+(full?' card-full':''));if(title||actions.length)c.append(ui.el('div','card-header',[ui.el('h3','card-title',title||''),...actions]));c.append(ui.el('div','card-body',body));if(footer)c.append(ui.el('div','card-footer',footer));return c},
@@ -5789,7 +5791,8 @@ function pick(blank,opts,value){const i=$('select');if(blank){i.append($('option
  i.value=value;return i}
 function fileInput(k,f,v,fl,inline){
  const original=v==null?[]:[v].flat(),files=original.map(x=>x instanceof File?x:{...x,url:A+'/files/'+x.id});fl[k]={files,changed:false};
- const control=ui.fileInput({multiple:!!f.multiple,accept:(f.accept||[]).map(a=>a.includes('/')?a:/^(image|audio|video|text)$/.test(a)?a+'/*':'.'+a.replace(/^\./,'')).join(','),maxMb:f.max_mb,files,focusOnRemove:inline,onChange:files=>{fl[k]={files,changed:true};control.input.dispatchEvent(new Event('input',{bubbles:true}))}});
+ const control=ui.fileInput({multiple:!!f.multiple,accept:(f.accept||[]).map(a=>a.includes('/')?a:/^(image|audio|video|text)$/.test(a)?a+'/*':'.'+a.replace(/^\./,'')).join(','),maxMb:f.max_mb,files,focusOnRemove:inline,onChange:files=>{fl[k]={files,changed:true,add:control.add,accept:f.accept};control.input.dispatchEvent(new Event('input',{bubbles:true}))}});
+ fl[k].add=control.add;fl[k].accept=f.accept;
  return{i:control.input,control}}
 function fieldInput(k,f,v,rec,lc,fl,{inline=false,long=false,inLabel=false,recordValue=key=>rec?.[key]}={}){const val=v==null?'':v,wrap=control=>({i:control.control||control,control});
  switch(f.type){
@@ -5806,7 +5809,7 @@ function fieldInput(k,f,v,rec,lc,fl,{inline=false,long=false,inLabel=false,recor
   case'datetime':{const t=!rec&&v==='now'?new Date().toISOString():v;return wrap(ui.input({type:'datetime-local',step:t&&new Date(t).getSeconds()?1:60,value:localDT(t)}))}
   case'number':case'money':{const i=ui.input({type:'number',step:'any',inputMode:'decimal',value:val});i.classList.add('num');if(f.type==='money')i.onblur=()=>{if(i.value!==''&&Number.isFinite(Number(i.value)))i.value=Number(i.value).toFixed(2)};return wrap(i)};
   default:if(f.format==='html')return htmlInput(f,String(val));
-   if(f.format==='markdown')return markdownInput(f,String(val));
+   if(f.format==='markdown')return markdownInput(f,String(val),fl);
    if(f.type==='text'&&(inline?inLabel||long&&!f.input:f.max>200||/(note|notes|description|details?|comment|remarks?|address|reason|message|body|summary|instructions?|terms)$/i.test(k)||/(note|notes|description|details?|comment|remarks?|address|reason|message|body|summary|instructions?|terms)$/i.test(f.title||'')||String(val).includes('\n')||String(val).length>80))return wrap(ui.textarea({value:val}));
    if(f.type==='text'&&f.input==='barcode')return scanInput(val,inline);
    return wrap(ui.input({type:{email:'email',phone:'tel',url:'url'}[f.type]||'text',value:val,placeholder:{email:'name@example.com',phone:'+60 12-345 6789',url:'https://'}[f.type]||''}))}}
@@ -5903,7 +5906,10 @@ function mdInline(s,links=true){
   if(links&&(c==='['||c==='!'&&s[i+1]==='[')){
    const start=i+(c==='!'?1:0),labelEnd=pairs.get(start),end=pairs.get(labelEnd+1);
    if(s[labelEnd+1]==='('&&end!=null){
-    const href=mdHref(s.slice(labelEnd+2,end)),children=mdInline(s.slice(start+1,labelEnd),false);
+    const target=s.slice(labelEnd+2,end);
+    // a picture kept by the app (`![alt](/media/<id>)`); any other image address stays a link
+    if(c==='!'&&/^\/media\/[A-Za-z0-9_-]{6,64}$/.test(target)){flush();nodes().push({type:'image',src:target,alt:s.slice(start+1,labelEnd)});i=end+1;continue}
+    const href=mdHref(target),children=mdInline(s.slice(start+1,labelEnd),false);
     flush();nodes().push({type:'link',href,children});i=end+1;continue}
   }
   if(links&&i>=urlEnd&&(c==='h'||c==='H')&&!word(s[i-1])){
@@ -6030,6 +6036,10 @@ function mdRender(blocks){
   else if(n.type==='link'){
    const href=mdHref(n.href);if(!href){inline(parent,n.children);continue}
    const a=el('a',parent);a.setAttribute('href',href);a.target='_blank';a.rel='noopener noreferrer';inline(a,n.children);
+  }else if(n.type==='image'){
+   // public once its record is live; before that, the signed-in copy (an `<img>` shows it inline)
+   const img=el('img',parent);img.alt=n.alt;img.loading='lazy';img.src=n.src;
+   if(typeof A==='string')img.onerror=()=>{img.onerror=null;img.src=A+'/files/'+n.src.slice(7)};
   }else if(n.type==='strong'||n.type==='em'||n.type==='s')inline(el(n.type,parent),n.children);
  }}
  function render(parent,bs){for(const b of bs){
@@ -6067,13 +6077,44 @@ function markdownView(value,title){
  }});
  return ui.el('div','md-view',[mode,preview,source]);
 }
-function markdownInput(f,val){
- const ta=ui.textarea({value:val,code:true}),preview=ui.el('div','',[],{hidden:'',role:'group','aria-label':'Preview of '+(f.title||f.label||'the value')});
- const mode=ui.segmented({label:'How to show the text',options:[['edit','Edit'],['preview','Preview']],value:'edit',onChange:v=>{
-  const show=v==='preview';ta.hidden=ta.readOnly=show;preview.hidden=!show;
-  if(show)preview.replaceChildren(mdRender(mdParse(ta.value)));
+// The form's box for a `format: markdown` value: a toolbar, the text, and its preview (alone or beside it).
+// `images: <file field>` adds Insert image: the picture is uploaded, kept in that field, and placed as /media/<id>.
+function markdownInput(f,val,fl){
+ const ta=ui.textarea({value:val,code:true}),title=f.title||f.label||'the value';
+ const preview=ui.el('div','md-preview',[],{hidden:'',role:'group','aria-label':'Preview of '+title});
+ const paint=()=>preview.replaceChildren(mdRender(mdParse(ta.value)));
+ let shown='edit',timer=0;
+ const changed=()=>ta.dispatchEvent(new Event('input',{bubbles:true}));
+ ta.addEventListener('input',()=>{if(shown==='split'){clearTimeout(timer);timer=setTimeout(paint,250)}});
+ const wrap=(before,after=before,placeholder='text')=>{ta.focus();const a=ta.selectionStart,b=ta.selectionEnd,sel=ta.value.slice(a,b)||placeholder;
+  ta.setRangeText(before+sel+after,a,b,'end');ta.setSelectionRange(a+before.length,a+before.length+sel.length);changed()};
+ const lines=prefix=>{ta.focus();const v=ta.value,a=v.lastIndexOf('\n',ta.selectionStart-1)+1,e=v.indexOf('\n',ta.selectionEnd),b=e<0?v.length:e;
+  const block=v.slice(a,b).split('\n').map((l,i)=>(typeof prefix==='function'?prefix(i):prefix)+l.replace(/^(#{1,6} |> |[-*] |\d+\. )/,'')).join('\n');
+  ta.setRangeText(block,a,b,'select');changed()};
+ const link=()=>{ta.focus();const a=ta.selectionStart,b=ta.selectionEnd,sel=ta.value.slice(a,b)||'link text';
+  ta.setRangeText('['+sel+'](https://)',a,b,'end');ta.setSelectionRange(a+sel.length+3,a+sel.length+11);changed()};
+ const tool=(label,run)=>ui.button({label,size:'sm',kind:'ghost',onClick:()=>{if(!ta.readOnly)run()}});
+ const tools=[tool('Bold',()=>wrap('**')),tool('Italic',()=>wrap('_')),tool('Heading',()=>lines('## ')),tool('Subheading',()=>lines('### ')),
+  tool('Link',link),tool('List',()=>lines('- ')),tool('Numbered',()=>lines(i=>(i+1)+'. ')),tool('Quote',()=>lines('> ')),tool('Code',()=>wrap('\x60'))];
+ if(f.images&&typeof upload==='function'){
+  const pick=ui.el('input','',[],{type:'file',accept:'image/jpeg,image/png,image/webp,image/gif',hidden:''});
+  const add=tool('Insert image',()=>pick.click());
+  pick.onchange=()=>ui.busy(add,async()=>{const file=pick.files[0];pick.value='';const into=fl?.[f.images];if(!file)return;
+   if(!into?.add){ui.toast('Pictures are kept in the '+f.images+' field; it is not on this form.',{tone:'danger'});return}
+   try{const j=await upload(file);into.add({...j,url:A+'/files/'+j.id});
+    ta.focus();const a=ta.selectionStart,alt='Describe the picture',before=a&&ta.value[a-1]!=='\n'?'\n\n':'';
+    ta.setRangeText(before+'!['+alt+'](/media/'+j.id+')\n',a,ta.selectionEnd,'end');ta.setSelectionRange(a+before.length+2,a+before.length+2+alt.length);changed();
+    if(shown!=='edit')paint();
+   }catch(e){ui.toast(e.message,{tone:'danger'})}});
+  tools.push(pick,add);
+ }
+ const toolbar=ui.el('div','md-toolbar',tools,{role:'toolbar','aria-label':'Format '+title});
+ const box=ui.el('div','md-editor');
+ const mode=ui.segmented({label:'How to show the text',options:[['edit','Edit'],['split','Side by side'],['preview','Preview']],value:'edit',onChange:v=>{
+  shown=v;box.dataset.mode=v;const show=v==='preview';ta.hidden=ta.readOnly=show;preview.hidden=v==='edit';toolbar.hidden=v==='preview';if(v!=='edit')paint();
  }});
- const box=ui.el('div','md-editor',[mode,ta,preview]);return{i:ta,control:{el:box,control:ta}};
+ box.dataset.mode='edit';box.append(ui.el('div','md-head',[mode,toolbar]),ui.el('div','md-panes',[ta,preview]));
+ return{i:ta,control:{el:box,control:ta}};
 }
 // HTML shown as it renders, in a frame with no scripts, forms or popups (`sandbox=''`); the <base> sends a
 // clicked link to a new tab, which the sandbox refuses, so a link never loads a site inside the app
