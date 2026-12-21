@@ -579,6 +579,48 @@ c, r = dj("PATCH", f"/api/v1/records/Move/{m1['id']}", {"qty": 8}); c, r = dj("G
 c, r = dj("DELETE", f"/api/v1/records/Move/{m1['id']}"); c, r = dj("GET", KB); check("kept total: follows a deleted child", r["on_hand"] == 0 and r["moves"] == 0, str(r))
 bad = os.path.join(dev_dir, "bad-kept.yaml"); open(bad, "w").write(KEPT.replace("op: count, store: true", "op: max, field: qty, store: true"))
 r = cli("validate", bad); check("kept total: only sum and count can be kept", r.returncode == 1 and "can be kept" in r.stderr, r.stderr)
+# --- webhooks: an automation's webhook step posts JSON to the receiver after the run
+import http.server as _hs
+_hooks = []
+class _Hook(_hs.BaseHTTPRequestHandler):
+    def do_POST(self):
+        _hooks.append((self.path, dict(self.headers), self.rfile.read(int(self.headers.get("Content-Length", 0)))))
+        self.send_response(204); self.end_headers()
+    def log_message(self, *a): pass
+_hsrv = _hs.HTTPServer(("127.0.0.1", 0), _Hook); _th.Thread(target=_hsrv.serve_forever, daemon=True).start()
+HOOKS = f"""basewright: 1
+app: {{ name: site, title: Site }}
+roles:
+  bot: {{ title: Bot }}
+webhooks:
+  site: {{ url: "http://127.0.0.1:{_hsrv.server_address[1]}/hook" }}
+entities:
+  Post:
+    fields:
+      title: {{ type: text, required: true }}
+      status: {{ type: enum, values: [Draft, Published], default: Draft }}
+    lifecycle: {{ field: status, initial: Draft, states: [Draft, Published], transitions: [ {{ name: publish, from: [Draft], to: Published }} ] }}
+    access:
+      - {{ roles: [bot], allow: [read] }}
+automations:
+  tell:
+    run_as: bot
+    when: {{ entity: Post, moves: publish }}
+    do:
+      - webhook: {{ to: site, fields: [title, status] }}
+"""
+open(DEVC, "w").write(HOOKS)
+c, hp = dj("POST", "/api/v1/records/Post", {"title": "Hello"}); dj("PATCH", f"/api/v1/records/Post/{hp['id']}", {"status": "Published"})
+for _ in range(50):
+    if _hooks: break
+    time.sleep(0.1)
+hb = json.loads(_hooks[0][2]) if _hooks else {}
+check("webhook: posted after the move, with only the listed fields", len(_hooks) == 1 and hb.get("id") == hp["id"] and hb.get("data") == {"title": "Hello", "status": "Published"}, str(_hooks))
+check("webhook: names itself and the delivery", bool(_hooks) and _hooks[0][1].get("X-Basewright-Webhook") == "site" and len(_hooks[0][1].get("X-Basewright-Delivery", "")) > 0)
+c, r = dj("GET", "/api/v1/webhooks/deliveries"); check("webhook: the delivery is listed as sent", c == 200 and r["items"][0]["status"] == "sent", str(r))
+bad = os.path.join(dev_dir, "bad-hook.yaml"); open(bad, "w").write(HOOKS.replace("http://127.0.0.1", "http://example.com"))
+r = cli("validate", bad); check("webhook: only https (or local http) addresses", r.returncode == 1 and "https://" in r.stderr, r.stderr)
+_hsrv.shutdown()
 # --- locked stages: an issued record takes its moves and nothing else
 LOCKS = """basewright: 1
 app: { name: billing, title: Billing }

@@ -33,6 +33,8 @@ mod mcp_files_tests;
 #[cfg(test)]
 mod file_reuse_tests;
 #[cfg(test)]
+mod webhook_tests;
+#[cfg(test)]
 mod upload_link_tests;
 #[cfg(test)]
 mod automation_tests;
@@ -153,6 +155,7 @@ mod backup_tests;
 #[cfg(test)]
 mod legacy_storage_tests;
 mod push_send;
+mod webhook_send;
 mod performance;
 mod filestore;
 mod help;
@@ -601,6 +604,8 @@ fn run_automations(core: &mut basewright_core::http::Server, lock: Option<&perfo
     // one slice, bounded in time; the runner thread comes back every 30 seconds for the rest.
     // Without a lock this is `basewright dev` running on the request's own thread: keep it short there.
     push_send::deliver_for(&core.app.db, &push_send::Http, lock, if lock.is_some() { push_send::BUDGET_MS } else { 1_000 });
+    // and the webhook deliveries the runs queued, the same way (webhook_send.rs)
+    webhook_send::deliver_for(&core.app.db, &core.app.contract, &webhook_send::Http, lock, if lock.is_some() { webhook_send::BUDGET_MS } else { 1_000 });
 }
 
 /// The automation runner: its own connection, woken every 30 seconds and by

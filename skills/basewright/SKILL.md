@@ -1796,6 +1796,16 @@ tool:
   by `from`, `where` parses on the record reached, its
   actions are valid for it, and neither `where` nor the automation's `if`
   reads a value the people who can read what it writes could not.
+- **`webhook: <name>`** (or `webhook: { to: <name>, fields: [slug, status] }`)
+  tells another system, such as a website that should rebuild a page when an
+  article is published. Declare the receiver once at the top level:
+  `webhooks: { site: { url_env: SITE_WEBHOOK_URL, secret_env: SITE_WEBHOOK_SECRET } }`
+  (`url: https://...` also works; never put a secret in the contract). The
+  POST is JSON `{webhook, automation, entity, id, at, data}` with only the
+  listed fields, signed in `X-Basewright-Signature` (HMAC-SHA256 of
+  `<X-Basewright-Timestamp>.<body>`). It is sent after the run, retried 3
+  times on 5xx/429/no answer, and listed at `GET /api/v1/webhooks/deliveries`.
+  Not inside a `for_each`.
 - **`notify: { to, title, body, url }`** tells people: `to` is a `user`
   field of the record (`owner`), a path through links ending at a `user`
   field (`owner.login` when people are kept as Staff records with their

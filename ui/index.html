@@ -3957,6 +3957,7 @@ async function workflowsPage(entity){
       let label;
       switch(step.kind){
         case 'notify':label='Sends a notification';break;
+        case 'webhook':label='Calls the webhook '+step.to;break;
         case 'create':label='Creates '+title(step.entity);break;
         case 'update':label=step.record?'Updates the linked '+title(step.entity):'Updates the record';break;
         case 'move':label=(step.record?'Moves the linked '+title(step.entity):'Moves the record')+' · '+moveTitle(step.entity,step.name);break;
@@ -4169,13 +4170,14 @@ function traceView(t,names){
  if(lets.length){const dl=ui.el('dl','meta-list');for(const s of lets)dl.append(ui.el('div','',[$('dt',0,s.name),$('dd',0,fmtValue(s.value))]));kids.push(ui.el('p','field-label','Named values'),dl)}
  const refOf=(en,f)=>{const d=((meta.entities[en]||{}).fields||{})[f];return d&&d.type==='ref'&&d.entity},
   small=(en,fields)=>ui.table({columns:[{key:'field',title:'Field'},{key:'value',title:'Value'}],rows:Object.entries(fields||{}).map(([field,value])=>({field,value:refOf(en,field)&&typeof value==='string'&&value?recordRef(refOf(en,field),value):fmtValue(value)})),cell:(r,c)=>r[c.key],cardsOnPhone:true}).el;
- const doing={create:'make a record',update:'change a record',move:'move a record',notify:'send a notification'};
+ const doing={create:'make a record',update:'change a record',move:'move a record',notify:'send a notification',webhook:'call a webhook'};
  const rows=steps.filter(s=>s.kind!=='let').map(s=>{
   if(s.kind==='if')return{what:'The rule starts only when',detail:s.expression+' — '+(s.value===true?'yes':s.value===false?'no':'could not be worked out')};
   if(s.kind==='step')return{what:'Step '+(s.step+1)+': '+(doing[s.action]||s.action),detail:s.ran?ui.chip({label:'Ran',tone:'success'}):ui.chip({label:'Skipped: '+String(s.why||'its condition is not true').replace(/\x60/g,''),tone:'neutral'})};
   if(s.kind==='lookup')return{what:'Looked up',detail:lookupWords(s)};
   if(s.kind==='write')return{what:ui.el('span','',s.action==='create'?['Would create a '+entityName(s.entity)]:[s.action==='move'?'Would move ':'Would change ',s.id&&s.id!==t.record_id?recordRef(s.entity,s.id):'the record itself']),detail:small(s.entity,s.fields)};
   if(s.kind==='notify')return{what:'Would tell',detail:fmtValue(s.to)+': '+fmtValue(s.title)};
+  if(s.kind==='webhook')return{what:'Would call the webhook',detail:fmtValue(s.to)};
   if(s.kind==='end')return{what:'It ended',detail:({done:'Finished',skipped:'Did not run',failed:'Failed'}[s.status]||s.status)+(s.note?': '+s.note:'')};
   return{what:s.kind,detail:JSON.stringify(s)}});
  kids.push(ui.el('p','field-label','What happens, in order'),ui.table({columns:[{key:'what',title:'Part of the rule'},{key:'detail',title:'What happens'}],rows,cell:(r,c)=>c.key==='detail'&&typeof r.detail==='string'?ui.el('p','field-hint',r.detail):r[c.key],cardsOnPhone:true,empty:ui.el('p','field-hint','Nothing happened.')}).el);

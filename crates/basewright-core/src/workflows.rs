@@ -68,6 +68,8 @@ fn step_effect(step: &Value, entity: &str, entities: &Value) -> Option<Value> {
             "same": loop_step["same"], "where": loop_step["where"], "steps": step_effects(&loop_step["do"], child, entities)})
     } else if step["notify"].is_object() {
         json!({"kind": "notify"})
+    } else if let Some(w) = step.get("webhook") {
+        json!({"kind": "webhook", "to": w.get("to").unwrap_or(w)})
     } else if let Some(create) = step.get("create") {
         json!({"kind": "create", "entity": text(&create["entity"])?})
     } else if let Some(name) = text(&step["move"]) {

@@ -1238,6 +1238,7 @@ pub fn trace_words(t: &Value) -> String {
             "step" => format!("  step {} ({}): skipped, {}", s["step"], s["action"].as_str().unwrap_or(""), s["why"].as_str().unwrap_or("")),
             "write" => format!("    would {} {}{}: {}", s["action"].as_str().unwrap_or(""), s["entity"].as_str().unwrap_or(""), s["id"].as_str().map(|i| format!(" {}", i)).unwrap_or_default(), s["fields"]),
             "notify" => format!("    would notify {}: {}", v(&s["to"]), v(&s["title"])),
+            "webhook" => format!("    would call webhook {}", v(&s["to"])),
             "end" => format!("  ends {}{}", s["status"].as_str().unwrap_or(""), s["note"].as_str().map(|n| format!(": {}", n)).unwrap_or_default()),
             _ => format!("  {}", s),
         });

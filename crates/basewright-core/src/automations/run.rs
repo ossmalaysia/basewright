@@ -276,7 +276,7 @@ fn run_steps(app: &App, mut run: Run) -> End {
         let Some(rec) = load(app, &run.entity, edef, &run.record_id) else { return end(app, &run, "skipped", Some("the record no longer exists".into())) };
         let rec = with_lets(with_named(app, def, &run, &who, rec), &lets);
         // a step's own `if`: not true, the step is passed over (it still counts as made, so it is never weighed again)
-        let kind = ["update", "move", "create", "notify", "for_each"].into_iter().find(|k| action.get(*k).is_some()).unwrap_or("?");
+        let kind = ["update", "move", "create", "notify", "for_each", "webhook"].into_iter().find(|k| action.get(*k).is_some()).unwrap_or("?");
         if let Some(src) = action.get("if").and_then(|c| c.as_str()) {
             let held = truth(app, &run.entity, edef, &rec, src, "the step's `if`");
             if tracing() {
@@ -321,6 +321,14 @@ fn run_steps(app: &App, mut run: Run) -> End {
         // a notification writes no record: it is queued for the people it names (push.rs)
         if action.get("notify").is_some() {
             if let Err(e) = execute_notify(app, &run, i as i64, def, edef, &rec, action) {
+                return fail(app, &run, e);
+            }
+            run.step = i as i64 + 1;
+            continue;
+        }
+        // a webhook writes no record: one delivery is queued for the host to send (webhooks.rs)
+        if let Some(w) = action.get("webhook") {
+            if let Err(e) = execute_webhook(app, &run, i as i64, &rec, w) {
                 return fail(app, &run, e);
             }
             run.step = i as i64 + 1;
@@ -543,6 +551,29 @@ fn execute_notify(app: &App, run: &Run, step: i64, def: &Value, edef: &Value, re
         let mut deciding = crate::push::conditions(def);
         deciding.extend(action.get("if").and_then(|c| c.as_str()).map(String::from));
         crate::push::notify_deciding(app, &run.automation, &deciding, &run.entity, edef, rec, action)?;
+        let n = db
+            .execute(
+                "UPDATE _automation_runs SET step = ?2, updated_at = ?3 WHERE id = ?1 AND step = ?4 AND status = 'queued' AND attempts = ?5 AND due_at = ?6",
+                params![run.id, step + 1, crate::now(), step, run.attempts, run.due_at],
+            )
+            .map_err(crate::dberr)?;
+        if n != 1 {
+            return Err(step_not_recorded());
+        }
+        Ok(())
+    });
+    match done {
+        Ok(r) => r,
+        Err(e) => Err((503, "db_error", e.message, None)),
+    }
+}
+
+/// Queues one `webhook` action's delivery and moves the run's step on, together.
+fn execute_webhook(app: &App, run: &Run, step: i64, rec: &Value, action: &Value) -> Result<(), ApiErr> {
+    let db = &app.db;
+    let done = db.transaction(|| -> Result<(), ApiErr> {
+        let id = crate::webhooks::enqueue(app, &run.automation, &run.entity, rec, action)?;
+        trace(json!({"kind": "webhook", "step": step, "to": action.get("to").unwrap_or(action), "delivery": id}));
         let n = db
             .execute(
                 "UPDATE _automation_runs SET step = ?2, updated_at = ?3 WHERE id = ?1 AND step = ?4 AND status = 'queued' AND attempts = ?5 AND due_at = ?6",
