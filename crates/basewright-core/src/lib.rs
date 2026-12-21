@@ -27,6 +27,7 @@ mod fill_from;
 mod filter_by;
 pub mod filelist;
 pub mod guides;
+pub mod forms;
 pub mod history;
 pub mod guarantees;
 pub mod http;
@@ -298,6 +299,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(automations::DDL);
     ddl.push_str(push::DDL);
     ddl.push_str(webhooks::DDL);
+    ddl.push_str(forms::DDL);
     ddl.push_str("CREATE TABLE IF NOT EXISTS _workspace_appearance (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         design TEXT NOT NULL CHECK (design IN ('classic', 'modern'))

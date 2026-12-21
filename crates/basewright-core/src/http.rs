@@ -454,6 +454,21 @@ impl Server {
                 }
                 Err((c, code, msg, field)) => json_out(c, json!({"error": {"code": code, "message": msg, "field": field}})),
             }
+        } else if let (true, Some(form)) = (req.method == "POST" || req.method == "OPTIONS", crate::forms::name_of(&self.app.contract, &req.path)) {
+            // public forms: no key, no sign-in; CORS only for the form's listed origins
+            let contract = &self.app.contract;
+            headers.extend(crate::forms::cors(contract, form, origin.as_deref()));
+            headers.push(("Cache-Control".into(), "no-store".into()));
+            if !crate::forms::origin_allowed(contract, form, origin.as_deref()) {
+                json_out(403, json!({"error": {"code": "cross_site", "message": "this form does not take entries from that site", "field": null}}))
+            } else if req.method == "OPTIONS" {
+                (204, "text/plain", vec![])
+            } else {
+                let verified = req.header(crate::forms::VERIFIED_HEADER).as_deref() == Some(form);
+                let ip = crate::client_ip();
+                let (c, v) = crate::forms::submit(&self.app.db, contract, form, &req.body, &req.header("Content-Type").unwrap_or_default(), ip.as_deref(), verified);
+                json_out(c, v)
+            }
         } else if req.method == "GET" && req.path == "/healthz" {
             // for load balancers and container platforms; says nothing about the data
             let ok = self.app.db.query_row("SELECT 1", params![], |_| Ok(())).is_ok();
