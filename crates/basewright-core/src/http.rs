@@ -428,6 +428,32 @@ impl Server {
         } else if let (true, Some((ct, bytes))) = (req.method == "GET", asset(&req.path)) {
             headers.push(("Cache-Control".into(), "public, max-age=86400".into()));
             (200, ct, bytes.to_vec())
+        } else if req.method == "GET" && req.path.starts_with("/media/") {
+            // images in `public` file fields: no sign-in, cached, never a page or a script
+            let id = &req.path["/media/".len()..];
+            let found = files::public_row(&self.app, id).and_then(|f| {
+                if self.defer_attachments {
+                    Ok((f, None))
+                } else {
+                    let store = self.app.files.as_ref().ok_or((404, "not_found", "no file store".to_string(), None))?;
+                    let bytes = store.get(&f.id).map_err(|e| (500, "file_store_error", format!("could not read the file: {}", e), None))?;
+                    Ok((f, bytes))
+                }
+            });
+            match found {
+                Ok((f, bytes)) => {
+                    headers.push(("Cache-Control".into(), "public, max-age=3600".into()));
+                    headers.push(("X-Content-Type-Options".into(), "nosniff".into()));
+                    headers.push(("Content-Security-Policy".into(), "default-src 'none'; sandbox".into()));
+                    headers.push(("Content-Disposition".into(), files::disposition(&f.name).replacen("attachment", "inline", 1)));
+                    dyn_ctype = Some(f.mime.clone());
+                    if bytes.is_none() {
+                        serve_file = Some(f.id.clone());
+                    }
+                    (200, "application/octet-stream", bytes.unwrap_or_default())
+                }
+                Err((c, code, msg, field)) => json_out(c, json!({"error": {"code": code, "message": msg, "field": field}})),
+            }
         } else if req.method == "GET" && req.path == "/healthz" {
             // for load balancers and container platforms; says nothing about the data
             let ok = self.app.db.query_row("SELECT 1", params![], |_| Ok(())).is_ok();
