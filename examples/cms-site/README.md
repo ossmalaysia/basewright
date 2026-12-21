@@ -23,13 +23,17 @@ same backend (content marked *Hub* or *Both*).
 | One component per page section kind | `components/Sections.tsx` |
 | Pages by path, home, blog, events | `app/[...slug]`, `app/page.tsx`, `app/blog`, `app/events` |
 | Contact and registration forms, posted to the site's own routes | `components/Forms.tsx`, `app/api/enquiry`, `app/api/register` |
-| Images on published content, cached for a day | `app/media/[id]/route.ts` |
+| Images on published content, from Basewright's public `/media` route (no key), cached for a day | `app/media/[id]/route.ts` |
 | Redirects for old addresses, from Redirect records | `next.config.mjs` |
 | Sitemap, robots, canonical links, Article and Event structured data | `app/sitemap.ts`, `app/robots.ts`, each page's metadata |
-| Refresh now (for a webhook after publishing) | `POST /api/revalidate` with `Authorization: Bearer $REVALIDATE_SECRET` |
+| Refresh on publish: Basewright's signed `site` webhook (or `Authorization: Bearer $REVALIDATE_SECRET`) | `app/api/revalidate/route.ts` |
 
-Pages are generated at build time and refreshed every 5 minutes. Forms show
-the engine's own refusals, such as "This event is full".
+Pages are generated at build time. When an article or page is published or
+taken down, Basewright posts a signed webhook to `/api/revalidate` and the site
+refreshes at once; without it, pages refresh every 5 minutes. To turn it on, set
+on the Basewright server `SITE_WEBHOOK_URL=https://<your site>/api/revalidate`
+and `SITE_WEBHOOK_SECRET`, and the same `SITE_WEBHOOK_SECRET` on this site.
+Forms show the engine's own refusals, such as "This event is full".
 
 ## Deploy
 

@@ -59,7 +59,7 @@ Writers can change a page's sections only while the page is a draft.
 | `writer` | Create and edit drafts, send them for review, answer enquiries |
 | `ai_writer` | Create and edit drafts and send them for review. Cannot approve or publish, and cannot read registrations or enquiries (personal data) |
 | `site` | The website's API key: reads published content, creates enquiries and registrations, reads neither back |
-| `site_bot` | The scheduled-publishing automations |
+| `site_bot` | The scheduled-publishing and website-refresh automations |
 
 ## Set up
 
@@ -68,8 +68,14 @@ basewright init --template cms site-backend && cd site-backend
 basewright import --files-dir ../templates/cms/starter-files ../templates/cms/starter.jsonl   # optional sample content
 basewright user add --name pat --roles publisher
 basewright key create --name website --scope use --roles site                              # the site's key
-basewright serve
+SITE_WEBHOOK_URL=https://www.example.com/api/revalidate SITE_WEBHOOK_SECRET=<a long random value> basewright serve
 ```
+
+The two settings turn on the website refresh: after an article or page is
+published or taken down, the `site` webhook posts a signed message to the
+website, which shows the change at once. Without them the posts are listed as
+failed under `GET /api/v1/webhooks/deliveries` and the site refreshes every
+5 minutes.
 
 Then run the website: see [`examples/cms-site`](../../examples/cms-site).
 An AI agent connects to `https://<your server>/mcp` as a user with the
@@ -81,24 +87,32 @@ An AI agent connects to `https://<your server>/mcp` as a user with the
   A registration still *New* cannot be edited while its event is full; confirm
   or cancel it instead. The site does not see seats left, because seat counts
   are worked out from registrations it may not read.
-- **Slugs** are typed by the writer; the engine checks the format and that
-  they are unique.
-- **Images** reach the public through the website's `/media/<id>` route,
-  which reads them with the site key and caches them.
-- **The site refreshes** every 5 minutes, or at once when something calls
-  its `/api/revalidate` route.
-- No edit history of article text, and no translations workflow.
+- **Slugs** are made from the title when left empty (`code: {style: slug}`),
+  and can be typed instead; the engine checks the format and that they are
+  unique.
+- **History:** articles, pages and sections keep what each save changed
+  (`history: true`), so an AI edit can be compared and an earlier version
+  restored, through `GET /api/v1/records/<entity>/<id>/history` or the MCP
+  tool `record_history`.
+- **Images** are public at Basewright's `/media/<id>` only while their record
+  is live: an article's cover once it is published, an event's image once
+  registration opens, a client logo while it is shown. Section images and the
+  site logo are always public, because a condition cannot yet look at the
+  section's page; their ids are not listed anywhere public.
+- No translations workflow.
 
 ## Engine findings
 
 | Gap | Workaround in this template | Status |
 | --- | --- | --- |
 | A stale edit by an AI agent could overwrite the owner's newer text | Send `version` with every update: the engine refuses a stale one with `409 conflict`. Already supported | No change needed |
-| No history of what changed in a record's text, so no diff or undo for AI edits | None | Proposed, approved by the owner |
-| Files are served only as downloads behind sign-in, so the site proxies images | `/media/<id>` route in the site | Proposed, approved by the owner |
-| No webhook to refresh the site when content is published | Site refreshes every 5 minutes | Proposed, approved by the owner |
-| `code:` makes short codes, not URL slugs from a title | Writers type the slug; an invariant checks its format | Proposed, approved by the owner |
-| The MCP app's `prefill_form` cannot fill Markdown fields, and shows no diff | The agent writes through `update_record` | Proposed, approved by the owner |
+| No history of what changed in a record's text, so no diff or undo for AI edits | `history: true` on Article, Page and Section | Built (0.0.23) |
+| Files are served only as downloads behind sign-in, so the site proxies images | `public:` on the image fields; the site's `/media` route reads Basewright's public `/media` without a key | Built (0.0.23) |
+| No webhook to refresh the site when content is published | `webhooks: site` and four refresh automations | Built (0.0.23) |
+| `code:` makes short codes, not URL slugs from a title | `code: {from: title, style: slug}` on every slug | Built (0.0.23) |
+| The MCP app's `prefill_form` cannot fill Markdown fields, and shows no diff | Markdown prefill with a diff to keep or undo | Built (0.0.23) |
+| A `public:` condition cannot follow a ref (`page.status`) | Section images are always public | Noted |
+| No anonymous read or form endpoint, so the site must hold a key and post forms through its own server | The site reads with a `site` key and posts forms from its server | Noted |
 | Capacity limits: a stored rollup has `min` but no maximum tied to a parent field | Invariant on new registrations only | Noted |
 
 Build cost: [cost.md](cost.md).
