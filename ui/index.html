@@ -598,7 +598,8 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .html-preview-label{color:var(--color-text-muted);font-size:var(--text-sm)}.field-grid>.field:has(.html-editor){grid-column:1/-1}
 .md-view,.md-editor{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0}.md-view>.segmented,.md-editor>.segmented{justify-self:start}
 .field-grid>.field:has(.md-editor){grid-column:1/-1;min-width:0}.md-editor .textarea-code{height:var(--size-markdown-editor);max-width:none}
-.md-head{display:flex;flex-wrap:wrap;gap:var(--space-2,.5rem);align-items:center;margin-bottom:var(--space-2,.5rem)}.md-toolbar{display:flex;flex-wrap:wrap;gap:2px}.md-panes{display:grid;gap:var(--space-3,.75rem)}.md-editor[data-mode=split] .md-panes{grid-template-columns:1fr 1fr}.md-editor[data-mode=split] .md-preview,.md-editor[data-mode=preview] .md-preview{max-height:var(--size-markdown-editor);overflow:auto;border:1px solid var(--color-border,#ddd);border-radius:var(--radius-sm,4px);padding:var(--space-3,.75rem)}.md-editor[data-mode=preview] .md-preview{max-height:none}@media (max-width:720px){.md-editor[data-mode=split] .md-panes{grid-template-columns:1fr}}.md img{max-width:100%;height:auto}
+.md-head{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center}.md-toolbar{display:flex;flex-wrap:wrap;gap:var(--space-1)}.md-panes{display:grid;gap:var(--space-3)}.md-editor[data-mode=split] .md-panes{grid-template-columns:1fr 1fr}.md-editor[data-mode=split] .md-preview,.md-editor[data-mode=preview] .md-preview{max-height:var(--size-markdown-editor);overflow:auto;border:var(--border-w) solid var(--color-border);border-radius:var(--radius-sm);padding:var(--space-3)}.md-editor[data-mode=preview] .md-preview{max-height:none}.md img{max-width:100%;height:auto}
+@media (max-width:768px){.md-editor[data-mode=split] .md-panes{grid-template-columns:1fr}}
 .field-grid>.field:has(.template-source){grid-column:1/-1}
 .input.template-source{display:block;width:100%;max-width:none;height:var(--size-markdown-editor);white-space:pre;overflow:auto;overflow-wrap:normal}
 .field-grid+.template-preview{margin-top:var(--space-4)}
@@ -6110,7 +6111,7 @@ function markdownInput(f,val,fl){
  const toolbar=ui.el('div','md-toolbar',tools,{role:'toolbar','aria-label':'Format '+title});
  const box=ui.el('div','md-editor');
  const mode=ui.segmented({label:'How to show the text',options:[['edit','Edit'],['split','Side by side'],['preview','Preview']],value:'edit',onChange:v=>{
-  shown=v;box.dataset.mode=v;ta.hidden=v==='preview';ta.readOnly=v==='preview';preview.hidden=v==='edit';toolbar.hidden=v==='preview';if(v!=='edit')paint();
+  shown=v;box.dataset.mode=v;const show=v==='preview';ta.hidden=ta.readOnly=show;preview.hidden=v==='edit';toolbar.hidden=v==='preview';if(v!=='edit')paint();
  }});
  box.dataset.mode='edit';box.append(ui.el('div','md-head',[mode,toolbar]),ui.el('div','md-panes',[ta,preview]));
  return{i:ta,control:{el:box,control:ta}};
