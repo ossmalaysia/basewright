@@ -10,7 +10,10 @@
    GitHub release text. CI fails if the version has no entry or the page is out
    of date. In Claude Code, the `release-notes` skill drafts the entry from the
    merged PRs.
-2. Merge to `main`.
+2. Merge to `main`. Every CI run also checks the upgrade path:
+   `scripts/upgrade-test.py` builds a workspace with the previous release's
+   program, then opens it with this build (SQLite and PostgreSQL) and checks
+   nothing was lost and the rules still hold.
 3. Push a tag `v<version>`, for example `v0.0.2`.
 
 The `build` workflow then:
