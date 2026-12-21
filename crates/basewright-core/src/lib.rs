@@ -37,6 +37,7 @@ pub mod labels;
 pub mod listing;
 pub mod live;
 pub mod views;
+pub mod webhooks;
 pub mod lookups;
 pub mod move_creates;
 pub mod mcp;
@@ -296,6 +297,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(documents::DDL);
     ddl.push_str(automations::DDL);
     ddl.push_str(push::DDL);
+    ddl.push_str(webhooks::DDL);
     ddl.push_str("CREATE TABLE IF NOT EXISTS _workspace_appearance (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         design TEXT NOT NULL CHECK (design IN ('classic', 'modern'))
@@ -2395,6 +2397,10 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("GET", ["automations"]) => {
             need(actor, Scope::Build)?;
             Ok((200, automations::list(&app.db, &app.contract)))
+        }
+        ("GET", ["webhooks", "deliveries"]) => {
+            need(actor, Scope::Build)?;
+            Ok((200, webhooks::list(&app.db, actor, full.split_once('?').map(|x| x.1).unwrap_or(""))?))
         }
         ("GET", ["automations", "runs"]) => {
             need(actor, Scope::Build)?;

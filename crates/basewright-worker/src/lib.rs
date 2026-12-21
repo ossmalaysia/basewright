@@ -302,9 +302,41 @@ impl Workspace {
         failed
     }
 
-    /// Sets the alarm to when the earliest queued automation run is due.
+    /// Sends the webhook deliveries that are due (`basewright_core::webhooks`),
+    /// a slice at a time: no redirect is followed, and nothing is borrowed while
+    /// a delivery is awaited.
+    async fn send_webhooks(&self) {
+        let due = self.server.borrow().as_ref().map(|s| basewright_core::webhooks::due(&s.app.db, basewright_core::webhooks::SEND_SLICE)).unwrap_or_default();
+        for d in due {
+            let prepared = {
+                let guard = self.server.borrow();
+                let Some(s) = guard.as_ref() else { return };
+                if !basewright_core::webhooks::claim(&s.app.db, &d) {
+                    continue;
+                }
+                let env = |name: &str| self.env.secret(name).ok().map(|v| v.to_string()).or_else(|| self.env.var(name).ok().map(|v| v.to_string()));
+                basewright_core::webhooks::prepare(&s.app.contract, &d, &env, basewright_core::unix_millis() / 1000)
+            };
+            let outcome = match prepared {
+                Ok(p) => match post_webhook(&p).await {
+                    Ok(code) => basewright_core::webhooks::outcome_of(code),
+                    Err(e) => basewright_core::webhooks::Outcome::Retry(e),
+                },
+                Err(e) => basewright_core::webhooks::Outcome::Failed(e),
+            };
+            if let Some(s) = self.server.borrow().as_ref() {
+                basewright_core::webhooks::delivered(&s.app.db, &d, outcome);
+            }
+        }
+    }
+
+    /// Sets the alarm to when the earliest queued automation run or webhook delivery is due.
     async fn schedule_automations(&self) {
-        let next = self.server.borrow().as_ref().and_then(|s| basewright_core::automations::next_due(&s.app.db, &s.app.contract));
+        let next = self.server.borrow().as_ref().and_then(|s| {
+            let runs = basewright_core::automations::next_due(&s.app.db, &s.app.contract);
+            let hooks = basewright_core::webhooks::next_due(&s.app.db);
+            runs.into_iter().chain(hooks).min()
+        });
         if let Some(at) = next {
             let offset = (at as i64 - basewright_core::unix_millis() as i64).max(0);
             if let Err(e) = self.state.storage().set_alarm(offset).await {
@@ -345,6 +377,7 @@ impl DurableObject for Workspace {
                 console_error!("basewright: an automation's file was not stored: {}", e);
             }
         }
+        self.send_webhooks().await;
         self.schedule_automations().await;
         Response::ok("")
     }
@@ -449,4 +482,17 @@ impl DurableObject for Workspace {
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let workspace = env.durable_object("WORKSPACE")?.id_from_name("workspace")?.get_stub()?;
     workspace.fetch_with_request(req).await
+}
+
+/// One webhook POST from the Worker; answers the status code, or why there was none.
+async fn post_webhook(p: &basewright_core::webhooks::Post) -> std::result::Result<u16, String> {
+    let headers = Headers::new();
+    for (k, v) in &p.headers {
+        headers.set(k, v).map_err(|e| e.to_string())?;
+    }
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post).with_headers(headers).with_redirect(RequestRedirect::Manual).with_body(Some(wasm_bindgen::JsValue::from_str(&String::from_utf8_lossy(&p.body))));
+    let req = Request::new_with_init(&p.url, &init).map_err(|e| e.to_string())?;
+    let resp = Fetch::Request(req).send().await.map_err(|e| e.to_string())?;
+    Ok(resp.status_code())
 }

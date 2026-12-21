@@ -407,18 +407,19 @@ fn named_errors(src: &Source, at: &str, expr: &str) -> Vec<String> {
 
 fn check_action(src: &Source, at: &str, a: &Value) -> Vec<String> {
     let Some(o) = a.as_object() else { return vec![format!("{}: an action is a map: update, move, create, notify or for_each", at)] };
-    let kinds: Vec<&str> = ["update", "move", "create", "notify", "for_each"].into_iter().filter(|k| o.contains_key(*k)).collect();
+    let kinds: Vec<&str> = ["update", "move", "create", "notify", "for_each", "webhook"].into_iter().filter(|k| o.contains_key(*k)).collect();
     // a step's own `if` is checked with the automation (`check_step_if`); not inside a for_each
-    let allowed: &[&str] = if src.finds { &["update", "move", "create", "notify", "for_each", "record", "if"] } else { &["update", "move", "create", "notify", "for_each", "record"] };
+    let allowed: &[&str] = if src.finds { &["update", "move", "create", "notify", "for_each", "webhook", "record", "if"] } else { &["update", "move", "create", "notify", "for_each", "record"] };
     let extra: Vec<&String> = o.keys().filter(|k| !allowed.contains(&k.as_str())).collect();
     if kinds.len() != 1 || !extra.is_empty() || (o.contains_key("record") && kinds != ["move"]) {
-        return vec![format!("{}: each action is exactly one of update, move, create, notify or for_each", at)];
+        return vec![format!("{}: each action is exactly one of update, move, create, notify, for_each or webhook", at)];
     }
     match kinds[0] {
         "update" => check_update(src, &format!("{}.update", at), &o["update"]),
         "move" => check_move(src, &format!("{}.move", at), &o["move"], o.get("record")),
         "notify" => crate::push::check_action(src.c, src.ename, src.edef, &format!("{}.notify", at), &o["notify"]),
         "for_each" => check_for_each(src, &format!("{}.for_each", at), &o["for_each"]),
+        "webhook" => crate::webhooks::check_action(src.c, src.ename, src.edef, &format!("{}.webhook", at), &o["webhook"]),
         _ => check_create(src, &format!("{}.create", at), &o["create"]),
     }
 }

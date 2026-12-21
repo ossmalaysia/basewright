@@ -320,7 +320,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
             | "meta" | "openapi.json" | "assets" | "documents" | "contract" | "changes" | "versions" | "downloads" | "exports" | "views" | "audit")])
         | ("POST", [route @ ("uploads" | "files" | "batch" | "users" | "keys" | "workspace" | "appearance" | "changes" | "summarize")]) => ((*route).into(), "rest", None),
         ("GET", [route @ "auth", action @ "state"] | [route @ "dev", action @ "status"] | [route @ "connectors", action @ "jobs"]
-            | [route @ "push", action @ "key"] | [route @ "automations", action @ "runs"] | [route @ "remote-access", action @ "login"])
+            | [route @ "push", action @ "key"] | [route @ "automations", action @ "runs"] | [route @ "webhooks", action @ "deliveries"] | [route @ "remote-access", action @ "login"])
         | ("POST", [route @ "auth", action @ ("setup" | "login" | "logout")] | [route @ "backups", action @ ("run" | "check")]
             | [route @ "notifications", action @ ("read" | "clear" | "read-all" | "clear-read")] | [route @ "push", action @ ("test" | "subscriptions")]
             | [route @ "tests", action @ "run"] | [route @ "account", action @ "password"] | [route @ "changes", action @ "validate"]
