@@ -45,6 +45,8 @@ mod refs_tests;
 #[cfg(test)]
 mod media_sizes_tests;
 #[cfg(test)]
+mod order_tests;
+#[cfg(test)]
 mod upload_link_tests;
 #[cfg(test)]
 mod automation_tests;

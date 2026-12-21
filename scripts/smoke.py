@@ -1209,6 +1209,17 @@ check("sizes: scaled down to the width asked for, still a PNG", st == 200 and hd
 check("sizes: the copy is kept beside the original", raw("GET", f"/media/{ph2['id']}?w=40")[2] == body)
 c, chg = http("POST", "/api/v1/changes", {"contract": FILES, "summary": "back"}); http("POST", f"/api/v1/changes/{chg['id']}/approve", {})
 
+# --- hand-set order: `order:` puts new records last and POST .../move moves one among its siblings
+ORDERED = FILES.replace("      quote: { type: file", "      position: { type: number }\n      quote: { type: file", 1).replace("    computed:\n      margin:", "    order: { field: position }\n    computed:\n      margin:", 1)
+c, r = http("POST", "/api/v1/changes/validate", {"contract": ORDERED.replace("order: { field: position }", "order: { field: title }")}); check("order: needs a number field", c == 422 and "number field" in r["error"]["message"], str(r))
+c, chg = http("POST", "/api/v1/changes", {"contract": ORDERED, "summary": "Deals in a hand-set order"}); c, r = http("POST", f"/api/v1/changes/{chg['id']}/approve", {}); check("order contract applied", c == 200, str(r))
+c, o1 = http("POST", DEALS, {"title": "Order one", "company": co["id"], "amount": 1, "source": "Event"}, session=mei)
+c, o2 = http("POST", DEALS, {"title": "Order two", "company": co["id"], "amount": 1, "source": "Event"}, session=mei)
+check("order: a new record goes last", c == 201 and o2["position"] > o1["position"], str((o1.get("position"), o2.get("position"))))
+c, r = http("POST", f"{DEALS}/{o2['id']}/move", {"before": o1["id"]}); check("order: move before another", c == 200 and r["record"]["position"] < http("GET", f"{DEALS}/{o1['id']}")[1]["position"], str(r))
+c, r = http("POST", f"{DEALS}/{o2['id']}/move", {"to": "sideways"}); check("order: a bad move is refused", c == 400)
+c, chg = http("POST", "/api/v1/changes", {"contract": FILES, "summary": "back"}); http("POST", f"/api/v1/changes/{chg['id']}/approve", {})
+
 # --- asset library and documents: a customer document never shows an internal field
 OFFER = """    documents:
       offer:
