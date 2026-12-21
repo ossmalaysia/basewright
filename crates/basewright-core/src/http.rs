@@ -133,6 +133,7 @@ fn revalidate(req: &Request, out: &mut Response) {
         out.status = 304;
         out.body.clear();
         out.serve_file = None;
+        out.serve_width = None;
     }
 }
 
@@ -195,6 +196,9 @@ pub struct Response {
     /// A file the caller may download whose bytes the host must add as the
     /// body (see `files::FileStore`); `None` for every other response.
     pub serve_file: Option<String>,
+    /// With `serve_file`: serve that public image scaled to this width
+    /// instead (`media::variant_key`, else `media::resize` and keep it).
+    pub serve_width: Option<u32>,
 }
 
 pub struct Server {
@@ -401,6 +405,7 @@ impl Server {
         let is_upload = (req.method == "POST" && req.path == "/api/v1/files") || is_asset_upload || is_link_upload;
         let mut dyn_ctype: Option<String> = None;
         let mut serve_file: Option<String> = None;
+        let mut serve_width: Option<u32> = None;
         let (code, ctype, out): (u16, &str, Vec<u8>) = if utf8.is_none() && !is_upload && !screen_report {
             json_out(400, json!({"error": {"code": "bad_request", "message": "the request body must be UTF-8 text (JSON or a form)", "field": null}}))
         } else if req.method == "GET" && (req.path == "/" || req.path == "/index.html" || req.path == "/connect/callback") {
@@ -432,11 +437,27 @@ impl Server {
             // images in `public` file fields: no sign-in, cached, never a page or a script
             let id = &req.path["/media/".len()..];
             let found = files::public_row(&self.app, id).and_then(|f| {
+                // `?w=`: one of the widths the field lists (`sizes:`); GIF and AVIF are served as uploaded
+                let width = match crate::media::requested_width(&req.query) {
+                    None => None,
+                    Some(w) => {
+                        let sizes = crate::media::sizes_for(&self.app, &f);
+                        match w.ok().filter(|w| sizes.contains(w)) {
+                            Some(w) => Some(w).filter(|_| crate::media::RESIZABLE.contains(&f.mime.as_str())),
+                            None if sizes.is_empty() => return Err((400, "bad_size", "this image is served only as uploaded: its field lists no `sizes`".to_string(), None)),
+                            None => return Err((400, "bad_size", format!("`w` must be one of the widths this image comes in: {}", sizes.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(", ")), None)),
+                        }
+                    }
+                };
                 if self.defer_attachments {
+                    serve_width = width;
                     Ok((f, None))
                 } else {
                     let store = self.app.files.as_ref().ok_or((404, "not_found", "no file store".to_string(), None))?;
-                    let bytes = store.get(&f.id).map_err(|e| (500, "file_store_error", format!("could not read the file: {}", e), None))?;
+                    let bytes = match width {
+                        Some(w) => Some(crate::media::cached(store.as_ref(), &f.id, &f.mime, w).map_err(|e| (500, "file_store_error", format!("could not read the file: {}", e), None))?),
+                        None => store.get(&f.id).map_err(|e| (500, "file_store_error", format!("could not read the file: {}", e), None))?,
+                    };
                     Ok((f, bytes))
                 }
             });
@@ -453,6 +474,21 @@ impl Server {
                     (200, "application/octet-stream", bytes.unwrap_or_default())
                 }
                 Err((c, code, msg, field)) => json_out(c, json!({"error": {"code": code, "message": msg, "field": field}})),
+            }
+        } else if let (true, Some(form)) = (req.method == "POST" || req.method == "OPTIONS", crate::forms::name_of(&self.app.contract, &req.path)) {
+            // public forms: no key, no sign-in; CORS only for the form's listed origins
+            let contract = &self.app.contract;
+            headers.extend(crate::forms::cors(contract, form, origin.as_deref()));
+            headers.push(("Cache-Control".into(), "no-store".into()));
+            if !crate::forms::origin_allowed(contract, form, origin.as_deref()) {
+                json_out(403, json!({"error": {"code": "cross_site", "message": "this form does not take entries from that site", "field": null}}))
+            } else if req.method == "OPTIONS" {
+                (204, "text/plain", vec![])
+            } else {
+                let verified = req.header(crate::forms::VERIFIED_HEADER).as_deref() == Some(form);
+                let ip = crate::client_ip();
+                let (c, v) = crate::forms::submit(&self.app.db, contract, form, &req.body, &req.header("Content-Type").unwrap_or_default(), ip.as_deref(), verified);
+                json_out(c, v)
             }
         } else if req.method == "GET" && req.path == "/healthz" {
             // for load balancers and container platforms; says nothing about the data
@@ -557,6 +593,12 @@ impl Server {
                 None if self.dev && local && session_actor.is_none() && !screen_report => Ok(auth::dev_actor()),
                 None => session_actor.clone().ok_or(()),
             };
+            // a website's read with a draft preview token is answered as the person who made the link (preview.rs)
+            let preview_token = req.header(crate::preview::HEADER);
+            let actor = match (actor, preview_token.as_deref()) {
+                (Ok(a), Some(t)) => Ok(crate::preview::reader(&self.app.db, &self.app.contract, &a, &req.method, &req.path, t).unwrap_or(a)),
+                (a, _) => a,
+            };
             match actor {
                 _ if cross_site => json_out(403, json!({"error": {"code": "cross_site", "message": "requests from other web origins are refused", "field": null}})),
                 Err(()) => {
@@ -655,6 +697,14 @@ impl Server {
                     let (c, v) = self.remote_access_route(req, &actor, can_change, text);
                     headers.push(("Cache-Control".into(), "no-store".into()));
                     json_out(c, v)
+                }
+                Ok(actor) if req.method == "GET" && req.path == "/api/v1/preview" => {
+                    // the website checks a preview link's token before it turns on its draft mode
+                    headers.push(("Cache-Control".into(), "no-store".into()));
+                    match preview_token.as_deref().and_then(|t| crate::preview::find(&self.app.db, t)) {
+                        Some((entity, id, _, expires)) if crate::need(&actor, Scope::Use).is_ok() => json_out(200, json!({"entity": entity, "id": id, "expires_at": crate::iso(expires)})),
+                        _ => json_out(404, json!({"error": {"code": "not_found", "message": "this preview link has expired or does not exist", "field": null}})),
+                    }
                 }
                 Ok(actor) if req.method == "GET" && req.path == "/api/v1/openapi.json" => json_out(200, openapi::build(&access::contract_for(&self.app.contract, &actor), &base, changes::current_version(&self.app.db))),
                 Ok(actor) if is_asset_upload => {
@@ -768,6 +818,6 @@ impl Server {
         } else {
             (404, "application/json", err_json("not_found", "no such route").into_bytes())
         };
-        Response { status: code, content_type: dyn_ctype.unwrap_or_else(|| ctype.to_string()), headers, body: out, serve_file }
+        Response { status: code, content_type: dyn_ctype.unwrap_or_else(|| ctype.to_string()), headers, body: out, serve_file, serve_width }
     }
 }

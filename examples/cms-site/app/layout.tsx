@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { Metadata } from "next";
+import { draftMode } from "next/headers";
 import { menu, pages, settings, pagePath, media, type MenuItem, type Page } from "@/lib/content";
 import "./globals.css";
 
@@ -19,7 +20,7 @@ function href(m: MenuItem, byId: Map<string, Page>) {
 }
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const [s, items, all] = await Promise.all([settings(), menu(), pages()]);
+  const [s, items, all, draft] = await Promise.all([settings(), menu(), pages(), draftMode()]);
   const byId = new Map(all.map((p) => [p.id, p]));
   const header = items.filter((m) => m.place === "Header" && !m.parent);
   const children_of = (id: string) => items.filter((m) => m.parent === id);
@@ -27,6 +28,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="en">
       <body>
+        {draft.isEnabled && (
+          <p className="preview-bar">You are previewing drafts. <a href="/api/preview/exit">Leave preview</a></p>
+        )}
         <header className="top">
           <div className="wrap bar">
             <Link href="/" className="brand">{s?.logo ? <img src={media(s.logo)!} alt="" height={28} /> : null}{s?.name}</Link>

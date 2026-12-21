@@ -147,6 +147,7 @@ fn response(status: u16, value: Option<Value>) -> Response {
             .map(|v| v.to_string().into_bytes())
             .unwrap_or_default(),
         serve_file: None,
+        serve_width: None,
     }
 }
 

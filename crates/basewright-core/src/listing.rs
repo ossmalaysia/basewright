@@ -458,6 +458,7 @@ pub(crate) fn matches_filter(edef: &Value, key: &str, v: &str, r: &Value) -> boo
             ord.is_some_and(|o| if op == "from" { !o.is_lt() } else { !o.is_gt() })
         }
         _ => match value {
+            Value::Array(a) if filter_type(edef, field) == "refs" => if v.is_empty() { a.is_empty() } else { a.iter().any(|x| x.as_str() == Some(v)) },
             Value::String(s) => s == v,
             Value::Null => v.is_empty(),
             Value::Number(n) if matches!(filter_type(edef, field), "number" | "money") => {
@@ -506,6 +507,12 @@ fn filter_sql(db: &Db, edef: &Value, f: &str, v: &str, binds: &mut Vec<crate::db
         }
         let text = if db.is_postgres() { "string" } else { "text" };
         return Some(format!("({kind} = '{text}' AND {e} {cmp} {mark})"));
+    }
+    // a `refs` field: the records whose list holds this id
+    if edef["fields"][f]["type"] == "refs" {
+        if v.is_empty() { let k = db.data_kind(f); return Some(format!("({k} IS NULL OR {k} <> 'array' OR {} = '[]')", db.data_field(f))); }
+        let mark = bind(binds, v);
+        return Some(db.data_list_has(f, &mark));
     }
     if matches!(f, "id" | "created_at" | "updated_at") { return Some(format!("\"{f}\" = {}", bind(binds, v))); }
     if f == "version" { return Some(format!("CAST(version AS TEXT) = {}", bind(binds, v))); }

@@ -266,7 +266,9 @@ entities:
 
 - Field types: `text`, `number`, `money`, `date` (written `YYYY-MM-DD`), `datetime` (ISO 8601 with `Z` or an offset, e.g. `2026-11-29T09:30:00+08:00`; stored and returned in UTC as `2026-11-29T01:30:00Z`), `enum` (+ `values`), `ref` (+ `entity`), `bool`, `email`, `phone`, `url` (checked on every write), `user` (an account's sign-in name, see Roles), `file` (see Files).
 - `money` option `currency`: the field holding the money's currency (`amount: { type: money, currency: currency }`, an enum or text field of the same entity), or a fixed code when every value is in one currency (`currency: MYR`). Views never add up money of different currencies.
+- **Lists of links** (`type: refs`): `tags: { type: refs, entity: Tag, max: 10 }` for tags or related articles, instead of a join entity when the link carries no data of its own. Send a list of ids; filter with `?tags=<id>`; `related: { articles: { entity: Article, via: tags } }` on Tag lists them.
 - Field options: `required`, `default` (`default: now` on a `datetime` field and `default: today` on a `date` field stamp the moment a record is made, in `app.timezone`, also when it is sent empty; a value given is kept, and an update never re-stamps), `unique: true` (refuse writes that would repeat a nonempty value on another record, including on a computed field with `index: true`), `label` (the name used in error messages, e.g. `label: "Quote number"`), `index: true` (add database indexes for stored text, date, datetime, enum, number or money columns people sort or filter on), `code: { from: name, length: 3, drop: [SDN, BHD] }` (a `unique: true` text field left empty on create gets the first free code of exactly `length` characters made from the `from` field: initials, then more letters, the trailing `drop` words left off; a taken one gets 2, 3 ... as `SK2`; a taken code typed in is refused with the next free one named; when every code tried is taken the create is refused with `no_free_code`; such a field is never empty and need not be `required`; `code: { from: title, style: slug }` makes a web address part instead: the title in lowercase ASCII words joined by `-`, accents removed, cut at a word to at most `length` characters (default 80, 10 to 200), the `drop` words left out, a taken slug getting `-2`, `-3` ...; a title with no letters or digits leaves it for the writer to type), `format: html` (text fields, stored or computed: the screen shows the value rendered in a sandboxed frame with a Source button, and edits it as markup with a live preview; REST and MCP read and write the markup as written). A `file` field also takes `accept`, `max_mb`, `multiple` and `reuse` (see Files). On a stored `ref`, `filter_by` maps stored target fields to source fields or constants. A plain string names a source field on the current entity, as in `person: { type: ref, entity: Person, filter_by: { company: company } }`. Paired fields must have the same type, and paired refs must point to the same entity. Write a boolean or number directly, as in `assignee: { type: ref, entity: Employee, filter_by: { active: true } }`, or use an object with just `value` for a string, boolean, or number, such as `{ value: "OPEN" }`. Booleans fit `bool`, numbers fit `number` or `money`, and strings fit `text`, `enum`, `email`, `phone`, `url`, `date`, or `datetime`. Enum constants must be listed in `values`. Ref targets require a source field and `null` is invalid. You can mix field and constant pairs in one map. Constants always apply, field pairs apply when the source has a value, and the picker keeps the selected record.
+- `images: pics` on a markdown field (with `pics: { type: file, multiple: true, accept: [image/jpeg, image/png, image/webp], public: "status == 'Published'" }`) gives the editor **Insert image**; pictures go in `pics` and the text as `![alt](/media/<id>)`.
 - `format: markdown` applies to stored and computed text fields. The record opens on Preview, with a Preview / Source control above the text. The full-width editor opens on Edit and can Preview the current text. Lists and phone cards show plain text. The AI agent reads and writes the Markdown source through REST and MCP.
 - Field option `fill_from: wording.message` fills an empty stored text field on create from the text on a linked record. Use `fill_from: { from: wording.message, when: "use_wording == true" }` to fill only when an expression on the new record returns true. An object with just `from` also works. Defaults are applied before evaluating `when` and filling. Required fields and other rules are checked afterwards. Supply your own nonblank text to keep it verbatim. Updates and imports never fill it.
 
@@ -370,6 +372,15 @@ entities:
   holds on the Files page (`file_kind: kind` on a Document with kinds RFP,
   PO, OTHER). Without it, a record's files show under the entity's title
   (Mail, Quotation). See Files.
+- **Draft preview on the website** (`preview: { site: https://www.example.com, path: "/blog/{slug}" }` on the entity, optional): the record page gets **Preview on site**, which opens `<site>/api/preview?token=...&path=...`. The website's key reads with `X-Basewright-Preview: <token>` as the person who made the link for an hour (records and files of entities the key may read). `GET /api/v1/preview` checks a token.
+- **Hand-set order** (`order: { field: position, within: parent }` on the
+  entity, optional, e.g. wiki pages under each parent): `position` is a stored
+  `number` field, `within` an optional `ref`; add `sort: position` so lists
+  follow it. A new record goes last among its siblings. Move one with
+  `POST /api/v1/records/{Entity}/{id}/move` and `{"to": "up"|"down"|"first"|"last"}`,
+  `{"before": id}` or `{"after": id}`; it is an ordinary update of the position
+  (siblings are renumbered 10, 20, 30 when there is no gap). An agent can also
+  just update `position`. The record page shows Move up and Move down.
 - **Record history** (`history: true` on the entity, optional): every save
   of such a record keeps what it changed, field by field, with the version,
   time, who and through which surface (screen, api, mcp, automation). Read it
@@ -1817,6 +1828,14 @@ tool:
   `<X-Basewright-Timestamp>.<body>`). It is sent after the run, retried 3
   times on 5xx/429/no answer, and listed at `GET /api/v1/webhooks/deliveries`.
   Not inside a `for_each`.
+- **Public forms** (top-level `forms:`): a website form posts to
+  `POST /forms/<name>` with no key. `forms: { contact: { entity: Enquiry,
+  run_as: site_forms, fields: [name, email, message], origins:
+  [https://www.example.com], limit: 5, honeypot: website } }`. Only the
+  listed fields are taken; the record is created as `run_as` with every rule
+  and the role's `create` access (its `where` too). Answers `201 {"ok":true}`,
+  never the record. Optional `turnstile_secret_env: TURNSTILE_SECRET` needs a
+  Cloudflare Turnstile token (`cf-turnstile-response`).
 - **`notify: { to, title, body, url }`** tells people: `to` is a `user`
   field of the record (`owner`), a path through links ending at a `user`
   field (`owner.login` when people are kept as Staff records with their
@@ -2047,7 +2066,7 @@ navigations in the background, and offers Reload when new HTML is available.
 | `GET / PATCH / DELETE /api/v1/records/{Entity}/{id}` | read, partial update, delete. `GET ...?labels=1` adds `_labels` as on a list, for this record and the records it points at (MCP `get_record` with `labels: true`) |
 | `GET /api/v1/records/{Entity}/{id}/related[/{section}]` | the record's related sections (see Related records). MCP: `related` |
 | `POST /api/v1/records/{Entity}/{id}/merge` | merge a duplicate into this record: `{"drop": id}` previews, the same with `confirm_token` merges (see Merging duplicates). MCP: `preview_merge`, `merge_records` |
-| `GET /api/v1/search?q=text` | find records across the app by name and `searchable` fields, ignoring case → `{ items: [{ entity, id, label, match: { field, value } }], truncated }`. Only entities in the search (see Contract format), only fields and records the caller may read; entities in menu order, names starting with the text first. Bounded: `per_entity` (default 5, max 20), `limit` (default 20, max 50), a fixed number of rows read per entity and a time budget; `truncated: true` when more may exist. `&entity=Customer` (repeatable) searches only those. For a go-to box: show `label` (or `match.value` when it is `null`) and open `/records/{entity}/{id}`. MCP: `search_records` |
+| `GET /api/v1/search?q=text` | find records across the app by name and `searchable` fields, ignoring case → `{ items: [{ entity, id, label, match: { field, value } }], truncated }`. Only entities in the search (see Contract format), only fields and records the caller may read; entities in menu order, names starting with the text first. Bounded: `per_entity` (default 5, max 20), `limit` (default 20, max 50), a fixed number of rows read per entity and a time budget; `truncated: true` when more may exist. `&entity=Customer` (repeatable) searches only those. For a go-to box: show `label` (or `match.value` when it is `null`) and open `/records/{entity}/{id}`. `&match=words` (site or wiki search box): every word in any order, Markdown body fields searched too, ranked best first with `score`, and `match.value` an excerpt around the words. MCP: `search_records` (`match`) |
 | `GET /api/v1/explain/{Entity}/{id}` | computed values and rules with their evaluation trace |
 | `POST /api/v1/batch` | several record writes, all or nothing (see Header and lines) |
 | `GET /api/v1/meta`, `GET /api/v1/openapi.json` | the contract as JSON (as the person may know it), with what a screen needs: each entity's `title`, `label` (how its records are named), `menu: { show, group, path, order }`, `list` (its columns, or `null`), `parts` (`[{ entity, via }]`, its lines), each field's and each move's `title`, and at the top `menu`, the menu tree in order (see Contract format); OpenAPI 3.1. MCP: `describe_app` |
@@ -2093,6 +2112,9 @@ such as `public: "status == 'Published'"`, serves the field's files at
 `<img src>`. The field must list `accept` with image types only (JPEG, PNG,
 WebP, GIF, AVIF). Anything else under `/media/` is not found. Leave it off
 for anything private: it is the only file route that needs no key.
+Add `sizes: [320, 640, 1280]` (up to 8 widths, 16 to 4096) for responsive
+images: `/media/{id}?w=640` serves it scaled down to that width (made once,
+then kept), for `srcset` or a Next.js image loader. Other widths are 400.
 
 **Reusing a file already in the app** (`reuse: true` on the field, e.g. an
 email's attachments): the field also takes the id of a file already attached

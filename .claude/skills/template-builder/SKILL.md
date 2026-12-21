@@ -51,6 +51,25 @@ large change is made. Copy the shape of `templates/accounting/cost.md`:
 Track time from the first commit of work to the PR opening, and note when CI
 first went green.
 
+## Website and wiki templates (headless CMS)
+
+Start from `templates/cms` and its Next.js site in `examples/cms-site`. Use the
+engine's opt-in website features rather than workarounds; each is described in
+`skills/basewright/SKILL.md`:
+
+- `history: true` on content entities (what each save changed, MCP `record_history`)
+- `code: { from: title, style: slug }` for web addresses
+- `public:` on image fields (served at `/media/{id}`), with `sizes:` for responsive widths
+- `format: markdown` bodies with `images:` for inline images
+- `type: refs` for tags and related items
+- `preview:` for draft links to the site
+- `order:` for hand-set page order (wikis, menus)
+- top-level `webhooks:` plus a `webhook:` automation to refresh the site
+- top-level `forms:` for public contact or registration forms
+- search with `match=words` for the site's search box
+
+The site reads with a server-side key (`site_bot` role), never from the browser.
+
 ## Plumbing (part of the template PR)
 
 - `crates/basewright-core/src/lib.rs`: add the id to `template_text` (an

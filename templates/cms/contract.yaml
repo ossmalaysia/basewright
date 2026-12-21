@@ -14,17 +14,39 @@ settings:
 #   ai_writer   an AI agent over MCP: drafts and revises, never publishes
 #   site        the website's build key: reads published content, sends form entries
 #   site_bot    automations (scheduled publishing)
+#   site_forms  entries from the site's public forms (contact, event sign-up)
 roles:
   writer: { title: Writer }
   ai_writer: { title: AI writer }
   publisher: { title: Publisher, inherits: [writer] }
   site: { title: Website (build key) }
   site_bot: { title: Site automations }
+  site_forms: { title: Website forms }
 
 # The website's refresh address. Set SITE_WEBHOOK_URL (e.g. https://www.example.com/api/revalidate)
 # and SITE_WEBHOOK_SECRET on the server; the site checks the signature with the same secret.
 webhooks:
   site: { url_env: SITE_WEBHOOK_URL, secret_env: SITE_WEBHOOK_SECRET, title: Website refresh }
+
+# The site's forms post here from the visitor's browser, with no key: POST /forms/contact, /forms/register.
+# List the site's own address under origins (http://localhost:3000 is the example site in development).
+forms:
+  contact:
+    title: Contact form
+    entity: Enquiry
+    run_as: site_forms
+    fields: [name, email, company, phone, topic, message, page]
+    origins: [http://localhost:3000]
+    limit: 5
+    honeypot: website
+  register:
+    title: Event registration
+    entity: Registration
+    run_as: site_forms
+    fields: [event, name, email, company, phone, note]
+    origins: [http://localhost:3000]
+    limit: 5
+    honeypot: website
 
 menu_groups:
   Content: { order: 10 }
@@ -44,10 +66,12 @@ entities:
       kind: { type: enum, values: [Blog, News], default: Blog, required: true }
       category: { type: ref, entity: Category }
       excerpt: { type: text, label: Summary, max: 300 }
-      body: { type: text, format: markdown, label: Article }
-      cover: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2, label: Cover image, public: "status == 'Published'" }
+      body: { type: text, format: markdown, label: Article, images: body_images }
+      body_images: { type: file, multiple: true, accept: [image/jpeg, image/png, image/webp], max_mb: 2, label: Images in the article, public: "status == 'Published'", sizes: [480, 960, 1600] }
+      cover: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2, label: Cover image, public: "status == 'Published'", sizes: [480, 960, 1600] }
       cover_alt: { type: text, label: Cover image description, max: 200 }
-      tags: { type: text, label: Tags (comma-separated), max: 200 }
+      tags: { type: refs, entity: Tag, max: 10 }
+      related_articles: { type: refs, entity: Article, max: 4, label: Related articles }
       meta_title: { type: text, label: SEO title, max: 70 }
       meta_description: { type: text, label: SEO description, max: 170 }
       site: { type: enum, values: [Main, Hub, Both], default: Main, required: true, label: Shown on }
@@ -100,9 +124,11 @@ entities:
     list: [title, kind, category, status, publish_at, author, site]
     card: { title: title, subtitle: [kind, category], badge: status }
     sort: -publish_at
+    # writers open the draft on the real site before it is approved (set site to the site's address)
+    preview: { site: "http://localhost:3000", path: "/blog/{slug}" }
     sections:
-      - { title: Content, fields: [title, slug, kind, category, excerpt, body, tags] }
-      - { title: Cover, fields: [cover, cover_alt] }
+      - { title: Content, fields: [title, slug, kind, category, excerpt, body, tags, related_articles] }
+      - { title: Images, fields: [cover, cover_alt, body_images] }
       - { title: Search engines, fields: [meta_title, meta_description] }
       - { title: Publishing, fields: [site, publish_at, status, author, approved_by, published_on, review_note] }
     access:
@@ -140,7 +166,7 @@ entities:
       summary: { type: text, max: 300 }
       meta_title: { type: text, label: SEO title, max: 70 }
       meta_description: { type: text, label: SEO description, max: 170 }
-      og_image: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2, label: Share image, public: "status == 'Published'" }
+      og_image: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2, label: Share image, public: "status == 'Published'", sizes: [480, 960, 1600] }
       site: { type: enum, values: [Main, Hub, Both], default: Main, required: true, label: Shown on }
       order: { type: number, default: 100 }
       status: { type: enum, values: [Draft, In review, Published], default: Draft }
@@ -178,6 +204,9 @@ entities:
         - { name: unpublish, title: Take down, from: [Published], to: Draft, roles: [publisher] }
     list: [title, slug, kind, site, status, sections, order]
     sort: order
+    # pages under each parent keep the order the editor sets (Move up / Move down)
+    order: { field: order, within: parent }
+    preview: { site: "http://localhost:3000", path: "/{slug}" }
     related:
       children: { title: Sub-pages, entity: Page, via: parent, sort: order }
     access:
@@ -198,7 +227,7 @@ entities:
       kind: { type: enum, values: [Hero, Text, Cards, Call to action, Clients, Testimonials, Events, Articles, FAQ], default: Text, required: true }
       heading: { type: text, max: 140 }
       body: { type: text, format: markdown, label: Text }
-      image: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2, public: true }
+      image: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2, public: true, sizes: [480, 960, 1600] }
       image_alt: { type: text, label: Image description, max: 200 }
       button_label: { type: text, max: 40 }
       button_url: { type: text, label: Button link, max: 300 }
@@ -206,6 +235,7 @@ entities:
       - { id: image_alt, expr: "image == null || trim(image_alt) != ''", message: "Describe the image for screen readers and search engines" }
       - { id: button_pair, expr: "(trim(button_label) == '') == (trim(button_url) == '')", message: "Give the button both a label and a link, or neither" }
     sort: order
+    order: { field: order, within: page }
     access:
       - { roles: [site], allow: [read], where: "page.status == 'Published'" }
       - { roles: [writer, ai_writer], allow: [read] }
@@ -228,7 +258,7 @@ entities:
       fee: { type: money, currency: MYR }
       summary: { type: text, max: 300 }
       body: { type: text, format: markdown, label: Details }
-      image: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2, public: "status != 'Draft'" }
+      image: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2, public: "status != 'Draft'", sizes: [480, 960, 1600] }
       image_alt: { type: text, label: Image description, max: 200 }
       status: { type: enum, values: [Draft, Open, Closed, Cancelled], default: Draft }
     computed:
@@ -285,7 +315,7 @@ entities:
     list: [name, email, company, event, status, created_at]
     sort: -created_at
     access:
-      - { roles: [site], allow: [create], where: "event.status == 'Open'" }
+      - { roles: [site_forms], allow: [create], where: "event.status == 'Open'" }
       - { roles: [site_bot], allow: [read] }
       - { roles: [writer], allow: [read] }
       - { roles: [publisher], allow: [read, create, update, delete] }
@@ -314,9 +344,84 @@ entities:
     list: [name, company, topic, status, created_at]
     sort: -created_at
     access:
-      - { roles: [site], allow: [create] }
+      - { roles: [site_forms], allow: [create] }
       - { roles: [publisher, writer], allow: [read, update] }
       - { roles: [publisher], allow: [delete] }
+
+  Tag:
+    description: Topics shown on articles and hub pages, and used to find related reading.
+    menu: { group: Content, order: 40 }
+    label: name
+    fields:
+      name: { type: text, required: true, unique: true, searchable: true, max: 60 }
+      slug: { type: text, required: true, unique: true, label: URL slug, max: 80, code: { from: name, style: slug, length: 60 } }
+    invariants:
+      - { id: slug_format, expr: "matches(slug, '^[a-z0-9]+(-[a-z0-9]+)*$')", message: "Use lowercase letters, digits and single hyphens in the URL slug" }
+    sort: name
+    access:
+      - { roles: [site, writer, ai_writer, site_bot], allow: [read] }
+      - { roles: [writer, ai_writer], allow: [create] }
+      - { roles: [publisher], allow: [create, update, delete] }
+
+  WikiPage:
+    title: Hub page
+    description: The knowledge hub (a wiki) on the Hub site. Pages sit under parent pages in the order the editor sets; the site's search box finds them by every word.
+    history: true
+    menu: { group: Content, order: 25 }
+    label: title
+    search: true
+    fields:
+      title: { type: text, required: true, searchable: true, max: 140 }
+      slug: { type: text, required: true, unique: true, label: URL slug, max: 120, code: { from: title, style: slug, length: 80 } }
+      parent: { type: ref, entity: WikiPage, label: Under }
+      position: { type: number, index: true, label: Order }
+      summary: { type: text, searchable: true, max: 300 }
+      body: { type: text, format: markdown, label: Page, images: body_images }
+      body_images: { type: file, multiple: true, accept: [image/jpeg, image/png, image/webp], max_mb: 2, label: Images on the page, public: "status == 'Published'", sizes: [480, 960, 1600] }
+      tags: { type: refs, entity: Tag, max: 10 }
+      status: { type: enum, values: [Draft, In review, Published], default: Draft }
+      review_note: { type: text, label: Note from the reviewer, max: 1000 }
+      approved_by: { type: user }
+    invariants:
+      - { id: slug_format, expr: "matches(slug, '^[a-z0-9]+(-[a-z0-9]+)*$')", message: "Use lowercase letters, digits and single hyphens in the URL slug" }
+    lifecycle:
+      field: status
+      initial: Draft
+      states: [Draft, In review, Published]
+      transitions:
+        - name: submit
+          title: Send for review
+          from: [Draft]
+          to: In review
+          guard: "trim(body) != '' && trim(summary) != ''"
+          message: "Write the page and a summary before sending it for review"
+        - name: publish
+          from: [In review]
+          to: Published
+          roles: [publisher]
+          approval: { title: Approve and publish }
+          set: { approved_by: current_user }
+        - name: send_back
+          title: Send back to writer
+          from: [In review]
+          to: Draft
+          roles: [publisher]
+          inputs: [review_note]
+          guard: "trim(review_note) != ''"
+          message: "Tell the writer what to change"
+        - { name: unpublish, title: Take down, from: [Published], to: Draft, roles: [publisher] }
+    list: [title, parent, position, status]
+    sort: position
+    order: { field: position, within: parent }
+    preview: { site: "http://localhost:3000", path: "/hub/{slug}" }
+    related:
+      children: { title: Pages under this one, entity: WikiPage, via: parent, sort: position }
+    access:
+      - { roles: [site], allow: [read], where: "status == 'Published'" }
+      - { roles: [site_bot], allow: [read] }
+      - { roles: [writer, ai_writer], allow: [read, create] }
+      - { roles: [writer, ai_writer], allow: [update], where: "status == 'Draft'" }
+      - { roles: [publisher], allow: [read, create, update, delete] }
 
   Testimonial:
     menu: { group: Site, order: 30 }
@@ -468,3 +573,15 @@ automations:
     when: { entity: Page, moves: unpublish }
     do:
       - webhook: { to: site, fields: [slug, site, status] }
+  refresh_hub_page:
+    title: Refresh the website when a hub page is published
+    run_as: site_bot
+    when: { entity: WikiPage, moves: { to: Published } }
+    do:
+      - webhook: { to: site, fields: [slug, status] }
+  refresh_hub_page_taken_down:
+    title: Refresh the website when a hub page is taken down
+    run_as: site_bot
+    when: { entity: WikiPage, moves: unpublish }
+    do:
+      - webhook: { to: site, fields: [slug, status] }

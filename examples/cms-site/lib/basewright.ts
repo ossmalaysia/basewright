@@ -1,6 +1,7 @@
 // Server-side client for the CMS template. Import only from server code: the
 // website's API key (role `site`) must never reach the browser.
 import "server-only";
+import { cookies, draftMode } from "next/headers";
 
 const URL = process.env.BASEWRIGHT_URL ?? "http://127.0.0.1:8080";
 const KEY = process.env.BASEWRIGHT_API_KEY;
@@ -15,17 +16,36 @@ export class BasewrightError extends Error {
   }
 }
 
-function headers(json = true): HeadersInit {
-  return { ...(json ? { "Content-Type": "application/json" } : {}), ...(KEY ? { Authorization: `Bearer ${KEY}` } : {}) };
+/** The cookie the preview route keeps a draft preview token in (see app/api/preview). */
+export const PREVIEW_COOKIE = "bw_preview";
+
+function headers(json = true, preview?: string): HeadersInit {
+  return {
+    ...(json ? { "Content-Type": "application/json" } : {}),
+    ...(KEY ? { Authorization: `Bearer ${KEY}` } : {}),
+    // a draft preview: reads are answered as the person who made the link, so their draft shows
+    ...(preview ? { "X-Basewright-Preview": preview } : {}),
+  };
+}
+
+/** The preview token, while this visitor is in draft mode (from a "Preview on site" link). */
+async function previewToken(): Promise<string | undefined> {
+  try {
+    if (!(await draftMode()).isEnabled) return undefined;
+    return (await cookies()).get(PREVIEW_COOKIE)?.value;
+  } catch {
+    return undefined; // outside a request (build time): no preview
+  }
 }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const preview = method === "GET" ? await previewToken() : undefined;
   const res = await fetch(`${URL}/api/v1${path}`, {
     method,
-    headers: headers(),
+    headers: headers(true, preview),
     body: body === undefined ? undefined : JSON.stringify(body),
-    // reads are cached with the page and refreshed on revalidate; writes never are
-    ...(method === "GET" ? { next: { revalidate: REVALIDATE, tags: ["basewright"] } } : { cache: "no-store" as const }),
+    // reads are cached with the page and refreshed on revalidate; previews and writes never are
+    ...(method === "GET" && !preview ? { next: { revalidate: REVALIDATE, tags: ["basewright"] } } : { cache: "no-store" as const }),
   });
   const json = await res.json().catch(() => null);
   if (!res.ok) {
@@ -49,14 +69,29 @@ export async function one<T extends Rec>(entity: string, filters: Record<string,
   return (await list<T>(entity, { ...filters, limit: 1 }))[0] ?? null;
 }
 
-export function create(entity: string, data: object) {
-  return call<Rec>("POST", `/records/${entity}`, data);
+export type SearchHit = { entity: string; id: string; label: string | null; score?: number; match: { field: string; value: string } };
+
+/** Ranked search for the site's search box: every word, in any order, in the entity's searched and Markdown fields. */
+export async function search(entity: string, q: string, limit = 20): Promise<SearchHit[]> {
+  const p = new URLSearchParams({ q, match: "words", entity, limit: String(limit), per_entity: String(Math.min(limit, 20)) });
+  return (await call<{ items: SearchHit[] }>("GET", `/search?${p}`)).items;
 }
 
-/** The bytes of a file the site key may read (an image on published content). */
-/** A public image (a `public:` file field), from Basewright's /media route: no key needed. */
-export async function mediaBytes(id: string): Promise<Response> {
-  return fetch(`${URL}/media/${encodeURIComponent(id)}`, { next: { revalidate: 86400 } });
+/** Checks a draft preview token (from a "Preview on site" link): which record it opens. */
+export async function checkPreview(token: string): Promise<{ entity: string; id: string } | null> {
+  const res = await fetch(`${URL}/api/v1/preview`, { headers: headers(false, token), cache: "no-store" });
+  return res.ok ? res.json() : null;
+}
+
+/** A public image (a `public:` file field), from Basewright's /media route: no key needed.
+ *  `w` asks for one of the field's `sizes:` widths. While previewing a draft, an image
+ *  that is not public yet comes through the site key and the preview token instead. */
+export async function mediaBytes(id: string, w?: number): Promise<Response> {
+  const res = await fetch(`${URL}/media/${encodeURIComponent(id)}${w ? `?w=${w}` : ""}`, { next: { revalidate: 86400 } });
+  if (res.ok) return res;
+  const preview = await previewToken();
+  if (!preview) return res;
+  return fetch(`${URL}/api/v1/files/${encodeURIComponent(id)}`, { headers: headers(false, preview), cache: "no-store" });
 }
 
 /** Content for this site: records marked for it or for both sites. */

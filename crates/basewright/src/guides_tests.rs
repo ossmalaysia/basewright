@@ -341,3 +341,35 @@ fn mcp_theme_is_private_to_the_signed_in_account_and_can_follow_the_host_again()
     assert_eq!(call(&mut a, &alex, "workspace_theme", json!({"theme":"host"}))["isError"], false);
     assert_eq!(get(&mut a, &alex), "host");
 }
+
+/// The website features of an entity (history, slugs, public images,
+/// Markdown, multi-links, hand-set order) are named in the app guide, so an
+/// agent editing a site's content knows how to use them.
+#[test]
+fn the_app_guide_names_website_features() {
+    let yaml = r#"
+basewright: 1
+app: { name: site, title: Site }
+roles:
+  editor: { title: Editor }
+entities:
+  Tag:
+    fields:
+      name: { type: text, required: true }
+  Article:
+    history: true
+    fields:
+      title: { type: text, required: true }
+      slug: { type: text, unique: true, code: { from: title, style: slug } }
+      cover: { type: file, public: true, accept: [image/png] }
+      body: { type: text, format: markdown }
+    access:
+      - { roles: [editor], allow: [all] }
+"#;
+    let (db, contract) = open(yaml);
+    let mut a = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
+    let g = guides::app_guide(&mut a, &who("eva", &["editor"]));
+    for want in ["record_history", "`version`", "web address made from the name", "public image at /media/{id}", "`body` (Markdown text)"] {
+        assert!(g.contains(want), "missing {want}:\n{g}");
+    }
+}

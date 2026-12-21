@@ -236,12 +236,18 @@ pub fn for_items(db: &Connection, contract: &Value, actor: &Actor, ent: &str, ed
     let hide = access::hidden(contract, edef, actor);
     let mut wanted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (fname, fdef) in edef.get("fields").and_then(|f| f.as_object()).into_iter().flatten() {
-        if fdef.get("type").and_then(|t| t.as_str()) != Some("ref") || hide.contains(fname) || only_refs.is_some_and(|s| !s.contains(fname)) {
+        if !matches!(fdef.get("type").and_then(|t| t.as_str()), Some("ref" | "refs")) || hide.contains(fname) || only_refs.is_some_and(|s| !s.contains(fname)) {
             continue;
         }
         let Some(target) = fdef.get("entity").and_then(|e| e.as_str()) else { continue };
         for r in items {
-            if let Some(id) = r.get(fname).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            // a `ref` holds one id, a `refs` field a list of them
+            let ids: Vec<&str> = match r.get(fname) {
+                Some(Value::String(s)) => vec![s.as_str()],
+                Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str()).collect(),
+                _ => vec![],
+            };
+            for id in ids.into_iter().filter(|s| !s.is_empty()) {
                 wanted.entry(target.to_string()).or_default().insert(id.to_string());
             }
         }

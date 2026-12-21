@@ -27,7 +27,9 @@ mod fill_from;
 mod filter_by;
 pub mod filelist;
 pub mod guides;
+pub mod forms;
 pub mod history;
+pub mod preview;
 pub mod guarantees;
 pub mod http;
 mod i18n;
@@ -41,6 +43,8 @@ pub mod webhooks;
 pub mod lookups;
 pub mod move_creates;
 pub mod mcp;
+pub mod media;
+pub mod order;
 pub mod merge;
 pub mod merge3;
 pub mod numbering;
@@ -298,6 +302,8 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(automations::DDL);
     ddl.push_str(push::DDL);
     ddl.push_str(webhooks::DDL);
+    ddl.push_str(forms::DDL);
+    ddl.push_str(preview::DDL);
     ddl.push_str("CREATE TABLE IF NOT EXISTS _workspace_appearance (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         design TEXT NOT NULL CHECK (design IN ('classic', 'modern'))
@@ -658,6 +664,23 @@ pub fn check_contract(c: &Value) -> Vec<String> {
                                     errs.push(format!("{}.{}: ref to unknown entity `{}`", name, fname, target));
                                 }
                             }
+                            // `refs`: a list of links to records of one entity (tags, related articles)
+                            if t == Some("refs") {
+                                let target = fdef.get("entity").and_then(|v| v.as_str()).unwrap_or("");
+                                if !ents.contains_key(target) {
+                                    errs.push(format!("{}.{}: refs to unknown entity `{}`", name, fname, target));
+                                }
+                                for flag in ["unique", "searchable", "index", "part_of", "code", "default", "filter_by", "fill_from"] {
+                                    if fdef.get(flag).is_some() {
+                                        errs.push(format!("{}.{}: `{}` is not for a refs field (a list of links)", name, fname, flag));
+                                    }
+                                }
+                                if let Some(m) = fdef.get("max") {
+                                    if !m.as_u64().is_some_and(|n| (1..=REFS_MAX).contains(&n)) {
+                                        errs.push(format!("{}.{}: max is how many links it may hold, 1 to {}", name, fname, REFS_MAX));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -691,6 +714,16 @@ pub fn check_contract(c: &Value) -> Vec<String> {
                                 _ => errs.push(format!("{name}.{fname}: format must be `html` or `markdown`")),
                             }
                         }
+                        // `images: <file field>`: the editor's Insert image keeps pictures in that field
+                        if let Some(images) = fdef.get("images") {
+                            let target = images.as_str().and_then(|t| def["fields"].get(t));
+                            let ok = target.is_some_and(|t| t["type"] == "file" && t["multiple"] == true);
+                            if fdef.get("format").and_then(|f| f.as_str()) != Some("markdown") {
+                                errs.push(format!("{name}.{fname}: images is only for `format: markdown` fields"));
+                            } else if !ok {
+                                errs.push(format!("{name}.{fname}.images: name a file field of {name} with `multiple: true` that holds the pictures in the text"));
+                            }
+                        }
                     }
                 }
                 errs.extend(check_unique_keys(name, def));
@@ -708,7 +741,9 @@ pub fn check_contract(c: &Value) -> Vec<String> {
 
 /// Every field type a contract may use. `email`, `phone` and `url` are text
 /// that must also look like what they say.
-pub const FIELD_TYPES: [&str; 13] = ["text", "email", "phone", "url", "number", "money", "date", "datetime", "enum", "ref", "bool", "user", "file"];
+pub const FIELD_TYPES: [&str; 14] = ["text", "email", "phone", "url", "number", "money", "date", "datetime", "enum", "ref", "refs", "bool", "user", "file"];
+/// Most links a `refs` field holds unless its `max` says fewer.
+pub const REFS_MAX: u64 = 50;
 
 /// One address, `name@domain.tld`, with no spaces.
 pub fn is_email(s: &str) -> bool {
@@ -973,6 +1008,23 @@ fn validate_values(edef: &Value, out: &mut Map<String, Value>, required: bool) -
             "phone" => {
                 if !val.as_str().map(|s| is_phone(s.trim())).unwrap_or(false) {
                     return Err((422, "invalid_phone", format!("{} must be a phone number, such as +60 12-345 6789", label(k, fdef)), Some(k.clone())));
+                }
+            }
+            "refs" => {
+                let ids: Option<Vec<&str>> = val.as_array().and_then(|a| a.iter().map(|x| x.as_str().filter(|s| !s.is_empty())).collect());
+                let max = fdef.get("max").and_then(|m| m.as_u64()).unwrap_or(REFS_MAX) as usize;
+                match ids {
+                    None => return Err((422, "invalid_reference", format!("{} must be a list of record ids", label(k, fdef)), Some(k.clone()))),
+                    Some(ids) if ids.len() > max => return Err((422, "too_many", format!("{} holds at most {} links", label(k, fdef), max), Some(k.clone()))),
+                    Some(ids) => {
+                        // the order is kept; a repeat is dropped
+                        let mut seen = std::collections::BTreeSet::new();
+                        let kept: Vec<Value> = ids.into_iter().filter(|i| seen.insert(*i)).map(|i| json!(i)).collect();
+                        if kept.is_empty() && fdef.get("required").and_then(Value::as_bool).unwrap_or(false) {
+                            return Err((422, "required", format!("{} is required", label(k, fdef)), Some(k.clone())));
+                        }
+                        out.insert(k.clone(), Value::Array(kept));
+                    }
                 }
             }
             "url" if !val.as_str().map(|s| is_url(s.trim())).unwrap_or(false) => {
@@ -1445,10 +1497,19 @@ fn write_rules(loader: &lookups::Loader, ent: &str, id: Option<&str>, edef: &Val
     }
 }
 
-/// A `ref` field must point at a record that exists.
+/// A `ref` field must point at a record that exists; so must each id of a `refs` field.
 pub fn check_refs(db: &Connection, edef: &Value, data: &Map<String, Value>) -> Result<(), ApiErr> {
     let Some(fields) = edef.get("fields").and_then(|f| f.as_object()) else { return Ok(()) };
     for (name, def) in fields {
+        if def.get("type").and_then(|t| t.as_str()) == Some("refs") {
+            let target = def.get("entity").and_then(|e| e.as_str()).unwrap_or("");
+            for id in data.get(name).and_then(|v| v.as_array()).into_iter().flatten().filter_map(|x| x.as_str()) {
+                if db.query_row(&format!("SELECT 1 FROM \"{}\" WHERE id = ?1", target), params![id], |_| Ok(())).is_err() {
+                    return Err((422, "invalid_reference", format!("`{}` must list ids of existing {} records; `{}` is not one", name, target, id), Some(name.clone())));
+                }
+            }
+            continue;
+        }
         if def.get("type").and_then(|t| t.as_str()) != Some("ref") {
             continue;
         }
@@ -1690,6 +1751,8 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
             // an empty `code:` field gets the first free code made from its name
             let mut input = input.clone();
             codes::fill(db, ent, edef, &mut input)?;
+            // a hand-set order (`order:`): a new record with no position goes last
+            order::fill(db, ent, edef, &mut input)?;
             validated = input_with_defaults(edef, &input, None)?;
             if fill_from::applies(edef, &validated) {
                 validate_values(edef, &mut validated, false)?;
@@ -2162,11 +2225,13 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                         for (other, odef) in ents {
                             let Some(fields) = odef.get("fields").and_then(|f| f.as_object()) else { continue };
                             for (fname, fdef) in fields {
-                                if fdef.get("type").and_then(|t| t.as_str()) != Some("ref") || fdef.get("entity").and_then(|e| e.as_str()) != Some(ent) {
+                                let ty = fdef.get("type").and_then(|t| t.as_str());
+                                if !matches!(ty, Some("ref" | "refs")) || fdef.get("entity").and_then(|e| e.as_str()) != Some(ent) {
                                     continue;
                                 }
+                                let cond = if ty == Some("refs") { db.data_list_has(fname, "?1") } else { format!("{} = ?1", db.data_field(fname)) };
                                 let n: i64 = db
-                                    .query_row(&format!("SELECT COUNT(*) FROM \"{}\" WHERE {} = ?1", other, db.data_field(fname)), params![id], |r| r.get(0))
+                                    .query_row(&format!("SELECT COUNT(*) FROM \"{}\" WHERE {}", other, cond), params![id], |r| r.get(0))
                                     .unwrap_or(0);
                                 if n > 0 {
                                     return Err((409, "in_use", format!("cannot delete this {}: {} {} record(s) still refer to it through `{}`", ent, n, other, fname), None));
@@ -2563,8 +2628,11 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("GET", ["meta"]) if setup => Ok((200, json!({"setup": true, "entities": {}}))),
         ("GET", ["records", ent, id, "email"]) => Ok((200, connectors::sending::preview::get(app, actor, ent, id)?)),
         // ---- merging two records into one: preview, then confirm (merge.rs)
+        // ---- moving a record in a hand-set order (order.rs)
+        ("POST", ["records", ent, id, "move"]) if !setup => { need(actor, Scope::Use)?; order::move_record(&app.db, &app.contract, actor, ent, id, body) }
         ("POST", ["records", ent, id, "merge"]) if !setup => { need(actor, Scope::Use)?; merge::run(&app.db, &app.contract, actor, ent, id, body) }
         // ---- related records on a record's page (related.rs)
+        ("POST", ["records", ent, id, "preview"]) if !setup => { need(actor, Scope::Use)?; Ok((201, preview::create(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "history"]) if !setup => { need(actor, Scope::Use)?; Ok((200, history::list(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
         ("GET", ["records", ent, id, "related"]) if !setup => { need(actor, Scope::Use)?; Ok((200, related::run_all(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
         ("GET", ["records", ent, id, "create_from"]) if !setup => { need(actor, Scope::Use)?; Ok((200, create_from::run_all(&app.db, &app.contract, actor, ent, id)?)) }
@@ -2874,6 +2942,17 @@ mod field_type_tests {
         }
         assert_eq!(check_contract(&stored(json!({"type": "text", "format": "plain"}))),
             vec!["Runbook.body: format must be `html` or `markdown`"]);
+    }
+
+    #[test]
+    fn markdown_images_name_a_multiple_file_field() {
+        let with = |body: Value, pics: Value| json!({"entities": {"Post": {"fields": {"body": body, "pics": pics}}}});
+        let pics = json!({"type": "file", "multiple": true, "accept": ["image/png"]});
+        assert!(check_contract(&with(json!({"type": "text", "format": "markdown", "images": "pics"}), pics.clone())).is_empty());
+        let one = check_contract(&with(json!({"type": "text", "format": "markdown", "images": "pics"}), json!({"type": "file"})));
+        assert!(one.iter().any(|e| e.contains("Post.body.images") && e.contains("multiple: true")), "{one:?}");
+        let plain = check_contract(&with(json!({"type": "text", "images": "pics"}), pics));
+        assert!(plain.iter().any(|e| e.contains("only for `format: markdown`")), "{plain:?}");
     }
 
     #[test]

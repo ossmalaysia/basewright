@@ -124,7 +124,7 @@ c, r = http("GET", "/api/v1/meta"); check("setup mode", c == 200 and r.get("setu
 c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"accounting", "cms", "crm", "distribution", "empty", "hr", "wms"})
 check("distribution combines order, stock and ledger workflows", any(t["id"] == "distribution" and {"SalesOrder", "Delivery", "PurchaseOrder", "Item", "Posting"} <= set(t["entities"]) for t in r["items"]), str(r))
 check("the HR template is offered", any(t["id"] == "hr" and t["title"] == "Human Resources" and len(t["entities"]) == 8 for t in r["items"]), str(r))
-check("the CMS template is offered", any(t["id"] == "cms" and t["title"] == "Company website" and len(t["entities"]) == 13 for t in r["items"]), str(r))
+check("the CMS template is offered", any(t["id"] == "cms" and t["title"] == "Company website" and len(t["entities"]) == 15 for t in r["items"]), str(r))
 c, picture = http("GET", "/assets/template-cms.jpg"); check("CMS gallery image served", c == 200 and picture[:2] == bytes([255, 216]))
 c, picture = http("GET", "/assets/template-hr.jpg"); check("HR gallery image served", c == 200 and picture[:2] == bytes([255, 216]))
 check("the warehouse template is offered", any(t["id"] == "wms" and t["title"] == "Warehouse" and len(t["entities"]) == 18 for t in r["items"]), str(r))
@@ -647,6 +647,54 @@ c, tg = dj("POST", "/api/v1/records/Tag", {"name": "x"}); c, h = dj("GET", f"/ap
 check("history: off unless the entity asks", c == 200 and h["enabled"] is False and h["items"] == [], str(h))
 bad = os.path.join(dev_dir, "bad-history.yaml"); open(bad, "w").write(HIST.replace("history: true", "history: maybe"))
 r = cli("validate", bad); check("history: must be true or left out", r.returncode == 1 and "Note.history" in r.stderr, r.stderr)
+# --- public forms: a website form posts with no key; only the listed fields are taken
+FORMS = """basewright: 1
+app: { name: site, title: Site }
+roles:
+  web: { title: Website forms }
+entities:
+  Enquiry:
+    fields:
+      name: { type: text, required: true }
+      email: { type: email, required: true }
+      priority: { type: enum, values: [Low, High], default: Low }
+    access:
+      - { roles: [web], allow: [create] }
+forms:
+  contact: { entity: Enquiry, run_as: web, fields: [name, email], origins: [https://www.example.com], limit: 2, honeypot: website }
+"""
+open(DEVC, "w").write(FORMS)
+st, h, t = raw("POST", "/forms/contact", json.dumps({"name": "Ana", "email": "ana@example.com", "priority": "High"}), {"Content-Type": "application/json", "Origin": "https://www.example.com"})
+check("form: an entry with no key is taken", st == 201 and json.loads(t) == {"ok": True} and h.get("access-control-allow-origin") == "https://www.example.com", f"{st} {t}")
+c, r = dj("GET", "/api/v1/records/Enquiry"); check("form: only the listed fields are kept", c == 200 and r["items"][0]["name"] == "Ana" and r["items"][0]["priority"] == "Low", str(r))
+st, h, t = raw("POST", "/forms/contact", "name=Bo&email=bad", {"Content-Type": "application/x-www-form-urlencoded"})
+check("form: an HTML form gets the engine's refusal", st == 422 and json.loads(t)["error"]["field"] == "email", f"{st} {t}")
+st, h, t = raw("POST", "/forms/contact", json.dumps({"name": "C", "email": "c@example.com"}), {"Content-Type": "application/json", "Origin": "https://evil.example"})
+check("form: a browser on another site is refused", st == 403 and "access-control-allow-origin" not in h, f"{st} {t}")
+raw("POST", "/forms/contact", json.dumps({"name": "D", "email": "d@example.com"}), {"Content-Type": "application/json"})
+st, h, t = raw("POST", "/forms/contact", json.dumps({"name": "E", "email": "e@example.com"}), {"Content-Type": "application/json"})
+check("form: limited per address per hour", st == 429, f"{st} {t}")
+bad = os.path.join(dev_dir, "bad-forms.yaml"); open(bad, "w").write(FORMS.replace("fields: [name, email]", "fields: [name, nope]"))
+r = cli("validate", bad); check("form: fields must exist", r.returncode == 1 and "forms.contact.fields" in r.stderr, r.stderr)
+# --- refs: a list of links (tags)
+REFS = """basewright: 1
+app: { name: blog, title: Blog }
+entities:
+  Tag:
+    label: name
+    fields:
+      name: { type: text, required: true }
+  Post:
+    fields:
+      title: { type: text, required: true }
+      tags: { type: refs, entity: Tag, max: 2 }
+"""
+open(DEVC, "w").write(REFS)
+c, t1 = dj("POST", "/api/v1/records/Tag", {"name": "STE"}); c, t2 = dj("POST", "/api/v1/records/Tag", {"name": "AI"})
+c, p1 = dj("POST", "/api/v1/records/Post", {"title": "One", "tags": [t1["id"], t2["id"]]}); check("refs: a list of links is kept", c == 201 and p1["tags"] == [t1["id"], t2["id"]], str(p1))
+c, r = dj("GET", f"/api/v1/records/Post?tags={t2['id']}&labels=1"); check("refs: filter by one link, labels name it", c == 200 and r["total"] == 1 and r["_labels"]["Tag"][t2["id"]] == "AI", str(r))
+c, r = dj("DELETE", f"/api/v1/records/Tag/{t1['id']}"); check("refs: a listed record cannot be deleted", c == 409, str(r))
+c, r = dj("POST", "/api/v1/records/Post", {"title": "Two", "tags": ["missing"]}); check("refs: each id must exist", c == 422 and r["error"]["code"] == "invalid_reference", str(r))
 # --- slugs: code: with style: slug makes a web address part from the title
 SLUG = """basewright: 1
 app: { name: blog, title: Blog }
@@ -998,6 +1046,7 @@ st, hd, body = raw("GET", "/sw.js"); check("the service worker is served for the
 st, hd, body = raw("GET", "/manifest.webmanifest"); check("the app manifest", st == 200 and hd.get("content-type") == "application/manifest+json" and json.loads(body)["display"] == "standalone")
 c, r = http("GET", "/api/v1/search?q=sam%20de", session=sam); check("search finds a record by its name", c == 200 and [(x["entity"], x["label"]) for x in r["items"]] == [("Deal", "Sam deal")], str(r))
 c, r = http("GET", "/api/v1/search?q=sam%20de", session=siti); check("search never finds a record you may not read", c == 200 and r["items"] == [], str(r))
+c, r = http("GET", "/api/v1/search?q=deal%20sam&match=words", session=sam); check("search match=words: every word, any order, ranked", c == 200 and [(x["entity"], x["label"]) for x in r["items"]] == [("Deal", "Sam deal")] and r["items"][0]["score"] > 0, str(r))
 c, r = http("GET", "/api/v1/inbox", session=sam); check("the approval inbox answers, empty without approval moves", c == 200 and r["count"] == 0 and r["can_approve"] is False, str(r))
 err, r = tool("my_pending_approvals", {}); check("MCP my_pending_approvals", not err and r["items"] == [], str(r))
 err, r = tool("search_records", {"q": co["name"]}); check("MCP search_records", not err and any(x["entity"] == "Company" and x["id"] == co["id"] for x in r["items"]), str(r))
@@ -1137,8 +1186,8 @@ check("a request over BASEWRIGHT_MAX_UPLOAD_MB -> 413", too_large)
 c, r = http("DELETE", f"{DEALS}/{fd['id']}", session=mei); check("deleting the record works", c == 200)
 check("and its file is no longer downloadable", download(mei, up2["id"])[0] == 404)
 # --- public images: `public:` on an image field serves it at /media/{id} without sign-in (websites)
-PUBLIC = FILES.replace("      quote: { type: file", "      photo: { type: file, public: \"title == 'Public'\", accept: [image/png] }\n      quote: { type: file", 1)
-c, r = http("POST", "/api/v1/changes/validate", {"contract": PUBLIC.replace("accept: [image/png] }", "accept: [pdf] }")}); check("public: only image types", c == 422 and "image types" in r["error"]["message"], str(r))
+PUBLIC = FILES.replace("      quote: { type: file", "      photo: { type: file, public: \"title == 'Public'\", accept: [image/png], sizes: [40] }\n      quote: { type: file", 1)
+c, r = http("POST", "/api/v1/changes/validate", {"contract": PUBLIC.replace("accept: [image/png], sizes: [40] }", "accept: [pdf] }")}); check("public: only image types", c == 422 and "image types" in r["error"]["message"], str(r))
 c, chg = http("POST", "/api/v1/changes", {"contract": PUBLIC, "summary": "Deals carry a public photo"}); c, r = http("POST", f"/api/v1/changes/{chg['id']}/approve", {}); check("public field contract applied", c == 200, str(r))
 PNG = b"\x89PNG\r\n\x1a\nsmoke photo"
 c, ph = upload(mei, "photo.png", PNG, "image/png")
@@ -1147,6 +1196,29 @@ st, hd, _ = raw("GET", f"/media/{ph['id']}"); check("public: hidden while the co
 http("PATCH", f"{DEALS}/{pd['id']}", {"title": "Public"}, session=mei)
 st, hd, body = raw("GET", f"/media/{ph['id']}"); check("public: served without sign-in, inline, cached", st == 200 and hd.get("content-type") == "image/png" and body.encode("latin-1") == PNG and hd.get("content-disposition", "").startswith("inline") and "public" in hd.get("cache-control", ""), str(hd))
 st, hd, _ = raw("GET", f"/api/v1/files/{ph['id']}"); check("public: the signed-in download still needs sign-in", st == 401)
+st, hd, body = raw("GET", f"/media/{ph['id']}?w=40"); check("sizes: an image that cannot be read is served as uploaded", st == 200 and body.encode("latin-1") == PNG, str(st))
+st, hd, body = raw("GET", f"/media/{ph['id']}?w=41"); check("sizes: an unlisted width is refused", st == 400 and "40" in body)
+import struct as _st, zlib as _zl
+def _png(w, h):
+    chunk = lambda t, d: _st.pack(">I", len(d)) + t + d + _st.pack(">I", _zl.crc32(t + d) & 0xffffffff)
+    rows = b"".join(b"\x00" + b"\x10\x80\xc0" * w for _ in range(h))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", _st.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", _zl.compress(rows)) + chunk(b"IEND", b"")
+c, ph2 = upload(mei, "wide.png", _png(100, 50), "image/png")
+c, pd2 = http("POST", DEALS, {"title": "Public", "company": co["id"], "amount": 1, "source": "Event", "photo": ph2["id"]}, session=mei)
+st, hd, body = raw("GET", f"/media/{ph2['id']}?w=40"); b = body.encode("latin-1")
+check("sizes: scaled down to the width asked for, still a PNG", st == 200 and hd.get("content-type") == "image/png" and b[:8] == b"\x89PNG\r\n\x1a\n" and _st.unpack(">II", b[16:24]) == (40, 20), str((st, b[:24])))
+check("sizes: the copy is kept beside the original", raw("GET", f"/media/{ph2['id']}?w=40")[2] == body)
+c, chg = http("POST", "/api/v1/changes", {"contract": FILES, "summary": "back"}); http("POST", f"/api/v1/changes/{chg['id']}/approve", {})
+
+# --- hand-set order: `order:` puts new records last and POST .../move moves one among its siblings
+ORDERED = FILES.replace("      quote: { type: file", "      position: { type: number }\n      quote: { type: file", 1).replace("    computed:\n      margin:", "    order: { field: position }\n    computed:\n      margin:", 1)
+c, r = http("POST", "/api/v1/changes/validate", {"contract": ORDERED.replace("order: { field: position }", "order: { field: title }")}); check("order: needs a number field", c == 422 and "number field" in r["error"]["message"], str(r))
+c, chg = http("POST", "/api/v1/changes", {"contract": ORDERED, "summary": "Deals in a hand-set order"}); c, r = http("POST", f"/api/v1/changes/{chg['id']}/approve", {}); check("order contract applied", c == 200, str(r))
+c, o1 = http("POST", DEALS, {"title": "Order one", "company": co["id"], "amount": 1, "source": "Event"}, session=mei)
+c, o2 = http("POST", DEALS, {"title": "Order two", "company": co["id"], "amount": 1, "source": "Event"}, session=mei)
+check("order: a new record goes last", c == 201 and o2["position"] > o1["position"], str((o1.get("position"), o2.get("position"))))
+c, r = http("POST", f"{DEALS}/{o2['id']}/move", {"before": o1["id"]}); check("order: move before another", c == 200 and r["record"]["position"] < http("GET", f"{DEALS}/{o1['id']}")[1]["position"], str(r))
+c, r = http("POST", f"{DEALS}/{o2['id']}/move", {"to": "sideways"}); check("order: a bad move is refused", c == 400)
 c, chg = http("POST", "/api/v1/changes", {"contract": FILES, "summary": "back"}); http("POST", f"/api/v1/changes/{chg['id']}/approve", {})
 
 # --- asset library and documents: a customer document never shows an internal field

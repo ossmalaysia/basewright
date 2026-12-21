@@ -18,7 +18,7 @@ fn ui_markdown_fields_render_safely_and_keep_the_source_editable() {
         assert!(markdown.contains(required), "Markdown is missing {required}");
     }
     for wiring in ["td.textContent=mdText(mdParse(s))", "format==='markdown'?mdText(mdParse(s))",
-        "return markdownInput(f,String(val))", "readVal(ent,k,f,v,true,inLabel)",
+        "return markdownInput(f,String(val)", "readVal(ent,k,f,v,true,inLabel)",
         "if(f.format==='markdown'&&s)return live?mdRender(mdParse(s)):markdownView(s,f.title||f.label||k)",
         "d.format==='markdown'||", ".field-grid>.field:has(.md-editor){grid-column:1/-1",
         "i.closest('.md-editor')?.querySelector('[data-value=\"edit\"]').click()"] {
