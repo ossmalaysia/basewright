@@ -20,7 +20,9 @@ nothing.
 
 To tag an earlier release commit that was never tagged, run `release-tag` by
 hand (Actions → release-tag → Run workflow) with that commit's sha; its
-`Cargo.toml` version names the tag.
+`Cargo.toml` version names the tag. A version older than the latest release is only
+tagged, not built or published, so it never becomes npm's `latest` or the
+release `basewright update` installs.
 
 The `build` workflow, on the tag:
 
