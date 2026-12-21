@@ -241,6 +241,7 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
                 {"name": "q", "in": "query", "required": true, "schema": {"type": "string"}},
                 {"name": "limit", "in": "query", "required": false, "description": "default 20, at most 50", "schema": {"type": "integer"}},
                 {"name": "per_entity", "in": "query", "required": false, "description": "default 5, at most 20", "schema": {"type": "integer"}},
+                {"name": "match", "in": "query", "required": false, "description": "text (default): the whole text as typed; words: every word in any order, Markdown fields too, ranked by score with an excerpt in match.value", "schema": {"type": "string", "enum": ["text", "words"]}},
                 {"name": "entity", "in": "query", "required": false, "description": "only this entity (repeatable)", "schema": {"type": "string"}}],
             "responses": {"200": ok_json(json!({"type": "object", "properties": {
                 "items": {"type": "array", "items": {"type": "object", "properties": {

@@ -164,3 +164,53 @@ fn search_is_a_checked_contract_option() {
     let bad = basewright_core::changes::parse_and_check(&APP.replace("search: false", "search: maybe")).err().unwrap_or_default().join("\n");
     assert!(bad.contains("Rate.search: must be true"), "{}", bad);
 }
+
+const WIKI: &str = r#"
+basewright: 1
+app: { name: w, title: Wiki }
+roles:
+  sales:   { title: Writer }
+  manager: { title: Editor, inherits: [sales] }
+entities:
+  Page:
+    label: title
+    menu: { group: Wiki, order: 1 }
+    fields:
+      title: { type: text, required: true }
+      summary: { type: text, searchable: true }
+      body: { type: text, format: markdown }
+      notes: { type: text, format: markdown, read: [manager] }
+"#;
+
+#[test]
+fn words_mode_ranks_pages_and_quotes_the_body() {
+    let mut t = workspace(WIKI);
+    let (sales, manager) = (t.sales.clone(), t.manager.clone());
+    let long = format!("{} ## Torque\nUse **torque** limits when you tighten the bolt. {}", "Intro text. ".repeat(30), "More text. ".repeat(30));
+    for (title, summary, body) in [
+        ("Bolt torque limits", "How tight", "Short page."),
+        ("Maintenance manual", "General", long.as_str()),
+        ("Bolt sizes", "Metric", "No mention of the other word."),
+    ] {
+        let (c, r) = t.json(&manager, "POST", "/api/v1/records/Page", json!({"title": title, "summary": summary, "body": body, "notes": "secret torque bolt"}));
+        assert_eq!(c, 201, "{r}");
+    }
+    // the plain search wants the text as typed: none has "torque bolt"
+    assert!(found(&search(&mut t, &sales, "q=torque%20bolt")).is_empty());
+    // words: every word, any order; a name match ranks first; the body is searched and quoted
+    let r = search(&mut t, &sales, "q=torque%20bolt&match=words&entity=Page");
+    let items = r["items"].as_array().unwrap();
+    let names: Vec<&str> = items.iter().map(|i| i["label"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Bolt torque limits", "Maintenance manual"]);
+    assert!(items[0]["score"].as_u64().unwrap() > items[1]["score"].as_u64().unwrap());
+    let quote = items[1]["match"]["value"].as_str().unwrap();
+    assert_eq!(items[1]["match"]["field"], "body");
+    assert!(quote.to_lowercase().contains("torque") && quote.starts_with('…') && quote.ends_with('…') && !quote.contains("**"), "{quote}");
+    assert!(quote.chars().count() <= 170, "{quote}");
+    // a field the person may not read is never searched: only the editor finds "secret"
+    assert!(found(&search(&mut t, &sales, "q=secret&match=words&entity=Page")).is_empty());
+    assert_eq!(found(&search(&mut t, &manager, "q=secret&match=words&entity=Page")).len(), 3);
+    // a bad mode is refused
+    let (c, _) = t.json(&sales, "GET", "/api/v1/search?q=x&match=fuzzy", Value::Null);
+    assert_eq!(c, 400);
+}
