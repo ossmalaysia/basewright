@@ -19,6 +19,8 @@ fn cms_template_reviews_before_publishing_and_limits_the_site_key() {
     let writer = who("wendy", &["writer"]);
     let ai = who("agent", &["ai_writer"]);
     let site = who("website", &["site"]);
+    // the public forms (`forms:` contact, register) create entries as this role
+    let forms = who("forms", &["site_forms"]);
     let call = |actor, method: &str, path: &str, data: Value| {
         handle(db, &app.contract, actor, method, &format!("/api/v1/records/{path}"), &data.to_string())
             .map(|(_, row)| row)
@@ -64,19 +66,51 @@ fn cms_template_reviews_before_publishing_and_limits_the_site_key() {
     call(&publisher, "PATCH", &page, json!({"status":"Published"})).unwrap();
     assert_eq!(items(&site, &format!("Section?page={p}")), 1);
 
-    // events: the site registers only for open events, up to capacity, and cannot read sign-ups back
+    // events: the registration form signs up only for open events, up to capacity; nobody on the site reads sign-ups back
     let e = create(&publisher, "Event", json!({"title":"Workshop", "slug":"workshop", "region":"Malaysia", "starts_at":"2030-02-10T09:00:00+08:00", "capacity":1, "summary":"A day of practice."}));
-    assert!(call(&site, "POST", "Registration", json!({"event":e, "name":"A", "email":"a@example.com"})).is_err(), "draft event");
+    assert!(call(&forms, "POST", "Registration", json!({"event":e, "name":"A", "email":"a@example.com"})).is_err(), "draft event");
     call(&publisher, "PATCH", &format!("Event/{e}"), json!({"status":"Open"})).unwrap();
-    create(&site, "Registration", json!({"event":e, "name":"A", "email":"a@example.com"}));
-    let full = call(&site, "POST", "Registration", json!({"event":e, "name":"B", "email":"b@example.com"})).unwrap_err();
+    assert!(call(&site, "POST", "Registration", json!({"event":e, "name":"A", "email":"a@example.com"})).is_err(), "the site key only reads");
+    create(&forms, "Registration", json!({"event":e, "name":"A", "email":"a@example.com"}));
+    let full = call(&forms, "POST", "Registration", json!({"event":e, "name":"B", "email":"b@example.com"})).unwrap_err();
     assert!(full.1.contains("full") || full.2.contains("full"), "{full:?}");
     assert_eq!(items(&site, "Registration"), 0);
     assert_eq!(items(&ai, "Registration"), 0, "personal data stays away from the AI writer");
     assert_eq!(items(&publisher, "Registration"), 1);
 
-    // enquiries: the site writes, never reads
-    create(&site, "Enquiry", json!({"name":"Dana", "email":"dana@example.com", "message":"Hello"}));
+    // enquiries: the contact form writes, nobody on the site reads
+    assert!(call(&site, "POST", "Enquiry", json!({"name":"Dana", "email":"dana@example.com", "message":"Hello"})).is_err());
+    create(&forms, "Enquiry", json!({"name":"Dana", "email":"dana@example.com", "message":"Hello"}));
     assert_eq!(items(&site, "Enquiry"), 0);
+    assert_eq!(items(&forms, "Enquiry"), 0);
     assert_eq!(items(&writer, "Enquiry"), 1);
+    assert!(app.contract["forms"]["contact"]["run_as"] == "site_forms" && app.contract["forms"]["register"]["entity"] == "Registration");
+
+    // tags and related articles are lists of links
+    let tag = create(&writer, "Tag", json!({"name":"Plain language"}));
+    call(&publisher, "PATCH", &art, json!({"status":"Draft"})).unwrap();
+    let with_tags = call(&writer, "PATCH", &art, json!({"tags":[tag], "related_articles":[made["id"]]})).unwrap();
+    assert_eq!(with_tags["tags"], json!([tag]));
+    assert!(call(&writer, "PATCH", &art, json!({"tags":["no-such-tag"]})).is_err());
+
+    // the hub (wiki): pages under a parent keep the editor's order, and the search box finds every word
+    let top = create(&writer, "WikiPage", json!({"title":"Writing rules", "summary":"Rules", "body":"All the rules."}));
+    let a1 = create(&writer, "WikiPage", json!({"title":"Short sentences", "parent":top, "summary":"Length", "body":"Keep each instruction under 20 words."}));
+    let a2 = create(&writer, "WikiPage", json!({"title":"One step each", "parent":top, "summary":"Steps", "body":"Torque the bolt in its own sentence."}));
+    let pos = |id: &str| call(&writer, "GET", &format!("WikiPage/{id}"), Value::Null).unwrap()["position"].as_i64().unwrap();
+    assert!(pos(&a1) < pos(&a2), "a new page goes last under its parent");
+    basewright_core::order::move_record(db, &app.contract, &writer, "WikiPage", &a2, r#"{"to":"first"}"#).map_err(|e| e.2).unwrap();
+    assert!(pos(&a2) < pos(&a1));
+    let hits = basewright_core::search::run(db, &app.contract, &writer, "q=bolt%20torque&match=words&entity=WikiPage").map_err(|e| e.2).unwrap();
+    assert_eq!(hits["items"][0]["id"], json!(a2));
+    assert_eq!(hits["items"][0]["match"]["field"], "body");
+    assert_eq!(items(&site, "WikiPage"), 0, "drafts stay off the site");
+
+    // images list widths for responsive pages, and drafts can be previewed on the site
+    for (ent, f) in [("Article", "cover"), ("Article", "body_images"), ("Page", "og_image"), ("Section", "image"), ("Event", "image"), ("WikiPage", "body_images")] {
+        assert_eq!(app.contract["entities"][ent]["fields"][f]["sizes"], json!([480, 960, 1600]), "{ent}.{f}");
+    }
+    for ent in ["Article", "Page", "WikiPage"] {
+        assert!(app.contract["entities"][ent]["preview"]["path"].as_str().unwrap().contains("{slug}"));
+    }
 }

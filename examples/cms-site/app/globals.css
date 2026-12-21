@@ -96,3 +96,27 @@ nav a { color: var(--ink); font-size: 0.95rem; }
   .form { grid-template-columns: 1fr; }
   .foot .wrap:first-child { grid-template-columns: 1fr; }
 }
+
+/* draft preview, tags, related reading */
+.preview-bar { margin: 0; padding: .5rem 1rem; background: #fff4c2; color: #4a3b00; text-align: center; font-size: .9rem; }
+.preview-bar a { color: inherit; font-weight: 600; }
+.tags { display: flex; flex-wrap: wrap; gap: .4rem; margin: 1.5rem 0 0; }
+.chip { display: inline-block; padding: .15rem .6rem; border: 1px solid #d5dbe3; border-radius: 999px; font-size: .85rem; color: #33475b; }
+.related { margin-top: 2.5rem; padding-top: 1.25rem; border-top: 1px solid #e3e8ee; }
+.related h2 { font-size: 1.1rem; }
+.related li { margin: .4rem 0; }
+
+/* knowledge hub (wiki) */
+.hub { display: grid; grid-template-columns: 16rem 1fr; gap: 2.5rem; align-items: start; }
+.hub-nav { position: sticky; top: 5rem; font-size: .95rem; }
+.hub-nav ul { list-style: none; margin: 0; padding-left: .9rem; }
+.hub-nav > ul { padding-left: 0; }
+.hub-nav li { margin: .3rem 0; }
+.hub-nav a[aria-current="page"] { font-weight: 700; }
+.hub-search { display: flex; gap: .5rem; margin-bottom: 1.25rem; }
+.hub-search input { flex: 1; padding: .55rem .75rem; border: 1px solid #c9d2dc; border-radius: 6px; font: inherit; }
+.crumbs { font-size: .9rem; margin-bottom: .5rem; }
+.hits { list-style: none; padding: 0; }
+.hits li { margin: 0 0 1.25rem; }
+.hits p { margin: .25rem 0 0; }
+@media (max-width: 800px) { .hub { grid-template-columns: 1fr; } .hub-nav { position: static; } }

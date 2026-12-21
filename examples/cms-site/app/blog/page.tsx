@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { Metadata } from "next";
-import { articles, categories, media } from "@/lib/content";
+import { articles, categories, responsive } from "@/lib/content";
 
 export const revalidate = 300;
 export const metadata: Metadata = { title: "Guides and news", alternates: { canonical: "/blog" } };
@@ -14,7 +14,7 @@ export default async function Blog() {
       <div className="cards">
         {list.map((a) => (
           <Link className="card link post" href={`/blog/${a.slug}`} key={a.id}>
-            {a.cover && <img src={media(a.cover)!} alt={a.cover_alt ?? ""} />}
+            {a.cover && <img {...responsive(a.cover, "(max-width: 800px) 100vw, 360px")!} alt={a.cover_alt ?? ""} loading="lazy" />}
             <span className="tag">{a.category ? cat.get(a.category) : a.kind}</span>
             <h3>{a.title}</h3>
             <p className="muted">{a.excerpt}</p>

@@ -11,6 +11,8 @@ Documentation, with a second site (a plain-English hub) that shares articles.
 | ![Home page](screenshots/01-site-home.png) | ![Approvals inbox](screenshots/12-approvals-inbox.png) |
 | ![Article](screenshots/04-site-article.png) | ![Article in Basewright](screenshots/11-article.png) |
 | ![Event with registration form](screenshots/06-site-event.png) | ![Event with its registrations](screenshots/15-event-registrations.png) |
+| ![Hub search](screenshots/31-hub-search.png) | ![Hub page with Move up and Move down](screenshots/34-hub-page-move.png) |
+| ![Draft preview on the site](screenshots/35-draft-preview.png) | ![Article editor with toolbar and inline image](screenshots/26-editor-toolbar-image.png) |
 
 More in [`screenshots/`](screenshots/): services page, blog, events list,
 contact form, phone views, pages and sections, enquiries, redirects and the
@@ -20,7 +22,9 @@ AI writers' skills.
 
 | Entity | What it holds |
 | --- | --- |
-| Article | Blog posts and news: Markdown body, cover image with description, category, tags, SEO title and description, publish time, which site shows it |
+| Article | Blog posts and news: Markdown body with inline images, cover image with description, category, tags and related articles (lists of links), SEO title and description, publish time, which site shows it |
+| Tag | Topics on articles and hub pages |
+| Hub page | The knowledge hub (a wiki): pages under parent pages in a hand-set order, searched by every word |
 | Category | Article categories with their URL slug |
 | Page | Fixed pages (home, services, about, landing). Each page is a stack of Sections |
 | Section | One block of a page: Hero, Text, Cards, Call to action, Clients, Testimonials, Events, Articles, FAQ. The site has a component per kind |
@@ -58,7 +62,8 @@ Writers can change a page's sections only while the page is a draft.
 | `publisher` | Everything: approve, publish, take down, manage events, menu, redirects and settings |
 | `writer` | Create and edit drafts, send them for review, answer enquiries |
 | `ai_writer` | Create and edit drafts and send them for review. Cannot approve or publish, and cannot read registrations or enquiries (personal data) |
-| `site` | The website's API key: reads published content, creates enquiries and registrations, reads neither back |
+| `site` | The website's API key: reads published content only |
+| `site_forms` | Entries from the site's public forms (`forms:` contact and register): creates enquiries and registrations, reads neither back |
 | `site_bot` | The scheduled-publishing and website-refresh automations |
 
 ## Set up
@@ -99,6 +104,18 @@ An AI agent connects to `https://<your server>/mcp` as a user with the
   registration opens, a client logo while it is shown. Section images and the
   site logo are always public, because a condition cannot yet look at the
   section's page; their ids are not listed anywhere public.
+- **Forms** post from the visitor's browser to Basewright's `/forms/contact`
+  and `/forms/register`, with no key: only the listed fields are taken, five
+  entries an hour per address, a honeypot field, and only from the site's own
+  address (`origins:`; change `http://localhost:3000` to the live site). Add
+  `turnstile_secret_env` for a Cloudflare Turnstile check.
+- **Preview:** "Preview on site" on an article, page or hub page opens the
+  draft on the real site for an hour (`preview:`; change the `site` address
+  to the live site). It needs a person signed in to Basewright, not a key.
+- **Images** list widths (`sizes: [480, 960, 1600]`); the site asks for
+  `/media/<id>?w=960` with a `srcset`, and Basewright scales each width once.
+- **Order:** sub-pages, sections and hub pages keep the order the editor sets
+  with Move up and Move down (`order:`).
 - No translations workflow.
 
 ## Engine findings
@@ -112,7 +129,13 @@ An AI agent connects to `https://<your server>/mcp` as a user with the
 | `code:` makes short codes, not URL slugs from a title | `code: {from: title, style: slug}` on every slug | Built (0.0.23) |
 | The MCP app's `prefill_form` cannot fill Markdown fields, and shows no diff | Markdown prefill with a diff to keep or undo | Built (0.0.23) |
 | A `public:` condition cannot follow a ref (`page.status`) | Section images are always public | Noted |
-| No anonymous read or form endpoint, so the site must hold a key and post forms through its own server | The site reads with a `site` key and posts forms from its server | Noted |
+| No public form endpoint, so the site posts forms through its own server with its key | `forms: contact, register` as `site_forms`; the site key only reads | Built |
+| Images served at full size only | `sizes:` on every image field; the site uses `srcset` | Built |
+| No inline images in a Markdown body | `images: body_images` on Article and Hub page bodies; editor toolbar inserts them | Built |
+| No draft preview on the real site | `preview:` on Article, Page and Hub page; the site's `/api/preview` turns on draft mode | Built |
+| Tags as comma-separated text | `type: refs` for tags and related articles | Built |
+| No hand-set order or full-text search for a wiki | `order:` on Hub page, Page and Section; search with `match=words` | Built |
+| No anonymous read, so the site must hold a key | The site reads with a `site` key on its server | Noted |
 | Capacity limits: a stored rollup has `min` but no maximum tied to a parent field | Invariant on new registrations only | Noted |
 
 Build cost: [cost.md](cost.md).
