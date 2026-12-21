@@ -581,6 +581,23 @@ c, r = dj("PATCH", f"/api/v1/records/Move/{m1['id']}", {"qty": 8}); c, r = dj("G
 c, r = dj("DELETE", f"/api/v1/records/Move/{m1['id']}"); c, r = dj("GET", KB); check("kept total: follows a deleted child", r["on_hand"] == 0 and r["moves"] == 0, str(r))
 bad = os.path.join(dev_dir, "bad-kept.yaml"); open(bad, "w").write(KEPT.replace("op: count, store: true", "op: max, field: qty, store: true"))
 r = cli("validate", bad); check("kept total: only sum and count can be kept", r.returncode == 1 and "can be kept" in r.stderr, r.stderr)
+# --- slugs: code: with style: slug makes a web address part from the title
+SLUG = """basewright: 1
+app: { name: blog, title: Blog }
+entities:
+  Post:
+    fields:
+      title: { type: text, required: true }
+      slug: { type: text, unique: true, code: { from: title, style: slug, length: 40, drop: [a, the] } }
+"""
+open(DEVC, "w").write(SLUG)
+c, p1 = dj("POST", "/api/v1/records/Post", {"title": "The Five Plain-English Rules!"})
+c, p2 = dj("POST", "/api/v1/records/Post", {"title": "Five plain English rules"})
+check("slug: made from the title, lowercase words joined by hyphens", p1.get("slug") == "five-plain-english-rules", str(p1))
+check("slug: a taken slug gets -2", p2.get("slug") == "five-plain-english-rules-2", str(p2))
+c, p3 = dj("POST", "/api/v1/records/Post", {"title": "Typed", "slug": "my-own-slug"}); check("slug: a typed slug is kept", p3.get("slug") == "my-own-slug", str(p3))
+bad = os.path.join(dev_dir, "bad-slug.yaml"); open(bad, "w").write(SLUG.replace("style: slug", "style: kebab"))
+r = cli("validate", bad); check("slug: only code or slug styles", r.returncode == 1 and "style" in r.stderr, r.stderr)
 # --- locked stages: an issued record takes its moves and nothing else
 LOCKS = """basewright: 1
 app: { name: billing, title: Billing }
