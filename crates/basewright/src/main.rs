@@ -37,6 +37,8 @@ mod webhook_tests;
 #[cfg(test)]
 mod public_files_tests;
 #[cfg(test)]
+mod media_sizes_tests;
+#[cfg(test)]
 mod upload_link_tests;
 #[cfg(test)]
 mod automation_tests;
@@ -962,7 +964,7 @@ fn answer(mut req: tiny_http::Request, core: &mut basewright_core::http::Server,
         peer_ip: req.remote_addr().map(|a| a.ip().to_canonical().to_string()),
     };
     let mut stream = None;
-    let out = answer_in_core(&request, core, write_lock, timings, runner, |subscription| {
+    let mut out = answer_in_core(&request, core, write_lock, timings, runner, |subscription| {
         stream = Some(streams.admit(subscription, req.take_handoff_socket())?);
         Ok(())
     });
@@ -974,6 +976,16 @@ fn answer(mut req: tiny_http::Request, core: &mut basewright_core::http::Server,
     if let Some(pending) = stream {
         pending.start(req, out);
         return update_changes;
+    }
+    // a public image at one of its `sizes`: the kept copy, else scaled now and kept
+    if let (Some(id), Some(w), 200) = (out.serve_file.as_deref(), out.serve_width, out.status) {
+        match basewright_core::media::cached(downloads, id, &out.content_type, w) {
+            Ok(bytes) => {
+                out.body = bytes;
+                out.serve_file = None;
+            }
+            Err(e) => eprintln!("basewright: could not read image {} to scale it: {}", id, e),
+        }
     }
     let mut resp = tiny_http::Response::from_data(out.body)
         .with_status_code(out.status)

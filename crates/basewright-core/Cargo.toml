@@ -28,6 +28,8 @@ html5ever = "0.40"
 regex-lite = "0.1"
 # QR codes in documents: pure Rust, no dependencies
 qrcodegen = "1.8"
+# Smaller copies of public images (`sizes:`): pure-Rust decoders and encoders that build for WebAssembly too
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 # WebAssembly has no system clock or random source of its own: both come from the host.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

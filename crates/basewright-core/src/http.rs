@@ -133,6 +133,7 @@ fn revalidate(req: &Request, out: &mut Response) {
         out.status = 304;
         out.body.clear();
         out.serve_file = None;
+        out.serve_width = None;
     }
 }
 
@@ -195,6 +196,9 @@ pub struct Response {
     /// A file the caller may download whose bytes the host must add as the
     /// body (see `files::FileStore`); `None` for every other response.
     pub serve_file: Option<String>,
+    /// With `serve_file`: serve that public image scaled to this width
+    /// instead (`media::variant_key`, else `media::resize` and keep it).
+    pub serve_width: Option<u32>,
 }
 
 pub struct Server {
@@ -401,6 +405,7 @@ impl Server {
         let is_upload = (req.method == "POST" && req.path == "/api/v1/files") || is_asset_upload || is_link_upload;
         let mut dyn_ctype: Option<String> = None;
         let mut serve_file: Option<String> = None;
+        let mut serve_width: Option<u32> = None;
         let (code, ctype, out): (u16, &str, Vec<u8>) = if utf8.is_none() && !is_upload && !screen_report {
             json_out(400, json!({"error": {"code": "bad_request", "message": "the request body must be UTF-8 text (JSON or a form)", "field": null}}))
         } else if req.method == "GET" && (req.path == "/" || req.path == "/index.html" || req.path == "/connect/callback") {
@@ -432,11 +437,27 @@ impl Server {
             // images in `public` file fields: no sign-in, cached, never a page or a script
             let id = &req.path["/media/".len()..];
             let found = files::public_row(&self.app, id).and_then(|f| {
+                // `?w=`: one of the widths the field lists (`sizes:`); GIF and AVIF are served as uploaded
+                let width = match crate::media::requested_width(&req.query) {
+                    None => None,
+                    Some(w) => {
+                        let sizes = crate::media::sizes_for(&self.app, &f);
+                        match w.ok().filter(|w| sizes.contains(w)) {
+                            Some(w) => Some(w).filter(|_| crate::media::RESIZABLE.contains(&f.mime.as_str())),
+                            None if sizes.is_empty() => return Err((400, "bad_size", "this image is served only as uploaded: its field lists no `sizes`".to_string(), None)),
+                            None => return Err((400, "bad_size", format!("`w` must be one of the widths this image comes in: {}", sizes.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(", ")), None)),
+                        }
+                    }
+                };
                 if self.defer_attachments {
+                    serve_width = width;
                     Ok((f, None))
                 } else {
                     let store = self.app.files.as_ref().ok_or((404, "not_found", "no file store".to_string(), None))?;
-                    let bytes = store.get(&f.id).map_err(|e| (500, "file_store_error", format!("could not read the file: {}", e), None))?;
+                    let bytes = match width {
+                        Some(w) => Some(crate::media::cached(store.as_ref(), &f.id, &f.mime, w).map_err(|e| (500, "file_store_error", format!("could not read the file: {}", e), None))?),
+                        None => store.get(&f.id).map_err(|e| (500, "file_store_error", format!("could not read the file: {}", e), None))?,
+                    };
                     Ok((f, bytes))
                 }
             });
@@ -768,6 +789,6 @@ impl Server {
         } else {
             (404, "application/json", err_json("not_found", "no such route").into_bytes())
         };
-        Response { status: code, content_type: dyn_ctype.unwrap_or_else(|| ctype.to_string()), headers, body: out, serve_file }
+        Response { status: code, content_type: dyn_ctype.unwrap_or_else(|| ctype.to_string()), headers, body: out, serve_file, serve_width }
     }
 }

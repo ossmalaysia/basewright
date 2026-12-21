@@ -453,6 +453,45 @@ impl DurableObject for Workspace {
             if let Some(msg) = self.apply_file_ops(&bucket, ops).await {
                 return json_error(500, "file_store_error", &msg);
             }
+            // a public image at one of its `sizes`: the kept copy, else scaled now and kept
+            if let (Some(id), Some(w), 200) = (out.serve_file.clone(), out.serve_width, out.status) {
+                let key = basewright_core::media::variant_key(&id, w);
+                let kept = match bucket.get(&key).execute().await {
+                    Ok(Some(obj)) => match obj.body() {
+                        Some(b) => b.bytes().await.ok(),
+                        None => None,
+                    },
+                    _ => None,
+                };
+                let made = match kept {
+                    Some(b) => Some(b),
+                    None => match bucket.get(&id).execute().await {
+                        Ok(Some(obj)) => match obj.body() {
+                            Some(b) => match b.bytes().await {
+                                Ok(original) => match basewright_core::media::resize(&original, &out.content_type, w) {
+                                    Ok(small) => {
+                                        if let Err(e) = bucket.put(&key, small.clone()).execute().await {
+                                            console_error!("basewright: could not keep the {}px copy of {} in R2: {}", w, id, e);
+                                        }
+                                        Some(small)
+                                    }
+                                    Err(e) => {
+                                        console_error!("basewright: serving {} as uploaded, not at {}px: {}", id, w, e);
+                                        Some(original)
+                                    }
+                                },
+                                Err(_) => None,
+                            },
+                            None => None,
+                        },
+                        _ => None,
+                    },
+                };
+                if let Some(b) = made {
+                    out.serve_file = None;
+                    out.body = b;
+                }
+            }
             if let Some(id) = out.serve_file.take() {
                 let body = match bucket.get(&id).execute().await? {
                     Some(obj) => match obj.body() {

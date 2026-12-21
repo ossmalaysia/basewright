@@ -2093,6 +2093,9 @@ such as `public: "status == 'Published'"`, serves the field's files at
 `<img src>`. The field must list `accept` with image types only (JPEG, PNG,
 WebP, GIF, AVIF). Anything else under `/media/` is not found. Leave it off
 for anything private: it is the only file route that needs no key.
+Add `sizes: [320, 640, 1280]` (up to 8 widths, 16 to 4096) for responsive
+images: `/media/{id}?w=640` serves it scaled down to that width (made once,
+then kept), for `srcset` or a Next.js image loader. Other widths are 400.
 
 **Reusing a file already in the app** (`reuse: true` on the field, e.g. an
 email's attachments): the field also takes the id of a file already attached

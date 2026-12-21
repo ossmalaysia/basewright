@@ -19,7 +19,7 @@ fn live_stream_serializes_flushed_events_and_terminates() {
         tx.send(Frame::Heartbeat).unwrap();
         tx.send(Frame::End).unwrap();
         let response = http::Response { status: 200, content_type: "text/event-stream".into(),
-            headers: vec![("Cache-Control".into(), "no-store, no-transform".into())], body: vec![], serve_file: None };
+            headers: vec![("Cache-Control".into(), "no-store, no-transform".into())], body: vec![], serve_file: None, serve_width: None };
         let mut writer = Writer::default();
         write_stream(&mut writer, rx, response, chunked, || unreachable!()).unwrap();
         assert_eq!(writer.1, 4);
