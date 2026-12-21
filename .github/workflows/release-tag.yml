@@ -10,7 +10,8 @@ name: release-tag
 # its github.ref is then refs/tags/v<version>, as for a tag pushed by hand.
 #
 # Run it by hand (workflow_dispatch) to tag an earlier release commit that was
-# never tagged: give its sha. Plain run steps only: the organisation's Actions
+# never tagged: give its sha. A version older than the latest release is only
+# tagged, not built or published. Plain run steps only: the organisation's Actions
 # policy does not allow `uses:`.
 
 on:
@@ -81,6 +82,14 @@ jobs:
             echo "::error::could not create $tag"; exit 1
           fi
           echo "Tagged $sha as $tag."
+
+          # An older version tagged late gets its tag but no release: publishing it
+          # would make it npm's `latest` and the release `basewright update` picks.
+          newest=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2>/dev/null || true)
+          if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$tag" | sort -V | tail -1)" != "$tag" ]; then
+            echo "::notice::$newest is already released, so $tag is tagged only, not built or published."
+            exit 0
+          fi
 
           gh api "repos/$repo/actions/workflows/build.yml/dispatches" -f ref="$tag"
           echo "Started the build workflow on $tag: https://github.com/$repo/actions/workflows/build.yml"
