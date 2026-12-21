@@ -1,0 +1,437 @@
+basewright: 1
+app:
+  name: cms
+  title: Company website
+  version: "0.1.0"
+  description: "Headless CMS for a company site: pages, articles, events, forms, AI drafting with owner approval"
+  timezone: "+08:00"
+settings:
+  currency_default: MYR
+
+# Who does what
+#   publisher   the site owner: approves and publishes, edits anything
+#   writer      a person who drafts and revises content
+#   ai_writer   an AI agent over MCP: drafts and revises, never publishes
+#   site        the website's build key: reads published content, sends form entries
+#   site_bot    automations (scheduled publishing)
+roles:
+  writer: { title: Writer }
+  ai_writer: { title: AI writer }
+  publisher: { title: Publisher, inherits: [writer] }
+  site: { title: Website (build key) }
+  site_bot: { title: Site automations }
+
+menu_groups:
+  Content: { order: 10 }
+  Events: { order: 20 }
+  Inbox: { order: 30 }
+  Site: { order: 40 }
+
+entities:
+  Article:
+    description: Blog posts and news. Drafts go to review; the publisher approves; the site shows them from the publish time.
+    menu: { group: Content, order: 10 }
+    label: title
+    fields:
+      title: { type: text, required: true, searchable: true, max: 140 }
+      slug: { type: text, required: true, unique: true, label: URL slug, max: 120 }
+      kind: { type: enum, values: [Blog, News], default: Blog, required: true }
+      category: { type: ref, entity: Category }
+      excerpt: { type: text, label: Summary, max: 300 }
+      body: { type: text, format: markdown, label: Article }
+      cover: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2, label: Cover image }
+      cover_alt: { type: text, label: Cover image description, max: 200 }
+      tags: { type: text, label: Tags (comma-separated), max: 200 }
+      meta_title: { type: text, label: SEO title, max: 70 }
+      meta_description: { type: text, label: SEO description, max: 170 }
+      site: { type: enum, values: [Main, Hub, Both], default: Main, required: true, label: Shown on }
+      publish_at: { type: datetime, label: Publish at }
+      status: { type: enum, values: [Draft, In review, Approved, Published, Archived], default: Draft }
+      author: { type: user, default: current_user }
+      review_note: { type: text, label: Note from the reviewer, max: 1000 }
+      approved_by: { type: user }
+      published_on: { type: datetime, label: Published }
+    invariants:
+      - { id: slug_format, expr: "matches(slug, '^[a-z0-9]+(-[a-z0-9]+)*$')", message: "Use lowercase letters, digits and single hyphens in the URL slug, e.g. simplified-english-tips" }
+      - { id: cover_alt, expr: "cover == null || trim(cover_alt) != ''", message: "Describe the cover image for screen readers and search engines" }
+    lifecycle:
+      field: status
+      initial: Draft
+      states: [Draft, In review, Approved, Published, Archived]
+      terminal: [Archived]
+      transitions:
+        - name: submit
+          title: Send for review
+          from: [Draft]
+          to: In review
+          guard: "trim(body) != '' && trim(excerpt) != '' && trim(meta_description) != ''"
+          message: "Write the article, a summary and an SEO description before sending it for review"
+        - name: approve
+          from: [In review]
+          to: Approved
+          roles: [publisher]
+          approval: { title: Approve for publishing }
+          set: { approved_by: current_user }
+        - name: send_back
+          title: Send back to writer
+          from: [In review, Approved]
+          to: Draft
+          roles: [publisher]
+          inputs: [review_note]
+          guard: "trim(review_note) != ''"
+          message: "Tell the writer what to change"
+        - name: publish
+          from: [Approved]
+          to: Published
+          roles: [publisher, site_bot]
+          set: { published_on: now }
+        - name: unpublish
+          title: Take down
+          from: [Published]
+          to: Draft
+          roles: [publisher]
+        - { name: archive, from: [Draft, Published], to: Archived, roles: [publisher] }
+    list: [title, kind, category, status, publish_at, author, site]
+    card: { title: title, subtitle: [kind, category], badge: status }
+    sort: -publish_at
+    sections:
+      - { title: Content, fields: [title, slug, kind, category, excerpt, body, tags] }
+      - { title: Cover, fields: [cover, cover_alt] }
+      - { title: Search engines, fields: [meta_title, meta_description] }
+      - { title: Publishing, fields: [site, publish_at, status, author, approved_by, published_on, review_note] }
+    access:
+      - { roles: [site], allow: [read], where: "status == 'Published'" }
+      - { roles: [site_bot], allow: [read, update] }
+      - { roles: [writer, ai_writer], allow: [read, create] }
+      - { roles: [writer, ai_writer], allow: [update], where: "status == 'Draft'" }
+      - { roles: [publisher], allow: [read, create, update, delete] }
+
+  Category:
+    menu: { group: Content, order: 30 }
+    label: name
+    fields:
+      name: { type: text, required: true, unique: true, searchable: true }
+      slug: { type: text, required: true, unique: true, label: URL slug }
+      description: { type: text, max: 300 }
+    invariants:
+      - { id: slug_format, expr: "matches(slug, '^[a-z0-9]+(-[a-z0-9]+)*$')", message: "Use lowercase letters, digits and single hyphens in the URL slug" }
+    related:
+      articles: { title: Articles, entity: Article, via: category, sort: -publish_at }
+    access:
+      - { roles: [site, writer, ai_writer, site_bot], allow: [read] }
+      - { roles: [publisher], allow: [create, update, delete] }
+
+  Page:
+    description: Fixed pages (home, services, about, landing pages). Each page is a stack of sections the site renders in order.
+    menu: { group: Content, order: 20 }
+    label: title
+    fields:
+      title: { type: text, required: true, searchable: true, max: 140 }
+      slug: { type: text, required: true, unique: true, label: URL path, max: 120 }
+      kind: { type: enum, values: [Home, Service, About, Landing, Legal, Other], default: Other, required: true }
+      parent: { type: ref, entity: Page, label: Parent page }
+      summary: { type: text, max: 300 }
+      meta_title: { type: text, label: SEO title, max: 70 }
+      meta_description: { type: text, label: SEO description, max: 170 }
+      og_image: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2, label: Share image }
+      site: { type: enum, values: [Main, Hub, Both], default: Main, required: true, label: Shown on }
+      order: { type: number, default: 100 }
+      status: { type: enum, values: [Draft, In review, Published], default: Draft }
+      review_note: { type: text, label: Note from the reviewer, max: 1000 }
+      approved_by: { type: user }
+    computed:
+      sections: { type: number, rollup: { entity: Section, via: page, op: count } }
+    invariants:
+      - { id: slug_format, expr: "slug == 'home' || matches(slug, '^[a-z0-9]+(-[a-z0-9]+)*(/[a-z0-9]+(-[a-z0-9]+)*)*$')", message: "Use lowercase words with hyphens, and / between levels, e.g. services/technical-writing" }
+    lifecycle:
+      field: status
+      initial: Draft
+      states: [Draft, In review, Published]
+      transitions:
+        - name: submit
+          title: Send for review
+          from: [Draft]
+          to: In review
+          guard: "sections > 0 && trim(meta_description) != ''"
+          message: "Add at least one section and an SEO description first"
+        - name: publish
+          from: [In review]
+          to: Published
+          roles: [publisher]
+          approval: { title: Approve and publish }
+          set: { approved_by: current_user }
+        - name: send_back
+          title: Send back to writer
+          from: [In review]
+          to: Draft
+          roles: [publisher]
+          inputs: [review_note]
+          guard: "trim(review_note) != ''"
+          message: "Tell the writer what to change"
+        - { name: unpublish, title: Take down, from: [Published], to: Draft, roles: [publisher] }
+    list: [title, slug, kind, site, status, sections, order]
+    sort: order
+    related:
+      children: { title: Sub-pages, entity: Page, via: parent, sort: order }
+    access:
+      - { roles: [site], allow: [read], where: "status == 'Published'" }
+      - { roles: [writer, ai_writer], allow: [read, create] }
+      - { roles: [writer, ai_writer], allow: [update], where: "status == 'Draft'" }
+      - { roles: [publisher], allow: [read, create, update, delete] }
+
+  Section:
+    description: One block of a page. The site has a component for each kind.
+    menu: false
+    label: "{page.title} / {heading}"
+    fields:
+      page: { type: ref, entity: Page, required: true, part_of: true }
+      order: { type: number, required: true, default: 10 }
+      kind: { type: enum, values: [Hero, Text, Cards, Call to action, Clients, Testimonials, Events, Articles, FAQ], default: Text, required: true }
+      heading: { type: text, max: 140 }
+      body: { type: text, format: markdown, label: Text }
+      image: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2 }
+      image_alt: { type: text, label: Image description, max: 200 }
+      button_label: { type: text, max: 40 }
+      button_url: { type: text, label: Button link, max: 300 }
+    invariants:
+      - { id: image_alt, expr: "image == null || trim(image_alt) != ''", message: "Describe the image for screen readers and search engines" }
+      - { id: button_pair, expr: "(trim(button_label) == '') == (trim(button_url) == '')", message: "Give the button both a label and a link, or neither" }
+    sort: order
+    access:
+      - { roles: [site], allow: [read], where: "page.status == 'Published'" }
+      - { roles: [writer, ai_writer], allow: [read] }
+      - { roles: [writer, ai_writer], allow: [create, update, delete], where: "page.status == 'Draft'" }
+      - { roles: [publisher], allow: [read, create, update, delete] }
+
+  Event:
+    description: Workshops, webinars and talks. The site lists open events; registrations arrive from the site's form.
+    menu: { group: Events, order: 10 }
+    label: title
+    fields:
+      title: { type: text, required: true, searchable: true, max: 140 }
+      slug: { type: text, required: true, unique: true, label: URL slug, max: 120 }
+      kind: { type: enum, values: [Workshop, Webinar, Talk], default: Workshop, required: true }
+      region: { type: enum, values: [Malaysia, Singapore, Asia Pacific, Europe, Middle East and Africa, Americas, Online], required: true }
+      starts_at: { type: datetime, required: true, label: Starts }
+      ends_at: { type: datetime, label: Ends }
+      venue: { type: text, max: 200 }
+      capacity: { type: number, required: true, default: 20 }
+      fee: { type: money, currency: MYR }
+      summary: { type: text, max: 300 }
+      body: { type: text, format: markdown, label: Details }
+      image: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2 }
+      image_alt: { type: text, label: Image description, max: 200 }
+      status: { type: enum, values: [Draft, Open, Closed, Cancelled], default: Draft }
+    computed:
+      seats_taken: { type: number, rollup: { entity: Registration, via: event, op: count, where: "status != 'Cancelled'", store: true } }
+      seats_left: { type: number, expr: "capacity - seats_taken" }
+    invariants:
+      - { id: slug_format, expr: "matches(slug, '^[a-z0-9]+(-[a-z0-9]+)*$')", message: "Use lowercase letters, digits and single hyphens in the URL slug" }
+      - { id: event_dates, expr: "ends_at == null || ends_at >= starts_at", message: "The event must end after it starts" }
+      - { id: image_alt, expr: "image == null || trim(image_alt) != ''", message: "Describe the image for screen readers and search engines" }
+    lifecycle:
+      field: status
+      initial: Draft
+      states: [Draft, Open, Closed, Cancelled]
+      terminal: [Cancelled]
+      transitions:
+        - { name: open, title: Open registration, from: [Draft, Closed], to: Open, roles: [publisher], guard: "trim(summary) != ''", message: "Write a summary before opening registration" }
+        - { name: close, title: Close registration, from: [Open], to: Closed, roles: [publisher, site_bot] }
+        - { name: cancel, from: [Draft, Open, Closed], to: Cancelled, roles: [publisher] }
+    list: [title, kind, region, starts_at, status, seats_taken, capacity]
+    card: { title: title, subtitle: [region, starts_at], badge: status }
+    sort: starts_at
+    related:
+      registrations: { title: Registrations, entity: Registration, via: event, sort: -created_at }
+    access:
+      - { roles: [site], allow: [read], where: "status != 'Draft'" }
+      - { roles: [site_bot], allow: [read, update] }
+      - { roles: [writer, ai_writer], allow: [read, create] }
+      - { roles: [writer, ai_writer], allow: [update], where: "status == 'Draft'" }
+      - { roles: [publisher], allow: [read, create, update, delete] }
+
+  Registration:
+    description: A sign-up from the website's event form.
+    menu: { group: Events, order: 20 }
+    label: "{name} / {event.title}"
+    fields:
+      event: { type: ref, entity: Event, required: true, part_of: true }
+      name: { type: text, required: true, searchable: true, max: 120 }
+      email: { type: email, required: true, searchable: true }
+      company: { type: text, max: 120 }
+      phone: { type: phone }
+      note: { type: text, max: 1000 }
+      status: { type: enum, values: [New, Confirmed, Cancelled], default: New }
+    unique: [event, email]
+    invariants:
+      - { id: seats, expr: "status != 'New' || event.seats_taken < event.capacity", message: "This event is full" }
+    lifecycle:
+      field: status
+      initial: New
+      states: [New, Confirmed, Cancelled]
+      terminal: [Cancelled]
+      transitions:
+        - { name: confirm, from: [New], to: Confirmed, roles: [publisher] }
+        - { name: cancel, from: [New, Confirmed], to: Cancelled, roles: [publisher] }
+    list: [name, email, company, event, status, created_at]
+    sort: -created_at
+    access:
+      - { roles: [site], allow: [create], where: "event.status == 'Open'" }
+      - { roles: [site_bot], allow: [read] }
+      - { roles: [writer], allow: [read] }
+      - { roles: [publisher], allow: [read, create, update, delete] }
+
+  Enquiry:
+    description: A message from the website's contact form.
+    menu: { group: Inbox, order: 10 }
+    label: "{name} / {topic}"
+    fields:
+      name: { type: text, required: true, searchable: true, max: 120 }
+      email: { type: email, required: true, searchable: true }
+      company: { type: text, max: 120 }
+      phone: { type: phone }
+      topic: { type: enum, values: [Services, Training, Partnership, Other], default: Other, required: true }
+      message: { type: text, required: true, max: 4000 }
+      page: { type: text, label: Sent from page, max: 300 }
+      status: { type: enum, values: [New, Replied, Closed], default: New }
+      owner_note: { type: text, max: 2000, read: [publisher, writer], write: [publisher, writer] }
+    lifecycle:
+      field: status
+      initial: New
+      states: [New, Replied, Closed]
+      transitions:
+        - { name: replied, title: Mark replied, from: [New], to: Replied, roles: [publisher, writer] }
+        - { name: close, from: [New, Replied], to: Closed, roles: [publisher, writer] }
+    list: [name, company, topic, status, created_at]
+    sort: -created_at
+    access:
+      - { roles: [site], allow: [create] }
+      - { roles: [publisher, writer], allow: [read, update] }
+      - { roles: [publisher], allow: [delete] }
+
+  Testimonial:
+    menu: { group: Site, order: 30 }
+    label: "{person}, {company}"
+    fields:
+      quote: { type: text, required: true, max: 600 }
+      person: { type: text, required: true, max: 120 }
+      role: { type: text, max: 120 }
+      company: { type: text, max: 120 }
+      show: { type: bool, default: true, label: Show on site }
+      order: { type: number, default: 100 }
+    list: [person, company, show, order]
+    sort: order
+    access:
+      - { roles: [site], allow: [read], where: "show == true" }
+      - { roles: [writer, ai_writer], allow: [read] }
+      - { roles: [publisher], allow: [read, create, update, delete] }
+
+  Client:
+    title: Client logo
+    menu: { group: Site, order: 40 }
+    label: name
+    fields:
+      name: { type: text, required: true, unique: true, max: 120 }
+      logo: { type: file, accept: [image/png, image/webp, image/jpeg], max_mb: 1 }
+      url: { type: url, label: Website }
+      show: { type: bool, default: true, label: Show on site }
+      order: { type: number, default: 100 }
+    list: [name, show, order]
+    sort: order
+    access:
+      - { roles: [site], allow: [read], where: "show == true" }
+      - { roles: [writer, ai_writer], allow: [read] }
+      - { roles: [publisher], allow: [read, create, update, delete] }
+
+  MenuItem:
+    title: Menu item
+    description: The site's navigation. Link a page, or type a path or address.
+    menu: { group: Site, order: 10 }
+    label: label
+    fields:
+      label: { type: text, required: true, max: 60 }
+      page: { type: ref, entity: Page }
+      url: { type: text, label: Path or address, max: 300 }
+      parent: { type: ref, entity: MenuItem, label: Under }
+      place: { type: enum, values: [Header, Footer], default: Header, required: true }
+      site: { type: enum, values: [Main, Hub, Both], default: Main, required: true }
+      order: { type: number, default: 100 }
+    invariants:
+      - { id: target, expr: "page != null || trim(url) != ''", message: "Choose a page or type a path" }
+    list: [label, place, parent, page, url, site, order]
+    sort: order
+    access:
+      - { roles: [site, writer, ai_writer], allow: [read] }
+      - { roles: [publisher], allow: [create, update, delete] }
+
+  Redirect:
+    description: Old addresses that must keep working after a migration. The site answers each with a permanent redirect.
+    menu: { group: Site, order: 50 }
+    label: from_path
+    fields:
+      from_path: { type: text, required: true, unique: true, searchable: true, label: Old path, max: 300 }
+      to_path: { type: text, required: true, label: New path, max: 300 }
+      permanent: { type: bool, default: true }
+      note: { type: text, max: 300 }
+    invariants:
+      - { id: paths, expr: "matches(from_path, '^/') && (matches(to_path, '^/') || matches(to_path, '^https://'))", message: "Start paths with / (a new address may also be https://...)" }
+      - { id: no_loop, expr: "from_path != to_path", message: "A path cannot redirect to itself" }
+    list: [from_path, to_path, permanent, note]
+    sort: from_path
+    access:
+      - { roles: [site, writer, ai_writer], allow: [read] }
+      - { roles: [publisher], allow: [create, update, delete] }
+
+  SiteSetting:
+    title: Site settings
+    description: One record per site (Main, Hub) with its name, contact details and defaults.
+    menu: { group: Site, order: 60 }
+    label: site
+    fields:
+      site: { type: enum, values: [Main, Hub], required: true, default: Main, unique: true }
+      name: { type: text, required: true, max: 120, label: Site name }
+      tagline: { type: text, max: 200 }
+      domain: { type: url, label: Address }
+      contact_email: { type: email }
+      phone: { type: phone }
+      address: { type: text, max: 300 }
+      logo: { type: file, accept: [image/png, image/webp, image/jpeg, image/svg+xml], max_mb: 1 }
+      default_share_image: { type: file, accept: [image/jpeg, image/png, image/webp], max_mb: 2 }
+    list: [site, name, domain, contact_email]
+    access:
+      - { roles: [site, writer, ai_writer], allow: [read] }
+      - { roles: [publisher], allow: [create, update] }
+
+  AgentSkill:
+    title: Skill
+    description: Instructions that AI writers open when a job needs them (house style, language check, SEO).
+    menu: { group: Site, order: 70 }
+    label: name
+    skills: { name: name, description: description, body: body }
+    fields:
+      name: { type: text, label: Name, required: true, unique: true }
+      description: { type: text, label: When to use it, required: true }
+      body: { type: text, format: markdown, label: Instructions, required: true }
+    invariants:
+      - { id: skill_name, expr: "len(name) <= 64 && matches(name, '^[a-z0-9]+(-[a-z0-9]+)*$')", message: "Use up to 64 lowercase letters or digits with single hyphens between words" }
+      - { id: skill_description, expr: "len(description) <= 300", message: "Describe when to use the skill in 300 characters or fewer" }
+      - { id: skill_body, expr: "len(body) <= 20000", message: "Limit instructions to 20000 characters" }
+    access:
+      - { roles: [writer, ai_writer], allow: [read] }
+      - { roles: [publisher], allow: [create, update, delete] }
+
+automations:
+  publish_on_time:
+    title: Publish an approved article at its publish time
+    run_as: site_bot
+    when: { entity: Article, date: publish_at }
+    if: "status == 'Approved'"
+    do:
+      - move: publish
+  publish_now:
+    title: Publish an approved article at once when its time has passed
+    run_as: site_bot
+    when: { entity: Article, moves: { to: Approved } }
+    if: "publish_at == null || publish_at <= now()"
+    do:
+      - move: publish
