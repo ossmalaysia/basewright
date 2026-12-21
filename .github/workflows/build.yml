@@ -62,8 +62,13 @@ jobs:
           current="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           previous=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq "[.[] | select(.draft | not) | select(.prerelease | not) | .tag_name | select(. != \"$current\")][0]")
           echo "Previous release: $previous"
-          curl -sSfL -o "$RUNNER_TEMP/basewright-previous" "https://github.com/$GITHUB_REPOSITORY/releases/download/$previous/basewright-x86_64-unknown-linux-musl"
-          chmod +x "$RUNNER_TEMP/basewright-previous"
+          asset=basewright-x86_64-unknown-linux-musl
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$previous" --jq ".assets[] | select(.name == \"$asset\" or .name == \"$asset.sha256\") | .url" \
+            | while read -r url; do gh api -H "Accept: application/octet-stream" "$url" > "$(basename "$(gh api "$url" --jq .name)")"; done
+          sha256sum -c "$asset.sha256"
+          mv "$asset" basewright-previous && chmod +x basewright-previous
+          cd "$GITHUB_WORKSPACE"
           python3 scripts/upgrade-test.py "$RUNNER_TEMP/basewright-previous" target/debug/basewright
           docker run -d --name basewright-pg-upgrade -p 127.0.0.1:5434:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 >/dev/null
           for _ in $(seq 1 60); do psql postgres://postgres@127.0.0.1:5434/postgres -qc 'select 1' >/dev/null 2>&1 && break; sleep 1; done
