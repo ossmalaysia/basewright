@@ -2,6 +2,19 @@
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "releases": [
     {
+      "version": "0.0.23",
+      "date": "2026-12-21",
+      "summary": "A new website and wiki template shows Basewright as a headless CMS behind a Next.js site, with record history, slugs, public images, signed webhooks and AI-assisted editing in the MCP app.",
+      "changes": [
+        "**Website template**: `basewright init --template cms` starts a company website and wiki with articles, pages, sections, authors, redirects and a review-and-publish flow. `examples/cms-site` is a Next.js site that reads it.",
+        "**Record history**: add `history: true` to an entity to keep what each save changed. `GET /api/v1/records/{entity}/{id}/history` and the MCP tool `record_history` show the changes, so an earlier version can be restored.",
+        "**Slugs**: `code: {style: slug}` turns a title into a web address part such as `hello-world`, and keeps it unique.",
+        "**Public images**: `public:` on an image file field serves those images to anyone at `/media/{id}`, so a website can show them without a key. Other files stay private.",
+        "**Webhooks**: declare receivers under top-level `webhooks:` and add a `webhook:` step to an automation to post the record as JSON after a run, for example to rebuild a website. Each post is signed with HMAC-SHA256, failed posts are retried, and `GET /api/v1/webhooks/deliveries` lists them. Works on the server and on Cloudflare.",
+        "**AI-assisted editing in the MCP app**: the AI can fill in long Markdown fields, you review its changes as a diff and keep or undo them, and new Ask AI actions improve, shorten, plain-language check or write SEO fields for content."
+      ]
+    },
+    {
       "version": "0.0.22",
       "date": "2026-12-21",
       "summary": "You can declare rules about who may see or change records that no contract change is allowed to break, and see what each role gains or loses before you approve a change.",

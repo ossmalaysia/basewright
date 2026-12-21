@@ -89,8 +89,22 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
+    <section class="release" id="v0.0.23">
+      <h2><a href="#v0.0.23">0.0.23</a> <span class="meta">21 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">A new website and wiki template shows Basewright as a headless CMS behind a Next.js site, with record history, slugs, public images, signed webhooks and AI-assisted editing in the MCP app.</p>
+      <ul>
+        <li><b>Website template</b>: <code>basewright init --template cms</code> starts a company website and wiki with articles, pages, sections, authors, redirects and a review-and-publish flow. <code>examples/cms-site</code> is a Next.js site that reads it.</li>
+        <li><b>Record history</b>: add <code>history: true</code> to an entity to keep what each save changed. <code>GET /api/v1/records/{entity}/{id}/history</code> and the MCP tool <code>record_history</code> show the changes, so an earlier version can be restored.</li>
+        <li><b>Slugs</b>: <code>code: {style: slug}</code> turns a title into a web address part such as <code>hello-world</code>, and keeps it unique.</li>
+        <li><b>Public images</b>: <code>public:</code> on an image file field serves those images to anyone at <code>/media/{id}</code>, so a website can show them without a key. Other files stay private.</li>
+        <li><b>Webhooks</b>: declare receivers under top-level <code>webhooks:</code> and add a <code>webhook:</code> step to an automation to post the record as JSON after a run, for example to rebuild a website. Each post is signed with HMAC-SHA256, failed posts are retried, and <code>GET /api/v1/webhooks/deliveries</code> lists them. Works on the server and on Cloudflare.</li>
+        <li><b>AI-assisted editing in the MCP app</b>: the AI can fill in long Markdown fields, you review its changes as a diff and keep or undo them, and new Ask AI actions improve, shorten, plain-language check or write SEO fields for content.</li>
+      </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.23">Downloads and checksums</a></p>
+    </section>
+
     <section class="release" id="v0.0.22">
-      <h2><a href="#v0.0.22">0.0.22</a> <span class="meta">21 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.22">0.0.22</a> <span class="meta">21 Dec 2026</span></h2>
       <p class="summary">You can declare rules about who may see or change records that no contract change is allowed to break, and see what each role gains or loses before you approve a change.</p>
       <ul>
         <li>Declare rules about who can see or change records, and review what each role gains or loses before approving a change.</li>
