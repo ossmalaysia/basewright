@@ -11,9 +11,18 @@
    of date. In Claude Code, the `release-notes` skill drafts the entry from the
    merged PRs.
 2. Merge to `main`.
-3. Push a tag `v<version>`, for example `v0.0.2`.
 
-The `build` workflow then:
+That is the whole release. When `build` passes on `main`, the `release-tag`
+workflow sees a version with no `v<version>` tag yet, tags that commit (for
+example `v0.0.2`) and starts the `build` workflow on the tag. A tag pushed by a
+person still works the same way; `release-tag` then finds the tag and does
+nothing.
+
+To tag an earlier release commit that was never tagged, run `release-tag` by
+hand (Actions → release-tag → Run workflow) with that commit's sha; its
+`Cargo.toml` version names the tag.
+
+The `build` workflow, on the tag:
 
 - builds the program for Linux, Windows and macOS and attaches the files, with
   checksums, to a GitHub Release;

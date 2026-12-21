@@ -1,0 +1,86 @@
+name: release-tag
+
+# Tags a release by itself. After `build` passes on main, if the version in
+# Cargo.toml has no `v<version>` tag yet, this tags that commit and starts the
+# build workflow on the tag, which publishes the release (see
+# docs/releasing.md). So merging a release PR is the whole release.
+#
+# A tag pushed with GITHUB_TOKEN starts no other workflow, but a
+# workflow_dispatch does, so the build is dispatched on the tag explicitly;
+# its github.ref is then refs/tags/v<version>, as for a tag pushed by hand.
+#
+# Run it by hand (workflow_dispatch) to tag an earlier release commit that was
+# never tagged: give its sha. Plain run steps only: the organisation's Actions
+# policy does not allow `uses:`.
+
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit on main to tag (default: the head of main). Its Cargo.toml version names the tag."
+        required: false
+
+permissions:
+  contents: write # create the tag
+  actions: write # start the build workflow on the tag
+
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tag:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+      INPUT_SHA: ${{ inputs.sha }}
+    steps:
+      - name: Tag the version if it is new, then build the release
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          sha="${RUN_SHA:-${INPUT_SHA:-}}"
+          [ -n "$sha" ] || sha=$(gh api "repos/$repo/commits/main" --jq .sha)
+          sha=$(gh api "repos/$repo/commits/$sha" --jq .sha)
+
+          # only commits that are on main
+          status=$(gh api "repos/$repo/compare/$sha...main" --jq .status)
+          case "$status" in identical|ahead) ;; *) echo "::error::$sha is not on main ($status)"; exit 1 ;; esac
+
+          version=$(gh api "repos/$repo/contents/Cargo.toml?ref=$sha" -H "Accept: application/vnd.github.raw" \
+            | awk '/^\[workspace\.package\]/{p=1;next} /^\[/{p=0} p && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,"",$0); print; exit}')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || { echo "::error::no version in Cargo.toml at $sha"; exit 1; }
+          npm_version=$(gh api "repos/$repo/contents/npm/package.json?ref=$sha" -H "Accept: application/vnd.github.raw" | jq -r .version)
+          [ "$npm_version" = "$version" ] || { echo "::error::Cargo.toml says $version, npm/package.json says $npm_version"; exit 1; }
+          tag="v$version"
+
+          if gh api "repos/$repo/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "$tag already exists: nothing to release."
+            exit 0
+          fi
+
+          # the release must have its notes (the build's test job checks this too)
+          gh api "repos/$repo/contents/release-notes.json?ref=$sha" -H "Accept: application/vnd.github.raw" \
+            | jq -e --arg v "$version" '[.. | objects | select(.version? == $v)] | length > 0' >/dev/null \
+            || { echo "::error::release-notes.json has no entry for $version"; exit 1; }
+
+          object=$(gh api "repos/$repo/git/tags" -f tag="$tag" -f message="$tag" -f object="$sha" -f type=commit --jq .sha)
+          if ! gh api "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$object" >/dev/null; then
+            # another run may have tagged it a moment ago
+            gh api "repos/$repo/git/ref/tags/$tag" >/dev/null 2>&1 && { echo "$tag was created by another run."; exit 0; }
+            echo "::error::could not create $tag"; exit 1
+          fi
+          echo "Tagged $sha as $tag."
+
+          gh api "repos/$repo/actions/workflows/build.yml/dispatches" -f ref="$tag"
+          echo "Started the build workflow on $tag: https://github.com/$repo/actions/workflows/build.yml"

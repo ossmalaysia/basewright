@@ -97,13 +97,11 @@ to release" and end.
    merge or tag: leave the PR open and report what failed.
 6. When green and `clean`, merge it with a merge commit pinned to its head
    sha.
-7. Tag the merge commit and push the tag, which starts the build workflow's
-   release jobs:
-   `git fetch origin main && git tag -a v<version> -m v<version> origin/main && git push origin v<version>`.
-   If the push is refused, create the tag with the API instead
-   (`git/tags`, then `git/refs` with `ref=refs/tags/v<version>`). Do not use a
-   workflow's own token for this: a tag pushed by `GITHUB_TOKEN` does not start
-   other workflows.
+7. Do not tag by hand. When `build` passes on the merge commit, the
+   `release-tag` workflow tags it `v<version>` and starts the build on the
+   tag. Wait for `release-tag` to run on the merge commit
+   (`gh api "repos/{owner}/{repo}/actions/workflows/release-tag.yml/runs?per_page=5"`).
+   If it failed, report its log; do not push the tag another way.
 8. Watch the `build` run for the tag until it ends. Check the GitHub release
    has the programs for all four targets and the Worker bundle, and
    `npm view @ossmalaysia/basewright version` shows the new version. If a job
