@@ -41,7 +41,7 @@ export default async function Pipeline({ searchParams }: { searchParams: Promise
                       <form key={to} action={moveDeal}>
                         <input type="hidden" name="id" value={d.id} />
                         <input type="hidden" name="stage" value={to} />
-                        <button>{to}</button>
+                        <button type="submit">{to}</button>
                       </form>
                     ))}
                   </div>

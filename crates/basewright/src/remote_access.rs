@@ -1226,13 +1226,11 @@ impl Manager {
         #[cfg(not(test))]
         drop(worker);
         let t0 = Instant::now();
-        while t0.elapsed() < Duration::from_secs(20) {
-            {
-                let l = lock(&self.login);
-                if l.gen != gen || l.url.is_some() || l.state != "waiting" {
-                    break;
-                }
-            }
+        let settled = || {
+            let l = lock(&self.login);
+            l.gen != gen || l.url.is_some() || l.state != "waiting"
+        };
+        while !settled() && t0.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(100));
         }
         Ok(self.login_value())

@@ -62,7 +62,7 @@ fn html() -> String {
     }
     use sha2::{Digest, Sha256};
     let digest = |bytes: &[u8]| crate::auth::hex(&Sha256::digest(bytes));
-    crate::pwa::page(
+    let page = crate::pwa::page(
         &HTML
             .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
             .replace("/*thin-style*/", style)
@@ -80,7 +80,24 @@ fn html() -> String {
                     "../../../../vendor/pdfjs/pdf.worker.min.mjs"
                 )),
             ),
-    )
+    );
+    with_script_hashes(&page)
+}
+
+// The page allows only its own inline scripts, by hash, never 'unsafe-inline'.
+// Hashes are taken from the page as served, after every substitution.
+fn with_script_hashes(page: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut sources = Vec::new();
+    for part in page.split("<script>").skip(1) {
+        let body = part.split_once("</script>").expect("inline script is closed").0;
+        let b64 = crate::push::b64url(&Sha256::digest(body.as_bytes()))
+            .replace('-', "+")
+            .replace('_', "/");
+        sources.push(format!("'sha256-{b64}='"));
+    }
+    assert!(!sources.is_empty(), "workspace page has an inline script");
+    page.replacen("@SCRIPT_HASHES@", &sources.join(" "), 1)
 }
 
 pub(super) fn tools() -> Vec<Value> {
@@ -426,5 +443,19 @@ mod tests {
             check("resources/read", json!({"uri":"file:///private"})),
             "MCP other"
         );
+    }
+
+    #[test]
+    fn the_workspace_allows_only_its_own_inline_script() {
+        use sha2::{Digest, Sha256};
+        let page = html();
+        assert!(!page.contains("@SCRIPT_HASHES@"));
+        assert_eq!(page.matches("<script").count(), 1, "one inline script, no attributes");
+        let csp = page.split_once("Content-Security-Policy\" content=\"").unwrap().1.split_once('"').unwrap().0;
+        let script_src = csp.split(';').find(|d| d.trim().starts_with("script-src")).unwrap();
+        assert!(!script_src.contains("unsafe-inline"), "{script_src}");
+        let body = page.split_once("<script>").unwrap().1.split_once("</script>").unwrap().0;
+        let b64 = crate::push::b64url(&Sha256::digest(body.as_bytes())).replace('-', "+").replace('_', "/");
+        assert!(script_src.contains(&format!("'sha256-{b64}='")), "{script_src}");
     }
 }

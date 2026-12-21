@@ -53,7 +53,7 @@ export function ContactForm({ page }: { page: string }) {
       </label>
       <label className="full">Message<textarea name="message" required rows={5} maxLength={4000} /></label>
       <input className="hp" name="website" tabIndex={-1} autoComplete="off" aria-hidden="true" />
-      <button className="button" disabled={state.busy}>Send</button>
+      <button type="submit" className="button" disabled={state.busy}>Send</button>
       <Result state={state} done="Thank you. We will reply within one working day." />
     </form>
   );
@@ -69,7 +69,7 @@ export function RegisterForm({ event }: { event: string }) {
       <label>Company<input name="company" maxLength={120} /></label>
       <label>Phone<input name="phone" /></label>
       <input className="hp" name="website" tabIndex={-1} autoComplete="off" aria-hidden="true" />
-      <button className="button" disabled={state.busy}>Register</button>
+      <button type="submit" className="button" disabled={state.busy}>Register</button>
       <Result state={state} done="You are registered. We will email the joining details." />
     </form>
   );
