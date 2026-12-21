@@ -572,6 +572,12 @@ impl Server {
                 None if self.dev && local && session_actor.is_none() && !screen_report => Ok(auth::dev_actor()),
                 None => session_actor.clone().ok_or(()),
             };
+            // a website's read with a draft preview token is answered as the person who made the link (preview.rs)
+            let preview_token = req.header(crate::preview::HEADER);
+            let actor = match (actor, preview_token.as_deref()) {
+                (Ok(a), Some(t)) => Ok(crate::preview::reader(&self.app.db, &self.app.contract, &a, &req.method, &req.path, t).unwrap_or(a)),
+                (a, _) => a,
+            };
             match actor {
                 _ if cross_site => json_out(403, json!({"error": {"code": "cross_site", "message": "requests from other web origins are refused", "field": null}})),
                 Err(()) => {
@@ -670,6 +676,14 @@ impl Server {
                     let (c, v) = self.remote_access_route(req, &actor, can_change, text);
                     headers.push(("Cache-Control".into(), "no-store".into()));
                     json_out(c, v)
+                }
+                Ok(actor) if req.method == "GET" && req.path == "/api/v1/preview" => {
+                    // the website checks a preview link's token before it turns on its draft mode
+                    headers.push(("Cache-Control".into(), "no-store".into()));
+                    match preview_token.as_deref().and_then(|t| crate::preview::find(&self.app.db, t)) {
+                        Some((entity, id, _, expires)) if crate::need(&actor, Scope::Use).is_ok() => json_out(200, json!({"entity": entity, "id": id, "expires_at": crate::iso(expires)})),
+                        _ => json_out(404, json!({"error": {"code": "not_found", "message": "this preview link has expired or does not exist", "field": null}})),
+                    }
                 }
                 Ok(actor) if req.method == "GET" && req.path == "/api/v1/openapi.json" => json_out(200, openapi::build(&access::contract_for(&self.app.contract, &actor), &base, changes::current_version(&self.app.db))),
                 Ok(actor) if is_asset_upload => {
