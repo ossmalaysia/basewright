@@ -286,7 +286,7 @@ pub(crate) fn field_reads(db: &Connection, contract: &Value, actor: &Actor, ent:
 }
 
 /// The record fields a file is linked into (live links only).
-fn links_of(db: &Connection, id: &str) -> Vec<(String, String, String)> {
+pub(crate) fn links_of(db: &Connection, id: &str) -> Vec<(String, String, String)> {
     let Ok(mut st) = db.prepare("SELECT entity, record_id, field FROM _file_links WHERE file_id = ?1 AND removed_at IS NULL") else { return vec![] };
     st.query_map(params![id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
         .map(|rows| rows.filter_map(Result::ok).collect())
@@ -543,6 +543,7 @@ pub fn check_field(where_: &str, fdef: &Value) -> Vec<String> {
         }
     }
     errs.extend(check_public(where_, fdef));
+    errs.extend(crate::media::check_sizes(where_, fdef));
     errs
 }
 

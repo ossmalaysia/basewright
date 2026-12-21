@@ -405,6 +405,19 @@ impl DurableObject for Workspace {
             return too_large();
         }
         let mut headers: Vec<(String, String)> = req.headers().entries().collect();
+        // a public form's Turnstile mark comes only from here, never from the client
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case(basewright_core::forms::VERIFIED_HEADER));
+        let turnstile = self.server.borrow().as_ref().and_then(|s| basewright_core::forms::turnstile_for(&s.app.contract, &req.method().to_string(), url.path()).map(|n| n.to_string()));
+        if let Some(env_name) = turnstile {
+            let ctype = req.headers().get("Content-Type").ok().flatten().unwrap_or_default();
+            let secret = self.env.secret(&env_name).ok().map(|v| v.to_string()).or_else(|| self.env.var(&env_name).ok().map(|v| v.to_string())).filter(|v| !v.is_empty());
+            if let (Some(secret), Some(token)) = (secret, basewright_core::forms::token(&body, &ctype)) {
+                let ip = req.headers().get("CF-Connecting-IP").ok().flatten();
+                if turnstile_ok(&secret, &token, ip.as_deref()).await {
+                    headers.push((basewright_core::forms::VERIFIED_HEADER.to_string(), url.path()[basewright_core::forms::PREFIX.len()..].to_string()));
+                }
+            }
+        }
         if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("x-forwarded-proto")) {
             headers.push(("X-Forwarded-Proto".to_string(), url.scheme().to_string()));
         }
@@ -453,6 +466,45 @@ impl DurableObject for Workspace {
             if let Some(msg) = self.apply_file_ops(&bucket, ops).await {
                 return json_error(500, "file_store_error", &msg);
             }
+            // a public image at one of its `sizes`: the kept copy, else scaled now and kept
+            if let (Some(id), Some(w), 200) = (out.serve_file.clone(), out.serve_width, out.status) {
+                let key = basewright_core::media::variant_key(&id, w);
+                let kept = match bucket.get(&key).execute().await {
+                    Ok(Some(obj)) => match obj.body() {
+                        Some(b) => b.bytes().await.ok(),
+                        None => None,
+                    },
+                    _ => None,
+                };
+                let made = match kept {
+                    Some(b) => Some(b),
+                    None => match bucket.get(&id).execute().await {
+                        Ok(Some(obj)) => match obj.body() {
+                            Some(b) => match b.bytes().await {
+                                Ok(original) => match basewright_core::media::resize(&original, &out.content_type, w) {
+                                    Ok(small) => {
+                                        if let Err(e) = bucket.put(&key, small.clone()).execute().await {
+                                            console_error!("basewright: could not keep the {}px copy of {} in R2: {}", w, id, e);
+                                        }
+                                        Some(small)
+                                    }
+                                    Err(e) => {
+                                        console_error!("basewright: serving {} as uploaded, not at {}px: {}", id, w, e);
+                                        Some(original)
+                                    }
+                                },
+                                Err(_) => None,
+                            },
+                            None => None,
+                        },
+                        _ => None,
+                    },
+                };
+                if let Some(b) = made {
+                    out.serve_file = None;
+                    out.body = b;
+                }
+            }
             if let Some(id) = out.serve_file.take() {
                 let body = match bucket.get(&id).execute().await? {
                     Some(obj) => match obj.body() {
@@ -485,6 +537,21 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
 }
 
 /// One webhook POST from the Worker; answers the status code, or why there was none.
+/// Asks Cloudflare whether a public form's Turnstile token is good.
+async fn turnstile_ok(secret: &str, token: &str, ip: Option<&str>) -> bool {
+    let headers = Headers::new();
+    if headers.set("Content-Type", "application/x-www-form-urlencoded").is_err() {
+        return false;
+    }
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post).with_headers(headers).with_redirect(RequestRedirect::Manual).with_body(Some(wasm_bindgen::JsValue::from_str(&basewright_core::forms::siteverify_body(secret, token, ip))));
+    let Ok(req) = Request::new_with_init(basewright_core::forms::SITEVERIFY_URL, &init) else { return false };
+    match Fetch::Request(req).send().await {
+        Ok(mut resp) => resp.text().await.map(|t| basewright_core::forms::siteverify_ok(&t)).unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
 async fn post_webhook(p: &basewright_core::webhooks::Post) -> std::result::Result<u16, String> {
     let headers = Headers::new();
     for (k, v) in &p.headers {

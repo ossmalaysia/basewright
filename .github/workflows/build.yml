@@ -3,8 +3,8 @@ name: build
 # This organisation's Actions policy does not allow `uses:` steps (even
 # actions/checkout fails at startup), so every step is a plain `run`.
 #
-# Releasing: set the version in Cargo.toml and npm/package.json, then push a
-# `v<version>` tag. That attaches the programs and the Cloudflare Worker bundle to a
+# Releasing: set the version in Cargo.toml and npm/package.json and merge to
+# main; release-tag.yml then tags `v<version>` and runs this on the tag. That attaches the programs and the Cloudflare Worker bundle to a
 # GitHub Release, pushes the container image and publishes the npm package
 # through npm trusted publishing (see docs/releasing.md).
 

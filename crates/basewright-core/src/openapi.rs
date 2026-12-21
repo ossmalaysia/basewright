@@ -14,6 +14,7 @@ fn field_schema(f: &Value) -> Value {
         "enum" => json!({"type": "string", "enum": f.get("values").cloned().unwrap_or(json!([]))}),
         "user" => json!({"type": "string", "description": "user name of an account; `default: current_user` fills in the caller"}),
         "ref" => json!({"type": "string", "description": format!("id of a {} record", f.get("entity").and_then(|e| e.as_str()).unwrap_or("?"))}),
+        "refs" => json!({"type": "array", "items": {"type": "string"}, "description": format!("ids of {} records", f.get("entity").and_then(|e| e.as_str()).unwrap_or("?"))}),
         "file" => {
             let one = json!({"type": "string", "description": "id returned by POST /api/v1/files; sending back an existing value object unchanged keeps it; null clears it"});
             if multiple(f) { json!({"type": "array", "items": one}) } else { one }
@@ -240,6 +241,7 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
                 {"name": "q", "in": "query", "required": true, "schema": {"type": "string"}},
                 {"name": "limit", "in": "query", "required": false, "description": "default 20, at most 50", "schema": {"type": "integer"}},
                 {"name": "per_entity", "in": "query", "required": false, "description": "default 5, at most 20", "schema": {"type": "integer"}},
+                {"name": "match", "in": "query", "required": false, "description": "text (default): the whole text as typed; words: every word in any order, Markdown fields too, ranked by score with an excerpt in match.value", "schema": {"type": "string", "enum": ["text", "words"]}},
                 {"name": "entity", "in": "query", "required": false, "description": "only this entity (repeatable)", "schema": {"type": "string"}}],
             "responses": {"200": ok_json(json!({"type": "object", "properties": {
                 "items": {"type": "array", "items": {"type": "object", "properties": {

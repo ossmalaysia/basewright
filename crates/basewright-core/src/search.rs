@@ -32,6 +32,14 @@
 //! - Each item is `{ entity, id, label, match: { field, value } }`: `label` is
 //!   the record's name (`null` when it has none, or the person may not read
 //!   a field it is made from) and `match` the field that matched and its value.
+//! - `match=words` (for a site or wiki search box): the text is split into
+//!   words (at most `MAX_WORDS`), and a record matches when every word is in
+//!   one of its searched fields, in any order. Its Markdown text fields
+//!   (`format: markdown`, the body of a page) are searched too. Records are ranked by `score`
+//!   (a word in the name counts most, then how often the words appear), and
+//!   `match.value` is a `SNIPPET`-character excerpt around the first word
+//!   found in the body fields (the name when only it matched), with Markdown
+//!   marks taken out. Each entity reads up to `WORDS_SCAN` rows.
 use crate::auth::Actor;
 use crate::{access, db, display, labels, pct, record, ApiErr, Connection};
 use serde_json::{json, Value};
@@ -42,6 +50,74 @@ use std::collections::BTreeSet;
 pub const SCAN: usize = 100;
 /// After this long no further entity is searched.
 pub const BUDGET_MS: u64 = 400;
+/// `match=words`: words used at most, rows read per entity, excerpt length.
+pub const MAX_WORDS: usize = 8;
+pub const WORDS_SCAN: usize = 300;
+pub const SNIPPET: usize = 160;
+
+/// The text with Markdown marks and runs of space taken out, for an excerpt.
+fn plain(s: &str) -> String {
+    let no_marks: String = s.chars().map(|c| if "#*_`>|[]".contains(c) { ' ' } else { c }).collect();
+    no_marks.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// About `SNIPPET` characters of `text` around `word` (already lower case).
+fn snippet(text: &str, word: &str) -> String {
+    let p = plain(text);
+    let lower = p.to_lowercase();
+    let chars: Vec<char> = p.chars().collect();
+    if chars.len() <= SNIPPET {
+        return p;
+    }
+    // the hit as a character index (lower-casing can change byte lengths)
+    let at = lower.find(word).map(|b| lower[..b].chars().count()).unwrap_or(0);
+    let start = at.saturating_sub(SNIPPET / 3).min(chars.len() - SNIPPET);
+    let mut start = start;
+    // begin at a word
+    if start > 0 {
+        if let Some(sp) = chars[start..(start + 20).min(chars.len())].iter().position(|c| *c == ' ') {
+            start += sp + 1;
+        }
+    }
+    let end = (start + SNIPPET).min(chars.len());
+    let mut out: String = chars[start..end].iter().collect();
+    if end < chars.len() {
+        if let Some(sp) = out.rfind(' ') {
+            out.truncate(sp);
+        }
+        out.push('…');
+    }
+    if start > 0 {
+        out.insert(0, '…');
+    }
+    out
+}
+
+/// A record's score for `match=words`, and its excerpt: (score, field, value),
+/// or `None` when some word is in none of the fields.
+fn rank(r: &Value, fields: &[String], label_fields: &[String], words: &[String]) -> Option<(u64, String, String)> {
+    let texts: Vec<(String, String)> = fields.iter().filter_map(|f| r.get(f).and_then(text_of).map(|t| (f.clone(), t))).collect();
+    let lowered: Vec<String> = texts.iter().map(|(_, t)| t.to_lowercase()).collect();
+    let mut score = 0u64;
+    for w in words {
+        let mut found = false;
+        for ((f, _), l) in texts.iter().zip(&lowered) {
+            let n = l.matches(w.as_str()).count() as u64;
+            if n == 0 {
+                continue;
+            }
+            found = true;
+            score += if label_fields.contains(f) { 20 + if l.starts_with(w.as_str()) { 10 } else { 0 } } else { 2 + n.min(8) };
+        }
+        if !found {
+            return None;
+        }
+    }
+    let body = texts.iter().zip(&lowered).find(|((f, _), l)| !label_fields.contains(f) && words.iter().any(|w| l.contains(w.as_str())));
+    let ((field, text), lower) = body.or_else(|| texts.iter().zip(&lowered).find(|(_, l)| words.iter().any(|w| l.contains(w.as_str()))))?;
+    let first = words.iter().find(|w| lower.contains(w.as_str())).cloned().unwrap_or_default();
+    Some((score, field.clone(), snippet(text, &first)))
+}
 
 fn ftype<'a>(edef: &'a Value, f: &str) -> Option<&'a str> {
     edef.get("fields")?.get(f)?.get("type")?.as_str()
@@ -93,6 +169,7 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
     let mut limit = 20usize;
     let mut per = 5usize;
     let mut only: BTreeSet<String> = BTreeSet::new();
+    let mut words_mode = false;
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         let v = pct(v);
@@ -104,10 +181,23 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
             "entity" => {
                 only.insert(v);
             }
-            other => return Err((400, "unknown_filter", format!("search takes q, limit, per_entity and entity, not `{}`", other), Some(other.to_string()))),
+            "match" => match v.as_str() {
+                "words" => words_mode = true,
+                "text" | "" => words_mode = false,
+                _ => return Err((400, "bad_request", "match is `text` (the whole text, the default) or `words` (every word, any order, ranked)".to_string(), Some("match".to_string()))),
+            },
+            other => return Err((400, "unknown_filter", format!("search takes q, limit, per_entity, entity and match, not `{}`", other), Some(other.to_string()))),
         }
     }
     let needle = q.to_lowercase();
+    let mut words: Vec<String> = vec![];
+    if words_mode {
+        for w in needle.split_whitespace() {
+            if !words.iter().any(|x| x == w) && words.len() < MAX_WORDS {
+                words.push(w.to_string());
+            }
+        }
+    }
     if needle.is_empty() {
         return Ok(json!({"items": [], "truncated": false}));
     }
@@ -134,7 +224,16 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         if !(only.is_empty() && searched(edef) || only.contains(&ent)) || !access::may_ever(contract, edef, actor, "read") {
             continue;
         }
-        let fields = fields_for(contract, edef, actor);
+        let mut fields = fields_for(contract, edef, actor);
+        if words_mode {
+            // the body of a page or article: Markdown text fields too, without an index of their own
+            let hide = access::hidden(contract, edef, actor);
+            for (f, d) in edef.get("fields").and_then(|f| f.as_object()).into_iter().flatten() {
+                if d.get("format").and_then(|v| v.as_str()) == Some("markdown") && !hide.contains(f) && !fields.contains(f) {
+                    fields.push(f.clone());
+                }
+            }
+        }
         if fields.is_empty() {
             continue;
         }
@@ -144,20 +243,48 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         }
         let (access_predicate, mut binds) = access::mailbox_read_sql(db, edef, actor)
             .map_or_else(|| (String::new(), vec![]), |(sql, binds)| (format!(" AND ({sql})"), binds));
-        let mark = binds.len() + 1;
-        binds.push(db::ToParam::to_param(&like));
-        let ors: Vec<String> = fields.iter().map(|f| format!("LOWER(CAST({} AS TEXT)) LIKE ?{mark} ESCAPE '\\'", db.data_field(f))).collect();
-        let predicate = format!("({}){access_predicate}", ors.join(" OR "));
-        let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {predicate} ORDER BY updated_at DESC LIMIT {SCAN}");
+        let terms: Vec<String> = if words_mode { words.iter().map(|w| format!("%{}%", w.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))).collect() } else { vec![like.clone()] };
+        let mut ands: Vec<String> = vec![];
+        for t in &terms {
+            let mark = binds.len() + 1;
+            binds.push(db::ToParam::to_param(t));
+            let ors: Vec<String> = fields.iter().map(|f| format!("LOWER(CAST({} AS TEXT)) LIKE ?{mark} ESCAPE '\\'", db.data_field(f))).collect();
+            ands.push(format!("({})", ors.join(" OR ")));
+        }
+        let predicate = format!("({}){access_predicate}", ands.join(" AND "));
+        let scan = if words_mode { WORDS_SCAN } else { SCAN };
+        let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {predicate} ORDER BY updated_at DESC LIMIT {scan}");
         let Ok(mut st) = db.prepare(&sql) else { continue };
         let rows: Vec<Value> = match st.query_map(binds, |r| Ok(record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))) {
             Ok(rows) => rows.flatten().collect(),
             Err(_) => continue,
         };
-        if rows.len() >= SCAN {
+        if rows.len() >= scan {
             truncated = true;
         }
         let label = labels::template_for(contract, edef, actor);
+        if words_mode {
+            let label_fields: Vec<String> = labels::template(edef).map(|t| labels::fields_of(&t).into_iter().collect()).unwrap_or_default();
+            let mut ranked: Vec<(u64, Value)> = vec![];
+            for r in access::readable(&access::Links::new(db, contract), edef, actor, rows) {
+                let Some((score, field, value)) = rank(&r, &fields, &label_fields, &words) else { continue };
+                let name = label.as_deref().and_then(|t| labels::name(db, edef, t, &r));
+                ranked.push((score, json!({"entity": ent, "id": r["id"], "label": name, "score": score, "match": {"field": field, "value": value}})));
+            }
+            // best first; the query's order (most recently changed) between equals
+            ranked.sort_by(|a, b| b.0.cmp(&a.0));
+            if ranked.len() > per {
+                truncated = true;
+            }
+            for (_, it) in ranked.into_iter().take(per) {
+                if items.len() >= limit {
+                    truncated = true;
+                    break;
+                }
+                items.push(it);
+            }
+            continue;
+        }
         let mut found: Vec<(bool, Value)> = vec![];
         for r in access::readable(&access::Links::new(db, contract), edef, actor, rows) {
             let Some((field, value)) = fields.iter().find_map(|f| r.get(f).and_then(text_of).filter(|s| s.to_lowercase().contains(&needle)).map(|s| (f.clone(), s))) else { continue };

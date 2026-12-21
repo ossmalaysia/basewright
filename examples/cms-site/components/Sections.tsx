@@ -1,6 +1,6 @@
 // One component per Section kind. Adding a kind in the contract means adding a case here.
 import Link from "next/link";
-import { md, media, when, articles, clients, events, testimonials, type Section } from "@/lib/content";
+import { md, media, responsive, when, articles, clients, events, testimonials, type Section } from "@/lib/content";
 
 function Button({ s }: { s: Section }) {
   return s.button_label && s.button_url ? (
@@ -115,7 +115,7 @@ async function SectionView({ s }: { s: Section }) {
           <div className="cards">
             {list.map((a) => (
               <Link className="card link post" href={`/blog/${a.slug}`} key={a.id}>
-                {a.cover && <img src={media(a.cover)!} alt={a.cover_alt ?? ""} />}
+                {a.cover && <img {...responsive(a.cover, "(max-width: 800px) 100vw, 360px")!} alt={a.cover_alt ?? ""} loading="lazy" />}
                 <h3>{a.title}</h3>
                 <p className="muted">{a.excerpt}</p>
               </Link>
@@ -135,7 +135,7 @@ async function SectionView({ s }: { s: Section }) {
       return (
         <section className="wrap block narrow">
           {s.heading && <h2>{s.heading}</h2>}
-          {s.image && <img className="wide" src={media(s.image)!} alt={s.image_alt ?? ""} />}
+          {s.image && <img className="wide" {...responsive(s.image)!} alt={s.image_alt ?? ""} loading="lazy" />}
           <Html text={s.body} />
           <Button s={s} />
         </section>

@@ -207,8 +207,22 @@ fn field_line(name: &str, d: &Value) -> String {
     let mut what = match ty {
         "enum" => format!("one of {}", strs(d.get("values")).join(", ")),
         "ref" => format!("link to {}", d.get("entity").and_then(|e| e.as_str()).unwrap_or("?")),
+        "refs" => format!("list of links to {}", d.get("entity").and_then(|e| e.as_str()).unwrap_or("?")),
+        "text" if d.get("format").and_then(|f| f.as_str()) == Some("markdown") => "Markdown text".to_string(),
         t => t.to_string(),
     };
+    if d.pointer("/code/style").and_then(|s| s.as_str()) == Some("slug") {
+        what.push_str(", web address made from the name when left empty");
+    }
+    if d.get("public").is_some_and(|p| p.as_bool() != Some(false)) {
+        what.push_str(", public image at /media/{id}");
+        if d.get("sizes").is_some() {
+            what.push_str(&format!(" (?w= {})", d["sizes"].as_array().into_iter().flatten().map(|w| w.to_string()).collect::<Vec<_>>().join(", ")));
+        }
+    }
+    if let Some(img) = d.get("images").and_then(|i| i.as_str()) {
+        what.push_str(&format!(", inline images go in `{}` and are written ![alt](/media/<file id>)", img));
+    }
     if d.get("required").and_then(|r| r.as_bool()) == Some(true) {
         what.push_str(", required");
     }
@@ -302,6 +316,17 @@ pub fn app_guide(app: &mut App, actor: &Actor) -> String {
             .collect();
         if !docs.is_empty() {
             o.push_str(&format!("Documents: {} (list_documents, get_document_data, get_document for the PDF).\n", docs.join(", ")));
+        }
+        // website and wiki features (headless CMS)
+        if e.get("history").and_then(|h| h.as_bool()) == Some(true) {
+            o.push_str("Every save keeps what it changed: read it with record_history before rewriting a field, and undo by writing the `from` values back. Send the record's `version` with update_record so a newer edit is not overwritten.\n");
+        }
+        if let Some(field) = e.pointer("/order/field").and_then(|f| f.as_str()) {
+            let within = e.pointer("/order/within").and_then(|w| w.as_str()).map(|w| format!(" among records with the same `{}`", w)).unwrap_or_default();
+            o.push_str(&format!("Records keep a hand-set order in `{}`{}: a new one goes last; to move one, update `{}` to a number between its new neighbours'.\n", field, within, field));
+        }
+        if e.get("preview").is_some() {
+            o.push_str("Drafts can be previewed on the website: a person signed in to the app uses Preview on site (an API key cannot make a preview link).\n");
         }
         if let Some(lc) = e.get("lifecycle") {
             let field = lc.get("field").and_then(|f| f.as_str()).unwrap_or("status");

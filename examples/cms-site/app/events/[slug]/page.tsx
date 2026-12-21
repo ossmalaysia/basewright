@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { RegisterForm } from "@/components/Forms";
-import { eventBySlug, events, md, media, when } from "@/lib/content";
+import { eventBySlug, events, md, media, responsive, when } from "@/lib/content";
 
 export const revalidate = 300;
 type Props = { params: Promise<{ slug: string }> };
@@ -32,7 +32,7 @@ export default async function EventPage({ params }: Props) {
         <dt>Where</dt><dd>{e.venue}</dd>
         <dt>Fee</dt><dd>{e.fee ? `RM ${e.fee.toLocaleString("en-MY")}` : "Free"}</dd>
       </dl>
-      {e.image && <img className="wide" src={media(e.image)!} alt={e.image_alt ?? ""} />}
+      {e.image && <img className="wide" {...responsive(e.image)!} alt={e.image_alt ?? ""} />}
       <div className="prose" dangerouslySetInnerHTML={{ __html: md(e.body) }} />
       <h2>Register</h2>
       {e.status === "Open" ? <RegisterForm event={e.id} /> : <p className="notice">Registration for this event is closed.</p>}

@@ -37,6 +37,16 @@ mod webhook_tests;
 #[cfg(test)]
 mod public_files_tests;
 #[cfg(test)]
+mod forms_tests;
+#[cfg(test)]
+mod preview_tests;
+#[cfg(test)]
+mod refs_tests;
+#[cfg(test)]
+mod media_sizes_tests;
+#[cfg(test)]
+mod order_tests;
+#[cfg(test)]
 mod upload_link_tests;
 #[cfg(test)]
 mod automation_tests;
@@ -906,6 +916,27 @@ fn answer_in_core(request: &basewright_core::http::Request, core: &mut basewrigh
 }
 
 /// Answer one HTTP request with the core, refusing bodies over the upload cap.
+/// A public form that asks for a Turnstile token: check the token with
+/// Cloudflare here, outside the core, and mark the request when it is good.
+/// A mark the client sent itself is always removed first.
+fn form_turnstile(mut request: basewright_core::http::Request, core: &basewright_core::http::Server) -> basewright_core::http::Request {
+    use basewright_core::forms;
+    request.headers.retain(|(k, _)| !k.eq_ignore_ascii_case(forms::VERIFIED_HEADER));
+    let Some(env_name) = forms::turnstile_for(&core.app.contract, &request.method, &request.path) else { return request };
+    let ctype = request.header("Content-Type").unwrap_or_default();
+    let (Some(secret), Some(token)) = (basewright_core::env::get(env_name), forms::token(&request.body, &ctype)) else { return request };
+    let (ip, _) = basewright_core::http::client_ip(&request, core.trust_proxy);
+    let agent = ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(10)).redirects(0).build();
+    let good = agent.post(forms::SITEVERIFY_URL).set("Content-Type", "application/x-www-form-urlencoded")
+        .send_string(&forms::siteverify_body(&secret, &token, ip.as_deref()))
+        .ok().and_then(|r| r.into_string().ok()).map(|t| forms::siteverify_ok(&t)).unwrap_or(false);
+    if good {
+        let name = request.path[forms::PREFIX.len()..].to_string();
+        request.headers.push((forms::VERIFIED_HEADER.to_string(), name));
+    }
+    request
+}
+
 fn answer(mut req: tiny_http::Request, core: &mut basewright_core::http::Server, downloads: &filestore::LocalDir, max_upload: u64, max_upload_mb: f64, write_lock: Option<&performance::WriteQueue>, runner: &Runner, streams: &std::sync::Arc<live_stream::Streams>, timings: &performance::Store) -> bool {
     // the same cap for an upload that arrives inside an MCP call (upload_file)
     basewright_core::files::set_upload_max(max_upload);
@@ -961,8 +992,9 @@ fn answer(mut req: tiny_http::Request, core: &mut basewright_core::http::Server,
         peer_loopback: req.remote_addr().map(|a| a.ip().is_loopback()).unwrap_or(false),
         peer_ip: req.remote_addr().map(|a| a.ip().to_canonical().to_string()),
     };
+    let request = form_turnstile(request, core);
     let mut stream = None;
-    let out = answer_in_core(&request, core, write_lock, timings, runner, |subscription| {
+    let mut out = answer_in_core(&request, core, write_lock, timings, runner, |subscription| {
         stream = Some(streams.admit(subscription, req.take_handoff_socket())?);
         Ok(())
     });
@@ -974,6 +1006,16 @@ fn answer(mut req: tiny_http::Request, core: &mut basewright_core::http::Server,
     if let Some(pending) = stream {
         pending.start(req, out);
         return update_changes;
+    }
+    // a public image at one of its `sizes`: the kept copy, else scaled now and kept
+    if let (Some(id), Some(w), 200) = (out.serve_file.as_deref(), out.serve_width, out.status) {
+        match basewright_core::media::cached(downloads, id, &out.content_type, w) {
+            Ok(bytes) => {
+                out.body = bytes;
+                out.serve_file = None;
+            }
+            Err(e) => eprintln!("basewright: could not read image {} to scale it: {}", id, e),
+        }
     }
     let mut resp = tiny_http::Response::from_data(out.body)
         .with_status_code(out.status)

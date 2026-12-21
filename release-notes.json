@@ -2,6 +2,21 @@
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "releases": [
     {
+      "version": "0.0.24",
+      "date": "2026-12-21",
+      "summary": "Websites built on Basewright get public forms, draft previews, tags and related links, scaled images, a hand-ordered wiki with word search, and a richer Markdown editor.",
+      "changes": [
+        "**Public forms**: declare a form under top-level `forms:` and a website can post entries to `POST /forms/{name}` from the visitor's browser with no key. Only the listed fields are taken, entries are limited per address, a honeypot field drops bots, Cloudflare Turnstile is optional, and only the listed site origins are accepted.",
+        "**Markdown editor**: Markdown fields get a toolbar, a side-by-side preview and **Insert image**. Add `images:` to a Markdown field to upload pictures into the text.",
+        "**Draft previews**: `preview:` on an entity adds **Preview on site**, a link valid for an hour that shows the draft on the real website before it is published.",
+        "**Lists of links**: the `refs` field type holds several links to other records, for tags or related articles.",
+        "**Scaled images**: `sizes:` on a public image field serves smaller copies at `/media/{id}?w=480`, made once and kept, so pages load faster on phones.",
+        "**Hand-set order**: `order:` on an entity keeps records in the order people choose, with **Move up** and **Move down** on the record page and `POST /api/v1/records/{entity}/{id}/move`.",
+        "**Word search**: `match=words` on `/api/v1/search` and the MCP tool `search_records` finds records holding every word in any order, Markdown text included, ranked with a quote around the match.",
+        "The website template now uses all of these: contact and event forms, tags, a hub wiki with search and ordering, draft previews and responsive images. The app guide served over MCP and the build skill describe each feature, so an AI agent can use them."
+      ]
+    },
+    {
       "version": "0.0.23",
       "date": "2026-12-21",
       "summary": "A new website and wiki template shows Basewright as a headless CMS behind a Next.js site, with record history, slugs, public images, signed webhooks and AI-assisted editing in the MCP app.",
