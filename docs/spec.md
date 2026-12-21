@@ -2480,7 +2480,7 @@ Environments: `local`, `preview/*`, `staging`, `production`.
 ### 15.2 Packaging
 
 - Static binaries: Linux x86_64/arm64 (musl), macOS arm64/x86_64, Windows x86_64.
-- Container: distroless image; stateless; horizontal scale.
+- Container: distroless image; stateless (all state in the database), one active instance per database until multi-instance support (see 11.5).
 - Distribution: GitHub releases, Homebrew, `cargo install`, GHCR container. (`npx` shim deferred.)
 - WASM build of `basewright-contract` + `basewright-compiler` for in-browser validation is deferred to v1.1; crate boundaries keep it possible (no storage deps in the compiler).
 

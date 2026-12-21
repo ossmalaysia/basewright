@@ -5,7 +5,7 @@ You choose two things: **where the data lives** and **where the program runs**.
 | Database | What it is | Program needs |
 |---|---|---|
 | **SQLite** (default) | One file beside the program | A persistent disk and exactly one instance |
-| **PostgreSQL** | Supabase, Render PostgreSQL, Neon, or your own | Nothing: no disk, and it can be replaced or restarted freely |
+| **PostgreSQL** | Supabase, Render PostgreSQL, Neon, or your own | No disk, and it can be replaced or restarted freely. Still one instance at a time |
 
 - Start with SQLite on one small server if you want the fewest moving parts.
 - Choose PostgreSQL if you want managed backups, a host without persistent
@@ -27,8 +27,15 @@ tables in that database. Use a database dedicated to Basewright.
 
 **The database is the source of truth.** It holds the records, accounts, audit
 log and every version of the contract, so a server with an empty disk comes
-back with the same app. Several instances may share one database: sessions are
-shared and each follows a change approved on another.
+back with the same app.
+
+**Run one instance at a time.** Each instance saves changes one at a time
+within itself, and that is what keeps a rule such as "stock cannot go below
+zero" true when two people act at the same moment. Two instances on the same
+database do not wait for each other, so two picks of the last unit in stock,
+one on each instance, can both succeed. A standby that starts only when the
+first instance has stopped is fine. Several active instances on one database
+are not supported yet.
 
 ### Supabase
 
@@ -194,7 +201,7 @@ Take a backup first. The data folder is untouched by an upgrade.
 
 ## Limits
 
-- One instance: suited to a small team. Several threads answer requests (one per processor, up to 8; set `BASEWRIGHT_WORKERS` to change it), so a slow list does not hold up the rest. Changes are saved one at a time.
+- One instance, with SQLite or PostgreSQL alike: suited to a small team. Several threads answer requests (one per processor, up to 8; set `BASEWRIGHT_WORKERS` to change it), so a slow list does not hold up the rest. Changes are saved one at a time.
 - With SQLite there is no high availability; recovery is restoring a backup.
 - With PostgreSQL each request thread has its own connection, and every
   request makes a few round trips to the database: keep the two in the same
