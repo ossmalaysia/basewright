@@ -647,6 +647,25 @@ c, tg = dj("POST", "/api/v1/records/Tag", {"name": "x"}); c, h = dj("GET", f"/ap
 check("history: off unless the entity asks", c == 200 and h["enabled"] is False and h["items"] == [], str(h))
 bad = os.path.join(dev_dir, "bad-history.yaml"); open(bad, "w").write(HIST.replace("history: true", "history: maybe"))
 r = cli("validate", bad); check("history: must be true or left out", r.returncode == 1 and "Note.history" in r.stderr, r.stderr)
+# --- refs: a list of links (tags)
+REFS = """basewright: 1
+app: { name: blog, title: Blog }
+entities:
+  Tag:
+    label: name
+    fields:
+      name: { type: text, required: true }
+  Post:
+    fields:
+      title: { type: text, required: true }
+      tags: { type: refs, entity: Tag, max: 2 }
+"""
+open(DEVC, "w").write(REFS)
+c, t1 = dj("POST", "/api/v1/records/Tag", {"name": "STE"}); c, t2 = dj("POST", "/api/v1/records/Tag", {"name": "AI"})
+c, p1 = dj("POST", "/api/v1/records/Post", {"title": "One", "tags": [t1["id"], t2["id"]]}); check("refs: a list of links is kept", c == 201 and p1["tags"] == [t1["id"], t2["id"]], str(p1))
+c, r = dj("GET", f"/api/v1/records/Post?tags={t2['id']}&labels=1"); check("refs: filter by one link, labels name it", c == 200 and r["total"] == 1 and r["_labels"]["Tag"][t2["id"]] == "AI", str(r))
+c, r = dj("DELETE", f"/api/v1/records/Tag/{t1['id']}"); check("refs: a listed record cannot be deleted", c == 409, str(r))
+c, r = dj("POST", "/api/v1/records/Post", {"title": "Two", "tags": ["missing"]}); check("refs: each id must exist", c == 422 and r["error"]["code"] == "invalid_reference", str(r))
 # --- slugs: code: with style: slug makes a web address part from the title
 SLUG = """basewright: 1
 app: { name: blog, title: Blog }

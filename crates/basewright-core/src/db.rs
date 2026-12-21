@@ -397,6 +397,16 @@ pub fn sortable_fields(edef: &serde_json::Value) -> Vec<(String, SortKind)> {
 }
 
 impl Db {
+    /// SQL that is true when the list `field` holds the text in parameter `mark` (`?1`): a `refs` field.
+    pub fn data_list_has(&self, field: &str, mark: &str) -> String {
+        let f: String = field.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        if self.is_postgres() {
+            format!("(jsonb_typeof(data::jsonb -> '{f}') = 'array' AND (data::jsonb -> '{f}') @> jsonb_build_array(CAST({mark} AS TEXT)))")
+        } else {
+            format!("(json_type(data, '$.\"{f}\"') = 'array' AND EXISTS (SELECT 1 FROM json_each(data, '$.\"{f}\"') WHERE value = {mark}))")
+        }
+    }
+
     pub fn data_kind(&self, field: &str) -> String {
         let f: String = field.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
         if self.is_postgres() { format!("jsonb_typeof(data::jsonb -> '{f}')") }

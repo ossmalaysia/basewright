@@ -37,6 +37,8 @@ mod webhook_tests;
 #[cfg(test)]
 mod public_files_tests;
 #[cfg(test)]
+mod refs_tests;
+#[cfg(test)]
 mod upload_link_tests;
 #[cfg(test)]
 mod automation_tests;

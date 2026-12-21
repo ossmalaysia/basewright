@@ -658,6 +658,23 @@ pub fn check_contract(c: &Value) -> Vec<String> {
                                     errs.push(format!("{}.{}: ref to unknown entity `{}`", name, fname, target));
                                 }
                             }
+                            // `refs`: a list of links to records of one entity (tags, related articles)
+                            if t == Some("refs") {
+                                let target = fdef.get("entity").and_then(|v| v.as_str()).unwrap_or("");
+                                if !ents.contains_key(target) {
+                                    errs.push(format!("{}.{}: refs to unknown entity `{}`", name, fname, target));
+                                }
+                                for flag in ["unique", "searchable", "index", "part_of", "code", "default", "filter_by", "fill_from"] {
+                                    if fdef.get(flag).is_some() {
+                                        errs.push(format!("{}.{}: `{}` is not for a refs field (a list of links)", name, fname, flag));
+                                    }
+                                }
+                                if let Some(m) = fdef.get("max") {
+                                    if !m.as_u64().is_some_and(|n| (1..=REFS_MAX).contains(&n)) {
+                                        errs.push(format!("{}.{}: max is how many links it may hold, 1 to {}", name, fname, REFS_MAX));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -708,7 +725,9 @@ pub fn check_contract(c: &Value) -> Vec<String> {
 
 /// Every field type a contract may use. `email`, `phone` and `url` are text
 /// that must also look like what they say.
-pub const FIELD_TYPES: [&str; 13] = ["text", "email", "phone", "url", "number", "money", "date", "datetime", "enum", "ref", "bool", "user", "file"];
+pub const FIELD_TYPES: [&str; 14] = ["text", "email", "phone", "url", "number", "money", "date", "datetime", "enum", "ref", "refs", "bool", "user", "file"];
+/// Most links a `refs` field holds unless its `max` says fewer.
+pub const REFS_MAX: u64 = 50;
 
 /// One address, `name@domain.tld`, with no spaces.
 pub fn is_email(s: &str) -> bool {
@@ -973,6 +992,23 @@ fn validate_values(edef: &Value, out: &mut Map<String, Value>, required: bool) -
             "phone" => {
                 if !val.as_str().map(|s| is_phone(s.trim())).unwrap_or(false) {
                     return Err((422, "invalid_phone", format!("{} must be a phone number, such as +60 12-345 6789", label(k, fdef)), Some(k.clone())));
+                }
+            }
+            "refs" => {
+                let ids: Option<Vec<&str>> = val.as_array().and_then(|a| a.iter().map(|x| x.as_str().filter(|s| !s.is_empty())).collect());
+                let max = fdef.get("max").and_then(|m| m.as_u64()).unwrap_or(REFS_MAX) as usize;
+                match ids {
+                    None => return Err((422, "invalid_reference", format!("{} must be a list of record ids", label(k, fdef)), Some(k.clone()))),
+                    Some(ids) if ids.len() > max => return Err((422, "too_many", format!("{} holds at most {} links", label(k, fdef), max), Some(k.clone()))),
+                    Some(ids) => {
+                        // the order is kept; a repeat is dropped
+                        let mut seen = std::collections::BTreeSet::new();
+                        let kept: Vec<Value> = ids.into_iter().filter(|i| seen.insert(*i)).map(|i| json!(i)).collect();
+                        if kept.is_empty() && fdef.get("required").and_then(Value::as_bool).unwrap_or(false) {
+                            return Err((422, "required", format!("{} is required", label(k, fdef)), Some(k.clone())));
+                        }
+                        out.insert(k.clone(), Value::Array(kept));
+                    }
                 }
             }
             "url" if !val.as_str().map(|s| is_url(s.trim())).unwrap_or(false) => {
@@ -1445,10 +1481,19 @@ fn write_rules(loader: &lookups::Loader, ent: &str, id: Option<&str>, edef: &Val
     }
 }
 
-/// A `ref` field must point at a record that exists.
+/// A `ref` field must point at a record that exists; so must each id of a `refs` field.
 pub fn check_refs(db: &Connection, edef: &Value, data: &Map<String, Value>) -> Result<(), ApiErr> {
     let Some(fields) = edef.get("fields").and_then(|f| f.as_object()) else { return Ok(()) };
     for (name, def) in fields {
+        if def.get("type").and_then(|t| t.as_str()) == Some("refs") {
+            let target = def.get("entity").and_then(|e| e.as_str()).unwrap_or("");
+            for id in data.get(name).and_then(|v| v.as_array()).into_iter().flatten().filter_map(|x| x.as_str()) {
+                if db.query_row(&format!("SELECT 1 FROM \"{}\" WHERE id = ?1", target), params![id], |_| Ok(())).is_err() {
+                    return Err((422, "invalid_reference", format!("`{}` must list ids of existing {} records; `{}` is not one", name, target, id), Some(name.clone())));
+                }
+            }
+            continue;
+        }
         if def.get("type").and_then(|t| t.as_str()) != Some("ref") {
             continue;
         }
@@ -2162,11 +2207,13 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                         for (other, odef) in ents {
                             let Some(fields) = odef.get("fields").and_then(|f| f.as_object()) else { continue };
                             for (fname, fdef) in fields {
-                                if fdef.get("type").and_then(|t| t.as_str()) != Some("ref") || fdef.get("entity").and_then(|e| e.as_str()) != Some(ent) {
+                                let ty = fdef.get("type").and_then(|t| t.as_str());
+                                if !matches!(ty, Some("ref" | "refs")) || fdef.get("entity").and_then(|e| e.as_str()) != Some(ent) {
                                     continue;
                                 }
+                                let cond = if ty == Some("refs") { db.data_list_has(fname, "?1") } else { format!("{} = ?1", db.data_field(fname)) };
                                 let n: i64 = db
-                                    .query_row(&format!("SELECT COUNT(*) FROM \"{}\" WHERE {} = ?1", other, db.data_field(fname)), params![id], |r| r.get(0))
+                                    .query_row(&format!("SELECT COUNT(*) FROM \"{}\" WHERE {}", other, cond), params![id], |r| r.get(0))
                                     .unwrap_or(0);
                                 if n > 0 {
                                     return Err((409, "in_use", format!("cannot delete this {}: {} {} record(s) still refer to it through `{}`", ent, n, other, fname), None));
