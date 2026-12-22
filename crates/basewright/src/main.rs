@@ -803,6 +803,9 @@ fn needs_write_queue(request: &basewright_core::http::Request, message: Option<&
         || request.path.starts_with("/api/v1/backups/")
         || (request.method == "POST" && request.path == basewright_core::performance::SCREENS_PATH)
         || prepares_change(request, message) { return false; }
+    // MCP discovery and read-only tools are answered like GETs: an AI employee's
+    // reads never wait behind (or hold up) other writes.
+    if request.path == "/mcp" && message.is_some_and(basewright_core::mcp::reads_only) { return false; }
     // Calendar writes are serialized by the calendar settings claim. The
     // provider calls run between short SQLite writes on this worker's connection.
     let mut path = request.path.trim_matches('/').split('/').map(basewright_core::path_decode);

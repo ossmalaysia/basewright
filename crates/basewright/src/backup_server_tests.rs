@@ -443,7 +443,7 @@ fn backup_write_queue_only_exempts_single_backup_mcp_calls_and_backup_routes() {
     }
     for (method, path, body) in [("POST", "/api/v1/things", call), ("POST", "/api/v1/backups-other/run", "{}"),
         ("PUT", "/mcp", call), ("POST", "/mcp", &format!("[{call}]")), ("POST", "/mcp", "not json"),
-        ("POST", "/mcp", &call.replace("backup_now", "create_record")), ("POST", "/mcp", &call.replace("tools/call", "tools/list"))] {
+        ("POST", "/mcp", &call.replace("backup_now", "create_record")), ("POST", "/mcp", &call.replace("tools/call", "tools/unknown"))] {
         assert!(queued(method, path, body), "{method} {path} {body}");
     }
 }

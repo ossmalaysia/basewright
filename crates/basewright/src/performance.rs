@@ -1269,7 +1269,7 @@ views:
     }
 
     #[test]
-    fn only_change_create_and_validate_skip_the_request_wide_queue() {
+    fn only_change_create_validate_and_mcp_reads_skip_the_request_wide_queue() {
         for (method, path, needs_queue) in [
             ("POST", "/api/v1/changes", false),
             ("POST", "/api/v1/changes/validate", false),
@@ -1283,9 +1283,14 @@ views:
             let req = request(method, path, Value::Null, "");
             assert_eq!(crate::needs_write_queue(&req, None), needs_queue, "{method} {path}");
         }
-        for (name, needs_queue) in [("validate_change", false), ("propose_change", false), ("create_record", true)] {
+        for (name, needs_queue) in [("validate_change", false), ("propose_change", false), ("create_record", true),
+            ("update_record", true), ("run_export", true), ("list_records", false), ("search_records", false), ("summarize", false)] {
             let req = request("POST", "/mcp", json!({"id":1,"method":"tools/call","params":{"name":name}}), "");
             assert_eq!(crate::needs_write_queue(&req, crate::parse_mcp(&req).as_ref()), needs_queue, "{name}");
+        }
+        for method in ["initialize", "tools/list", "notifications/initialized"] {
+            let req = request("POST", "/mcp", json!({"id":1,"method":method}), "");
+            assert!(!crate::needs_write_queue(&req, crate::parse_mcp(&req).as_ref()), "{method}");
         }
     }
 

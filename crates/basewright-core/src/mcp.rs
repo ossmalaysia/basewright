@@ -11,6 +11,29 @@ pub(crate) use apps::discovery_label;
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// Tools that only read, each answered by the same code as a REST GET (or,
+/// for summarize and run_view, by the view engine, which only reads). A native
+/// server answers them without waiting for the write queue, as it does GETs.
+pub const READ_ONLY_TOOLS: &[&str] = &[
+    "describe_app", "list_records", "get_record", "related", "record_history", "search_records",
+    "my_pending_approvals", "list_notifications", "list_views", "run_view", "summarize", "list_exports",
+    "list_files", "read_file", "list_documents", "get_document_data", "list_assets", "explain_record",
+    "get_contract", "check_access", "list_changes", "get_change", "list_automations", "describe_workflows",
+    "list_automation_runs", "list_tests", "get_test", "connector_status", "connector_sends", "backup_status",
+    "remote_access_status", "list_people", "preview_email",
+];
+
+/// Whether an MCP message only reads: discovery (initialize, tools/list,
+/// resources, prompts, ping, notifications) or a call of a read-only tool.
+pub fn reads_only(message: &Value) -> bool {
+    match message["method"].as_str() {
+        Some("tools/call") => message["params"]["name"].as_str().is_some_and(|n| READ_ONLY_TOOLS.contains(&n)),
+        Some("initialize" | "ping" | "tools/list" | "resources/list" | "resources/templates/list" | "resources/read" | "prompts/list" | "prompts/get") => true,
+        Some(m) => m.starts_with("notifications/"),
+        None => false,
+    }
+}
+
 pub(crate) fn tool(name: &str, desc: &str, props: Value, required: &[&str], read_only: bool, destructive: bool) -> Value {
     json!({
         "name": name,
@@ -893,5 +916,24 @@ automations:
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod read_only_tool_tests {
+    use super::*;
+
+    #[test]
+    fn every_read_only_tool_exists_and_says_it_only_reads() {
+        let owner = crate::auth::dev_actor();
+        let contract = json!({"app": {"name": "t"}, "entities": {"Note": {"fields": {"title": {"type": "text"}}}}});
+        let all = tools(&owner, &contract);
+        for name in READ_ONLY_TOOLS {
+            let t = all.iter().find(|t| t["name"] == *name).unwrap_or_else(|| panic!("{name} is not a tool"));
+            assert_eq!(t["annotations"]["readOnlyHint"], true, "{name}");
+        }
+        assert!(reads_only(&json!({"method": "tools/call", "params": {"name": "list_records"}})));
+        assert!(!reads_only(&json!({"method": "tools/call", "params": {"name": "create_record"}})));
+        assert!(!reads_only(&json!({"method": "tools/call", "params": {"name": "run_export"}})), "an export writes its audit and file");
     }
 }
