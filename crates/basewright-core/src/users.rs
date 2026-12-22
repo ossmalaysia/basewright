@@ -251,11 +251,13 @@ pub fn remove(db: &Connection, name: &str) -> Result<(), String> {
         db.execute("DELETE FROM _users WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
         db.execute("DELETE FROM _suspended_users WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
         db.execute("DELETE FROM _suspension_links WHERE account = ?1", params![name]).map_err(|e| e.to_string())?;
-        // the keys they made go with them, so a later account of the same name never inherits them
-        db.execute("DELETE FROM _keys WHERE created_by = ?1", params![name]).map_err(|e| e.to_string())?;
         Ok(())
     }).map_err(|e| e.to_string())??;
     sign_out_everywhere(db, name);
+    // the keys they made go with them, so a later account of the same name never
+    // inherits them (until then they are refused, as their maker has no role;
+    // the table may not exist when only the user tables were made)
+    let _ = db.execute("DELETE FROM _keys WHERE created_by = ?1", params![name]);
     // their devices get no more notifications (the table may not exist on an old database)
     let _ = db.execute("DELETE FROM _push_subscriptions WHERE \"user\" = ?1", params![name]);
     crate::connectors::service::user_removed(db, name);
