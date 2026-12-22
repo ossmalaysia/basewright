@@ -89,9 +89,9 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
-    <section class="release" id="next">
-      <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Merged and tested; included in the next release.</p>
+    <section class="release" id="v0.0.25">
+      <h2><a href="#v0.0.25">0.0.25</a> <span class="meta">23 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">Tighter security for draft previews, setup codes and API keys, checks that refuse a save when the database fails, and faster reads for AI assistants and the Files page.</p>
       <ul>
         <li><b>Draft previews</b> are limited to the draft they were made for: a website reading with a preview token sees that record and the records that are part of it (a page's sections) as the writer does, and everything else only with its own key.</li>
         <li>The <b>setup code</b> is now 64 bits (<code>XXXX-XXXX-XXXX-XXXX</code>) and wrong codes are slowed down like wrong passwords, so a newly deployed server cannot be claimed by guessing.</li>
@@ -102,10 +102,11 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>The Files page reads its records in batches, so it stays quick with thousands of attachments.</li>
         <li>Merges keep the record's history like any other save, and a duplicate the merge deletes leaves no history behind. Imports check multi-record links the same way as a save.</li>
       </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.25">Downloads and checksums</a></p>
     </section>
 
     <section class="release" id="v0.0.24">
-      <h2><a href="#v0.0.24">0.0.24</a> <span class="meta">21 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.24">0.0.24</a> <span class="meta">21 Dec 2026</span></h2>
       <p class="summary">Websites built on Basewright get public forms, draft previews, tags and related links, scaled images, a hand-ordered wiki with word search, and a richer Markdown editor.</p>
       <ul>
         <li><b>Public forms</b>: declare a form under top-level <code>forms:</code> and a website can post entries to <code>POST /forms/{name}</code> from the visitor's browser with no key. Only the listed fields are taken, entries are limited per address, a honeypot field drops bots, Cloudflare Turnstile is optional, and only the listed site origins are accepted.</li>
