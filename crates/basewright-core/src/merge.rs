@@ -29,7 +29,7 @@
 //! merge until the send is finished. Refused (`501`) where a write cannot be
 //! undone (Cloudflare Worker).
 use crate::auth::Actor;
-use crate::{access, audit, dberr, get_one, labels, now, params, stored_rollups, ApiErr, Connection};
+use crate::{access, dberr, get_one, labels, now, params, stored_rollups, ApiErr, Connection};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -615,7 +615,8 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, ent: &str, keep_id:
 }
 
 /// Writes a record's data as the merge leaves it: its indexed computed values
-/// worked out again, a new version, one audit line. Nothing else runs.
+/// worked out again, a new version in its history, one audit line. Nothing
+/// else runs.
 fn put(db: &Connection, ent: &str, edef: &Value, id: &str, mut data: Map<String, Value>, note: &str) -> Result<(), ApiErr> {
     let only: BTreeSet<String> = crate::stored_computed(edef).into_iter().collect();
     if !only.is_empty() {
@@ -626,12 +627,15 @@ fn put(db: &Connection, ent: &str, edef: &Value, id: &str, mut data: Map<String,
             _ => Map::new(),
         };
     }
+    // the new version is kept in the record's history, like any other save
+    let cur = crate::get_one(db, ent, id).map_err(|_| (404, "not_found", format!("{} {} is gone", ent, id), None))?;
+    crate::history::record(db, ent, edef, id, cur["version"].as_i64().unwrap_or(0) + 1, Some(&cur), &data)?;
     db.execute(
         &format!("UPDATE \"{}\" SET data = ?1, version = version + 1, updated_at = ?2 WHERE id = ?3", ent),
         params![Value::Object(data).to_string(), now(), id],
     )
     .map_err(dberr)?;
-    audit(db, ent, id, note);
+    crate::audit_checked(db, ent, id, note)?;
     Ok(())
 }
 
@@ -707,10 +711,7 @@ fn apply(view: &View<'_>, p: &Value, touched: &mut BTreeMap<(String, String), Ma
             }
             db.execute(&format!("DELETE FROM \"{}\" WHERE id = ?1", ent), params![drop_id]).map_err(dberr)?;
             db.execute("DELETE FROM _rollup_values WHERE entity = ?1 AND id = ?2", params![ent, drop_id]).map_err(dberr)?;
-            audit(db, ent, drop_id, &format!("merged into {} and deleted", keep_id));
-            crate::automations::clock::on_delete(db, ent, drop_id);
-            crate::files::detach_record(db, ent, drop_id);
-            crate::push::on_delete(db, ent, drop_id)?;
+            crate::after_delete(db, ent, edef, drop_id, &format!("merged into {} and deleted", keep_id))?;
         }
         d => {
             if let Some(mut data) = raw(db, ent, drop_id) {

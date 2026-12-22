@@ -723,3 +723,23 @@ fn a_database_error_does_not_echo_a_private_row() {
     assert_eq!(e, (400, "db_error".into(), "the database could not complete the merge request".into()));
     assert_eq!(get(&db, &c, "Deal", &w.deal)["customer"], w.drop);
 }
+
+#[test]
+fn a_merge_keeps_history_like_any_save_and_forgets_a_deleted_record() {
+    let contract = CONTRACT.replace("  Customer:\n    label: name", "  Customer:\n    history: true\n    label: name")
+        .replace("  Contact:\n    label: name", "  Contact:\n    history: true\n    label: name");
+    let (db, c) = test_support::open(&contract);
+    let w = world(&db, &c);
+    let versions = |ent: &str, i: &str| -> i64 {
+        db.query_row("SELECT COUNT(*) FROM _history WHERE entity = ?1 AND record_id = ?2", params![ent, i], |r| r.get(0)).unwrap()
+    };
+    let before = versions("Customer", &w.keep);
+    let p = merge_as(&db, &c, &manager(), "Customer", &w.keep, json!({"drop": w.drop})).unwrap();
+    merge_as(&db, &c, &manager(), "Customer", &w.keep, json!({"drop": w.drop, "confirm_token": p["confirm_token"]})).unwrap();
+    assert_eq!(versions("Customer", &w.keep), before + 1, "the kept customer's merged version is in its history");
+    let k = get(&db, &c, "Customer", &w.keep);
+    let newest: i64 = db.query_row("SELECT MAX(version) FROM _history WHERE entity = 'Customer' AND record_id = ?1", params![w.keep], |r| r.get(0)).unwrap();
+    assert_eq!(Some(newest), k["version"].as_i64(), "history and record agree on the version");
+    assert!(!exists(&db, "Contact", &w.twin_drop));
+    assert_eq!(versions("Contact", &w.twin_drop), 0, "a record the merge deleted leaves no history behind");
+}

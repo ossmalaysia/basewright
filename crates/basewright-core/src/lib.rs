@@ -895,6 +895,25 @@ fn check_stored_unique(db: &Connection, ent: &str, edef: &Value, data: &Map<Stri
     Ok(())
 }
 
+/// A `refs` value checked the one way every path checks it (saves and
+/// imports): a list of record ids, at most `max`, in order, repeats dropped.
+pub(crate) fn refs_value(k: &str, fdef: &Value, val: &Value) -> Result<Value, ApiErr> {
+    let ids: Option<Vec<&str>> = val.as_array().and_then(|a| a.iter().map(|x| x.as_str().filter(|s| !s.is_empty())).collect());
+    let max = fdef.get("max").and_then(|m| m.as_u64()).unwrap_or(REFS_MAX) as usize;
+    match ids {
+        None => Err((422, "invalid_reference", format!("{} must be a list of record ids", label(k, fdef)), Some(k.to_string()))),
+        Some(ids) if ids.len() > max => Err((422, "too_many", format!("{} holds at most {} links", label(k, fdef), max), Some(k.to_string()))),
+        Some(ids) => {
+            let mut seen = std::collections::BTreeSet::new();
+            let kept: Vec<Value> = ids.into_iter().filter(|i| seen.insert(*i)).map(|i| json!(i)).collect();
+            if kept.is_empty() && fdef.get("required").and_then(Value::as_bool).unwrap_or(false) {
+                return Err((422, "required", format!("{} is required", label(k, fdef)), Some(k.to_string())));
+            }
+            Ok(Value::Array(kept))
+        }
+    }
+}
+
 /// `now` for a `default: now` date-time field, `today` for a `default: today` date field.
 pub fn clock_default(fdef: &Value) -> Option<&'static str> {
     match (fdef.get("type").and_then(Value::as_str), fdef.get("default").and_then(Value::as_str)) {
@@ -1014,21 +1033,8 @@ fn validate_values(edef: &Value, out: &mut Map<String, Value>, required: bool) -
                 }
             }
             "refs" => {
-                let ids: Option<Vec<&str>> = val.as_array().and_then(|a| a.iter().map(|x| x.as_str().filter(|s| !s.is_empty())).collect());
-                let max = fdef.get("max").and_then(|m| m.as_u64()).unwrap_or(REFS_MAX) as usize;
-                match ids {
-                    None => return Err((422, "invalid_reference", format!("{} must be a list of record ids", label(k, fdef)), Some(k.clone()))),
-                    Some(ids) if ids.len() > max => return Err((422, "too_many", format!("{} holds at most {} links", label(k, fdef), max), Some(k.clone()))),
-                    Some(ids) => {
-                        // the order is kept; a repeat is dropped
-                        let mut seen = std::collections::BTreeSet::new();
-                        let kept: Vec<Value> = ids.into_iter().filter(|i| seen.insert(*i)).map(|i| json!(i)).collect();
-                        if kept.is_empty() && fdef.get("required").and_then(Value::as_bool).unwrap_or(false) {
-                            return Err((422, "required", format!("{} is required", label(k, fdef)), Some(k.clone())));
-                        }
-                        out.insert(k.clone(), Value::Array(kept));
-                    }
-                }
+                let kept = refs_value(k, fdef, &val)?;
+                out.insert(k.clone(), kept);
             }
             "url" if !val.as_str().map(|s| is_url(s.trim())).unwrap_or(false) => {
                 return Err((422, "invalid_url", format!("{} must be a web address starting with https://", label(k, fdef)), Some(k.clone())));
@@ -1085,11 +1091,26 @@ pub fn visible(edef: &Value, mut rec: Value) -> Value {
     rec
 }
 
+/// What every removal of a record does once its row is gone, whatever
+/// removed it (a delete, a merge): its suspension link, the audit line, its
+/// history, its timers, its files and its notifications. One place, so a new
+/// side effect cannot be added to one path and missed in another.
+pub(crate) fn after_delete(db: &Connection, ent: &str, edef: &Value, id: &str, note: &str) -> Result<(), ApiErr> {
+    if users::suspension::enabled(edef) {
+        db.execute("DELETE FROM _suspension_links WHERE entity = ?1 AND record_id = ?2", params![ent, id]).map_err(dberr)?;
+    }
+    audit_checked(db, ent, id, note)?;
+    history::forget(db, ent, id);
+    automations::clock::on_delete(db, ent, id);
+    files::detach_record(db, ent, id);
+    push::on_delete(db, ent, id)
+}
+
 pub fn audit(db: &Connection, ent: &str, id: &str, action: &str) {
     let _ = audit_checked(db, ent, id, action);
 }
 
-fn audit_checked(db: &Connection, ent: &str, id: &str, action: &str) -> Result<usize, ApiErr> {
+pub(crate) fn audit_checked(db: &Connection, ent: &str, id: &str, action: &str) -> Result<usize, ApiErr> {
     let (actor, surface) = CTX.with(|c| c.borrow().clone());
     db.execute(
         "INSERT INTO _audit (entity, record_id, action, at, actor, surface, ip) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -2257,14 +2278,7 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                         let loader = lookups::Loader::new(db, contract);
                         documents::check_template_write(&loader, before, Some(actor), |_, _| false)?;
                     }
-                    if users::suspension::enabled(edef) {
-                        db.execute("DELETE FROM _suspension_links WHERE entity = ?1 AND record_id = ?2", params![ent, id]).map_err(dberr)?;
-                    }
-                    audit_checked(db, ent, id, "delete")?;
-                    history::forget(db, ent, id);
-                    automations::clock::on_delete(db, ent, id);
-                    files::detach_record(db, ent, id);
-                    push::on_delete(db, ent, id)?;
+                    after_delete(db, ent, edef, id, "delete")?;
                     Ok(())
                 })
                 .map_err(dberr)??;
