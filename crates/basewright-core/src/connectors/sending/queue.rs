@@ -725,11 +725,13 @@ fn resend_one(app: &App, entity: &str, edef: &Value, connector: &str, on: &Value
     crate::lookups::detach(&mut worked);
     let loader = crate::lookups::Loader::new(db, &app.contract);
     let _access = crate::documents::scope_template_write_access(&loader, owner)?;
-    crate::overlaps::enforce(db, entity, edef, worked.as_object().unwrap(), Some(&row.record))?;
+    // the same cross-record checks as any save (overlaps, unique fields and keys)
+    crate::check_unique(db, entity, edef, worked.as_object_mut().unwrap(), Some(&row.record))?;
     let before = crate::documents::templates_before_write(&loader, Some(owner))?;
     let n = db.execute(&format!("UPDATE \"{}\" SET data = ?1, version = version + 1, updated_at = ?2 WHERE id = ?3 AND version = ?4", entity),
         params![worked.to_string(), at, row.record, row.version + 1]).map_err(dberr)?;
     if n == 0 { return Ok(None); }
+    crate::history::record(db, entity, edef, &row.record, version, Some(&cur), worked.as_object().unwrap())?;
     crate::stored_rollups::on_write(db, &app.contract, entity, Some(&old), Some(&worked))?;
     let loader = crate::lookups::Loader::new(db, &app.contract);
     crate::documents::check_template_write(&loader, &before, Some(owner), |ent, id| ent == entity && id == row.record)?;

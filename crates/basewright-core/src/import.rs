@@ -831,6 +831,8 @@ fn check_value(name: &str, fdef: &Value, val: Value) -> Result<Value, String> {
         "datetime" => {
             return val.as_str().and_then(basewright_expr::normalize_datetime).map(Value::String).ok_or_else(|| format!("{} must be a date and time with a time zone, not {}", what, val));
         }
+        // the same check as a save: ids only, at most `max`, repeats dropped
+        "refs" => return crate::refs_value(name, fdef, &val).map_err(|(_, _, message, _)| message),
         _ => true,
     };
     if ok {
@@ -1010,5 +1012,20 @@ mod tests {
         assert!(!safe_path("/etc/passwd"));
         assert!(!safe_path("C:\\x"));
         assert!(!safe_path(""));
+    }
+}
+
+#[cfg(test)]
+mod refs_tests {
+    use super::*;
+
+    /// An import checks a `refs` field the same way a save does.
+    #[test]
+    fn import_checks_refs_like_a_save() {
+        let fdef = json!({"type": "refs", "entity": "Tag", "max": 2});
+        assert_eq!(check_value("tags", &fdef, json!(["a", "a"])).unwrap(), json!(["a"]), "a repeat is dropped");
+        assert!(check_value("tags", &fdef, json!("a")).unwrap_err().contains("list of record ids"));
+        assert!(check_value("tags", &fdef, json!([1, 2])).unwrap_err().contains("list of record ids"));
+        assert!(check_value("tags", &fdef, json!(["a", "b", "c"])).unwrap_err().contains("at most 2"));
     }
 }

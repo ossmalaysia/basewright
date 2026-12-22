@@ -161,7 +161,7 @@ pub(crate) fn active(db: &Connection, name: &str) -> bool {
     role_of(db, name).is_some()
 }
 
-fn role_of(db: &Connection, name: &str) -> Option<Scope> {
+pub(crate) fn role_of(db: &Connection, name: &str) -> Option<Scope> {
     db.query_row("SELECT role FROM _users WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?1)", params![name], |r| r.get::<_, String>(0)).ok().and_then(|r| Scope::parse(&r))
 }
 
@@ -254,6 +254,10 @@ pub fn remove(db: &Connection, name: &str) -> Result<(), String> {
         Ok(())
     }).map_err(|e| e.to_string())??;
     sign_out_everywhere(db, name);
+    // the keys they made go with them, so a later account of the same name never
+    // inherits them (until then they are refused, as their maker has no role;
+    // the table may not exist when only the user tables were made)
+    let _ = db.execute("DELETE FROM _keys WHERE created_by = ?1", params![name]);
     // their devices get no more notifications (the table may not exist on an old database)
     let _ = db.execute("DELETE FROM _push_subscriptions WHERE \"user\" = ?1", params![name]);
     crate::connectors::service::user_removed(db, name);
@@ -460,9 +464,32 @@ pub(crate) fn clear_cookies() -> [String; 2] {
 
 /// Short code printed on the server console; needed to create the admin
 /// account from anywhere other than this machine.
+///
+/// 64 random bits in four groups (`XXXX-XXXX-XXXX-XXXX`): too many to guess
+/// over the network before the owner claims the server.
 pub fn setup_code() -> String {
-    let h = random_hex(4).unwrap_or_else(|_| "00000000".into()).to_uppercase();
-    format!("{}-{}", &h[..4], &h[4..])
+    let h = random_hex(8).expect("no secure random source for the setup code").to_uppercase();
+    format!("{}-{}-{}-{}", &h[..4], &h[4..8], &h[8..12], &h[12..])
+}
+
+/// The name wrong setup codes are counted under in the sign-in brake: one no
+/// account can have, as names never hold a control character.
+const SETUP_BRAKE: &str = "\u{1}setup";
+
+/// Whether `given` is the setup code, under the sign-in brake: wrong codes
+/// count like wrong passwords (per address, and for all addresses together),
+/// and the comparison takes the same time whatever matches.
+pub fn check_setup_code(throttle: &Throttle, expected: &str, given: Option<&str>, ip: Option<&str>) -> Result<(), Option<i64>> {
+    let now = epoch();
+    if let Some(secs) = throttle.locked(SETUP_BRAKE, ip, now) {
+        return Err(Some(secs));
+    }
+    let given = given.map(normalize_setup_code).unwrap_or_default();
+    if !expected.is_empty() && same(&given, &normalize_setup_code(expected)) {
+        return Ok(());
+    }
+    throttle.record_failure(SETUP_BRAKE, ip, now);
+    Err(None)
 }
 
 /// The form a setup code is compared in: surrounding spaces, letter case and
@@ -474,7 +501,23 @@ pub fn normalize_setup_code(code: &str) -> String {
 
 #[cfg(test)]
 mod setup_code_tests {
-    use super::normalize_setup_code;
+    use super::{check_setup_code, normalize_setup_code, setup_code, Throttle};
+
+    #[test]
+    fn setup_code_has_64_bits_and_wrong_codes_hit_the_brake() {
+        let code = setup_code();
+        assert_eq!(code.len(), 19, "{code}");
+        assert_eq!(code.split('-').count(), 4, "{code}");
+        assert_ne!(code, setup_code());
+        let t = Throttle::default();
+        assert_eq!(check_setup_code(&t, &code, Some(&code.to_lowercase()), Some("203.0.113.9")), Ok(()));
+        assert_eq!(check_setup_code(&t, "", Some(""), Some("203.0.113.9")), Err(None), "an empty code never matches");
+        for _ in 0..super::IP_MAX_FAILS {
+            let _ = check_setup_code(&t, &code, Some("0000-0000-0000-0000"), Some("203.0.113.9"));
+        }
+        assert!(matches!(check_setup_code(&t, &code, Some(&code), Some("203.0.113.9")), Err(Some(_))), "that address is braked, even with the right code");
+        assert_eq!(check_setup_code(&t, &code, Some(&code), Some("198.51.100.7")), Ok(()), "another address is not");
+    }
 
     #[test]
     fn setup_code_ignores_case_spaces_and_byte_order_marks() {

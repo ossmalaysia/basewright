@@ -1,6 +1,7 @@
 //! `preview:` on an entity: a person who can read a draft makes a link that
 //! opens it on the website; the website's key reads it with the token as that
-//! person, for an hour, and only what the key could read at all.
+//! person, for an hour: only that record and what is part of it, and only what
+//! the key could read at all.
 use crate::documents_tests::{workspace, T};
 use basewright_core::http::Request;
 use serde_json::{json, Value};
@@ -20,6 +21,13 @@ entities:
       status: { type: enum, values: [Draft, Published], default: Draft }
     access:
       - { roles: [site], allow: [read], where: "status == 'Published'" }
+      - { roles: [writer], allow: [all] }
+  Section:
+    fields:
+      article: { type: ref, entity: Article, required: true, part_of: true }
+      heading: { type: text }
+    access:
+      - { roles: [site], allow: [read], where: "article.status == 'Published'" }
       - { roles: [writer], allow: [all] }
   Enquiry:
     fields:
@@ -77,6 +85,23 @@ fn a_preview_link_shows_a_draft_to_the_website_for_an_hour() {
     let (c, rec) = get(&mut t, &site, &format!("/api/v1/records/Article/{id}"), Some(&token));
     assert_eq!((c, rec["status"].as_str()), (200, Some("Draft")), "{rec}");
     assert_eq!(get(&mut t, &site, "/api/v1/records/Article", Some(&token)).1["items"].as_array().unwrap().len(), 1);
+    let (_, by_slug) = get(&mut t, &site, "/api/v1/records/Article?slug=hello%20world&limit=1", Some(&token));
+    assert_eq!(by_slug["items"][0]["id"].as_str(), Some(id.as_str()), "the site finds the draft by its slug: {by_slug}");
+
+    // only that draft and what is part of it: not the writer's other drafts, history or related reads
+    let (c, other) = t.json(&writer, "POST", "/api/v1/records/Article", json!({"title": "Secret", "slug": "secret"}));
+    assert_eq!(c, 201, "{other}");
+    let other_id = other["id"].as_str().unwrap().to_string();
+    t.json(&writer, "POST", "/api/v1/records/Section", json!({"article": id, "heading": "Intro"}));
+    t.json(&writer, "POST", "/api/v1/records/Section", json!({"article": other_id, "heading": "Hidden"}));
+    let (_, list) = get(&mut t, &site, "/api/v1/records/Article", Some(&token));
+    let ids: Vec<&str> = list["items"].as_array().unwrap().iter().filter_map(|r| r["id"].as_str()).collect();
+    assert_eq!(ids, vec![id.as_str()], "another draft never shows through the token: {list}");
+    assert_eq!(get(&mut t, &site, &format!("/api/v1/records/Article/{other_id}"), Some(&token)).0, 404);
+    let (_, sections) = get(&mut t, &site, "/api/v1/records/Section", Some(&token));
+    let headings: Vec<&str> = sections["items"].as_array().unwrap().iter().filter_map(|r| r["heading"].as_str()).collect();
+    assert_eq!(headings, vec!["Intro"], "the draft's own sections show, no other: {sections}");
+    assert_ne!(get(&mut t, &site, &format!("/api/v1/records/Article/{id}/history"), Some(&token)).0, 200, "no history through a token");
 
     // never what the site's key cannot read at all, never a write, never a bad token
     let (c, e) = get(&mut t, &site, "/api/v1/records/Enquiry", Some(&token));

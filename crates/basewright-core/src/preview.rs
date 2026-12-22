@@ -16,10 +16,13 @@
 //! - The website's preview route checks the token with
 //!   `GET /api/v1/preview` (its own key plus `X-Basewright-Preview: <token>`),
 //!   turns on its draft mode, and sends the same header with its reads.
-//! - A read with the website's key and a good token is answered as the person
-//!   who made the link, so drafts they may read show. Only reads (GET) of
-//!   records and files, and only of entities the key itself may read: the
-//!   token never opens enquiries or anything else the site cannot see.
+//! - A read with the website's key and a good token shows the link's record,
+//!   and the records that are part of it (a page's sections), as the person
+//!   who made the link sees them, so the draft shows. Every other record comes
+//!   with the key's own access: the token is no wider than the one draft. Only
+//!   reads (GET) of records and files, and only of entities the key itself
+//!   may read: the token never opens enquiries or anything else the site
+//!   cannot see, nor history, related records or other drafts.
 use crate::auth::Actor;
 use crate::{params, ApiErr, Connection};
 use serde_json::{json, Value};
@@ -142,25 +145,113 @@ pub fn find(db: &Connection, token: &str) -> Option<(String, String, String, u64
     .ok()
 }
 
-/// For a website key that sent a good token: the person who made the link,
-/// for this read only. `None` keeps the key as it is. Only GET of records and
-/// files of entities the key may read at all.
-pub fn reader(db: &Connection, contract: &Value, key: &Actor, method: &str, path: &str, token: &str) -> Option<Actor> {
+/// What a website key that sent a good token may read as the person who made
+/// the link: the one record the link was made for, and the records that are
+/// part of it (a page's sections), nothing else. Everything else the key reads
+/// with its own access, as if no token had been sent.
+pub struct Grant {
+    /// The person who made the link, for this read only.
+    pub creator: Actor,
+    entity: String,
+    record_id: String,
+}
+
+/// The fields of `edef` that make its records part of a record of `parent`.
+fn part_of_fields<'a>(edef: &'a Value, parent: &str) -> Vec<&'a str> {
+    edef.get("fields").and_then(Value::as_object).into_iter().flatten()
+        .filter(|(_, f)| f.get("type").and_then(Value::as_str) == Some("ref") && f.get("entity").and_then(Value::as_str) == Some(parent) && f.get("part_of").and_then(Value::as_bool) == Some(true))
+        .map(|(k, _)| k.as_str())
+        .collect()
+}
+
+/// A grant for a GET of records or files with a website key and a live token.
+/// `None` keeps the key as it is. Only entities the key may read at all, and
+/// only the link's entity or entities that are part of it: the token never
+/// opens enquiries or anything else the site cannot see, nor sub-resources
+/// such as history or related records.
+pub fn reader(db: &Connection, contract: &Value, key: &Actor, method: &str, path: &str, token: &str) -> Option<Grant> {
     if method != "GET" || !key.key {
         return None;
     }
-    let (_, _, by, _) = find(db, token)?;
-    let may = |ent: &str| contract.pointer(&format!("/entities/{}", ent)).is_some_and(|edef| crate::access::may_ever(contract, edef, key, "read"));
+    let (entity, record_id, by, _) = find(db, token)?;
+    let reachable = |ent: &str| {
+        contract.pointer(&format!("/entities/{}", ent)).is_some_and(|edef| {
+            crate::access::may_ever(contract, edef, key, "read") && (ent == entity || !part_of_fields(edef, &entity).is_empty())
+        })
+    };
     let segs: Vec<String> = path.trim_matches('/').split('/').map(crate::path_decode).collect();
     let ok = match segs.iter().map(|s| s.as_str()).collect::<Vec<_>>().as_slice() {
-        ["api", "v1", "records", ent, ..] => may(ent),
-        ["api", "v1", "files", id] => crate::files::row(db, id).and_then(|f| f.entity).is_some_and(|e| may(&e)),
+        ["api", "v1", "records", ent] | ["api", "v1", "records", ent, _] => reachable(ent),
+        ["api", "v1", "files", id] => crate::files::row(db, id).and_then(|f| f.entity).is_some_and(|e| reachable(&e)),
         _ => false,
     };
     if !ok {
         return None;
     }
-    crate::users::actor_for(db, &by).map(|a| Actor { via: crate::auth::Via::Api, client: Some("preview".into()), ..a })
+    let creator = crate::users::actor_for(db, &by).map(|a| Actor { via: crate::auth::Via::Api, client: Some("preview".into()), ..a })?;
+    Some(Grant { creator, entity, record_id })
+}
+
+impl Grant {
+    /// Whether `rec` of `ent` is the link's record or part of it.
+    pub fn covers(&self, contract: &Value, ent: &str, rec: &Value) -> bool {
+        let id = rec.get("id").and_then(Value::as_str);
+        if ent == self.entity && id == Some(self.record_id.as_str()) {
+            return true;
+        }
+        let Some(edef) = contract.pointer(&format!("/entities/{}", ent)) else { return false };
+        part_of_fields(edef, &self.entity).iter().any(|f| rec.get(*f).and_then(Value::as_str) == Some(self.record_id.as_str()))
+    }
+
+    /// Whether a file belongs to the link's record or a record part of it.
+    pub fn covers_file(&self, db: &Connection, contract: &Value, id: &str) -> bool {
+        let Some(f) = crate::files::row(db, id) else { return false };
+        let (Some(ent), Some(rid)) = (f.entity, f.record_id) else { return false };
+        if ent == self.entity {
+            return rid == self.record_id;
+        }
+        match crate::handle(db, contract, &self.creator, "GET", &format!("/api/v1/records/{}/{}", ent, rid), "") {
+            Ok((200, rec)) => self.covers(contract, &ent, &rec),
+            _ => false,
+        }
+    }
+
+    /// The answer to a records GET: the key's own answer, with the link's
+    /// record (and records part of it) as the person who made the link sees
+    /// them. `path` is the request path, `as_key` the key's own answer and
+    /// `as_creator` the same read as the person who made the link.
+    pub fn merge(&self, contract: &Value, path: &str, as_key: Result<(u16, Value), ApiErr>, as_creator: Result<(u16, Value), ApiErr>) -> Result<(u16, Value), ApiErr> {
+        let segs: Vec<String> = path.trim_matches('/').split('/').map(crate::path_decode).collect();
+        let Some(ent) = segs.get(3).cloned() else { return as_key };
+        let Ok((200, theirs)) = as_creator else { return as_key };
+        if segs.len() == 5 {
+            // one record: theirs only when the link covers it
+            return if self.covers(contract, &ent, &theirs) { Ok((200, theirs)) } else { as_key };
+        }
+        let covered: Vec<Value> = theirs.get("items").and_then(Value::as_array).into_iter().flatten().filter(|r| self.covers(contract, &ent, r)).cloned().collect();
+        let (code, mut mine) = match as_key {
+            Ok(ok) => ok,
+            // the key could not list at all: answer with the covered records only
+            Err(_) if !covered.is_empty() => (200, json!({"items": []})),
+            Err(e) => return Err(e),
+        };
+        if covered.is_empty() {
+            return Ok((code, mine));
+        }
+        let Some(items) = mine.get_mut("items").and_then(Value::as_array_mut) else { return Ok((code, mine)) };
+        let before = items.len();
+        for rec in covered.into_iter().rev() {
+            match items.iter().position(|r| r.get("id") == rec.get("id")) {
+                Some(i) => items[i] = rec,
+                None => items.insert(0, rec),
+            }
+        }
+        // keep the page size the site asked for
+        if before > 0 && items.len() > before {
+            items.truncate(before);
+        }
+        Ok((code, mine))
+    }
 }
 
 #[cfg(test)]

@@ -94,45 +94,92 @@ struct Seen {
     label: Option<String>,
 }
 
+/// How many ids one batched read asks for.
+const BATCH: usize = 500;
+
+/// The records behind the files, read in batches per entity (not one query
+/// per file), each kept only when the person may read it, with its label.
+fn readable_records(
+    db: &Connection,
+    contract: &Value,
+    actor: &Actor,
+    wanted: BTreeMap<String, std::collections::BTreeSet<String>>,
+    seen_of: &mut dyn FnMut(&str, &Value) -> (std::collections::BTreeSet<String>, Option<String>),
+) -> Result<HashMap<(String, String), (Value, Option<String>)>, ApiErr> {
+    let links = access::Links::new(db, contract);
+    let mut out = HashMap::new();
+    for (ent, ids) in wanted {
+        let Some(edef) = contract.pointer(&format!("/entities/{}", ent)) else { continue };
+        let (_, label) = seen_of(&ent, edef);
+        let ids: Vec<String> = ids.into_iter().collect();
+        for chunk in ids.chunks(BATCH) {
+            let mut recs: Vec<Value> = access::read_ids(db, &ent, chunk).map_err(crate::dberr)?.into_iter().filter(|r| access::can_with(&links, edef, actor, "read", r)).collect();
+            // labels made through a link read the linked records once for the batch
+            if let Some(t) = label.as_deref().filter(|t| t.contains('.')) {
+                labels::attach(db, edef, t, &mut recs);
+            }
+            for rec in recs {
+                let Some(id) = rec.get("id").and_then(Value::as_str).map(String::from) else { continue };
+                let name = label.as_deref().and_then(|t| labels::of(t, &rec));
+                out.insert((ent.clone(), id), (rec, name));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Every file and kept version this person may open, newest first.
 pub fn all(db: &Connection, contract: &Value, actor: &Actor) -> Result<Vec<Value>, ApiErr> {
+    all_of(db, contract, actor, None)
+}
+
+/// The same, only of one entity when `only` names one (read in SQL, not filtered after).
+fn all_of(db: &Connection, contract: &Value, actor: &Actor, only: Option<&str>) -> Result<Vec<Value>, ApiErr> {
     let entities = contract.get("entities").and_then(|e| e.as_object()).cloned().unwrap_or_default();
     let mut seen: HashMap<String, Seen> = HashMap::new();
-    let mut records: HashMap<(String, String), Option<Value>> = HashMap::new();
-    let links = access::Links::new(db, contract);
-    let mut record = |ent: &str, id: &str, edef: &Value| -> Option<Value> {
-        records
-            .entry((ent.to_string(), id.to_string()))
-            .or_insert_with(|| crate::get_one(db, ent, id).ok().filter(|r| access::can_with(&links, edef, actor, "read", r)))
-            .clone()
-    };
     let mut seen_of = |ent: &str, edef: &Value| -> (std::collections::BTreeSet<String>, Option<String>) {
         let s = seen.entry(ent.to_string()).or_insert_with(|| Seen { hidden: access::hidden(contract, edef, actor), label: labels::template_for(contract, edef, actor) });
         (s.hidden.clone(), s.label.clone())
     };
-    let mut out = vec![];
     // files kept in record fields
     let mut rows: Vec<(String, String, String, i64, String, String, String, String)> = vec![];
-    let mut st = db
-        .prepare("SELECT id, name, mime, size, created_at, entity, record_id, field FROM _files WHERE record_id IS NOT NULL AND detached_at IS NULL")
-        .map_err(crate::dberr)?;
+    let sql = format!(
+        "SELECT id, name, mime, size, created_at, entity, record_id, field FROM _files WHERE record_id IS NOT NULL AND detached_at IS NULL{}",
+        if only.is_some() { " AND entity = ?1" } else { "" }
+    );
+    let mut st = db.prepare(&sql).map_err(crate::dberr)?;
+    let args = match only { Some(e) => crate::params![e], None => crate::params![] };
     let it = st
-        .query_map(crate::params![], |r| {
+        .query_map(args, |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?))
         })
         .map_err(crate::dberr)?;
     rows.extend(it.flatten());
     drop(st);
+    let kept = crate::documents::kept_files(db, contract, actor, only);
+    // every record the files belong to, read once
+    let mut wanted: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    for (_, _, _, _, _, ent, rid, field) in &rows {
+        let Some(edef) = entities.get(ent) else { continue };
+        if edef.get("fields").and_then(|fs| fs.get(field)).is_none() || seen_of(ent, edef).0.contains(field) {
+            continue;
+        }
+        wanted.entry(ent.clone()).or_default().insert(rid.clone());
+    }
+    for k in &kept {
+        if let (Some(ent), Some(rid)) = (k["entity"].as_str(), k["record_id"].as_str()) {
+            wanted.entry(ent.to_string()).or_default().insert(rid.to_string());
+        }
+    }
+    let records = readable_records(db, contract, actor, wanted, &mut seen_of)?;
+    let mut out = vec![];
     for (fid, name, mime, size, at, ent, rid, field) in rows {
         let Some(edef) = entities.get(&ent) else { continue };
-        if edef.get("fields").and_then(|fs| fs.get(&field)).is_none() {
+        let (hidden, _) = seen_of(&ent, edef);
+        let Some((rec, record_label)) = records.get(&(ent.clone(), rid.clone())) else { continue };
+        if edef.get("fields").and_then(|fs| fs.get(&field)).is_none() || hidden.contains(&field) {
             continue;
         }
-        let (hidden, label) = seen_of(&ent, edef);
-        if hidden.contains(&field) {
-            continue;
-        }
-        let Some(rec) = record(&ent, &rid, edef) else { continue };
         let kind = edef
             .get("file_kind")
             .and_then(|k| k.as_str())
@@ -145,21 +192,20 @@ pub fn all(db: &Connection, contract: &Value, actor: &Actor) -> Result<Vec<Value
         out.push(json!({"key": format!("file:{}", fid), "source": "file", "file_id": fid, "field": field,
             "name": name, "mime": mime, "type": file_type(&mime, &name), "size": size, "at": at, "kind": kind,
             "entity": ent, "entity_title": entity_title(edef, &ent), "record_id": rid,
-            "record_label": label.as_deref().and_then(|t| labels::name(db, edef, t, &rec)), "url": format!("/api/v1/files/{}", fid)}));
+            "record_label": record_label, "url": format!("/api/v1/files/{}", fid)}));
     }
     // kept versions of documents
-    for k in crate::documents::kept_files(db, contract, actor) {
+    for k in kept {
         let ent = k["entity"].as_str().unwrap_or_default().to_string();
         let rid = k["record_id"].as_str().unwrap_or_default().to_string();
         let Some(edef) = entities.get(&ent) else { continue };
-        let (_, label) = seen_of(&ent, edef);
-        let rec = record(&ent, &rid, edef);
+        let record_label = records.get(&(ent.clone(), rid.clone())).and_then(|(_, l)| l.clone());
         let name = k["name"].as_str().unwrap_or_default().to_string();
         let mime = k["mime"].as_str().unwrap_or_default().to_string();
         let mut item = json!({"key": format!("doc:{}/{}/{}/{}", ent, rid, k["doc"].as_str().unwrap_or_default(), k["version"]), "source": "document",
             "doc": k["doc"], "version": k["version"], "name": name, "mime": mime, "type": file_type(&mime, &name), "size": k["size"],
             "at": k["at"], "kind": k["title"], "entity": ent, "entity_title": entity_title(edef, &ent), "record_id": rid,
-            "record_label": rec.as_ref().and_then(|r| label.as_deref().and_then(|t| labels::name(db, edef, t, r))), "url": k["url"]});
+            "record_label": record_label, "url": k["url"]});
         if let Some(template) = k.get("template") {
             item["template"] = template.clone();
         }
@@ -202,7 +248,8 @@ pub fn list(db: &Connection, contract: &Value, actor: &Actor, a: &Value) -> Resu
     if !["name", "at", "size", "kind", "type"].contains(&key.as_str()) {
         return Err(bad(format!("`sort` takes name, at, size, kind or type (with - first for descending), not `{}`", sort)));
     }
-    let every = all(db, contract, actor)?;
+    let ent_filter = s("entity");
+    let every = all_of(db, contract, actor, Some(ent_filter.as_str()).filter(|e| !e.is_empty()))?;
     let mut types: BTreeMap<String, usize> = BTreeMap::new();
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
     for f in &every {

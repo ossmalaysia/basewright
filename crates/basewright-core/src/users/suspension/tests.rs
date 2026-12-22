@@ -94,10 +94,9 @@ fn closing_suspends_until_explicit_reactivation_and_never_restores_credentials()
     assert!(users::session(&app.db, &other).is_some());
     assert!(users::start_session(&app.db, "person").is_err());
     assert!(users::set_role(&app.db, "person", Scope::Owner).is_err());
-    // API keys have independent scopes. Their creator cannot be treated
-    // as an active current_owner once suspended.
-    let agent = auth::authenticate(&app.db, Some(&key)).unwrap();
-    assert!(!users::active(&app.db, agent.owner.as_deref().unwrap()));
+    // A key the person made stops working while they are suspended; a key
+    // made without a person (the command line) stands alone.
+    assert!(auth::authenticate(&app.db, Some(&key)).is_err());
     assert!(auth::authenticate(&app.db, Some(&independent)).is_ok());
     for table in ["_oauth_tokens", "_oauth_codes"] {
         assert_eq!(app.db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0);
@@ -274,4 +273,17 @@ fn failed_download_cleanup_rolls_back_access_changes() {
     assert_eq!(person.scope, Scope::Use);
     assert!(person.roles.is_empty());
     assert_eq!(download_notices(db, "person"), 1);
+}
+
+#[test]
+fn a_key_never_does_more_than_the_person_who_made_it_may_now() {
+    let app = setup();
+    let key = auth::create_for(&app.db, "made-by-design", Scope::Owner, &[], Some("design")).unwrap();
+    assert_eq!(auth::authenticate(&app.db, Some(&key)).unwrap().scope, Scope::Build, "capped at their role");
+    users::set_role(&app.db, "design", Scope::Use).unwrap();
+    let after = auth::authenticate(&app.db, Some(&key)).unwrap();
+    assert_eq!((after.scope, after.all_data), (Scope::Use, false), "a demotion caps it again");
+    users::remove(&app.db, "design").unwrap();
+    assert!(auth::authenticate(&app.db, Some(&key)).is_err(), "removing the person removes their keys");
+    assert_eq!(app.db.query_row("SELECT COUNT(*) FROM _keys WHERE created_by = 'design'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
