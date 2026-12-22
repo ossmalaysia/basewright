@@ -1748,10 +1748,12 @@ fn may_open(db: &Connection, contract: &Value, ent: &str, name: &str, edef: &Val
 /// Every kept version this person may open, for the Files page: the record's
 /// readable and `may_open` passes, the same as opening it from the record.
 /// Each is `{entity, record_id, doc, title, version, name, mime, size, at, url}`.
-pub(crate) fn kept_files(db: &Connection, contract: &Value, actor: &Actor) -> Vec<Value> {
+pub(crate) fn kept_files(db: &Connection, contract: &Value, actor: &Actor, only: Option<&str>) -> Vec<Value> {
     let mut keys: Vec<(String, String, String)> = vec![];
-    if let Ok(mut st) = db.prepare("SELECT DISTINCT entity, record_id, doc FROM _documents") {
-        if let Ok(rows) = st.query_map(params![], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) {
+    let sql = if only.is_some() { "SELECT DISTINCT entity, record_id, doc FROM _documents WHERE entity = ?1" } else { "SELECT DISTINCT entity, record_id, doc FROM _documents" };
+    if let Ok(mut st) = db.prepare(sql) {
+        let args = match only { Some(e) => params![e], None => params![] };
+        if let Ok(rows) = st.query_map(args, |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) {
             keys.extend(rows.flatten());
         }
     }
