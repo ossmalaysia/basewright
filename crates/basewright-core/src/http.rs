@@ -505,9 +505,15 @@ impl Server {
             let name = b["name"].as_str().unwrap_or("").trim().to_string();
             if users::count(&self.app.db) > 0 {
                 json_out(409, json!({"error": {"code": "already_claimed", "message": "this server already has an admin; sign in instead", "field": null}}))
-            } else if !local && b["setup_code"].as_str().map(users::normalize_setup_code) != Some(users::normalize_setup_code(&self.setup_code)) {
-                json_out(403, json!({"error": {"code": "setup_code_required", "field": "setup_code",
-                    "message": "Enter the setup code shown in the Basewright server console. It is needed when creating the admin account from another machine."}}))
+            } else if let Some(refused) = (!local).then(|| users::check_setup_code(&self.app.throttle, &self.setup_code, b["setup_code"].as_str(), crate::throttle_ip().as_deref()).err()).flatten() {
+                match refused {
+                    Some(secs) => {
+                        headers.push(("Retry-After".into(), secs.to_string()));
+                        json_out(429, json!({"error": {"code": "too_many_attempts", "message": format!("Too many wrong setup codes. Try again in {} minutes.", (secs + 59) / 60), "field": "setup_code"}}))
+                    }
+                    None => json_out(403, json!({"error": {"code": "setup_code_required", "field": "setup_code",
+                        "message": "Enter the setup code shown in the Basewright server console. It is needed when creating the admin account from another machine."}})),
+                }
             } else {
                 match users::create_first_admin(&self.app.db, &name, b["password"].as_str().unwrap_or("")).and_then(|_| users::start_session(&self.app.db, &name)) {
                     Ok(tok) => {
