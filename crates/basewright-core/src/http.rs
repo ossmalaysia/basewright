@@ -238,6 +238,19 @@ pub struct Server {
 type AcceptStream<'a> = &'a mut dyn FnMut(live::Subscription) -> Result<(), ApiErr>;
 
 impl Server {
+    /// Whether this server is set up to be reached from other machines: its
+    /// public address is not this machine. (A tunnel with --trust-proxy always
+    /// sends forwarding headers, which `local` already refuses.)
+    fn exposed(&self) -> bool {
+        let Ok(u) = url::Url::parse(self.public_url.trim()) else { return false };
+        let host = match (u.host_str(), u.port()) {
+            (Some(h), Some(p)) => format!("{h}:{p}"),
+            (Some(h), None) => h.to_string(),
+            _ => return false,
+        };
+        !oauth::is_loopback_host(&host)
+    }
+
     pub fn new(app: App, public_url: &str, dev: bool, follow_database: bool) -> Server {
         let loaded_version = changes::current_version(&app.db);
         Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, agents: None, loaded_version, live_contract: Default::default() }
@@ -373,6 +386,11 @@ impl Server {
         // Never from the resolved client address: with --trust-proxy a header
         // could otherwise claim 127.0.0.1 and skip sign-in or the setup code.
         let local = req.peer_loopback && !req.is_forwarded() && oauth::is_loopback_host(&host_hdr);
+        // A same-machine reverse proxy (nginx `proxy_pass http://127.0.0.1:PORT`,
+        // `ssh -L`, a TCP forwarder) also looks like this machine. When the server
+        // is set up to be reached from elsewhere (a public address),
+        // the setup code and dev sign-in never rely on looking local.
+        let trusted_local = local && !self.exposed();
         let base = self.base_url(req);
         crate::uploadlink::set_base(&base);
         let screen_report = req.method == "POST" && req.path == crate::performance::SCREENS_PATH;
@@ -497,7 +515,7 @@ impl Server {
         } else if protected && cross_site && req.method != "GET" {
             json_out(403, json!({"error": {"code": "cross_site", "message": "requests from other web origins are refused", "field": null}}))
         } else if req.method == "GET" && req.path == "/api/v1/auth/state" {
-            json_out(200, json!({"claimed": users::count(&self.app.db) > 0, "setup_code_required": !local, "signed_in": session_actor.is_some(), "dev": self.dev && local}))
+            json_out(200, json!({"claimed": users::count(&self.app.db) > 0, "setup_code_required": !trusted_local, "signed_in": session_actor.is_some(), "dev": self.dev && trusted_local}))
         } else if req.method == "GET" && req.path == "/api/v1/dev/status" {
             json_out(200, json!({"dev": self.dev, "contract_version": changes::current_version(&self.app.db), "contract_ok": self.dev_errors.is_empty(), "contract_errors": self.dev_errors}))
         } else if req.method == "POST" && req.path == "/api/v1/auth/setup" {
@@ -505,7 +523,7 @@ impl Server {
             let name = b["name"].as_str().unwrap_or("").trim().to_string();
             if users::count(&self.app.db) > 0 {
                 json_out(409, json!({"error": {"code": "already_claimed", "message": "this server already has an admin; sign in instead", "field": null}}))
-            } else if let Some(refused) = (!local).then(|| users::check_setup_code(&self.app.throttle, &self.setup_code, b["setup_code"].as_str(), crate::throttle_ip().as_deref()).err()).flatten() {
+            } else if let Some(refused) = (!trusted_local).then(|| users::check_setup_code(&self.app.throttle, &self.setup_code, b["setup_code"].as_str(), crate::throttle_ip().as_deref()).err()).flatten() {
                 match refused {
                     Some(secs) => {
                         headers.push(("Retry-After".into(), secs.to_string()));
@@ -596,7 +614,7 @@ impl Server {
             // A bearer credential (OAuth token or API key) wins; otherwise the browser session.
             let actor = match bearer.as_deref() {
                 Some(b) => auth::bearer_actor(&self.app.db, b).ok_or(()),
-                None if self.dev && local && session_actor.is_none() && !screen_report => Ok(auth::dev_actor()),
+                None if self.dev && trusted_local && session_actor.is_none() && !screen_report => Ok(auth::dev_actor()),
                 None => session_actor.clone().ok_or(()),
             };
             // a website's read with a draft preview token is answered as the person who made the link (preview.rs)

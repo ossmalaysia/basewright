@@ -108,6 +108,23 @@ fn proxied_request_is_never_local() {
     assert_eq!(send(&mut d, "GET", "/api/v1/audit", "", "127.0.0.1", &[host, ("Cf-Connecting-Ip", "127.0.0.1")]).status, 401);
 }
 
+/// A reverse proxy on this machine that adds no forwarding headers (nginx
+/// `proxy_pass http://127.0.0.1:PORT`, `ssh -L`) looks local. With a public
+/// address set, the setup code and dev sign-in are still required.
+#[test]
+fn a_header_less_local_proxy_is_not_this_machine_when_a_public_address_is_set() {
+    let host = ("Host", "127.0.0.1:8080");
+    let mut s = server("https://basewright.example.com", false, false);
+    assert_eq!(json(&send(&mut s, "GET", "/api/v1/auth/state", "", "127.0.0.1", &[host]))["setup_code_required"], true);
+    let r = send(&mut s, "POST", "/api/v1/auth/setup", r#"{"name":"eve","password":"eve long password 1"}"#, "127.0.0.1", &[host]);
+    assert_eq!(r.status, 403);
+    let mut d = server("https://basewright.example.com", true, true);
+    assert_eq!(send(&mut d, "GET", "/api/v1/audit", "", "127.0.0.1", &[host]).status, 401);
+    // a public address on this machine keeps the old behaviour
+    let mut l = server("http://localhost:8080", false, false);
+    assert_eq!(json(&send(&mut l, "GET", "/api/v1/auth/state", "", "127.0.0.1", &[host]))["setup_code_required"], false);
+}
+
 #[test]
 fn a_stranger_cannot_lock_out_a_user_name() {
     let t = Throttle::default();
