@@ -89,6 +89,21 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
+    <section class="release" id="next">
+      <h2>Next release <span class="tag">Not released yet</span></h2>
+      <p class="summary">Merged and tested; included in the next release.</p>
+      <ul>
+        <li><b>Draft previews</b> are limited to the draft they were made for: a website reading with a preview token sees that record and the records that are part of it (a page's sections) as the writer does, and everything else only with its own key.</li>
+        <li>The <b>setup code</b> is now 64 bits (<code>XXXX-XXXX-XXXX-XXXX</code>) and wrong codes are slowed down like wrong passwords, so a newly deployed server cannot be claimed by guessing.</li>
+        <li>An <b>API key made by a person</b> stops working while that person is suspended, is capped at their current role after a demotion, and is deleted when they are removed. Keys made from the command line are unchanged.</li>
+        <li>With a public address set (<code>--public-url</code>), creating the first admin always needs the setup code, and <code>--dev</code> never signs in automatically, even behind a reverse proxy on the same machine.</li>
+        <li>Unique, in-use and audit checks refuse the save when the database query fails, instead of letting it through.</li>
+        <li>AI employees' and other MCP reads (list, search, summarize and other read-only tools) no longer wait behind writes.</li>
+        <li>The Files page reads its records in batches, so it stays quick with thousands of attachments.</li>
+        <li>Merges keep the record's history like any other save, and a duplicate the merge deletes leaves no history behind. Imports check multi-record links the same way as a save.</li>
+      </ul>
+    </section>
+
     <section class="release" id="v0.0.24">
       <h2><a href="#v0.0.24">0.0.24</a> <span class="meta">21 Dec 2026</span> <span class="tag">Latest</span></h2>
       <p class="summary">Websites built on Basewright get public forms, draft previews, tags and related links, scaled images, a hand-ordered wiki with word search, and a richer Markdown editor.</p>
