@@ -594,10 +594,11 @@ impl Server {
                 None => session_actor.clone().ok_or(()),
             };
             // a website's read with a draft preview token is answered as the person who made the link (preview.rs)
+            // (only that record and what is part of it; everything else with the key's own access)
             let preview_token = req.header(crate::preview::HEADER);
-            let actor = match (actor, preview_token.as_deref()) {
-                (Ok(a), Some(t)) => Ok(crate::preview::reader(&self.app.db, &self.app.contract, &a, &req.method, &req.path, t).unwrap_or(a)),
-                (a, _) => a,
+            let preview_grant = match (&actor, preview_token.as_deref()) {
+                (Ok(a), Some(t)) => crate::preview::reader(&self.app.db, &self.app.contract, a, &req.method, &req.path, t),
+                _ => None,
             };
             match actor {
                 _ if cross_site => json_out(403, json!({"error": {"code": "cross_site", "message": "requests from other web origins are refused", "field": null}})),
@@ -773,8 +774,12 @@ impl Server {
                     }
                 }
                 Ok(actor) if req.method == "GET" && req.path.starts_with("/api/v1/files/") => {
-                    set_ctx(&actor.name, if bearer.is_some() { "api" } else { "ui" });
                     let id = &req.path["/api/v1/files/".len()..];
+                    let actor = match &preview_grant {
+                        Some(g) if g.covers_file(&self.app.db, &self.app.contract, id) => g.creator.clone(),
+                        _ => actor,
+                    };
+                    set_ctx(&actor.name, if bearer.is_some() { "api" } else { "ui" });
                     let download = if self.defer_attachments {
                         files::readable(&self.app, &actor, id).map(|f| (f, None))
                     } else {
@@ -798,7 +803,15 @@ impl Server {
                 Ok(actor) => {
                     set_ctx(&actor.name, if bearer.is_some() { "api" } else { "ui" });
                     let target = if req.query.is_empty() { req.path.clone() } else { format!("{}?{}", req.path, req.query) };
-                    match route_with_write_gate(&mut self.app, &actor, &req.method, &target, text, write_gate) {
+                    let answer = route_with_write_gate(&mut self.app, &actor, &req.method, &target, text, write_gate);
+                    let answer = match &preview_grant {
+                        Some(g) => {
+                            let theirs = crate::handle(&self.app.db, &self.app.contract, &g.creator, "GET", &target, "");
+                            g.merge(&self.app.contract, &req.path, answer, theirs)
+                        }
+                        None => answer,
+                    };
+                    match answer {
                         Ok((c, v)) => {
                             let result = json_out(c, v);
                             if req.method == "GET" && req.path == "/api/v1/meta" && c == 200 {
