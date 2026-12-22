@@ -818,7 +818,8 @@ pub fn check_unique(db: &Connection, ent: &str, edef: &Value, data: &mut Map<Str
     overlaps::enforce(db, ent, edef, data, own_id)?;
     check_stored_unique(db, ent, edef, data, own_id)?;
     for name in refresh_unique_computed(edef, data) {
-        if data.get(&name).is_some_and(|v| unique_clash(db, ent, &name, v, own_id)) {
+        let clash = match data.get(&name) { Some(v) => unique_clash(db, ent, &name, v, own_id)?, None => false };
+        if clash {
             let def = &edef["computed"][&name];
             // The expression can use inputs the caller may not read.
             return Err((422, "not_unique", format!("{} must be unique: another {} already has the same value", label(&name, def), ent), Some(name)));
@@ -827,11 +828,13 @@ pub fn check_unique(db: &Connection, ent: &str, edef: &Value, data: &mut Map<Str
     Ok(())
 }
 
-fn unique_clash(db: &Connection, ent: &str, name: &str, v: &Value, own_id: Option<&str>) -> bool {
+/// Whether another record already holds `v` in `name`. A failed query is an
+/// error, never "no clash": integrity checks fail closed.
+fn unique_clash(db: &Connection, ent: &str, name: &str, v: &Value, own_id: Option<&str>) -> Result<bool, ApiErr> {
     // Text compares on the indexed expression. Other values use typed JSON.
     let clash: i64 = match v {
-        Value::Null => return false,
-        Value::String(s) if s.is_empty() => return false,
+        Value::Null => return Ok(false),
+        Value::String(s) if s.is_empty() => return Ok(false),
         Value::String(s) => db.query_row(
             &format!("SELECT COUNT(*) FROM \"{}\" WHERE {} = ?1 AND id != ?2", ent, db.data_field(name)),
             params![s, own_id.unwrap_or("")],
@@ -843,8 +846,8 @@ fn unique_clash(db: &Connection, ent: &str, name: &str, v: &Value, own_id: Optio
             |r| r.get(0),
         ),
     }
-    .unwrap_or(0);
-    clash > 0
+    .map_err(dberr)?;
+    Ok(clash > 0)
 }
 
 fn check_stored_unique(db: &Connection, ent: &str, edef: &Value, data: &Map<String, Value>, own_id: Option<&str>) -> Result<(), ApiErr> {
@@ -854,7 +857,7 @@ fn check_stored_unique(db: &Connection, ent: &str, edef: &Value, data: &Map<Stri
             continue;
         }
         let Some(v) = data.get(name) else { continue };
-        if unique_clash(db, ent, name, v, own_id) {
+        if unique_clash(db, ent, name, v, own_id)? {
             let next = codes::next_free_note(db, ent, name, def, data);
             return Err((422, "not_unique", format!("{} must be unique: another {} already has {}{}", label(name, def), ent, v, next), Some(name.clone())));
         }
@@ -882,7 +885,7 @@ fn check_stored_unique(db: &Connection, ent: &str, edef: &Value, data: &Map<Stri
         }
         ps.push(crate::db::Param::Text(own_id.unwrap_or("").to_string()));
         let sql = format!("SELECT COUNT(*) FROM \"{}\" WHERE {} AND id != ?{}", ent, conds.join(" AND "), ps.len());
-        let clash: i64 = db.query_row(&sql, ps, |r| r.get(0)).unwrap_or(0);
+        let clash: i64 = db.query_row(&sql, ps, |r| r.get(0)).map_err(dberr)?;
         if clash > 0 {
             let names: Vec<String> = key.iter().map(|f| label(f, &edef["fields"][f])).collect();
             // the values are not repeated: the person may not see all of them
@@ -1927,7 +1930,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                     params![id, Value::Object(data.clone()).to_string(), at],
                 )
                 .map_err(dberr)?;
-                audit(db, ent, &id, "create");
+                audit_checked(db, ent, &id, "create")?;
                 history::record(db, ent, edef, &id, 1, None, &data)?;
             }
             Some((_, cur)) => {
@@ -1951,7 +1954,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                 if db.execute(&sql, args).map_err(dberr)? == 0 && check_version {
                     return Err((409, "conflict", "this record was changed by someone else; reload and try again".into(), None));
                 }
-                audit(db, ent, &id, "update");
+                audit_checked(db, ent, &id, "update")?;
             }
         }
         if let Some(before) = &before {
@@ -2232,7 +2235,7 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                                 let cond = if ty == Some("refs") { db.data_list_has(fname, "?1") } else { format!("{} = ?1", db.data_field(fname)) };
                                 let n: i64 = db
                                     .query_row(&format!("SELECT COUNT(*) FROM \"{}\" WHERE {}", other, cond), params![id], |r| r.get(0))
-                                    .unwrap_or(0);
+                                    .map_err(dberr)?;
                                 if n > 0 {
                                     return Err((409, "in_use", format!("cannot delete this {}: {} {} record(s) still refer to it through `{}`", ent, n, other, fname), None));
                                 }
@@ -2257,7 +2260,7 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                     if users::suspension::enabled(edef) {
                         db.execute("DELETE FROM _suspension_links WHERE entity = ?1 AND record_id = ?2", params![ent, id]).map_err(dberr)?;
                     }
-                    audit(db, ent, id, "delete");
+                    audit_checked(db, ent, id, "delete")?;
                     history::forget(db, ent, id);
                     automations::clock::on_delete(db, ent, id);
                     files::detach_record(db, ent, id);
@@ -3120,5 +3123,27 @@ mod currency_tests {
             c["entities"]["Deal"][section]["estimated_value"] = json!({"type":"money","currency":42});
             assert!(check_contract(&c).iter().any(|s| s.contains("must name an enum or text")));
         }
+    }
+}
+
+#[cfg(test)]
+mod fail_closed_tests {
+    use super::*;
+
+    /// A unique check whose query fails refuses the write instead of letting
+    /// a duplicate through (design rule: fail closed).
+    #[test]
+    fn a_failed_unique_query_refuses_the_write() {
+        let db = Connection::new(Box::new(db::test_sqlite::Sqlite(rusqlite::Connection::open_in_memory().unwrap())));
+        let edef = json!({"fields": {"code": {"type": "text", "unique": true}, "a": {"type": "text"}, "b": {"type": "text"}}, "unique": [["a", "b"]]});
+        // no table for the entity: every check's query fails
+        let mut data = Map::new();
+        data.insert("code".into(), json!("X1"));
+        let e = check_unique(&db, "Missing", &edef, &mut data, None).unwrap_err();
+        assert_eq!(e.1, "db_error", "{e:?}");
+        let mut pair = Map::new();
+        pair.insert("a".into(), json!("1"));
+        pair.insert("b".into(), json!("2"));
+        assert_eq!(check_unique(&db, "Missing", &edef, &mut pair, None).unwrap_err().1, "db_error");
     }
 }
