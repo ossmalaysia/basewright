@@ -144,6 +144,17 @@ pub(crate) fn authenticate_hash(db: &Connection, digest: &str) -> Result<Actor, 
         let actor = crate::agents::bot_actor(db, employee).filter(|_| crate::users::active(db, employee)).ok_or(())?;
         return Ok(Actor { via: Via::Api, client: Some(name), key: true, ..actor });
     }
+    // A key a person made never does more than that person may now: none while
+    // they are suspended or removed, and no more than their current role after
+    // a demotion. Keys made without a person (the command line) stand alone.
+    let scope = match owner.as_deref() {
+        Some(person) => match crate::users::role_of(db, person) {
+            Some(theirs) if theirs < scope => theirs,
+            Some(_) => scope,
+            None => return Err(()),
+        },
+        None => scope,
+    };
     Ok(Actor { mailbox: None, via: Via::Api, owner, client: Some(name.clone()), name, scope, roles: parse_roles(roles), all_data: scope == Scope::Owner, key: true })
 }
 

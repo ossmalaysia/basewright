@@ -161,7 +161,7 @@ pub(crate) fn active(db: &Connection, name: &str) -> bool {
     role_of(db, name).is_some()
 }
 
-fn role_of(db: &Connection, name: &str) -> Option<Scope> {
+pub(crate) fn role_of(db: &Connection, name: &str) -> Option<Scope> {
     db.query_row("SELECT role FROM _users WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?1)", params![name], |r| r.get::<_, String>(0)).ok().and_then(|r| Scope::parse(&r))
 }
 
@@ -251,6 +251,8 @@ pub fn remove(db: &Connection, name: &str) -> Result<(), String> {
         db.execute("DELETE FROM _users WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
         db.execute("DELETE FROM _suspended_users WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
         db.execute("DELETE FROM _suspension_links WHERE account = ?1", params![name]).map_err(|e| e.to_string())?;
+        // the keys they made go with them, so a later account of the same name never inherits them
+        db.execute("DELETE FROM _keys WHERE created_by = ?1", params![name]).map_err(|e| e.to_string())?;
         Ok(())
     }).map_err(|e| e.to_string())??;
     sign_out_everywhere(db, name);
