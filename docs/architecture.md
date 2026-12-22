@@ -235,12 +235,18 @@ are kept.
 - **First admin.** A new database has no users. The first account created is
   the admin. A request that did not come directly over loopback (for example
   through a tunnel) must also present a setup code the server prints at start
-  and writes beside the database.
+  and writes beside the database. So must every request when a public address
+  that is not this machine is set (`--public-url`), since a reverse proxy on
+  the same machine can look like loopback. The code is 64 random bits, and
+  wrong codes count in the sign-in brake.
 - **AI clients** use OAuth: they register themselves, the person signs in on
   Basewright's consent page and picks a scope, and the client receives a one-hour
   access token and a rotating 30-day refresh token bound to that person.
   Removing the person invalidates them.
 - **Programs** use API keys with a fixed scope and, optionally, contract roles.
+  A key an admin made never does more than that admin may now: it is refused
+  while they are suspended, capped at their current role, and deleted with
+  their account.
 - **Data access** is separate from those scopes. The contract may define roles,
   per-entity `access` rules and per-field `read`/`write` lists (`access.rs`).
   Admins and local tools on the server bypass them; everyone else, including

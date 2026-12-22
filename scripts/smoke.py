@@ -431,7 +431,7 @@ for _ in range(5):
     if "setup code:" in line:
         setup_code = line.strip().split()[-1]
         break
-check("console prints a setup code", len(setup_code) == 9)
+check("console prints a setup code", len(setup_code) == 19)
 for _ in range(50):
     try:
         urllib.request.urlopen(BASE + "/", timeout=1)
