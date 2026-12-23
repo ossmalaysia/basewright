@@ -115,6 +115,68 @@ test('the employee grid shows the personal name, mailbox and stats, and provider
   assert.deepEqual(calls.at(-1), ['POST', '/agents/providers/claude-code-main/check']);
 });
 
+test('staff tabs share the phone stats row and keep Pause and Resume in sync', async () => {
+  const context = setup();
+  const base = '/agents/employees/helper';
+  const displayName = 'Riley ' + 'Ortiz'.repeat(20);
+  const agent = {name: 'helper', display_name: displayName, title: 'Support Specialist', manager: 'Morgan', enabled: true,
+    month: {done: 1, failed: 2, cost: 3}};
+  const calls = [];
+  let phone = true;
+  Object.assign(context, {URLSearchParams, location: {hash: ''}, isPhone: () => phone,
+    employeeTraining: async () => {}, api: async (method, path, body) => {
+      if (method === 'PUT') {
+        calls.push([method, path, {enabled: body.enabled}]);
+        agent.enabled = body.enabled;
+      }
+      return path === base ? {...agent} : {admin: true};
+    }});
+  const {main, document} = context;
+  for (const tab of ['chat', 'work', 'training']) {
+    await context.employeePage({active: () => true}, 'helper', tab);
+    const [, name, chips] = main.querySelector('.page-header-title').children;
+    assert.equal(name.textContent, displayName + ' Support Specialist');
+    assert.equal(chips.textContent, 'On');
+    const reports = main.querySelector('.emp-reports');
+    assert.equal(reports.textContent, 'Reports to Morgan · No email yet');
+    assert.deepEqual(reports.querySelectorAll('span').map(part => part.textContent), ['Reports to Morgan ·', 'No email yet']);
+    const row = main.querySelector('.emp-phone-setup');
+    assert.equal(main.children[2], row);
+    assert.deepEqual(row.children.map(node => node.textContent), ['1 task done · 2 failed · $3.00 · Training —', 'Setup ▴']);
+    assert.equal(row.querySelector('button').getAttribute('aria-haspopup'), 'dialog');
+  }
+
+  const header = main.querySelector('.emp-page-header');
+  const pause = header.querySelector('.header-action-secondary');
+  const menu = header.querySelector('.menu');
+  const item = menu.querySelector('.header-item-phone');
+  assert.equal(pause.parentElement, header.querySelector('.page-header-row'));
+  assert.equal(pause.tagName, 'BUTTON');
+  assert.equal(pause.getAttribute('role'), null);
+  assert.equal(item.getAttribute('role'), 'menuitem');
+  assert.equal(item.textContent, pause.textContent);
+  assert.equal(item.textContent, 'Pause');
+
+  const trigger = header.querySelector('[aria-haspopup=menu]');
+  trigger.click();
+  assert.equal(document.activeElement.textContent, 'Edit');
+  document.activeElement.dispatch('keydown', {key: 'ArrowDown'});
+  assert.equal(document.activeElement, item);
+  item.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(item.textContent, 'Resume');
+  assert.equal(pause.textContent, 'Resume');
+
+  phone = false;
+  trigger.click();
+  document.activeElement.dispatch('keydown', {key: 'ArrowDown'});
+  assert.equal(document.activeElement.textContent, 'Remove');
+  await pause.click();
+  assert.equal(item.textContent, 'Pause');
+  assert.equal(pause.textContent, 'Pause');
+  assert.deepEqual(calls, [['PUT', base, {enabled: false}], ['PUT', base, {enabled: true}]]);
+});
+
 test('Work filters tasks and the setup cards show plain-text instructions, jobs and memory', async () => {
   const context = setup();
   const task = '<img src=x> Review the open tickets';
