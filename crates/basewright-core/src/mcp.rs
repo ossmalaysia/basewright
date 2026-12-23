@@ -20,7 +20,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "list_files", "read_file", "list_documents", "get_document_data", "list_assets", "explain_record",
     "get_contract", "check_access", "list_changes", "get_change", "list_automations", "describe_workflows",
     "list_automation_runs", "list_tests", "get_test", "connector_status", "connector_sends", "backup_status",
-    "remote_access_status", "list_people", "preview_email",
+    "remote_access_status", "list_people", "preview_email", "show_card",
 ];
 
 /// Whether an MCP message only reads: discovery (initialize, tools/list,
@@ -64,7 +64,7 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         tool("list_views", "List readable named summaries and calendars. Prefer a view when one fits. State its description/where when answering; never add up different currencies. _empty counts records without a value.", json!({}), &[], true, false),
         tool("run_view", "Run a named summary or calendar, or drill into a summary group. Calendars take both from and to as inclusive YYYY-MM-DD dates and default to the current local month when omitted. For calendars, repeat the same query with offset set to next_offset while present. State the view's description/where and period, report truncation and _empty counts, and keep currencies separate.", json!({"name": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"}, "filters": {"type": "object"}, "group": {"type": "object"}, "offset": {"type": "integer", "minimum": 0, "maximum": crate::views::RECORD_CAP}}), &["name"], true, false),
         tool("describe_app", "Describe this app: entities, fields with types, computed fields, invariants, lifecycle states/transitions and named calendar pushes. Call this first.", json!({}), &[], true, false),
-        tool("list_records", "List records of an entity. Optional exact-match filters, inclusive field.from/field.to ranges on date, datetime, number and money (plain datetime dates use app.timezone), and field.in comma-separated lists of 1 to 50 text, enum, ref, user or email values, a limit (default 50, max 500) and an offset. When more records follow, the result has next_offset: call again with offset=next_offset to read the rest. Prefer labels=true for interactive tables. With labels=true the result also has _labels: {Entity: {id: name}} for the records returned and the records their ref fields point at, so you can say \"Happy Client\" instead of an id.",
+        tool("list_records", "List records of an entity. Optional exact-match filters, inclusive field.from/field.to ranges on date, datetime, number and money (plain datetime dates use app.timezone), and field.in comma-separated lists of 1 to 50 text, enum, ref, user or email values, a limit (default 50, max 500) and an offset. When more records follow, the result has next_offset: call again with offset=next_offset to read the rest. With labels=true the result also has _labels: {Entity: {id: name}} for the records returned and the records their ref fields point at, so you can say \"Happy Client\" instead of an id.",
             json!({"entity": ent, "fields": fields, "filter": {"type": "object", "description": "Field filters support field.from, field.to and field.in as well as exact matches, e.g. {\"stage\": \"Proposal\"}"}, "limit": {"type": "integer"}, "offset": {"type": "integer", "description": "Records to skip; use next_offset from the previous call"}, "labels": {"type": "boolean", "description": "Also return the names (labels) of these records and of the records they link to"}, "all_fields": {"type": "boolean", "description": "Return every field you may read. Without it (and without fields), an entity with a `card` in describe_app lists only the card's fields, and the result says which under summary"}}), &["entity"], true, false),
         tool("related", "A record's related records, as its page shows them: the sections its entity declares under `related` (e.g. a customer's contacts, deals and unpaid invoices), only those you may see, each with total. Without section: the first rows of every section. A timeline section merges several entities newest first by date (items: entity, id, at, title, text, direction; total and left_out, records with no date, come with its first page only; a section that cannot be read has error instead of items). With section: one page of it; pass offset=next_offset (a list) or cursor=next_cursor (a timeline) for the next page (limit default 20, max 100).",
             json!({"entity": ent, "id": id, "section": {"type": "string", "description": "A section name from describe_app (entity's `related`)"}, "limit": {"type": "integer"}, "offset": {"type": "integer", "description": "Rows to skip in a list section; use next_offset from the previous call"}, "cursor": {"type": "string", "description": "A timeline section's next page: next_cursor from the previous call, as given"}}), &["entity", "id"], true, false),
@@ -84,7 +84,7 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
             json!({"id": {"type": "string"}, "read": {"type": "boolean"}}), &[], false, false),
         tool("send_test_notification", "Send yourself a \"Test notification\" on every device where you turned notifications on, to check that they arrive (for example when the person says notifications do not show). Fixed text, no record; at most one every 30 seconds. Returns {id, devices, if_not_shown}. Use the if_not_shown checklist if the test does not pop up. An error says when no device has them turned on.",
             json!({}), &[], false, false),
-        tool("get_record","Get one record by id. Prefer labels=true for interactive tables. With labels=true the result also has _labels: {Entity: {id: name}} for it and the records its ref fields point at. A readable email waiting to be sent during a stall includes $sending with stalled_since (Unix milliseconds) and queued_at (the record's own approval time).", json!({"entity": ent, "id": id, "fields": fields, "labels": {"type": "boolean", "description": "Also return the names (labels) of this record and of the records it links to"}}), &["entity", "id"], true, false),
+        tool("get_record","Get one record by id. With labels=true the result also has _labels: {Entity: {id: name}} for it and the records its ref fields point at. A readable email waiting to be sent during a stall includes $sending with stalled_since (Unix milliseconds) and queued_at (the record's own approval time).", json!({"entity": ent, "id": id, "fields": fields, "labels": {"type": "boolean", "description": "Also return the names (labels) of this record and of the records it links to"}}), &["entity", "id"], true, false),
         tool("create_record", &format!("Create a record. The engine applies defaults, validation, lifecycle and invariants; errors explain what to fix.{}", fed_note),
             json!({"entity": ent, "data": data}), &["entity", "data"], false, false),
         tool("update_record", "Update fields of a record (partial). Lifecycle transitions, guards and who may make each move are enforced, e.g. a Deal cannot skip stages; describe_app marks each move `allowed` for you. Put the record's `version` (from get_record) in data so a change someone made since you read it is never overwritten: a stale version is refused with conflict; read the record again and redo your edit on the new text.",
@@ -208,6 +208,8 @@ fn available_tools(actor: &Actor, contract: &Value) -> Vec<Value> {
     let mut listed = tools(actor, contract);
     if crate::agents::current().is_none() {
         listed.extend(crate::agents::training::tools(actor));
+        // an employee has no chat to draw a card in, and its allowlist names the read tools
+        listed.push(apps::card_tool());
     }
     listed
 }
@@ -752,6 +754,12 @@ fn handle_call(app: &mut App, actor: &Actor, name: &str, args: &Value, write_gat
             Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
         };
     }
+    // a card is a read tool's own answer, from a tool that links to the card
+    let card = match (name == "show_card").then(|| apps::card_request(args)).transpose() {
+        Ok(c) => c,
+        Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+    };
+    let (name, args) = card.as_ref().map_or((name, args), |(n, a)| (*n, a));
     match call(app, actor, name, args, write_gate) {
         Ok(v) => ok(apps::result(app, actor, name, args, v)),
         Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
@@ -896,7 +904,7 @@ automations:
         for scope in [Scope::Use, Scope::Build, Scope::Owner] {
             let actor = Actor { mailbox: None, via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
                 name: "admin".into(), scope, roles: vec![], all_data: true, key: false };
-            for tool in tools(&actor, &contract) {
+            for tool in tools(&actor, &contract).into_iter().chain([apps::card_tool()]) {
                 let name = tool["name"].as_str().unwrap();
                 let label = |arguments| crate::performance::label("POST", "/mcp", Some(&json!({
                     "method": "tools/call", "params": { "name": name, "arguments": arguments }
@@ -927,7 +935,7 @@ mod read_only_tool_tests {
     fn every_read_only_tool_exists_and_says_it_only_reads() {
         let owner = crate::auth::dev_actor();
         let contract = json!({"app": {"name": "t"}, "entities": {"Note": {"fields": {"title": {"type": "text"}}}}});
-        let all = tools(&owner, &contract);
+        let all = available_tools(&owner, &contract);
         for name in READ_ONLY_TOOLS {
             let t = all.iter().find(|t| t["name"] == *name).unwrap_or_else(|| panic!("{name} is not a tool"));
             assert_eq!(t["annotations"]["readOnlyHint"], true, "{name}");

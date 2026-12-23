@@ -153,6 +153,11 @@ class Preview:
         return mcp(self.api, "tools/call", {"name": name, "arguments": args})
 
     def show(self, prompt, name, args, theme="light", interactive=True, legacy=False, expected_theme=None):
+        workspace = name == "open_workspace"
+        if not workspace:
+            # The read tools show nothing by themselves; show_card draws their answer.
+            assert "resourceUri" not in str(self.tools[name].get("_meta")), name
+            name, args = "show_card", {"tool": name, "arguments": args}
         tool = self.tools[name]
         result = self.call(name, args)
         assert not result["isError"], result
@@ -179,7 +184,7 @@ class Preview:
         )
         self.frame = self.page.frame_locator("iframe")
         expect(
-            self.frame.locator("#destination" if interactive and name == "open_workspace" else "#answer h1")
+            self.frame.locator("#destination" if interactive and workspace else "#answer h1")
         ).to_be_visible(timeout=10000)
         expect(self.frame.locator("html")).to_have_attribute("data-theme", expected_theme or theme)
         assert not self.errors, self.errors

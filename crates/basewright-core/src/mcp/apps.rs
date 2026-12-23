@@ -102,7 +102,7 @@ fn with_script_hashes(page: &str) -> String {
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        super::tool("open_workspace", "Open the interactive Basewright workspace. Use records with entity and optional id or layout, new for an empty form, or calendar with a view name. If a workspace is already open and its app tools are available, prefer navigate, filter, select_record or refresh there. Opening never changes data. The result acknowledges the request only. It cannot tell whether the host displayed the workspace.",
+        super::tool("open_workspace", "Open the interactive Basewright workspace in the chat, for when the person asks to open, browse or edit something on screen. To answer a question or do a task yourself, use the data tools instead. Use records with entity and optional id or layout, new for an empty form, or calendar with a view name. If a workspace is already open and its app tools are available, prefer navigate, filter, select_record or refresh there. Opening never changes data. The result acknowledges the request only. It cannot tell whether the host displayed the workspace.",
             json!({"page":{"type":"string","enum":["overview","records","new","calendar","summaries","approvals","notifications","files","downloads"]},
                 "entity":{"type":"string"},"id":{"type":"string"},"view":{"type":"string"},"q":{"type":"string"},"at":{"type":"string","format":"date"},
                 "layout":{"type":"string","enum":["auto","table","cards","board","grid","timeline"]}}), &[], true, false),
@@ -111,6 +111,43 @@ pub(super) fn tools() -> Vec<Value> {
         super::tool("workspace_action", "Run a permitted export, download or notification action.", json!({"path":{"type":"string"},"body":{"type":"object"}}), &["path"],false,false),
         super::tool("workspace_pdf_module", "Load a bundled PDF viewer module.", json!({"worker":{"type":"boolean"}}), &["worker"],true,false),
     ]
+}
+
+/// The read tools whose answer `show_card` can draw. On their own they return
+/// data only: a host draws a card for every call of a tool that links to the
+/// UI resource, whatever the result says, so the link belongs to a tool the
+/// model calls only when a card helps.
+pub(super) const CARD_TOOLS: [&str; 6] = [
+    "list_records",
+    "search_records",
+    "get_record",
+    "my_pending_approvals",
+    "summarize",
+    "run_view",
+];
+
+pub(super) fn card_tool() -> Value {
+    let mut card = super::tool("show_card", "Run one read tool and show its answer to the person as an interactive card in the chat. Use it only when the person asks to see, browse or review something, or when a table, summary or approval list is itself the answer. For a lookup, a check, a step in a longer task or an answer you can give in a sentence, call the read tool directly: it returns the same data and shows no card. The result includes the data, so do not call the read tool as well, and do not repeat the whole card in text. Show at most one card per answer unless the person asks for more.",
+        json!({"tool":{"type":"string","enum":CARD_TOOLS,"description":"The read tool to run"},
+            "arguments":{"type":"object","description":"That tool's own arguments, e.g. {\"entity\": \"Deal\", \"labels\": true}. Pass labels=true for list_records and get_record so linked records show their names."}}), &["tool"], true, false);
+    link(&mut card);
+    card
+}
+
+/// The read tool and arguments a `show_card` call asks for.
+pub(super) fn card_request(args: &Value) -> Result<(&'static str, Value), String> {
+    if let Some(k) = args.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !["tool", "arguments"].contains(&k.as_str())) {
+        return Err(format!("unknown argument `{k}`: put the read tool's own arguments inside `arguments`"));
+    }
+    let name = CARD_TOOLS
+        .into_iter()
+        .find(|t| args["tool"] == *t)
+        .ok_or_else(|| format!("`tool` must be one of {}", CARD_TOOLS.join(", ")))?;
+    match args.get("arguments") {
+        None | Some(Value::Null) => Ok((name, json!({}))),
+        Some(a) if a.is_object() => Ok((name, a.clone())),
+        Some(_) => Err("`arguments` must be an object".into()),
+    }
 }
 
 // Visibility is only a host hint. Validate the complete route here, then run
@@ -153,22 +190,15 @@ pub(super) fn request(name: &str, args: &Value) -> Result<(&'static str, String,
     Ok((method, format!("/api/v1{path}"), body))
 }
 
+/// Results that carry presentation hints. An open card calls the read tools
+/// itself to page, refresh and drill down, so they keep the hints too.
 fn renders(name: &str) -> bool {
-    matches!(
-        name,
-        "open_workspace"
-            | "list_records"
-            | "search_records"
-            | "get_record"
-            | "my_pending_approvals"
-            | "summarize"
-            | "run_view"
-    )
+    name == "open_workspace" || CARD_TOOLS.contains(&name)
 }
 
 pub(super) fn link(tool: &mut Value) {
     let name = tool["name"].as_str().unwrap_or_default();
-    if renders(name) {
+    if matches!(name, "open_workspace" | "show_card") {
         // Match registerAppTool, including the key used by older host versions.
         let mut meta =
             json!({"ui":{"resourceUri":URI, "visibility":["model","app"]}, "ui/resourceUri":URI});
@@ -180,8 +210,8 @@ pub(super) fn link(tool: &mut Value) {
         tool["_meta"] = meta;
     } else if name.starts_with("workspace_") {
         tool["_meta"] = json!({"ui":{"visibility":["app"]}});
-    } else if name == "update_record" {
-        // A write returns to the originating frame, never opens a second one.
+    } else if name == "update_record" || CARD_TOOLS.contains(&name) {
+        // Callable from an open card, but never opens one.
         tool["_meta"] = json!({"ui":{"visibility":["model","app"]}});
     }
 }

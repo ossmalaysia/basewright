@@ -177,7 +177,7 @@ pub fn get_prompt(app: &mut App, actor: &Actor, params: &Value) -> Result<Value,
 /// where the guides are, naming only what this caller may read.
 pub fn instructions(actor: &Actor) -> String {
     let mut s = String::from(
-        "Basewright is a governed business app backend. Call describe_app first to learn the entities and rules. All writes are validated by the engine (required fields, enums, lifecycle transitions, invariants); when a write is refused, read the error and fix the input rather than retrying. Use explain_record to answer 'why' from engine facts.",
+        "Basewright is a governed business app backend. Call describe_app first to learn the entities and rules. All writes are validated by the engine (required fields, enums, lifecycle transitions, invariants); when a write is refused, read the error and fix the input rather than retrying. Use explain_record to answer 'why' from engine facts. The read tools return data only; use show_card or open_workspace only when the person should see an interactive card.",
     );
     if actor.scope >= Scope::Build {
         s.push_str(" To change the app itself (fields, rules), read the part you need with get_contract (outline, then `part`) and send propose_change with small `edits` and the `base_version` you read: a human owner must approve in the Basewright UI before anything goes live. For a new field choose the type and rules from what the value is (enum, ref, money, number, date, email, phone, url, bool, computed; required, unique, read/write roles) and keep text for free words; see the build guide.");

@@ -177,12 +177,11 @@ fn mcp_app_links_one_static_resource_and_only_describes_returned_fields() {
     let list = rpc(&mut a, &sam, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
     let uri = |name: &str| &tools.iter().find(|t| t["name"] == name).unwrap()["_meta"]["ui"]["resourceUri"];
-    let resource = uri("list_records");
+    let resource = uri("show_card");
     assert!(resource.as_str().unwrap().starts_with("ui://basewright/"));
-    for name in ["get_record", "search_records", "summarize", "run_view", "my_pending_approvals"] {
-        assert_eq!(uri(name), resource);
+    for name in ["get_record", "search_records", "summarize", "run_view", "my_pending_approvals", "list_records", "update_record"] {
+        assert!(uri(name).is_null(), "{name} must not open a card by itself");
     }
-    assert!(uri("update_record").is_null());
     let read = rpc(&mut a, &sam, "resources/read", json!({"uri":resource}));
     let content = &read["result"]["contents"][0];
     assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
@@ -213,6 +212,30 @@ fn mcp_app_links_one_static_resource_and_only_describes_returned_fields() {
 }
 
 #[test]
+fn show_card_returns_what_the_read_tool_returns_and_runs_nothing_else() {
+    let mut a = app();
+    let sam = who("sam", &["staff"]);
+    let mut call = |name: &str, args: Value| rpc(&mut a, &sam, "tools/call", json!({"name":name,"arguments":args}))["result"].clone();
+    let args = json!({"entity":"PurchaseRequest","labels":true});
+    let card = call("show_card", json!({"tool":"list_records","arguments":args}));
+    assert_eq!(card["isError"], false, "{card}");
+    assert_eq!(card, call("list_records", args));
+    assert_eq!(card["_meta"]["basewright"]["tool"], "list_records");
+    assert_eq!(call("show_card", json!({"tool":"my_pending_approvals"}))["isError"], false);
+    for bad in [
+        json!({}),
+        json!({"tool":"create_record","arguments":{"entity":"PurchaseRequest","data":{"title":"x"}}}),
+        json!({"tool":"show_card","arguments":{"tool":"list_records"}}),
+        json!({"tool":"list_records","entity":"PurchaseRequest"}),
+        json!({"tool":"list_records","arguments":"PurchaseRequest"}),
+        json!({"tool":"list_records","arguments":{"entity":"Missing"}}),
+    ] {
+        let r = call("show_card", bad.clone());
+        assert!(r["isError"] == true && r.get("structuredContent").is_none(), "{bad}: {r}");
+    }
+}
+
+#[test]
 fn same_mcp_app_serves_every_bundled_contract() {
     let mut html = None;
     for template in basewright_core::template_ids() {
@@ -220,7 +243,7 @@ fn same_mcp_app_serves_every_bundled_contract() {
         let entities: Vec<_> = contract["entities"].as_object().unwrap().keys().cloned().collect();
         let mut app = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
         let tools = rpc(&mut app, &root(), "tools/list", json!({}));
-        let list = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "list_records").unwrap();
+        let list = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "show_card").unwrap();
         let uri = &list["_meta"]["ui"]["resourceUri"];
         let r = rpc(&mut app, &root(), "resources/read", json!({"uri":uri}));
         let text = r["result"]["contents"][0]["text"].as_str().unwrap();
@@ -241,7 +264,7 @@ fn workspace_tools_are_scoped_and_have_no_admin_or_record_write_shortcut() {
     let listed = tools["result"]["tools"].as_array().unwrap();
     let tool = |name: &str| listed.iter().find(|t| t["name"] == name).unwrap();
     let uri = &tool("open_workspace")["_meta"]["ui"]["resourceUri"];
-    assert_eq!(*uri, tool("get_record")["_meta"]["ui"]["resourceUri"]);
+    assert_eq!(*uri, tool("show_card")["_meta"]["ui"]["resourceUri"]);
     for t in listed {
         let meta = &t["_meta"];
         assert_eq!(meta["ui"]["resourceUri"], meta["ui/resourceUri"], "{}", t["name"]);
