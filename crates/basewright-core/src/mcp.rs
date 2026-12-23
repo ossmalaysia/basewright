@@ -174,7 +174,7 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         t.push(tool("performance_status", "Read ranked screen and server timings and the observed causes of slow moments. Owner scope. Defaults to all retained history, up to 7 days. Use from/to for inclusive app-local dates, period for a rolling range, or the legacy window on its own. Returns the covered UTC bounds and the sort and order used for both rankings.",
             crate::performance::parameters(), &[], true, false));
         t.push(tool("list_people", "List accounts (admin only, read only): each has name (the account ID a `user` field holds), role (use, build or owner), created_at and roles (the app roles from the contract). Digital employees have bot=true and, when set, display_name (their personal name) and title (their job title). Use display_name when referring to a named employee in conversation.", json!({}), &[], true, false));
-        t.push(tool("connector_settings", "Update settings for a connector entity. Set send_from to the list of addresses it may send from.",
+        t.push(tool("connector_settings", "Update settings for a connector entity. Set send_from to the list of addresses it may send from. A signed-in admin can assign an allowed sending address separately on the digital employee's Email account screen.",
             json!({"entity": {"type": "string"}, "settings": {"type": "object", "properties": {"send_from": {"type": "array", "items": {"type": "string"}}}}}), &["entity", "settings"], false, false));
         t.push(tool("connector_sync_now", "Start a sync of one connector entity now, in the background (connector_status shows how it went). Refused while one is running, or when it is off or not set up.",
             json!({"entity": {"type": "string", "description": "The connector entity, e.g. Mail"}}), &["entity"], false, false));
@@ -902,7 +902,7 @@ automations:
 "#).unwrap();
 
         for scope in [Scope::Use, Scope::Build, Scope::Owner] {
-            let actor = Actor { mailbox: None, via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
+            let actor = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
                 name: "admin".into(), scope, roles: vec![], all_data: true, key: false };
             for tool in tools(&actor, &contract).into_iter().chain([apps::card_tool()]) {
                 let name = tool["name"].as_str().unwrap();

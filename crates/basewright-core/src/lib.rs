@@ -2849,7 +2849,7 @@ mod contract_label_tests {
         let db = Connection::new(Box::new(db::test_sqlite::Sqlite(rusqlite::Connection::open_in_memory().unwrap())));
         ensure_tables(&db, &contract).unwrap();
         let mut app = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
-        let actor = Actor { mailbox: None, via: auth::Via::Screen, key: false, scope: Scope::Owner, name: "test".into(), owner: None, client: None, roles: vec![], all_data: true };
+        let actor = Actor { mailbox: None, send_from: None, via: auth::Via::Screen, key: false, scope: Scope::Owner, name: "test".into(), owner: None, client: None, roles: vec![], all_data: true };
         let serialized = serde_yaml::to_string(&app.contract).unwrap();
         assert_eq!(changes::parse_and_check(&serialized).unwrap(), app.contract);
         assert!(!serialized.contains("labels:"));

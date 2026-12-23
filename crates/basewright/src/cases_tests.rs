@@ -226,7 +226,7 @@ fn counts(app: &App) -> Vec<i64> {
 }
 
 fn build() -> Actor {
-    Actor { mailbox: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "builder".into(), scope: Scope::Build, roles: vec![], all_data: false, key: false }
+    Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "builder".into(), scope: Scope::Build, roles: vec![], all_data: false, key: false }
 }
 
 #[test]
@@ -388,7 +388,7 @@ automations:
 fn the_mcp_tools_follow_the_same_scopes() {
     let mut app = app();
     let names = |scope: Scope| -> Vec<String> {
-        let a = Actor { mailbox: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "x".into(), scope, roles: vec![], all_data: scope == Scope::Owner, key: false };
+        let a = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "x".into(), scope, roles: vec![], all_data: scope == Scope::Owner, key: false };
         let r = basewright_core::mcp::handle(&mut app_for_list(), &a, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
         r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     };

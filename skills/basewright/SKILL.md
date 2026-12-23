@@ -1254,7 +1254,7 @@ entities:
   one of their roles has a rule allowing the action (`read`, `create`,
   `update`, `delete`, or `all`) whose `where` is true for the record. An
   entity without `access` stays open to everyone who can sign in.
-- **`where`** sees the record's fields plus `user.name` and `user.roles`.
+- **`where`** sees the record's fields plus `user.name`, `user.roles`, `user.via`, `user.mailbox` and `user.send_from`.
   On an update it must hold before and after the change, so "own records
   only" also stops handing a record to someone else.
 - **`type: user`** holds an account's user name; `default: current_user` fills
@@ -1438,7 +1438,7 @@ entities:
   Manager may approve". On a sending entity, `roles: [connector]` reserves
   a move for its connector. A move without `roles` is
   open to anyone who may update the record.
-- **Guards see `user.name`, `user.roles` and `user.via`**. The surface is
+- **Guards see `user.name`, `user.roles`, `user.via`, `user.mailbox` and `user.send_from`**. The surface is
   `screen` for a signed-in browser, `mcp` for MCP, `api` for REST with an API key
   or OAuth token, and `system` for automations and connectors. For a screen-only
   move, use `guard: "user.via == 'screen'"`. Guards apply to admins too.

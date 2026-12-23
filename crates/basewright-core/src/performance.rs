@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn refuses_invalid_performance_parameters_and_non_owners() {
-        let mut actor = Actor { mailbox: None, via: crate::auth::Via::Mcp, owner: None, client: None,
+        let mut actor = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Mcp, owner: None, client: None,
             name: "test".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: true };
         for (args, field) in [
             (json!({"from":"2026-2-01"}), "from"),
@@ -483,7 +483,7 @@ mod tests {
     #[test]
     fn no_host_reports_unavailable_only_to_owner() {
         for scope in [Scope::Use, Scope::Build, Scope::Owner] {
-            let actor = Actor { mailbox: None, scope, name: "test".into(), via: crate::auth::Via::Mcp, client: None, owner: None, key: true, roles: vec![], all_data: false };
+            let actor = Actor { mailbox: None, send_from: None, scope, name: "test".into(), via: crate::auth::Via::Mcp, client: None, owner: None, key: true, roles: vec![], all_data: false };
             let answer = status(&actor, &json!({}), &contract());
             if scope == Scope::Owner { assert_eq!(answer.unwrap(), json!({"available":false})); }
             else { assert_eq!(answer.unwrap_err().0, 403); }

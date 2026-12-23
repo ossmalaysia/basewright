@@ -86,14 +86,14 @@ pub(crate) fn enqueue(db: &Connection, ent: &str, edef: &Value, id: &str, versio
         personal_approver(actor)
     };
     let employee = authored.as_ref().map(|d| d.employee.as_str());
-    let mailbox = authored.as_ref().and_then(|d| d.mailbox.as_deref());
+    let send_from = authored.as_ref().and_then(|d| d.send_from.as_deref());
     let tag = new_id();
     let now = crate::unix_millis() as i64;
     db.execute(
         "INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, created_at, updated_at, owner, due_at,
             personal_approver, employee, employee_mailbox, employee_auto)
          VALUES (?1, ?2, ?3, ?4, ?5, 1, 'queued', ?1, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![tag, ent, id, connector, version, iso(now.max(0) as u64), actor.owner, now, approver, employee, mailbox, automatic as i64],
+        params![tag, ent, id, connector, version, iso(now.max(0) as u64), actor.owner, now, approver, employee, send_from, automatic as i64],
     ).map_err(dberr)?;
     Ok(())
 }

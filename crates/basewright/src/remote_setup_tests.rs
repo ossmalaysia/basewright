@@ -275,7 +275,7 @@ fn mcp_reads_the_status_and_cannot_change_it() {
     assert_eq!(st["limited"], true);
     assert_eq!((st["public_url"].clone(), st["mcp_url"].clone()), (Value::Null, Value::Null));
     // no change through the core router either (what MCP and batch use)
-    let actor = auth::Actor { mailbox: None, via: basewright_core::auth::Via::Api, client: Some("ops".into()), owner: None, name: "ops".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: true };
+    let actor = auth::Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Api, client: Some("ops".into()), owner: None, name: "ops".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: true };
     for (m, p) in [("POST", "/api/v1/remote-access/quick"), ("POST", "/api/v1/remote-access/off"), ("GET", "/api/v1/remote-access/login")] {
         let e = basewright_core::route(&mut t.s.app, &actor, m, p, "{}").unwrap_err();
         assert_eq!((e.0, e.1), (403, "local_only"), "{} {}", m, p);
@@ -773,7 +773,7 @@ fn remote_gate_only_for_who_sees_remote_access_status() {
     assert!(st["gate"].is_object() && st["gate"]["watching_since"].is_string(), "{}", st);
     // stdio MCP and other answers outside the web server: no notes, still a `gate` part
     basewright_core::remote_access::set_gate(None);
-    let actor = auth::Actor { mailbox: None, via: basewright_core::auth::Via::Api, client: None, owner: None, name: "local".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false };
+    let actor = auth::Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Api, client: None, owner: None, name: "local".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false };
     let st = basewright_core::remote_access::status(&actor, false).unwrap();
     assert_eq!((st["gate"]["seen"].clone(), st["gate"]["watching_since"].clone()), (json!(false), Value::Null));
 }

@@ -381,6 +381,31 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
         "post": {"operationId": "subscribePush", "tags": ["notifications"], "description": "Store this browser's PushSubscription ({ endpoint, keys: { p256dh, auth } }) for the signed-in person. The endpoint must be a browser push service.", "requestBody": {"required": true, "content": {"application/json": {"schema": obj.clone()}}}, "responses": {"201": ok_json(obj.clone()), "403": err.clone(), "422": err.clone(), "501": err.clone()}},
         "delete": {"operationId": "unsubscribePush", "tags": ["notifications"], "description": "Forget this browser ({ endpoint }).", "requestBody": {"required": true, "content": {"application/json": {"schema": obj.clone()}}}, "responses": {"200": ok_json(obj)}},
     }));
+    let employee_addresses = json!({"type": "object", "properties": {
+        "name": {"type": "string", "description": "The employee account ID."},
+        "mailbox": {"type": ["string", "null"], "format": "email", "description": "The configured mailbox the employee reads. Null uses role-based read access alone."},
+        "send_from": {"type": ["string", "null"], "format": "email", "description": "The address the employee sends as. Required while email is on and must be allowed by its sending connector."}
+    }});
+    let mut employee_list_item = employee_addresses.clone();
+    employee_list_item["properties"]["email_on"] = json!({"type": "boolean"});
+    paths.insert("/api/v1/agents".into(), json!({"get": {"operationId": "listEmployees", "tags": ["agents"],
+        "description": "Lists the digital employees the caller manages. Signed-in administrators also receive the read mailbox choices and sending address choices.",
+        "responses": {"200": ok_json(json!({"type": "object", "properties": {
+            "employees": {"type": "array", "items": employee_list_item},
+            "mailboxes": {"type": "array", "items": {"type": "string", "format": "email"}},
+            "send_addresses": {"type": "object", "description": "Allowed sending addresses by connector ID, sorted and lowercase.",
+                "additionalProperties": {"type": "array", "items": {"type": "string", "format": "email"}}}
+        }})), "401": err.clone(), "403": err.clone()}
+    }}));
+    paths.insert("/api/v1/agents/employees/{name}".into(), json!({
+        "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "get": {"operationId": "getEmployee", "tags": ["agents"], "description": "Returns a digital employee the caller manages.",
+            "responses": {"200": ok_json(employee_addresses.clone()), "403": err.clone(), "404": err.clone()}},
+        "put": {"operationId": "saveEmployee", "tags": ["agents"], "security": [{"browserSession": []}],
+            "description": "Signed-in admin only. Create or update the employee. Omit mailbox or send_from to keep its value, or set it to null to clear it. A receive job requires mailbox. Email requires send_from.",
+            "requestBody": {"required": true, "content": {"application/json": {"schema": employee_addresses.clone()}}},
+            "responses": {"200": ok_json(employee_addresses), "403": err.clone(), "422": err.clone()}}
+    }));
     // connectors: settings, status and sync of the entities an outside source fills (native server only)
     let ent_param = json!([{"name": "entity", "in": "path", "required": true, "schema": {"type": "string"}, "description": "An entity with a `source` or `send` connector"}]);
     calendar_paths(&mut paths, &err);
