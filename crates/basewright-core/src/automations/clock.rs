@@ -374,12 +374,13 @@ fn schedule(app: &App, name: &str, def: &Value, e: &Every, st: State, now: i64) 
     let filter = def.pointer("/for/where").and_then(|w| w.as_str());
     let expression = filter.and_then(|source| basewright_expr::parse(source).ok());
     let actor = super::actor(name, def);
+    let readable = expression.as_ref().map(|expr| super::run::read_check(app, edef, &actor, expr));
     let recs = page(&app.db, ent, &cursor);
     for r in &recs {
         let id = r["id"].as_str().unwrap_or("");
         let wanted = match filter {
             None => true,
-            Some(src) => expression.as_ref().is_some_and(|expr| super::run::visible_reads(app, edef, &actor, r, expr))
+            Some(src) => readable.as_ref().is_some_and(|check| check(r))
                 && super::run::matches(app, ent, edef, r.clone(), src),
         };
         if wanted {

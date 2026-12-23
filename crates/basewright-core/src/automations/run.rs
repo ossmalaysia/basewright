@@ -412,14 +412,22 @@ fn load(app: &App, ent: &str, edef: &Value, id: &str) -> Option<Value> {
     Some(rec)
 }
 
-pub(super) fn visible_reads(app: &App, edef: &Value, actor: &Actor, row: &Value, expr: &basewright_expr::Expr) -> bool {
-    if !crate::access::has_field_grants(&app.contract, actor) { return true; }
-    let links = crate::access::Links::new(&app.db, &app.contract);
-    let mut checked = basewright_expr::paths(expr).into_iter().filter(|path|
-        crate::declared(edef, &path[0]) && crate::access::path_has_field_grants(&app.contract, edef, actor, path)
-    ).peekable();
-    checked.peek().is_none() || (crate::access::can_with(&links, edef, actor, "read", row)
-        && checked.all(|path| crate::access::path_visible(&links, edef, actor, row, &path)))
+/// Plan the field checks once and keep the rule links for every row checked.
+pub(super) fn read_check<'a>(
+    app: &'a App, edef: &'a Value, actor: &'a Actor, expr: &basewright_expr::Expr,
+) -> impl Fn(&Value) -> bool + 'a {
+    let checked: Vec<_> = crate::access::has_field_grants(&app.contract, actor)
+        .then(|| basewright_expr::paths(expr))
+        .into_iter()
+        .flatten()
+        .filter(|path| crate::declared(edef, &path[0])
+            && crate::access::path_has_field_grants(&app.contract, edef, actor, path))
+        .collect();
+    let links = (!checked.is_empty()).then(|| crate::access::Links::new(&app.db, &app.contract));
+    move |row| links.as_ref().is_none_or(|links| {
+        crate::access::can_with(links, edef, actor, "read", row)
+            && checked.iter().all(|path| crate::access::path_visible(links, edef, actor, row, path))
+    })
 }
 
 /// Works expression `src` out on the record, with the links it reads. During
@@ -429,7 +437,7 @@ fn eval(app: &App, ent: &str, edef: &Value, rec: &Value, src: &str) -> Result<Va
     let expr = basewright_expr::parse(src).map_err(expression_error)?;
     FINDING.with(|f| {
         let finding = f.borrow();
-        if finding.as_ref().is_some_and(|(actor, _)| !visible_reads(app, edef, actor, rec, &expr)) {
+        if finding.as_ref().is_some_and(|(actor, _)| !read_check(app, edef, actor, &expr)(rec)) {
             return Err("the expression reads a field the automation may not read".into());
         }
         let mut r = rec.clone();

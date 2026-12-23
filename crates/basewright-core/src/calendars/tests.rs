@@ -1585,6 +1585,16 @@ fn calendar_preview_and_tracking_check_the_linked_record_field_grant() {
     assert_eq!(f.path(&reader, "GET", &preview, Value::Null).unwrap()["items"], json!([]));
     assert_eq!(f.path(&reader, "GET", "/events", Value::Null).unwrap()["total"], 0);
     assert_eq!(f.path(&reader, "GET", "", Value::Null).unwrap()["calendars"][0]["on_calendar"], 0);
+    let tracked = f.row("s");
+    let resolve = format!("/events/{}/resolve", tracked.id);
+    let send = format!("/{NAME}/send");
+    let payload = json!({"entity":"Session", "record":"s", "account":ACCOUNT,
+        "calendar_id":"original", "expected_event":tracked.last_sent});
+    f.calls(&["find", "create"]);
+    assert_eq!(f.path(&reader, "POST", &send, payload).unwrap_err().0, 404);
+    assert_eq!(f.path(&reader, "POST", &resolve, json!({"action":"keep"})).unwrap_err().0, 404);
+    assert_eq!(f.row("s").state, "synced");
+    f.calls(&[]);
     f.booking("CONFIRMED", "Open workshop");
     let item = f.path(&reader, "GET", &preview, Value::Null).unwrap();
     assert_eq!(item["items"][0]["event"]["title"], "Open workshop (booking)");

@@ -1162,9 +1162,10 @@ fn skills_as(contract: &Value, db: &Connection, reader: Option<&Actor>) -> Resul
 fn skill_records(contract: &Value, db: &Connection, map: &SkillMap, reader: Option<&Actor>, admin: Option<&Actor>) -> Result<Vec<Value>, ApiErr> {
     let def = &contract["entities"][&map.entity];
     let viewer = reader.or(admin);
+    let fields = [&map.name, &map.description, &map.body];
     if let Some(actor) = viewer {
-        let hide = crate::access::hidden(contract, def, actor);
-        if !crate::access::may_ever(contract, def, actor, "read") || [&map.name, &map.description, &map.body].iter().any(|f| hide.contains(*f)) {
+        let hide = crate::access::possible_hidden(contract, def, actor);
+        if !crate::access::may_ever(contract, def, actor, "read") || fields.iter().any(|f| hide.contains(*f)) {
             return Ok(vec![]);
         }
     }
@@ -1178,15 +1179,14 @@ fn skill_records(contract: &Value, db: &Connection, map: &SkillMap, reader: Opti
     let mut out = vec![];
     for row in rows {
         let rec = row.map_err(dberr)?;
+        let visible = |field: &str| viewer.is_none_or(|actor| crate::access::field_visible(&links, def, actor, &rec, field));
         if viewer.is_some_and(|actor| !crate::access::can_with(&links, def, actor, "read", &rec)
-            || [&map.name, &map.description, &map.body].iter().any(|f|
-                !crate::access::field_visible(&links, def, actor, &rec, f))) {
+            || fields.iter().any(|field| !visible(field))) {
             continue;
         }
         if let Some(name) = rec[&map.name].as_str().filter(|n| !n.is_empty()) {
             let mut item = json!({"id": rec["id"], "name": name, "description": rec[&map.description].as_str().unwrap_or(""), "body": rec[&map.body].as_str().unwrap_or("")});
             if admin.is_some() {
-                let visible = |field| viewer.is_some_and(|actor| crate::access::field_visible(&links, def, actor, &rec, field));
                 item["status"] = status.filter(|field| visible(field)).map_or(Value::Null, |field| rec[field].clone());
                 // every readable skill is in use; `live` lets a client tell apart skills held back from AI agents
                 item["live"] = json!(true);
@@ -2188,8 +2188,11 @@ fn step_record_name(db: &Connection, contract: &Value, actor: &Actor, step: &Val
     }) { return None; }
     let record = crate::get_one(db, entity, id).ok()?;
     let links = crate::access::Links::new(db, contract);
-    let record = crate::access::readable(&links, edef, actor, vec![record]).pop()?;
-    let name = crate::labels::item_name(db, contract, edef, actor, &template, &record)?;
+    if !crate::access::can_with(&links, edef, actor, "read", &record)
+        || fields.iter().any(|f| !crate::access::field_visible(&links, edef, actor, &record, f)) {
+        return None;
+    }
+    let name = crate::labels::of(&template, &record)?;
     let title = edef["title"].as_str().unwrap_or(entity);
     Some(clip(&format!("{title} {name}"), 100))
 }

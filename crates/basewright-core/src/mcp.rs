@@ -402,12 +402,13 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
     let enc = |v: &str| v.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
     let mut selected = a.get("fields").map(|v| v.as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>()).unwrap_or_default());
     let edef = app.contract.get("entities").and_then(|e| e.get(s("entity")));
+    let list_hidden = edef.filter(|_| name == "list_records")
+        .map(|e| crate::access::possible_hidden(&app.contract, e, actor));
     // without `fields`, an entity with a `card` lists as a compact summary of the card's fields
     // (all_fields=true for every field); only fields this caller may read
     let mut summary: Option<Vec<String>> = None;
     if name == "list_records" && selected.is_none() && a.get("all_fields").and_then(Value::as_bool) != Some(true) {
-        if let Some(e) = edef {
-            let hidden = crate::access::possible_hidden(&app.contract, e, actor);
+        if let Some((e, hidden)) = edef.zip(list_hidden.as_ref()) {
             summary = crate::display::card_fields(e, &|n: &str| !hidden.contains(n)).filter(|f| !f.is_empty());
             selected = summary.clone();
         }
@@ -415,20 +416,16 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
     let fields = if matches!(name, "list_records" | "get_record") {
         edef.map(|e| crate::listing::check_fields(&app.contract, e, actor, selected.clone())).transpose().map_err(|(_, code, message, field)| json!({"code":code,"message":message,"field":field}).to_string())?.flatten()
     } else { None };
-    if name == "list_records" {
-        if let Some(e) = edef {
-            let hidden = crate::access::possible_hidden(&app.contract, e, actor);
-            if let Some(k) = a.get("filter").and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k).find(|k| hidden.contains(crate::listing::filter_key(k).0)) {
-                return Err(json!({"code":"unknown_filter","message":format!("cannot filter on `{k}`: it is not a field"),"field":k}).to_string());
-            }
+    if let Some(hidden) = &list_hidden {
+        if let Some(k) = a.get("filter").and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k).find(|k| hidden.contains(crate::listing::filter_key(k).0)) {
+            return Err(json!({"code":"unknown_filter","message":format!("cannot filter on `{k}`: it is not a field"),"field":k}).to_string());
         }
     }
     let mut query = vec![];
     if a.get("labels").and_then(Value::as_bool) == Some(true) { query.push("labels=1".to_string()); }
     if let Some(names) = &selected { query.push(format!("fields={}", enc(&names.join(",")))); }
     let has_operators = a.get("filter").and_then(Value::as_object).is_some_and(|f| f.keys().any(|k| k.contains('.')));
-    let pushed = name == "list_records" && (has_operators || edef.is_some_and(|e| {
-        let hidden = crate::access::possible_hidden(&app.contract, e, actor);
+    let pushed = name == "list_records" && (has_operators || edef.zip(list_hidden.as_ref()).is_some_and(|(e, hidden)| {
         a.get("filter").and_then(Value::as_object).into_iter().flatten().all(|(k, v)| {
             let Some(v) = v.as_str().filter(|v| !v.is_empty()) else { return false };
             crate::declared(e, k) && !hidden.contains(k) && !crate::is_file_field(e, k)
