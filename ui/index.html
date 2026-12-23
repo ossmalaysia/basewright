@@ -1338,12 +1338,12 @@ const ui={
   };setRows(rows);return{el,setRows}
  },
  pageHeader({crumbs=[],title,chip,actions=[]}){return ui.el('header','page-header',[crumbs.length?ui.el('nav','breadcrumbs',crumbs.flatMap((c,i)=>[i?ui.icon('chevron-right','sm'):null,c.href?ui.link(c):ui.el('span','breadcrumbs-current',c.label,{'aria-current':'page'})]),{'aria-label':'Breadcrumb'}):null,ui.el('div','page-header-row',[ui.el('h2','page-header-title',title),chip?ui.chip(chip):null,...actions])])},
- headerActions({primary,secondary=[],overflow=[]}){
+ headerActions({primary,visible=[],secondary=[],overflow=[]}){
   for(const b of secondary)b.classList.add('header-action-secondary');
   const items=[...secondary,...overflow].map((b,i)=>({label:b.textContent,phone:i<secondary.length,danger:b.classList.contains('btn-danger-secondary'),onClick:()=>b.click()}));
   const menu=items.length?ui.menu({trigger:ui.iconButton({label:'More actions',icon:'more'}),items}):null;
   if(!overflow.length)menu?.classList.add('header-menu-phone');
-  return ui.el('div','header-actions',[primary,...secondary,menu]);
+  return ui.el('div','header-actions',[primary,...visible,...secondary,menu]);
  },
  toolbar({search,filters=[],actions=[]}={}){return ui.el('div','toolbar',[search,...filters,ui.el('div','toolbar-actions',actions)])},
  actionBar({moves=[],tools=[],destructive=[],close,closeOnPhone=true}={}){const all=[...moves,...tools,...destructive,closeOnPhone?close:null].filter(Boolean),first=all[0],trigger=ui.button({label:'More',icon:'more'}),menu=ui.menu({trigger,items:all.slice(1).map(b=>({label:b.textContent,danger:b.classList.contains('btn-danger-secondary'),onClick:()=>b.click()}))}),mobile=ui.el('div','action-bar-more');if(first){const copy=first.cloneNode(true);copy.type='button';copy.onclick=()=>first.click();new MutationObserver(()=>{copy.disabled=first.disabled;copy.className=first.className;copy.setAttribute('aria-busy',first.getAttribute('aria-busy')||'false')}).observe(first,{attributes:true});mobile.append(copy)}if(all.length>1)mobile.append(menu);return ui.el('div','action-bar',[ui.el('div','action-bar-group',moves),ui.el('div','action-bar-group',tools),ui.el('div','action-bar-group',[...destructive,close]),mobile])},
@@ -5406,27 +5406,40 @@ async function explain(rec,box,ent){ent=ent||cur;try{const j=await api('GET','/e
   if(!cs.length&&!iv.length)d.append(ui.banner({tone:'info',text:'Nothing here is worked out, and no rules apply.'}));box.replaceChildren(card)}catch(e){box.replaceChildren();ui.formError(box).set(e.message)}}
 // A record's documents: each opens in the viewer, with drafts before issue and every issued version listed.
 // A layout document opens as the PDF Basewright draws (its HTML a click away); a template as HTML.
-async function documents(rec,box,ent){ent=ent||cur;try{const j=await api('GET','/documents/'+ent+'/'+rec.id);const cards=[];
+function documentUrl(x,{version,preview}){const v=[version!=null?'version='+version:preview?'preview=1':'',x.pdf?'format=pdf':''].filter(Boolean).join('&');return A+x.url.slice(A.length)+(v?'?'+v:'')}
+function firstDocumentOpen(x){
+ const version=x.draft_current?null:x.versions.reduce((latest,v)=>!latest||Number(v.version)>Number(latest.version)?v:latest,null);
+ return {version,url:documentUrl(x,{version:version?.version,preview:x.draft_current})};
+}
+async function documents(rec,box,ent,j){ent=ent||cur;try{j=j??await api('GET','/documents/'+ent+'/'+rec.id);const cards=[];
   // a link opens the document in a viewer on this page; ctrl/cmd-click still opens a tab
   const open=(u,t,pdf,label)=>{const a=ui.link({href:u,label,external:true});a.onclick=e=>{if(e.ctrlKey||e.metaKey||e.shiftKey)return;e.preventDefault();viewDoc(u,t+' · '+a.textContent,pdf)};return a};
-  const q=(x,p)=>{const v=[p,x.pdf?'format=pdf':''].filter(Boolean).join('&');return A+x.url.slice(A.length)+(v?'?'+v:'')};
   const save=(u,label)=>{const a=ui.link({href:u,label});a.download='';return a};
-  for(const x of j.items){const card=ui.card({title:x.title}),d=card.querySelector('.card-body'),n=x.versions.length;
+  for(const x of j.items){const card=ui.card({title:x.title}),d=card.querySelector('.card-body'),n=x.versions.length,first=firstDocumentOpen(x);
    d.append(ui.el('p','field-hint',x.audience==='internal'?'For staff only.':'Sent to the customer.'));
-   if(x.draft_current||!n){let hint='Being revised: this draft is what the next issue will print.';
+   if(!first.version){let hint='Being revised: this draft is what the next issue will print.';
     if(!x.draft_current){const mv=(((meta.entities[ent]||{}).lifecycle||{}).transitions||[]).find(t=>t.name===x.freeze_on),step=x.freeze_on&&String((mv&&mv.title)||humanEnum(x.freeze_on)).replace(/^./,c=>c.toUpperCase());
      hint='Not issued yet: this is a draft.'+(step?' It is kept for good at the step "'+step+'".':'')}
-    const url=q(x,x.draft_current?'preview=1':''),links=[open(url,x.title,x.pdf,'Open draft')];if(x.pdf)links.push(save(url,'Download draft'));
+    const url=first.url,links=[open(url,x.title,x.pdf,'Open draft')];if(x.pdf)links.push(save(url,'Download draft'));
     const draft=[ui.el('p','field-hint',hint),ui.el('p','',links.flatMap((l,i)=>i?[' ',l]:[l]))];
     if(x.draft_current)d.prepend(...draft);else d.append(...draft)}
    if(n){const rows=x.versions.slice().reverse().map((v,i)=>({...v,latest:i===0}));
     d.append(ui.table({columns:[{key:'version',title:'Version'},{key:'issued',title:'Issued'},{key:'by',title:'By'},{key:'open',title:''}],rows,cardsOnPhone:true,
      cell:(v,c)=>c.key==='version'?'Version '+v.version+(v.latest?(x.draft_current?' (last issued)':' (current)'):''):c.key==='issued'?when(v.rendered_at):c.key==='by'?(v.imported?'Brought in from the old system':(v.rendered_by||'')):
-      v.may_open===false?'':ui.el('span','',[open(q(x,'version='+v.version),x.title,x.pdf,'Open'),' ',x.pdf?save(q(x,'version='+v.version),'Download'):''])}).el);
+      v.may_open===false?'':ui.el('span','',[open(documentUrl(x,v),x.title,x.pdf,'Open'),' ',x.pdf?save(documentUrl(x,v),'Download'):''])}).el);
     // a draft of an issued document shows what a re-issue would print
-    if(!x.draft_current&&x.preview_available!==false)d.append(ui.toolbar({filters:[open(q(x,'preview=1'),x.title,x.pdf,'Preview with today\'s details')]}))}
+    if(!x.draft_current&&x.preview_available!==false)d.append(ui.toolbar({filters:[open(documentUrl(x,{preview:true}),x.title,x.pdf,'Preview with today\'s details')]}))}
    if(!x.pdf)d.append(ui.el('p','field-hint','Print it from the browser (Save as PDF) for a PDF.'));cards.push(card)}
   box.replaceChildren(...cards)}catch(e){box.replaceChildren();ui.formError(box).set(e.message)}}
+async function openRecordPdf(rec,box,ent){try{
+ const j=await api('GET','/documents/'+ent+'/'+rec.id),[x]=j.items;
+ if(!box.isConnected)return;
+ if(j.items.length===1&&x.pdf){const {version,url}=firstDocumentOpen(x);
+  if(version?.may_open!==false)return await viewDoc(url,x.title+' · '+(version?uiText('Version {name}',version.version):uiText('Draft')),true);
+ }
+ await documents(rec,box,ent,j);
+ if(!j.items.length)ui.toast(uiText('No documents for this record.'));
+ }catch(e){ui.toast(e.message,{tone:'danger'})}}
 // mcp-shared:end
 // The document viewer: the document in a frame over the page, with Open in new tab
 // and Print / Save as PDF in the footer.
@@ -6560,12 +6573,13 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   await write(async()=>{try{await api('DELETE',recordPath(ent,rec.id),{version:rec.version});done()}catch(e){formError.set(e.message)}});
  };
  const negative=t=>[t.name,t.title,t.to].some(v=>NEG.test(v||''));
- const primary=moves.find(t=>!negative(t));let primaryButton,acts;
+ const primary=moves.find(t=>!negative(t));let primaryButton,pdfButton,acts;
  for(const t of [primary,...moves.filter(x=>x!==primary)].filter(Boolean)){
   const danger=negative(t),b=ui.button({label:t.title||t.name||'Move',kind:danger?'danger-secondary':t===primary&&(live||view)?'primary':'secondary',title:(t.title||t.name||'')+' → '+t.to});
   b.onclick=()=>ui.busy(b,()=>move(t));
   if(live&&danger)destructive.push(b);else if(live&&t===primary)primaryButton=b;else moveButtons.push(b);
  }
+ if(live&&Object.values(E.documents||{}).some(d=>d?.pdf!==false)){const b=ui.button({label:'Open PDF'});b.onclick=()=>ui.busy(b,()=>openRecordPdf(rec,xb,ent));pdfButton=b}
  if(live&&Object.keys(E.documents||{}).length){const b=ui.button({label:'Documents'});b.onclick=()=>ui.busy(b,()=>documents(rec,xb,ent));tools.push(b)}
  // `preview:` on the entity: open this record on the website as it is now, drafts included (a link that works for an hour)
  if(live&&E.preview){const b=ui.button({label:'Preview on site',title:'Open this record on the website as it is now, before it is published'});
@@ -6595,7 +6609,7 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
  if(delOK&&!view){const b=ui.button({label:'Delete',kind:'danger-secondary'});b.onclick=()=>ui.busy(b,delFn);destructive.push(b)}
  if(live){
   header.classList.add('record-header');
-  header.querySelector('.page-header-row').append(ui.headerActions({primary:primaryButton,secondary:[...moveButtons,...tools],overflow:destructive}));
+  header.querySelector('.page-header-row').append(ui.headerActions({primary:primaryButton,visible:[pdfButton],secondary:[...moveButtons,...tools],overflow:destructive}));
   fm.append(g,xb,liveFields.el);
  }else if(modal){
   if(!view&&canSave)moveButtons.unshift(sv);

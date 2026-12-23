@@ -357,7 +357,7 @@ fn ui_record_preserves_read_layout_and_contract_sections() {
     assert!(record.contains("actions:[acts],form:fm"));
     assert!(record.contains("const liveFields=live?recordFields("));
     assert!(record.contains("fm.append(g,xb,liveFields.el)"));
-    assert!(record.contains("ui.headerActions({primary:primaryButton,secondary:[...moveButtons,...tools],overflow:destructive})"));
+    assert!(record.contains("ui.headerActions({primary:primaryButton,visible:[pdfButton],secondary:[...moveButtons,...tools],overflow:destructive})"));
     assert!(record.contains("ui.saveBar({save:sv,") && record.contains("fm.append(bar.el)"));
 }
 
