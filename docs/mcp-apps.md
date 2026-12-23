@@ -27,7 +27,21 @@ Clients that only support text can still use the ordinary data tools.
 
 ## Quick answers and the workspace
 
-| MCP tool | What opens |
+The model chooses between a plain answer and a card. The read tools
+(`list_records`, `get_record`, `summarize` and the others below) return data
+only and never open a card. To show one, the model calls `show_card` with the
+read tool and its arguments:
+
+```json
+{"name":"show_card","arguments":{"tool":"list_records","arguments":{"entity":"Deal","labels":true}}}
+```
+
+The result has the same data, so the model needs no second call. Say “show me
+my deals in a card” or “just tell me, no card” to decide yourself. After
+upgrading from 0.0.25 or earlier, refresh the connector's tools: a host that
+kept the old tool list still opens a card for every read.
+
+| `show_card` with | What opens |
 | --- | --- |
 | `list_records` | Table or phone list, page search, paging and record details. Ask for `labels: true` for linked names. |
 | `search_records` | Matches across readable entities. |
@@ -35,7 +49,9 @@ Clients that only support text can still use the ordinary data tools.
 | `my_pending_approvals` | Pending decisions and review with supported decision inputs. |
 | `run_view` | Named summary with group drill-down or a calendar agenda. |
 | `summarize` | Ad hoc grouped results and count comparisons. |
-| `open_workspace` | The shared Thin UI screens inside the chat. |
+
+`open_workspace` is a separate tool. It opens the shared Thin UI screens inside
+the chat.
 
 Select **Workspace** on a quick answer to continue working in the same frame.
 Quick search filters the current page. Search in the full record list queries
@@ -151,8 +167,10 @@ model calls. Consider which workspace data your chat provider can process.
 
 ## Implementation and verification
 
-The server links tools to one versioned `ui://` resource through
-`_meta.ui.resourceUri`. The resource is static across contracts. It includes
+The server links `show_card` and `open_workspace` to one versioned `ui://`
+resource through `_meta.ui.resourceUri`. A host decides from this link in the
+tool list, not from a result, so a tool that should not open a card must not
+carry it. The resource is static across contracts. It includes
 the CSS and marked JavaScript sections in [the Thin UI](../ui/index.html).
 Keep the `mcp-shared:start` and `mcp-shared:end` markers around complete
 components. The [adapter](../crates/basewright-core/src/mcp/embedded.js) handles

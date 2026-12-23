@@ -343,7 +343,8 @@ c, r = mcp("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name"
     "capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":[ui_type]}}}}, key=t["access_token"])
 check("OAuth MCP Apps discovery", c == 200 and "resources" in r["result"]["capabilities"])
 c, r = mcp("tools/list", key=t["access_token"]); check("oauth token scope applies", "propose_change" not in {x["name"] for x in r["result"]["tools"]})
-ui_uri = next(x for x in r["result"]["tools"] if x["name"] == "list_records")["_meta"]["ui"]["resourceUri"]
+ui_uri = next(x for x in r["result"]["tools"] if x["name"] == "show_card")["_meta"]["ui"]["resourceUri"]
+check("Read tools show no card by themselves", "resourceUri" not in str(next(x for x in r["result"]["tools"] if x["name"] == "list_records")))
 launcher = next(x for x in r["result"]["tools"] if x["name"] == "open_workspace")
 check("OAuth publishes both workspace links", launcher["_meta"]["ui"]["resourceUri"] == launcher["_meta"]["ui/resourceUri"] == ui_uri)
 c, r = mcp("tools/call", {"name":"open_workspace","arguments":{"page":"overview"}}, key=t["access_token"])

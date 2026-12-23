@@ -102,7 +102,7 @@ textarea { resize:vertical; min-height:70px }
 const $ = id => document.getElementById(id);
 const view = $('view'), pending = new Map();
 let hostCaps={}, hostContext={}, full;
-let sequence = 0, connected = false, canCall = false, input = {}, tool, screen, busy = false;
+let sequence = 0, connected = false, canCall = false, input = {}, tool, cardTool, screen, busy = false;
 const stack = [];
 const send = message => parent.postMessage({jsonrpc:'2.0', ...message}, '*');
 function rpc(method, params) {
@@ -174,11 +174,17 @@ window.addEventListener('message', event => {
       break;
     }
     case 'ui/notifications/host-context-changed': context(msg.params); break;
-    case 'ui/notifications/tool-input': input = msg.params.arguments || {}; break;
+    case 'ui/notifications/tool-input': {
+      // show_card carries the read tool to show and that tool's own arguments.
+      const args = msg.params.arguments || {};
+      cardTool = typeof args.tool === 'string' ? args.tool : undefined;
+      input = cardTool ? args.arguments || {} : args;
+      break;
+    }
     case 'ui/notifications/tool-result':
       try {
         stack.length = 0;
-        const next=state(tool,input,msg.params);
+        const next=state(cardTool||tool,input,msg.params);
         needsTheme=next.meta.theme==null;
         applyTheme(next.meta.theme);
         render(next);
