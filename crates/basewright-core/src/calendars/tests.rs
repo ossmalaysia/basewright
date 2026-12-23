@@ -1566,3 +1566,27 @@ fn tick_provider_budget_resumes_at_later_rows() {
     assert!(next.len() <= 40 && next.iter().any(|call| call.method == "create"));
     assert_eq!(f.row("z").state, "synced");
 }
+
+#[test]
+fn calendar_preview_and_tracking_check_the_linked_record_field_grant() {
+    let mut contract = crate::changes::parse_and_check(CONTRACT).unwrap();
+    contract["roles"] = json!({"staff": {}});
+    contract["entities"]["Booking"]["access"] = json!([
+        {"roles":["staff"], "allow":["read"], "fields":["status"]},
+        {"roles":["staff"], "allow":["read"], "where":"title == 'Open workshop'"},
+    ]);
+    let mut f = Fixture::with_contract(true, contract);
+    f.populate("CONFIRMED", OLD);
+    f.configure(true);
+    f.tick();
+    let reader = Actor { roles: vec!["staff".into()], all_data: false, scope: Scope::Owner,
+        via: Via::Screen, ..crate::auth::dev_actor() };
+    let preview = format!("/{NAME}/preview");
+    assert_eq!(f.path(&reader, "GET", &preview, Value::Null).unwrap()["items"], json!([]));
+    assert_eq!(f.path(&reader, "GET", "/events", Value::Null).unwrap()["total"], 0);
+    assert_eq!(f.path(&reader, "GET", "", Value::Null).unwrap()["calendars"][0]["on_calendar"], 0);
+    f.booking("CONFIRMED", "Open workshop");
+    let item = f.path(&reader, "GET", &preview, Value::Null).unwrap();
+    assert_eq!(item["items"][0]["event"]["title"], "Open workshop (booking)");
+    assert_eq!(f.path(&reader, "GET", "/events", Value::Null).unwrap()["total"], 1);
+}

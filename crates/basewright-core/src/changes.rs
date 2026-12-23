@@ -464,6 +464,15 @@ pub fn report(db: &Connection, old: &Value, new: &Value) -> Value {
     report_with_guarantees(db, old, new, guarantees::review(old, new))
 }
 
+/// "a", "a and b", "a, b and c".
+pub(crate) fn and_list(items: &[String]) -> String {
+    match items {
+        [] => "no".into(),
+        [a] => a.clone(),
+        _ => format!("{} and {}", items[..items.len() - 1].join(", "), items[items.len() - 1]),
+    }
+}
+
 fn report_with_guarantees(db: &Connection, old: &Value, new: &Value, review: guarantees::Review) -> Value {
     let empty = serde_json::Map::new();
     let oe = old.get("entities").and_then(|e| e.as_object()).unwrap_or(&empty);
@@ -476,6 +485,15 @@ fn report_with_guarantees(db: &Connection, old: &Value, new: &Value, review: gua
     for (name, def) in ne {
         let nf = def.get("fields").and_then(|f| f.as_object()).unwrap_or(&empty);
         let existing = oe.get(name);
+        for (field, field_def) in nf {
+            let before = existing.and_then(|e| e["fields"].get(field));
+            if let Some((message, widens)) = crate::fill_from::share_change(name, field, before, field_def) {
+                if widens {
+                    impact.push(message.clone());
+                }
+                push("access_changed", message, &mut lines);
+            }
+        }
         let rows = if existing.is_some() { count_rows(db, name) } else { 0 };
         match existing {
             None => {

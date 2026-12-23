@@ -267,8 +267,23 @@ pub(super) fn active_after(db: &Connection, after: (&str, &str, &str), limit: i6
         ORDER BY entity,record_id,calendar LIMIT ?4"), params![after.0, after.1, after.2, limit])
 }
 
-pub(super) fn list(db: &Connection, calendar: Option<&str>, state: Option<&str>, limit: i64, offset: i64) -> Result<Value, ApiErr> {
+pub(super) fn list(app: &crate::App, actor: &crate::auth::Actor, calendar: Option<&str>, state: Option<&str>, limit: i64, offset: i64) -> Result<Value, ApiErr> {
+    let db = &app.db;
     let filter = "(?1 IS NULL OR calendar=?1) AND (?2 IS NULL OR state=?2)";
+    if crate::access::has_field_grants(&app.contract, actor) {
+        let links = crate::access::Links::new(db, &app.contract);
+        let mut total = 0_i64;
+        let mut items = Vec::new();
+        let mut st = db.prepare(&format!("SELECT {COLUMNS} FROM _calendar_events WHERE {filter} ORDER BY created_at DESC,id DESC")).map_err(dberr)?;
+        for row in st.query_map(params![calendar, state], Tracked::from_row).map_err(dberr)? {
+            let row = row.map_err(dberr)?;
+            if !super::event::visible(&links, actor, &row.entity, &row.record) { continue; }
+            if total >= offset && (items.len() as i64) < limit { items.push(row.public()); }
+            total += 1;
+        }
+        let next = offset.saturating_add(items.len() as i64);
+        return Ok(json!({"items":items, "total":total, "next_offset":(next < total).then_some(next)}));
+    }
     let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM _calendar_events WHERE {filter}"), params![calendar, state], |r| r.get(0)).map_err(dberr)?;
     let items: Vec<_> = rows(db, &format!("SELECT {COLUMNS} FROM _calendar_events WHERE {filter} ORDER BY created_at DESC,id DESC LIMIT ?3 OFFSET ?4"),
         params![calendar, state, limit, offset])?.into_iter().map(|r| r.public()).collect();

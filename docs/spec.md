@@ -276,6 +276,7 @@ Field flags: `required`, `unique`, `immutable`, `searchable`, `indexed`, `pii`, 
 | `unique: true` | Stored fields and computed fields with `index: true` | Refuses a write with `not_unique` if another record has the same nonempty value. |
 | `fill_from: wording.message` | Writable stored `text` | Fills empty text at creation using `message` on the record linked by `wording`. |
 | `fill_from: { from: wording.message, when: "use_wording == true" }` | Writable stored `text` | Fills only when the expression is true. An object with just `from` has the same effect as the short form. |
+| `fill_from: { from: wording.message, share: [site] }` | Writable stored `text` | Lets readers of the filled text see one-link values from the named link in template blanks. |
 | `filter_by: { company: company }` | Stored `ref` | Narrows the picker to records whose `company` matches the current record's `company`, including unsaved edits. |
 | `filter_by: { active: true }` | Stored `ref` | Always narrows the picker to records whose `active` field is `true`. |
 | `filter_by: { stage: { value: "OPEN" } }` | Stored `ref` | Always narrows the picker to records whose `stage` field is `OPEN`. |
@@ -306,8 +307,9 @@ in OpenAPI.
 destination cannot use `compute`, `computed`, `numbering` or `write: []`. The
 same copy-leak check as for other linked copies requires everyone who can
 see the filled field to be able to read the source text and values named by
-`when`. The checker validates the names in `when` and accepts only `from` and
-`when` as object keys.
+`when`. The checker validates the names in `when` and accepts `from`, `when`
+and `share` as object keys. When present, `share` must be a non-empty list of
+distinct `ref` fields on the entity being filled.
 
 The create pipeline applies defaults, fills empty text, then checks required
 fields, invariants, access on the result and stored rollups. An omitted, null,
@@ -327,7 +329,15 @@ read a value produced by another fill in that pass. The caller must be able
 to set the destination and read the source record, the source field and
 everything the condition and blanks read. Before storing text, Basewright
 applies the same copy-leak rule to every blank's path from the new record
-as it does to the source text. A field with `read: []` cannot be used even by
+as it does to the source text. With `share: [site]`, a one-link blank like
+`{site.name}` can fill even if some readers of the filled text cannot read
+that site record. Field read restrictions still apply. Longer paths like
+`{site.account.name}` use the ordinary copy-leak check from the new record,
+even when the first link is shared. The same check applies to longer paths
+read by a computed field on the shared record. The writer still needs access to the actual
+records and fields, and the source text and `when` continue to use the ordinary
+copy-leak check. Adding a shared link is flagged as an access change in review.
+A field with `read: []` cannot be used even by
 an all-data caller. A read refusal returns `403` naming only the destination
 field, with a message that omits the path and value.
 Missing paths, empty values and formats that leave a hole return `422` with
@@ -827,7 +837,7 @@ automations:
   Peer and direct linked notifications require read access to both records
   and the values that decided the notification, including the step's `if`
   and every field named by the automation's `when.changed`.
-- **Finding records by a value** (only in an automation's `if`, a step's `if` and `update`/`create` values; not in a schedule's `for.where`, a `for_each`, or an automation that sends notifications): `find(Entity, field, value)` is the id of the one record whose `field` equals `value`, null when none or several match; `find(Entity, field, value).other` is the one value of `other` among the matching records that have one, null when none or they differ; `count(Entity, field, value)` is how many match. Use numbers for `number` and `money` fields, and text for other fields. A list matches any of its values. Text is ignored on number and money fields. An `email` field is compared ignoring case and surrounding spaces; other text exactly. They read as the automation's role: a record or field it may not read is not found. The field must be indexed (`index: true`, `unique`, `searchable`, a `ref`, or an indexed computed field, §4.5); one lookup reads at most 200 records and matches at most 50 values (past either, null), and one run makes at most 20 lookups (past that, the run fails). A value found and stored in a field (or deciding an `if`) must be readable, entity and field, by every role that can read where it lands (`access::find_leak`; a `where` limiting which records they read is not required).
+- **Finding records by a value** (only in an automation's `if`, a step's `if` and `update`/`create` values; not in a schedule's `for.where`, a `for_each`, or an automation that sends notifications): `find(Entity, field, value)` is the id of the one record whose `field` equals `value`, null when none or several match; `find(Entity, field, value).other` is the one value of `other` among the matching records that have one, null when none or they differ; `count(Entity, field, value)` is how many match. Use numbers for `number` and `money` fields, and text for other fields. A list matches any of its values. Text is ignored on number and money fields. An `email` field is compared ignoring case and surrounding spaces; other text exactly. They read as the automation's role: a record or field it may not read is not found. The field must be indexed (`index: true`, `unique`, `searchable`, a `ref`, or an indexed computed field, §4.5); one lookup accepts at most 200 matching records and 50 input values (past either, null). Without applicable field limits it reads up to 201 candidates to enforce that bound before applying row access. With applicable field limits, it applies row access in SQL where possible and returns null if the candidate scan reaches 800 rows. One run makes at most 20 lookups (past that, the run fails). A value found and stored in a field (or deciding an `if`) must be readable, entity and field, by every role that can read where it lands (`access::find_leak`; a `where` limiting which records they read is not required).
 - **Named values**: `let: { name: expression }` on an automation, worked out once per run (start of the run, in order, later names may use earlier ones), readable in `if`, step `if`s and step values; names may not hide a field of the triggering entity, an `as:` name or a built-in; lookups in a `let` count once; for leak checks a name counts as the fields it reads.
 - **A name for a made record**: `create: { entity, as: <name>, data }`; later steps read `<name>.id` and `<name>.<field>` (as the role may read it). A create step passed over by its `if` (or not reached yet) leaves the name a record with no values (`lead.id` is null). The name is kept with the run (`_automation_runs.named`), so "Run again" after a later step failed still knows the record. Not inside a `for_each`; not in the automation's own `if`.
 - **`unique_code(name, Entity.field, max)`** (automations only): a code of capital letters and digits from `name` (initials first, then more of the first word to reach 2; `XX` when the name has fewer Latin letters or digits), at most `max` (2 to 20) characters, with 2, 3, ... after it while taken (among all records, whatever the role reads; at most 50 tries, one lookup). The field must be `unique: true`. On one server, writes (and so runs) are made one at a time, so the code is checked and taken in one step and never repeats; a create refused by `unique` (a record added in between by another process) fails the run, and "Run again" makes the next free code. Like every `unique` field, it is a check before the insert, not a database constraint: two processes writing to one PostgreSQL database at the same instant could both keep one code.
@@ -1638,7 +1648,44 @@ policies:
     allow: [build:propose, build:approve]
 ```
 
-Semantics: **default deny**. A principal may perform an action on a record if any policy for one of its roles allows the action **and** the record matches that policy's `where`. Field rules restrict read/write per field by role (v1: role-based only, not record-dependent).
+Semantics: **default deny**. A principal may perform an action on a record if any policy for one of its roles allows the action **and** the record matches that policy's `where`. A field's `read` and `write` lists apply in addition to the entity's access rules.
+
+#### Internal entity access rules
+
+```yaml
+roles:
+  clerk: {}
+  lead: { inherits: [clerk] }
+entities:
+  Order:
+    access:
+      - { roles: [clerk], allow: [read], fields: [reference] }
+      - { roles: [clerk], allow: [read, update], where: "assignee == user.name" }
+```
+
+For each action and record, the engine combines the field grants of all rules
+whose roles and `where` match. The actor's effective roles include inherited
+roles and any other roles they hold. A rule without `fields` grants every
+field. A rule with `fields` grants the listed fields and the record metadata
+`id`, `version`, `created_at`, and `updated_at`. In this example a clerk
+can read the reference on every order and the full order when assigned to it.
+
+On create or update, posting a field outside the matching grants returns
+`403 field_not_allowed`. Defaults and values supplied by the engine still run.
+Lifecycle moves continue to use their transition rules. All-data actors
+bypass these role restrictions. Automations use the grants of their `run_as`
+role.
+
+Ordinary lists, filters, sorts, and search use the visible values on each
+record. A sort puts hidden values with missing values. Exports leave
+unreadable cells empty and evaluate their filters using visible values.
+Documents and file downloads check the viewer's access to the underlying
+fields. An internal reader's computed lookup checks each linked record it
+reads. Rollups check the child records and the fields used for membership,
+filtering, ordering, and calculation. A report can omit a value or refuse
+a request if the reader cannot see those inputs. Contract validation and
+discovery use the grants that can apply without reading a particular record.
+The access summary describes field grants alongside their conditions.
 
 - **Links that must agree.** For access checks through links, an entity
   invariant whose whole expression is `A == B` (either order), where each

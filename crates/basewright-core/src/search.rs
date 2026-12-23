@@ -241,17 +241,24 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
             truncated = true;
             break;
         }
-        let (access_predicate, mut binds) = access::mailbox_read_sql(db, edef, actor)
-            .map_or_else(|| (String::new(), vec![]), |(sql, binds)| (format!(" AND ({sql})"), binds));
+        let grants = access::field_rules(contract, edef, actor, "read");
+        let conditional = access::conditional_fields(contract, edef, actor);
+        // A match on a hidden value must not consume the SQL scan budget.
+        let scan_visible = fields.iter().any(|f| conditional.contains(f));
+        let (access_predicate, mut binds) = match scan_visible.then(|| access::read_sql(db, contract, edef, actor)) {
+            Some(access::AccessSql::Pred(sql, params)) => (format!(" AND ({sql})"), params),
+            _ => access::mailbox_read_sql(db, edef, actor)
+                .map_or_else(|| (String::new(), vec![]), |(sql, binds)| (format!(" AND ({sql})"), binds)),
+        };
         let terms: Vec<String> = if words_mode { words.iter().map(|w| format!("%{}%", w.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))).collect() } else { vec![like.clone()] };
         let mut ands: Vec<String> = vec![];
-        for t in &terms {
+        for t in terms.iter().filter(|_| !scan_visible) {
             let mark = binds.len() + 1;
             binds.push(db::ToParam::to_param(t));
             let ors: Vec<String> = fields.iter().map(|f| format!("LOWER(CAST({} AS TEXT)) LIKE ?{mark} ESCAPE '\\'", db.data_field(f))).collect();
             ands.push(format!("({})", ors.join(" OR ")));
         }
-        let predicate = format!("({}){access_predicate}", ands.join(" AND "));
+        let predicate = format!("({}){access_predicate}", if ands.is_empty() { "1 = 1".into() } else { ands.join(" AND ") });
         let scan = if words_mode { WORDS_SCAN } else { SCAN };
         let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {predicate} ORDER BY updated_at DESC LIMIT {scan}");
         let Ok(mut st) = db.prepare(&sql) else { continue };
@@ -262,13 +269,21 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         if rows.len() >= scan {
             truncated = true;
         }
-        let label = labels::template_for(contract, edef, actor);
+        let label = labels::item_template(contract, edef, actor);
+        let links = access::Links::new(db, contract);
+        let rows = access::readable(&links, edef, actor, rows);
+        if let Some(grants) = &grants { links.prefetch_field_rules(edef, grants, &rows); }
+        let names = label.as_deref().map(|template| labels::item_names(db, contract, edef, actor, template, &rows));
+        let rows = rows.into_iter().enumerate().map(|(i, mut row)| {
+            if let Some(grants) = &grants { grants.project(&links, edef, actor, &mut row); }
+            let name = names.as_ref().and_then(|names| names[i].clone());
+            (row, name)
+        });
         if words_mode {
             let label_fields: Vec<String> = labels::template(edef).map(|t| labels::fields_of(&t).into_iter().collect()).unwrap_or_default();
             let mut ranked: Vec<(u64, Value)> = vec![];
-            for r in access::readable(&access::Links::new(db, contract), edef, actor, rows) {
+            for (r, name) in rows {
                 let Some((score, field, value)) = rank(&r, &fields, &label_fields, &words) else { continue };
-                let name = label.as_deref().and_then(|t| labels::name(db, edef, t, &r));
                 ranked.push((score, json!({"entity": ent, "id": r["id"], "label": name, "score": score, "match": {"field": field, "value": value}})));
             }
             // best first; the query's order (most recently changed) between equals
@@ -286,9 +301,8 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
             continue;
         }
         let mut found: Vec<(bool, Value)> = vec![];
-        for r in access::readable(&access::Links::new(db, contract), edef, actor, rows) {
+        for (r, name) in rows {
             let Some((field, value)) = fields.iter().find_map(|f| r.get(f).and_then(text_of).filter(|s| s.to_lowercase().contains(&needle)).map(|s| (f.clone(), s))) else { continue };
-            let name = label.as_deref().and_then(|t| labels::name(db, edef, t, &r));
             let starts = name.as_deref().unwrap_or(&value).to_lowercase().starts_with(&needle);
             let value: String = if value.chars().count() > 120 { value.chars().take(120).collect::<String>() + "…" } else { value };
             found.push((starts, json!({"entity": ent, "id": r["id"], "label": name, "match": {"field": field, "value": value}})));

@@ -396,6 +396,7 @@ fn with_named(app: &App, def: &Value, run: &Run, who: &Actor, mut rec: Value) ->
             Some(r) if crate::access::can(&app.db, &app.contract, tdef, who, "read", &r) => crate::visible(tdef, r),
             _ => serde_json::json!({ "id": null }),
         };
+        crate::access::project_fields(&crate::access::Links::new(&app.db, &app.contract), tdef, who, &mut found);
         crate::access::strip(&mut found, &crate::access::hidden(&app.contract, tdef, who));
         if let Some(o) = rec.as_object_mut() {
             o.insert(name.to_string(), crate::lookups::bound(tdef, found));
@@ -411,19 +412,36 @@ fn load(app: &App, ent: &str, edef: &Value, id: &str) -> Option<Value> {
     Some(rec)
 }
 
+pub(super) fn visible_reads(app: &App, edef: &Value, actor: &Actor, row: &Value, expr: &basewright_expr::Expr) -> bool {
+    if !crate::access::has_field_grants(&app.contract, actor) { return true; }
+    let links = crate::access::Links::new(&app.db, &app.contract);
+    let mut checked = basewright_expr::paths(expr).into_iter().filter(|path|
+        crate::declared(edef, &path[0]) && crate::access::path_has_field_grants(&app.contract, edef, actor, path)
+    ).peekable();
+    checked.peek().is_none() || (crate::access::can_with(&links, edef, actor, "read", row)
+        && checked.all(|path| crate::access::path_visible(&links, edef, actor, row, &path)))
+}
+
 /// Works expression `src` out on the record, with the links it reads. During
 /// a run, `find` and `count` read records as the run's role.
 fn eval(app: &App, ent: &str, edef: &Value, rec: &Value, src: &str) -> Result<Value, String> {
-    let mut r = rec.clone();
-    Loader::new(&app.db, &app.contract).attach_for(ent, edef, &mut r, 0, Some(src));
-    let b = basewright_engine::bindings(edef, &r);
-    let out = basewright_expr::parse(src).and_then(|e| {
-        FINDING.with(|f| match f.borrow().as_ref() {
-            Some((who, used)) => basewright_expr::eval_with(&e, &b, &crate::lookups::Finding { db: &app.db, contract: &app.contract, actor: who, used }),
-            None => basewright_expr::eval(&e, &b),
-        })
-    });
-    out.map_err(|e| format!("`{}` could not be worked out: {}", src, e.0))
+    let expression_error = |e: basewright_expr::ExprError| format!("`{}` could not be worked out: {}", src, e.0);
+    let expr = basewright_expr::parse(src).map_err(expression_error)?;
+    FINDING.with(|f| {
+        let finding = f.borrow();
+        if finding.as_ref().is_some_and(|(actor, _)| !visible_reads(app, edef, actor, rec, &expr)) {
+            return Err("the expression reads a field the automation may not read".into());
+        }
+        let mut r = rec.clone();
+        Loader::new(&app.db, &app.contract).attach_for(ent, edef, &mut r, 0, Some(src));
+        let bindings = basewright_engine::bindings(edef, &r);
+        match finding.as_ref() {
+            Some((who, used)) => basewright_expr::eval_with(&expr, &bindings, &crate::lookups::Finding {
+                db: &app.db, contract: &app.contract, actor: who, used,
+            }),
+            None => basewright_expr::eval(&expr, &bindings),
+        }.map_err(expression_error)
+    })
 }
 
 /// Is `src` (a schedule's `where`) true of `rec`, a record as stored?
@@ -701,6 +719,27 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
     let Some(cdef) = app.contract.pointer(&format!("/entities/{}", ent)) else {
         return Err(fail(app, run, (422, "rule_error", format!("`{}` is not an entity", ent), None)));
     };
+    let links = crate::access::Links::new(&app.db, &app.contract);
+    let source = &app.contract["entities"][&run.entity];
+    let via_path: Vec<_> = via.split('.').map(String::from).collect();
+    let condition_paths = cond.and_then(|src| basewright_expr::parse(src).ok())
+        .map(|expr| basewright_expr::paths(&expr)).unwrap_or_default();
+    let field_visible = |def: &Value, row: &Value, field| crate::access::field_visible(&links, def, who, row, field);
+    if fe["from"].as_str().is_some_and(|f| !field_visible(source, rec, f))
+        || same.into_iter().flatten().filter_map(Value::as_str).any(|f| !field_visible(source, rec, f))
+        || condition_paths.iter().any(|p| p[0] == "trigger" && p.len() > 1
+            && !crate::access::path_visible(&links, source, who, rec, &p[1..]))
+    {
+        return Err(fail(app, run, (403, "not_allowed", "for_each reads a field the automation may not read".into(), None)));
+    }
+    let child_visible = |links: &crate::access::Links, row: &Value| {
+        crate::access::can_with(links, cdef, who, "read", row)
+            && (via.is_empty() || crate::access::path_visible(links, cdef, who, row, &via_path))
+                    && same.into_iter().flatten().filter_map(Value::as_str)
+                        .all(|f| crate::access::field_visible(links, cdef, who, row, f))
+                    && condition_paths.iter().filter(|p| p[0] != "trigger")
+                        .all(|p| crate::access::path_visible(links, cdef, who, row, p))
+    };
     let id = rec.get("id").and_then(|i| i.as_str()).unwrap_or("");
     // what this step did before, per record: (status, actions made)
     let before: std::collections::HashMap<String, (String, i64)> = {
@@ -728,8 +767,7 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
             }
             _ => {}
         }
-        if same.is_some_and(|fields| !same_fields(&c, rec, fields))
-            || !crate::access::can(&app.db, &app.contract, cdef, who, "read", &c)
+        if !child_visible(&links, &c) || same.is_some_and(|fields| !same_fields(&c, rec, fields))
         {
             continue;
         }
@@ -774,7 +812,7 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
                 let lock = if app.db.is_postgres() { " FOR UPDATE" } else { "" };
                 let current = reached_rows(app, ent, "id = ?1", params![cid], lock)?.pop();
                 if *made == 0 && !current.is_some_and(|c| {
-                    same_fields(&c, rec, fields) && crate::access::can(&app.db, &app.contract, cdef, who, "read", &c)
+                    child_visible(&crate::access::Links::new(&app.db, &app.contract), &c) && same_fields(&c, rec, fields)
                         && child_matches(app, ent, cdef, c, cond, Some(rec))
                 }) {
                     app.db.execute(

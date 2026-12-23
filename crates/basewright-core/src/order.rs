@@ -114,8 +114,23 @@ pub fn move_record(db: &Connection, contract: &Value, actor: &Actor, ent: &str, 
     let bad = |m: &str| (400, "bad_request", m.to_string(), None);
     // read through the API, so a record the person may not read is not found
     let (_, rec) = crate::handle(db, contract, actor, "GET", &format!("/api/v1/records/{}/{}", ent, crate::path_encode(id)), "")?;
+    let links = crate::access::Links::new(db, contract);
+    let restricted = crate::access::field_rules(contract, edef, actor, "read").is_some();
+    let visible_order = |row: &Value| [Some(field), within].into_iter().flatten().all(|key|
+        crate::access::field_visible(&links, edef, actor, row, key));
+    let denied = || crate::denied("read the order of these records");
+    if restricted && !links.get(ent, id).ok().flatten().is_some_and(|row| visible_order(&row)) {
+        return Err(denied());
+    }
     let scope = rec.as_object().and_then(|r| scope_value(r, within));
     let mut ids: Vec<(String, Option<i64>)> = siblings(db, ent, field, within, scope.as_deref())?;
+    if restricted {
+        links.load(ent, &ids.iter().map(|(id, _)| id.clone()).collect());
+        if ids.iter().any(|(id, _)| !links.get(ent, id).ok().flatten().is_some_and(|row|
+            crate::access::can_with(&links, edef, actor, "read", &row) && visible_order(&row))) {
+            return Err(denied());
+        }
+    }
     let from = ids.iter().position(|(i, _)| i == id).ok_or_else(|| (404, "not_found", format!("{} `{}` not found", ent, id), None))?;
     let target = |other: &str, ids: &[(String, Option<i64>)]| ids.iter().position(|(i, _)| i == other).ok_or_else(|| (422, "not_a_sibling", format!("`{}` is not under the same {} as `{}`", other, within.unwrap_or("order"), id), None));
     // where it goes, counted in the list without it

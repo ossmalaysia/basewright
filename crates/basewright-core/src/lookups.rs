@@ -196,6 +196,9 @@ type Needed = Vec<(Vec<String>, String, bool)>;
 
 /// Records of one entity linked from a parent, as `(id, data)`.
 type Children = Vec<(String, Value)>;
+type ChildKey = (String, String, String);
+
+const MAX_STORED_ROLLUP_ACCESS_SCAN: usize = 800;
 
 /// A linked record worked out for rules: entity, id, and the depth its
 /// computed values were worked out at (`None`: stored values only).
@@ -213,7 +216,8 @@ pub struct Loader<'a> {
     /// Records as stored (`None`: no such record), before `pending`.
     stored: RefCell<HashMap<(String, String), Option<Value>>>,
     /// Lists of children as stored, by entity, `via` field and parent id.
-    kids: RefCell<HashMap<(String, String, String), Children>>,
+    kids: RefCell<HashMap<ChildKey, Children>>,
+    capped_kids: RefCell<BTreeSet<ChildKey>>,
     /// Lookup paths by entity, computed field selection and filters.
     #[allow(clippy::type_complexity)]
     needed: RefCell<HashMap<(String, Option<BTreeSet<String>>, Vec<String>), Needed>>,
@@ -238,6 +242,7 @@ impl<'a> Loader<'a> {
             cache: RefCell::new(HashMap::new()),
             stored: RefCell::new(HashMap::new()),
             kids: RefCell::new(HashMap::new()),
+            capped_kids: RefCell::new(BTreeSet::new()),
             needed: RefCell::new(HashMap::new()),
             worked: RefCell::new(HashMap::new()),
             pending: None,
@@ -269,28 +274,46 @@ impl<'a> Loader<'a> {
         }
     }
 
-    pub fn prefetch_children(&self, ent: &str, via: &str, parents: &[String]) {
+    fn prefetch_children(&self, ent: &str, via: &str, parents: &[String], for_access: bool) {
         let missing: BTreeSet<String> = parents.iter().filter(|p| !self.kids.borrow().contains_key(&(ent.into(), via.into(), (*p).clone()))).cloned().collect();
         let missing: Vec<String> = missing.into_iter().collect();
         for chunk in missing.chunks(100) {
             let marks = (1..=chunk.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
-            let sql = format!("SELECT id, data, {} FROM \"{}\" WHERE {} IN ({}) ORDER BY {}", self.db.data_field(via), ent, self.db.data_field(via), marks, if self.db.is_postgres() { "created_at, id" } else { "rowid" });
+            let meta = if for_access { ", version, created_at, updated_at" } else { "" };
+            let sql = format!("SELECT id, data, {}{meta} FROM \"{}\" WHERE {} IN ({}) ORDER BY {}", self.db.data_field(via), ent, self.db.data_field(via), marks, if self.db.is_postgres() { "created_at, id" } else { "rowid" });
             let mut grouped: HashMap<String, Children> = chunk.iter().map(|p| (p.clone(), vec![])).collect();
             if let Ok(mut st) = self.db.prepare(&sql) {
                 let params = chunk.iter().map(crate::db::ToParam::to_param).collect::<Vec<_>>();
-                if let Ok(rows) = st.query_map(params, |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) {
-                    for (id, data, parent) in rows.flatten() {
+                if let Ok(rows) = st.query_map(params, |r| {
+                    let id: String = r.get(0)?;
+                    let data: String = r.get(1)?;
+                    let full = if for_access {
+                        match (r.get(3), r.get::<_, String>(4), r.get::<_, String>(5)) {
+                            (Ok(version), Ok(created), Ok(updated)) => Some(crate::record(&id, version, &created, &updated, &data)),
+                            _ => None,
+                        }
+                    } else { None };
+                    Ok((id, data, r.get::<_, String>(2)?, full))
+                }) {
+                    for (id, data, parent, full) in rows.flatten() {
+                        if let Some(record) = full { self.know_stored(ent, &record); }
                         if let (Some(kids), Ok(data)) = (grouped.get_mut(&parent), serde_json::from_str(&data)) { kids.push((id, data)); }
                     }
-                }
+                } else { continue; }
+            } else {
+                continue;
             }
             for (parent, kids) in grouped { self.kids.borrow_mut().insert((ent.into(), via.into(), parent), kids); }
         }
     }
 
     pub fn prefetch_rollups(&self, ent: &str, edef: &Value, ids: &[String], only: Option<&BTreeSet<String>>, depth: usize) {
+        self.prefetch_rollups_checked(ent, edef, ids, only, &BTreeSet::new(), depth);
+    }
+
+    pub(crate) fn prefetch_rollups_checked(&self, ent: &str, edef: &Value, ids: &[String], only: Option<&BTreeSet<String>>, checked: &BTreeSet<String>, depth: usize) {
         let Some(computed) = edef.get("computed").and_then(Value::as_object) else { return };
-        let mut groups = BTreeSet::new();
+        let mut groups = BTreeMap::new();
         for (name, c) in computed {
             if only.is_some_and(|s| !s.contains(name)) { continue; }
             // a kept total is one row per record, read for the whole page at once; its children are not needed
@@ -300,15 +323,20 @@ impl<'a> Loader<'a> {
                 for id in ids { kept.insert((ent.to_string(), id.clone(), name.clone()), found.get(id).copied().unwrap_or(0)); }
                 continue;
             }
-            if let (Some(child), Some(via)) = (c.pointer("/rollup/entity").and_then(Value::as_str), c.pointer("/rollup/via").and_then(Value::as_str)) { groups.insert((child, via)); }
+            if let (Some(child), Some(via)) = (c.pointer("/rollup/entity").and_then(Value::as_str), c.pointer("/rollup/via").and_then(Value::as_str)) {
+                let for_access = groups.entry((child, via)).or_insert(false);
+                *for_access |= checked.contains(name);
+            }
         }
-        for (child, via) in groups {
+        for ((child, via), for_access) in groups {
             let Some(cdef) = entity(self.contract, child) else { continue };
             let (child_only, filters) = crate::rollup_child_inputs(computed, only, child, via, cdef);
-            self.prefetch_children(child, via, ids);
+            self.prefetch_children(child, via, ids, for_access);
             let children: Vec<(String, Value)> = ids.iter().flat_map(|id| self.children(child, via, id)).collect();
             if depth + 1 < crate::ROLLUP_DEPTH {
-                self.prefetch_rollups(child, cdef, &children.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), Some(&child_only), depth + 1);
+                let unchecked = BTreeSet::new();
+                self.prefetch_rollups_checked(child, cdef, &children.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+                    Some(&child_only), if for_access { &child_only } else { &unchecked }, depth + 1);
             }
             self.prefetch_links_for(child, cdef, &children.into_iter().map(|(_, r)| r).collect::<Vec<_>>(), Some(&child_only), &filters);
         }
@@ -344,21 +372,32 @@ impl<'a> Loader<'a> {
     /// The children of `ent` whose `via` is `parent`, as `(id, data)`, with the
     /// pending write (if any) applied.
     pub fn children(&self, ent: &str, via: &str, parent: &str) -> Vec<(String, Value)> {
+        self.children_checked(ent, via, parent, false).unwrap_or_default()
+    }
+
+    pub(crate) fn children_checked(&self, ent: &str, via: &str, parent: &str, stored_rollup: bool) -> Option<Vec<(String, Value)>> {
         let key = (ent.to_string(), via.to_string(), parent.to_string());
+        if stored_rollup && self.capped_kids.borrow().contains(&key) {
+            return None;
+        }
         let cached = self.kids.borrow().get(&key).cloned();
         let mut out = match cached {
             Some(v) => v,
             None => {
-                let sql = format!("SELECT id, data FROM \"{}\" WHERE {} = ?1 ORDER BY {}", ent, self.db.data_field(via), if self.db.is_postgres() { "created_at, id" } else { "rowid" });
-                let mut out: Vec<(String, Value)> = vec![];
-                if let Ok(mut st) = self.db.prepare(&sql) {
-                    if let Ok(rows) = st.query_map(crate::params![parent], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-                        for (cid, data) in rows.flatten() {
-                            if let Ok(v) = serde_json::from_str::<Value>(&data) {
-                                out.push((cid, v));
-                            }
-                        }
-                    }
+                let mut sql = format!("SELECT id, data FROM \"{}\" WHERE {} = ?1 ORDER BY {}", ent, self.db.data_field(via), if self.db.is_postgres() { "created_at, id" } else { "rowid" });
+                if stored_rollup {
+                    sql.push_str(&format!(" LIMIT {MAX_STORED_ROLLUP_ACCESS_SCAN}"));
+                }
+                let mut st = self.db.prepare(&sql).ok()?;
+                let rows = st.query_map(crate::params![parent], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).ok()?;
+                if stored_rollup && rows.len() >= MAX_STORED_ROLLUP_ACCESS_SCAN {
+                    self.capped_kids.borrow_mut().insert(key);
+                    return None;
+                }
+                let mut out = Vec::new();
+                for row in rows {
+                    let (cid, data) = row.ok()?;
+                    out.push((cid, serde_json::from_str(&data).ok()?));
                 }
                 self.kids.borrow_mut().insert(key, out.clone());
                 out
@@ -374,7 +413,7 @@ impl<'a> Loader<'a> {
                 }
             }
         }
-        out
+        (!stored_rollup || out.len() < MAX_STORED_ROLLUP_ACCESS_SCAN).then_some(out)
     }
 
     /// Puts into `rec` every linked record the rules of `ent` read. `depth` is
@@ -459,16 +498,7 @@ impl<'a> Loader<'a> {
             return v.clone();
         }
         let Some(tdef) = entity(self.contract, ent) else { return Value::Null };
-        let stored = match &self.pending {
-            Some((pent, pid, pdata)) if pent == ent && pid == id => pdata.as_ref().map(|d| {
-                let mut d = d.clone();
-                if let Some(o) = d.as_object_mut() {
-                    o.insert("id".into(), Value::String(id.to_string()));
-                }
-                d
-            }),
-            _ => self.stored(ent, id),
-        };
+        let stored = self.pending_record(ent, id).unwrap_or_else(|| self.stored(ent, id));
         let Some(mut rec) = stored else { return self.empty(ent) };
         let names: Vec<String> = tdef.get("computed").and_then(|c| c.as_object()).into_iter().flat_map(|c| c.keys().cloned()).collect();
         if computed && !names.is_empty() {
@@ -513,6 +543,23 @@ impl<'a> Loader<'a> {
         d.shown(v)
     }
 
+    pub(crate) fn pending_record(&self, ent: &str, id: &str) -> Option<Option<Value>> {
+        let (pending_ent, pending_id, data) = self.pending.as_ref()?;
+        (pending_ent == ent && pending_id == id).then(|| data.as_ref().map(|data| {
+            let mut record = data.clone();
+            record["id"] = Value::String(id.to_string());
+            record
+        }))
+    }
+
+    /// A pending write or a positively identified stored record. A cached
+    /// miss can also mean a failed read, which access checks must distinguish.
+    pub(crate) fn known_record(&self, ent: &str, id: &str) -> Option<Option<Value>> {
+        self.pending_record(ent, id).or_else(|| {
+            self.stored.borrow().get(&(ent.into(), id.into())).and_then(|row| row.as_ref()).map(|row| Some(row.clone()))
+        })
+    }
+
     /// Record `id` of `ent` as stored, read once.
     pub(crate) fn stored(&self, ent: &str, id: &str) -> Option<Value> {
         let key = (ent.to_string(), id.to_string());
@@ -554,6 +601,7 @@ pub const MAX_FINDS: usize = 20;
 
 /// The most records one `find` or `count` reads; past that it gives nothing.
 pub const MAX_MATCHES: usize = 200;
+const MAX_MATCH_SCAN: usize = 800;
 
 /// The most values one `find` or `count` matches at once (a list of
 /// addresses); past that it gives nothing.
@@ -697,47 +745,65 @@ impl basewright_expr::Finder for Finding<'_> {
             return Ok(nothing);
         }
         // as the role: a record, or a field, it may not read is not found
-        let a = crate::access::hidden(self.contract, edef, self.actor);
-        let hidden = |f: &str| f != "id" && a.contains(f);
-        let first_reads: Vec<String> = match q.by {
-            Some(by) => {
-                let mut v = vec![by.trim_start_matches('-').to_string()];
-                if let Some(w) = q.filter.and_then(|w| basewright_expr::parse(w).ok()) {
-                    v.extend(basewright_expr::references(&w).0);
-                }
-                v
-            }
-            None => vec![],
+        use crate::access;
+        let mut reads: Vec<Vec<String>> = std::iter::once(q.field).chain(q.pick)
+            .chain(q.by.map(|by| by.trim_start_matches('-'))).map(|f| vec![f.into()]).collect();
+        let filter = q.filter.and_then(|src| basewright_expr::parse(src).ok());
+        if let Some(expr) = &filter {
+            reads.extend(basewright_expr::paths(expr));
+        }
+        let limited = access::field_rules(self.contract, edef, self.actor, "read").is_some()
+                || reads.iter().any(|path| access::path_has_field_grants(self.contract, edef, self.actor, path));
+        let hidden = if limited { access::possible_hidden } else { access::hidden };
+        let hidden = hidden(self.contract, edef, self.actor);
+        let hidden = |field: &str| field != "id" && hidden.contains(field);
+        let blocked = if limited {
+            reads.iter().any(|path| hidden(&path[0]))
+        } else {
+            hidden(q.field) || q.pick.is_some_and(hidden) || q.by.is_some_and(|by|
+                hidden(by.trim_start_matches('-')) || filter.as_ref().is_some_and(|expr|
+                    basewright_expr::references(expr).0.iter().any(|field| hidden(field))))
         };
-        if !crate::access::may_ever(self.contract, edef, self.actor, "read") || hidden(q.field) || q.pick.is_some_and(hidden) || first_reads.iter().any(|f| hidden(f)) {
+        if !access::may_ever(self.contract, edef, self.actor, "read") || blocked {
             return Ok(if q.count { Value::from(0) } else { Value::Null });
         }
+        let (predicate, mut params) = if limited {
+            match access::read_sql(self.db, self.contract, edef, self.actor) {
+                access::AccessSql::Pred(sql, params) => (format!("({sql}) AND "), params),
+                _ => (String::new(), vec![]),
+            }
+        } else {
+            (String::new(), vec![])
+        };
         let col = if numeric { self.db.sort_key(q.field, crate::db::SortKind::Number) } else { match_sql(self.db, edef, q.field) };
-        let marks: Vec<String> = (1..=values.len()).map(|i| match (numeric, self.db.is_postgres()) {
+        let marks: Vec<String> = (params.len() + 1..=params.len() + values.len()).map(|i| match (numeric, self.db.is_postgres()) {
             // Keep the PostgreSQL parameter typed as text for Param::Text.
             (true, true) => format!("CAST(?{i}::text AS DOUBLE PRECISION)"),
             (true, false) => format!("CAST(?{i} AS REAL)"),
             (false, _) => format!("?{i}"),
         }).collect();
-        let sql = format!(
-            "SELECT id, version, created_at, updated_at, data FROM \"{}\" WHERE {} IN ({}) ORDER BY id LIMIT {}",
-            q.entity,
-            col,
-            marks.join(", "),
-            MAX_MATCHES + 1
-        );
-        let params: Vec<crate::db::Param> = values.into_iter().map(crate::db::Param::Text).collect();
-        let rows: Vec<Value> = {
-            let mut st = self.db.prepare(&sql).map_err(|e| basewright_expr::ExprError(format!("{}(): {}", what, e.message)))?;
-            st.query_map(crate::db::Params(params), |r| Ok(crate::record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?)))
-                .map_err(|e| basewright_expr::ExprError(format!("{}(): {}", what, e.message)))?
-                .flatten()
-                .collect()
-        };
-        if rows.len() > MAX_MATCHES {
+        let limit = if limited { MAX_MATCH_SCAN } else { MAX_MATCHES + 1 };
+        let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{}\" \
+            WHERE {predicate}{col} IN ({}) ORDER BY id LIMIT {limit}", q.entity, marks.join(", "));
+        params.extend(values.into_iter().map(crate::db::Param::Text));
+        let mut st = self.db.prepare(&sql).map_err(|e| basewright_expr::ExprError(format!("{}(): {}", what, e.message)))?;
+        let rows = st.query_map(crate::db::Params(params), |r| Ok(crate::record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?)))
+            .map_err(|e| basewright_expr::ExprError(format!("{}(): {}", what, e.message)))?;
+        if limited && rows.len() >= limit {
             return Ok(nothing);
         }
-        let found = crate::access::readable(&crate::access::Links::new(self.db, self.contract), edef, self.actor, rows);
+        let links = access::Links::new(self.db, self.contract);
+        let rows: Vec<_> = rows.flatten().collect();
+        if !limited && rows.len() > MAX_MATCHES {
+            return Ok(nothing);
+        }
+        let mut found = access::readable(&links, edef, self.actor, rows);
+        if limited {
+            found.retain(|row| reads.iter().all(|path| access::path_visible(&links, edef, self.actor, row, path)));
+            if found.len() > MAX_MATCHES {
+                return Ok(nothing);
+            }
+        }
         if q.count {
             crate::automations::run::trace(serde_json::json!({"kind": "lookup", "function": what, "entity": q.entity, "field": q.field, "value": q.value,
                 "matched": found.iter().filter_map(|r| r.get("id").cloned()).collect::<Vec<_>>(), "found": found.len()}));

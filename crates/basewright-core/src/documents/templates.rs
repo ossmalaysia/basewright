@@ -49,8 +49,11 @@ impl Diagnostic {
         let existing = crate::get_one(loader.db, &self.entity, &self.id).ok();
         let pending = loader.pending.as_ref().filter(|(entity, id, _)| *entity == self.entity && *id == self.id)
             .and_then(|(_, _, rec)| rec.as_ref());
-        existing.as_ref().or(pending)
-            .is_some_and(|rec| access::can(loader.db, loader.contract, edef, actor, "read", rec))
+        let links = access::Links::new(loader.db, loader.contract);
+        existing.as_ref().or(pending).is_some_and(|rec| {
+            access::can_with(&links, edef, actor, "read", rec)
+                && access::field_visible(&links, edef, actor, rec, &self.source)
+        })
     }
 
     pub(super) fn answer(mut self, loader: &Loader, disclosure: &Disclosure) -> ApiErr {
@@ -363,7 +366,7 @@ impl Resolved<'_> {
     pub(super) fn source_readable(&self, loader: &Loader, actor: &Actor) -> bool {
         match (&self.template, self.source) {
             (Some(template), Some(source)) => readable(loader.contract, loader.db, actor, &template.entity, &template.id)
-                .is_ok_and(|(def, _)| !access::hidden(loader.contract, def, actor).contains(source)),
+                .is_ok_and(|(def, row)| access::field_visible(&access::Links::with_loader(loader), def, actor, &row, source)),
             _ => true,
         }
     }
@@ -406,13 +409,23 @@ pub(super) fn resolve_definition<'a>(
             Ok(fallback())
         };
     };
+    let selection_readable = |actor: &Actor, record: &Value| {
+        let edef = &loader.contract["entities"][selector.entity];
+        let links = access::Links::with_loader(loader);
+        access::field_visible(&links, edef, actor, record, selector.sort)
+            && basewright_expr::paths(&selector.condition).iter()
+                .all(|path| access::path_visible(&links, edef, actor, record, path))
+    };
     let (record, suppress_assets) = if let Some((actor, id)) = preview {
         let (edef, record) = readable(loader.contract, loader.db, actor, selector.entity, id)?;
-        if access::hidden(loader.contract, edef, actor).contains(selector.source) {
+        if !access::field_visible(&access::Links::with_loader(loader), edef, actor, &record, selector.source) {
             return Err(not_found(format!("{} `{id}` not found", selector.entity)));
         }
         // An unfinished or broken winner still counts as the selected record.
-        let winner = selector.matches(loader).map_err(|e| e.answer(loader, disclosure))?.into_iter().next();
+        let winner = if selection_readable(actor, &record) {
+            selector.matches(loader).map_err(|e| e.answer(loader, disclosure))?.into_iter().next()
+                .filter(|winner| selection_readable(actor, winner))
+        } else { None };
         let suppress = winner.as_ref().is_none_or(|r| {
             record_id(r) != record_id(&record) || r["version"] != record["version"] || r[selector.source] != record[selector.source]
         });
@@ -421,6 +434,24 @@ pub(super) fn resolve_definition<'a>(
         let Some(record) = selector.matches(loader).map_err(|e| e.answer(loader, disclosure))?.into_iter().next() else {
             return Ok(fallback());
         };
+        match disclosure {
+            Disclosure::Draw(actor) if !selection_readable(actor, &record) => {
+                return Err(not_found(format!("no readable template for {ent}.{name}")));
+            }
+            Disclosure::Write(actor) => {
+                let def = &loader.contract["entities"][selector.entity];
+                let links = access::Links::with_loader(loader);
+                if (access::field_rules(loader.contract, def, actor, "read").is_some()
+                    || basewright_expr::paths(&selector.condition).iter().any(|path|
+                        access::path_has_field_grants(loader.contract, def, actor, path)))
+                    && (!selection_readable(actor, &record) || !access::can_with(&links, def, actor, "read", &record)
+                        || !access::field_visible(&links, def, actor, &record, selector.source))
+                {
+                    return Err((403, "not_allowed", format!("no readable template for {ent}.{name}"), None));
+                }
+            }
+            _ => {}
+        }
         (record, false)
     };
     let definition = apply_layout(loader.contract, ent, name, ddef, &selector, &record).map_err(|e| e.answer(loader, disclosure))?;
@@ -448,11 +479,12 @@ fn documents(contract: &Value) -> impl Iterator<Item = (&str, String, Value)> {
 
 pub(super) fn uses_of(loader: &Loader, actor: &Actor, entity: &str, id: &str) -> Result<Value, ApiErr> {
     let (template_def, record) = readable(loader.contract, loader.db, actor, entity, id)?;
-    let hidden = access::hidden(loader.contract, template_def, actor);
+    let links = access::Links::new(loader.db, loader.contract);
     let mut bindings = documents(loader.contract).filter(|(_, _, def)| {
         let from = &def["layout_from"];
         from["entity"].as_str() == Some(entity)
-            && from["source"].as_str().is_some_and(|source| !hidden.contains(source))
+            && from["source"].as_str().is_some_and(|source|
+                access::field_visible(&links, template_def, actor, &record, source))
     }).peekable();
     if bindings.peek().is_none() {
         return Err(not_found(format!("template {entity} `{id}` not found")));
@@ -463,9 +495,12 @@ pub(super) fn uses_of(loader: &Loader, actor: &Actor, entity: &str, id: &str) ->
     }).collect();
     let bindings = bindings.iter().map(|(ent, doc, def)| Ok((*ent, doc, def, Selector::new(def)?.expect("template binding"))))
         .collect::<Result<Vec<_>, ApiErr>>()?;
-    let hidden_selection = bindings.iter().any(|(_, _, _, selector)| {
-        hidden.contains(selector.sort) || basewright_expr::paths(&selector.condition).iter().any(|path| hidden.contains(&path[0]))
-    });
+    let selection_readable = |selector: &Selector, record: &Value| {
+        access::field_visible(&links, template_def, actor, record, selector.sort)
+            && basewright_expr::paths(&selector.condition).iter()
+                .all(|path| access::path_visible(&links, template_def, actor, record, path))
+    };
+    let hidden_selection = bindings.iter().any(|(_, _, _, selector)| !selection_readable(selector, &record));
     let item = |ent: &str, doc: &str, def: &Value, in_use: Option<bool>, valid: Option<bool>, errors: Vec<String>, current: Option<Value>| {
         let edef = &loader.contract["entities"][ent];
         let title = edef["title"].as_str().map(String::from).unwrap_or_else(|| crate::display::humanise(ent));
@@ -516,9 +551,10 @@ pub(super) fn uses_of(loader: &Loader, actor: &Actor, entity: &str, id: &str) ->
             Err(SelectionError::Database(error)) => return Err(error),
         };
         let in_use = winner.as_ref().is_some_and(|r| record_id(r) == id);
-        let current = winner.filter(|r| readable(loader.contract, loader.db, actor, entity, record_id(r)).is_ok())
+        let disclose_winner = winner.as_ref().is_none_or(|r| selection_readable(&selector, r));
+        let current = winner.filter(|r| disclose_winner && readable(loader.contract, loader.db, actor, entity, record_id(r)).is_ok())
             .map(|r| json!({"id": r["id"], "version": r["version"]}));
-        items.push(item(ent, doc, def, Some(in_use), Some(errors.is_empty()), errors, current));
+        items.push(item(ent, doc, def, disclose_winner.then_some(in_use), Some(errors.is_empty()), errors, current));
     }
     Ok(json!({"items": items}))
 }
@@ -575,7 +611,8 @@ impl WriteAccess {
                     Err(SelectionError::Database(error)) => return Err(error),
                 };
                 Some(rows.into_iter().map(|record| {
-                    let may_read = access::can_with(&links, edef, actor, "read", &record);
+                    let may_read = access::can_with(&links, edef, actor, "read", &record)
+                        && access::field_visible(&links, edef, actor, &record, selector.source);
                     (record_id(&record).into(), may_read)
                 }).collect())
             };

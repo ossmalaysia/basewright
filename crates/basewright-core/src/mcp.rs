@@ -407,7 +407,7 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
     let mut summary: Option<Vec<String>> = None;
     if name == "list_records" && selected.is_none() && a.get("all_fields").and_then(Value::as_bool) != Some(true) {
         if let Some(e) = edef {
-            let hidden = crate::access::hidden(&app.contract, e, actor);
+            let hidden = crate::access::possible_hidden(&app.contract, e, actor);
             summary = crate::display::card_fields(e, &|n: &str| !hidden.contains(n)).filter(|f| !f.is_empty());
             selected = summary.clone();
         }
@@ -417,7 +417,7 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
     } else { None };
     if name == "list_records" {
         if let Some(e) = edef {
-            let hidden = crate::access::hidden(&app.contract, e, actor);
+            let hidden = crate::access::possible_hidden(&app.contract, e, actor);
             if let Some(k) = a.get("filter").and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k).find(|k| hidden.contains(crate::listing::filter_key(k).0)) {
                 return Err(json!({"code":"unknown_filter","message":format!("cannot filter on `{k}`: it is not a field"),"field":k}).to_string());
             }
@@ -428,7 +428,7 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
     if let Some(names) = &selected { query.push(format!("fields={}", enc(&names.join(",")))); }
     let has_operators = a.get("filter").and_then(Value::as_object).is_some_and(|f| f.keys().any(|k| k.contains('.')));
     let pushed = name == "list_records" && (has_operators || edef.is_some_and(|e| {
-        let hidden = crate::access::hidden(&app.contract, e, actor);
+        let hidden = crate::access::possible_hidden(&app.contract, e, actor);
         a.get("filter").and_then(Value::as_object).into_iter().flatten().all(|(k, v)| {
             let Some(v) = v.as_str().filter(|v| !v.is_empty()) else { return false };
             crate::declared(e, k) && !hidden.contains(k) && !crate::is_file_field(e, k)

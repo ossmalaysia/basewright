@@ -238,10 +238,9 @@ fn source_visible(c: &Value, actor: &Actor, src: &Value, sort: Option<&str>) -> 
     if !access::may_ever(c, e, actor, "read") {
         return false;
     }
-    let hidden = access::hidden(c, e, actor);
-    let paths = access::hidden_paths(c, e, actor);
+    let paths = access::discovery_hidden(c, e, actor);
     let named = [src["via"].as_str(), sort, src["at"].as_str(), src["title"].as_str(), src["text"].as_str(), src["direction"].as_str()];
-    !(named.into_iter().flatten().any(|f| hidden.contains(f) || paths.contains(f))
+    !(named.into_iter().flatten().any(|f| paths.contains(f))
         || src["where"].as_str().is_some_and(|s| access::expr_reveals(s, &paths)))
 }
 
@@ -478,7 +477,14 @@ fn plain(db: &Connection, c: &Value, actor: &Actor, id: &str, sec: &Value, limit
     let q = q.finish();
     db.read_snapshot(|| {
         let all = read_all(db, c, actor, cname, child, &q)?;
-        let kept: Vec<Value> = all["items"].as_array().into_iter().flatten().filter(|r| passes(child, &x, r)).cloned().collect();
+        let links = access::Links::new(db, c);
+        let paths: Vec<_> = basewright_expr::paths(&x).into_iter()
+            .filter(|path| access::path_has_field_grants(c, child, actor, path)).collect();
+        let rows = all["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+        links.prefetch_projection(cname, rows, &paths);
+        let kept: Vec<Value> = rows.iter().filter(|row| paths.iter().all(|path|
+            access::projected_path_visible(&links, cname, child, actor, row, path))
+            && passes(child, &x, row)).cloned().collect();
         let total = kept.len();
         let items: Vec<Value> = kept.into_iter().skip(offset).take(limit).collect();
         let next = offset + items.len();
@@ -602,7 +608,14 @@ fn timeline(db: &Connection, c: &Value, actor: &Actor, id: &str, sec: &Value, li
                     // `where` is worked out on each linked record: one read gives the page and both counts
                     let mut q = q;
                     let every = read_all(db, c, actor, cname, child, &q.finish())?;
-                    let kept = every["items"].as_array().into_iter().flatten().filter(|r| passes(child, x, r));
+                    let links = access::Links::new(db, c);
+                    let paths: Vec<_> = basewright_expr::paths(x).into_iter().chain([vec![at.to_owned()]])
+                        .filter(|path| access::path_has_field_grants(c, child, actor, path)).collect();
+                    let rows = every["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    links.prefetch_projection(cname, rows, &paths);
+                    let kept = rows.iter().filter(|row| paths.iter().all(|path|
+                        access::projected_path_visible(&links, cname, child, actor, row, path))
+                        && passes(child, x, row));
                     let (mut dated, empty): (Vec<&Value>, Vec<&Value>) = kept.partition(|r| !r[at].is_null() && r[at].as_str() != Some(""));
                     if first {
                         total += dated.len();
@@ -624,7 +637,9 @@ fn timeline(db: &Connection, c: &Value, actor: &Actor, id: &str, sec: &Value, li
                 let mut item = json!({"entity": cname, "id": rid, "at": r[at]});
                 for k in ["title", "text", "direction"] {
                     if let Some(f) = src[k].as_str() {
-                        item[k] = r[f].clone();
+                        if r.get(f).is_some() || !access::path_has_field_grants(c, child, actor, &[f.to_owned()]) {
+                            item[k] = r[f].clone();
+                        }
                     }
                 }
                 merged.push((moment(&text_of(&r[at]), date, offset_min), cname.to_string(), rid, item));

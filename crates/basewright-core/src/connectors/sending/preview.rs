@@ -60,7 +60,10 @@ pub(crate) fn get(app: &App, actor: &Actor, entity: &str, id: &str) -> Result<Va
 
 fn send_owner(app: &App, actor: &Actor, entity: &str, edef: &Value, record: &Value) -> Result<Option<String>, ApiErr> {
     let stage_field = text(&edef["lifecycle"], "field");
-    if super::contract::on_move(edef).is_some_and(|on| record[stage_field] == on["to"]) {
+    let links = access::Links::new(&app.db, &app.contract);
+    if (access::field_visible(&links, edef, actor, record, stage_field))
+        && super::contract::on_move(edef).is_some_and(|on| record[stage_field] == on["to"])
+    {
         let queued = app.db.query_row(
             "SELECT personal_approver FROM _sends WHERE entity = ?1 AND record = ?2 ORDER BY record_version DESC, attempt DESC LIMIT 1",
             params![entity, text(record, "id")], |row| row.get::<_, Option<String>>(0),
@@ -72,16 +75,19 @@ fn send_owner(app: &App, actor: &Actor, entity: &str, edef: &Value, record: &Val
 
 fn status(app: &App, actor: &Actor, entity: &str, edef: &Value, record: &Value) -> Result<(Value, Value, Value), ApiErr> {
     let hidden = access::hidden(&app.contract, edef, actor);
+    let grants = access::field_rules(&app.contract, edef, actor, "read");
+    let allowed = grants.as_ref().and_then(|g| g.allowed(&access::Links::new(&app.db, &app.contract), edef, actor, record));
+    let visible = |field: &str| !hidden.contains(field) && allowed.as_ref().is_none_or(|fields| fields.contains(field));
     let stage_field = text(&edef["lifecycle"], "field");
-    if hidden.contains(stage_field) {
+    if !visible(stage_field) {
         return Ok((Value::Null, Value::Null, Value::Null));
     }
     let stage = record[stage_field].clone();
     let result = |fact| edef["fields"].as_object().into_iter().flatten()
         .find(|(_, d)| d["from"] == fact)
-        .map(|(field, _)| if hidden.contains(field) { Value::Null } else { record[field].clone() });
+        .map(|(field, _)| if !visible(field) { Value::Null } else { record[field].clone() });
     let (mut error, mut sent_at) = (result("error"), result("sent_at"));
-    if error.is_none() || sent_at.is_none() {
+    if (error.is_none() || sent_at.is_none()) && allowed.is_none() {
         let attempt = app.db.query_row(
             "SELECT state, error, sent_at FROM _sends WHERE entity = ?1 AND record = ?2 ORDER BY record_version DESC, attempt DESC LIMIT 1",
             params![entity, text(record, "id")],

@@ -131,7 +131,7 @@ pub(super) fn send_submitted_employee_draft(
         crate::set_clock(&app.contract);
         crate::documents::set_store(app.files.clone());
         let saved = crate::write_record(db, &app.contract, entity, &automatic_def, &actor,
-            Map::from_iter([(stage.to_owned(), on["to"].clone())]), Some((id, &rec)), true);
+            Map::from_iter([(stage.to_owned(), on["to"].clone())]), Some((id, &rec)), crate::WriteSource::Employee);
         crate::documents::set_store(store);
         crate::set_ctx(&actor_before, &surface);
         let saved = match saved {

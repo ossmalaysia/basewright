@@ -47,6 +47,7 @@ with the record (`index: true`) are worked out after loading.
 | Action | Example |
 |---|---|
 | create | `create: { entity: Deal, data: { name: Alpha }, name: d9 }` (`name`: what the case calls the new record) |
+| read | `read: { entity: Deal, id: d1 }` |
 | update | `update: { entity: Deal, id: d1, data: { note: call back } }` |
 | delete | `delete: { entity: Deal, id: d1 }` |
 | a lifecycle move, by name | `move: { entity: Deal, id: d1, name: win }` (optional `data` for the move's inputs) |
@@ -84,6 +85,7 @@ actions after it are not made.
 | `refused: not_allowed` | an action was refused with this code (`not_allowed`, `guard_failed`, `read_only`, `invariant_failed`, ...) |
 | `notified: [boss]` | a role (or a user) was sent a notification |
 | `view: { rows: [{ status: OPEN, deals: 2 }], records: 2 }` | the last view action: rows in order, only written keys checked, with the same form value comparisons |
+| `read: { values: { title: Alpha }, absent: [cost], only: [title, status] }` | the last record read as the named actor. `values` checks fields are present with the given values, `absent` checks keys are missing, and `only` allows only the listed fields and record metadata. |
 | `failed_runs: [broken]` | these automations' runs failed (any other failed run fails the case) |
 
 Values compare as a form would: `100` is `100.0`; no value, `null` and `''`

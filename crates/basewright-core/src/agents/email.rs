@@ -639,10 +639,12 @@ pub(crate) fn filed(
             continue;
         }
         let hidden = access::hidden(&app.contract, def, &actor);
+        let allowed = access::field_rules(&app.contract, def, &actor, "read")
+            .and_then(|g| g.allowed(&access::Links::new(db, &app.contract), def, &actor, record));
         let safe: Map<String, Value> = connectors::from_fields(def)
             .into_iter()
             .filter(|(field, _, source)| {
-                !hidden.contains(*field)
+                !hidden.contains(*field) && allowed.as_ref().is_none_or(|fields| fields.contains(*field))
                     && matches!(
                         *source,
                         "from" | "from_name" | "subject" | "text" | "preview" | "at" | "to" | "cc"

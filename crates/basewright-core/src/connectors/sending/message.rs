@@ -109,11 +109,18 @@ pub(super) struct Draft<'a> {
 
 impl<'a> Draft<'a> {
     pub fn load(app: &App, entity: &str, edef: &'a Value, id: &str, tag: &str, mut values: Value, reader: Option<&Actor>) -> Result<Self, String> {
+        let allowed = reader.and_then(|reader|
+            access::field_rules(&app.contract, edef, reader, "read")
+                .and_then(|g| g.allowed(&access::Links::new(&app.db, &app.contract), edef, reader, &values)));
+        let hide = reader.map(|reader| access::record_hidden(&access::Links::new(&app.db, &app.contract), edef, reader, &values))
+            .unwrap_or_default();
         work_out(&lookups::Loader::new(&app.db, &app.contract), entity, edef, Some(id), &mut values);
-        let drafted_for = edef["send"]["for"].as_str().and_then(|field| values[field].as_str())
-            .filter(|user| !user.is_empty()).map(str::to_owned);
-        if let Some(reader) = reader {
-            access::strip(&mut values, &access::hidden(&app.contract, edef, reader));
+        let drafted_for = edef["send"]["for"].as_str()
+            .filter(|field| !hide.contains(*field) && allowed.as_ref().is_none_or(|fields| fields.contains(*field)))
+            .and_then(|field| values[field].as_str()).filter(|user| !user.is_empty()).map(str::to_owned);
+        if reader.is_some() {
+            if let Some(fields) = &allowed { access::retain_fields(&mut values, fields); }
+            access::strip(&mut values, &hide);
         }
         let inputs = to_fields(edef);
         let get = |fact| inputs.iter().filter(|(_, d)| d["to"] == fact).map(|(f, _)| text(&values, f)).find(|s| !s.trim().is_empty()).unwrap_or("").to_string();
@@ -328,7 +335,13 @@ fn recipients(app: &App, entity: &str, id: &str, send: &Value, values: &Value, r
         if hidden.contains(address_field) || hidden.contains(kind_field) {
             rows.clear();
         } else {
-            rows = access::readable(&access::Links::new(&app.db, &app.contract), def, reader, rows);
+            let links = access::Links::new(&app.db, &app.contract);
+            rows = access::readable(&links, def, reader, rows);
+            if let Some(grants) = access::field_rules(&app.contract, def, reader, "read") {
+                rows.retain(|row| grants.allowed(&links, def, reader, row).is_none_or(|allowed|
+                    [address_field, kind_field].into_iter().all(|f| allowed.contains(f))
+                        && fields.iter().any(|f| allowed.contains(f) && row[f] == id)));
+            }
         }
     }
     for row in rows {

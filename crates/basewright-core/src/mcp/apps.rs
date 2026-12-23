@@ -250,17 +250,16 @@ fn money_hint(e: &Value, d: &Value, rows: &[&Value], hint: &mut Value) {
 fn fields(app: &App, actor: &Actor, ent: &str, rows: &[&Value], detail: bool) -> Value {
     let c = &app.contract;
     let e = &c["entities"][ent];
-    let editable = detail
-        && rows
-            .first()
-            .and_then(|r| r["id"].as_str().map(|id| (r, id)))
-            .is_some_and(|(r, id)| {
-                crate::get_one(&app.db, ent, id).is_ok_and(|cur| {
-                    cur["version"] == r["version"]
-                        && crate::lock_of(e, &cur).is_none()
-                        && access::can(&app.db, c, e, actor, "update", &cur)
-                })
-            });
+    let links = access::Links::new(&app.db, c);
+    let current = rows.first().filter(|_| detail).and_then(|row| {
+        let cur = crate::get_one(&app.db, ent, row["id"].as_str()?).ok()?;
+        (cur["version"] == row["version"] && crate::lock_of(e, &cur).is_none()
+            && access::can_with(&links, e, actor, "update", &cur)).then_some(cur)
+    });
+    let editable = current.is_some();
+    let update_fields = current.as_ref().and_then(|cur|
+        access::field_rules(c, e, actor, "update").and_then(|rules| rules.allowed(&links, e, actor, cur))
+    );
     let blocked = editable
         .then(|| access::unwritable(c, e, actor))
         .unwrap_or_default();
@@ -292,6 +291,7 @@ fn fields(app: &App, actor: &Actor, ent: &str, rows: &[&Value], detail: bool) ->
                 && section == "fields"
                 && !managed
                 && !blocked.contains(key)
+                && update_fields.as_ref().is_none_or(|fields| fields.contains(key))
                 && d.get("from").is_none()
                 && d.get("numbering").is_none()
                 && d["readonly"] != true

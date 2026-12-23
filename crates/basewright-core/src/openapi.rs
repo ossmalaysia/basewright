@@ -68,7 +68,8 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
             let mut schema = field_schema(f);
             let mut fills = false;
             if let Some(from) = f.get("fill_from") {
-                if let Ok((link, field, when)) = crate::fill_from::spec(from) {
+                if let Ok(spec) = crate::fill_from::spec(from) {
+                    let (link, field, when) = (spec.link, spec.source, spec.when);
                     fills = true;
                     let condition = when.map(|when| format!(" and `{when}` is true")).unwrap_or_default();
                     let mut description = f["description"].as_str().map(|s| format!("{s} ")).unwrap_or_default();

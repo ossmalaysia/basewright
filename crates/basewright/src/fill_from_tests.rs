@@ -1,12 +1,12 @@
 use crate::documents_tests::{workspace, workspace_on, T};
 use crate::test_support::{insert_raw, pg, root};
-use basewright_core::{changes, import, route, App};
+use basewright_core::{auth, changes, import, route, App};
 use serde_json::{json, Value};
 
 const CONTRACT: &str = r#"
 app: { name: Street works notices }
 roles:
-  sales: { title: Notice writer }
+  writer: { title: Notice writer }
   manager: { title: Works manager }
 entities:
   Notice:
@@ -23,7 +23,7 @@ entities:
     invariants:
       - { expr: "message != 'Forbidden'", message: Choose other wording }
     access:
-      - { roles: [sales, manager], allow: [read, create, update] }
+      - { roles: [writer, manager], allow: [read, create, update] }
   Wording:
     fields:
       message: { type: text }
@@ -45,14 +45,14 @@ entities:
       caption: { type: text, expr: "upper(name)" }
       indirect: { type: text, expr: "secret + '!'" }
     access:
-      - { roles: [sales], allow: [read] }
+      - { roles: [writer], allow: [read] }
       - { roles: [manager], allow: [read] }
   Region:
     fields:
       name: { type: text }
       visible: { type: bool }
     access:
-      - { roles: [sales], allow: [read] }
+      - { roles: [writer], allow: [read] }
       - { roles: [manager], allow: [read] }
 automations:
   post_notice:
@@ -66,6 +66,10 @@ automations:
 const NOTICES: &str = "/api/v1/records/Notice";
 const WORDING: &str = "/api/v1/records/Wording";
 const WHEN: &str = "2026-12-10T00:00:00Z";
+
+fn writer_key(t: &T) -> String {
+    auth::create(&t.s.app.db, "writer", auth::Scope::Use, &["writer".into()]).unwrap()
+}
 
 fn sample(t: &T) {
     let db = &t.s.app.db;
@@ -97,7 +101,7 @@ fn mcp(t: &mut T, key: &str, name: &str, arguments: Value) -> (bool, Value) {
 fn fill_from_rest_and_mcp_create_with_defaults_formats_escaping_and_own_words() {
     let mut t = workspace(CONTRACT);
     sample(&t);
-    let key = t.sales.clone();
+    let key = writer_key(&t);
     let (code, meta) = t.json(&key, "GET", "/api/v1/meta", Value::Null);
     assert_eq!(code, 200);
     assert_eq!(meta["entities"]["Notice"]["fields"]["message"]["fill_from"], "wording.message");
@@ -124,7 +128,7 @@ fn fill_from_when_uses_defaults_and_only_fills_on_true() {
         "      use_wording: { type: bool, default: true }\n      short: { type: text, fill_from: { from: wording.short, when: use_wording } }\n      plain: { type: text, fill_from: { from: wording.short } }");
     let mut t = workspace(&contract);
     sample(&t);
-    let key = t.sales.clone();
+    let key = writer_key(&t);
     let (_, meta) = t.json(&key, "GET", "/api/v1/meta", Value::Null);
     assert_eq!(meta["entities"]["Notice"]["fields"]["short"]["fill_from"], option);
     let api = basewright_core::openapi::build(&t.s.app.contract, "http://localhost", 1);
@@ -151,13 +155,13 @@ fn fill_from_when_refuses_unreadable_fields_and_linked_records() {
     let expected = json!({"code": "not_allowed", "field": "short", "message": "The wording cannot be filled because a record or field it needs is unavailable"});
     for condition in ["site.visible", "can_use_site"] {
         let contract = CONTRACT.replace("fill_from: wording.short }", &format!("fill_from: {{ from: wording.short, when: '{condition}' }} }}"))
-            .replace("- { roles: [sales], allow: [read] }", "- { roles: [sales], allow: [read], where: 'visible == true' }")
+            .replace("- { roles: [writer], allow: [read] }", "- { roles: [writer], allow: [read], where: 'visible == true' }")
             .replace("      secret_alias:", "      can_use_site: { type: bool, expr: 'site.visible' }\n      secret_alias:")
-            .replace("- { roles: [sales, manager], allow: [read, create, update] }",
-                "- { roles: [sales], allow: [read, create, update], where: 'site.visible == true' }\n      - { roles: [manager], allow: [read, create, update] }");
+            .replace("- { roles: [writer, manager], allow: [read, create, update] }",
+                "- { roles: [writer], allow: [read, create, update], where: 'site.visible == true' }\n      - { roles: [manager], allow: [read, create, update] }");
         let mut t = workspace(&contract);
         sample(&t);
-        let key = t.sales.clone();
+        let key = writer_key(&t);
         let (code, made) = t.json(&key, "POST", NOTICES, json!({"wording": "works", "message": "Own", "site": "park"}));
         assert_eq!(code, 201, "{made}");
         assert_eq!(made["short"], "Residents");
@@ -202,7 +206,7 @@ fn fill_from_reports_all_unresolved_blanks_and_keeps_required_and_invariants() {
     wording(&t, "broken", "{unknown} {site.name} {site.name} {audience|or:fallback} {fee|lines:2-3}", "{missing}");
     wording(&t, "empty", "", "");
     wording(&t, "forbidden", "Forbidden", "");
-    let key = t.sales.clone();
+    let key = writer_key(&t);
     let data = json!({"wording": "broken", "audience": " "});
     let (code, result) = t.json(&key, "POST", NOTICES, data.clone());
     assert_eq!(code, 422, "{result}");
@@ -229,7 +233,7 @@ fn fill_from_refuses_unreadable_values_and_secrets_without_disclosing_them() {
     wording(&t, "sealed", "{site.secret}", "");
     wording(&t, "via_computed", "{site.indirect}", "");
     wording(&t, "own_computed", "{secret_alias}", "");
-    let key = t.sales.clone();
+    let key = writer_key(&t);
     let admin = t.admin.clone();
     let manager = t.manager.clone();
     let message = "The wording cannot be filled because a record or field it needs is unavailable";
@@ -248,7 +252,7 @@ fn fill_from_refuses_unreadable_values_and_secrets_without_disclosing_them() {
 
 #[test]
 fn fill_from_refuses_blanks_through_a_link_with_a_narrower_read_rule() {
-    let contract = CONTRACT.replace("- { roles: [sales], allow: [read] }", "- { roles: [sales], allow: [read], where: 'visible == true' }");
+    let contract = CONTRACT.replace("- { roles: [writer], allow: [read] }", "- { roles: [writer], allow: [read], where: 'visible == true' }");
     let mut t = workspace(&contract);
     sample(&t);
     let manager = t.manager.clone();
@@ -263,12 +267,92 @@ fn fill_from_refuses_blanks_through_a_link_with_a_narrower_read_rule() {
 }
 
 #[test]
+fn fill_from_shares_only_the_named_link_and_keeps_field_and_writer_access() {
+    let contract = CONTRACT
+        .replace("fill_from: wording.message", "fill_from: { from: wording.message, share: [site] }")
+        .replace("      wording: {", "      other_site: { type: ref, entity: Site }\n      wording: {")
+        .replace("      staff_note:", "      staff_region: { type: ref, entity: Region, read: [manager] }\n      staff_note:")
+        .replace("      indirect:", "      staff_caption: { type: text, expr: 'upper(staff_note)' }\n      indirect:")
+        .replace("- { roles: [writer], allow: [read] }", "- { roles: [writer], allow: [read], where: 'visible == true' }");
+    let mut t = workspace(&contract);
+    sample(&t);
+    for (id, blank) in [
+        ("caption", "site.caption"), ("staff", "site.staff_note"), ("computed", "site.staff_caption"),
+        ("secret", "site.indirect"), ("staff_link", "site.staff_region.name"),
+        ("unshared", "other_site.name"), ("second_hop", "site.region.name"),
+    ] {
+        wording(&t, id, &format!("{{{blank}}}"), "");
+    }
+    let manager = t.manager.clone();
+    let writer = writer_key(&t);
+    let admin = t.admin.clone();
+    let (code, made) = t.json(&manager, "POST", NOTICES, json!({"wording": "caption", "site": "closed"}));
+    assert_eq!(code, 201, "{made}");
+    assert_eq!(made["message"], "PARK {AUDIENCE}");
+    let (_, read) = t.json(&writer, "GET", &format!("{NOTICES}/{}", made["id"].as_str().unwrap()), Value::Null);
+    assert_eq!(read["message"], made["message"]);
+    for (writer, wording) in [
+        (&writer, "caption"), (&manager, "staff"), (&manager, "computed"),
+        (&admin, "secret"), (&manager, "staff_link"), (&manager, "unshared"), (&manager, "second_hop"),
+    ] {
+        let (code, denied) = t.json(writer, "POST", NOTICES, json!({"wording": wording, "site": "closed", "other_site": "closed"}));
+        assert_eq!(code, 403, "{wording}: {denied}");
+        assert_eq!(denied["error"], json!({"code": "not_allowed", "field": "message",
+            "message": "The wording cannot be filled because a record or field it needs is unavailable"}), "{wording}");
+    }
+}
+
+#[test]
+fn fill_from_share_validates_refs_and_preserves_source_and_condition_checks() {
+    let base = changes::parse_and_check(CONTRACT).unwrap();
+    for (share, expected) in [
+        (json!("site"), "must be a non-empty list"), (json!([]), "must be a non-empty list"),
+        (json!([true]), "must contain ref field names"), (json!(["site", "site"]), "names `site` more than once"),
+        (json!(["unknown"]), "`unknown` must be a ref field"), (json!(["audience"]), "`audience` must be a ref field"),
+    ] {
+        let mut contract = base.clone();
+        contract["entities"]["Notice"]["fields"]["message"]["fill_from"] = json!({"from": "wording.message", "share": share});
+        let errors = changes::parse_and_check(&serde_yaml::to_string(&contract).unwrap()).unwrap_err();
+        assert!(errors.iter().any(|e| e.contains("Notice.message.fill_from") && e.contains(expected)), "{errors:?}");
+    }
+    let contract = CONTRACT
+        .replace("fill_from: wording.message", "fill_from: { from: wording.message, when: site.visible, share: [wording, site] }")
+        .replace("      message: { type: text }", "      message: { type: text, read: [manager] }")
+        .replace("- { roles: [writer], allow: [read] }", "- { roles: [writer], allow: [read], where: 'visible == true' }");
+    let errors = changes::parse_and_check(&contract).unwrap_err();
+    for path in ["wording.message", "site.visible"] {
+        assert!(errors.iter().any(|e| e.starts_with("Notice.message.fill_from") && e.contains(&format!("cannot always read `{path}`"))), "{errors:?}");
+    }
+}
+
+#[test]
+fn fill_from_share_appears_in_change_review_and_openapi() {
+    let t = workspace(CONTRACT);
+    let base = &t.s.app.contract;
+    let option = |share| json!({"from": "wording.message", "share": share});
+    let mut one = base.clone();
+    one["entities"]["Notice"]["fields"]["message"]["fill_from"] = option(json!(["site"]));
+    let mut two = one.clone();
+    two["entities"]["Notice"]["fields"]["message"]["fill_from"] = option(json!(["site", "wording"]));
+    for (before, after, links) in [(base, &one, "`site`"), (&one, &two, "`site` and `wording`")] {
+        let report = changes::report(&t.s.app.db, before, after);
+        let sentence = format!("Notice.message now shares values from {links} with everyone who can read it");
+        assert!(report["changes"].as_array().unwrap().contains(&json!({"kind": "access_changed", "text": sentence})), "{report}");
+        assert!(report["impact"].as_array().unwrap().contains(&json!(sentence)), "{report}");
+    }
+    let api = basewright_core::openapi::build(&two, "http://localhost", 1);
+    let input = &api["components"]["schemas"]["NoticeInput"];
+    assert_eq!(input["properties"]["message"]["x-fill-from"], option(json!(["site", "wording"])));
+    assert!(!input["required"].as_array().is_some_and(|fields| fields.contains(&json!("message"))));
+}
+
+#[test]
 fn fill_from_applies_source_and_destination_access_to_the_create() {
-    let contract = CONTRACT.replace("- { roles: [sales, manager], allow: [read, create, update] }", "- { roles: [sales], allow: [read, create, update], where: 'wording.usable == true' }\n      - { roles: [manager], allow: [read, create, update] }")
-        .replace("    create_from:", "    access:\n      - { roles: [sales], allow: [read], where: 'usable == true' }\n      - { roles: [manager], allow: [all] }\n    create_from:");
+    let contract = CONTRACT.replace("- { roles: [writer, manager], allow: [read, create, update] }", "- { roles: [writer], allow: [read, create, update], where: 'wording.usable == true' }\n      - { roles: [manager], allow: [read, create, update] }")
+        .replace("    create_from:", "    access:\n      - { roles: [writer], allow: [read], where: 'usable == true' }\n      - { roles: [manager], allow: [all] }\n    create_from:");
     let mut t = workspace(contract.split_once("\nautomations:").unwrap().0);
     sample(&t);
-    let key = t.sales.clone();
+    let key = writer_key(&t);
     let (code, result) = t.json(&key, "POST", NOTICES, json!({"wording": "works", "site": "park"}));
     assert_eq!(code, 403, "{result}");
     assert_eq!(result["error"]["message"], "The wording cannot be filled because a record or field it needs is unavailable");
@@ -277,7 +361,7 @@ fn fill_from_applies_source_and_destination_access_to_the_create() {
         .replace("short: { type: text }", "short: { type: text, read: [manager] }");
     let mut t = workspace(&contract);
     sample(&t);
-    let key = t.sales.clone();
+    let key = writer_key(&t);
     let (code, result) = t.json(&key, "POST", NOTICES, json!({"wording": "works", "site": "park"}));
     assert_eq!(code, 403, "{result}");
     assert_eq!(result["error"]["field"], "short");
@@ -286,16 +370,16 @@ fn fill_from_applies_source_and_destination_access_to_the_create() {
     let contract = CONTRACT.replace("fill_from: wording.short }", "fill_from: wording.short, write: [manager] }");
     let mut t = workspace(&contract);
     sample(&t);
-    let key = t.sales.clone();
+    let key = writer_key(&t);
     let (code, result) = t.json(&key, "POST", NOTICES, json!({"wording": "works", "site": "park"}));
     assert_eq!(code, 403, "{result}");
     assert_eq!(result["error"]["code"], "field_not_allowed");
     assert_eq!(result["error"]["field"], "short");
 
-    let contract = CONTRACT.replace("- { roles: [sales, manager], allow: [read, create, update] }", "- { roles: [sales], allow: [read, create, update], where: \"message == 'Open'\" }\n      - { roles: [manager], allow: [all] }");
+    let contract = CONTRACT.replace("- { roles: [writer, manager], allow: [read, create, update] }", "- { roles: [writer], allow: [read, create, update], where: \"message == 'Open'\" }\n      - { roles: [manager], allow: [all] }");
     let mut t = workspace(&contract);
     wording(&t, "let_in", "Open", "");
-    let key = t.sales.clone();
+    let key = writer_key(&t);
     let (code, result) = t.json(&key, "POST", NOTICES, json!({"wording": "let_in"}));
     assert_eq!(code, 201, "{result}");
     assert_eq!(result["message"], "Open");
@@ -337,7 +421,7 @@ fn fill_from_does_not_run_during_import() {
     let contract = &t.s.app.contract;
     let report = import::run(db, contract, None, &|_| unreachable!(), line, &import::Options::default()).unwrap();
     assert_eq!(report.created["Notice"], 1);
-    let key = t.sales.clone();
+    let key = writer_key(&t);
     let (_, found) = t.json(&key, "GET", &format!("{NOTICES}/old"), Value::Null);
     assert_eq!(found["message"], "Old {audience}");
     assert!(found["short"].is_null());
@@ -347,7 +431,7 @@ fn fill_from_does_not_run_during_import() {
 fn fill_from_uses_shared_worker_style_write_path_and_postgres_when_configured() {
     let mut t = workspace_on(CONTRACT, |d| std::rc::Rc::new(crate::filestore::LocalDir { dir: d.join("files") }), true);
     sample(&t);
-    let key = t.sales.clone();
+    let key = writer_key(&t);
     let (code, out) = t.json(&key, "POST", NOTICES, json!({"wording": "works", "site": "park"}));
     assert_eq!(code, 201, "{out}");
     assert_eq!(out["short"], "Residents");
@@ -393,4 +477,132 @@ fn fill_from_checks_contract_shape_static_copy_leaks_and_validate_requests() {
     let (code, result) = t.json(&key, "POST", "/api/v1/changes/validate", json!({"contract": bad}));
     assert_eq!(code, 422, "{result}");
     assert!(result.to_string().contains("fill_from"), "{result}");
+}
+
+fn fill_from_later_hops(blank: &str, expected: u16) {
+    let contract = CONTRACT
+        .replace("fill_from: wording.message", "fill_from: { from: wording.message, share: [site] }")
+        .replace("      caption:", "      region_caption: { type: text, expr: 'upper(region.name)' }\n      caption:");
+    let (site, region) = contract.split_once("  Region:").unwrap();
+    let contract = format!("{}  Region:{}", site.replace(
+        "- { roles: [writer], allow: [read] }",
+        "- { roles: [writer], allow: [read], where: 'region.visible == true' }",
+    ), region.replace(
+        "- { roles: [writer], allow: [read] }",
+        "- { roles: [writer], allow: [read], where: 'visible == true' }",
+    ));
+    let mut t = workspace(&contract);
+    sample(&t);
+    wording(&t, "shared", &format!("{{{blank}}}"), "");
+    let manager = t.manager.clone();
+    let writer = writer_key(&t);
+    assert_eq!(t.json(&writer, "GET", "/api/v1/records/Region/closed", Value::Null).0, 404);
+    let (status, result) = t.json(&manager, "POST", NOTICES, json!({"wording": "shared", "site": "border"}));
+    assert_eq!(status, expected, "{result}");
+    if expected == 201 {
+        let path = format!("{NOTICES}/{}", result["id"].as_str().unwrap());
+        assert_eq!(t.json(&writer, "GET", &path, Value::Null).1["message"], "Park {audience}");
+    } else {
+        assert_eq!(result["error"]["code"], "not_allowed");
+    }
+}
+
+#[test]
+fn fill_from_share_refuses_two_hops_even_when_site_access_would_prove_region_access() {
+    fill_from_later_hops("site.region.name", 403);
+}
+
+#[test]
+fn fill_from_share_refuses_computed_field_that_reads_through_a_link() {
+    fill_from_later_hops("site.region_caption", 403);
+}
+
+#[test]
+fn fill_from_share_still_fills_a_single_link() {
+    fill_from_later_hops("site.name", 201);
+}
+
+fn limited_fill_contract(destination_granted: bool) -> Value {
+    let mut contract = changes::parse_and_check(CONTRACT).unwrap();
+    contract["roles"]["subscriber"] = json!({});
+    contract.as_object_mut().unwrap().remove("automations");
+    let mut notice_fields = vec!["site", "wording"];
+    if destination_granted {
+        notice_fields.push("message");
+    }
+    let limited_read = |fields| json!({
+        "roles": ["subscriber"], "allow": ["read"], "fields": fields
+    });
+    let entities = &mut contract["entities"];
+    entities["Notice"]["access"].as_array_mut().unwrap().push(limited_read(notice_fields));
+    entities["Site"]["access"].as_array_mut().unwrap().push(limited_read(vec!["region"]));
+    entities["Wording"]["access"] = json!([
+        {"roles": ["writer", "manager"], "allow": ["read", "create", "update"]},
+        limited_read(vec!["message"])
+    ]);
+    contract
+}
+
+fn limited_fill_through_two_hops(shared: bool) {
+    for destination_granted in [false, true] {
+        let mut contract = limited_fill_contract(destination_granted);
+        if shared {
+            contract["entities"]["Notice"]["fields"]["message"]["fill_from"] =
+                json!({"from": "wording.message", "share": ["site"]});
+        }
+        let mut t = workspace(&serde_yaml::to_string(&contract).unwrap());
+        sample(&t);
+        wording(&t, "region", "{site.region.name}", "");
+        let manager = t.manager.clone();
+        let (status, result) = t.json(&manager, "POST", NOTICES, json!({"wording": "region", "site": "park"}));
+        if destination_granted {
+            assert_eq!(status, 403, "{result}");
+            assert_eq!(result["error"], json!({"code": "not_allowed", "field": "message",
+                "message": "The wording cannot be filled because a record or field it needs is unavailable"}));
+        } else {
+            assert_eq!(status, 201, "{result}");
+            assert_eq!(result["message"], "North");
+        }
+    }
+}
+
+#[test]
+fn fill_from_limited_reader_cannot_receive_an_unshared_second_hop() {
+    limited_fill_through_two_hops(false);
+}
+
+#[test]
+fn fill_from_limited_reader_cannot_receive_a_second_hop_through_a_shared_link() {
+    limited_fill_through_two_hops(true);
+}
+
+#[test]
+fn fill_from_limited_reader_must_be_able_to_read_the_source() {
+    let mut contract = limited_fill_contract(true);
+    contract["entities"]["Wording"]["access"].as_array_mut().unwrap().pop();
+    let errors = changes::parse_and_check(&serde_yaml::to_string(&contract).unwrap()).unwrap_err();
+    assert!(errors.iter().any(|e| e == "Notice.message.fill_from: role `subscriber` can read the filled field but cannot always read `wording.message`"), "{errors:?}");
+}
+
+#[test]
+fn fill_from_limited_reader_needs_a_source_rule_for_every_visible_destination() {
+    let mut contract = limited_fill_contract(true);
+    contract["entities"]["Notice"]["access"][1]["where"] =
+        json!("wording.site == 'park' || audience == 'Public'");
+    let source = &mut contract["entities"]["Wording"]["access"][1];
+    source["where"] = json!("site == 'park'");
+
+    let errors = changes::parse_and_check(&serde_yaml::to_string(&contract).unwrap()).unwrap_err();
+    assert_eq!(errors, [
+        "Notice.message.fill_from: role `subscriber` can read the filled field but cannot always read `wording.message`"
+    ]);
+
+    contract["entities"]["Wording"]["access"][1].as_object_mut().unwrap().remove("where");
+    let mut t = workspace(&serde_yaml::to_string(&contract).unwrap());
+    sample(&t);
+    wording(&t, "public", "Road closed", "");
+    let manager = t.manager.clone();
+    let (status, result) = t.json(&manager, "POST", NOTICES, json!({"wording": "public"}));
+    assert_eq!(status, 201, "{result}");
+    assert_eq!(result["message"], "Road closed");
 }

@@ -745,7 +745,7 @@ fn resend_one(app: &App, entity: &str, edef: &Value, connector: &str, on: &Value
 }
 
 fn mail_label(app: &App, edef: &Value, user: &Actor, rec: &Value) -> Option<String> {
-    crate::labels::template_for(&app.contract, edef, user).and_then(|t| crate::labels::name(&app.db, edef, &t, rec))
+    crate::labels::item_template(&app.contract, edef, user).and_then(|t| crate::labels::item_name(&app.db, &app.contract, edef, user, &t, rec))
         .map(|n| n.chars().take(120).collect())
 }
 
@@ -763,6 +763,10 @@ fn notify(app: &App, row: &Attempt, state: &str, error: Option<&str>) -> Result<
         ("Email send result unknown", "Check the email log before trying to send again.")
     };
     let error = error.map(|e| e.trim().trim_end_matches('.')).filter(|e| !e.is_empty());
+    let error = error.filter(|_| rec.as_ref().is_some_and(|record| {
+        crate::access::field_rules(&app.contract, edef, &user, "read").is_none_or(|grants|
+            grants.allowed(&crate::access::Links::new(&app.db, &app.contract), edef, &user, record).is_none())
+    }));
     let body = match (&rec, error) {
         (Some(rec), Some(error)) => {
             let name = mail_label(app, edef, &user, rec).map(|n| format!("“{}”: ", n)).unwrap_or_default();
@@ -800,13 +804,20 @@ pub(crate) fn list(app: &App, actor: &Actor, entity: &str, query: &str) -> Resul
     let next = (items.len() as i32 > limit).then_some(i64::from(offset) + i64::from(limit));
     // a line shows recipients and mailbox: only for an email record the caller may read
     // (the page may then hold fewer lines than `limit`; `next_offset` still pages the log)
-    let template = crate::labels::template_for(&app.contract, def, actor);
+    let template = crate::labels::item_template(&app.contract, def, actor);
+    let grants = crate::access::field_rules(&app.contract, def, actor, "read");
+    let links = crate::access::Links::new(&app.db, &app.contract);
     let items: Vec<Value> = items.into_iter().take(limit as usize).filter_map(|mut item| {
         let record = get_one(&app.db, entity, text(&item, "record")).ok();
         if !actor.all_data && !record.as_ref().is_some_and(|r| crate::access::can(&app.db, &app.contract, def, actor, "read", r)) {
             return None;
         }
-        item["label"] = json!(template.as_deref().zip(record.as_ref()).and_then(|(t, r)| crate::labels::name(&app.db, def, t, r)));
+        if grants.as_ref().zip(record.as_ref()).is_some_and(|(grants, record)| grants.allowed(&links, def, actor, record).is_some()) {
+            for field in ["mailbox", "recipients", "state", "error", "provider_code"] {
+                item.as_object_mut().unwrap().remove(field);
+            }
+        }
+        item["label"] = json!(template.as_deref().zip(record.as_ref()).and_then(|(t, r)| crate::labels::item_name(&app.db, &app.contract, def, actor, t, r)));
         Some(item)
     }).collect();
     Ok(json!({"items": items, "next_offset": next}))

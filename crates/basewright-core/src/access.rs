@@ -54,7 +54,7 @@ use crate::db::Db;
 use basewright_expr::{Expr, Kind, LINKS_KEY};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 pub const ACTIONS: [&str; 4] = ["read", "create", "update", "delete"];
@@ -163,16 +163,32 @@ pub fn can_with(links: &Links, edef: &Value, actor: &Actor, action: &str, record
         return true;
     }
     let mine = effective(links.contract, &actor.roles);
+    if action == "read" && links.saved_hidden(record).is_some() {
+        return granting(edef, &mine, action).is_none_or(|rules| rules.iter().any(|rule|
+            links.rule_matches(edef, actor, &mine, record, rule)));
+    }
     let plan = links.plan(edef, &mine, action);
-    let Plan::Rules { conditions, needed } = plan.as_ref() else { return true };
+    allows(&plan, links, edef, actor, &mine, record)
+}
+
+fn allows(plan: &Plan, links: &Links, edef: &Value, actor: &Actor, mine: &BTreeSet<String>, record: &Value) -> bool {
+    let Plan::Rules { conditions, needed } = plan else { return true };
     let mut bindings = basewright_engine::bindings(edef, record);
     if let Some(o) = bindings.as_object_mut() {
         // never linked records that a stored or posted record carries itself
         o.remove(LINKS_KEY);
-        o.insert("user".into(), user_value(actor, &mine));
+        o.insert("user".into(), user_value(actor, mine));
     }
     let mut attached = false;
     for (e, linked) in conditions {
+        if links.saved_hidden(record).is_some_and(|hidden| {
+            basewright_expr::paths(e).iter().any(|path| {
+                let field = &path[0];
+                field != "user" && (record.get(field).is_none() || hidden.contains(field))
+            })
+        }) {
+            continue;
+        }
         if *linked && !attached {
             // a linked record that could not be read: no condition that needs one grants
             let Some(found) = links.for_record(record, needed, actor) else { return false };
@@ -207,6 +223,10 @@ fn plan_for(contract: &Value, edef: &Value, mine: &BTreeSet<String>, action: &st
         return Plan::All;
     }
     let wheres: Vec<&str> = rules.iter().filter_map(|r| r.get("where").and_then(|w| w.as_str())).collect();
+    conditional(contract, edef, &wheres)
+}
+
+fn conditional(contract: &Value, edef: &Value, wheres: &[&str]) -> Plan {
     let mut conditions: Vec<(Expr, bool)> = wheres
         .iter()
         .filter_map(|w| basewright_expr::parse(w).ok())
@@ -216,7 +236,7 @@ fn plan_for(contract: &Value, edef: &Value, mine: &BTreeSet<String>, action: &st
         })
         .collect();
     conditions.sort_by_key(|(_, linked)| *linked);
-    Plan::Rules { conditions, needed: needs(contract, edef, wheres.into_iter()) }
+    Plan::Rules { conditions, needed: needs(contract, edef, wheres.iter().copied()) }
 }
 
 /// The records of `items` this person may read, loading what their rules
@@ -268,12 +288,15 @@ pub(crate) type RecordSnapshot = BTreeMap<String, BTreeMap<String, Value>>;
 pub struct Links<'a> {
     db: Option<&'a Db>,
     snapshot: Option<&'a RecordSnapshot>,
+    loader: Option<&'a crate::lookups::Loader<'a>>,
+    saved_read: Option<(&'a Value, &'a BTreeSet<String>)>,
     pub contract: &'a Value,
     /// `None`: no such record.
     cache: RefCell<HashMap<(String, String), Option<Value>>>,
     /// Plans by entity definition (its address: the contract is borrowed for
     /// as long as this lives), action and roles.
     plans: RefCell<HashMap<(usize, String, String), Rc<Plan>>>,
+    rules: RefCell<HashMap<usize, Rc<Plan>>>,
 }
 
 /// How many ids one `IN (...)` query asks for.
@@ -285,18 +308,26 @@ impl<'a> Links<'a> {
     }
 
     fn without_db(contract: &'a Value) -> Self {
-        Self {
-            db: None,
-            snapshot: None,
-            contract,
-            cache: RefCell::new(HashMap::new()),
-            plans: RefCell::new(HashMap::new()),
-        }
+        Links { db: None, snapshot: None, loader: None, saved_read: None, contract, cache: RefCell::new(HashMap::new()), plans: RefCell::new(HashMap::new()), rules: RefCell::new(HashMap::new()) }
     }
 
     /// Resolve rule links against the records of a completed practice run.
     pub(crate) fn from_snapshot(contract: &'a Value, records: &'a RecordSnapshot) -> Self {
         Self { snapshot: Some(records), ..Self::without_db(contract) }
+    }
+
+    pub(crate) fn with_loader(loader: &'a crate::lookups::Loader<'a>) -> Self {
+        Self { loader: Some(loader), ..Self::new(loader.db, loader.contract) }
+    }
+
+    /// Read rules for a deleted record can only use inputs the copy kept.
+    /// Records reached through its links still come from the database.
+    pub(crate) fn with_saved_record(loader: &'a crate::lookups::Loader<'a>, record: &'a Value, hidden: &'a BTreeSet<String>) -> Self {
+        Self { saved_read: Some((record, hidden)), ..Self::with_loader(loader) }
+    }
+
+    fn saved_hidden(&self, record: &Value) -> Option<&BTreeSet<String>> {
+        self.saved_read.filter(|(saved, _)| std::ptr::eq(*saved, record)).map(|(_, hidden)| hidden)
     }
 
     /// Links that read no database: every linked record is missing unless
@@ -317,6 +348,23 @@ impl<'a> Links<'a> {
         p
     }
 
+    fn rule_plan(&self, edef: &Value, rule: &Value, src: &str) -> Rc<Plan> {
+        let key = rule as *const Value as usize;
+        if let Some(plan) = self.rules.borrow().get(&key) {
+            return plan.clone();
+        }
+        let plan = Rc::new(conditional(self.contract, edef, &[src]));
+        self.rules.borrow_mut().insert(key, plan.clone());
+        plan
+    }
+
+    fn rule_matches(&self, edef: &Value, actor: &Actor, roles: &BTreeSet<String>, record: &Value, rule: &Value) -> bool {
+        rule.get("where").is_none_or(|w| w.as_str().is_some_and(|src| {
+            let plan = self.rule_plan(edef, rule, src);
+            allows(&plan, self, edef, actor, roles, record)
+        }))
+    }
+
     /// Takes this record of `ent` as stored (tests only).
     #[cfg(test)]
     pub fn know(&self, ent: &str, rec: Value) {
@@ -334,9 +382,22 @@ impl<'a> Links<'a> {
         let plan = self.plan(edef, &effective(self.contract, &actor.roles), action);
         // every record, or no condition that reads through a link: nothing to read
         let Plan::Rules { conditions, needed } = plan.as_ref() else { return };
-        if !conditions.iter().any(|(_, linked)| *linked) {
-            return;
+        if conditions.iter().any(|(_, linked)| *linked) {
+            self.prefetch_needed(needed, records);
         }
+    }
+
+    pub(crate) fn prefetch_field_rules(&self, edef: &Value, grants: &FieldRules, records: &[Value]) {
+        for rule in &grants.rules {
+            if let Some(src) = rule["where"].as_str() {
+                if let Plan::Rules { needed, .. } = self.rule_plan(edef, rule, src).as_ref() {
+                    self.prefetch_needed(needed, records);
+                }
+            }
+        }
+    }
+
+    fn prefetch_needed(&self, needed: &[(Vec<String>, String)], records: &[Value]) {
         // the ids found at each path, a link at a time
         let mut at: HashMap<Vec<String>, BTreeSet<String>> = HashMap::new();
         for (pre, target) in needed {
@@ -351,9 +412,10 @@ impl<'a> Links<'a> {
             } else {
                 let parent = &pre[..pre.len() - 1];
                 let Some((_, pent)) = needed.iter().find(|(p, _)| p.as_slice() == parent) else { continue };
-                let cache = self.cache.borrow();
                 for pid in at.get(parent).into_iter().flatten() {
-                    if let Some(Some(rec)) = cache.get(&(pent.clone(), pid.clone())) {
+                    let rec = self.loader.and_then(|loader| loader.known_record(pent, pid))
+                        .or_else(|| self.cache.borrow().get(&(pent.clone(), pid.clone())).cloned());
+                    if let Some(Some(rec)) = rec {
                         if let Some(id) = rec.get(seg).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
                             ids.insert(id.to_string());
                         }
@@ -368,11 +430,12 @@ impl<'a> Links<'a> {
     /// Reads the records of `ent` with these ids that are not read yet. A
     /// read that fails leaves them unknown, so a check needing one denies
     /// (never "no such record", which a `!=` rule would take as a yes).
-    fn load(&self, ent: &str, ids: &BTreeSet<String>) {
+    pub(crate) fn load(&self, ent: &str, ids: &BTreeSet<String>) {
         let Some(db) = self.db else { return };
         let missing: Vec<String> = {
             let cache = self.cache.borrow();
-            ids.iter().filter(|i| !cache.contains_key(&(ent.to_string(), (*i).clone()))).cloned().collect()
+            ids.iter().filter(|i| !cache.contains_key(&(ent.to_string(), (*i).clone()))
+                && self.loader.is_none_or(|loader| loader.known_record(ent, i).is_none())).cloned().collect()
         };
         for chunk in missing.chunks(CHUNK) {
             let Ok(found) = read_ids(db, ent, chunk) else { continue };
@@ -390,7 +453,10 @@ impl<'a> Links<'a> {
 
     /// Record `id` of `ent` as stored (`None`: no such record), read once;
     /// `Err` when it could not be read.
-    fn get(&self, ent: &str, id: &str) -> Result<Option<Value>, ()> {
+    pub(crate) fn get(&self, ent: &str, id: &str) -> Result<Option<Value>, ()> {
+        if let Some(record) = self.loader.and_then(|loader| loader.known_record(ent, id)) {
+            return Ok(record);
+        }
         if let Some(snapshot) = self.snapshot {
             return Ok(snapshot.get(ent).and_then(|rows| rows.get(id)).cloned());
         }
@@ -405,6 +471,14 @@ impl<'a> Links<'a> {
             None if self.db.is_none() => Ok(None),
             None => Err(()),
         }
+    }
+
+    /// A projected row can lack either an unwritten value or a hidden field.
+    /// Fetch the raw rows in a batch only when we need to tell those apart.
+    pub(crate) fn prefetch_projection(&self, ent: &str, rows: &[Value], paths: &[Vec<String>]) {
+        let ids = rows.iter().filter(|row| paths.iter().any(|p| !projection_has(row, p)))
+            .filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
+        self.load(ent, &ids);
     }
 
     /// The linked records `needed` for one record, keyed by the path to each
@@ -480,11 +554,296 @@ pub fn hidden(contract: &Value, edef: &Value, actor: &Actor) -> BTreeSet<String>
     hidden_at(contract, edef, actor, 0, &mut Memo::default())
 }
 
+fn field_is_listed(rule: &Value, field: &str) -> bool {
+    names(rule.get("fields")).contains(&field)
+}
+
+pub(crate) fn rule_grants_field(rule: &Value, field: &str) -> bool {
+    rule.get("fields").is_none() || crate::META.contains(&field)
+        || field_is_listed(rule, field)
+}
+
+/// The field grants that can apply to this actor and action. Keep one per
+/// operation, and use the original record when testing its conditions.
+pub(crate) struct FieldRules<'a> {
+    rules: Vec<&'a Value>,
+    roles: BTreeSet<String>,
+}
+
+pub(crate) fn field_rules<'a>(contract: &Value, edef: &'a Value, actor: &Actor, action: &str) -> Option<FieldRules<'a>> {
+    if actor.all_data
+        || !edef["access"].as_array().is_some_and(|rules| rules.iter().any(|r| r.get("fields").is_some()))
+    {
+        return None;
+    }
+    let roles = effective(contract, &actor.roles);
+    let rules = granting(edef, &roles, action).unwrap_or_default();
+    if !rules.iter().any(|r| r.get("fields").is_some()) {
+        return None;
+    }
+    Some(FieldRules { rules, roles })
+}
+
+impl FieldRules<'_> {
+    /// None means a matching rule grants every field.
+    pub(crate) fn allowed(&self, links: &Links, edef: &Value, actor: &Actor, record: &Value) -> Option<BTreeSet<String>> {
+        let mut fields = BTreeSet::new();
+        for rule in &self.rules {
+            if links.rule_matches(edef, actor, &self.roles, record, rule) {
+                let listed = rule.get("fields")?;
+                fields.extend(names(Some(listed)).into_iter().map(String::from));
+            }
+        }
+        fields.extend(crate::META.into_iter().map(String::from));
+        Some(fields)
+    }
+
+    pub(crate) fn project(&self, links: &Links, edef: &Value, actor: &Actor, record: &mut Value) {
+        if let Some(fields) = self.allowed(links, edef, actor, record) {
+            retain_fields(record, &fields);
+        }
+    }
+}
+
+pub(crate) fn may_write_field(contract: &Value, edef: &Value, actor: &Actor, action: &str, field: &str) -> bool {
+    field_rules(contract, edef, actor, action)
+        .is_none_or(|rules| rules.rules.iter().any(|rule| rule_grants_field(rule, field)))
+}
+
+/// Fields that require a record-level test before they can be used.
+pub(crate) fn conditional_fields(contract: &Value, edef: &Value, actor: &Actor) -> BTreeSet<String> {
+    let Some(grants) = field_rules(contract, edef, actor, "read") else { return BTreeSet::new() };
+    ["fields", "computed"].into_iter().flat_map(|part| edef[part].as_object().into_iter().flat_map(|defs| defs.keys()))
+        .filter(|field| grants.rules.iter().any(|r| !rule_grants_field(r, field))
+            && !grants.rules.iter().any(|r| r.get("where").is_none() && rule_grants_field(r, field)))
+        .cloned().collect()
+}
+
+pub(crate) fn retain_fields(record: &mut Value, fields: &BTreeSet<String>) {
+    if let Some(map) = record.as_object_mut() {
+        map.retain(|field, _| field == "id" || fields.contains(field));
+    }
+}
+
+/// Field visibility on a record whose read access has already been checked.
+pub(crate) fn field_visible(links: &Links, edef: &Value, actor: &Actor, record: &Value, field: &str) -> bool {
+    let path = [field.to_string()];
+    if !has_field_grants(links.contract, actor) {
+        return !hidden(links.contract, edef, actor).contains(field);
+    }
+    record_path_visible(links, edef, actor, record, &path, 0, false)
+}
+
+/// Whether any record could supply this field. Computed dependencies are
+/// checked separately against the concrete inputs that supply their values.
+pub(crate) fn possible_hidden(contract: &Value, edef: &Value, actor: &Actor) -> BTreeSet<String> {
+    if !has_field_grants(contract, actor) {
+        return hidden(contract, edef, actor);
+    }
+    hidden_at(contract, edef, actor, 0, &mut Memo { possible: true, ..Memo::default() })
+}
+
+/// Whether evaluating this path can use a limited read rule, including the
+/// inputs of computed fields and rollups.
+pub(crate) fn path_has_field_grants(contract: &Value, edef: &Value, actor: &Actor, path: &[String]) -> bool {
+    if actor.all_data { return false; }
+    let mut pending = vec![(edef, path.to_vec())];
+    let mut seen = HashSet::new();
+    while let Some((def, path)) = pending.pop() {
+        let Some((field, rest)) = path.split_first() else { continue };
+        if matches!(field.as_str(), "user" | "null" | "true" | "false")
+            || !seen.insert((def as *const Value, path.clone())) { continue; }
+        if field_rules(contract, def, actor, "read").is_some() { return true; }
+        if !rest.is_empty() {
+            if let Some(target) = crate::lookups::ref_target(def, field) {
+                pending.push((&contract["entities"][target], rest.to_vec()));
+            }
+            continue;
+        }
+        let computed = &def["computed"][field];
+        if let Some(Ok(expr)) = computed["expr"].as_str().map(basewright_expr::parse) {
+            pending.extend(basewright_expr::paths(&expr).into_iter().map(|path| (def, path)));
+        }
+        if let Some(child) = computed["rollup"]["entity"].as_str() {
+            let child = &contract["entities"][child];
+            // The link itself can be restricted even for a count with no inputs.
+            if field_rules(contract, child, actor, "read").is_some() { return true; }
+            for key in ["field", "by"] {
+                if let Some(field) = computed["rollup"][key].as_str() {
+                    pending.push((child, vec![field.to_owned()]));
+                }
+            }
+            if let Some(Ok(expr)) = computed["rollup"]["where"].as_str().map(basewright_expr::parse) {
+                pending.extend(basewright_expr::paths(&expr).into_iter().map(|path| (child, path)));
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn has_field_grants(contract: &Value, actor: &Actor) -> bool {
+    if actor.all_data { return false; }
+    let roles = effective(contract, &actor.roles);
+    contract["entities"].as_object().into_iter().flat_map(|entities| entities.values())
+        .flat_map(|def| def["access"].as_array().into_iter().flatten())
+        .any(|rule| rule.get("fields").is_some() && holds(&roles, &names(rule.get("roles"))))
+}
+
+pub(crate) fn discovery_hidden(contract: &Value, edef: &Value, actor: &Actor) -> BTreeSet<String> {
+    let mut hidden = hidden_paths(contract, edef, actor);
+    let mut memo = Memo { possible: true, ..Memo::default() };
+    hidden.retain(|name| {
+        let path: Vec<_> = name.split('.').map(str::to_owned).collect();
+        !path_has_field_grants(contract, edef, actor, &path)
+            || lookup_hidden_at(contract, edef, actor, &path, 0, &mut memo)
+    });
+    hidden
+}
+
+pub(crate) fn discovery_lookup_hidden(contract: &Value, edef: &Value, actor: &Actor, path: &[String]) -> bool {
+    let mut memo = Memo { possible: path_has_field_grants(contract, edef, actor, path), ..Memo::default() };
+    lookup_hidden_at(contract, edef, actor, path, 0, &mut memo)
+}
+
+/// Authorize each hop on the record that supplies its value.
+pub(crate) fn path_visible(links: &Links, edef: &Value, actor: &Actor, record: &Value, path: &[String]) -> bool {
+    if path.first().is_some_and(|field| matches!(field.as_str(), "user" | "null" | "true" | "false")) {
+        return true;
+    }
+    if !has_field_grants(links.contract, actor) {
+        return !lookup_hidden(links.contract, edef, actor, path);
+    }
+    record_path_visible(links, edef, actor, record, path, 0, false)
+}
+
+fn projection_has(row: &Value, path: &[String]) -> bool {
+    matches!(path, [field] if row.get(field).is_some())
+}
+
+pub(crate) fn projected_path_visible(links: &Links, ent: &str, edef: &Value, actor: &Actor, row: &Value, path: &[String]) -> bool {
+    projection_has(row, path) || row["id"].as_str().and_then(|id| links.get(ent, id).ok().flatten())
+        .is_some_and(|raw| path_visible(links, edef, actor, &raw, path))
+}
+
+pub(crate) fn expression_visible(links: &Links, edef: &Value, actor: &Actor, record: &Value, src: &str) -> bool {
+    basewright_expr::parse(src).is_ok_and(|expr| basewright_expr::paths(&expr).iter().all(|path|
+        path_visible(links, edef, actor, record, path)))
+}
+
+fn record_path_visible(links: &Links, edef: &Value, actor: &Actor, record: &Value, path: &[String], depth: usize, include_secrets: bool) -> bool {
+    let Some((field, rest)) = path.split_first() else { return false };
+    if (actor.all_data && !include_secrets) || matches!(field.as_str(), "user" | "null" | "true" | "false") {
+        return true;
+    }
+    if depth > 32 { return false; }
+    let contract = links.contract;
+    if edef["fields"].get(field).or_else(|| edef["computed"].get(field))
+        .is_some_and(|def| (include_secrets && secret(def)) || field_blocked(contract, def, actor, "read"))
+        || field_rules(contract, edef, actor, "read")
+            .and_then(|rules| rules.allowed(links, edef, actor, record))
+            .is_some_and(|fields| !fields.contains(field))
+    {
+        return false;
+    }
+    if !rest.is_empty() {
+        let Some(target) = crate::lookups::ref_target(edef, field) else { return true };
+        let target_def = &contract["entities"][target];
+        let Some(id) = record[field].as_str().filter(|id| !id.is_empty()) else {
+            // With an empty link there is no row that supplies a value.
+            return empty_path_visible(contract, target_def, actor, rest, include_secrets);
+        };
+        let Ok(Some(linked)) = links.get(target, id) else { return false };
+        return can_with(links, target_def, actor, "read", &linked)
+            && record_path_visible(links, target_def, actor, &linked, rest, depth + 1, include_secrets);
+    }
+    let def = &edef["computed"][field];
+    if let Some(src) = def["expr"].as_str() {
+        return basewright_expr::parse(src).is_ok_and(|expr| basewright_expr::paths(&expr).iter().all(|path|
+            record_path_visible(links, edef, actor, record, path, depth + 1, include_secrets)));
+    }
+    let Some(rollup) = def.get("rollup") else { return true };
+    let fallback = || !hidden_at(contract, edef, actor, 0, &mut Memo { include_secrets, ..Memo::default() }).contains(field);
+    let stored = crate::stored_rollups::is_stored(def);
+    if stored && !path_has_field_grants(contract, edef, actor, path) {
+        return fallback();
+    }
+    let (Some(id), Some(db)) = (record["id"].as_str(), links.db) else { return fallback() };
+    let child = rollup["entity"].as_str().unwrap_or("");
+    let via = rollup["via"].as_str().unwrap_or("");
+    let child_def = &contract["entities"][child];
+    let own_loader;
+    let loader = if let Some(loader) = links.loader { loader } else {
+        own_loader = crate::lookups::Loader::new(db, contract);
+        &own_loader
+    };
+    let Some(children) = loader.children_checked(child, via, id, stored) else { return false };
+    if children.is_empty() {
+        return fallback();
+    }
+    let mut inputs: Vec<Vec<String>> = ["field", "by"].into_iter()
+        .filter_map(|key| rollup[key].as_str().filter(|f| !f.is_empty()).map(|f| vec![f.into()])).collect();
+    if field_rules(contract, child_def, actor, "read").is_some() {
+        inputs.push(vec![via.into()]);
+    }
+    if let Some(src) = rollup["where"].as_str() {
+        let Ok(expr) = basewright_expr::parse(src) else { return false };
+        inputs.extend(basewright_expr::paths(&expr));
+    }
+    links.load(child, &children.iter().map(|(id, _)| id.clone()).collect());
+    children.iter().all(|(id, _)| links.get(child, id).ok().flatten().is_some_and(|row|
+        can_with(links, child_def, actor, "read", &row) && inputs.iter().all(|path|
+            record_path_visible(links, child_def, actor, &row, path, depth + 1, include_secrets))))
+}
+
+fn empty_path_visible(contract: &Value, def: &Value, actor: &Actor, path: &[String], include_secrets: bool) -> bool {
+    let Some((field, rest)) = path.split_first() else { return false };
+    !hidden_at(contract, def, actor, 0, &mut Memo { possible: true, include_secrets, ..Memo::default() }).contains(field)
+        && (rest.is_empty() || crate::lookups::ref_target(def, field).is_none_or(|target|
+            empty_path_visible(contract, &contract["entities"][target], actor, rest, include_secrets)))
+}
+
+/// The fields to omit from this record's projection.
+pub(crate) fn record_hidden(links: &Links, edef: &Value, actor: &Actor, record: &Value) -> BTreeSet<String> {
+    let mut out = hidden(links.contract, edef, actor);
+    if !has_field_grants(links.contract, actor) {
+        return out;
+    }
+    if let Some(allowed) = field_rules(links.contract, edef, actor, "read")
+        .and_then(|rules| rules.allowed(links, edef, actor, record)) {
+        out.extend(edef["fields"].as_object().into_iter().flatten()
+            .filter(|(field, _)| !allowed.contains(*field)).map(|(field, _)| field.clone()));
+    }
+    for field in edef["computed"].as_object().into_iter().flat_map(|fields| fields.keys()) {
+        if field_visible(links, edef, actor, record, field) {
+            out.remove(field);
+        } else {
+            out.insert(field.clone());
+        }
+    }
+    out
+}
+
+/// Apply record-level field rules to a row that has already passed read access.
+pub(crate) fn project_fields(links: &Links, edef: &Value, actor: &Actor, record: &mut Value) {
+    if let Some(rules) = field_rules(links.contract, edef, actor, "read") {
+        rules.project(links, edef, actor, record);
+    }
+}
+
+pub(crate) fn fill_field_visible(links: &Links, edef: &Value, actor: &Actor, record: &Value, field: &str) -> bool {
+    let path = [field.to_string()];
+    if !path_has_field_grants(links.contract, edef, actor, &path) {
+        return fill_readable(links.contract, edef, actor, field);
+    }
+    record_path_visible(links, edef, actor, record, &path, 0, true)
+}
+
 /// A copy into stored wording must never include `read: []`, even for an
 /// all-data caller, including through a computed field or rollup.
 pub(crate) fn fill_readable(contract: &Value, edef: &Value, actor: &Actor, field: &str) -> bool {
     if let Some(def) = edef.get("fields").and_then(|f| f.get(field)) {
-        return !secret(def) && !field_blocked(contract, def, actor, "read");
+        return !secret(def) && !field_blocked(contract, def, actor, "read")
+            && field_rules(contract, edef, actor, "read").is_none_or(|g| g.rules.iter().any(|r| rule_grants_field(r, field)));
     }
     let mut memo = Memo { include_secrets: true, ..Memo::default() };
     !hidden_at(contract, edef, actor, 0, &mut memo).contains(field)
@@ -506,6 +865,7 @@ fn secret(def: &Value) -> bool {
 struct Memo {
     found: HashMap<(usize, usize), (BTreeSet<String>, BTreeSet<String>)>,
     include_secrets: bool,
+    possible: bool,
 }
 
 impl Memo {
@@ -518,6 +878,13 @@ impl Memo {
 /// whose value this person may not see. For `expr_reveals`: an invariant,
 /// guard or explanation that reads one is not shown to them.
 pub fn hidden_paths(contract: &Value, edef: &Value, actor: &Actor) -> BTreeSet<String> {
+    let mut hidden = blocked_paths(contract, edef, actor);
+    hidden.extend(conditional_fields(contract, edef, actor));
+    hidden
+}
+
+/// Static exclusions for callers that project fields before examining values.
+pub(crate) fn blocked_paths(contract: &Value, edef: &Value, actor: &Actor) -> BTreeSet<String> {
     hidden_with_paths(contract, edef, actor, 0, &mut Memo::default()).1
 }
 
@@ -530,11 +897,39 @@ pub fn lookup_hidden(contract: &Value, edef: &Value, actor: &Actor, path: &[Stri
 }
 
 fn lookup_hidden_at(contract: &Value, edef: &Value, actor: &Actor, path: &[String], depth: usize, memo: &mut Memo) -> bool {
+    lookup_hidden_from(contract, edef, actor, path, depth, memo, LookupOrigin::Record)
+}
+
+enum LookupOrigin<'a> {
+    Record,
+    Shown(&'a str),
+    Find,
+    SharedFill(&'a str),
+}
+
+fn lookup_hidden_from(contract: &Value, edef: &Value, actor: &Actor, path: &[String], depth: usize, memo: &mut Memo, origin: LookupOrigin<'_>) -> bool {
     if actor.all_data && !memo.include_secrets {
         return false;
     }
+    let shown = match origin {
+        LookupOrigin::Shown(field) | LookupOrigin::SharedFill(field) => Some(field),
+        _ => None,
+    };
     let mut def = edef;
     for (i, seg) in path.iter().enumerate() {
+        if let Some(grants) = field_rules(contract, def, actor, "read")
+            .filter(|_| seg != "id" && (memo.possible || i == 0)) {
+            let want: Vec<_> = grants.rules.iter().copied().filter(|r| rule_grants_field(r, seg)).collect();
+            if want.is_empty() { return true; }
+            let source_of_find = i == 0 && matches!(origin, LookupOrigin::Find);
+            if !memo.possible && !source_of_find && want.len() != grants.rules.len() && !want.iter().any(|r| r.get("where").is_none()) {
+                let same_record = shown.is_some_and(|field| {
+                    let have: Vec<_> = grants.rules.iter().copied().filter(|r| rule_grants_field(r, field)).collect();
+                    implied(&have, None, &want, None, &[])
+                });
+                if !same_record { return true; }
+            }
+        }
         if i == path.len() - 1 {
             if let Some(f) = def.get("fields").and_then(|f| f.get(seg)) {
                 return memo.field_hidden(contract, f, actor);
@@ -550,7 +945,17 @@ fn lookup_hidden_at(contract: &Value, edef: &Value, actor: &Actor, path: &[Strin
             return true;
         }
         let Some(next) = crate::lookups::ref_target(def, seg).and_then(|t| contract.get("entities").and_then(|e| e.get(t))) else { return true };
-        if !actor.all_data && !reaches(contract, def, seg, next, actor) {
+        let next_field = path.get(i + 1).map(String::as_str);
+        // Sharing the first linked record leaves any field-specific grant in force.
+        let shared = i == 0 && matches!(origin, LookupOrigin::SharedFill(_))
+            && field_rules(contract, next, actor, "read").is_none_or(|grants| {
+                grants.rules.iter().all(|rule| next_field.is_none_or(|f| rule_grants_field(rule, f)))
+            });
+        if !shared && !actor.all_data && if memo.possible {
+            !may_ever(contract, next, actor, "read")
+        } else {
+            !reaches_field(contract, def, seg, next, actor, next_field, if i == 0 { shown } else { Some(seg) })
+        } {
             return true;
         }
         def = next;
@@ -563,7 +968,43 @@ fn lookup_hidden_at(contract: &Value, edef: &Value, actor: &Actor, path: &[Strin
 /// `field` of `edef` but not the value `path` reads through a link, described
 /// for a message. `None` when everyone who can read the field can read it.
 pub fn lookup_leak(contract: &Value, edef: &Value, field: &str, path: &[String]) -> Option<String> {
-    leak_for(contract, edef, field, |actor| lookup_hidden(contract, edef, actor, path))
+    leak_for(contract, edef, field, |actor|
+        lookup_hidden_from(contract, edef, actor, path, 0, &mut Memo::default(), LookupOrigin::Shown(field)))
+}
+
+/// A wording blank on a shared record may waive just that record's read rule.
+pub(crate) fn shared_fill_leak(contract: &Value, edef: &Value, field: &str, path: &[String]) -> Option<String> {
+    let [link, name] = path else { return lookup_leak(contract, edef, field, path) };
+    let target = crate::lookups::ref_target(edef, link).and_then(|entity| contract["entities"].get(entity));
+    if let Some(target) = target {
+        let mut pending = vec![name.clone()];
+        let mut seen = HashSet::new();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) { continue; }
+            let def = &target["computed"][&name];
+            if def.get("rollup").is_some() {
+                if let Some(who) = lookup_leak(contract, edef, field, &[link.clone(), name]) {
+                    return Some(who);
+                }
+            } else if let Some(Ok(expr)) = def["expr"].as_str().map(basewright_expr::parse) {
+                for mut dependency in basewright_expr::paths(&expr) {
+                    if dependency.len() == 1 {
+                        pending.append(&mut dependency);
+                    } else {
+                        dependency.insert(0, link.clone());
+                        if let Some(who) = lookup_leak(contract, edef, field, &dependency) {
+                            return Some(who);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let blocked = |actor: &Actor| {
+        let mut memo = Memo { include_secrets: true, ..Memo::default() };
+        lookup_hidden_from(contract, edef, actor, path, 0, &mut memo, LookupOrigin::SharedFill(field))
+    };
+    leak_for(contract, edef, field, blocked)
 }
 
 /// `lookup_leak` for a value copied from another record: `path` is read from
@@ -571,7 +1012,7 @@ pub fn lookup_leak(contract: &Value, edef: &Value, field: &str, path: &[String])
 /// `field` of `edef`. Someone who can read that field but not every record of
 /// `source`, or not the value on the path, would learn it.
 pub fn copy_leak(contract: &Value, edef: &Value, field: &str, source: &Value, path: &[String]) -> Option<String> {
-    leak_for(contract, edef, field, |actor| !reads_all(contract, source, actor) || lookup_hidden(contract, source, actor, path))
+    leak_for(contract, edef, field, |actor| !reads_all(contract, source, actor, path.first().map(String::as_str)) || lookup_hidden(contract, source, actor, path))
 }
 
 /// A move reads its own record in the destination state. A read rule for
@@ -586,9 +1027,9 @@ pub(crate) fn move_copy_leak(contract: &Value, edef: &Value, field: &str, source
     };
     leak_for(contract, edef, field, |actor| {
         let reads_state = granting(source, &effective(contract, &actor.roles), "read")
-            .is_some_and(|rules| rules.iter().any(matches_state));
+            .is_some_and(|rules| rules.iter().filter(|rule| path.first().is_none_or(|f| rule_grants_field(rule, f))).any(matches_state));
         let reads_link = link.is_some_and(|l| reaches(contract, edef, l, source, actor));
-        !(reads_all(contract, source, actor) || reads_state || reads_link) || lookup_hidden(contract, source, actor, path)
+        !(reads_all(contract, source, actor, path.first().map(String::as_str)) || reads_state || reads_link) || lookup_hidden(contract, source, actor, path)
     })
 }
 
@@ -608,7 +1049,8 @@ pub(crate) fn copy_leak_message(at: &str, path: &str, source: &str, target: &str
 /// is decided by a value the written record holds, not by a link they follow.
 pub fn find_leak(contract: &Value, edef: &Value, field: &str, source: &Value, path: &[String]) -> Option<String> {
     let id = path.len() == 1 && path[0] == "id";
-    leak_for(contract, edef, field, |actor| !may_ever(contract, source, actor, "read") || (!id && lookup_hidden(contract, source, actor, path)))
+    leak_for(contract, edef, field, |actor| !may_ever(contract, source, actor, "read") || (!id
+        && lookup_hidden_from(contract, source, actor, path, 0, &mut Memo::default(), LookupOrigin::Find)))
 }
 
 /// A copy along a known link, either on the source or on the destination.
@@ -641,7 +1083,15 @@ fn leak_for(contract: &Value, edef: &Value, field: &str, blocked: impl Fn(&Actor
     for set in sets {
         let actor = Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: crate::auth::Scope::Use, roles: set.clone(), all_data: false };
         // reading the record, or the reply to creating or changing it
-        if !["read", "create", "update"].iter().any(|a| may_ever(contract, edef, &actor, a)) || hidden(contract, edef, &actor).contains(field) {
+        let mine = effective(contract, &actor.roles);
+        let may_show = if let Some(grants) = field_rules(contract, edef, &actor, "read") {
+            grants.rules.iter().any(|r| rule_grants_field(r, field))
+        } else {
+            ["read", "create", "update"].iter().any(|a| {
+                granting(edef, &mine, a).is_none_or(|rules| rules.iter().any(|r| r.get("fields").is_none()))
+            })
+        };
+        if !may_show || hidden(contract, edef, &actor).contains(field) {
             continue;
         }
         if blocked(&actor) {
@@ -655,9 +1105,11 @@ fn leak_for(contract: &Value, edef: &Value, field: &str, blocked: impl Fn(&Actor
     None
 }
 
-/// Can this person read every record of the entity, whatever it holds?
-fn reads_all(contract: &Value, edef: &Value, actor: &Actor) -> bool {
-    granting(edef, &effective(contract, &actor.roles), "read").map(|r| r.iter().any(|rule| rule.get("where").is_none())).unwrap_or(true)
+/// Does every record grant read access, optionally to a specific field?
+fn reads_all(contract: &Value, edef: &Value, actor: &Actor, field: Option<&str>) -> bool {
+    granting(edef, &effective(contract, &actor.roles), "read").is_none_or(|rules|
+        rules.iter().any(|rule| rule.get("where").is_none()
+            && field.is_none_or(|field| rule_grants_field(rule, field))))
 }
 
 /// The rules under which this person gets a record of the entity shown to
@@ -680,17 +1132,22 @@ fn holding<'a>(edef: &'a Value, mine: &BTreeSet<String>) -> Option<Vec<&'a Value
 /// `to`, or when each condition that lets them read `from` is, seen through
 /// the link, a condition that lets them read `to` (see `implied`).
 fn reaches(contract: &Value, from: &Value, seg: &str, to: &Value, actor: &Actor) -> bool {
+    reaches_field(contract, from, seg, to, actor, None, None)
+}
+
+fn reaches_field(contract: &Value, from: &Value, seg: &str, to: &Value, actor: &Actor, field: Option<&str>, shown: Option<&str>) -> bool {
     if mailbox_scoped(to, actor) {
         return false;
     }
-    if reads_all(contract, to, actor) {
-        return true;
-    }
     let mine = effective(contract, &actor.roles);
-    match (holding(from, &mine), granting(to, &mine, "read")) {
-        (Some(a), Some(b)) => implied(&a, None, &b, Some(seg), &agreements(contract, from)),
-        _ => false,
-    }
+    let Some(mut want) = granting(to, &mine, "read") else { return true };
+    want.retain(|r| field.is_none_or(|f| rule_grants_field(r, f)));
+    if want.iter().any(|r| r.get("where").is_none()) { return true; }
+    let have = match (shown, field_rules(contract, from, actor, "read")) {
+        (Some(f), Some(grants)) => Some(grants.rules.into_iter().filter(|r| rule_grants_field(r, f)).collect()),
+        _ => holding(from, &mine),
+    };
+    have.is_some_and(|have| implied(&have, None, &want, Some(seg), &agreements(contract, from)))
 }
 
 /// Whenever this person can read a record of `parent`, can they read every
@@ -699,12 +1156,16 @@ fn reaches_children(contract: &Value, parent: &Value, via: &str, child: &Value, 
     if mailbox_scoped(child, actor) {
         return false;
     }
-    if reads_all(contract, child, actor) {
+    let needs_via = field_rules(contract, child, actor, "read").is_some();
+    if reads_all(contract, child, actor, needs_via.then_some(via)) {
         return true;
     }
     let mine = effective(contract, &actor.roles);
     match (holding(parent, &mine), granting(child, &mine, "read")) {
-        (Some(a), Some(b)) => implied(&a, Some(via), &b, None, &agreements(contract, child)),
+        (Some(a), Some(mut b)) => {
+            if needs_via { b.retain(|r| rule_grants_field(r, via)); }
+            implied(&a, Some(via), &b, None, &agreements(contract, child))
+        },
         _ => false,
     }
 }
@@ -814,7 +1275,9 @@ fn rollup_reveals(contract: &Value, parent: &Value, rollup: &Value, actor: &Acto
     let Some(cdef) = contract.get("entities").and_then(|e| e.get(child)) else { return false };
     let via = rollup.get("via").and_then(|v| v.as_str()).unwrap_or("");
     // rollups of rollups: past a sane depth, assume the worst
-    if depth > 8 || (!actor.all_data && !reaches_children(contract, parent, via, cdef, actor)) {
+    if depth > 8 || (!actor.all_data && if memo.possible {
+        !may_ever(contract, cdef, actor, "read")
+    } else { !reaches_children(contract, parent, via, cdef, actor) }) {
         return true;
     }
     let (hidden, blocked) = hidden_with_paths(contract, cdef, actor, depth + 1, memo);
@@ -830,7 +1293,12 @@ fn rollup_reveals(contract: &Value, parent: &Value, rollup: &Value, actor: &Acto
         .unwrap_or(false);
     // the field it totals or picks, and for `latest`/`earliest` the field that
     // orders the children (which one is picked tells how they compare)
-    filter_reveals || ["field", "by"].iter().any(|k| rollup.get(*k).and_then(|f| f.as_str()).filter(|f| !f.is_empty()).is_some_and(|f| hidden.contains(f)))
+    let conditional = if memo.possible { BTreeSet::new() } else { conditional_fields(contract, cdef, actor) };
+    filter_reveals
+        || (field_rules(contract, cdef, actor, "read").is_some()
+            && (hidden.contains(via) || conditional.contains(via)))
+        || rollup["where"].as_str().is_some_and(|w| expr_reveals(w, &conditional))
+        || ["field", "by"].iter().any(|k| rollup.get(*k).and_then(|f| f.as_str()).filter(|f| !f.is_empty()).is_some_and(|f| hidden.contains(f) || conditional.contains(f)))
 }
 
 fn hidden_at(contract: &Value, edef: &Value, actor: &Actor, depth: usize, memo: &mut Memo) -> BTreeSet<String> {
@@ -874,7 +1342,7 @@ fn hidden_with_paths(contract: &Value, edef: &Value, actor: &Actor, depth: usize
     }
     let cptr = contract as *const Value as usize;
     let shared_key = || (key.0, depth, actor.all_data, effective(contract, &actor.roles).into_iter().collect::<Vec<_>>());
-    let on = actor.mailbox.is_none() && !memo.include_secrets
+    let on = actor.mailbox.is_none() && !memo.include_secrets && !memo.possible
         && SHARED.with(|s| s.borrow().as_ref().is_some_and(|(c, _)| *c == cptr));
     if on {
         if let Some(found) = SHARED.with(|s| s.borrow().as_ref().and_then(|(_, m)| m.get(&shared_key()).cloned())) {
@@ -901,9 +1369,12 @@ fn hidden_with_paths_uncached(contract: &Value, edef: &Value, actor: &Actor, dep
     if actor.all_data && !memo.include_secrets {
         return (out.clone(), out);
     }
+    let read_rules = field_rules(contract, edef, actor, "read");
     for part in ["fields", "computed"] {
         for (name, fdef) in edef.get(part).and_then(|f| f.as_object()).into_iter().flatten() {
-            if memo.field_hidden(contract, fdef, actor) {
+            if memo.field_hidden(contract, fdef, actor)
+                || read_rules.as_ref().is_some_and(|grants| !grants.rules.iter().any(|r| rule_grants_field(r, name)))
+            {
                 out.insert(name.clone());
             }
         }
@@ -949,8 +1420,13 @@ fn hidden_with_paths_uncached(contract: &Value, edef: &Value, actor: &Actor, dep
 /// list they are not on.
 pub fn unwritable(contract: &Value, edef: &Value, actor: &Actor) -> BTreeSet<String> {
     let mut out = hidden(contract, edef, actor);
+    if field_rules(contract, edef, actor, "read").is_some() {
+        // Access rule fields restrict each write action separately.
+        out.retain(|f| edef["computed"].get(f).is_some());
+    }
     for (name, fdef) in edef.get("fields").and_then(|f| f.as_object()).into_iter().flatten() {
-        if field_blocked(contract, fdef, actor, "write") {
+        if field_blocked(contract, fdef, actor, "write") || field_blocked(contract, fdef, actor, "read")
+        {
             out.insert(name.clone());
         }
     }
@@ -1012,14 +1488,25 @@ fn contract_for_unmarked(contract: &Value, actor: &Actor) -> Value {
             ents.remove(&name);
             continue;
         }
-        let (hide, no_write) = (hidden(contract, &edef, actor), unwritable(contract, &edef, actor));
+        let (mut hide, mut no_write) = (hidden(contract, &edef, actor), unwritable(contract, &edef, actor));
+        let discovery = discovery_hidden(contract, &edef, actor);
+        hide.retain(|field| edef["computed"].get(field).is_none() || discovery.contains(field));
+        if edef["access"].as_array().is_some_and(|rules| rules.iter().any(|r| r.get("fields").is_some())) {
+            let mine = effective(contract, &actor.roles);
+            let writes: Vec<_> = ["create", "update"].into_iter()
+                .flat_map(|action| granting(&edef, &mine, action).unwrap_or_default()).collect();
+            if !writes.is_empty() {
+                no_write.extend(edef["fields"].as_object().into_iter().flat_map(|fs| fs.keys())
+                    .filter(|f| !writes.iter().any(|r| rule_grants_field(r, f))).cloned());
+            }
+        }
         let blocked = hidden_paths(contract, &edef, actor);
         let e = ents.get_mut(&name).unwrap();
         for part in ["fields", "computed"] {
             if let Some(f) = e.get_mut(part).and_then(|f| f.as_object_mut()) {
                 f.retain(|k, _| !hide.contains(k));
                 for (k, d) in f.iter_mut() {
-                    if no_write.contains(k) {
+                    if part == "fields" && no_write.contains(k) {
                         d["readonly"] = json!(true);
                     }
                 }
@@ -1044,7 +1531,7 @@ fn contract_for_unmarked(contract: &Value, actor: &Actor) -> Value {
         // rules that mention a hidden field would reveal it
         let reveals =|src: Option<&Value>| src.and_then(|s| s.as_str()).map(|s| expr_reveals(s, &blocked)).unwrap_or(false);
         if let Some(c) = e.get_mut("computed").and_then(|f| f.as_object_mut()) {
-            c.retain(|_, d| !reveals(d.get("expr")));
+            c.retain(|_, d| !d["expr"].as_str().is_some_and(|src| expr_reveals(src, &discovery)));
         }
         if let Some(i) = e.get_mut("invariants").and_then(|f| f.as_array_mut()) {
             i.retain(|d| !reveals(d.get("expr")));
@@ -1063,6 +1550,9 @@ fn contract_for_unmarked(contract: &Value, actor: &Actor) -> Value {
             src.and_then(|s| s.as_str()).and_then(|s| basewright_expr::parse(s).ok()).map(|x| link_paths(&x).iter().any(|p| passes_unreadable(contract, &edef, actor, p))).unwrap_or(false)
         };
         for rule in e.get_mut("access").and_then(|a| a.as_array_mut()).into_iter().flatten() {
+            if let Some(fields) = rule.get_mut("fields").and_then(Value::as_array_mut) {
+                fields.retain(|field| field.as_str().is_some_and(|field| !hide.contains(field)));
+            }
             if reveals(rule.get("where")) || names_unseen(rule.get("where")) {
                 rule["where"] = json!("(a condition on a field you cannot see)");
             }
@@ -1089,7 +1579,9 @@ fn passes_unreadable(contract: &Value, edef: &Value, actor: &Actor, path: &[Stri
     let mut def = edef;
     for seg in path {
         let Some(f) = def.get("fields").and_then(|f| f.get(seg)) else { return true };
-        if field_blocked(contract, f, actor, "read") {
+        if field_blocked(contract, f, actor, "read")
+            || field_rules(contract, def, actor, "read").is_some_and(|g| !g.rules.iter().any(|r| rule_grants_field(r, seg)))
+        {
             return true;
         }
         let Some(t) = crate::lookups::ref_target(def, seg) else { return false };
@@ -1162,6 +1654,16 @@ pub fn check(contract: &Value) -> Vec<String> {
             }
             known(rule.get("roles"), &format!("{}.roles", at), &mut errs);
             let allow = names(rule.get("allow"));
+            if let Some(fields) = rule.get("fields") {
+                match fields.as_array() {
+                    None => errs.push(format!("{at}.fields: must be a list of fields")),
+                    Some(fields) => for field in fields {
+                        if !field.as_str().is_some_and(|f| crate::declared(edef, f)) {
+                            errs.push(format!("{at}.fields: {field} is not a field of {ename}"));
+                        }
+                    },
+                }
+            }
             if allow.is_empty() {
                 errs.push(format!("{}: needs `allow` (read, create, update, delete, or all)", at));
             }
@@ -1271,6 +1773,21 @@ pub fn summary(contract: &Value) -> Value {
                     Some(matching) => {
                         if matching.is_empty() {
                             json!("no")
+                        } else if action != "delete"
+                            && matching.iter().any(|r| r.get("fields").is_some())
+                            && !matching.iter().any(|r| r.get("fields").is_none() && r.get("where").is_none())
+                        {
+                            json!(matching.iter().map(|r| {
+                                let grant = match r.get("fields") {
+                                    None => "all fields".to_string(),
+                                    Some(fields) if names(Some(fields)).is_empty() => "only record metadata".to_string(),
+                                    Some(fields) => format!("only {}", names(Some(fields)).join(", ")),
+                                };
+                                match r["where"].as_str() {
+                                    Some(condition) => format!("{grant} where {condition}"),
+                                    None => grant,
+                                }
+                            }).collect::<Vec<_>>().join("; "))
                         } else if matching.iter().any(|r| r.get("where").is_none()) {
                             json!("yes")
                         } else {
@@ -1289,7 +1806,7 @@ pub fn summary(contract: &Value) -> Value {
             let mut e = Value::Object(actions);
             // the linked records its conditions read, as `path: Entity`
             let wheres: Vec<&str> = ACTIONS.iter().flat_map(|a| granting(edef, &mine, a).unwrap_or_default()).filter_map(|r| r.get("where").and_then(|w| w.as_str())).collect();
-            let through = needs(contract, edef, wheres.into_iter());
+            let through = needs(contract, edef, wheres.iter().copied());
             if !through.is_empty() {
                 e["reads_through_links"] = json!(through.iter().map(|(p, t)| (p.join("."), json!(t))).collect::<Map<String, Value>>());
             }
@@ -1384,6 +1901,34 @@ mod tests {
 
     fn deal(c: &Value) -> &Value {
         &c["entities"]["Deal"]
+    }
+
+    #[test]
+    fn find_leak_counts_source_fields_granted_with_a_where_rule() {
+        let contract = json!({
+            "roles": {"reader": {}},
+            "entities": {
+                "Source": {
+                    "fields": {"name": {}, "description": {}, "notes": {}, "secret": {"read": []}},
+                    "access": [
+                        {"roles": ["reader"], "allow": ["read"], "fields": ["name"]},
+                        {"roles": ["reader"], "allow": ["read"], "where": "name == user.name", "fields": ["description", "secret"]}
+                    ]
+                },
+                "Destination": {
+                    "fields": {"result": {}},
+                    "access": [{"roles": ["reader"], "allow": ["read"]}]
+                }
+            }
+        });
+        let source = &contract["entities"]["Source"];
+        let destination = &contract["entities"]["Destination"];
+        let description = ["description".to_string()];
+        assert_eq!(find_leak(&contract, destination, "result", source, &description), None);
+        assert!(copy_leak(&contract, destination, "result", source, &description).is_some());
+        for field in ["notes", "secret"] {
+            assert_eq!(find_leak(&contract, destination, "result", source, &[field.into()]).as_deref(), Some("role `reader`"));
+        }
     }
 
     #[test]
