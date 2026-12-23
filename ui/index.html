@@ -80,6 +80,7 @@ try {
  --measure-training-score:8rem;--measure-training-trend:80px;--measure-training-status:9rem;
  --measure-training-score-percent:19%;--measure-training-trend-percent:16%;--measure-training-status-percent:20%;--measure-training-actions:28%;
  --measure-employee-work-min:600px;--emp-col-status:120px;--emp-col-origin:100px;--emp-col-when:90px;--emp-col-cost:60px;--emp-col-actions:96px;
+ --size-employee-chat-min:22rem;
  /* component sizes (section 3 names these; never write the number) */
  --size-card-image:84px;--size-dot:6px;--size-check:18px;--size-counter:18px;--size-chip-h:22px;--size-avatar-sm:20px;--size-avatar-md:28px;--size-rail-tile:28px;
  --size-toggle-w:36px;--size-toggle-h:20px;--size-spinner:16px;--size-handle-w:36px;--size-handle-h:4px;--size-list-item:60px;
@@ -478,9 +479,8 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
  .emp-chat-backdrop{align-items:flex-end}.emp-chat-sheet.dialog{width:100%;max-width:none;border-end-start-radius:0;border-end-end-radius:0}
 }
 @media (max-width:768px){
- .emp-chat-header,.emp-chat-effort{flex-wrap:wrap}
- .emp-chat-identity{flex-basis:var(--space-8)}
- .emp-chat-who,.emp-chat-model,.emp-chat-status,.emp-chat-line>.emp-steps{min-width:0;max-width:100%;overflow-wrap:anywhere}
+ .emp-chat-effort{flex-wrap:wrap}
+ .emp-chat-model,.emp-chat-line>.emp-steps{min-width:0;max-width:100%;overflow-wrap:anywhere}
  .emp-page-header .breadcrumbs-current,.emp-page-header~.card>.card-body{min-width:0;overflow-wrap:anywhere}
  :is(.emp-list-header,.emp-page-header) .page-header-title,
  #main:has(> :is(.emp-list-header,.emp-page-header)) .card-header:has(>.btn)>.card-title{flex:0 0 100%;overflow-wrap:anywhere}
@@ -502,6 +502,7 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-list-identity{flex-wrap:nowrap}
 .emp-profile-header .page-header-title{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;min-width:0}
 .emp-profile-header .page-header-title>span:nth-child(2){overflow-wrap:anywhere}
+.emp-profile-role,.emp-chat-model-phone{display:none}
 .emp-profile-header .emp-reports{margin-block-start:var(--space-2)}
 .emp-workspace{display:grid;grid-template-columns:minmax(0,1fr) var(--measure-employee-setup);gap:var(--space-4);align-items:start}
 .emp-workspace-main,.emp-workspace-body,.emp-setup{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:var(--space-3)}
@@ -534,7 +535,7 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-email-approval>.field{max-width:var(--measure-read)}
 .emp-email-disclosure{display:flex;align-items:flex-start;gap:var(--space-2);padding:var(--space-2);border-radius:var(--radius-sm);background:var(--color-surface-sunken);color:var(--color-text-muted)}
 .emp-email-disclosure>.icon{flex:none}
-.emp-phone-stats,.emp-phone-setup{display:none}
+.emp-phone-setup{display:none}
 .emp-work .table-wrap{min-width:0;overflow-x:auto;container-type:inline-size}
 .emp-work .table{width:100%;min-width:var(--measure-employee-work-min);table-layout:fixed}
 .emp-work .table :is(td,th){white-space:normal;overflow-wrap:anywhere}
@@ -566,21 +567,49 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
  .emp-chat-layout>.emp-chat-nav{display:none}
  .emp-chat-mobile.btn{display:inline-flex}
 }
-@media(max-width:700px){
+@media(max-width:768px){
  .emp-workspace{grid-template-columns:minmax(0,1fr)}
  .emp-workspace>.emp-setup{display:none}
- .emp-phone-stats{display:block;margin:0;white-space:nowrap;overflow-x:auto}
- .emp-phone-setup{display:flex;gap:var(--space-2);align-items:center;justify-content:space-between}
+ .emp-phone-setup{display:flex;gap:var(--space-2);align-items:center;margin-block-end:var(--space-2)}
+ .emp-phone-stats{flex:1;min-width:0;margin:0}
  .emp-phone-setup>.btn{flex:none}
- .emp-profile-header .page-header-title{flex:1 1 10rem}
- .emp-profile-header .page-header-row{flex-wrap:wrap}
  .emp-tabs>.segmented{grid-template-columns:repeat(3,minmax(0,1fr))}
+ :is(.emp-phone-stats,.emp-profile-header .emp-reports)>span{display:inline-block;max-width:100%;overflow-wrap:anywhere}
+ .emp-profile-header{gap:var(--space-1);margin-block-end:var(--space-2)}
+ .emp-profile-header+.emp-tabs{margin-block-end:var(--space-2)}
+ .emp-profile-header .breadcrumbs a{min-height:var(--control-h-sm);padding-block:0}
+ .emp-profile-header .page-header-row{flex-wrap:nowrap;align-items:flex-start}
+ .emp-profile-header .page-header-row .page-header-title{display:grid;flex:1;grid-template-columns:auto minmax(0,1fr);align-items:start;row-gap:var(--space-1)}
+ .emp-profile-header .page-header-title>.emp-chat-avatar{grid-row:span 2}
+ .emp-profile-header .page-header-title>.emp-chips{grid-column:2}
+ .emp-profile-header .emp-reports{margin:0}
+ .emp-profile-role{display:inline}
+ .emp-profile-header .menu{top:100%;bottom:auto;overflow-wrap:anywhere}
  .emp-needs-text{flex-basis:calc(100% - var(--space-8) * 2)}
  .emp-work .table{min-width:0}
  .emp-work .table :is(td,th):nth-child(n+3):nth-child(-n+5){display:none}
  .emp-work .table th:nth-child(2){width:min(var(--emp-col-status),32cqw)}
  .emp-work .table th:nth-child(6){width:min(var(--emp-col-actions),28cqw)}
- .emp-chat-layout{height:clamp(27rem,68dvh,47rem)}
+ #main:has(>.emp-workspace .emp-chat-layout){display:flex;flex-direction:column}
+ #main:has(>.emp-workspace .emp-chat-layout)>:not(.emp-workspace){flex:none}
+ :is(.emp-workspace,.emp-workspace-main,.emp-workspace-body):has(.emp-chat-layout){display:flex;flex:1;flex-direction:column;align-items:stretch}
+ .emp-chat-layout{flex:1;height:auto;min-height:var(--size-employee-chat-min);margin-inline:calc(-1 * var(--space-3))}
+ .emp-chat-thread{border-inline:0;border-radius:0}
+ .emp-chat-header{gap:var(--space-2);padding-block:var(--space-1)}
+ .emp-chat-header :is(.emp-chat-avatar,.emp-chat-name,.emp-chat-role){display:none}
+ .emp-chat-identity>div{flex:1}
+ .emp-chat-header :is(.emp-chat-model,.emp-chat-status){white-space:nowrap}
+ .emp-chat-header .emp-chat-model{overflow:hidden;text-overflow:ellipsis}
+ .emp-chat-model-desktop{display:none}
+ .emp-chat-model-phone{display:inline}
+ .emp-chat-line{position:relative;max-width:100%}
+ .emp-chat-line:has(.emp-msg-mine){max-width:90%}
+ .emp-chat-who{position:absolute;width:var(--border-w);height:var(--border-w);margin:calc(-1 * var(--border-w));overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+ .emp-chat-thread>.emp-chat-form{gap:var(--space-1);padding-block:var(--space-1) var(--space-2)}
+ .emp-chat-form>div:has(>.banner[hidden]){display:none}
+ .emp-chat-composer>.textarea[data-ui]{min-height:calc(var(--tap) + var(--space-2))}
+ .emp-chat-composer>.emp-chat-send{inset-block-end:var(--space-1)}
+ .emp-chat-thread:not(:has(.emp-chat-empty)) .emp-chat-form>.field-hint{display:none}
 }
 
 .read-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--measure-read)),1fr));gap:var(--space-3) var(--space-6);margin:0 0 var(--space-3)}
@@ -7783,7 +7812,8 @@ const employeeAvatar=a=>ui.el('span','emp-chat-avatar',empInitials(a),{'aria-hid
 const employeeState=a=>ui.chip({label:uiText(a.enabled?'On':'Paused'),tone:a.enabled?'success':'neutral',dot:true});
 const employeeNeedCount=a=>(a.drafts?.length??a.drafts_waiting??0)+(a.questions?.length??a.waiting??0);
 const employeeNeedChip=a=>employeeNeedCount(a)?ui.chip({label:uiText('{name} need you',employeeNeedCount(a)),tone:'warning'}):null;
-const employeeReports=a=>uiText('Reports to {name}',empAccountLabel(a.manager))+' · '+(a.mailbox||uiText('No email yet'));
+const employeeReportParts=a=>[uiText('Reports to {name}',empAccountLabel(a.manager)),a.mailbox||uiText('No email yet')];
+const employeeReports=a=>employeeReportParts(a).join(' · ');
 function employeeBudget(a){
  const cost=empMoney(a.month?.cost);
  return a.monthly_budget?uiText('{name} of {budget}',cost).replace('{budget}',()=>empMoney(a.monthly_budget)):cost;
@@ -8091,9 +8121,8 @@ function employeeNextTime(at,clockOnly=false){
  if(days===1)return uiText('tomorrow {name}',clock);
  return date.toLocaleString(locale,{timeZone:'UTC',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 }
-function employeeMonthTasks(a){
- return uiText(a.month?.done===1?'{name} task done':'{name} tasks done',a.month?.done??0)+' · '+uiText('{name} failed',a.month?.failed??0);
-}
+const employeeMonthTaskParts=a=>[uiText(a.month?.done===1?'{name} task done':'{name} tasks done',a.month?.done??0),uiText('{name} failed',a.month?.failed??0)];
+const employeeMonthTasks=a=>employeeMonthTaskParts(a).join(' · ');
 
 function employeeWork(a,p){
  const needs=r=>r.status==='waiting'||(a.drafts||[]).some(d=>d.run===r.id)||(a.questions||[]).some(q=>q.run===r.id);
@@ -8139,7 +8168,7 @@ async function employeePage(p,name,tab='chat',caseId,practiceId){
  const headingName=ui.el('span','',empName(a)),avatar=employeeAvatar(a),reports=ui.el('p','field-hint emp-reports');
  const status=ui.el('div','emp-chips'),needs=ui.el('div','emp-needs-slot'),setup=ui.el('aside','emp-setup'),phoneStats=ui.el('p','field-hint emp-phone-stats');
  const content=ui.el('div','emp-workspace-body'),actions=[],deciding=new Set();
- let pause;
+ let pause,pauseItem;
  let refreshRequest=0,refreshChat,openedSetup,sheetBody,rendered;
  const perform=async work=>{try{if(await work()!==false)await refresh()}catch(e){fail(e)}};
  const once=async(key,work)=>{
@@ -8164,15 +8193,18 @@ async function employeePage(p,name,tab='chat',caseId,practiceId){
  };
  if(admin){
   pause=ui.button({label:a.enabled?'Pause':'Resume',size:'sm',onClick:()=>ui.busy(pause,()=>perform(()=>api('PUT',base,{enabled:!a.enabled})))});
-  actions.push(pause);
-  actions.push(ui.menu({trigger:ui.iconButton({label:'More actions',icon:'more'}),items:[
+  pause.classList.add('header-action-secondary');
+  const menu=ui.menu({trigger:ui.iconButton({label:'More actions',icon:'more'}),items:[
    {label:uiText('Edit'),onClick:edits.edit},
+   {label:pause.textContent,phone:true,onClick:()=>pause.click()},
    {label:uiText('Remove'),danger:true,onClick:async()=>{
     if(!await ui.confirm({title:a.display_name?uiText('Remove {name}?',empName(a)):uiText('Remove this {name}?',empLabel(false,true)),
      message:uiText('Its account, jobs and memory are removed. What it did stays in the audit log.'),confirmLabel:'Remove',tone:'danger'}))return;
     try{await api('DELETE',base);rememberEmployeeLabel({name});go('#/Employees')}catch(e){fail(e)}
    }},
-  ]}));
+  ]});
+  pauseItem=menu.querySelector('.header-item-phone');
+  actions.push(pause,menu);
  }
  const bar=ui.pageHeader({crumbs:[{href:'#/Employees',label:empLabel(true)}],
   title:[avatar,headingName,status],actions});
@@ -8187,18 +8219,21 @@ async function employeePage(p,name,tab='chat',caseId,practiceId){
   openedSetup=drawer;drawer.closed.then(()=>{if(openedSetup===drawer)openedSetup=sheetBody=null});
  };
  const setupButton=ui.button({label:'Setup ▴',size:'sm',onClick:openSetup});setupButton.setAttribute('aria-haspopup','dialog');
- const phoneSetup=ui.el('div','emp-phone-setup',[ui.el('span','field-hint',['Instructions','Memory','Schedule','Email','Role'].map(k=>uiText(k)).join(' · ')),setupButton]);
+ const phoneSetup=ui.el('div','emp-phone-setup',[phoneStats,setupButton]);
  const workspace=ui.el('div','emp-workspace',[ui.el('div','emp-workspace-main',[needs,content]),setup]);
+ const wrapParts=parts=>parts.flatMap((part,i)=>[...(i?[' ']:[]),$('span',null,i<parts.length-1?part+' ·':part)]);
  function paint(){
-  reports.textContent=employeeReports(a);avatar.textContent=empInitials(a);headingName.textContent=empName(a);
+  reports.replaceChildren(...wrapParts(employeeReportParts(a)));avatar.textContent=empInitials(a);
+  const role=empRole(a);
+  headingName.replaceChildren(empName(a),...(role?[ui.el('span','emp-role emp-profile-role',' '+role)]:[]));
   document.title=empName(a)+' · '+(meta.app?.title||meta.app?.name||'Basewright');
-  if(pause)pause.querySelector('.btn-label').textContent=uiText(a.enabled?'Pause':'Resume');
+  if(pause)pause.querySelector('.btn-label').textContent=pauseItem.textContent=uiText(a.enabled?'Pause':'Resume');
   status.replaceChildren(...[employeeState(a),employeeNeedChip(a)].filter(Boolean));
-  phoneStats.textContent=[employeeMonthTasks(a),employeeBudget(a),employeeTrainingStat(a)].join(' · ');
+  phoneStats.replaceChildren(...wrapParts([...employeeMonthTaskParts(a),employeeBudget(a),employeeTrainingStat(a)]));
+  sheetBody?.replaceChildren(...employeeSetup(a,o,edits));
   if(tab!=='training'){
    needs.replaceChildren(...[employeeNeedsYou(a,edits)].filter(Boolean));
    setup.replaceChildren(...employeeSetup(a,o,edits));
-   sheetBody?.replaceChildren(...employeeSetup(a,o,edits));
    if(tab==='work')content.replaceChildren(employeeWork(a,p));
   }
  }
@@ -8216,7 +8251,7 @@ async function employeePage(p,name,tab='chat',caseId,practiceId){
   }));
  }
  paint();
- main.replaceChildren(...[bar,ui.el('div','emp-tabs',tabs),training?null:phoneStats,training?null:phoneSetup,training||workspace].filter(Boolean));
+ main.replaceChildren(bar,ui.el('div','emp-tabs',tabs),phoneSetup,training||workspace);
  const fromChat=p.agentRunChanged;
  p.agentRunChanged=(runs,previous)=>{
   fromChat?.(runs,previous);
@@ -8906,8 +8941,11 @@ function employeeChat(p,name,a,o,{onChange,setRefresh}={}){
  const display=empName(a),role=empRole(a),initials=empInitials(a);
  const avatar=()=>ui.el('span','emp-chat-avatar',initials,{'aria-hidden':'true'});
  const who=()=>ui.el('div','emp-chat-who',[avatar(),ui.el('span','emp-msg-who',empIdentity(a))]);
+ const modelLabel=model?ui.el('div','emp-chat-model',[
+  $('span',{className:'emp-chat-model-desktop'},model),$('span',{className:'emp-chat-model-phone',title:model},model),
+ ]):null;
  const header=ui.el('header','emp-chat-header',[
-  ui.el('div','emp-chat-identity',[avatar(),ui.el('div','',[ui.el('div','emp-chat-name',display,{title:display}),role?ui.el('div','emp-role emp-chat-role',role,{title:role}):null,model?ui.el('div','emp-chat-model',model):null,status])]),stop,fresh,chatsButton
+  ui.el('div','emp-chat-identity',[avatar(),ui.el('div','',[ui.el('div','emp-chat-name',display,{title:display}),role?ui.el('div','emp-role emp-chat-role',role,{title:role}):null,modelLabel,status])]),stop,fresh,chatsButton
  ]);
  const form=ui.el('form','emp-chat-form',[
   errors,ui.el('div','emp-chat-composer',[box,send]),effort?ui.el('label','emp-chat-effort',[uiText('Thinking effort'),effortPicker]):null,
