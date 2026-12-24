@@ -181,10 +181,7 @@ pub(crate) fn visible(c: &Value, actor: &Actor, edef: &Value, b: &Value) -> bool
     if !access::may_ever(c, target, actor, "create") {
         return false;
     }
-    let mut srcs: Vec<&str> = b["when"].as_str().into_iter().collect();
-    srcs.extend(exprs(&b["fill"]).map(|(_, s)| s));
-    let blocked = access::unwritable(c, target, actor);
-    if exprs(&b["fill"]).any(|(k, _)| blocked.contains(k)) {
+    if !creatable_fields(c, target, actor, exprs(&b["fill"]).map(|(k, _)| k.as_str())) {
         return false;
     }
     if let Some(line) = b.get("line") {
@@ -192,15 +189,31 @@ pub(crate) fn visible(c: &Value, actor: &Actor, edef: &Value, b: &Value) -> bool
         if !access::may_ever(c, ldef, actor, "create") {
             return false;
         }
-        let blocked = access::unwritable(c, ldef, actor);
         let link = b["create"].as_str().and_then(|t| link_field(ldef, t).ok()).unwrap_or("");
         let given = exprs(&line["fill"]).map(|(k, _)| k.as_str()).chain(line["copy"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()));
-        if given.chain([link]).any(|k| blocked.contains(k)) {
+        if !creatable_fields(c, ldef, actor, given.chain([link])) {
             return false;
         }
-        srcs.extend(exprs(&line["fill"]).map(|(_, s)| s));
     }
-    !srcs.into_iter().any(|s| reveals(c, edef, actor, s))
+    !inputs(b).any(|s| reveals(c, edef, actor, s))
+}
+
+fn creatable_fields<'a>(c: &Value, def: &Value, actor: &Actor, fields: impl Iterator<Item = &'a str>) -> bool {
+    let blocked = access::unwritable(c, def, actor);
+    fields.into_iter().all(|field| !blocked.contains(field) && access::may_write_field(c, def, actor, "create", field))
+}
+
+fn inputs(b: &Value) -> impl Iterator<Item = &str> {
+    b["when"].as_str().into_iter()
+        .chain(exprs(&b["fill"]).map(|(_, src)| src))
+        .chain(exprs(&b["line"]["fill"]).map(|(_, src)| src))
+}
+
+fn readable_inputs(links: &access::Links, edef: &Value, actor: &Actor, raw: &Value, button: &Value) -> bool {
+    inputs(button).all(|src| basewright_expr::parse(src).is_ok_and(|expr|
+        basewright_expr::paths(&expr).iter().all(|path|
+            !access::path_has_field_grants(links.contract, edef, actor, path)
+                || access::path_visible(links, edef, actor, raw, path))))
 }
 
 /// Does `src`, worked out on a record of `edef`, read anything this person may not see?
@@ -210,7 +223,7 @@ fn reveals(c: &Value, edef: &Value, actor: &Actor, src: &str) -> bool {
         [] => false,
         [one] if matches!(one.as_str(), "id" | "created_at" | "updated_at" | "user") => false,
         [first, ..] if first == "user" => false,
-        _ => access::lookup_hidden(c, edef, actor, p),
+        _ => access::discovery_lookup_hidden(c, edef, actor, p),
     })
 }
 
@@ -245,11 +258,10 @@ fn not_found(ent: &str, id: &str) -> ApiErr {
 /// rules read, only when this person may read it (else 404, as `GET /records/{E}/{id}`).
 fn source<'a>(db: &Connection, c: &'a Value, actor: &Actor, ent: &str, id: &str) -> Result<(&'a Value, Value), ApiErr> {
     let edef = entity(c, ent).ok_or((404, "unknown_entity", format!("unknown entity `{ent}`"), None))?;
-    let mut rec = get_one(db, ent, id).map_err(|_| not_found(ent, id))?;
+    let rec = get_one(db, ent, id).map_err(|_| not_found(ent, id))?;
     if !access::can(db, c, edef, actor, "read", &rec) {
         return Err(not_found(ent, id));
     }
-    work_out(&lookups::Loader::new(db, c), ent, edef, Some(id), &mut rec);
     Ok((edef, rec))
 }
 
@@ -306,10 +318,15 @@ fn filled(db: &Connection, c: &Value, actor: &Actor, ent: &str, id: &str, edef: 
 /// may use that applies to the record now, each worked out.
 pub fn run_all(db: &Connection, c: &Value, actor: &Actor, ent: &str, id: &str) -> Result<Value, ApiErr> {
     set_clock(c);
-    let (edef, rec) = source(db, c, actor, ent, id)?;
+    let (edef, raw) = source(db, c, actor, ent, id)?;
+    let loader = lookups::Loader::new(db, c);
+    let links = access::Links::with_loader(&loader);
+    let mut rec = raw.clone();
+    work_out(&loader, ent, edef, Some(id), &mut rec);
     let mut out = vec![];
     for (name, b) in buttons(edef) {
-        if visible(c, actor, edef, b) && applies(db, c, actor, ent, edef, &rec, b)? {
+        if visible(c, actor, edef, b) && readable_inputs(&links, edef, actor, &raw, b)
+            && applies(db, c, actor, ent, edef, &rec, b)? {
             out.push(filled(db, c, actor, ent, id, edef, &rec, name, b)?);
         }
     }
@@ -321,8 +338,12 @@ pub fn run_all(db: &Connection, c: &Value, actor: &Actor, ent: &str, id: &str) -
 /// `when` does not hold for the record now.
 pub fn run_one(db: &Connection, c: &Value, actor: &Actor, ent: &str, id: &str, name: &str) -> Result<Value, ApiErr> {
     set_clock(c);
-    let (edef, rec) = source(db, c, actor, ent, id)?;
-    let b = edef["create_from"].get(name).filter(|b| visible(c, actor, edef, b)).ok_or_else(|| (404, "not_found", format!("{ent} has no button `{name}` you may use"), None))?;
+    let (edef, mut rec) = source(db, c, actor, ent, id)?;
+    let loader = lookups::Loader::new(db, c);
+    let links = access::Links::with_loader(&loader);
+    let b = edef["create_from"].get(name).filter(|b| visible(c, actor, edef, b)
+        && readable_inputs(&links, edef, actor, &rec, b)).ok_or_else(|| (404, "not_found", format!("{ent} has no button `{name}` you may use"), None))?;
+    work_out(&loader, ent, edef, Some(id), &mut rec);
     if !applies(db, c, actor, ent, edef, &rec, b)? {
         let title = b["title"].as_str().unwrap_or(name);
         return Err((409, "not_available", format!("{title} does not apply to this {ent} now (`{}`)", b["when"].as_str().unwrap_or("")), None));

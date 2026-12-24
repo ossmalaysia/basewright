@@ -377,7 +377,7 @@ impl<'a> Permissions<'a> {
         Some(eval(&expr, &bindings) == Ok(Value::Bool(true)))
     }
 
-    fn grants(&self, entity: &str, def: &Value, action: &str) -> Proofs {
+    fn grants(&self, entity: &str, def: &Value, action: &str, field: Option<&str>) -> Proofs {
         if self.actor.all_data {
             return vec![Proof::step(format!(
                 "{} has connector access to {entity}",
@@ -389,6 +389,7 @@ impl<'a> Permissions<'a> {
         };
         rules
             .into_iter()
+            .filter(|rule| field.is_none_or(|field| access::rule_grants_field(rule, field)))
             .filter_map(|rule| {
                 let rule_id = rule["id"].as_str().map(|id| format!(" `{id}`")).unwrap_or_default();
                 let mut proof = Proof::step(format!(
@@ -407,6 +408,10 @@ impl<'a> Permissions<'a> {
     }
 
     fn direct(&self, entity: &str, def: &Value, action: &str) -> Proofs {
+        self.direct_field(entity, def, action, None)
+    }
+
+    fn direct_field(&self, entity: &str, def: &Value, action: &str, field: Option<&str>) -> Proofs {
         // Connector privileges are used by its own sync/fold, or by its
         // sending worker. The connector does not expose a general record API.
         if connectors::is_connector(self.actor) && self.actor.all_data {
@@ -417,7 +422,7 @@ impl<'a> Permissions<'a> {
                 return vec![];
             }
             return conditional(
-                self.grants(entity, def, action),
+                self.grants(entity, def, action, field),
                 "the connector acts on this record",
             );
         }
@@ -426,9 +431,9 @@ impl<'a> Permissions<'a> {
         {
             return vec![];
         }
-        let permit = self.grants(entity, def, action);
+        let permit = self.grants(entity, def, action, field);
         if matches!(action, "update" | "delete") {
-            with_read(permit, self.grants(entity, def, "read"))
+            with_read(permit, self.grants(entity, def, "read", None))
         } else {
             permit
         }
@@ -496,13 +501,13 @@ impl<'a> Permissions<'a> {
             out.insert(
                 "create".into(),
                 after(
-                    self.direct(entity, def, "create"),
+                    self.direct_field(entity, def, "create", Some(field)),
                     &format!("Set {entity}.{field} on creation"),
                 ),
             );
             if !stage {
                 let update = after(
-                    self.direct(entity, def, "update"),
+                    self.direct_field(entity, def, "update", Some(field)),
                     &format!("Set {entity}.{field} on update"),
                 );
                 let locked = |state: &Value| {
@@ -540,8 +545,11 @@ impl<'a> Permissions<'a> {
         {
             return vec![];
         }
-        let mut proofs = self.direct(entity, def, "read");
-        if !(connectors::is_connector(self.actor) && self.actor.all_data) {
+        let mut proofs = self.direct_field(entity, def, "read", Some(field));
+        if !(connectors::is_connector(self.actor) && self.actor.all_data)
+            && access::field_rules(self.contract, def, self.actor, "read").is_none()
+            && access::field_rules(self.contract, def, self.actor, "create").is_none()
+        {
             // The response to a create includes visible fields even for a create-only role.
             proofs.extend(after(
                 self.direct(entity, def, "create"),

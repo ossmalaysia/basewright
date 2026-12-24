@@ -4246,3 +4246,35 @@ fn employee_email_employee_triggered_automation_cannot_act_as_the_approver() {
     assert_eq!(message_status(&r, &draft), "Sent");
     assert!(crate::send_tests::employee_messages()[0].text.ends_with(CHECKED_LINE));
 }
+
+#[test]
+fn skills_use_the_fields_granted_on_each_record() {
+    let contract = CONTRACT.replace(
+        "      - { roles: [clerk], allow: [read, create, update] }
+  Secret:",
+        r#"      - { roles: [clerk], allow: [read], fields: [slug, summary] }
+      - { roles: [clerk], allow: [read], where: "slug == 'open-guide'" }
+  Secret:"#,
+    );
+    let mut r = rig_with(&contract);
+    for (slug, summary, steps) in [
+        ("open-guide", "Open guide summary", "Open guide steps"),
+        ("limited-guide", "Limited guide summary", "Limited guide steps"),
+    ] {
+        ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug":slug, "summary":summary, "steps":steps}));
+    }
+    hire(&mut r, "api", json!({"skills":["open-guide", "limited-guide"]}));
+    let run = task(&mut r, "Review the guides.");
+    let requests = work(&mut r, &run, vec![
+        calls("load_skill", json!({"name":"limited-guide"})),
+        calls("load_skill", json!({"name":"open-guide"})),
+        says("Reviewed."),
+    ]);
+    let prompt = requests[0]["system"].as_str().unwrap();
+    assert!(prompt.contains("Open guide summary"));
+    assert!(!prompt.contains("Limited guide summary"));
+    assert!(requests[1]["messages"].to_string().contains("not available to you now"));
+    let messages = requests[2]["messages"].to_string();
+    assert!(messages.contains("Open guide steps"));
+    assert!(!messages.contains("Limited guide steps"));
+}

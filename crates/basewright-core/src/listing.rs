@@ -30,7 +30,7 @@ pub struct ListQuery {
 pub fn parse(contract: &Value, edef: &Value, actor: &Actor, query: &str) -> Result<ListQuery, ApiErr> {
     let (query, labels) = labels_flag(edef, query);
     let (query, fields) = fields_param(&query);
-    let hide = access::hidden(contract, edef, actor);
+    let hide = access::discovery_hidden(contract, edef, actor);
     if let Some(k) = query.split('&').filter_map(|p| p.split('=').next()).map(pct).find(|k| hide.contains(filter_key(k).0)) {
         return Err((400, "unknown_filter", format!("cannot filter on `{}`: it is not a field", k), Some(k)));
     }
@@ -56,7 +56,7 @@ pub fn parse(contract: &Value, edef: &Value, actor: &Actor, query: &str) -> Resu
 /// without one, the newest record made comes first (`-created_at`).
 /// Every path below reads the order from the request, so it is put there.
 fn with_starting_order(contract: &Value, actor: &Actor, edef: &Value, query: &str, seek: bool) -> String {
-    let hide = access::hidden(contract, edef, actor);
+    let hide = access::discovery_hidden(contract, edef, actor);
     // a sort on a field the person may not see is dropped, so it counts as
     // none; keyset paging keeps it, to refuse a walk on a hidden field
     let asked = query.split('&').filter_map(|p| p.split_once('=').or(Some((p, "")))).any(|(k, v)| pct(k) == "sort" && (seek || { let v = pct(v); !hide.contains(v.strip_prefix('-').unwrap_or(&v)) }));
@@ -105,17 +105,24 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
         access::AccessSql::Pred(sql, params) => { wheres.push(format!("({sql})")); binds.extend(params); },
         access::AccessSql::Untranslatable => exact = false,
     }
+    let conditional = access::conditional_fields(contract, edef, actor);
+    let scan_cap = field_grant_scan_cap(contract, edef, actor, &q);
+    exact &= q.sort.as_ref().is_none_or(|(f, _)| !conditional.contains(f));
     for (f, v) in &q.filters {
+        if conditional.contains(filter_key(f).0) {
+            exact = false;
+            continue;
+        }
         if let Some(sql) = filter_sql(db, edef, f, v, &mut binds) { wheres.push(sql); } else { exact = false; }
     }
-    let hide = access::hidden(contract, edef, actor);
+    let hide = list_hidden(contract, edef, actor);
     exact &= !needs_computed_for(edef, &fields_param(&labels_flag(edef, query).0).0, &hide);
     let sort_kind = q.sort.as_ref().and_then(|(f, _)| crate::db::sortable_fields(edef).into_iter().find(|(n, _)| n == f).map(|(_, k)| k));
     if let Some((f, _)) = &q.sort { exact &= matches!(f.as_str(), "id" | "created_at" | "updated_at" | "version") || sort_kind.is_some(); }
     // keyset pages in SQL only on an indexed sort field; otherwise the rows are paged here
     exact &= q.seek.is_none() || sort_kind.is_some();
     let visible_computed = edef.get("computed").and_then(Value::as_object).is_some_and(|c| c.keys().any(|k| !hide.contains(k)));
-    if !visible_computed {
+    if !visible_computed && conditional.is_empty() {
         for n in &q.needles {
             if let Some(pattern) = search_pattern(n) {
                 let mark = bind(&mut binds, &pattern);
@@ -141,11 +148,12 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
     }
     let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {predicate} ORDER BY {}", db.order_tail());
     match db.read_snapshot(|| {
-        let items = read_rows(db, &sql, binds)?;
+        let items = read_candidates(db, &sql, binds, scan_cap)?;
         note_path(1);
         render(db, contract, actor, ent, edef, query, &q, items, None)
     }) {
         Ok(Ok(out)) => Ok(out),
+        Ok(Err(e)) if e.1 == "too_many_records" => Err(e),
         _ => {
             eprintln!("basewright: narrowed list query failed; using reference");
             note_path(2);
@@ -163,11 +171,33 @@ pub fn reference_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef:
     let query = &with_starting_order(contract, actor, edef, query, seek.is_some());
     let mut parsed = parse(contract, edef, actor, query)?;
     seek_parse(edef, &mut parsed, seek)?;
+    let scan_cap = field_grant_scan_cap(contract, edef, actor, &parsed);
     let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" ORDER BY {}", db.order_tail());
     db.read_snapshot(|| {
-        let items = read_rows(db, &sql, vec![])?;
+        let items = read_candidates(db, &sql, vec![], scan_cap)?;
         render(db, contract, actor, ent, edef, query, &parsed, items, None)
     }).map_err(dberr)?
+}
+
+fn field_grant_scan_cap(contract: &Value, edef: &Value, actor: &Actor, q: &ListQuery) -> Option<usize> {
+    if actor.all_data {
+        return None;
+    }
+    let limited = |field: &str| access::path_has_field_grants(contract, edef, actor, &[field.to_owned()]);
+    let checks_fields = access::field_rules(contract, edef, actor, "read").is_some()
+        || q.filters.iter().any(|(key, _)| limited(filter_key(key).0))
+        || q.sort.as_ref().is_some_and(|(field, _)| limited(field))
+        || (!q.needles.is_empty() && edef["computed"].as_object().into_iter().flat_map(|f| f.keys()).any(|field| limited(field)));
+    checks_fields.then(views::record_cap)
+}
+
+fn read_candidates(db: &Db, sql: &str, binds: Vec<crate::db::Param>, cap: Option<usize>) -> Result<Vec<Value>, ApiErr> {
+    let Some(cap) = cap else { return read_rows(db, sql, binds) };
+    let rows = read_rows(db, &format!("{sql} LIMIT {}", cap + 1), binds)?;
+    if rows.len() > cap {
+        return Err((422, "too_many_records", format!("this list requires checking field access on more than {cap} records: narrow it with a filter"), None));
+    }
+    Ok(rows)
 }
 
 fn read_rows(db: &Db, sql: &str, binds: Vec<crate::db::Param>) -> Result<Vec<Value>, ApiErr> {
@@ -176,7 +206,7 @@ fn read_rows(db: &Db, sql: &str, binds: Vec<crate::db::Param>) -> Result<Vec<Val
 
 #[allow(clippy::too_many_arguments)]
 fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query: &str, parsed: &ListQuery, items: Vec<Value>, exact: Option<(usize, Option<usize>, usize)>) -> Result<Value, ApiErr> {
-    let hide = access::hidden(contract, edef, actor);
+    let hide = list_hidden(contract, edef, actor);
     let (query, want_labels) = labels_flag(edef, query);
     let (query, _) = fields_param(&query);
     let query = query.as_str();
@@ -184,9 +214,17 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
     // returned, unless the list is searched, sorted or filtered on
     // something that needs them first. Hidden fields are removed
     // before any search or sort either way.
+    let grants = access::field_rules(contract, edef, actor, "read");
     let (only, reads_links) = closure_for(edef, parsed);
+    let checked: BTreeSet<_> = if !access::has_field_grants(contract, actor) {
+        BTreeSet::new()
+    } else {
+        let static_hidden = access::hidden(contract, edef, actor);
+        only.iter().filter(|field| !hide.contains(*field) && (static_hidden.contains(*field)
+            || access::path_has_field_grants(contract, edef, actor, &[(*field).clone()]))).cloned().collect()
+    };
     let computed = basewright_engine::Computed::compile_only(edef, &only);
-    let all_first = exact.is_none() && needs_computed_for(edef, query, &hide);
+    let all_first = exact.is_none() && (grants.is_some() || needs_computed_for(edef, query, &hide));
     // One loader for the returned page: shared links are read once.
     let loader = lookups::Loader::new(db, contract);
     // Exact execution has only the page. The reference re-reads raw page
@@ -210,19 +248,39 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
             raw
         } else { raw_page.as_deref().unwrap_or(items).to_vec() };
         if exact.is_none() && !only.is_empty() { for r in &raw { loader.know_stored(ent, r); } }
-        loader.prefetch_rollups(ent, edef, &ids, Some(&only), 0);
+        loader.prefetch_rollups_checked(ent, edef, &ids, Some(&only), &checked, 0);
         if reads_links { loader.prefetch_links_for(ent, edef, &raw, Some(&only), &[]); }
         Ok(())
     };
-    let finish = |loader: &lookups::Loader, rec: Value| -> Value {
+    let finish = |loader: &lookups::Loader, links: &access::Links, rec: Value| -> Option<Value> {
+        let fields = grants.as_ref().and_then(|rules| rules.allowed(links, edef, actor, &rec));
+        let mut hidden = std::borrow::Cow::Borrowed(&hide);
+        for field in &checked {
+            if access::field_visible(links, edef, actor, &rec, field) {
+                hidden.to_mut().remove(field);
+            } else {
+                hidden.to_mut().insert(field.clone());
+            }
+        }
+        let denied = |field: &str| hidden.contains(field)
+            || fields.as_ref().is_some_and(|allowed| !allowed.contains(field));
+        if exact.is_none()
+            && (parsed.filters.iter().any(|(key, _)| denied(filter_key(key).0))
+                || (parsed.seek.is_some() && parsed.sort.as_ref().is_some_and(|(field, _)| denied(field))))
+        {
+            return None;
+        }
         let mut rec = rec;
         let id = rec.get("id").and_then(|i| i.as_str()).map(|s| s.to_string());
         rollups_at(loader, ent, edef, id.as_deref(), &mut rec, 0, 0, Some(&only));
         if reads_links { loader.attach_only(ent, edef, &mut rec, 0, Some(&only), &[]); }
         computed.apply(edef, &mut rec);
         let mut r = visible(edef, rec);
-        access::strip(&mut r, &hide);
-        r
+        access::strip(&mut r, &hidden);
+        if let Some(fields) = &fields {
+            access::retain_fields(&mut r, fields);
+        }
+        Some(r)
     };
     // what access rules read through links is read for all rows at once
     // Exact pages were already checked inside their snapshot. Narrowed
@@ -240,11 +298,15 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
             let batch_loader = lookups::Loader::new(db, contract);
             let ids: Vec<String> = batch.iter().filter_map(|r| r["id"].as_str().map(String::from)).collect();
             for r in &batch { batch_loader.know_stored(ent, r); }
-            batch_loader.prefetch_rollups(ent, edef, &ids, Some(&only), 0);
+            batch_loader.prefetch_rollups_checked(ent, edef, &ids, Some(&only), &checked, 0);
             if reads_links { batch_loader.prefetch_links_for(ent, edef, &batch, Some(&only), &[]); }
-            output.extend(batch.into_iter().map(|r| finish(&batch_loader, r)));
+            let links = access::Links::with_loader(&batch_loader);
+            if let Some(grants) = &grants { links.prefetch_field_rules(edef, grants, &batch); }
+            output.extend(batch.into_iter().filter_map(|r| finish(&batch_loader, &links, r)));
         }
         output
+    } else if exact.is_some() {
+        items
     } else {
         items.into_iter().map(|r| {
             let mut v = visible(edef, r);
@@ -278,7 +340,11 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
     };
     let (mut items, next_offset, total, missing) = match exact { Some((total, next, missing)) => (items, next, total, missing), None => query_page_at(edef, query, items, timezone_offset(contract).unwrap_or(0), parsed.seek.as_ref())? };
     if !all_first { prefetch(&mut items)?; }
-    let items: Vec<Value> = if all_first { items } else { items.into_iter().map(|r| finish(&loader, r)).collect() };
+    let links = access::Links::with_loader(&loader);
+    if !all_first {
+        if let Some(grants) = &grants { links.prefetch_field_rules(edef, grants, &items); }
+    }
+    let items: Vec<Value> = if all_first { items } else { items.into_iter().filter_map(|r| finish(&loader, &links, r)).collect() };
     #[cfg(feature = "test-hooks")]
     LAST_CACHE.with(|n| n.set(loader.stored_len()));
     let mut out = json!({ "items": items, "total": total });
@@ -306,16 +372,22 @@ pub fn get_one_shown(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: 
     let fields = check_fields(contract, edef, actor, names)?;
     let labels = labels_flag(edef, query).1;
     let q = ListQuery { filters: vec![], needles: vec![], sort: None, limit: None, offset: 0, fields, labels, seek: None };
+    let hide = list_hidden(contract, edef, actor);
     let (only, reads_links) = closure_for(edef, &q);
     let loader = lookups::Loader::new(db, contract);
+    let links = access::Links::with_loader(&loader);
+    let hide = if access::has_field_grants(contract, actor) {
+        access::record_hidden(&links, edef, actor, &rec)
+    } else { hide };
+    let raw = (labels && access::field_rules(contract, edef, actor, "read").is_some()).then(|| rec.clone());
     let mut r = rec;
     let id = r.get("id").and_then(Value::as_str).map(String::from);
     rollups_at(&loader, ent, edef, id.as_deref(), &mut r, 0, 0, Some(&only));
     if reads_links { loader.attach_only(ent, edef, &mut r, 0, Some(&only), &[]); }
     basewright_engine::Computed::compile_only(edef, &only).apply(edef, &mut r);
     let mut r = visible(edef, r);
-    access::strip(&mut r, &access::hidden(contract, edef, actor));
-    let names = labels.then(|| labels::for_items(db, contract, actor, ent, edef, std::slice::from_ref(&r), q.fields.as_ref()));
+    access::strip(&mut r, &hide);
+    let names = labels.then(|| labels::for_items_with_raw(db, contract, actor, ent, edef, std::slice::from_ref(&r), q.fields.as_ref(), raw.as_ref()));
     project(&mut r, q.fields.as_ref());
     if let Some(names) = names { r["_labels"] = names; }
     Ok(r)
@@ -337,13 +409,17 @@ pub fn fields_param(query: &str) -> (String, Option<Vec<String>>) {
 pub fn check_fields(contract: &Value, edef: &Value, actor: &Actor, fields: Option<Vec<String>>) -> Result<Option<BTreeSet<String>>, ApiErr> {
     let Some(fields) = fields else { return Ok(None) };
     if fields.is_empty() { return Err((400, "bad_request", "fields must name at least one field".into(), Some("fields".into()))); }
-    let hide = access::hidden(contract, edef, actor);
+    let hide = list_hidden(contract, edef, actor);
     for f in &fields {
         if !declared(edef, f) || hide.contains(f) {
             return Err((400, "unknown_field", format!("cannot return `{f}`: it is not a field"), Some("fields".into())));
         }
     }
     Ok(Some(fields.into_iter().collect()))
+}
+
+fn list_hidden(contract: &Value, edef: &Value, actor: &Actor) -> BTreeSet<String> {
+    access::possible_hidden(contract, edef, actor)
 }
 
 pub fn project(rec: &mut Value, fields: Option<&BTreeSet<String>>) {

@@ -824,7 +824,7 @@ fn detail(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
     a["questions"] = json!(questions(db, actor, Some(name), true)?);
     // where each of its skills can be opened: the app's own record page
     if let Some(map) = skill_map(&app.contract) {
-        let links: Map<String, Value> = skills(&app.contract, db)?.into_iter().filter(|s| a["skills"].as_array().is_some_and(|m| m.contains(&s["name"])))
+        let links: Map<String, Value> = skills_as(&app.contract, db, Some(actor))?.into_iter().filter(|s| a["skills"].as_array().is_some_and(|m| m.contains(&s["name"])))
             .map(|s| (s["name"].as_str().unwrap_or("").to_string(), json!(format!("{}/{}", map.entity, s["id"].as_str().unwrap_or(""))))).collect();
         a["skill_links"] = json!(links);
     }
@@ -1197,9 +1197,11 @@ fn skills_as(contract: &Value, db: &Connection, reader: Option<&Actor>) -> Resul
 
 fn skill_records(contract: &Value, db: &Connection, map: &SkillMap, reader: Option<&Actor>, admin: Option<&Actor>) -> Result<Vec<Value>, ApiErr> {
     let def = &contract["entities"][&map.entity];
-    if let Some(actor) = reader {
-        let hide = crate::access::hidden(contract, def, actor);
-        if !crate::access::may_ever(contract, def, actor, "read") || [&map.name, &map.description, &map.body].iter().any(|f| hide.contains(*f)) {
+    let viewer = reader.or(admin);
+    let fields = [&map.name, &map.description, &map.body];
+    if let Some(actor) = viewer {
+        let hide = crate::access::possible_hidden(contract, def, actor);
+        if !crate::access::may_ever(contract, def, actor, "read") || fields.iter().any(|f| hide.contains(*f)) {
             return Ok(vec![]);
         }
     }
@@ -1213,17 +1215,19 @@ fn skill_records(contract: &Value, db: &Connection, map: &SkillMap, reader: Opti
     let mut out = vec![];
     for row in rows {
         let rec = row.map_err(dberr)?;
-        if reader.is_some_and(|actor| !crate::access::can_with(&links, def, actor, "read", &rec)) {
+        let visible = |field: &str| viewer.is_none_or(|actor| crate::access::field_visible(&links, def, actor, &rec, field));
+        if viewer.is_some_and(|actor| !crate::access::can_with(&links, def, actor, "read", &rec)
+            || fields.iter().any(|field| !visible(field))) {
             continue;
         }
         if let Some(name) = rec[&map.name].as_str().filter(|n| !n.is_empty()) {
             let mut item = json!({"id": rec["id"], "name": name, "description": rec[&map.description].as_str().unwrap_or(""), "body": rec[&map.body].as_str().unwrap_or("")});
             if admin.is_some() {
-                item["status"] = status.map_or(Value::Null, |field| rec[field].clone());
+                item["status"] = status.filter(|field| visible(field)).map_or(Value::Null, |field| rec[field].clone());
                 // every readable skill is in use; `live` lets a client tell apart skills held back from AI agents
                 item["live"] = json!(true);
                 // A null value marks a root; an absent key means version links are unavailable.
-                if let Some(field) = replaces {
+                if let Some(field) = replaces.filter(|field| visible(field)) {
                     item["replaces"] = json!(rec[field].as_str());
                 }
             }
@@ -2209,7 +2213,7 @@ fn step_record_name(db: &Connection, contract: &Value, actor: &Actor, step: &Val
     let entity = step["record"]["entity"].as_str()?;
     let id = step["record"]["id"].as_str()?;
     let edef = contract["entities"].get(entity)?;
-    let template = crate::labels::template_for(contract, edef, actor)?;
+    let template = crate::labels::item_template(contract, edef, actor)?;
     let fields = crate::labels::fields_of(&template);
     // Progress names use local display fields. A record key or a sensitive field
     // should never be used as a fallback.
@@ -2220,7 +2224,10 @@ fn step_record_name(db: &Connection, contract: &Value, actor: &Actor, step: &Val
     }) { return None; }
     let record = crate::get_one(db, entity, id).ok()?;
     let links = crate::access::Links::new(db, contract);
-    let record = crate::access::readable(&links, edef, actor, vec![record]).pop()?;
+    if !crate::access::can_with(&links, edef, actor, "read", &record)
+        || fields.iter().any(|f| !crate::access::field_visible(&links, edef, actor, &record, f)) {
+        return None;
+    }
     let name = crate::labels::of(&template, &record)?;
     let title = edef["title"].as_str().unwrap_or(entity);
     Some(clip(&format!("{title} {name}"), 100))

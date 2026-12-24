@@ -332,10 +332,9 @@ fn reset_start(
     contract: &Value,
     entity: &str,
     def: &Value,
-    actor: &Actor,
+    hidden: &BTreeSet<String>,
     row: &mut Map<String, Value>,
 ) {
-    let hidden = crate::access::hidden(contract, def, actor);
     let managed = automation_fields(contract, entity);
     for (field, spec) in def["fields"].as_object().into_iter().flatten() {
         if hidden.contains(field) {
@@ -365,8 +364,8 @@ fn reset_start(
 }
 
 fn record_label(app: &App, def: &Value, actor: &Actor, record: &Value) -> Option<String> {
-    let template = crate::labels::template_for(&app.contract, def, actor)?;
-    crate::labels::name(&app.db, def, &template, record)
+    let template = crate::labels::item_template(&app.contract, def, actor)?;
+    crate::labels::item_name(&app.db, &app.contract, def, actor, &template, record)
 }
 
 fn case_source(
@@ -380,10 +379,8 @@ fn case_source(
     let Some(def) = app.contract["entities"].get(entity) else {
         return Some(fallback());
     };
-    let Some(record) = crate::get_one(&app.db, entity, id)
-        .ok()
-        .and_then(|record| redaction::readable_record(access, def, Some(actor), record))
-    else {
+    let Ok(raw) = crate::get_one(&app.db, entity, id) else { return Some(fallback()); };
+    let Some(record) = redaction::readable_record(access, def, Some(actor), raw.clone()) else {
         return Some(fallback());
     };
     let source_date = def["fields"]
@@ -406,7 +403,7 @@ fn case_source(
         .chain(sort_date)
         .chain(["created_at"])
         .find_map(|field| record[field].as_str().filter(|date| !date.is_empty()));
-    let label = record_label(app, def, actor, &record).unwrap_or_else(|| id.to_owned());
+    let label = record_label(app, def, actor, &raw).unwrap_or_else(|| id.to_owned());
     Some(json!({"label":label,"date":date}))
 }
 
@@ -439,6 +436,7 @@ fn from_record(app: &App, actor: &Actor, agent: &str, body: &Value) -> Result<Va
                     Err(e) if e.0 == 404 && label.is_some() => continue,
                     Err(e) => return Err(e),
                 };
+                let source = label.is_none().then(|| rec.clone());
                 let Some(rec) = redaction::readable_record(&access, def, Some(actor), rec) else {
                     if label.is_none() {
                         return Err(missing("record"));
@@ -451,10 +449,11 @@ fn from_record(app: &App, actor: &Actor, agent: &str, body: &Value) -> Result<Va
                     .flatten()
                     .filter_map(|(f, _)| rec.get(f).map(|v| (f.clone(), v.clone())))
                     .collect();
-                if label.is_none() {
-                    label = Some(record_label(app, def, actor, &rec).unwrap_or_else(|| rid.clone()));
+                if let Some(source) = source {
+                    label = Some(record_label(app, def, actor, &source).unwrap_or_else(|| rid.clone()));
                     if as_arrived {
-                        reset_start(&app.contract, &ent, def, actor, &mut row);
+                        let hidden = crate::access::record_hidden(&access, def, actor, &source);
+                        reset_start(&app.contract, &ent, def, &hidden, &mut row);
                     }
                 }
                 row.insert("id".into(), json!(rid));

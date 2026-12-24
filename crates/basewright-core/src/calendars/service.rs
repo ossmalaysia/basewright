@@ -97,9 +97,9 @@ pub(crate) fn route(app: &App, actor: &Actor, method: &str, path: &[&str], query
             let q = crate::views::query_args(query)?;
             let limit = number(&q, "limit", 50)?.clamp(1, 500);
             let offset = number(&q, "offset", 0)?;
-            return storage::list(&app.db, q["calendar"].as_str(), q["state"].as_str(), limit, offset);
+            return storage::list(app, actor, q["calendar"].as_str(), q["state"].as_str(), limit, offset);
         }
-        Preview => return worker::preview(app, host.provider(), store, clock, id),
+        Preview => return worker::preview_as(app, host.provider(), store, clock, id, Some(actor)),
         _ => {}
     }
     let body = crate::parse_body(if body.trim().is_empty() { "{}" } else { body })?;
@@ -107,15 +107,15 @@ pub(crate) fn route(app: &App, actor: &Actor, method: &str, path: &[&str], query
         Send => {
             let expected = body.get("expected_event").and_then(|v| serde_json::from_value(v.clone()).ok())
                 .ok_or_else(|| bad("Open the preview to get the event to send"))?;
-            return worker::send_one(app, host.provider(), store, clock, id, required(&body, "entity")?, required(&body, "record")?,
-                required(&body, "account")?, required(&body, "calendar_id")?, expected);
+            return worker::send_one_as(app, host.provider(), store, clock, id, required(&body, "entity")?, required(&body, "record")?,
+                required(&body, "account")?, required(&body, "calendar_id")?, expected, Some(actor));
         }
         Resolve => {
             let decision = match required(&body, "action")? {
                 "keep" => Resolution::Keep, "approve" => Resolution::Approve, "recreate" => Resolution::Recreate,
                 _ => return Err(bad("Choose keep, approve or recreate")),
             };
-            return worker::resolve(app, host.provider(), store, clock, id, decision);
+            return worker::resolve_as(app, host.provider(), store, clock, id, decision, Some(actor));
         }
         _ => {}
     }
@@ -183,14 +183,31 @@ fn status(app: &App, actor: &Actor, store: &SettingsStore, now: i64) -> Result<V
     }).collect();
     let mut counts = BTreeMap::<String, BTreeMap<String, i64>>::new();
     let mut on_calendar = BTreeMap::<String, i64>::new();
-    let mut q = app.db.prepare("SELECT calendar,state,COUNT(*),
-        SUM(CASE WHEN provider_event_id IS NOT NULL AND ends_at > ?1
-            AND state IN ('synced','error','attention') AND COALESCE(attention_kind,'') <> 'deleted'
-            THEN 1 ELSE 0 END) FROM _calendar_events GROUP BY calendar,state").map_err(dberr)?;
-    for row in q.query_map(params![now], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)?))).map_err(dberr)? {
-        let (name, state, count, present) = row.map_err(dberr)?;
-        *on_calendar.entry(name.clone()).or_default() += present;
-        counts.entry(name).or_default().insert(state, count);
+    if crate::access::has_field_grants(&app.contract, actor) {
+        let links = crate::access::Links::new(&app.db, &app.contract);
+        let mut q = app.db.prepare("SELECT entity, record_id, calendar, state,
+            CASE WHEN provider_event_id IS NOT NULL AND ends_at > ?1
+                AND state IN ('synced','error','attention') AND COALESCE(attention_kind,'') <> 'deleted'
+                THEN 1 ELSE 0 END FROM _calendar_events").map_err(dberr)?;
+        for row in q.query_map(params![now], |r| Ok((
+            r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?,
+        ))).map_err(dberr)? {
+            let (entity, id, name, state, present) = row.map_err(dberr)?;
+            if super::event::visible(&links, actor, &entity, &id) {
+                *counts.entry(name.clone()).or_default().entry(state).or_default() += 1;
+                *on_calendar.entry(name).or_default() += present;
+            }
+        }
+    } else {
+        let mut q = app.db.prepare("SELECT calendar,state,COUNT(*),
+            SUM(CASE WHEN provider_event_id IS NOT NULL AND ends_at > ?1
+                AND state IN ('synced','error','attention') AND COALESCE(attention_kind,'') <> 'deleted'
+                THEN 1 ELSE 0 END) FROM _calendar_events GROUP BY calendar,state").map_err(dberr)?;
+        for row in q.query_map(params![now], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)?))).map_err(dberr)? {
+            let (name, state, count, present) = row.map_err(dberr)?;
+            *on_calendar.entry(name.clone()).or_default() += present;
+            counts.entry(name).or_default().insert(state, count);
+        }
     }
     let calendars: Vec<_> = settings.calendars.iter().map(|(name, c)| {
         let mut out = json!({"name":name,"account":c.account,"enabled":c.enabled,

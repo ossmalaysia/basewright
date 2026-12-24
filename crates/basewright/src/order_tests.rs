@@ -106,6 +106,26 @@ fn moves_are_checked_like_updates() {
 }
 
 #[test]
+fn a_move_requires_readable_order_fields_on_every_sibling() {
+    let contract = WIKI.replace(
+        "- { roles: [manager], allow: [read] }",
+        r#"- { roles: [manager], allow: [read], fields: [title, parent] }
+      - { roles: [manager], allow: [read], where: "title != 'B'" }
+      - { roles: [manager], allow: [update] }"#,
+    );
+    let mut t = workspace(&contract);
+    let (sales, manager) = (t.sales.clone(), t.manager.clone());
+    let parent = page(&mut t, "Guide", None);
+    let a = page(&mut t, "A", Some(&parent));
+    let b = page(&mut t, "B", Some(&parent));
+    assert_eq!(mv(&mut t, &manager, &b, json!({"to": "first"})).0, 403);
+    assert_eq!(mv(&mut t, &manager, &a, json!({"to": "last"})).0, 403);
+    assert_eq!(titles(&mut t, &parent), ["A", "B"]);
+    assert_eq!(mv(&mut t, &sales, &a, json!({"to": "last"})).0, 200);
+    assert_eq!(titles(&mut t, &parent), ["B", "A"]);
+}
+
+#[test]
 fn order_needs_a_number_field() {
     let bad = WIKI.replace("order: { field: position, within: parent }", "order: { field: title }");
     let err = format!("{:?}", basewright_core::changes::parse_and_check(&bad).unwrap_err());

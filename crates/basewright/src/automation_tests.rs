@@ -848,6 +848,29 @@ fn a_schedule_runs_each_slot_once_and_catches_up_once_after_downtime_or_a_pause(
 }
 
 #[test]
+fn a_schedule_only_matches_rows_whose_filter_inputs_its_role_can_read() {
+    set_time(Some(at("2026-12-01T10:10:00+08:00")));
+    let yaml = format!(
+        r#"{BASE}    access:
+      - {{ roles: [ops_bot], allow: [read], fields: [title] }}
+      - {{ roles: [ops_bot], allow: [read], where: "title == 'visible'" }}
+      - {{ roles: [ops_bot], allow: [update] }}
+automations:
+{SLA_HOURLY}"#,
+    );
+    let (db, contract) = open(&yaml);
+    let app = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
+    let visible = id(&post(&app, "Job", json!({"title": "visible", "status": "Open"})));
+    let hidden = id(&post(&app, "Job", json!({"title": "hidden", "status": "Open"})));
+    assert_eq!(run(&app), 0);
+    set_time(Some(at("2026-12-01T11:00:00+08:00")));
+    assert_eq!(run(&app), 1);
+    assert_eq!(get(&app, "Job", &visible)["escalations"], 1);
+    assert_eq!(get(&app, "Job", &hidden)["escalations"], Value::Null);
+    set_time(None);
+}
+
+#[test]
 fn a_schedule_goes_through_many_records_a_page_at_a_time() {
     let app = app_at("2026-12-01T10:10:00+08:00", SLA_HOURLY);
     for i in 0..1000 {

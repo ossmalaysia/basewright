@@ -25,7 +25,9 @@ pub(super) fn readable_record(
     if !access::can_with(links, def, actor, "read", &record) {
         return None;
     }
-    access::strip(&mut record, &access::hidden(links.contract, def, actor));
+    let hidden = access::record_hidden(links, def, actor, &record);
+    access::project_fields(links, def, actor, &mut record);
+    access::strip(&mut record, &hidden);
     Some(record)
 }
 
@@ -80,7 +82,9 @@ impl<'a> View<'a> {
     ) -> Option<impl Fn(&str) -> bool + '_> {
         let actor = self.actor?;
         let def = self.def(entity)?;
-        if let Some((id, record)) = row {
+        let grants = access::field_rules(self.links.contract, def, actor, "read");
+        let mut allowed = grants.as_ref().map(|_| BTreeSet::new());
+        let hidden = if let Some((id, record)) = row {
             let live_record;
             let (links, record) = if self.live.get(entity).is_some_and(|ids| ids.contains(id)) {
                 live_record = crate::get_one(self.db, entity, id).ok()?;
@@ -91,11 +95,17 @@ impl<'a> View<'a> {
             if !access::can_with(links, def, actor, "read", record) {
                 return None;
             }
-        } else if !access::may_ever(self.links.contract, def, actor, "read") {
-            return None;
-        }
-        let hidden = access::hidden(self.links.contract, def, actor);
-        Some(move |field: &str| crate::declared(def, field) && !hidden.contains(field))
+            allowed = grants.as_ref().and_then(|rules| rules.allowed(links, def, actor, record));
+            access::record_hidden(links, def, actor, record)
+        } else {
+            if !access::may_ever(self.links.contract, def, actor, "read") { return None; }
+            access::hidden(self.links.contract, def, actor)
+        };
+        Some(move |field: &str| {
+            crate::declared(def, field)
+                && !hidden.contains(field)
+                && (field == "id" || allowed.as_ref().is_none_or(|fields| fields.contains(field)))
+        })
     }
 
     fn fields(&self, entity: &str, id: &str, record: &Value) -> Option<Value> {

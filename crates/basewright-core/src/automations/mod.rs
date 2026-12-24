@@ -33,6 +33,7 @@
 //!   `handle`, made by the actor `automation:<name>` holding only the
 //!   `run_as` role, so every rule, access check and audit row applies.
 use crate::auth::{Actor, Scope};
+use crate::changes::and_list;
 use crate::db::{Db as Connection, OptionalExtension};
 use crate::{params, ApiErr};
 use serde_json::{json, Map, Value};
@@ -494,15 +495,6 @@ pub fn review(old: &Value, new: &Value) -> (Vec<Value>, Vec<String>) {
         lines.push(line("automation_removed", format!("Remove automation {} (its queued runs are cancelled)", name)));
     }
     (lines, impact)
-}
-
-/// "a", "a and b", "a, b and c".
-fn and_list(items: &[String]) -> String {
-    match items {
-        [] => "no".into(),
-        [a] => a.clone(),
-        _ => format!("{} and {}", items[..items.len() - 1].join(", "), items[items.len() - 1]),
-    }
 }
 
 /// The entities an automation writes: the one that fired (update, move), those

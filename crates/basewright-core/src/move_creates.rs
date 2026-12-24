@@ -58,6 +58,7 @@ pub fn run(db: &Connection, contract: &Value, ent: &str, edef: &Value, id: &str,
     let mut rec = Value::Object(data.clone());
     rec["id"] = Value::String(id.to_string());
     work_out(&lookups::Loader::new(db, contract), ent, edef, Some(id), &mut rec);
+    let links = access::Links::new(db, contract);
     let move_name = mv.get("name").and_then(Value::as_str).unwrap_or("move");
     for c in mv.get("creates").and_then(Value::as_array).into_iter().flatten() {
         let target = c.get("entity").and_then(Value::as_str).unwrap_or("");
@@ -73,12 +74,13 @@ pub fn run(db: &Connection, contract: &Value, ent: &str, edef: &Value, id: &str,
             let mut body = Map::new();
             for (field, src) in c.get("data").and_then(Value::as_object).into_iter().flatten() {
                 let src = src.as_str().unwrap_or("");
-                if reveals(contract, sdef, actor, src) {
+                if reveals(&links, sdef, actor, &row, src) {
                     return Err((403, "not_allowed", format!("the move {} copies a value you may not read into a {}; ask someone who can read it", move_name, target), None));
                 }
                 body.insert(field.clone(), eval(db, contract, &src_ent, sdef, &row, src).map_err(|e| (422, "rule_error", format!("the move {}: {}", move_name, e), Some(field.clone())))?);
             }
-            crate::parts::exempting(ent, id, || crate::handle(db, contract, actor, "POST", &format!("/api/v1/records/{}", target), &Value::Object(body).to_string()))
+            crate::parts::exempting(ent, id, || crate::handle_with_source(db, contract, actor, "POST", &format!("/api/v1/records/{}", target),
+                &Value::Object(body).to_string(), crate::WriteSource::Lifecycle))
                 .map_err(|e| {
                     if e.2.lines().any(|line| line == crate::documents::WRITE_ERROR) {
                         return e;
@@ -107,11 +109,19 @@ fn lines(db: &Connection, contract: &Value, id: &str, fe: &Value, actor: &Actor,
         return Err((403, "not_allowed", format!("the move {} would use records you may not read", move_name), None));
     }
     let filter = fe.get("where").and_then(Value::as_str);
-    if filter.is_some_and(|w| reveals(contract, ldef, actor, w)) {
-        return Err((403, "not_allowed", format!("the move {} filters on a value you may not read; ask someone who can read it", move_name), None));
+    let links = access::Links::with_loader(&loader);
+    let refused = || (403, "not_allowed", format!("the move {} filters on a value you may not read; ask someone who can read it", move_name), None);
+    if rows.is_empty() && filter.is_some_and(|w| reveals(&links, ldef, actor, &Value::Null, w)) {
+        return Err(refused());
     }
     let mut out = vec![];
     for mut l in rows {
+        if (access::field_rules(contract, ldef, actor, "read").is_some()
+            && !access::field_visible(&links, ldef, actor, &l, via))
+            || filter.is_some_and(|w| reveals(&links, ldef, actor, &l, w))
+        {
+            return Err(refused());
+        }
         let lid = l["id"].as_str().unwrap_or("").to_string();
         work_out(&loader, lent, ldef, Some(&lid), &mut l);
         if let Some(w) = filter {
@@ -127,14 +137,20 @@ fn lines(db: &Connection, contract: &Value, id: &str, fe: &Value, actor: &Actor,
 /// Whether expression `src`, worked out on a record of `sdef`, reads a value
 /// `actor` may not see there: a hidden field, or one read through a link they
 /// could not follow. An expression that does not parse counts as revealing.
-fn reveals(contract: &Value, sdef: &Value, actor: &Actor, src: &str) -> bool {
-    let hidden = access::hidden_paths(contract, sdef, actor);
+fn reveals(links: &access::Links, sdef: &Value, actor: &Actor, record: &Value, src: &str) -> bool {
+    let legacy_hidden = (!access::has_field_grants(links.contract, actor))
+        .then(|| access::hidden_paths(links.contract, sdef, actor));
     match basewright_expr::parse(src) {
         Err(_) => true,
         Ok(x) => basewright_expr::paths(&x).iter().any(|p| {
             // a link's `id` is the link's own value
             let p = if p.len() > 1 && p.last().is_some_and(|s| s == "id") { &p[..p.len() - 1] } else { &p[..] };
-            (1..=p.len()).any(|k| hidden.contains(&p[..k].join("."))) || (p.len() > 1 && access::lookup_hidden(contract, sdef, actor, p))
+            if let Some(hidden) = &legacy_hidden {
+                (1..=p.len()).any(|k| hidden.contains(&p[..k].join(".")))
+                    || (p.len() > 1 && access::lookup_hidden(links.contract, sdef, actor, p))
+            } else {
+                !access::path_visible(links, sdef, actor, record, p)
+            }
         }),
     }
 }

@@ -3,7 +3,7 @@ use super::{
     storage::{self, random_id, Attention, Tracked},
     Account, Calendar, Destination, Event, Guest, Outcome, Provider, RemoteEvent, Settings, SettingsStore,
 };
-use crate::{db::OptionalExtension, dberr, params, ApiErr, App, Connection};
+use crate::{access, auth::Actor, db::OptionalExtension, dberr, params, ApiErr, App, Connection};
 use serde_json::{json, Value};
 use std::{borrow::Cow, cell::Cell, collections::{BTreeSet, HashMap}, time::{Duration, Instant}};
 
@@ -95,9 +95,18 @@ fn parse_live(yaml: &str) -> Result<Value, ApiErr> {
 #[allow(clippy::too_many_arguments)]
 pub fn send_one(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64,
     name: &str, entity: &str, record: &str, account: &str, calendar_id: &str, expected: Event) -> Result<Value, ApiErr> {
+    send_one_as(app, provider, store, clock, name, entity, record, account, calendar_id, expected, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn send_one_as(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64,
+    name: &str, entity: &str, record: &str, account: &str, calendar_id: &str, expected: Event, actor: Option<&Actor>) -> Result<Value, ApiErr> {
     outside_transaction(app)?;
     let _claim = store.claim_request()?;
     let mut run = Run::new(app, provider, store, &clock)?;
+    if actor.is_some_and(|actor| !super::event::visible(&access::Links::new(&app.db, &run.contract), actor, entity, record)) {
+        return Err(missing_event());
+    }
     let to = run.settings.calendars.get(name).filter(|c| c.account == account && c.calendar_id == calendar_id)
         .cloned().ok_or_else(destination_changed)?;
     let row = storage::live(&app.db, entity, record, name)?;
@@ -120,11 +129,19 @@ pub fn send_one(app: &App, provider: &dyn Provider, store: &SettingsStore, clock
 }
 
 pub fn resolve(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64, id: &str, decision: Resolution) -> Result<Value, ApiErr> {
+    resolve_as(app, provider, store, clock, id, decision, None)
+}
+
+pub(super) fn resolve_as(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64,
+    id: &str, decision: Resolution, actor: Option<&Actor>) -> Result<Value, ApiErr> {
     outside_transaction(app)?;
     let _claim = store.claim_request()?;
     let mut run = Run::new(app, provider, store, &clock)?;
     let (id, revision) = id.split_once('.').map_or((id, None), |(id, revision)| (id, Some(revision)));
     let mut row = storage::by_id(&app.db, id)?.ok_or_else(missing_event)?;
+    if actor.is_some_and(|actor| !super::event::visible(&access::Links::new(&app.db, &run.contract), actor, &row.entity, &row.record)) {
+        return Err(missing_event());
+    }
     if revision.is_some_and(|revision| row.state != "attention" || row.attention.as_ref().is_none_or(|a| a.revision != revision)) {
         return Err(stale());
     }
@@ -687,15 +704,23 @@ fn sent(row: &mut Tracked, event: Event) {
 /// Preview reads stored rows and, when a change is due, reads the calendar
 /// to account for guests and deletions. It neither claims nor saves anything.
 pub fn preview(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64, name: &str) -> Result<Value, ApiErr> {
+    preview_as(app, provider, store, clock, name, None)
+}
+
+pub(super) fn preview_as(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64,
+    name: &str, actor: Option<&Actor>) -> Result<Value, ApiErr> {
     outside_transaction(app)?;
     let settings = store.load()?;
     let to = settings.calendars.get(name).ok_or_else(missing_name)?;
     let now = clock();
     let mut items = vec![];
+    let links = access::Links::new(&app.db, &app.contract);
+    let visible = |entity: &str, id: &str| actor.is_none_or(|actor| super::event::visible(&links, actor, entity, id));
     let mut seen = BTreeSet::new();
     for (entity, def) in app.contract["entities"].as_object().into_iter().flatten() {
         if contract::name(def) != Some(name) { continue }
         for (id, rec) in records(app, entity)? {
+            if !visible(entity, &id) { continue; }
             let row = storage::live(&app.db, entity, &id, name)?;
             let mut item = preview_one(app, provider, &settings, to, name, entity, &id, Some(rec), row.as_ref(), now);
             if item["action"] == "create" {
@@ -710,7 +735,7 @@ pub fn preview(app: &App, provider: &dyn Provider, store: &SettingsStore, clock:
         }
     }
     for row in storage::active(&app.db, Some(name))? {
-        if seen.contains(&(row.entity.clone(), row.record.clone())) { continue }
+        if seen.contains(&(row.entity.clone(), row.record.clone())) || !visible(&row.entity, &row.record) { continue }
         let rec = load(&app.db, &app.contract, &row.entity, &row.record)?;
         items.push(preview_one(app, provider, &settings, to, name, &row.entity, &row.record, rec, Some(&row), now));
     }

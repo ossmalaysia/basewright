@@ -70,6 +70,7 @@ pub(super) fn readable_answer(db: &Connection, contract: &Value, reader: &Actor,
     if !access::can(db, contract, def, reader, "read", &row) {
         return Err(refused());
     }
+    access::project_fields(&access::Links::new(db, contract), def, reader, &mut row);
     access::strip(&mut row, &access::hidden(contract, def, reader));
     Ok(row)
 }
@@ -84,7 +85,9 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
     let Some(source) = connectors::source_of(def) else { return Ok(Quote::default()) };
     let fields = MailFields(connectors::from_fields(def));
     let (reply, rows) = app.db.read_snapshot(|| {
-        let original = match reader.filter(|_| preview) {
+        let grants = reader
+            .and_then(|reader| access::field_rules(&app.contract, def, reader, "read"));
+        let original = match reader.filter(|_| preview || grants.is_some()) {
             Some(reader) => readable_answer(&app.db, &app.contract, reader, entity, id)?,
             None => get_one(&app.db, entity, id).map_err(|e| e.2)?,
         };
@@ -101,7 +104,10 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
             Some(Reply { entity: entity.into(), record: id.into(), connector: source.into(),
                 internet_message_id: message_id.map(String::from), provider_id })
         } else { None };
-        let ids = if reader.is_some() { older_ids(app, entity, &fields, &original)? } else { vec![] };
+        let ids = match reader {
+            Some(reader) => older_ids(app, reader, entity, &fields, &original)?,
+            None => vec![],
+        };
         let mut rows = vec![original];
         if !ids.is_empty() {
             let mut older: HashMap<_, _> = access::read_ids(&app.db, entity, &ids).map_err(|_| READ_ERROR)?
@@ -115,9 +121,12 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
         if let Some(reader) = reader {
             let links = access::Links::new(&app.db, &app.contract);
             let mut older = access::readable(&links, def, reader, older.to_vec());
-            if preview {
+            if preview || grants.is_some() {
                 let hidden = access::hidden(&app.contract, def, reader);
-                for row in &mut older { access::strip(row, &hidden); }
+                for row in &mut older {
+                    if let Some(grants) = &grants { grants.project(&links, def, reader, row); }
+                    access::strip(row, &hidden);
+                }
             }
             rows.extend(older);
         }
@@ -133,23 +142,30 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
     Ok(quote)
 }
 
-fn older_ids(app: &App, entity: &str, fields: &MailFields<'_>, original: &Value) -> Result<Vec<String>, String> {
+fn older_ids(app: &App, reader: &Actor, entity: &str, fields: &MailFields<'_>, original: &Value) -> Result<Vec<String>, String> {
     let Some((thread, thread_field, direction, at)) = fields.thread(original) else { return Ok(vec![]) };
     let Some(through) = time_key(fields.get(original, "at")) else { return Ok(vec![]) };
     let column = |name| app.db.data_field(name);
-    let message_id = fields.field("internet_message_id").map(column).unwrap_or_else(|| "NULL".into());
-    // Read only the keys until we know which bodies to load.
-    let sql = format!("SELECT id, {}, {} FROM \"{}\" WHERE {} = ?1 AND {} = 'IN' AND id <> ?2",
-        column(at), message_id, entity, column(thread_field), column(direction));
+    let def = &app.contract["entities"][entity];
+    let sql = format!(r#"SELECT id, version, created_at, updated_at, data FROM "{entity}" WHERE {} = ?1 AND {} = 'IN' AND id <> ?2"#,
+        column(thread_field), column(direction));
     let rows = app.db.prepare(&sql).map_err(|_| READ_ERROR)?
         .query_map(params![thread, text(original, "id")], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?))
+            Ok(crate::record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))
         }).map_err(|_| READ_ERROR)?;
+    let links = access::Links::new(&app.db, &app.contract);
     let mut older = vec![];
     for row in rows {
-        let (id, at, message_id) = row.map_err(|_| READ_ERROR)?;
-        if let Some(at) = at.as_deref().and_then(time_key).filter(|at| at <= &through) {
-            older.push((at, id, message_id));
+        let row = row.map_err(|_| READ_ERROR)?;
+        if !access::can_with(&links, def, reader, "read", &row)
+            || ["thread", "direction", "at", "internet_message_id"].into_iter().filter_map(|fact| fields.field(fact))
+                .any(|field| !access::field_visible(&links, def, reader, &row, field))
+        {
+            continue;
+        }
+        if let Some(at) = row[at].as_str().and_then(time_key).filter(|at| at <= &through) {
+            let message_id = nonempty(fields.get(&row, "internet_message_id")).map(String::from);
+            older.push((at, text(&row, "id").to_string(), message_id));
         }
     }
     older.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));

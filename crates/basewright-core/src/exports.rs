@@ -192,10 +192,11 @@ fn permitted(c: &Value, actor: &Actor, name: &str) -> Option<Definition> {
         || !access::may_ever(c, e, actor, "read") {
         return None;
     }
-    let hidden = access::hidden(c, e, actor);
-    if d.filters.iter().any(|f| hidden.contains(f))
-        || d.sort.as_deref().is_some_and(|s| hidden.contains(s.strip_prefix('-').unwrap_or(s)))
-        || d.condition.as_deref().is_some_and(|s| access::expr_reveals(s, &hidden)) {
+    let hidden = access::possible_hidden(c, e, actor);
+    let query_hidden = access::discovery_hidden(c, e, actor);
+    if d.filters.iter().any(|f| query_hidden.contains(f))
+        || d.sort.as_deref().is_some_and(|s| query_hidden.contains(s.strip_prefix('-').unwrap_or(s)))
+        || d.condition.as_deref().is_some_and(|s| access::expr_reveals(s, &query_hidden)) {
         return None;
     }
     for col in &d.columns {
@@ -329,17 +330,19 @@ pub fn run(db: &Connection, c: &Value, actor: &Actor, name: &str, args: &Map<Str
 /// its completed job separately, including when the file is retrieved.
 pub fn generate(db: &Connection, c: &Value, actor: &Actor, name: &str, args: &Map<String, Value>) -> Result<Value, ApiErr> {
     let (d, filters) = request(c, actor, name, args)?;
+    let e = &c["entities"][&d.entity];
     let mut query = url::form_urlencoded::Serializer::new(filters);
     query.append_pair("sort", d.sort.as_deref().unwrap_or("id"));
     let condition = d.condition.as_deref().map(basewright_expr::parse).transpose()
         .map_err(|_| invalid("invalid where expression"))?;
+    let condition_fields: Vec<_> = condition.as_ref().map(basewright_expr::paths).unwrap_or_default()
+        .into_iter().filter(|path| access::path_has_field_grants(c, e, actor, path)).collect();
     let mut fields = BTreeSet::from(["id".to_owned()]);
     fields.extend(d.columns.iter().map(|col| col.path().0.to_owned()));
     if let Some(expr) = &condition {
         fields.extend(basewright_expr::paths(expr).into_iter().map(|p| p[0].clone()));
     }
     query.append_pair("fields", &fields.into_iter().collect::<Vec<_>>().join(","));
-    let e = &c["entities"][&d.entity];
     // For a custom sort, computed filter or row policy, listing may need a full
     // reference scan for every page. Read the projection once in those cases.
     let page_size = if matches!(d.sort.as_deref(), None | Some("id" | "-id"))
@@ -369,9 +372,16 @@ pub fn generate(db: &Connection, c: &Value, actor: &Actor, name: &str, args: &Ma
             // Limit the number of rows and linked records retained during rendering.
             let mut source = items.into_iter();
             while source.len() > 0 {
+                let batch: Vec<_> = source.by_ref().take(BATCH_SIZE).collect();
+                let access_links = access::Links::new(db, c);
+                access_links.prefetch_projection(&d.entity, &batch, &condition_fields);
                 let mut rows = Vec::new();
-                for row in source.by_ref().take(BATCH_SIZE) {
+                for row in batch {
                     if let Some(expr) = &condition {
+                        if condition_fields.iter().any(|path|
+                            !access::projected_path_visible(&access_links, &d.entity, e, actor, &row, path)) {
+                            continue;
+                        }
                         match basewright_expr::eval(expr, &basewright_engine::bindings(e, &row)) {
                             Ok(Value::Bool(true)) => (),
                             Ok(Value::Bool(false)) => continue,
@@ -427,10 +437,13 @@ fn resolve_links<'a>(db: &Connection, c: &Value, actor: &Actor, d: &'a Definitio
         let ent = lookups::ref_target(&c["entities"][&d.entity], source).ok_or_else(|| invalid("unknown link"))?;
         let ids: Vec<_> = rows.iter().filter_map(|r| r[source].as_str()).filter(|s| !s.is_empty())
             .map(String::from).collect::<BTreeSet<_>>().into_iter().collect();
+        let def = &c["entities"][ent];
         let mut values = HashMap::new();
         for chunk in ids.chunks(100) {
             let found = access::read_ids(db, ent, chunk).map_err(dberr)?;
             for mut r in access::readable(&access_links, &c["entities"][ent], actor, found) {
+                let hidden = access::record_hidden(&access_links, def, actor, &r);
+                access::strip(&mut r, &hidden);
                 if let Some(id) = r["id"].as_str().map(String::from) {
                     if let Some(obj) = r.as_object_mut() { obj.retain(|k, _| wanted.contains(k.as_str())); }
                     values.insert(id, r);

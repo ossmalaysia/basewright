@@ -588,7 +588,7 @@ pub(crate) fn notify_from(app: &App, automation: &str, deciding: &[String], ent:
         .flat_map(|t| crate::blocks::placeholders(t).into_iter().map(|(n, _)| n))
         .collect();
     for t in match n.get("to") { Some(Value::Array(a)) => a.clone(), Some(v) => vec![v.clone()], None => vec![] } {
-        if let Some(p) = t.as_str().filter(|p| p.contains('.')) {
+        if let Some(p) = t.as_str().filter(|p| p.contains('.') || edef["fields"][*p]["type"] == "user") {
             read.push(p.to_string());
         }
     }
@@ -605,22 +605,26 @@ pub(crate) fn notify_from(app: &App, automation: &str, deciding: &[String], ent:
         }
         // a value they may not see, on this record or read through a link (as explain checks)
         let meta_name = |p: &[String]| p.len() == 1 && crate::META.contains(&p[0].as_str());
-        let reveals = |e: &String, peer: bool| match basewright_expr::parse(e) {
+        let reveals = |e: &String, source: Option<&Value>| match basewright_expr::parse(e) {
             Ok(ast) => basewright_expr::paths(&ast).iter().filter(|p| !meta_name(p) && !matches!(p[0].as_str(), "null" | "true" | "false")).any(|p| {
-                let path = if peer && p[0] == "trigger" && p.len() > 1 { &p[1..] } else { p };
-                access::lookup_hidden(&app.contract, edef, &who, path)
+                let (record, path) = match source {
+                    Some(source) if p[0] == "trigger" && p.len() > 1 => (source, &p[1..]),
+                    _ => (rec, p.as_slice()),
+                };
+                !access::path_visible(&links, edef, &who, record, path)
             }),
             Err(_) => true,
         };
         if let Some((source, same, conditions)) = peer_source {
             if !access::can_with(&links, edef, &who, "read", source) ||
-                same.iter().filter_map(Value::as_str).any(|f| access::lookup_hidden(&app.contract, edef, &who, &[f.to_string()])) ||
-                conditions.iter().any(|e| reveals(e, false))
+                same.iter().filter_map(Value::as_str).any(|f| !access::field_visible(&links, edef, &who, source, f)
+                    || !access::field_visible(&links, edef, &who, rec, f)) ||
+                conditions.iter().any(|e| !access::expression_visible(&links, edef, &who, source, e))
             {
                 continue;
             }
         }
-        if read.iter().any(|e| reveals(e, peer_source.is_some())) {
+        if read.iter().any(|e| reveals(e, peer_source.map(|(source, _, _)| source))) {
             continue;
         }
         let fill = |t: &str| labels::of(t, rec);

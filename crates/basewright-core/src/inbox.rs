@@ -163,9 +163,13 @@ struct Columns {
 /// The decisions `actor` may make on `cur` (a stored record of `ent`) right now.
 fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, mail: bool) -> Vec<Value> {
     let (db, contract, actor) = (scan.loader.db, scan.loader.contract, scan.actor);
+    let grants = access::field_rules(contract, edef, actor, "read");
+    let allowed = grants.as_ref().and_then(|g| g.allowed(&scan.links, edef, actor, cur));
     let Some(field) = edef.pointer("/lifecycle/field").and_then(|f| f.as_str()) else { return vec![] };
     let state = cur.get(field).and_then(|s| s.as_str()).unwrap_or("");
-    if cols.no_write.contains(field) || !access::can_with(&scan.links, edef, actor, "update", cur) {
+    if cols.no_write.contains(field)
+        || allowed.as_ref().is_some_and(|fields| !fields.contains(field))
+        || !access::can_with(&scan.links, edef, actor, "update", cur) {
         return vec![];
     }
     // a part of a locked header cannot move (as a save would be refused)
@@ -190,7 +194,12 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
         }
         let inputs = strs(t.get("inputs"));
         // an input the caller may not write or see would refuse the save
-        if inputs.iter().any(|k| cols.no_write.contains(*k) || cols.hide.contains(*k)) {
+        if inputs.iter().any(|k| cols.no_write.contains(*k) || cols.hide.contains(*k)
+            || allowed.as_ref().is_some_and(|fields| !fields.contains(*k))) {
+            continue;
+        }
+        if t["guard"].as_str().is_some_and(|guard|
+            !access::expression_visible(&scan.links, edef, actor, cur, guard)) {
             continue;
         }
         // a guard that reads what the person types in is only known then
@@ -280,9 +289,13 @@ fn candidates(
         binds.push(v.to_param());
         format!("?{}", binds.len())
     };
-    let marks = waiting.iter().map(|v| bind(v)).collect::<Vec<_>>().join(",");
     let (at, id) = if db.is_postgres() { ("updated_at COLLATE \"C\"", "id COLLATE \"C\"") } else { ("updated_at", "id") };
-    let mut condition = format!("({predicate}) AND {} IN ({marks})", db.data_field(field));
+    let mut condition = format!("({predicate})");
+    let conditional = access::conditional_fields(scan.loader.contract, edef, scan.actor);
+    if !conditional.contains(field) {
+        let marks = waiting.iter().map(|v| bind(v)).collect::<Vec<_>>().join(",");
+        condition.push_str(&format!(" AND {} IN ({marks})", db.data_field(field)));
+    }
     if let Some((since, name, last)) = &cursor.0 {
         let mark = bind(since);
         // Merge order is (updated_at, entity name, id), all descending.
@@ -343,6 +356,10 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
             continue;
         }
         let Some(field) = edef.pointer("/lifecycle/field").and_then(Value::as_str) else { continue };
+        if access::field_rules(contract, edef, actor, "read").is_some()
+            && access::hidden(contract, edef, actor).contains(field) {
+            continue;
+        }
         let waiting: BTreeSet<_> = transitions(edef).iter()
             .filter(|t| approvals::may_move_for(contract, edef, actor, t))
             .filter_map(approval_from).flatten().collect();
@@ -372,9 +389,9 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         scan.loader.prefetch_links(ent, edef, &rows);
         let ids: Vec<String> = rows.iter().filter_map(|r| r["id"].as_str().map(String::from)).collect();
         scan.loader.prefetch_rollups(ent, edef, &ids, None, 0);
-        let hide = access::hidden(contract, edef, actor);
+        let hide = access::possible_hidden(contract, edef, actor);
         let no_write = access::unwritable(contract, edef, actor);
-        let in_label = labels::template_for(contract, edef, actor).as_deref().map(labels::fields_of).unwrap_or_default();
+        let in_label = labels::item_template(contract, edef, actor).as_deref().map(labels::fields_of).unwrap_or_default();
         let mut summary: Vec<String> = match edef.get("list").and_then(|l| l.as_array()) {
             Some(l) => l.iter().filter_map(|c| c.as_str()).map(String::from).collect(),
             None => edef.get("fields").and_then(|f| f.as_object()).map(|f| f.keys().take(6).cloned().collect()).unwrap_or_default(),
@@ -407,8 +424,12 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         }
         let (at, _, id) = key(ent, &cur);
         cursor = Cursor(Some((at.into(), ent.into(), id.into())), BTreeMap::new());
+        let allowed = access::field_rules(contract, edef, actor, "read")
+            .and_then(|g| g.allowed(&scan.links, edef, actor, &cur));
+        let hide = access::record_hidden(&scan.links, edef, actor, &cur);
         let mut r = crate::fresh_with(&scan.loader, ent, edef, cur);
-        access::strip(&mut r, &cols.hide);
+        if let Some(fields) = &allowed { access::retain_fields(&mut r, fields); }
+        access::strip(&mut r, &hide);
         let summary: Map<String, Value> = cols.summary.iter().filter_map(|c| r.get(c).map(|v| (c.clone(), v.clone()))).collect();
         let field = edef["lifecycle"]["field"].as_str().unwrap_or("");
         let mut item = json!({

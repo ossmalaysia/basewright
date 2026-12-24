@@ -1756,6 +1756,18 @@ fn items_len(v: &Value) -> i64 {
     v["items"].as_array().map(|a| a.len() as i64).unwrap_or(0)
 }
 
+fn automation_user_default(edef: &Value, actor: &Actor, field: &str, value: &Value, creating: bool) -> bool {
+    creating && actor.name.starts_with("automation:") && (value.is_null() || value.as_str() == Some(""))
+        && edef["fields"][field]["default"].as_str() == Some("current_user")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteSource {
+    Request,
+    Lifecycle,
+    Employee,
+}
+
 /// The one write pipeline behind record create (`target` is `None`) and
 /// update (`target` is the record's id and its current state). The caller has
 /// already parsed the body and checked `writes_blocked`, and for an update also
@@ -1765,7 +1777,32 @@ fn items_len(v: &Value) -> i64 {
 /// the database and the writes, all in one transaction so that a failure
 /// leaves nothing behind. It returns the stored record, before `shown`.
 #[allow(clippy::too_many_arguments)]
-fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, actor: &Actor, input: Map<String, Value>, target: Option<(&str, &Value)>, automatic: bool) -> Result<Value, ApiErr> {
+fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, actor: &Actor, input: Map<String, Value>, target: Option<(&str, &Value)>, source: WriteSource) -> Result<Value, ApiErr> {
+    let automatic = source == WriteSource::Employee;
+    let action = if target.is_some() { "update" } else { "create" };
+    let links = access::Links::new(db, contract);
+    let grants = access::field_rules(contract, edef, actor, action);
+    let move_input = target.and_then(|(_, current)| {
+        let stage = edef["lifecycle"]["field"].as_str()?;
+        let mut next = current.clone();
+        next[stage] = input.get(stage)?.clone();
+        let mv = basewright_engine::find_move(edef, Some(current), &next)?;
+        let inputs = mv["inputs"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        Some(std::iter::once(stage).chain(inputs).collect::<BTreeSet<_>>())
+    });
+    let check_fields = |record: &Value| -> Result<(), ApiErr> {
+        if source == WriteSource::Lifecycle { return Ok(()) }
+        let Some(fields) = grants.as_ref().and_then(|rules| rules.allowed(&links, edef, actor, record)) else { return Ok(()) };
+        if let Some(field) = input.iter().find_map(|(f, v)| (f != "version" && edef["fields"].get(f).is_some()
+            && !fields.contains(f) && (!move_input.as_ref().is_some_and(|m| m.contains(f.as_str())))
+            && !automation_user_default(edef, actor, f, v, target.is_none())).then_some(f)) {
+            return Err((403, "field_not_allowed", format!("your role does not allow you to set `{field}`"), Some(field.clone())));
+        }
+        Ok(())
+    };
+    if let Some((_, current)) = target.filter(|_| grants.is_some()) {
+        check_fields(current)?;
+    }
     let mut validated;
     let plan;
     let mut data;
@@ -1774,6 +1811,19 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         None => {
             // an empty `code:` field gets the first free code made from its name
             let mut input = input.clone();
+            let own_connector = connectors::is_own(actor, edef);
+            for (k, d) in edef.get("fields").and_then(|f| f.as_object()).into_iter().flatten() {
+                if d.get("default").and_then(|x| x.as_str()) == Some("current_user") && !input.contains_key(k) {
+                    // the app itself, filling a connector entity: no person to name, so left empty
+                    if own_connector {
+                        continue;
+                    }
+                    if actor.key {
+                        return Err((422, "invalid_user", format!("{} is filled with the person creating the record, so someone signed in must create it, not an API key", label(k, d)), Some(k.clone())));
+                    }
+                    input.insert(k.clone(), json!(actor.name));
+                }
+            }
             codes::fill(db, ent, edef, &mut input)?;
             // a hand-set order (`order:`): a new record with no position goes last
             order::fill(db, ent, edef, &mut input)?;
@@ -1837,6 +1887,9 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
             rid.to_string()
         }
     };
+    if grants.is_some() {
+        check_fields(&Value::Object(data.clone()))?;
+    }
     // a part: its parents' locks, and their rules as they will be after this write
     parts::before_write(db, contract, actor, ent, edef, &id, old_rec.as_ref(), Some(&Value::Object(data.clone())))?;
     // the move this write makes decides whether a number is due and which documents are kept
@@ -1898,7 +1951,10 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         let check_final_unique = |data: &mut Map<String, Value>| {
             check_unique(db, ent, edef, data, own_id).map_err(|e| {
                 if e.3.as_ref().is_some_and(|f| {
-                    edef["computed"].get(f).is_some() && access::hidden(contract, edef, actor).contains(f)
+                    if edef["computed"].get(f).is_none() { return false; }
+                    let mut record = Value::Object(data.clone());
+                    record["id"] = json!(id);
+                    !access::field_visible(&access::Links::new(db, contract), edef, actor, &record, f)
                 }) {
                     (e.0, e.1, format!("this change would break a uniqueness rule of {}", ent), None)
                 } else {
@@ -1967,7 +2023,8 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                 history::record(db, ent, edef, &id, cur["version"].as_i64().unwrap_or(0) + 1, Some(cur), &data)?;
                 let mut sql = format!("UPDATE \"{}\" SET data = ?1, version = version + 1, updated_at = ?2 WHERE id = ?3", ent);
                 let mut args = params![Value::Object(data).to_string(), at, id];
-                let check_version = template_writes || edef.get("send").is_some() || edef.get("no_overlap").is_some() || users::suspension::enabled(edef);
+                let check_version = grants.is_some() || template_writes || edef.get("send").is_some()
+                    || edef.get("no_overlap").is_some() || users::suspension::enabled(edef);
                 if check_version {
                     sql.push_str(" AND version = ?4");
                     args.extend(params![cur["version"].as_i64()]);
@@ -2041,6 +2098,10 @@ pub fn path_encode(s: &str) -> String {
 }
 
 pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, path: &str, body: &str) -> Result<(u16, Value), ApiErr> {
+    handle_with_source(db, contract, actor, method, path, body, WriteSource::Request)
+}
+
+fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: &str, path: &str, body: &str, source: WriteSource) -> Result<(u16, Value), ApiErr> {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let segs: Vec<String> = path.trim_matches('/').split('/').map(path_decode).collect();
     let parts: Vec<&str> = segs.iter().map(|s| s.as_str()).collect();
@@ -2108,8 +2169,10 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
             if !access::can(db, contract, edef, actor, "read", &rec) {
                 return Err((404, "not_found", format!("{} `{}` not found", parts[3], parts[4]), None));
             }
+            let loader = lookups::Loader::new(db, contract);
+            let links = access::Links::with_loader(&loader);
             let mut rec = rec;
-            work_out(&lookups::Loader::new(db, contract), parts[3], edef, Some(parts[4]), &mut rec);
+            work_out(&loader, parts[3], edef, Some(parts[4]), &mut rec);
             let mut out = basewright_engine::explain(edef, &rec);
             // say where each total comes from
             if let Some(c) = edef.get("computed").and_then(|c| c.as_object()) {
@@ -2119,19 +2182,17 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                 }
             }
             // never explain with a value this person may not see, their own or one read through a link
-            let hide = access::hidden_paths(contract, edef, actor);
-            if !hide.is_empty() {
-                // an entry without an expression to check is left out, too
-                let reveals = |entry: &Value| entry.get("expr").and_then(|e| e.as_str()).map(|e| access::expr_reveals(e, &hide)).unwrap_or(true);
-                if let Some(c) = out.get_mut("computed").and_then(|c| c.as_object_mut()) {
-                    c.retain(|k, v| !hide.contains(k) && !reveals(v));
-                }
-                if let Some(i) = out.get_mut("invariants").and_then(|c| c.as_array_mut()) {
-                    i.retain(|v| !reveals(v));
-                }
-                if let Some(r) = out.get_mut("rollups").and_then(|c| c.as_object_mut()) {
-                    r.retain(|k, _| !hide.contains(k));
-                }
+            let hide = access::record_hidden(&links, edef, actor, &rec);
+            let reveals = |entry: &Value| entry["expr"].as_str()
+                .is_none_or(|src| !access::expression_visible(&links, edef, actor, &rec, src));
+            if let Some(c) = out.get_mut("computed").and_then(Value::as_object_mut) {
+                c.retain(|k, v| !hide.contains(k) && !reveals(v));
+            }
+            if let Some(i) = out.get_mut("invariants").and_then(Value::as_array_mut) {
+                i.retain(|v| !reveals(v));
+            }
+            if let Some(r) = out.get_mut("rollups").and_then(Value::as_object_mut) {
+                r.retain(|k, _| !hide.contains(k));
             }
             return Ok((200, out));
         }
@@ -2147,16 +2208,47 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
     let no_write = access::unwritable(contract, edef, actor);
     // what a caller gets back: current totals, declared fields only, minus what they may not see
     let shown = |rec: Value| -> Value {
+        if !access::has_field_grants(contract, actor) {
+            let mut row = fresh(db, contract, ent, edef, rec);
+            access::strip(&mut row, &hide);
+            return row;
+        }
+        let links = access::Links::new(db, contract);
+        let grants = access::field_rules(contract, edef, actor, "read");
+        let write_action = if method == "POST" { "create" } else { "update" };
+        let limited = grants.is_some() || access::field_rules(contract, edef, actor, write_action).is_some();
+        let allowed = if limited && !access::can_with(&links, edef, actor, "read", &rec) {
+            Some(META.into_iter().map(String::from).collect())
+        } else {
+            grants.and_then(|rules| rules.allowed(&links, edef, actor, &rec))
+        };
+        let mut hide_on_reply = access::record_hidden(&links, edef, actor, &rec);
+        // Preserve the ordinary computed exclusions where no field grant
+        // participates. Conditional grants use the actual saved inputs.
+        hide_on_reply.extend(hide.iter().filter(|field| edef["computed"].get(*field).is_some()
+            && !access::path_has_field_grants(contract, edef, actor, &[(*field).clone()])).cloned());
         let mut r = fresh(db, contract, ent, edef, rec);
-        access::strip(&mut r, &hide);
+        access::strip(&mut r, &hide_on_reply);
+        if let Some(fields) = &allowed {
+            access::retain_fields(&mut r, fields);
+        }
         r
     };
-    // an automation creating a record leaves a field filled with the person creating it empty, even one its role may not write
-    let left_empty = |k: &str, v: &Value| {
-        method == "POST" && actor.name.starts_with("automation:") && (v.is_null() || v.as_str() == Some("")) && edef.pointer(&format!("/fields/{}/default", k)).and_then(|d| d.as_str()) == Some("current_user")
+    let check_lock = |row: &Value| {
+        check_locked(ent, edef, row).map_err(|error| {
+            let links = access::Links::new(db, contract);
+            if access::field_rules(contract, edef, actor, "read").is_some()
+                && error.3.as_deref().is_some_and(|field| !access::field_visible(&links, edef, actor, row, field)) {
+                (409, "record_locked", format!("this {ent} is locked and cannot be changed"), None)
+            } else {
+                error
+            }
+        })
     };
+    // an automation creating a record leaves a field filled with the person creating it empty, even one its role may not write
+
     let writes_blocked = |input: &Map<String, Value>| -> Result<(), ApiErr> {
-        match input.iter().find(|(k, v)| no_write.contains(*k) && !left_empty(k, v)).map(|(k, _)| k) {
+        match input.iter().find(|(k, v)| no_write.contains(*k) && !automation_user_default(edef, actor, k, v, method == "POST")).map(|(k, _)| k) {
             Some(k) => Err((403, "field_not_allowed", format!("your role does not allow you to set `{}`", k), Some(k.clone()))),
             None => Ok(()),
         }
@@ -2167,24 +2259,11 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                 listing::list(db, contract, actor, ent, edef, query).map(|out| (200, out))
             }
             "POST" => {
-                let mut input = parse_body(body)?;
+                let input = parse_body(body)?;
                 // records of a connector entity are made by its connector alone
                 connectors::check_create(ent, edef, actor)?;
                 writes_blocked(&input)?;
-                let own_connector = connectors::is_own(actor, edef);
-                for (k, d) in edef.get("fields").and_then(|f| f.as_object()).into_iter().flatten() {
-                    if d.get("default").and_then(|x| x.as_str()) == Some("current_user") && !input.contains_key(k) {
-                        // the app itself, filling a connector entity: no person to name, so left empty
-                        if own_connector {
-                            continue;
-                        }
-                        if actor.key {
-                            return Err((422, "invalid_user", format!("{} is filled with the person creating the record, so someone signed in must create it, not an API key", label(k, d)), Some(k.clone())));
-                        }
-                        input.insert(k.clone(), json!(actor.name));
-                    }
-                }
-                Ok((201, shown(write_record(db, contract, ent, edef, actor, input, None, false)?)))
+                Ok((201, shown(write_record(db, contract, ent, edef, actor, input, None, source)?)))
             }
             _ => Err((400, "bad_request", "method not allowed".to_string(), None)),
         }
@@ -2197,7 +2276,9 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
         }
         match method {
             "GET" => {
-                let stall = edef["lifecycle"]["field"].as_str().filter(|field| !hide.contains(*field))
+                let stall = edef["lifecycle"]["field"].as_str().filter(|field| !hide.contains(*field)
+                    && access::field_rules(contract, edef, actor, "read").and_then(|g|
+                        g.allowed(&access::Links::new(db, contract), edef, actor, &cur)).is_none_or(|fields| fields.contains(*field)))
                     .and_then(|_| connectors::sending::stalled_record(db, ent, edef, id, &cur));
                 let mut record = listing::get_one_shown(db, contract, actor, ent, edef, cur, query)?;
                 if let Some((since, queued_at)) = stall {
@@ -2211,7 +2292,7 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                 }
                 // final: nothing changes; in a `lock_states` state only a move (`write_record`)
                 if lock_of(edef, &cur) == Some(Lock::Final) {
-                    check_locked(ent, edef, &cur)?;
+                    check_lock(&cur)?;
                 }
                 parts::check_locks(db, contract, actor, ent, &parts::parents(db, contract, edef, &cur))?;
                 let mut input = parse_body(body)?;
@@ -2224,7 +2305,7 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                         return Err((409, "conflict", "this record was changed by someone else; reload and try again".to_string(), None));
                     }
                 }
-                Ok((200, shown(write_record(db, contract, ent, edef, actor, input, Some((id, &cur)), false)?)))
+                Ok((200, shown(write_record(db, contract, ent, edef, actor, input, Some((id, &cur)), source)?)))
             }
             "DELETE" => {
                 if !access::can(db, contract, edef, actor, "delete", &cur) {
@@ -2234,7 +2315,7 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                     return Err((409, "conflict", "this record was changed by someone else; reload and try again".into(), None));
                 }
                 connectors::check_delete(ent, edef, actor)?;
-                check_locked(ent, edef, &cur)?;
+                check_lock(&cur)?;
                 parts::before_write(db, contract, actor, ent, edef, id, Some(&cur), None)?;
                 db.transaction(|| {
                     let template_writes = documents::has_record_templates(contract);
@@ -2258,7 +2339,12 @@ pub fn handle(db: &Connection, contract: &Value, actor: &Actor, method: &str, pa
                                     .query_row(&format!("SELECT COUNT(*) FROM \"{}\" WHERE {}", other, cond), params![id], |r| r.get(0))
                                     .map_err(dberr)?;
                                 if n > 0 {
-                                    return Err((409, "in_use", format!("cannot delete this {}: {} {} record(s) still refer to it through `{}`", ent, n, other, fname), None));
+                                    let limited = access::field_rules(contract, odef, actor, "read").is_some()
+                                        && (access::conditional_fields(contract, odef, actor).contains(fname)
+                                            || access::hidden(contract, odef, actor).contains(fname));
+                                    let message = if limited { format!("cannot delete this {ent}: other records still refer to it") }
+                                        else { format!("cannot delete this {}: {} {} record(s) still refer to it through `{}`", ent, n, other, fname) };
+                                    return Err((409, "in_use", message, None));
                                 }
                             }
                         }
@@ -3139,6 +3225,12 @@ mod currency_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod field_access_tests;
+
+#[cfg(test)]
+mod field_access_query_tests;
 
 #[cfg(test)]
 mod fail_closed_tests {

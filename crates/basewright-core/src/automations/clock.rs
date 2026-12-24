@@ -372,12 +372,16 @@ fn schedule(app: &App, name: &str, def: &Value, e: &Every, st: State, now: i64) 
     let ent = super::entity_of(def);
     let Some(edef) = app.contract.pointer(&format!("/entities/{}", ent)) else { return };
     let filter = def.pointer("/for/where").and_then(|w| w.as_str());
+    let expression = filter.and_then(|source| basewright_expr::parse(source).ok());
+    let actor = super::actor(name, def);
+    let readable = expression.as_ref().map(|expr| super::run::read_check(app, edef, &actor, expr));
     let recs = page(&app.db, ent, &cursor);
     for r in &recs {
         let id = r["id"].as_str().unwrap_or("");
         let wanted = match filter {
             None => true,
-            Some(src) => super::run::matches(app, ent, edef, r.clone(), src),
+            Some(src) => readable.as_ref().is_some_and(|check| check(r))
+                && super::run::matches(app, ent, edef, r.clone(), src),
         };
         if wanted {
             let _ = insert_run(&app.db, &NewRun::timed(name, def, ent, id, format!("{}/slot:{}/{}", name, crate::iso(slot as u64), id), now));

@@ -82,8 +82,8 @@ pub fn to_yaml(cases: &[Value]) -> String {
     serde_yaml::to_string(cases).unwrap_or_default()
 }
 
-const KINDS: [&str; 7] = ["create", "update", "delete", "move", "run", "view", "merge"];
-const KEYWORDS: [&str; 5] = ["count", "refused", "notified", "failed_runs", "view"];
+const KINDS: [&str; 8] = ["create", "read", "update", "delete", "move", "run", "view", "merge"];
+const KEYWORDS: [&str; 6] = ["count", "refused", "notified", "failed_runs", "view", "read"];
 
 fn entity<'a>(c: &'a Value, name: &str) -> Option<&'a Value> {
     c.get("entities").and_then(|e| e.get(name))
@@ -122,12 +122,12 @@ pub fn check(contract: &Value, case: &Value) -> Vec<String> {
     let mut ids = check_given(contract, o.get("given"), &mut errs);
     let acts = actions(case);
     if acts.is_empty() {
-        errs.push("when: an action (create, update, delete, move, run, view or merge), or a list of them".into());
+        errs.push("when: an action (create, read, update, delete, move, run, view or merge), or a list of them".into());
     }
     for (i, a) in acts.iter().enumerate() {
         let at = format!("when[{}]", i);
         let Some((kind, body)) = kind_of(a) else {
-            errs.push(format!("{}: one of create, update, delete, move, run, view or merge", at));
+            errs.push(format!("{}: one of create, update, delete, move, run, view or merge. Use read to check a record response.", at));
             continue;
         };
         if kind == "view" {
@@ -250,6 +250,15 @@ pub(crate) fn check_expect(contract: &Value, exp: &Map<String, Value>, ids: &[St
                     || v.get("rows").is_some_and(|r| r.as_array().is_none_or(|a| a.iter().any(|x| !x.is_object())))
                     || v.get("records").is_some_and(|r| !r.is_u64()) {
                     errs.push("expect.view: { rows: [field maps], records: number }".into());
+                }
+            }
+            "read" => {
+                if v.as_object().is_none_or(|o| o.is_empty() || o.iter().any(|(key, value)| match key.as_str() {
+                    "values" => !value.is_object(),
+                    "absent" | "only" => value.as_array().is_none_or(|fields| fields.iter().any(|f| !f.is_string())),
+                    _ => true,
+                })) {
+                    errs.push("expect.read: use values (a field map), absent or only (lists of fields)".into());
                 }
             }
             "count" => {
@@ -399,6 +408,7 @@ pub(crate) struct Case<'a> {
     /// The record the last action on each entity acted on.
     acted: Map<String, Value>,
     last_view: Option<Value>,
+    last_read: Option<Value>,
 }
 
 impl<'a> Case<'a> {
@@ -420,7 +430,7 @@ impl<'a> Case<'a> {
         }
         crate::set_clock(contract);
         let app = App { db, contract: contract.clone(), contract_path: String::new(), throttle: Default::default(), files: None };
-        Ok(Case { app, case, names: vec![], acted: Map::new(), last_view: None })
+        Ok(Case { app, case, names: vec![], acted: Map::new(), last_view: None, last_read: None })
     }
 
     fn real(&self, v: &Value) -> Value {
@@ -555,7 +565,7 @@ impl<'a> Case<'a> {
 
     fn act(&mut self, contract: &Value, a: &Value) -> Result<(), ApiErr> {
         let bad = |m: String| (422, "bad_case", m, None);
-        let (kind, body) = kind_of(a).ok_or_else(|| bad("an action is one of create, update, delete, move, run, view or merge".into()))?;
+        let (kind, body) = kind_of(a).ok_or_else(|| bad("an action is one of create, read, update, delete, move, run, view or merge".into()))?;
         if kind == "view" {
             self.last_view = None;
             let name = body["name"].as_str().unwrap_or("");
@@ -584,6 +594,11 @@ impl<'a> Case<'a> {
         let id = body.get("id").map(|i| text(&self.real(i)));
         let db = &self.app.db;
         let path = |id: &str| format!("/api/v1/records/{}/{}", ent, id);
+        if kind == "read" {
+            self.last_read = None;
+            self.last_read = Some(handle(db, contract, &who, "GET", &path(id.as_deref().unwrap_or_default()), "")?.1);
+            return Ok(());
+        }
         let made = match kind {
             "create" => handle(db, contract, &who, "POST", &format!("/api/v1/records/{}", ent), &data.to_string())?.1["id"].clone(),
             "update" => {
@@ -667,6 +682,32 @@ impl<'a> Case<'a> {
             match &self.last_view {
                 None => out.push("expect.view: no successful view action to compare".into()),
                 Some(got) => compare_view(got, &self.real(want), "view", &mut out),
+            }
+        }
+        if let Some(want) = exp.get("read") {
+            if let Some(got) = &self.last_read {
+                for field in list(want.get("absent")) {
+                    if got.get(&field).is_some() {
+                        out.push(format!("expect.read: `{field}` should be absent"));
+                    }
+                }
+                if let Some(only) = want.get("only") {
+                    let only = list(Some(only));
+                    for field in got.as_object().into_iter().flat_map(|row| row.keys()) {
+                        if !crate::META.contains(&field.as_str()) && !only.contains(field) {
+                            out.push(format!("expect.read: unexpected field `{field}`"));
+                        }
+                    }
+                }
+                if let Some(values) = want["values"].as_object() {
+                    for (field, value) in values {
+                        if got.get(field).is_none_or(|got| !same(got, &self.real(value))) {
+                            out.push(format!("expect.read: `{field}` should be {}", self.shown(value)));
+                        }
+                    }
+                }
+            } else {
+                out.push("expect.read: no successful read action to compare".into());
             }
         }
         if let Some(runs) = runs {

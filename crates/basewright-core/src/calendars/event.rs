@@ -1,4 +1,4 @@
-use crate::{lookups::Loader, work_out, Connection};
+use crate::{access, auth::Actor, lookups::Loader, work_out, Connection};
 use basewright_expr::{eval, normalize_datetime, parse, time::days_from_civil, Clock};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,6 +30,24 @@ pub(super) enum Desired {
     Ended,
     Invalid(String),
     Event(Event),
+}
+
+/// An event or its status can reveal any input used to select or build it.
+pub(super) fn visible(links: &access::Links, actor: &Actor, ent: &str, id: &str) -> bool {
+    if actor.all_data { return true; }
+    let Some(edef) = links.contract["entities"].get(ent) else {
+        return !access::has_field_grants(links.contract, actor);
+    };
+    let limited = access::field_rules(links.contract, edef, actor, "read").is_some()
+        || super::expressions(edef).any(|src| parse(src).is_ok_and(|expr|
+            basewright_expr::paths(&expr).iter().any(|path|
+                access::path_has_field_grants(links.contract, edef, actor, path))));
+    if !limited { return true; }
+    let Ok(Some(row)) = links.get(ent, id) else { return false };
+    access::can_with(links, edef, actor, "read", &row)
+        && super::expressions(edef).all(|src| access::expression_visible(links, edef, actor, &row, src))
+        && edef["calendar_push"]["keep_by_hand"].as_str().is_none_or(|field|
+            access::field_visible(links, edef, actor, &row, field))
 }
 
 pub(super) fn desired(db: &Connection, contract: &Value, ent: &str, calendar: &str, rec: Option<Value>, address: Option<&str>, now: i64) -> Desired {

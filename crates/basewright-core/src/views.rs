@@ -343,7 +343,7 @@ pub(crate) fn visible(c: &Value, actor: &Actor, v: &Value) -> Option<BTreeSet<St
     if !access::may_ever(c, e, actor, "read") {
         return None;
     }
-    let hidden = access::hidden_paths(c, e, actor);
+    let hidden = access::discovery_hidden(c, e, actor);
     if v["where"]
         .as_str()
         .is_some_and(|s| access::expr_reveals(s, &hidden))
@@ -401,8 +401,12 @@ fn measure_meta(v: &Value, hidden: &BTreeSet<String>) -> Vec<Value> {
 }
 
 pub(crate) fn readable_calendar(c: &Value, actor: &Actor, v: &Value) -> Value {
+    calendar_fields(c, actor, v, false)
+}
+
+fn calendar_fields(c: &Value, actor: &Actor, v: &Value, records: bool) -> Value {
     let e = &c["entities"][v["on"].as_str().unwrap()];
-    let hidden = access::hidden(c, e, actor);
+    let hidden = if records { access::possible_hidden(c, e, actor) } else { access::hidden(c, e, actor) };
     let readable = |path: &str| {
         let (own, linked) = path
             .split_once('.')
@@ -419,7 +423,8 @@ pub(crate) fn readable_calendar(c: &Value, actor: &Actor, v: &Value) -> Value {
                 Some(f) => !access::hidden(c, target, actor).contains(f),
                 None => {
                     labels::template(target).is_none()
-                        || labels::template_for(c, target, actor).is_some()
+                        || if records { labels::item_template(c, target, actor).is_some() }
+                            else { labels::template_for(c, target, actor).is_some() }
                 }
             }
     };
@@ -441,8 +446,8 @@ pub(crate) fn readable_calendar(c: &Value, actor: &Actor, v: &Value) -> Value {
     Value::Object(cal)
 }
 
-fn calendar_meta(c: &Value, actor: &Actor, v: &Value) -> Value {
-    let mut cal = readable_calendar(c, actor, v);
+fn calendar_meta(c: &Value, actor: &Actor, v: &Value, records: bool) -> Value {
+    let mut cal = calendar_fields(c, actor, v, records);
     for k in ["colour_by", "label"] {
         if let Some(path) = cal[k].as_str() {
             cal[k] = json!([path]);
@@ -472,7 +477,7 @@ pub fn list(c: &Value, actor: &Actor) -> Vec<Value> {
         let mut item = json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"], "on": v["on"], "date": v["date"], "filters": strings(v,"filters"), "group_by": strings(v,"group_by"), "measures": measure_meta(v, &hidden)});
         if v["layout"] == "calendar" {
             item["layout"] = json!("calendar");
-            item["calendar"] = calendar_meta(c, actor, v);
+            item["calendar"] = calendar_meta(c, actor, v, false);
             item["date"] = item["calendar"]["date"].clone();
         }
         Some(item)
@@ -700,6 +705,8 @@ fn calendar_day(value: &Value, offset: i32) -> Option<String> {
     }
 }
 
+struct CalendarLink { row: Value, label: Option<String> }
+
 fn calendar_link_rows<'a>(
     db: &Connection,
     c: &Value,
@@ -708,7 +715,7 @@ fn calendar_link_rows<'a>(
     mut fields: BTreeSet<String>,
     template: Option<&str>,
     ids: impl Iterator<Item = &'a str>,
-) -> Result<BTreeMap<String, Value>, ApiErr> {
+) -> Result<BTreeMap<String, CalendarLink>, ApiErr> {
     let t = &c["entities"][target];
     if !access::may_ever(c, t, actor, "read") {
         return Ok(BTreeMap::new());
@@ -735,13 +742,16 @@ fn calendar_link_rows<'a>(
         let rows = access::read_ids(db, target, chunk).map_err(dberr)?;
         found.extend(access::readable(&access_links, t, actor, rows));
     }
+    let names = template.map(|template| labels::item_names(db, c, t, actor, template, &found))
+        .unwrap_or_else(|| vec![None; found.len()]);
+    let grants = access::field_rules(c, t, actor, "read");
     for row in &mut found {
+        if let Some(grants) = &grants { grants.project(&access_links, t, actor, row); }
         row.as_object_mut().unwrap().retain(|field, _| field == "id" || fields.contains(field));
     }
-    if let Some(template) = template {
-        labels::attach(db, t, template, &mut found);
-    }
-    Ok(found.into_iter().filter_map(|row| Some((row["id"].as_str()?.to_string(), row))).collect())
+    Ok(found.into_iter().zip(names).filter_map(|(row, label)| {
+        Some((row["id"].as_str()?.to_string(), CalendarLink { row, label }))
+    }).collect())
 }
 
 fn nonempty(value: &Value) -> bool {
@@ -759,7 +769,7 @@ fn run_calendar(
     use basewright_expr::time::civil_from_days;
     let ent = v["on"].as_str().unwrap();
     let e = &c["entities"][ent];
-    let cal = calendar_meta(c, actor, v);
+    let cal = calendar_meta(c, actor, v, true);
     let date = cal["date"].as_str().unwrap();
     let end = cal["end"].as_str();
     let lane = cal["lane"].as_str();
@@ -770,6 +780,9 @@ fn run_calendar(
     let expr = v["where"]
         .as_str()
         .and_then(|s| basewright_expr::parse(s).ok());
+    let checked: Vec<_> = expr.as_ref().map(basewright_expr::paths).unwrap_or_default().into_iter()
+        .chain(end.into_iter().chain(lane).map(|field| vec![field.to_owned()]))
+        .filter(|path| access::path_has_field_grants(c, e, actor, path)).collect();
     let mut fields = BTreeSet::from(["id".to_string(), date.to_string()]);
     fields.extend(end.into_iter().chain(lane).map(String::from));
     fields.extend(paths().map(|p| p.split_once('.').map_or(p, |(r, _)| r).to_string()));
@@ -832,19 +845,24 @@ fn run_calendar(
         }
         check_cap(total)?;
         let mut items = vec![];
+        let access_links = access::Links::new(db, c);
         for query in &queries {
             let mut data = listing::list(db, c, actor, ent, e, &format!("{query}&limit={RECORD_CAP}"))?;
             if let Value::Array(page) = data["items"].take() {
-                items.extend(page.into_iter().filter(|r| matches_where(expr.as_ref(), e, r)));
+                access_links.prefetch_projection(ent, &page, &checked);
+                items.extend(page.into_iter().filter(|r| {
+                    checked.iter().all(|path| access::projected_path_visible(&access_links, ent, e, actor, r, path))
+                        && matches_where(expr.as_ref(), e, r)
+                }));
             }
         }
         // Lane labels break sort ties, so resolve these before choosing the page.
         let mut lane_labels = BTreeMap::new();
         if let Some((lane, target)) = lane.zip(lane_target) {
-            if let Some(t) = labels::template_for(c, &c["entities"][target], actor) {
+            if let Some(t) = labels::item_template(c, &c["entities"][target], actor) {
                 let ids = items.iter().filter_map(|r| r[lane].as_str());
                 let linked = calendar_link_rows(db, c, actor, target, BTreeSet::new(), Some(&t), ids)?;
-                lane_labels.extend(linked.into_iter().filter_map(|(id, r)| Some((id, labels::of(&t, &r)?))));
+                lane_labels.extend(linked.into_iter().filter_map(|(id, r)| Some((id, r.label?))));
             }
         }
         let mut rows: Vec<_> = items.into_iter().filter_map(|r| {
@@ -881,7 +899,7 @@ fn run_calendar(
         for link in links {
             let target = lookups::ref_target(e, link).unwrap();
             let template = if Some(link) != lane && labels_by.contains(&link) {
-                labels::template_for(c, &c["entities"][target], actor)
+                labels::item_template(c, &c["entities"][target], actor)
             } else { None };
             let fields = paths().filter_map(|p| {
                 let (r, f) = p.split_once('.')?;
@@ -894,12 +912,12 @@ fn run_calendar(
         let rows: Vec<_> = rows.into_iter().map(|(r, mut out)| {
             let value = |path: &str| {
                 if let Some((link, f)) = path.split_once('.') {
-                    r[link].as_str().and_then(|id| linked[link].1.get(id)).map_or(Value::Null, |r| r[f].clone())
-                } else if let Some((template, rows)) = linked.get(path) {
+                    r[link].as_str().and_then(|id| linked[link].1.get(id)).map_or(Value::Null, |r| r.row[f].clone())
+                } else if let Some((_, rows)) = linked.get(path) {
                     if Some(path) == lane {
                         return out["lane_label"].clone();
                     }
-                    json!(template.as_deref().zip(r[path].as_str()).and_then(|(t, id)| labels::of(t, rows.get(id)?)))
+                    json!(r[path].as_str().and_then(|id| rows.get(id)?.label.as_deref()))
                 } else {
                     r[path].clone()
                 }
@@ -916,9 +934,18 @@ fn run_calendar(
             out["label_field"] = label_field;
             out
         }).collect();
+        let static_calendar = calendar_meta(c, actor, v, false);
+        let mut calendar = cal.clone();
+        for (setting, used) in [("label", "label_field"), ("colour_by", "colour_field")] {
+            if let Some(paths) = calendar.get_mut(setting).and_then(Value::as_array_mut) {
+                paths.retain(|path| static_calendar[setting].as_array().is_some_and(|known| known.contains(path))
+                    || rows.iter().any(|row| row[used] == *path));
+                if paths.is_empty() { calendar.as_object_mut().unwrap().remove(setting); }
+            }
+        }
         let mut page = json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"],
             "on": ent, "where": v["where"], "layout": "calendar", "date": {"field": date, "from": from, "to": to},
-            "calendar": cal, "filters_applied": applied, "timezone": c["app"]["timezone"].as_str().unwrap_or("+00:00"),
+            "calendar": calendar, "filters_applied": applied, "timezone": c["app"]["timezone"].as_str().unwrap_or("+00:00"),
             "as_of": iso(millis), "rows": rows, "colours": colours, "records": records, "limit": limit,
             "offset": page_offset, "truncated": next < records});
         if next < records {
@@ -984,8 +1011,34 @@ fn execute(
         let mut rows: BTreeMap<String, (Value, Vec<i64>, Vec<usize>)> = BTreeMap::new();
         let mut ids = vec![]; let mut matches = 0; let mut records = 0;
         if groups.is_empty() && drill.is_none() { rows.insert("[]".into(), (json!({}), vec![0; measures.len()], vec![0; measures.len()])); }
-        for row in data["items"].as_array().into_iter().flatten() {
-            if !matches_where(expr.as_ref(), e, row) { continue; }
+        let links = access::Links::new(db, c);
+        let mut hidden = hidden.clone();
+        let dynamic = |path: &Vec<String>| access::path_has_field_grants(c, e, actor, path);
+        let where_paths: Vec<_> = expr.as_ref().map(basewright_expr::paths).unwrap_or_default()
+            .into_iter().filter(dynamic).collect();
+        let group_paths: Vec<_> = groups.iter().map(|group| vec![group_field(group).to_owned()])
+            .filter(dynamic).collect();
+        let measure_paths: Vec<_> = measures.iter().filter_map(|(measure, field)|
+            field.map(|f| (*measure, vec![f.to_owned()]))).filter(|(_, path)| dynamic(path)).collect();
+        let checked: Vec<_> = where_paths.iter().chain(&group_paths).chain(measure_paths.iter().map(|(_, path)| path))
+            .cloned().collect();
+        let items = data["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+        links.prefetch_projection(ent, items, &checked);
+        for row in items {
+            let visible = |path: &[String]| access::projected_path_visible(&links, ent, e, actor, row, path);
+            if where_paths.iter().any(|path| !visible(path)) || !matches_where(expr.as_ref(), e, row) { continue; }
+            if let Some(path) = group_paths.iter().find(|path| !visible(path)) {
+                if name == "summarize" {
+                    let field = &path[0];
+                    return Err((400, "unknown_filter", format!("cannot filter on `{field}`: it is not a field"), Some(field.clone())));
+                }
+                continue;
+            }
+            for (measure, path) in &measure_paths {
+                if !visible(path) {
+                    hidden.insert((*measure).into());
+                }
+            }
             let keys: Vec<Value> = groups.iter().map(|g| bucket(g, row, e)).collect();
             if let Some(g) = drill {
                 if groups.iter().zip(&keys).all(|(k, val)| &g[*k] == val) { matches += 1; if ids.len() < 500 { ids.push(row["id"].clone()); } }
@@ -1008,7 +1061,7 @@ fn execute(
             }
         }
         if drill.is_some() { return Ok(json!({"records": ids, "truncated": matches > 500})); }
-        let mut rows: Vec<Value> = rows.into_values().map(|(mut row, sums, empty)| { for (i, (m, f)) in measures.iter().enumerate() { row[*m] = if f.is_none() { json!(sums[i]) } else { json!(sums[i] as f64 / 100.0) }; row[format!("{m}_empty")] = json!(empty[i]); } row }).collect();
+        let mut rows: Vec<Value> = rows.into_values().map(|(mut row, sums, empty)| { for (i, (m, f)) in measures.iter().enumerate().filter(|(_, (m, _))| !hidden.contains(*m)) { row[*m] = if f.is_none() { json!(sums[i]) } else { json!(sums[i] as f64 / 100.0) }; row[format!("{m}_empty")] = json!(empty[i]); } row }).collect();
         rows.sort_by(|a, b| {
             if let Some(s) = v["sort"].as_str() { let k = s.strip_prefix('-').unwrap_or(s); let o = cmp(&a[k], &b[k], s.starts_with('-')); if !o.is_eq() { return o; } }
             groups.iter().map(|g| cmp(&a[*g], &b[*g], false)).find(|o| !o.is_eq()).unwrap_or(std::cmp::Ordering::Equal)
@@ -1019,7 +1072,7 @@ fn execute(
             }
         }
         let groups_total = rows.len(); let limit = v["limit"].as_u64().unwrap_or(100) as usize; rows.truncate(limit);
-        Ok(json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"], "on": ent, "where": v["where"], "date": v["date"].as_str().map(|f| json!({"field": f, "from": args.get("from"), "to": args.get("to")})), "filters_applied": applied, "timezone": c["app"].get("timezone").unwrap_or(&json!("+00:00")), "as_of": now(), "group_by": groups, "measures": measure_meta(v, hidden), "rows": rows, "records": records, "groups_total": groups_total, "truncated": groups_total > limit}))
+        Ok(json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"], "on": ent, "where": v["where"], "date": v["date"].as_str().map(|f| json!({"field": f, "from": args.get("from"), "to": args.get("to")})), "filters_applied": applied, "timezone": c["app"].get("timezone").unwrap_or(&json!("+00:00")), "as_of": now(), "group_by": groups, "measures": measure_meta(v, &hidden), "rows": rows, "records": records, "groups_total": groups_total, "truncated": groups_total > limit}))
     }).map_err(|_| (500, "db_error", "the view could not be read".to_string(), None))?
     // no database text: it can contain stored data
 }
@@ -1041,7 +1094,7 @@ pub fn summarize(db: &Connection, c: &Value, actor: &Actor, spec: &Value) -> Res
         .get(ent)
         .filter(|e| access::may_ever(c, e, actor, "read"))
         .ok_or_else(|| (404, "not_found", "no such entity".into(), None))?;
-    let hidden = access::hidden_paths(c, e, actor);
+    let hidden = access::discovery_hidden(c, e, actor);
     let readable = |f: &str| -> Result<(), ApiErr> {
         if !own(e, f) || hidden.contains(f) {
             Err((
@@ -1136,6 +1189,12 @@ pub fn summarize(db: &Connection, c: &Value, actor: &Actor, spec: &Value) -> Res
     }
     let errors = check_view(c, "summarize", &v, &pins);
     if !errors.is_empty() {
+        // An invalid summary cannot select rows. Keep conditional field
+        // names out of its validation errors just as in view discovery.
+        let conditional = access::conditional_fields(c, e, actor);
+        if let Some(field) = strings(&v, "group_by").into_iter().map(group_field).find(|f| conditional.contains(*f)) {
+            return Err((400, "unknown_filter", format!("cannot filter on `{field}`: it is not a field"), Some(field.into())));
+        }
         return Err(bad(errors.join("; ")));
     }
     let query = query.finish();

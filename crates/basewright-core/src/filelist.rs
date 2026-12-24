@@ -113,14 +113,15 @@ fn readable_records(
         let (_, label) = seen_of(&ent, edef);
         let ids: Vec<String> = ids.into_iter().collect();
         for chunk in ids.chunks(BATCH) {
-            let mut recs: Vec<Value> = access::read_ids(db, &ent, chunk).map_err(crate::dberr)?.into_iter().filter(|r| access::can_with(&links, edef, actor, "read", r)).collect();
-            // labels made through a link read the linked records once for the batch
-            if let Some(t) = label.as_deref().filter(|t| t.contains('.')) {
-                labels::attach(db, edef, t, &mut recs);
+            let mut recs = access::readable(&links, edef, actor, access::read_ids(db, &ent, chunk).map_err(crate::dberr)?);
+            let names = label.as_deref().map(|t| labels::item_names(db, contract, edef, actor, t, &recs));
+            if let Some(grants) = access::field_rules(contract, edef, actor, "read") {
+                links.prefetch_field_rules(edef, &grants, &recs);
+                for row in &mut recs { grants.project(&links, edef, actor, row); }
             }
-            for rec in recs {
-                let Some(id) = rec.get("id").and_then(Value::as_str).map(String::from) else { continue };
-                let name = label.as_deref().and_then(|t| labels::of(t, &rec));
+            for (i, rec) in recs.into_iter().enumerate() {
+                let Some(id) = rec.get("id").and_then(|id| id.as_str()).map(String::from) else { continue };
+                let name = names.as_ref().and_then(|names| names[i].clone());
                 out.insert((ent.clone(), id), (rec, name));
             }
         }
@@ -138,7 +139,7 @@ fn all_of(db: &Connection, contract: &Value, actor: &Actor, only: Option<&str>) 
     let entities = contract.get("entities").and_then(|e| e.as_object()).cloned().unwrap_or_default();
     let mut seen: HashMap<String, Seen> = HashMap::new();
     let mut seen_of = |ent: &str, edef: &Value| -> (std::collections::BTreeSet<String>, Option<String>) {
-        let s = seen.entry(ent.to_string()).or_insert_with(|| Seen { hidden: access::hidden(contract, edef, actor), label: labels::template_for(contract, edef, actor) });
+        let s = seen.entry(ent.to_string()).or_insert_with(|| Seen { hidden: access::hidden(contract, edef, actor), label: labels::item_template(contract, edef, actor) });
         (s.hidden.clone(), s.label.clone())
     };
     // files kept in record fields
@@ -178,6 +179,9 @@ fn all_of(db: &Connection, contract: &Value, actor: &Actor, only: Option<&str>) 
         let (hidden, _) = seen_of(&ent, edef);
         let Some((rec, record_label)) = records.get(&(ent.clone(), rid.clone())) else { continue };
         if edef.get("fields").and_then(|fs| fs.get(&field)).is_none() || hidden.contains(&field) {
+            continue;
+        }
+        if access::field_rules(contract, edef, actor, "read").is_some() && rec.get(&field).is_none() {
             continue;
         }
         let kind = edef
