@@ -1,0 +1,52 @@
+# Contract mistakes that Basewright 0.0.26 accepts (checked 24 Dec 2026).
+# `basewright validate` prints OK and a proposal's report mentions none of them.
+# A stricter checker should refuse each line marked BAD. Made-up app, no real data.
+basewright: 1
+app: { name: probe, title: Probe, version: "1.0.0", timezone: "+08:00" }
+roles:
+  staff: { title: Staff }
+  bot: { title: Bot }
+  manager: { title: Manager }
+entities:
+  Booking:
+    fields:
+      name: { type: text, requierd: true, uniqe: true }   # BAD: misspelt settings are ignored, so nothing is required or unique
+      status: { type: enum, values: [Draft, Approved, Closed], default: Draft }
+      note: { type: text }
+    computed:
+      first_day: { type: date, rollup: { entity: Session, via: booking, op: min, field: day } }   # BAD: min on a date is always blank
+      last_day: { type: date, rollup: { entity: Session, via: booking, op: max, field: day } }   # BAD: max on a date is always blank
+      is_ok: { type: bool, expr: "status == 'Aproved'" }   # BAD: no such status, so never true
+      silly: { type: number, expr: "name * 2" }   # BAD: text times a number is always blank
+      quote_day: { type: text, expr: "date(now(), '+08:00')" }   # BAD: a time zone given as the date format prints "+08:00"
+    lifecycle:
+      field: status
+      initial: Draft
+      states: [Draft, Approved, Closed]
+      terminal: [Closed]
+      transitions:
+        - { name: approve, from: [Draft], to: Approved, guard: "user.roles == 'manager'" }   # BAD: a list compared with a word, so nobody can approve
+        - { name: close, from: [Approved], to: Closed }
+    access:
+      - { roles: [staff, manager, bot], allow: [read, create, update] }
+  Session:
+    fields:
+      booking: { type: ref, entity: Booking, required: true, part_of: true }
+      day: { type: date }
+      cost: { type: money, write: [manager] }
+    access:
+      - { roles: [staff, manager], allow: [read, create, update] }
+      - { roles: [bot], allow: [read] }
+  Rule:
+    fields:
+      step: { type: text, unique: true, index: true }
+      days: { type: number }
+    access:
+      - { roles: [staff, manager, bot], allow: [read] }
+automations:
+  fill_cost:
+    run_as: bot
+    when: { entity: Session, created: true }
+    do:
+      - update: { set: { cost: "find(Rule, step, 2).days" } }   # BAD: matches a number against text; and bot may not change Session.cost
+# Also accepted: `initial: [Draft, Approved]`, after which every create that leaves status out is refused.

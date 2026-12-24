@@ -121,7 +121,7 @@ fn parts(action: &Value) -> (Option<&str>, Vec<&str>) {
 pub fn check_action(c: &Value, ename: &str, edef: &Value, at: &str, a: &Value) -> Vec<String> {
     let mut errs = vec![];
     if let Some(o) = a.as_object() {
-        for k in o.keys().filter(|k| !["to", "fields"].contains(&k.as_str())) {
+        for k in o.keys().filter(|k| !crate::strict::extension(k)).filter(|k| !["to", "fields"].contains(&k.as_str())) {
             errs.push(format!("{}: `{}` is not part of a webhook action (use to, fields)", at, k));
         }
         if o.get("fields").is_some_and(|f| !f.as_array().is_some_and(|a| a.iter().all(|x| x.is_string()))) {

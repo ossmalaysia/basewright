@@ -1176,7 +1176,7 @@ entities:
       field: state
       initial: OPEN
       transitions:
-        - {from: OPEN, to: CLOSED}
+        - {from: [OPEN], to: CLOSED}
 "#;
     let (db, contract) = crate::test_support::open(CONTRACT);
     auth::ensure(&db).unwrap();

@@ -1,0 +1,48 @@
+basewright: 1
+app: { name: probe, title: Probe, version: "1.0.0", timezone: "+08:00" }
+roles:
+  staff: { title: Staff }
+  bot: { title: Bot }
+  manager: { title: Manager }
+entities:
+  Booking:
+    fields:
+      name: { type: text, required: true, unique: true }
+      status: { type: enum, values: [Draft, Approved, Closed], default: Draft }
+      note: { type: text }
+    computed:
+      first_day: { type: date, rollup: { entity: Session, via: booking, op: earliest, by: day, field: day } }
+      last_day: { type: date, rollup: { entity: Session, via: booking, op: latest, by: day, field: day } }
+      is_ok: { type: bool, expr: "status == 'Approved'" }
+      silly: { type: number, expr: "len(name) * 2" }
+      quote_day: { type: text, expr: "date(now(), 'D MMM YYYY')" }
+    lifecycle:
+      field: status
+      initial: Draft
+      states: [Draft, Approved, Closed]
+      terminal: [Closed]
+      transitions:
+        - { name: approve, from: [Draft], to: Approved, guard: "'manager' in user.roles" }
+        - { name: close, from: [Approved], to: Closed }
+    access:
+      - { roles: [staff, manager, bot], allow: [read, create, update] }
+  Session:
+    fields:
+      booking: { type: ref, entity: Booking, required: true, part_of: true }
+      day: { type: date }
+      cost: { type: money, write: [manager] }
+    access:
+      - { roles: [staff, manager], allow: [read, create, update] }
+      - { roles: [bot], allow: [read] }
+  Rule:
+    fields:
+      step: { type: text, unique: true, index: true }
+      days: { type: number }
+    access:
+      - { roles: [staff, manager, bot], allow: [read] }
+automations:
+  fill_cost:
+    run_as: manager
+    when: { entity: Session, created: true }
+    do:
+      - update: { set: { cost: "find(Rule, step, '2').days" } }

@@ -5,7 +5,7 @@ roles:
   narrow_bot: { title: Narrow bot }
   sales: { title: Sales }
   outsider: { title: Outsider }
-  viewer: { title: Reads customers, not mail }
+  viewer: { title: "Reads customers, not mail" }
 entities:
   Customer:
     fields:

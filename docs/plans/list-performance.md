@@ -358,7 +358,7 @@ E1. Files: `scripts/list-bench.py` (standard library only, like `perf.py`) and `
 app: { name: listbench, title: List benchmark }
 roles:
   rep: { title: Sales rep }
-  wide: { title: Sales rep, wide }
+  wide: { title: "Sales rep, wide" }
 entities:
   Person:
     label: name

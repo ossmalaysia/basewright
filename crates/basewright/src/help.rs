@@ -167,8 +167,12 @@ Writes <dir>/contract.yaml from a template. See  basewright templates.",
         "validate" => "\
 basewright validate [contract.yaml]
 
-Checks the contract (syntax, field types, expressions, roles) and prints
-every problem. Starts nothing and writes nothing.",
+Checks syntax, settings, field values, expressions, rollups, moves and
+automation permissions. Prints every error with its location and exits 1
+on errors. Use x- or x_ notes in maps checked by strict review and in automation
+options, including steps, notify and webhook actions. Other closed maps
+such as forms, views and exports still reject extra keys.
+Existing apps keep running with warnings. Proposals may keep existing issues and must fix new ones.",
         "skills" => "\
 basewright skills install [--for all|agents|gemini|claude|cursor] [project dir]
 basewright skills print [basewright|port]

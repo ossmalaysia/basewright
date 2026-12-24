@@ -461,7 +461,9 @@ fn calendar_push_change(name: &str, old: Option<&Value>, new: Option<&Value>) ->
 
 /// Structural diff + data impact, in plain language. Reads data, changes nothing.
 pub fn report(db: &Connection, old: &Value, new: &Value) -> Value {
-    report_with_guarantees(db, old, new, guarantees::review(old, new))
+    let mut review = guarantees::review(old, new);
+    review.already_true.extend(crate::strict::compare(old, new).1);
+    report_with_guarantees(db, old, new, review)
 }
 
 /// "a", "a and b", "a, b and c".
@@ -1272,7 +1274,10 @@ fn validate_on_base(db: &Connection, cur: &Value, yaml: &str, cases: Option<&[Va
 }
 
 fn proposal_report(db: &Connection, live: &Value, proposed: &Value, template_errors: Vec<String>) -> Result<Value, ApiErr> {
-    let review = guarantees::review(live, proposed);
+    let (added, kept) = crate::strict::compare(live, proposed);
+    if !added.is_empty() { return Err(invalid(added)); }
+    let mut review = guarantees::review(live, proposed);
+    review.already_true.extend(kept);
     review.enforce()?;
     let mut rep = report_with_guarantees(db, live, proposed, review);
     if crate::documents::has_record_templates(proposed) {
@@ -1529,6 +1534,7 @@ fn prepare_rebase_for(db: &Connection, id: &str, expected_live: Option<i64>) -> 
         let errors = template_errors(db, Some(&cur), &new)?;
         let report = match proposal_report(db, &cur, &new, errors) {
             Err((_, "guarantee_broken", message, _)) => return Ok(Rebase::Stale(format!("guarantee_broken: {message}"))),
+            Err((422, "invalid_contract", message, _)) => return Ok(Rebase::Stale(message)),
             result => result?,
         };
         let mut report = report_with_tests(report, &new, cases.as_deref(), &kept)?;
@@ -1628,8 +1634,22 @@ pub fn approve(db: &Connection, contract_path: &str, id: &str, actor: &str) -> R
 }
 
 pub(crate) fn approve_with_report(db: &Connection, contract_path: &str, id: &str, actor: &str, body: &str) -> Result<(Value, Value), ApiErr> {
+    // Analyse immutable snapshots before taking the version lock. Verify the
+    // exact version and proposal again inside it, just like a prepared rebase.
+    let snapshot = get(db, id)?;
+    if snapshot["status"] != "proposed" {
+        return Err((409, "not_pending", format!("change is already {}", snapshot["status"].as_str().unwrap_or("?")), None));
+    }
+    let checked_version = current_version(db);
+    let added = if let Some(yaml) = snapshot["contract"].as_str() {
+        let proposed = parse_and_check(yaml).map_err(invalid)?;
+        let live = read_current_yaml(db).map_err(crate::dberr)?.and_then(|s| parse_and_check(&s).ok().or_else(||serde_yaml::from_str::<Value>(&s).ok()));
+        crate::strict::compare(live.as_ref().unwrap_or(&Value::Null), &proposed).0
+    } else {
+        vec![]
+    };
     let _lock = VersionLock::take(db).map_err(crate::dberr)?;
-    let chg = get(db, id)?;
+    let chg = get_stored(db, id, true)?;
     if chg["status"] != "proposed" {
         return Err((409, "not_pending", format!("change is already {}", chg["status"].as_str().unwrap_or("?")), None));
     }
@@ -1661,6 +1681,10 @@ pub(crate) fn approve_with_report(db: &Connection, contract_path: &str, id: &str
         let _ = db.execute("UPDATE _changes SET status = 'stale', decided_at = ?2 WHERE id = ?1", params![id, now()]);
         return Err((409, "stale_change", "the live contract changed after this was proposed; propose it again against the current contract".to_string(), None));
     }
+    if Some(checked_version) != base || snapshot["contract"] != chg["contract"] {
+        return Err((409, "change_updated", "The proposal changed. Read its report again before approving.".into(), None));
+    }
+    if !added.is_empty() { return Err(invalid(added)); }
     let yaml = chg["contract"].as_str().unwrap_or("").to_string();
     let new = parse_and_check(&yaml).map_err(invalid)?;
     let live = live_for_apply_checks(db, &new);
