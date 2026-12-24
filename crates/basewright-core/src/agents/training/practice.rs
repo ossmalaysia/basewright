@@ -309,7 +309,7 @@ pub struct Work {
     judge_provider: Option<Value>,
 }
 
-const AGENT_COLUMNS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,created_by,display_name,mailbox";
+const AGENT_COLUMNS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,created_by,display_name,mailbox,send_from";
 const PROVIDER_COLUMNS: &str =
     "name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,created_by";
 const JOB_COLUMNS: &str =

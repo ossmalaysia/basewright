@@ -7648,14 +7648,18 @@ function providerDialog(o,old){
   return api('PUT','/agents/providers/'+encodeURIComponent(old?old.name:name.control.value.trim()),b)}})}
 
 
-function employeeMailboxField(o,assigned,{label,hint,showEmpty=false}){
- const addresses=o.mailboxes||[];
+function employeeMailboxField(addresses,assigned,{label,hint,showEmpty=false}){
  if(!addresses.length&&!showEmpty)return null;
- const missing=assigned&&!addresses.includes(assigned);
- const field=ui.field({label,hint,control:ui.select({options:[
-  ['',uiText('None')],...addresses.map(address=>[address,address]),...(missing?[[assigned,assigned]]:[]),
- ],value:assigned})});
- if(missing)field.control.options[field.control.options.length-1].disabled=true;
+ const field=ui.field({label,hint,control:ui.select()});
+ field.setAddresses=(choices,selected)=>{
+  const options=choices.map(address=>new Option(address,address));
+  if(assigned&&!choices.includes(assigned)){
+   const saved=new Option(assigned,assigned);saved.disabled=true;options.push(saved);
+  }
+  field.control.replaceChildren(new Option(uiText('None'),''),...options);
+  field.control.value=selected===assigned||choices.includes(selected)?selected:'';
+ };
+ field.setAddresses(addresses,assigned);
  field.control.onchange=()=>field.setError(null);
  return field;
 }
@@ -7683,7 +7687,7 @@ function employeeDialog(o,old){
  }
  const manager=empPick('Manager',o.people.map(n=>[n,n]),old?.manager||me.actor,{hint:'The person it asks when unsure, and who reviews its work.'});
  const assigned=old?.mailbox??'';
- const mailbox=employeeMailboxField(o,assigned,{label:uiText('Mailbox'),hint:uiText('It reads only mail that reached this mailbox. Sending still goes through approval.')});
+ const mailbox=employeeMailboxField(o.mailboxes||[],assigned,{label:uiText('Reads from'),hint:uiText('It reads only mail that reached this mailbox. With None, its roles decide which mail it sees.')});
  const provider=empPick('Model provider',o.providers.map(p=>[p.name,(p.title||p.name)+' · '+EMP_MODE[p.mode]]),old?.provider||o.providers[0]?.name);
  const model=empModel(old?.model,{showDefault:true});
  const effort=empPick('Thinking effort',employeeEffortOptions(),old?.effort??'');
@@ -7826,7 +7830,7 @@ const employeeAvatar=a=>ui.el('span','emp-chat-avatar',empInitials(a),{'aria-hid
 const employeeState=a=>ui.chip({label:uiText(a.enabled?'On':'Paused'),tone:a.enabled?'success':'neutral',dot:true});
 const employeeNeedCount=a=>(a.drafts?.length??a.drafts_waiting??0)+(a.questions?.length??a.waiting??0);
 const employeeNeedChip=a=>employeeNeedCount(a)?ui.chip({label:uiText('{name} need you',employeeNeedCount(a)),tone:'warning'}):null;
-const employeeReportParts=a=>[uiText('Reports to {name}',empAccountLabel(a.manager)),a.mailbox||uiText('No email yet')];
+const employeeReportParts=a=>[uiText('Reports to {name}',empAccountLabel(a.manager)),((a.email_on||a.email)?a.send_from:a.mailbox)||uiText('No email yet')];
 const employeeReports=a=>employeeReportParts(a).join(' · ');
 function employeeBudget(a){
  const cost=empMoney(a.month?.cost);
@@ -7967,10 +7971,10 @@ function employeeSetup(a,o,actions){
   j.last_ran_at?ui.el('div','field-hint',uiText('Last ran {name}',employeeAge(j.last_ran_at))):null,
   o.admin?empActions([tiny('Edit',()=>actions.job(j)),tiny('Remove',()=>actions.removeJob(j))]):null,
  ],{'data-employee-job':j.id}));
- const email=a.email,emailMailbox=email&&(email.mailbox??a.mailbox);
- const receiveJob=emailMailbox&&(a.jobs||[]).find(j=>j.id===email.on_receive_job);
+ const email=a.email;
+ const receiveJob=email&&a.mailbox&&(a.jobs||[]).find(j=>j.id===email.on_receive_job);
  const schedule=receiveJob?[...jobs,ui.el('div','emp-setup-row',[
-  ui.el('div','',[uiText('When email arrives at {name}',emailMailbox),' · ',ui.el('strong','',receiveJob.title)]),
+  ui.el('div','',[uiText('When email arrives at {name}',a.mailbox),' · ',ui.el('strong','',receiveJob.title)]),
  ])]:jobs;
  const skills=[...new Set((a.skills||[]).map(s=>s.replace(/(?:-v|@)\d+$/i,'').split('-').map(word=>word.charAt(0).toLocaleUpperCase(locale)+word.slice(1)).join(' ')))];
  return [
@@ -7986,9 +7990,10 @@ function employeeSetup(a,o,actions){
    memory.length?memory:ui.el('p','field-hint',uiText('None yet.'))),
   card('schedule',uiText('Schedule · {name}',jobs.length),o.admin?[tiny('Add',()=>actions.job(),'plus')]:[],
    schedule.length?schedule:ui.el('p','field-hint',uiText('None yet.'))),
-  card('email',uiText('Email and WhatsApp'),o.admin&&emailMailbox?[tiny('Edit',actions.email)]:[],[
-   ui.el('div','emp-setup-row',emailMailbox?[
-    ui.el('div','emp-chips',[emailMailbox,ui.chip({label:uiText('On'),tone:'success',dot:true})]),
+  card('email',uiText('Email and WhatsApp'),o.admin&&email?[tiny('Edit',actions.email)]:[],[
+   ui.el('div','emp-setup-row',email?[
+    ui.el('div','emp-chips',[uiText('Sends as {name}',a.send_from||uiText('None')),ui.chip({label:uiText('On'),tone:'success',dot:true})]),
+    ui.el('div','',a.mailbox?uiText('Reads from {name}',a.mailbox):uiText('Reads from: None')),
     ui.el('p','field-hint',employeeEmailSummary(email,empAccountLabel(a.manager))),
    ]:[uiText('No email yet'),o.admin?tiny('Set up email',actions.email):null]),
    ui.el('div','emp-setup-row',[ui.el('div','emp-chips',[uiText('WhatsApp'),ui.chip({label:uiText('Not set up'),tone:'neutral'})]),
@@ -8016,25 +8021,41 @@ function employeeEmailSummary(email,manager){
 }
 
 function employeeEmailAccount(o,a){
- const old=a.email,assigned=a.mailbox??'',manager=empAccountLabel(a.manager);
+ const old=a.email,assigned=a.mailbox??'',sender=a.send_from??'',manager=empAccountLabel(a.manager);
  const connectors=[...new Set(Object.values(meta.entities||{}).map(e=>e.send?.connector).filter(Boolean))];
  if(old?.connector&&!connectors.includes(old.connector))connectors.unshift(old.connector);
  const connectorTitle=id=>id==='microsoft365.mail'?uiText('Microsoft 365'):id;
  const defaultConnector=old?.connector||connectors[0];
  const connector=connectors.length>1?empPick('Sending connector',connectors.map(id=>[id,connectorTitle(id)]),defaultConnector):null;
  const chosenConnector=()=>connector?.control.value||defaultConnector;
- const mailbox=employeeMailboxField(o,assigned,{label:uiText('Send from'),hint:uiText('Add an outgoing mail connector to this app.'),showEmpty:true});
+ const mailbox=employeeMailboxField(o.mailboxes||[],assigned,{label:uiText('Reads from'),showEmpty:true});
+ const noConnector='Add an outgoing mail connector to this app.';
+ const sendChoices=()=>o.send_addresses?.[chosenConnector()]||[];
+ const sendFrom=employeeMailboxField(sendChoices(),sender,{label:uiText('Sends as'),hint:uiText(noConnector),showEmpty:true});
+ const sendHint=sendFrom.el.querySelector('.field-hint');
+ const paintSendHint=()=>{
+  const address=sendFrom.control.value;
+  sendHint.textContent=!chosenConnector()?uiText(noConnector):!sendChoices().length?uiText("Choose sender addresses in the connector's settings."):
+   address&&address.toLowerCase()!==mailbox.control.value.toLowerCase()?uiText('Replies to {address} are not read by this {name}.',empLabel(false,true)).replace('{address}',()=>address):'';
+ };
  const paintConnector=()=>{
   const title=connectorTitle(chosenConnector());
-  if(!title)return;
-  mailbox.el.querySelector('label').textContent=uiText('Send from · {name}',title);
-  mailbox.el.querySelector('.field-hint').textContent=uiText('Mailboxes your {name} sign-in can send as.',title);
+  sendFrom.el.querySelector('label').textContent=title?uiText('Sends as · {name}',title):uiText('Sends as');
+  sendFrom.setAddresses(sendChoices(),sendFrom.control.value);
+  paintSendHint();
  };
- if(connector)connector.control.onchange=()=>{connector.setError(null);mailbox.setError(null);paintConnector()};
+ if(connector)connector.control.onchange=()=>{connector.setError(null);sendFrom.setError(null);paintConnector()};
  paintConnector();
  const displayName=empText('Name shown to customers',old?.display_name??empName(a));
  const cc=empText('Always CC',(old?.always_cc||[]).join(', '),{hint:'Separate email addresses with commas.'});
  const receive=empPick('When email arrives',[['',uiText('Do nothing')],...(a.jobs||[]).map(j=>[j.id,j.title])],old?.on_receive_job||'');
+ const needsMailbox=()=>receive.control.value&&!mailbox.control.value;
+ const mailboxRequired=uiText('Choose a read mailbox for this job.');
+ const paintMailboxError=()=>mailbox.setError(needsMailbox()?mailboxRequired:null);
+ mailbox.control.onchange=()=>{paintMailboxError();paintSendHint()};
+ receive.control.onchange=()=>{receive.setError(null);paintMailboxError()};
+ sendFrom.control.onchange=()=>{sendFrom.setError(null);paintSendHint()};
+ paintMailboxError();
  const signature=empText('Signature',old?.signature,{rows:2});
  const savedCap=old?.daily_cap??20,cap=empText('Daily email cap',savedCap,{type:'number'});
  const capError='Enter a nonnegative whole number',ccError='Enter a valid email address for each CC';
@@ -8085,10 +8106,10 @@ function employeeEmailAccount(o,a){
   ui.el('div','emp-email-disclosure',[ui.icon('lock','sm'),uiText('Written by an AI assistant and checked by our team.')]),
   ui.el('p','field-hint',uiText("The AI line is always added and can't be removed. 'Checked by our team' shows only when {name} approved it.",manager)),
  ]);
- const details=ui.el('div','field-stack emp-email-fields',[connector,mailbox,displayName,approval,cc,receive,signature,disclosure]);
+ const details=ui.el('div','field-stack emp-email-fields',[connector,mailbox,sendFrom,displayName,approval,cc,receive,signature,disclosure]);
  details.hidden=!enabled;
- const toggle=ui.toggle({label:uiText('Can send and receive email'),checked:enabled,onChange:value=>{enabled=value;details.hidden=!value}});
- const fields={'mailbox':mailbox,'email.connector':connector||mailbox,'email.display_name':displayName,
+ const toggle=ui.toggle({label:uiText('Can send and receive email'),checked:enabled,onChange:value=>{enabled=value;details.hidden=!value;if(value)paintMailboxError()}});
+ const fields={'mailbox':mailbox,'send_from':sendFrom,'email.connector':connector||sendFrom,'email.display_name':displayName,
   'email.daily_cap':cap,'email.always_cc':cc,'email.on_receive_job':receive,'email.signature':signature};
  const fieldError=(field,message)=>{field.setError(message);field.control.focus();return true};
  for(const field of [displayName,cc,receive,signature,cap])field.control.addEventListener('input',()=>field.setError(null));
@@ -8097,8 +8118,9 @@ function employeeEmailAccount(o,a){
   fields:[toggle,details],validate:()=>{
    if(confirming)return false;
    if(!enabled)return true;
-   if(!chosenConnector())return !fieldError(mailbox,uiText('Add an outgoing mail connector to this app.'));
-   if(!mailbox.control.value)return !fieldError(mailbox,uiText('Choose a mailbox.'));
+   if(!chosenConnector())return !fieldError(sendFrom,uiText(noConnector));
+   if(!sendFrom.control.value)return !fieldError(sendFrom,uiText('Choose a sending address.'));
+   if(needsMailbox())return !fieldError(mailbox,mailboxRequired);
    if(mode!=='manager'&&!validCap())return !fieldError(cap,uiText(capError));
    if(!addresses().every(validAddress))return !fieldError(cc,uiText(ccError));
    return true;
@@ -8106,14 +8128,16 @@ function employeeEmailAccount(o,a){
    const field=fields[e.err?.field];
    if(!field)return false;
    const message=e.err.code==='unknown_job'?uiText('Choose a job belonging to this {name}',empLabel(false,true)):
-    e.err.code==='mailbox_required'?uiText('Assign a mailbox to this {name} first',empLabel(false,true)):uiText(e.message);
+    e.err.code==='mailbox_required'?mailboxRequired:uiText(e.message);
    return fieldError(field,message);
   },save:()=>{
    const body={email:null};
    if(enabled){
     body.email={connector:chosenConnector(),display_name:displayName.control.value.trim(),approval:mode,
      daily_cap:validCap()?capValue():savedCap,always_cc:addresses(),on_receive_job:receive.control.value||null,signature:signature.control.value};
-    if(mailbox.control.value!==assigned)body.mailbox=mailbox.control.value;
+    if(old&&Object.keys(body.email).every(key=>JSON.stringify(body.email[key])===JSON.stringify(old[key])))delete body.email;
+    if(mailbox.control.value!==assigned)body.mailbox=mailbox.control.value||null;
+    if(sendFrom.control.value!==sender)body.send_from=sendFrom.control.value||null;
    }
    return api('PUT','/agents/employees/'+encodeURIComponent(a.name),body);
   }});

@@ -236,17 +236,17 @@ test('the employee form offers connected mailboxes and can clear the assignment'
 
   employeeDialog(overview, old);
   const hiddenForm = document.body.querySelector('form');
-  assert.ok(!hiddenForm.querySelectorAll('label').some(label=>label.textContent==='Mailbox'));
+  assert.ok(!hiddenForm.querySelectorAll('label').some(label=>label.textContent==='Reads from'));
   await hiddenForm.dispatch('submit');
   assert.ok(!Object.hasOwn(writes[0][2],'mailbox'));
 
   employeeDialog({...overview,mailboxes:['billing@example.test','support@example.test']}, old);
   const form = document.body.querySelectorAll('form')[1];
-  const field = form.querySelectorAll('label').find(label=>label.textContent==='Mailbox').parentElement;
+  const field = form.querySelectorAll('label').find(label=>label.textContent==='Reads from').parentElement;
   const select = field.querySelector('select');
   assert.deepEqual(select.querySelectorAll('option').map(option=>option.textContent), ['None','billing@example.test','support@example.test']);
   assert.equal(select.value, old.mailbox);
-  assert.equal(field.querySelector('.field-hint').textContent, 'It reads only mail that reached this mailbox. Sending still goes through approval.');
+  assert.equal(field.querySelector('.field-hint').textContent, 'It reads only mail that reached this mailbox. With None, its roles decide which mail it sees.');
   select.value = '';
   await form.dispatch('submit');
   assert.equal(writes[1][2].mailbox, null);

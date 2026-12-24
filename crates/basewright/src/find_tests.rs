@@ -74,7 +74,7 @@ fn world(app: &App) -> World {
 }
 
 fn bot(role: &str) -> Actor {
-    Actor { mailbox: None, via: basewright_core::auth::Via::System, client: Some(role.to_string()), owner: None, name: format!("automation:{}", role), scope: basewright_core::auth::Scope::Use, roles: vec![role.to_string()], all_data: false, key: true }
+    Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::System, client: Some(role.to_string()), owner: None, name: format!("automation:{}", role), scope: basewright_core::auth::Scope::Use, roles: vec![role.to_string()], all_data: false, key: true }
 }
 
 /// Works `src` out as `role` would in a run, on a record holding `rec`.

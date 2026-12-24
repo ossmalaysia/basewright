@@ -333,6 +333,7 @@ fn conditional(mut proofs: Proofs, condition: &str) -> Proofs {
 fn actor(roles: &[String], via: Via) -> Actor {
     Actor {
         mailbox: None,
+        send_from: None,
         via,
         owner: None,
         name: String::new(),

@@ -69,7 +69,7 @@ pub(super) fn send_submitted_employee_draft(
         if rec["version"].as_i64() != Some(version) {
             return wait("The submitted draft changed and needs your approval.");
         }
-        let (mailbox, policy) = match email::live_settings(app, entity, def, &draft, &account) {
+        let (send_from, policy) = match email::live_settings(app, entity, def, &draft, &account) {
             Ok(settings) => settings,
             Err(reason) => return wait(&reason),
         };
@@ -89,7 +89,7 @@ pub(super) fn send_submitted_employee_draft(
             Ok(draft) => draft,
             Err(reason) => return wait(&reason),
         };
-        preview.employee_account(mailbox, policy, false);
+        preview.employee_account(send_from, policy, false);
         if super::super::check_refs(db, &app.contract, def, &actor, &preview.values).is_err() {
             return wait("The digital employee cannot read the linked email or document.");
         }
@@ -97,7 +97,7 @@ pub(super) fn send_submitted_employee_draft(
             Ok((message, _)) => message,
             Err(reason) => return wait(&reason),
         };
-        if let Some(reason) = automatic_hold(app, &actor, policy, &preview, &msg, now, None)? {
+        if let Some(reason) = automatic_hold(app, &actor, account.mailbox.as_deref(), policy, &preview, &msg, now, None)? {
             return wait(reason);
         }
         // Submission already went through the employee's write permissions.
@@ -150,9 +150,11 @@ pub(super) fn send_submitted_employee_draft(
     }).map_err(dberr)?
 }
 
+#[allow(clippy::too_many_arguments)]
 fn automatic_hold(
     app: &App,
     actor: &Actor,
+    read_mailbox: Option<&str>,
     policy: &email::Settings,
     draft: &Draft<'_>,
     message: &Message,
@@ -161,7 +163,7 @@ fn automatic_hold(
 ) -> Result<Option<&'static str>, ApiErr> {
     match policy.approval {
         email::Approval::Manager => Ok(Some("A digital employee submitted an email for your approval.")),
-        email::Approval::KnownThreads if !permitted(app, actor, policy, draft, message)? => {
+        email::Approval::KnownThreads if !permitted(app, actor, read_mailbox, policy, draft, message)? => {
             Ok(Some("The reply, recipients, wording or attachments need your approval."))
         }
         email::Approval::Auto | email::Approval::KnownThreads
@@ -202,12 +204,12 @@ pub(super) fn send_attempt(
         return fail("The email author is missing".into());
     };
     if authored.employee != employee
-        || authored.mailbox != row.employee_mailbox
+        || authored.send_from != row.employee_mailbox
         || authored.connector.as_deref() != Some(&row.connector)
     {
         return fail("The digital employee’s sending account changed".into());
     }
-    let (mailbox, policy) = match email::live_settings(app, &row.entity, def, &authored, account) {
+    let (send_from, policy) = match email::live_settings(app, &row.entity, def, &authored, account) {
         Ok(settings) => settings,
         Err(error) => return fail(error),
     };
@@ -239,7 +241,7 @@ pub(super) fn send_attempt(
         Ok(draft) => draft,
         Err(error) => return fail(error),
     };
-    draft.employee_account(mailbox, policy, checked);
+    draft.employee_account(send_from, policy, checked);
     if super::super::check_refs(&app.db, &app.contract, def, &reader, &draft.values).is_err() {
         return fail("The approver or author cannot read the linked email or document".into());
     }
@@ -251,7 +253,7 @@ pub(super) fn send_attempt(
         if let Some(reason) = email::inbound_review_reason(&app.db, &authored, Some(&row.id))? {
             return fail(reason.into());
         }
-        if let Some(error) = automatic_hold(app, &reader, policy, &draft, &message, now, Some(&row.id))? {
+        if let Some(error) = automatic_hold(app, &reader, account.mailbox.as_deref(), policy, &draft, &message, now, Some(&row.id))? {
             return fail(error.into());
         }
     }
@@ -266,7 +268,7 @@ pub(super) fn send_attempt(
         Draft::redirect_employee(&mut message, address);
     }
     let logged = app.db.execute("UPDATE _sends SET mailbox = ?2, recipients = ?3, content = ?4 WHERE id = ?1 AND state = 'sending' AND due_at = ?5",
-        params![row.id, mailbox, intended.log().to_string(), draft.content_hash(), lease]).map_err(dberr)?;
+        params![row.id, send_from, intended.log().to_string(), draft.content_hash(), lease]).map_err(dberr)?;
     if logged == 0 {
         return fail("The send claim expired".into());
     }
@@ -393,6 +395,7 @@ fn financial(text: &str, draft: bool) -> bool {
 fn permitted(
     app: &App,
     reader: &Actor,
+    read_mailbox: Option<&str>,
     settings: &email::Settings,
     draft: &Draft<'_>,
     message: &Message,
@@ -415,15 +418,16 @@ fn permitted(
         return Ok(false);
     };
     let def = &app.contract["entities"][&reply.entity];
-    let mailbox = &message.from;
+    let send_from = &message.from;
     let db = &app.db;
     let matching = |facts: &Map<String, Value>| {
         facts.get("direction").and_then(Value::as_str) == Some("IN")
-            && email::addressed_to(facts, mailbox)
+            && (email::addressed_to(facts, send_from) || read_mailbox.is_some_and(|mailbox| email::addressed_to(facts, mailbox)))
             && facts
                 .get("from")
                 .and_then(Value::as_str)
-                .is_some_and(|a| connectors::mailbox_address(a) && !a.eq_ignore_ascii_case(mailbox))
+                .is_some_and(|a| connectors::mailbox_address(a) && !a.eq_ignore_ascii_case(send_from)
+                    && !read_mailbox.is_some_and(|mailbox| a.eq_ignore_ascii_case(mailbox)))
     };
     let mut stmt = db
         .prepare(
@@ -485,9 +489,9 @@ fn permitted(
 
     let mut known = HashSet::new();
     let mut include = |id: &str, facts: Map<String, Value>| {
-        let sent_from_mailbox = facts.get("direction").and_then(Value::as_str) == Some("OUT")
-            && facts.get("from").and_then(Value::as_str).is_some_and(|a| a.eq_ignore_ascii_case(mailbox));
-        let fields: &[&str] = if sent_from_mailbox {
+        let sent_by_us = facts.get("direction").and_then(Value::as_str) == Some("OUT")
+            && facts.get("from").and_then(Value::as_str).is_some_and(|a| a.eq_ignore_ascii_case(send_from));
+        let fields: &[&str] = if sent_by_us {
             &["to", "cc"]
         } else if matching(&facts) {
             &["from"]

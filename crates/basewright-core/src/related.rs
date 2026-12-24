@@ -669,7 +669,7 @@ pub fn review(old: &Value, new: &Value, roles: &[String]) -> Vec<Value> {
             let (change, verb) = if was.is_some() { ("related_changed", "Change") } else { ("related_added", "Add") };
             lines.push(line(change, format!("{verb} related section {name} on {ename} ({})", what(sec))));
             for role in roles {
-                let actor = Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
+                let actor = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
                 let all = sources(sec);
                 let shown = visible_sources(new, &actor, sec);
                 let gets = if !visible(new, &actor, sec) {

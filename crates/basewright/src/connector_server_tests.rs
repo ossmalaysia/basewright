@@ -370,7 +370,7 @@ fn rest_and_mcp_check_scopes_and_never_show_the_secret() {
             let text = String::from_utf8(r.body).unwrap();
             assert!(!text.contains(SECRET), "{}", text);
         }
-        let actor = Actor { mailbox: None, via: basewright_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
+        let actor = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
         service::set_host(server.connectors.clone());
         let tools = basewright_core::mcp::handle(&mut server.app, &actor, &json!({"id": 1, "method": "tools/list"})).unwrap();
         let names: Vec<String> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|v| v["name"].as_str().map(String::from)).collect();
@@ -471,7 +471,7 @@ fn background_jobs_status_and_restart_require_admin_in_rest_and_mcp() {
 fn without_the_native_host_the_status_says_so() {
     let f = fixture();
     service::set_host(None);
-    let owner = Actor { mailbox: None, via: basewright_core::auth::Via::Api, client: Some("o".into()), owner: None, name: "o".into(), scope: Scope::Owner, all_data: true, key: true, roles: vec![] };
+    let owner = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Api, client: Some("o".into()), owner: None, name: "o".into(), scope: Scope::Owner, all_data: true, key: true, roles: vec![] };
     let st = service::call(&owner, &f.contract, "status", None, &json!({})).unwrap();
     assert_eq!((st["available"].as_bool(), st["connectors"][0]["entity"].as_str(), st["connectors"][0]["syncs"].as_bool()), (Some(false), Some("Mail"), Some(false)));
     assert_eq!(service::call(&owner, &f.contract, "sync", Some("Mail"), &json!({})).unwrap_err().0, 409);
@@ -616,7 +616,7 @@ fn read_again_refreshes_items_without_counting_them_as_failed_or_alerting() {
     assert_eq!(f.notices().iter().filter(|n| n.contains("could not be synced")).count(), 1);
     // MCP: owner only, and the same call
     for scope in [Scope::Build, Scope::Owner] {
-        let actor = Actor { mailbox: None, via: basewright_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
+        let actor = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
         service::set_host(server.connectors.clone());
         let tools = basewright_core::mcp::handle(&mut server.app, &actor, &json!({"id": 1, "method": "tools/list"})).unwrap();
         let has = tools["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "connector_reread");

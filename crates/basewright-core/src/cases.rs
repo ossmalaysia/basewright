@@ -445,12 +445,12 @@ impl<'a> Case<'a> {
     fn actor(&self, spec: Option<&Value>, ent: &str) -> Result<Actor, String> {
         let person = |name: &str, roles: Vec<String>| -> Result<Actor, String> {
             self.account(name, &roles)?;
-            Ok(Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), name: name.into(), scope: Scope::Use, roles, all_data: false, key: false })
+            Ok(Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), name: name.into(), scope: Scope::Use, roles, all_data: false, key: false })
         };
         match spec {
             None => {
                 self.account("test-admin", &[])?;
-                Ok(Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: Some("test-admin".into()), name: "test-admin".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false })
+                Ok(Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: Some("test-admin".into()), name: "test-admin".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false })
             }
             // a role the contract declares, even one called `connector`
             Some(Value::String(role)) if self.app.contract.pointer(&format!("/roles/{}", role)).is_some() => person(&format!("{}-user", role), vec![role.clone()]),

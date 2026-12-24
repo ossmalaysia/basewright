@@ -7,7 +7,7 @@ use crate::auth::{Actor, Scope, Via};
 use crate::remote_access::Refusal;
 use crate::App;
 use serde_json::{json, Value};
-use std::{cell::RefCell, sync::Arc};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 pub trait Host: Send + Sync {
     /// `action`: status or restart_jobs (all entities, `entity` None); for one entity:
@@ -119,7 +119,7 @@ pub(crate) fn employee_mailboxes(contract: &Value) -> Vec<String> {
     HOST.with(|h| {
         let host = h.borrow();
         let Some(host) = host.as_ref() else { return vec![] };
-        let mut addresses = std::collections::BTreeSet::new();
+        let mut addresses = BTreeSet::new();
         for (entity, def) in contract["entities"].as_object().into_iter().flatten() {
             if !super::mail_source(def) {
                 continue;
@@ -132,6 +132,17 @@ pub(crate) fn employee_mailboxes(contract: &Value) -> Vec<String> {
         }
         addresses.into_iter().collect()
     })
+}
+
+pub(crate) fn employee_send_addresses(contract: &Value) -> BTreeMap<&str, BTreeSet<String>> {
+    let mut addresses = BTreeMap::<_, BTreeSet<_>>::new();
+    for (entity, def) in contract["entities"].as_object().into_iter().flatten() {
+        let Some(connector) = super::sending::connector_of(def) else { continue };
+        addresses.entry(connector).or_default().extend(send_from(entity).into_iter()
+            .map(|address| address.to_ascii_lowercase())
+            .filter(|address| super::sending::employee_send_as(entity, def, address).is_ok()));
+    }
+    addresses
 }
 
 pub fn call(actor: &Actor, contract: &Value, action: &str, entity: Option<&str>, body: &Value) -> Result<Value, Refusal> {

@@ -59,6 +59,8 @@ impl Via {
 pub struct Actor {
     /// The digital employee's assigned read mailbox, when set.
     pub mailbox: Option<String>,
+    /// The digital employee's configured sending address, when set.
+    pub send_from: Option<String>,
     pub via: Via,
     pub owner: Option<String>,
     /// The caller's client label, used only as descriptive context.
@@ -155,7 +157,7 @@ pub(crate) fn authenticate_hash(db: &Connection, digest: &str) -> Result<Actor, 
         },
         None => scope,
     };
-    Ok(Actor { mailbox: None, via: Via::Api, owner, client: Some(name.clone()), name, scope, roles: parse_roles(roles), all_data: scope == Scope::Owner, key: true })
+    Ok(Actor { mailbox: None, send_from: None, via: Via::Api, owner, client: Some(name.clone()), name, scope, roles: parse_roles(roles), all_data: scope == Scope::Owner, key: true })
 }
 
 pub(crate) fn bearer_actor(db: &Connection, bearer: &str) -> Option<Actor> {
@@ -164,5 +166,5 @@ pub(crate) fn bearer_actor(db: &Connection, bearer: &str) -> Option<Actor> {
 }
 
 pub(crate) fn dev_actor() -> Actor {
-    Actor { mailbox: None, via: Via::Api, client: None, owner: None, key: false, name: "dev".into(), scope: Scope::Owner, roles: vec![], all_data: true }
+    Actor { mailbox: None, send_from: None, via: Via::Api, client: None, owner: None, key: false, name: "dev".into(), scope: Scope::Owner, roles: vec![], all_data: true }
 }

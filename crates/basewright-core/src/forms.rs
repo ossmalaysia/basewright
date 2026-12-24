@@ -274,7 +274,7 @@ pub fn submit(db: &Connection, contract: &Value, name: &str, body: &[u8], conten
     let _ = db.execute("INSERT INTO _form_hits (form, addr, at) VALUES (?1, ?2, ?3)", params![name, addr, now as i64]);
     let entity = def.get("entity").and_then(|e| e.as_str()).unwrap_or("");
     let role = def.get("run_as").and_then(|r| r.as_str()).unwrap_or("").to_string();
-    let actor = Actor { mailbox: None, via: Via::Api, client: Some(format!("form:{}", name)), owner: None, name: format!("form:{}", name), scope: Scope::Use, roles: vec![role], all_data: false, key: true };
+    let actor = Actor { mailbox: None, send_from: None, via: Via::Api, client: Some(format!("form:{}", name)), owner: None, name: format!("form:{}", name), scope: Scope::Use, roles: vec![role], all_data: false, key: true };
     match crate::handle(db, contract, &actor, "POST", &format!("/api/v1/records/{}", entity), &Value::Object(data).to_string()) {
         Ok(_) => (201, json!({"ok": true})),
         Err((403 | 404, ..)) => refuse(404, "form_closed", "This form is not taking entries now.", None),
