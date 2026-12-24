@@ -134,9 +134,9 @@ Only an admin signed in on the screen can create one (the same rule as adding a 
   name or job title leave the account ID and existing assignments intact.
 - **Roles** decide what it can read and change. Give it the narrowest roles that do the job.
 - **Manager** is the person it asks, and who is told when a task fails.
-- **Mailbox** lets an admin choose one address from the mail connector's configured read
+- **Reads from** lets an admin choose one address from the mail connector's configured read
   mailboxes, or **None**. The field appears when there are mailboxes to choose from, and
-  the assigned address appears on the employee card and under **Email and WhatsApp**.
+  the assigned address appears under **Email and WhatsApp** when email is on.
 - **Instructions** describe the job. **Always ask first** lists what it must check with its
   manager before doing.
 - **Tools** can be narrowed further. It always keeps `ask_manager`, `remember`, `forget`
@@ -163,42 +163,41 @@ An admin sets the assignment when creating or updating an employee with
 update, or send `"mailbox": null` to clear it. Employee detail and the employee list
 include the saved address. The employee, its run token and API keys cannot set it.
 
-To require an employee's draft to use the sender profile for its assigned address,
-add the following condition to the draft role's create and update rules. Here
-`profile` is a reference to the sender profile and `mailbox` is its stored email field.
+To require an employee's draft to use the profile for its sending address, add
+the following condition to the draft role's create and update rules. `profile`
+is a reference to the sender profile and `mailbox` is its stored email field.
 
 ```yaml
-where: "user.mailbox != null && lower(profile.mailbox) == lower(user.mailbox)"
+where: "coalesce(user.send_from, user.mailbox) == null || lower(profile.mailbox) == lower(coalesce(user.send_from, user.mailbox))"
 ```
 
-Use a separate grant for human drafters, and keep the existing approval rules.
-`user.mailbox` belongs to the caller, so on the approval move it reflects the person
-approving. The outgoing entity’s send move controls delivery.
+This rule falls back to the read mailbox and allows any profile when both
+addresses are unset. `user.send_from` and `user.mailbox` follow the current caller,
+including an employee using an API key. The outgoing entity’s send move controls delivery.
 
 ## Email accounts
 
 An admin can open **Email and WhatsApp** on the employee page and choose **Set up
 email** or **Edit**. On a phone, open **Setup** first. Turn on **Can send and receive
-email**, choose the mailbox, and set the approval mode. The same address is used
-for sending and receiving. **When email arrives** can start one of the employee’s
-jobs, and the trigger appears in **Schedule**. For Microsoft 365, the outgoing mail
-entity needs a shared sending sign-in with the mailbox in its allowed **Send from**
-list. The mailbox choices for reading and the personal sending sign-ins do not grant
-this permission. Microsoft 365 checks the signed-in account’s Send As rights when
-it receives the send request.
+email**, choose a **Sends as** address, and set the approval mode. Set **Reads from**
+to **None** for a send-only account. **When email arrives** requires a read mailbox
+and can start one of the employee’s jobs. The trigger appears in **Schedule**. For
+Microsoft 365, the outgoing mail entity needs a shared sending sign-in with the
+sending address in its allowed **Send from** list. Microsoft 365 checks the signed-in
+account’s Send As rights when it receives the send request.
 
 The employee creates a draft and moves it to the outgoing entity’s submission state.
 That state needs a contract move to send the email. If review is needed, the manager
 gets a notification and can approve on screen if the contract allows the move. The
 contract can also allow other signed-in people to approve. A draft tied to an old
-mailbox or written before the email account was enabled needs to be drafted again.
+sending address or written before the email account was enabled needs to be drafted again.
 If an already queued send loses permission, the outgoing record shows the send
 failure and the manager is notified.
 
 | Approval setting | When Basewright can send automatically |
 | --- | --- |
 | `manager` | Every draft waits for review. |
-| `known_threads` | A reply has a stored incoming message in that thread addressed to the employee’s mailbox and evidence for each recipient. Recognized dates and times can go out automatically. Other numbers, wording about prices, discounts, currencies or percentages, and attachments require review. Recipients configured in **Always CC** can be added to these replies. |
+| `known_threads` | A reply has a stored incoming message in that thread addressed to the employee’s read or send address, from a correspondent outside those two addresses, and evidence for each recipient. Recognized dates and times can go out automatically. Other numbers, wording about prices, discounts, currencies or percentages, and attachments require review. Recipients configured in **Always CC** can be added to these replies. |
 | `auto` | The employee is below its daily cap. |
 
 Both `known_threads` and `auto` use the same daily cap. Once the limit is
@@ -207,7 +206,7 @@ at the limit. All successful employee sends count towards the cap, including
 approved sends. An uncertain send reserves a slot until the provider confirms
 the result. The daily count starts again at midnight in the workspace time zone.
 
-Basewright uses the employee’s mailbox and email display name, adds the configured
+Basewright uses the employee’s **Sends as** address and email display name, adds the configured
 CC addresses, and places the custom signature above the final disclosure. The
 disclosure says “Written by an AI assistant.” When a signed-in person approved the
 send on screen, it says “Written by an AI assistant and checked by our team.”
@@ -216,7 +215,7 @@ Practice runs never send.
 The optional incoming job runs once when sync files a new message addressed to the
 assigned mailbox in To or CC. The employee needs read access to the mail record.
 The job gets the readable mail fields as untrusted data in its brief. Automatic
-replies, bulk and list mail, mail from any assigned employee address, and mail
+replies, bulk and list mail, mail from any employee’s read or send address, and mail
 received while the employee is paused are skipped. Only the selected receive job
 starts from mail filed by sync. Other record changes and scheduled jobs keep their
 usual triggers. An employee can send one automatic response to a correspondent
@@ -232,16 +231,21 @@ detail returns `email: null` or the following fields.
 | Field | Meaning |
 | --- | --- |
 | `connector` | The outgoing entity’s sending connector, such as `microsoft365.mail`. |
-| `mailbox` | The employee’s assigned send and receive address. Read-only inside `email`. Write the top-level `mailbox` field to change the assignment. |
+| `mailbox` | The employee’s read mailbox. Read-only inside `email`. Write the top-level `mailbox` field to change the assignment. |
 | `display_name` | The name recipients see on mail from the employee. |
 | `approval` | `manager`, `known_threads`, or `auto`. |
 | `daily_cap` | The daily send limit for automatic sending in `known_threads` and `auto`. Defaults to 20. |
 | `sent_today` | Successful sends by this employee today. Read-only. |
 | `always_cc` | A list of addresses added as CC on every send. Defaults to an empty list. |
-| `on_receive_job` | An existing job ID for this employee, or `null`. |
+| `on_receive_job` | An existing job ID for this employee, or `null`. Selecting a job requires a read mailbox. |
 | `signature` | Optional plain text above the automatic disclosure. |
 
-Employee lists continue to include the top-level `mailbox` field.
+Employee detail and lists include the top-level `mailbox` and `send_from` fields.
+The list also includes `email_on`.
+On PUT, omit either address to keep it, or send `null` to clear it. Email requires
+`send_from`, and the chosen connector must allow that address. `GET /api/v1/agents`
+also gives signed-in admins `mailboxes` for reading and `send_addresses`, a map of
+connector IDs to their allowed sending addresses.
 
 ## What it can never do
 

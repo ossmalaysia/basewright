@@ -370,7 +370,7 @@ pub(super) fn redact_saved(
                 }
             }
         }
-    } else if !actor.all_data {
+    } else if !actor.all_data || actor.mailbox.is_some() || actor.send_from.is_some() {
         // Older results have no reliable record provenance for their access rules
         // and may already contain formatted values in check messages.
         for key in ["changed", "drafts"] {
@@ -391,7 +391,7 @@ pub(super) fn redact_saved(
     }
     if let Some(checks) = run["checks"].as_array() {
         run["case"]["checks"] = json!(checks.iter().map(|row| &row["check"]).collect::<Vec<_>>());
-    } else if !actor.all_data {
+    } else if !actor.all_data || actor.mailbox.is_some() || actor.send_from.is_some() {
         if let Some(checks) = run["case"]["checks"].as_array_mut() {
             checks.retain(|check| check_key(check).is_some_and(plain_check));
         }

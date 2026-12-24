@@ -235,7 +235,10 @@ test('history reopens by ID, sending continues it, and an unchanged poll keeps t
   assert.match(log.textContent, /Older topic/);
   assert.equal(oldButton.getAttribute('aria-current'), 'true');
 
-  assert.match(page.querySelector('.emp-chat-header').textContent, /Default: model-a/);
+  const model = page.querySelector('.emp-chat-model-phone');
+  assert.equal(model.textContent, 'Default: model-a');
+  assert.equal(model.title, model.textContent);
+  assert.equal(page.querySelector('.emp-chat-model-desktop').textContent, model.textContent);
   assert.equal(page.querySelector('.emp-chat-name').textContent, 'Helper');
   assert.equal(page.querySelector('.emp-chat-avatar').textContent, 'H');
   assert.equal(page.querySelector('.emp-role'), null);

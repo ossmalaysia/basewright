@@ -1,12 +1,14 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
-  "next": {
-    "summary": "Merged and tested; included in the next release.",
-    "changes": [
-      "**Cards in chat only when they help**: in Claude and other chat apps, reading records no longer opens a card every time. The AI answers in text, or calls the new MCP tool `show_card` when a table, summary, record or approval list is worth showing. Refresh the connector's tools after upgrading."
-    ]
-  },
   "releases": [
+    {
+      "version": "0.0.26",
+      "date": "2026-12-24",
+      "summary": "AI assistants answer in text and show a card in chat only when a table, summary, record or approval list helps.",
+      "changes": [
+        "**Cards in chat only when they help**: in Claude and other chat apps, reading records no longer opens a card every time. The AI answers in text, or calls the new MCP tool `show_card` when a table, summary, record or approval list is worth showing. Refresh the connector's tools after upgrading."
+      ]
+    },
     {
       "version": "0.0.25",
       "date": "2026-12-23",

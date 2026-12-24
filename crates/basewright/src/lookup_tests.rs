@@ -65,11 +65,11 @@ entities:
 "#;
 
 fn admin() -> Actor {
-    Actor { mailbox: None, via: basewright_core::auth::Via::Screen, client: None, owner: Some("root".into()), name: "root".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false }
+    Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Screen, client: None, owner: Some("root".into()), name: "root".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false }
 }
 
 fn who(name: &str, roles: &[&str]) -> Actor {
-    Actor { mailbox: None, via: basewright_core::auth::Via::Screen, client: None, owner: Some(name.into()), name: name.into(), scope: Scope::Use, roles: roles.iter().map(ToString::to_string).collect(), all_data: false, key: false }
+    Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Screen, client: None, owner: Some(name.into()), name: name.into(), scope: Scope::Use, roles: roles.iter().map(ToString::to_string).collect(), all_data: false, key: false }
 }
 
 fn setup(yaml: &str) -> (Db, Value) {

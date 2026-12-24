@@ -24,7 +24,7 @@ pub(crate) fn get(app: &App, actor: &Actor, entity: &str, id: &str) -> Result<Va
         if let Some(author) = email::authored(&app.db, entity, id)? {
             if let Some(account) = email::account(&app.db, &author.employee, false)? {
                 match email::bound_settings(edef, &author, &account) {
-                    Ok((mailbox, settings)) => {
+                    Ok((send_from, settings)) => {
                         let checked = app.db.query_row(
                             "SELECT 1 FROM _sends WHERE id = (SELECT id FROM _sends WHERE entity = ?1 AND record = ?2
                                 ORDER BY record_version DESC, attempt DESC LIMIT 1)
@@ -32,8 +32,8 @@ pub(crate) fn get(app: &App, actor: &Actor, entity: &str, id: &str) -> Result<Va
                                 AND state IN ('queued','sending','sent','unknown')",
                             params![entity, id], |_| Ok(()),
                         ).optional().map_err(dberr)?.is_some();
-                        draft.employee_account(mailbox, settings, checked);
-                        if let Err(error) = super::employee_send_as(entity, edef, mailbox) {
+                        draft.employee_account(send_from, settings, checked);
+                        if let Err(error) = super::employee_send_as(entity, edef, send_from) {
                             problems.push(error);
                         }
                     }

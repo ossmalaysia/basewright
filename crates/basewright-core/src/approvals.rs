@@ -320,7 +320,7 @@ fn bad_user_paths(e: &basewright_expr::Expr, out: &mut Vec<String>) {
     use basewright_expr::Kind;
     match &e.kind {
         Kind::Path(p) if p.first().map(|s| s == "user").unwrap_or(false) => {
-            if !(p.len() == 2 && matches!(p[1].as_str(), "name" | "roles" | "via" | "mailbox")) {
+            if !(p.len() == 2 && matches!(p[1].as_str(), "name" | "roles" | "via" | "mailbox" | "send_from")) {
                 out.push(p.join("."));
             }
         }
@@ -477,7 +477,7 @@ fn check_guard_user(t: &Value, ename: &str, edef: &Value, at: &str, errs: &mut V
     let mut bad = vec![];
     bad_user_paths(&ast, &mut bad);
     for p in bad {
-        errs.push(format!("{}.guard: `{}` is not known; a guard can use `user.name`, `user.roles`, `user.via` and `user.mailbox`", at, p));
+        errs.push(format!("{}.guard: `{}` is not known; a guard can use `user.name`, `user.roles`, `user.via`, `user.mailbox` and `user.send_from`", at, p));
     }
     if basewright_expr::references(&ast).0.iter().any(|f| f == "user") && edef.pointer("/fields/user").is_some() {
         errs.push(format!("{}: a field cannot be called `user` when a guard uses `user` (the person making the move)", ename));
@@ -506,7 +506,7 @@ mod tests {
     }
 
     fn who(name: &str, roles: &[&str]) -> Actor {
-        Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
+        Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
     }
 
     fn approve(c: &Value) -> &Value {
@@ -598,6 +598,7 @@ mod tests {
         assert!(bad(&|t| t["set"] = json!(["approved_by"])).contains("must be a map"));
         assert!(bad(&|t| t["set"] = json!({"note": "amount.x"})).contains("`amount` is not a link"));
         assert!(bad(&|t| t["guard"] = json!("user.email != ''")).contains("`user.email` is not known"));
+        assert!(bad(&|t| t["guard"] = json!("user.send_from == null")).is_empty());
         assert!(bad(&|t| t["guard"] = json!("user != null")).contains("`user` is not known"));
         c["entities"]["PurchaseRequest"]["fields"]["user"] = json!({"type": "text"});
         assert!(check(&c).join("\n").contains("cannot be called `user`"));

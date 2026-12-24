@@ -125,6 +125,7 @@ fn user_value(actor: &Actor, mine: &BTreeSet<String>) -> Value {
     json!({
         "name": actor.name, "via": actor.via.as_str(), "roles": mine.iter().collect::<Vec<_>>(),
         "mailbox": actor.mailbox,
+        "send_from": actor.send_from,
     })
 }
 
@@ -1081,7 +1082,7 @@ fn leak_for(contract: &Value, edef: &Value, field: &str, blocked: impl Fn(&Actor
         }
     }
     for set in sets {
-        let actor = Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: crate::auth::Scope::Use, roles: set.clone(), all_data: false };
+        let actor = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: crate::auth::Scope::Use, roles: set.clone(), all_data: false };
         // reading the record, or the reply to creating or changing it
         let mine = effective(contract, &actor.roles);
         let may_show = if let Some(grants) = field_rules(contract, edef, &actor, "read") {
@@ -1342,7 +1343,7 @@ fn hidden_with_paths(contract: &Value, edef: &Value, actor: &Actor, depth: usize
     }
     let cptr = contract as *const Value as usize;
     let shared_key = || (key.0, depth, actor.all_data, effective(contract, &actor.roles).into_iter().collect::<Vec<_>>());
-    let on = actor.mailbox.is_none() && !memo.include_secrets && !memo.possible
+    let on = actor.mailbox.is_none() && actor.send_from.is_none() && !memo.include_secrets && !memo.possible
         && SHARED.with(|s| s.borrow().as_ref().is_some_and(|(c, _)| *c == cptr));
     if on {
         if let Some(found) = SHARED.with(|s| s.borrow().as_ref().and_then(|(_, m)| m.get(&shared_key()).cloned())) {
@@ -1762,7 +1763,7 @@ pub fn summary(contract: &Value) -> Value {
     let defs = role_defs(contract).unwrap_or(&empty);
     let mut roles = Map::new();
     for (role, def) in defs {
-        let actor = Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: crate::auth::Scope::Use, roles: vec![role.clone()], all_data: false };
+        let actor = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: crate::auth::Scope::Use, roles: vec![role.clone()], all_data: false };
         let mine = effective(contract, &actor.roles);
         let mut ents = Map::new();
         for (ename, edef) in contract.get("entities").and_then(|e| e.as_object()).into_iter().flatten() {
@@ -1840,7 +1841,7 @@ mod tests {
                 "fields": {"private_owner": {"type": "user", "read": ["system"], "write": ["system"]}}
             }
         }});
-        let person = Actor { mailbox: None, via: crate::auth::Via::Mcp, owner: Some("member".into()), client: None,
+        let person = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Mcp, owner: Some("member".into()), client: None,
             name: "member".into(), scope: Scope::Use, roles: vec![], all_data: false, key: false };
         let source = "/entities/Mail/source";
         let send = "/entities/OutgoingMail/send";
@@ -1896,7 +1897,7 @@ mod tests {
     }
 
     fn who(name: &str, roles: &[&str]) -> Actor {
-        Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
+        Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
     }
 
     fn deal(c: &Value) -> &Value {
@@ -1929,6 +1930,26 @@ mod tests {
         for field in ["notes", "secret"] {
             assert_eq!(find_leak(&contract, destination, "result", source, &[field.into()]).as_deref(), Some("role `reader`"));
         }
+    }
+
+    #[test]
+    fn sending_addresses_keep_access_decisions_actor_specific() {
+        let mut c = contract();
+        c["entities"]["Deal"]["access"][0]["where"] = json!("owner == user.send_from");
+        let edef = deal(&c);
+        let a = Actor { send_from: Some("a@example.test".into()), ..who("agent", &["sales"]) };
+        let b = Actor { send_from: Some("b@example.test".into()), ..a.clone() };
+        let record = json!({"owner": "a@example.test"});
+        let links = Links::none(&c);
+        with_shared_memo(&c, || {
+            for (actor, allowed) in [(&a, true), (&b, false), (&a, true)] {
+                assert_eq!(can_with(&links, edef, actor, "read", &record), allowed);
+                hidden(&c, edef, actor);
+            }
+            assert!(SHARED.with(|s| s.borrow().as_ref().unwrap().1.is_empty()));
+            hidden(&c, edef, &Actor { send_from: None, ..a.clone() });
+            assert!(SHARED.with(|s| !s.borrow().as_ref().unwrap().1.is_empty()));
+        });
     }
 
     #[test]
@@ -2441,6 +2462,7 @@ fn translate_read(db: &Db, contract: &Value, edef: &Value, actor: &Actor, mine: 
         Kind::Lit(Value::String(s)) if !s.is_empty() => Some(s.clone()),
         Kind::Path(p) if p == &["user", "name"] && !actor.name.is_empty() => Some(actor.name.clone()),
         Kind::Path(p) if p == &["user", "mailbox"] => actor.mailbox.clone(),
+        Kind::Path(p) if p == &["user", "send_from"] => actor.send_from.clone(),
         _ => None,
     };
     let (p, value) = match (&l.kind, text(r), &r.kind, text(l)) {

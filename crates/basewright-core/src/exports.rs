@@ -608,6 +608,7 @@ mod tests {
     fn actor() -> Actor {
         Actor {
             mailbox: None,
+            send_from: None,
             via: auth::Via::Api, owner: Some("alex".into()), client: None,
             name: "alex".into(), scope: Scope::Use, roles: vec!["writer".into()], all_data: false, key: false,
         }

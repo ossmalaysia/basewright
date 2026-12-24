@@ -148,7 +148,7 @@ fn audience(ddef: &Value) -> &str {
 
 /// Someone with no role at all: what a customer or supplier document may show.
 fn outsider() -> Actor {
-    Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: Scope::Use, roles: vec![], all_data: false }
+    Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: Scope::Use, roles: vec![], all_data: false }
 }
 
 /// The fields of `ent` a customer or supplier document leaves out whoever
@@ -1468,7 +1468,7 @@ pub fn keep_import(db: &Connection, contract: &Value, store: Option<&dyn FileSto
     let rec = get_one(db, ent, id).map_err(|e| e.2)?;
     let existing = frozen(db, ent, id, &k.doc, None);
     let next = existing.iter().map(|f| f.version).max().unwrap_or(0) + 1;
-    let issuer = Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: k.kept_by.clone(), scope: Scope::Owner, roles: vec![], all_data: true };
+    let issuer = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: k.kept_by.clone(), scope: Scope::Owner, roles: vec![], all_data: true };
     let given = k.html.is_some() || k.pdf.is_some();
     if !given {
         if let Some(f) = existing.last() {

@@ -367,7 +367,7 @@ pub fn review(old: &Value, new: &Value, roles: &[String]) -> Vec<Value> {
             let with = b["line"]["entity"].as_str().map(|l| format!(" with one {l}")).unwrap_or_default();
             lines.push(line(change, format!("{verb} button {name} on {ename} (starts a {}{with})", b["create"].as_str().unwrap_or("?"))));
             for role in roles {
-                let actor = Actor { mailbox: None, via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
+                let actor = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
                 let gets = if visible(new, &actor, edef, b) { "the button" } else { "nothing (withheld)" };
                 lines.push(line("access_changed", format!("Role {role} gets {gets} for button {name} on {ename}")));
             }

@@ -82,6 +82,7 @@ fn default_cap() -> i64 {
 
 pub(crate) struct Account {
     pub mailbox: Option<String>,
+    pub send_from: Option<String>,
     pub settings: Option<Settings>,
     pub manager: String,
     pub enabled: bool,
@@ -91,13 +92,13 @@ pub(crate) fn account(db: &Connection, name: &str, lock: bool) -> Result<Option<
     let lock = if lock && db.is_postgres() { " FOR UPDATE" } else { "" };
     let row = db
         .query_row(
-            &format!("SELECT mailbox, email, manager, enabled FROM _agents WHERE name = ?1{lock}"),
+            &format!("SELECT mailbox, send_from, email, manager, enabled FROM _agents WHERE name = ?1{lock}"),
             params![name],
-            |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?, r.get(2)?, r.get::<_, i64>(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?, r.get(3)?, r.get::<_, i64>(4)?)),
         )
         .optional()
         .map_err(dberr)?;
-    row.map(|(mailbox, settings, manager, enabled)| {
+    row.map(|(mailbox, send_from, settings, manager, enabled)| {
         let settings = settings
             .as_deref()
             .map(serde_json::from_str)
@@ -105,6 +106,7 @@ pub(crate) fn account(db: &Connection, name: &str, lock: bool) -> Result<Option<
             .map_err(|_| err(500, "invalid_email", "The saved email account could not be read"))?;
         Ok(Account {
             mailbox,
+            send_from,
             settings,
             manager,
             enabled: enabled != 0,
@@ -113,7 +115,7 @@ pub(crate) fn account(db: &Connection, name: &str, lock: bool) -> Result<Option<
     .transpose()
 }
 
-pub(super) fn save(app: &App, name: &str, input: &Value) -> Result<(), ApiErr> {
+pub(super) fn save(app: &App, name: &str, input: &Value, mailbox: Option<&str>, send_from: Option<&str>) -> Result<(), ApiErr> {
     let db = &app.db;
     let settings = if input.is_null() {
         None
@@ -167,39 +169,8 @@ pub(super) fn save(app: &App, name: &str, input: &Value) -> Result<(), ApiErr> {
                 ));
             }
         }
-        let mailbox = account(db, name, false)?.and_then(|a| a.mailbox).ok_or_else(|| {
-            field_err(
-                "mailbox_required",
-                "Assign a mailbox to this digital employee first",
-                "mailbox",
-            )
-        })?;
-        let mut uses_connector = false;
-        let available = app.contract["entities"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .any(|(entity, def)| {
-                if sending::connector_of(def) != Some(settings.connector.as_str()) {
-                    return false;
-                }
-                uses_connector = true;
-                sending::employee_send_as(entity, def, &mailbox).is_ok()
-            });
-        if !uses_connector {
-            return Err(field_err(
-                "unknown_connector",
-                "Choose a connector used by an outgoing mail entity",
-                "email.connector",
-            ));
-        }
-        if !available {
-            return Err(field_err(
-                "cannot_send_as",
-                "The outgoing connection cannot send from this mailbox",
-                "mailbox",
-            ));
-        }
+        check_receive_mailbox(&settings, mailbox)?;
+        check_sender(app, &settings, send_from)?;
         Some(serde_json::to_string(&settings).expect("email settings serialize"))
     };
     db.execute("UPDATE _agents SET email = ?2 WHERE name = ?1", params![name, settings])
@@ -214,6 +185,26 @@ pub(super) fn save(app: &App, name: &str, input: &Value) -> Result<(), ApiErr> {
             "save email account"
         },
     )?;
+    Ok(())
+}
+
+pub(super) fn check_receive_mailbox(settings: &Settings, mailbox: Option<&str>) -> Result<(), ApiErr> {
+    if settings.on_receive_job.is_some() && mailbox.is_none() {
+        return Err(field_err("mailbox_required", "Choose a read mailbox for this job.", "mailbox"));
+    }
+    Ok(())
+}
+
+pub(super) fn check_sender(app: &App, settings: &Settings, send_from: Option<&str>) -> Result<(), ApiErr> {
+    let send_from = send_from.ok_or_else(|| field_err("send_from_required", "Choose a sending address", "send_from"))?;
+    let mut entities = app.contract["entities"].as_object().into_iter().flatten()
+        .filter(|(_, def)| sending::connector_of(def) == Some(settings.connector.as_str())).peekable();
+    if entities.peek().is_none() {
+        return Err(field_err("unknown_connector", "Choose a connector used by an outgoing mail entity", "email.connector"));
+    }
+    if !entities.any(|(entity, def)| sending::employee_send_as(entity, def, send_from).is_ok()) {
+        return Err(field_err("cannot_send_as", "The outgoing connection cannot send from this address", "send_from"));
+    }
     Ok(())
 }
 
@@ -304,7 +295,7 @@ pub(super) fn clear_job(db: &Connection, name: &str, id: &str) -> Result<(), Api
 
 pub(crate) struct Authored {
     pub employee: String,
-    pub mailbox: Option<String>,
+    pub send_from: Option<String>,
     pub connector: Option<String>,
     pub inbound_sender: Option<String>,
 }
@@ -316,7 +307,7 @@ pub(crate) fn authored(db: &Connection, entity: &str, id: &str) -> Result<Option
         |r| {
             Ok(Authored {
                 employee: r.get(0)?,
-                mailbox: r.get(1)?,
+                send_from: r.get(1)?,
                 connector: r.get(2)?,
                 inbound_sender: r.get(3)?,
             })
@@ -368,8 +359,8 @@ pub(crate) fn on_write(
         };
         if let Some(employee) = employee {
             let account = account(db, &employee, false)?;
-            let (mailbox, connector) = account
-                .map(|a| (a.mailbox, a.settings.map(|s| s.connector)))
+            let (send_from, connector) = account
+                .map(|a| (a.send_from, a.settings.map(|s| s.connector)))
                 .unwrap_or_default();
             let run_id = match current {
                 Some(run) => Some(run.run),
@@ -388,7 +379,7 @@ pub(crate) fn on_write(
             };
             db.execute("INSERT INTO _employee_mail_drafts (entity, record, employee, mailbox, connector, inbound_sender)
                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![entity, id, employee, mailbox, connector, inbound_sender]).map_err(dberr)?;
+                params![entity, id, employee, send_from, connector, inbound_sender]).map_err(dberr)?;
         }
     } else if let (Some(run), Some(mv)) = (current, mv) {
         let stage = def["lifecycle"]["field"].as_str().unwrap_or_default();
@@ -398,7 +389,7 @@ pub(crate) fn on_write(
             .filter(|state| *state != def["lifecycle"]["initial"] && crate::inbox::mail_waiting(def, state))
         {
             debug_assert_eq!(mv["to"], state);
-            // Keep the binding from creation so changing the mailbox cannot
+            // Keep the binding from creation so changing the sender cannot
             // re-address an old draft.
             db.execute(
                 "UPDATE _employee_mail_drafts SET pending_version = ?4
@@ -447,17 +438,17 @@ pub(crate) fn bound_settings<'a>(
         .settings
         .as_ref()
         .ok_or("The digital employee’s email account is off")?;
-    let mailbox = account
-        .mailbox
+    let send_from = account
+        .send_from
         .as_deref()
-        .filter(|s| Some(*s) == draft.mailbox.as_deref())
-        .ok_or("The digital employee’s mailbox changed or was cleared")?;
+        .filter(|s| Some(*s) == draft.send_from.as_deref())
+        .ok_or("The digital employee’s sending address changed or was cleared")?;
     if Some(settings.connector.as_str()) != draft.connector.as_deref()
         || sending::connector_of(def) != draft.connector.as_deref()
     {
         return Err("The digital employee’s sending connector changed".into());
     }
-    Ok((mailbox, settings))
+    Ok((send_from, settings))
 }
 
 /// A verified correspondent may trigger one automatic response until someone
@@ -491,9 +482,9 @@ pub(crate) fn live_settings<'a>(
     if !crate::users::active(&app.db, &draft.employee) {
         return Err("The digital employee is inactive".into());
     }
-    let (mailbox, settings) = bound_settings(def, draft, account)?;
-    sending::employee_send_as(entity, def, mailbox)?;
-    Ok((mailbox, settings))
+    let (send_from, settings) = bound_settings(def, draft, account)?;
+    sending::employee_send_as(entity, def, send_from)?;
+    Ok((send_from, settings))
 }
 
 pub(crate) fn notify_manager(
@@ -576,7 +567,7 @@ pub(crate) fn filed(
     }
     let db = &app.db;
     if db.query_row(
-        "SELECT 1 FROM _agents WHERE LOWER(mailbox) = ?1 LIMIT 1", params![from], |_| Ok(()),
+        "SELECT 1 FROM _agents WHERE LOWER(mailbox) = ?1 OR LOWER(send_from) = ?1 LIMIT 1", params![from], |_| Ok(()),
     ).optional().map_err(dberr)?.is_some() {
         return Ok(());
     }
@@ -602,6 +593,7 @@ pub(crate) fn filed(
     for name in names {
         let Some(Account {
             mailbox: Some(mailbox),
+            send_from,
             settings: Some(settings),
             enabled: true,
             ..
@@ -609,7 +601,9 @@ pub(crate) fn filed(
         else {
             continue;
         };
-        if settings.connector != connector || mailbox.eq_ignore_ascii_case(&from) || !addressed_to(facts, &mailbox) {
+        if settings.connector != connector || mailbox.eq_ignore_ascii_case(&from)
+            || send_from.as_deref().is_some_and(|address| address.eq_ignore_ascii_case(&from)) || !addressed_to(facts, &mailbox)
+        {
             continue;
         }
         if !internet_id.is_empty()
