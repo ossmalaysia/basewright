@@ -89,6 +89,19 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
+    <section class="release" id="next">
+      <h2>Next release <span class="tag">Not released yet</span></h2>
+      <p class="summary">Merged and tested; included in the next release.</p>
+      <ul>
+        <li><b>Field limits bind staff roles too</b>: a <code>fields:</code> list on an access rule now applies to every role, not only outside users, in lists, search, exports, files, documents, history and AI tools. Check before upgrading: an app that already has <code>fields:</code> on a staff rule shows those people less than before.</li>
+        <li><code>fill_from</code> gains <code>share</code>: name the links whose values may be used in wording shown to people who cannot open the linked record.</li>
+        <li>Contract tests gain a <code>read</code> check for what a role can see on a record.</li>
+        <li><b>Open PDF</b> button on a record opens its document in one click: the draft if it was never issued or is being revised, otherwise the newest issued version.</li>
+        <li>An AI staff member's email now has two settings: <b>Reads from</b>, the mailbox it can see, and <b>Sends as</b>, an address the mail connector can really send from. Existing AI staff keep their current address for sending. Access rules can use <code>user.send_from</code>.</li>
+        <li>The AI staff page fits phones: the chat runs edge to edge, the message box stays in view, and the menu stays on screen.</li>
+      </ul>
+    </section>
+
     <section class="release" id="v0.0.26">
       <h2><a href="#v0.0.26">0.0.26</a> <span class="meta">24 Dec 2026</span> <span class="tag">Latest</span></h2>
       <p class="summary">AI assistants answer in text and show a card in chat only when a table, summary, record or approval list helps.</p>
