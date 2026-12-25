@@ -136,7 +136,7 @@ pub(super) fn calendar_meta(c: &Value, actor: &Actor, v: &Value, records: bool) 
 }
 
 fn check_cap(total: usize) -> Result<(), ApiErr> {
-    let cap = cap();
+    let cap = record_cap();
     if total > cap {
         let max = if cap == RECORD_CAP {
             "20,000".into()

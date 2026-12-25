@@ -574,7 +574,7 @@ fn view_period_validation() {
             let errors = basewright_core::check_contract(&invalid);
             assert!(errors.iter().any(|s| s.contains(message)), "{errors:?}");
         }
-        for key in ["period", "compare"] {
+        for key in ["period", "compare", "layout", "chart"] {
             let mut spec = json!({"entity":"Deal","group_by":[],"measures":{"n":"count()"}});
             spec[key] = json!("all");
             let err = views::summarize(&db, &c, &root(), &spec).unwrap_err();

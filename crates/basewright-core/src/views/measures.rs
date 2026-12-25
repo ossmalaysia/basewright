@@ -23,13 +23,8 @@ pub(super) struct Measure {
     money: bool,
 }
 
-fn parts(s: &str) -> Option<(&str, &str)> {
-    let (fun, tail) = s.split_once('(')?;
-    Some((fun, tail.strip_suffix(')')?))
-}
-
 pub(crate) fn condition(of: &str) -> Option<&str> {
-    match parts(of)? {
+    match function_parts(of)? {
         ("count", args) if !args.is_empty() => Some(args),
         ("sum", args) => args.split_once(',').map(|(_, expr)| expr.trim()),
         _ => None,
@@ -47,7 +42,7 @@ impl Measure {
     ) -> Result<Self, String> {
         const FORMS: &str =
             "expected count(), sum(f), avg(f), min(f), max(f), ratio(a, b) or percent(a, b)";
-        let (fun, args) = parts(s).ok_or(FORMS)?;
+        let (fun, args) = function_parts(s).ok_or(FORMS)?;
         let (op, field, condition) = match fun {
             "count" => (Op::Count, None, condition(s)),
             "sum" => {

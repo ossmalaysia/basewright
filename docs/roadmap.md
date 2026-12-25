@@ -70,14 +70,16 @@ acting, other records, or time passing.
    own jobs"). Access that follows a link outward ("the jobs of accounts I
    own or back up") is done.
 8. **Lists, reports and Excel.** Filter by range (dates from and to, amounts
-   above a value), by several values, and totals by group for dashboards;
-   filtering, sorting and paging done in the database so large tables stay
-   fast; import and export CSV; change many records at once.
+   above a value), by several values, and change many records at once.
+   The engine now groups records, compares periods and returns chart and
+   dashboard results. Keep large tables fast with database filtering, sorting
+   and paging. Support CSV import and export.
 
 ## Later
 
 9. **A fuller built-in screen.** Filter controls, saved views, a board by
-   stage and a simple dashboard, for teams without their own front-end.
+   stage, and screens for the charts and dashboards defined in the contract.
+   The screens follow the engine in a separate change.
 10. **Invitations, two-factor sign-in and password reset by email.** Adding a
     person sends them a welcome email with a one-time link to set their own
     password, instead of an admin passing on a temporary password by hand.

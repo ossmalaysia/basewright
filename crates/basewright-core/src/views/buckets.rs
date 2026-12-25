@@ -20,9 +20,11 @@ const BUCKETS: [(&str, Bucket); 5] = [
 ];
 
 pub(super) fn parse(entry: &str) -> Option<(Bucket, &str)> {
+    let (name, field) = function_parts(entry)?;
     BUCKETS
         .iter()
-        .find_map(|&(name, kind)| call(entry, name).map(|f| (kind, f)))
+        .find(|(key, _)| *key == name)
+        .map(|(_, kind)| (*kind, field))
 }
 
 pub(super) fn monday(day: i64) -> i64 {

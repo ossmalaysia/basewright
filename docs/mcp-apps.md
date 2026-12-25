@@ -47,8 +47,8 @@ kept the old tool list still opens a card for every read.
 | `search_records` | Matches across readable entities. |
 | `get_record` | Record details and eligible single-field edits. |
 | `my_pending_approvals` | Pending decisions and review with supported decision inputs. |
-| `run_view` | Named summary with group drill-down or a calendar agenda. |
-| `summarize` | Ad hoc grouped results and count comparisons. |
+| `run_view` | Summary table with group drill-down, dashboard tile results or a calendar agenda. Chart and dashboard screens follow later. |
+| `summarize` | Group by dates or a linked field and calculate totals, averages, ranges and ratios. |
 
 `open_workspace` is a separate tool. It opens the shared Thin UI screens inside
 the chat.

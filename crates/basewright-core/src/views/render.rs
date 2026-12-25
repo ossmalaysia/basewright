@@ -55,15 +55,8 @@ impl Render<'_> {
         row
     }
 
-    fn declared_values(&self, f: &str) -> Option<&Vec<Value>> {
-        let e = &self.contract["entities"][self.view["on"].as_str()?];
-        stored_path_field(self.contract, e, f)
-            .filter(|d| d["type"] == "enum")
-            .and_then(|d| d["values"].as_array())
-    }
-
     fn compare_field(&self, f: &str, a: &Value, b: &Value) -> Option<Ordering> {
-        let values = self.declared_values(f);
+        let values = layout::enum_values(self.contract, self.view, f);
         if let Some(order) = self.chart.order.get(f).or(values) {
             let pos = |v: &Value| order.iter().position(|x| x == v).unwrap_or(order.len());
             return Some(pos(a).cmp(&pos(b)).then_with(|| cmp(a, b, false)));
@@ -115,7 +108,9 @@ impl Render<'_> {
     }
 
     fn choice_measure(&self, field: &str) -> Option<usize> {
-        if self.chart.order.contains_key(field) || self.declared_values(field).is_none() {
+        if self.chart.order.contains_key(field)
+            || layout::enum_values(self.contract, self.view, field).is_none()
+        {
             return None;
         }
         if let Some(sort) = self.view["sort"].as_str() {

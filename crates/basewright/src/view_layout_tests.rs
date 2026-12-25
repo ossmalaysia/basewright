@@ -263,6 +263,12 @@ fn view_layout_validation() {
             "{options}: {errors:?} expected {message}"
         );
     }
+    for name in ["_records", "_share", "_other_by"] {
+        c["entities"]["Deal"]["fields"][name] = json!({"type":"text"});
+        configure(&mut c, json!({"group_by":[name]}));
+        let message = format!("views.deals: group_by: `{name}` is reserved for view results");
+        assert!(views::check(&c).contains(&message));
+    }
     for name in ["_other", "_groups", "_previous", "_change", "_compared"] {
         c["entities"]["Deal"]["fields"][name] = json!({"type":"text"});
         configure(&mut c, json!({"group_by":[name]}));

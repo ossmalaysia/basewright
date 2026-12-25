@@ -330,6 +330,18 @@ fn view_measure_links() {
                 json!({"entity":"Deal","group_by":["customer.region"],"measures":{"n":"count()"}});
             let summary = views::summarize(&db, &c, &actor, &spec).unwrap();
             let out = views::run(&db, &c, &actor, "regions", &json!({})).unwrap();
+            assert!(!summary.to_string().contains("Restricted"), "{summary}");
+            assert_eq!(summary["records"], out["records"]);
+            assert_eq!(summary["rows"].as_array().unwrap().len(), 2);
+            for (row, expected) in summary["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(out["rows"].as_array().unwrap())
+            {
+                assert_eq!(row["customer.region"], expected["customer.region"]);
+                assert_eq!(row["n"], expected["n"]);
+            }
             assert_eq!(out["records"], 3);
             assert_eq!(out["rows"][0]["customer.region"], "North");
             assert_eq!(
@@ -408,6 +420,51 @@ fn view_measure_bucket_refusals() {
                     refusal(field)
                 );
             }
+        }
+    });
+}
+
+#[test]
+fn view_measure_condition_access() {
+    each(|db, mut c| {
+        let actor = who("a", &["team"]);
+        c["views"]["selected"] = json!({
+            "on":"Deal",
+            "measures":{
+                "all":"count()",
+                "chosen":"count(private_flag > 0)",
+                "part":"ratio(chosen, all)"
+            }
+        });
+        let out = views::run(&db, &c, &actor, "selected", &json!({})).unwrap();
+        let list = json!(views::list(&c, &actor));
+        let served = access::contract_for(&c, &actor);
+        let item = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "selected")
+            .unwrap();
+        for reply in [&out, item, &served["views"]] {
+            assert!(!reply.to_string().contains("private_flag"), "{reply}");
+        }
+        assert_eq!(
+            served["views"]["selected"]["measures"],
+            json!({"all":"count()"})
+        );
+        assert_eq!(out["rows"][0], json!({"all":3,"all_empty":0}));
+        for field in ["private_flag", "missing"] {
+            let spec = json!({
+                "entity": "Deal",
+                "measures": {
+                    "chosen": format!("count({field} > 0)"),
+                    "all": "count()",
+                    "part": "ratio(chosen, all)"
+                }
+            });
+            let err = views::summarize(&db, &c, &actor, &spec).unwrap_err();
+            assert_eq!(err.0, 400);
+            assert_eq!(err.2, "chosen: expressions are only for views in the contract");
         }
     });
 }

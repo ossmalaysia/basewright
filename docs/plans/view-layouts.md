@@ -12,6 +12,27 @@ screen, REST, MCP and contract tests all read the same figures under the same ac
 rules. This plan covers the engine. The screens follow in a second change.
 
 ```yaml
+app: {currency: MYR}
+roles:
+  finance: {title: Finance}
+entities:
+  Invoice:
+    fields:
+      issued_on: {type: date}
+      status: {type: text}
+      customer: {type: text}
+      currency: {type: text}
+      total: {type: money, currency: currency}
+      open_amount: {type: money, currency: currency}
+      age: {type: text}
+    access:
+      - {roles: [finance], allow: [read]}
+  Deal:
+    fields:
+      closed_at: {type: datetime}
+      status: {type: text}
+    access:
+      - {roles: [finance], allow: [read]}
 views:
   sales_by_month:
     label: Sales by month
@@ -96,9 +117,9 @@ access-checked label. One link only. The row key is the entry as written
 
 | Written as | Gives |
 |---|---|
-| `count()` | records (today) |
+| `count()` | all matching records |
 | `count(<expression>)` | records where the expression is exactly true |
-| `sum(f)` | total (today) |
+| `sum(f)` | total across matching records |
 | `sum(f, <expression>)` | total of `f` over records where the expression is exactly true |
 | `avg(f)` | average over records with a value |
 | `min(f)`, `max(f)` | lowest, highest value |
@@ -112,7 +133,7 @@ access-checked label. One link only. The row key is the entry as written
   `percent`. A zero or empty divisor gives null, never an error.
 - Money averages round to 2 decimals, number averages to 4, `ratio` to 4 and
   `percent` to 2. Work from the unrounded totals. `min` and `max` return the stored
-  value. All are null when no record has a value.
+  value. Empty sums are zero. Empty averages and extremes are null.
 - `<measure>_empty` keeps its meaning for `sum`, `avg`, `min`, `max` and is 0 for
   the others.
 - The currency rule covers every money measure, including `avg`, `min`, `max` and a
@@ -133,14 +154,14 @@ access-checked label. One link only. The row key is the entry as written
 `last_30_days`, `last_90_days`, `last_12_months` (this month and the 11 before it).
 `this_*` runs to the end of the period, using the engine clock and `app.timezone`.
 
-A caller may also pass `period` on any view with a `date`, including `all` for no
-range. `period` together with `from` or `to` is a 400. An existing view whose
-`filters` declares a field called `period` keeps today's meaning; a view that sets
-`period`, `compare` or a dashboard may not declare such a filter.
-The result's `date` gains `period` when one was used, and always the resolved bounds.
+A caller may also pass `period` on a dated summary or dashboard.
+`all` clears the range. `period` together with `from` or `to` is a 400. An existing view whose
+`filters` declares a field called `period` keeps today's meaning; a dashboard or a view
+that sets `period` or `compare` may not declare such a filter.
+The result’s `date` gives the bounds and any named `period` used.
 
 `compare: previous_period | previous_year` needs `date`. It applies when both ends of
-the range are known; otherwise the result says `compare: null`.
+the range are known whole days; otherwise the result says `compare: null`.
 
 - `previous_year`: both ends one year earlier; 29 Feb becomes 28 Feb; a range that
   ends on the last day of a month still ends on the last day.
@@ -176,9 +197,9 @@ the range are known; otherwise the result says `compare: null`.
 - Both ranges are read in one snapshot. Access is applied to each on its own.
 
 ## 5. Layouts
-`layout` accepts `calendar` (unchanged), `number`, `bar`, `line`, `donut`, `pivot` and
-`dashboard`. No `layout` means a table, as today. Options sit in `chart:`; unknown keys
-are errors.
+`layout` accepts `calendar`, `number`, `bar`, `line`, `donut`, `pivot` and
+`dashboard`. Omit `layout` for a table. Tables accept `chart.order`.
+Options sit in `chart:`. Unknown keys are errors.
 
 A currency field in `group_by` (the `currency:` of a money measure) never becomes an
 axis or a series: it splits the view into one chart per currency. "Groups" below means
@@ -186,19 +207,20 @@ the entries other than those.
 
 | Layout | Groups | `chart` keys |
 |---|---|---|
-| `number` | none | `show` (measure shown large; default the first) |
+| `number` | none | `show`, `better` |
 | `bar` | 1 or 2 | `show`, `stacked`, `order`, `better` |
 | `line` | 1 or 2; the first is a date bucket | `show`, `order`, `better` |
 | `donut` | 1 | `show`, `order` |
 | `pivot` | 2 to 5 | `columns` (required, one entry), `order`, `show` |
 
 - The first group is the axis, the second the series. `show` is a measure name or a
-  list of up to 4 (`number`: one). A bar or line with two groups shows one measure.
+  list of up to 4 distinct names (`number`: one). It defaults to the first
+  measure. A bar or line with two groups shows one measure.
   Measures shown together must have the same `type`: one axis, never two.
 - `stacked: true` needs two groups and a `count` or `sum` measure. `donut` needs a
   `count` or `sum` measure.
-- `better: up | down` (also on `number`) says which direction is good, for colour.
-  There is no default: without it a change is not coloured.
+- `better: up | down` on a number, bar or line marks which direction is good.
+  The engine leaves this unset unless the contract specifies it.
 - `order: {entry: [values]}` lists values in the order to show them. Unlisted values
   follow, sorted. On an enum field the declared order is the default. `order` also
   works on a table view.
@@ -211,7 +233,7 @@ the entries other than those.
   (or the first and last with data), so a quiet month reads as zero.
   More than 400 buckets per currency or 50,000 groups across currencies after filling
   gaps gives 422 `too_many_buckets`.
-- `limit` counts axis values: default 12 for `bar`, 6 for `donut`, 100 rows for
+- `limit` counts axis values per currency: default 12 for `bar`, 6 for `donut`, 100 rows for
   `pivot`; buckets are never cut by it. What is cut from a bar or donut is added up in
   one last row per currency (and series) with `_other: true` and null for the axis
   value. Series beyond the first 8 are joined the same way. When a bar or donut axis
@@ -222,11 +244,12 @@ the entries other than those.
   `_other_by` gives the counts joined per dimension in each currency, and
   `_groups` gives the axis count if joined, otherwise the series count.
 - A pivot orders each level within its parent by that level's order or totals.
-  Its `limit` counts row combinations and defaults to 100, with up to 1,000 allowed.
-  A pivot has at most 50 columns (422 `too_many_columns` beyond).
-- Add totals the client cannot work out itself: `totals` (one row per currency) for
-  every layout except the plain table; for `pivot` also `row_totals` and
-  `column_totals`. They cover all matching records, including rows that were cut. An
+  Its `limit` counts row combinations per currency and defaults to 100, with up to 1,000 allowed.
+  A pivot has at most 50 columns per currency (422 `too_many_columns` beyond).
+- Return `totals` (one row per currency) for
+  each number, bar, line, donut and pivot; for `pivot` also `row_totals` and
+  `column_totals`. Return margins for kept positions only. Each margin covers all
+  matching records at its position. Grand totals include rows beyond the limit. An
   average, lowest, highest, ratio or percent is worked out from the records, never by
   adding up rows.
 - `currency_fields` names the currency groups, with currencies shown by record
@@ -243,32 +266,39 @@ the entries other than those.
 already refuses such names and refuse them in views if not.
 
 ## 6. Dashboards
-A dashboard has `label`, `description`, `period`, `filters` and `tiles`, and no `on`.
-Anything else is an error.
+Set `layout: dashboard` and `tiles`. Optional keys are `label`, `description`,
+`period` and `filters`. Other keys, including `on`, are errors. Dashboard bounds
+are whole dates (`YYYY-MM-DD`). Filter names must be distinct. Reserve `from`,
+`to`, `period`, `group` and `date`.
 
 - 1 to 20 tiles: `view` (required), `label`, `width` (1 to 4 columns; default 1 for
   `number`, 4 for `pivot` and tables, 2 for the rest), `period` (this tile keeps its
   own range, whatever the dashboard shows).
-- A tile names a table, number, bar, line, donut or pivot view. Not a calendar or
-  another dashboard.
-- The range goes to every tile whose view has a `date` and no tile `period`. Each
-  filter must be declared by at least one tile's view, and views that share one must
+- A tile names a table, number, bar, line, donut or pivot view.
+- A tile with `period` needs a dated view that accepts named ranges. Other
+  dated tiles follow the dashboard range. A field filter called `period` prevents
+  a tile from following a named range. In that case it can still follow
+  explicit bounds.
+- Each filter must be declared by at least one tile's view, and views that share one must
   agree on its type (same enum values, same linked entity). It goes to the tiles that
   declare it.
 - A run returns `{name, label, description, layout, date, filters_applied, as_of,
   timezone, tiles}`. Each tile has `view`, `label`, `width`, `layout`, `result` (the
   same object as running that view) and `not_filtered_by` (filters or `date` that this
-  tile does not follow). All tiles share one snapshot.
-- A tile that fails, such as one over a limit, carries `error: {code, message}`. The
-  others still answer.
-- A tile whose view this person may not see is left out of the run, `list_views`, the
+  tile does not follow, even when the caller supplied no value). All tiles share
+  one snapshot. Translate a tile label with `view.<dashboard>.tile.<view>`.
+- A tile over a limit carries `error: {code, message}`.
+  Other tiles still answer. A database or server error stops the run.
+- A tile with every measure hidden is omitted. Record grants can remove a tile
+  and the last filter it accepts during the run.
+- A tile withheld by role is left out of the run, `list_views`, the
   served contract and the change report's role lines, without naming it. A dashboard
   with no tiles left is withheld (404). A dashboard filter that no visible tile
   declares is left out too.
 - `group` on a dashboard is a 400. Drill down on the tile's own view.
 
 ## 7. The 20,000-record limit
-Totals now read every matching record, in batches, instead of refusing above 20,000.
+Summaries scan candidates in batches. Calendar and export limits still apply.
 
 - Add a scan to `listing.rs` beside `list_with`: same query words, filters, computed
   fields and access, but it walks the entity by `id` in batches (2,000) inside the

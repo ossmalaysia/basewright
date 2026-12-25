@@ -1,5 +1,9 @@
 # Views and summaries (proposed 2026-12-05; revised after two reviews; for the owner's approval)
 
+> **2026-12-26.** The engine now runs charts and dashboards. Their screens
+> follow in a later change. [View layouts](view-layouts.md) updates this
+> original plan. See [Views](../spec.md#412-views) for the contract.
+
 ## Why
 The owner wants numbers out of the data ("pipeline by stage", "unpaid by customer")
 without building a dashboard (owner: "dashboard no need ... for customization can use

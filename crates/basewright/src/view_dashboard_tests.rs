@@ -93,7 +93,34 @@ fn view_dashboard_access() {
             for answer in [&served, &meta] {
                 assert_eq!(answer["views"].get("board").is_some(), n > 0);
             }
+            let counts = json!({"entity":"Deal","measures":{"n":"count()"}});
+            let by_role = views::summarize(db, c, &actor, &counts);
             if n == 0 {
+                assert_eq!(by_role.unwrap_err().0, 404);
+            } else {
+                let counts = by_role.unwrap();
+                assert_eq!(counts["records"], n);
+                let deals = run("deals", &json!({})).unwrap();
+                assert_eq!(counts["rows"][0]["n"], deals["rows"][0]["n"]);
+            }
+            let summary = |field: &str| {
+                let spec = json!({"entity":"Deal","measures":{"amount":format!("sum({field})")}});
+                views::summarize(db, c, &actor, &spec)
+            };
+            if role == "full" {
+                assert_eq!(summary("secret").unwrap()["rows"][0]["amount"], 146.0);
+            } else {
+                let error = summary("secret").unwrap_err();
+                let missing = summary("missing").unwrap_err();
+                assert_eq!((error.0, error.1), (missing.0, missing.1));
+                assert_eq!(error.2.replace("secret", "missing"), missing.2);
+                assert!(!error.2.contains("private_total"));
+            }
+            if n == 0 {
+                for answer in [&served["views"], &meta["views"], &list] {
+                    assert!(!answer.to_string().contains("private_total"), "{answer}");
+                    assert!(!answer.to_string().contains("Restricted"), "{answer}");
+                }
                 assert_eq!(
                     run("board", &json!({})).unwrap_err(),
                     run("absent", &json!({})).unwrap_err()
@@ -165,6 +192,23 @@ fn view_dashboard_period_and_tile_error() {
         c["views"]["deals"]["period"] = json!("last_year");
         c["views"]["board"]["tiles"][1]["period"] = json!("today");
         let run = |args: Value| views::run(db, c, &root(), "board", &args);
+        for (args, reason) in [
+            (
+                json!({"from":"2026-01-01T00:00:00Z"}),
+                "from must be a date (YYYY-MM-DD)",
+            ),
+            (
+                json!({"to":"2026-01-01T23:59:59Z"}),
+                "to must be a date (YYYY-MM-DD)",
+            ),
+            (
+                json!({"from":"2026-01-02","to":"2026-01-01"}),
+                "from must not be after to",
+            ),
+        ] {
+            let error = run(args).unwrap_err();
+            assert_eq!((error.0, error.2.as_str()), (400, reason));
+        }
         let out = run(json!({"period":"this_year"})).unwrap();
         assert_eq!(
             out["tiles"][1]["result"],
@@ -196,6 +240,27 @@ fn view_dashboard_contract_errors() {
     for (patch, word) in [
         (json!({"on":"Deal"}), "unknown key"),
         (json!({"tiles":[]}), "1 to 20"),
+        (
+            json!({"tiles":[{"view":"deals","width":0}]}),
+            "width must be an integer from 1 to 4",
+        ),
+        (json!({"tiles":[{}]}), "tiles[0].view is required"),
+        (json!({"tiles":[false]}), "tiles[0] must be a map"),
+        (
+            json!({"tiles":[{"view":"deals","label":1}]}),
+            "tiles[0].label must be text",
+        ),
+        (
+            json!({"tiles":[{"view":"private_total","period":"today"}]}),
+            "tiles[0].period needs a view that accepts a date period",
+        ),
+        (json!({"label":false}), "label must be text"),
+        (json!({"description":false}), "description must be text"),
+        (json!({"filters":"area"}), "filters must be a list of fields"),
+        (
+            json!({"filters":["area","area"]}),
+            "filters must be distinct",
+        ),
         (json!({"tiles":vec![json!({"view":"deals"});21]}), "1 to 20"),
         (
             json!({"tiles":[{"view":"events"}]}),
@@ -263,6 +328,18 @@ fn view_dashboard_dynamic_access_and_dates() {
                 .len(),
             2
         );
+        let summary = views::summarize(
+            db,
+            c,
+            &actor,
+            &json!({"entity":"Deal","measures":{"amount":"sum(secret)"}}),
+        )
+        .unwrap();
+        assert_eq!(summary["measures"], json!([{"name":"amount","hidden":true}]));
+        assert!(!summary.to_string().contains("secret"));
+        let list = views::list(c, &actor);
+        let board = list.iter().find(|v| v["name"] == "board").unwrap();
+        assert_eq!(board["tiles"].as_array().unwrap().len(), 2);
         let run = |args: Value| views::run(db, c, &actor, "board", &args);
         let result = run(json!({"from":"2026-01-01","to":"2026-01-31"})).unwrap();
         assert_eq!(result["tiles"].as_array().unwrap().len(), 1, "{result}");
@@ -368,4 +445,29 @@ fn view_dashboard_snapshot_and_filter_order() {
         assert_eq!(out["tiles"][1]["result"]["records"], 1);
         assert_eq!(out["filters_applied"], json!({"area":"north"}));
     });
+}
+
+#[test]
+fn view_dashboard_documented_case() {
+    basewright_core::cases::set_scratch(crate::scratch_db);
+    let sample = |doc: &'static str, marker: &str| {
+        doc.split("```yaml\n")
+            .filter_map(|chunk| chunk.split_once("```"))
+            .map(|(yaml, _)| yaml)
+            .find(|yaml| yaml.contains(marker))
+            .unwrap()
+    };
+    let contract = sample(include_str!("../../../docs/spec.md"), "layout: dashboard");
+    let (_, sales) = open(contract);
+    let cases = sample(
+        include_str!("../../../docs/contract-tests.md"),
+        "tiles: [win_rate, sales_by_month]",
+    );
+    let examples = basewright_core::cases::parse(cases).unwrap();
+    assert_eq!(examples.len(), 1);
+    let example = &examples[0];
+    let errors = basewright_core::cases::check(&sales, example);
+    assert!(errors.is_empty(), "{errors:?}");
+    let result = basewright_core::cases::run(&sales, example);
+    assert_eq!(result["passed"], true, "{result}");
 }

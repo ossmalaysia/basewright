@@ -25,6 +25,13 @@ pub(super) struct Chart {
     options: Value,
 }
 
+pub(super) fn enum_values<'a>(c: &'a Value, view: &Value, group: &str) -> Option<&'a Vec<Value>> {
+    let entity = &c["entities"][view["on"].as_str()?];
+    stored_path_field(c, entity, group)
+        .filter(|field| field["type"] == "enum")
+        .and_then(|field| field["values"].as_array())
+}
+
 impl Chart {
     pub(super) fn tile_layout(&self) -> &'static str {
         match self.layout {
@@ -159,10 +166,7 @@ impl Chart {
                 let values = values
                     .as_array()
                     .ok_or_else(|| format!("chart.order.{key} must be a list"))?;
-                let e = &c["entities"][v["on"].as_str().unwrap_or("")];
-                let choices = stored_path_field(c, e, key)
-                    .filter(|f| f["type"] == "enum")
-                    .and_then(|f| f["values"].as_array());
+                let choices = enum_values(c, v, key);
                 let mut seen = BTreeSet::new();
                 for x in values {
                     if x.is_array() || x.is_object() {

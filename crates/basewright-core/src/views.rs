@@ -1,4 +1,4 @@
-//! Named, access-checked summaries and calendars.
+//! Access-checked summaries, charts, dashboards and calendars.
 use crate::*;
 use basewright_expr::{Expr, Kind};
 use measures::Measure;
@@ -32,9 +32,6 @@ pub fn set_record_cap(cap: usize) {
 /// The most records a calendar, or a related section that filters record by
 /// record, reads (lowered by tests).
 pub(crate) fn record_cap() -> usize {
-    cap()
-}
-fn cap() -> usize {
     #[cfg(feature = "test-hooks")]
     {
         CAP.with(|v| v.get())
@@ -65,8 +62,9 @@ fn typ<'a>(e: &'a Value, f: &str) -> Option<&'a str> {
 fn own(e: &Value, f: &str) -> bool {
     !f.contains('.') && (field(e, f).is_some() || matches!(f, "created_at" | "updated_at"))
 }
-fn call<'a>(s: &'a str, fun: &str) -> Option<&'a str> {
-    s.strip_prefix(fun)?.strip_prefix('(')?.strip_suffix(')')
+fn function_parts(s: &str) -> Option<(&str, &str)> {
+    let (name, tail) = s.split_once('(')?;
+    Some((name, tail.strip_suffix(')')?))
 }
 
 fn group_field(s: &str) -> &str {

@@ -46,7 +46,8 @@ v1 primary: **P1 + P2 together** (an agency developer sets up, an owner extends 
 
 ## 4. Non-goals (v1)
 
-- Not a front-end builder: no dashboards, charts, custom pages or theming.
+- Custom pages and theming stay out. Contracts can define charts and dashboards
+  over readable records. Their screens follow in a later change.
 - Not a general-purpose programming platform: no arbitrary user code in v1 (sandboxed WASM functions come later).
 - Not multi-database switching at launch: Postgres + SQLite only; the storage profile exists so more engines can be added.
 - Not an identity provider: the engine validates tokens; issuing them is delegated to an external IdP in cloud mode.
