@@ -25,7 +25,7 @@ fn check_one(c: &Value, name: &str, def: &Value) -> Vec<String> {
         errs.push(format!("{}: an automation name must be letters, digits and '_'", at));
     }
     let Some(d) = def.as_object() else { return vec![format!("{}: must be a map with run_as, when and do", at)] };
-    for k in d.keys() {
+    for k in d.keys().filter(|k| !crate::strict::extension(k)) {
         match k.as_str() {
             "title" | "run_as" | "when" | "if" | "do" | "every" | "for" | "shares" | "let" => {}
             _ => errs.push(format!("{}: `{}` is not part of an automation (use title, run_as, when or every and for, let, if, do, shares)", at, k)),
@@ -132,7 +132,7 @@ fn check_schedule<'a>(c: &'a Value, at: &str, d: &'a Map<String, Value>, errs: &
         errs.push(format!("{}.for: give the records to go through, e.g. {{ entity: Job, where: \"status == 'Open'\" }}", at));
         return None;
     };
-    if let Some(k) = f.keys().find(|k| *k != "entity" && *k != "where") {
+    if let Some(k) = f.keys().filter(|k| !crate::strict::extension(k)).find(|k| *k != "entity" && *k != "where") {
         errs.push(format!("{}.for: `{}` is not part of `for` (use entity and where)", at, k));
     }
     let ename = f.get("entity").and_then(|e| e.as_str()).unwrap_or("");
@@ -163,7 +163,7 @@ fn check_when<'a>(c: &'a Value, at: &str, when: Option<&'a Value>, errs: &mut Ve
         return None;
     };
     let at = format!("{}.when", at);
-    for k in w.keys() {
+    for k in w.keys().filter(|k| !crate::strict::extension(k)) {
         match k.as_str() {
             "entity" | "created" | "changed" | "moves" | "date" | "before" | "after" => {}
             _ => errs.push(format!("{}: `{}` is not a trigger (use created, changed, moves or date)", at, k)),
@@ -226,7 +226,7 @@ fn check_trigger(edef: &Value, ename: &str, at: &str, w: &Map<String, Value>, er
     if let Some(m) = w.get("moves") {
         let wanted = match m {
             Value::String(_) => true,
-            Value::Object(o) => o.len() == 1 && o.contains_key("to"),
+            Value::Object(o) => o.keys().filter(|k| !crate::strict::extension(k)).count() == 1 && o.contains_key("to"),
             _ => false,
         };
         if !wanted {
@@ -410,9 +410,26 @@ fn check_action(src: &Source, at: &str, a: &Value) -> Vec<String> {
     let kinds: Vec<&str> = ["update", "move", "create", "notify", "for_each", "webhook"].into_iter().filter(|k| o.contains_key(*k)).collect();
     // a step's own `if` is checked with the automation (`check_step_if`); not inside a for_each
     let allowed: &[&str] = if src.finds { &["update", "move", "create", "notify", "for_each", "webhook", "record", "if"] } else { &["update", "move", "create", "notify", "for_each", "record"] };
-    let extra: Vec<&String> = o.keys().filter(|k| !allowed.contains(&k.as_str())).collect();
-    if kinds.len() != 1 || !extra.is_empty() || (o.contains_key("record") && kinds != ["move"]) {
-        return vec![format!("{}: each action is exactly one of update, move, create, notify, for_each or webhook", at)];
+    let extra: Vec<&String> = o.keys().filter(|k| !crate::strict::extension(k) && !allowed.contains(&k.as_str())).collect();
+    let rule = "each action is exactly one of update, move, create, notify, for_each or webhook";
+    if let Some(k) = extra.first() {
+        let mut message = format!("{at}: `{k}` is not part of an action; {rule}");
+        if let [kind] = kinds.as_slice() {
+            let mut options = Vec::new();
+            if *kind == "move" && allowed.contains(&"record") {
+                options.push("`record`");
+            }
+            if allowed.contains(&"if") {
+                options.push("`if`");
+            }
+            if !options.is_empty() {
+                message.push_str(&format!(" (also allowed beside `{kind}`: {})", options.join(" and ")));
+            }
+        }
+        return vec![message];
+    }
+    if kinds.len() != 1 || (o.contains_key("record") && kinds != ["move"]) {
+        return vec![format!("{at}: {rule}")];
     }
     match kinds[0] {
         "update" => check_update(src, &format!("{}.update", at), &o["update"]),
@@ -516,7 +533,7 @@ fn reaches_indirectly(fe: &Value) -> bool {
 /// (update, move, notify) that change or tell about each of them.
 fn check_for_each(src: &Source, at: &str, fe: &Value) -> Vec<String> {
     let Some(o) = fe.as_object() else { return vec![format!("{}: give entity, via or same, and do", at)] };
-    let mut errs: Vec<String> = o.keys().filter(|k| !["entity", "via", "from", "same", "where", "do"].contains(&k.as_str())).map(|k| format!("{}: `{}` is not part of a for_each (use entity, via, from, same, where and do)", at, k)).collect();
+    let mut errs: Vec<String> = o.keys().filter(|k| !crate::strict::extension(k) && !["entity", "via", "from", "same", "where", "do"].contains(&k.as_str())).map(|k| format!("{}: `{}` is not part of a for_each (use entity, via, from, same, where and do)", at, k)).collect();
     let indirect = reaches_indirectly(fe);
     let mut child = match for_each_source(src, at, fe) {
         Ok(s) => s,
@@ -558,7 +575,7 @@ fn check_for_each(src: &Source, at: &str, fe: &Value) -> Vec<String> {
             errs.push(format!("{}.if: a step `if` is not available inside a for_each; the for_each's `where` picks the records", aat));
             continue;
         }
-        let kinds: Vec<&str> = a.as_object().map(|m| m.keys().map(|k| k.as_str()).collect()).unwrap_or_default();
+        let kinds: Vec<&str> = a.as_object().map(|m| m.keys().filter(|k| !crate::strict::extension(k)).map(|k| k.as_str()).collect()).unwrap_or_default();
         match kinds.as_slice() {
             ["notify"] if indirect => errs.push(format!("{}: a for_each that starts `from` a link, or follows `via` through another record, cannot notify (who may be told is worked out through the link back to the record that fired)", aat)),
             ["update"] | ["move"] | ["notify"] => {
@@ -607,7 +624,7 @@ fn target<'a>(src: &Source<'a>, at: &str, record: Option<&Value>) -> Result<(&'a
 
 fn check_update(src: &Source, at: &str, u: &Value) -> Vec<String> {
     let Some(o) = u.as_object() else { return vec![format!("{}: give `set`, e.g. {{ set: {{ status: \"'Done'\" }} }}", at)] };
-    if let Some(k) = o.keys().find(|k| *k != "set" && *k != "record") {
+    if let Some(k) = o.keys().filter(|k| !crate::strict::extension(k)).find(|k| *k != "set" && *k != "record") {
         return vec![format!("{}: `{}` is not part of an update (use set and record)", at, k)];
     }
     let (tname, tdef) = match target(src, at, o.get("record")) {
@@ -658,7 +675,7 @@ fn check_create(src: &Source, at: &str, cr: &Value) -> Vec<String> {
     if let Some(c) = crate::connectors::source_of(tdef) {
         return vec![format!("{}.entity: {} records come from the connector `{}`; an automation cannot create them", at, tname, c)];
     }
-    if let Some(k) = cr.as_object().and_then(|o| o.keys().find(|k| *k != "entity" && *k != "data" && *k != "as")) {
+    if let Some(k) = cr.as_object().and_then(|o| o.keys().filter(|k| !crate::strict::extension(k)).find(|k| *k != "entity" && *k != "data" && *k != "as")) {
         return vec![format!("{}: `{}` is not part of a create (use entity, data and as)", at, k)];
     }
     let mut errs = vec![];

@@ -1,5 +1,12 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+  "next": {
+    "summary": "Catch contract mistakes before approval.",
+    "changes": [
+      "`basewright validate` and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.",
+      "The warehouse template shows the last movement again. It used to be blank every time."
+    ]
+  },
   "releases": [
     {
       "version": "0.0.26",

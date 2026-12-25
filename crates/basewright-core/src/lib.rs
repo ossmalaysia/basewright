@@ -13,6 +13,7 @@ pub mod calendars;
 pub mod barcode;
 pub mod blocks;
 pub mod changes;
+pub mod strict;
 pub mod codes;
 pub mod connectors;
 pub mod db;

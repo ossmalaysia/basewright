@@ -161,6 +161,22 @@ templates/crm/        # base CRM template layer + tests
 
 ## 4. Contract model
 
+`basewright validate` checks setting names, field defaults, expressions,
+rollups, state changes and automation permissions. Each error names its
+location and suggests a fix.
+
+Keys beginning with `x-` or `x_` are free for notes in maps checked by
+strict review and in automation definitions, triggers, selectors, steps and
+action options, including notify and webhook actions. Other validators
+still reject extra keys in closed maps such as forms, views and exports.
+Data, field assignments and named bindings use their keys as names.
+
+Existing apps keep running. Development and server loads warn about these
+mistakes. Validation of a change, submission, rebasing and approval compare
+the proposed contract with the live version. New mistakes return HTTP 422
+with `invalid_contract`. The report lists existing mistakes in
+`already_true`. You can fix one while leaving others for a later change.
+
 ### 4.1 Files and layout
 
 A contract is a directory (or a single merged JSON document in storage):
@@ -182,6 +198,7 @@ Authoring formats: YAML or JSON. Canonical stored form: **normalised JSON** (sor
 
 ### 4.2 Top-level
 
+<!-- planned: not built yet -->
 ```yaml
 format: keelson/v1
 app: { id: crm, name: "Acme CRM", description: "Sales CRM for Acme Trading" }
@@ -231,6 +248,7 @@ forms:
 
 ### 4.3 Entities and fields
 
+<!-- planned: not built yet -->
 ```yaml
 entity: Deal
 description: A sales opportunity with a company.
@@ -269,7 +287,7 @@ fields:
 
 **SQLite numeric storage:** money/decimal/percent are stored as scaled INTEGERs so comparisons, ORDER BY, SUM and CHECK constraints are exact (TEXT would compare lexically and SUM would fall back to floating point). The storage adapter converts at the boundary; overflow beyond i64 is a validation error. Property tests compare in-memory CEL, Postgres and SQLite results.
 
-Field flags: `required`, `unique`, `immutable`, `searchable`, `indexed`, `pii`, `sensitive`, `default` (literal or expression), `retain` (duration), `was` (rename source, §11.3), `deprecated_alias` (§9.1).
+Field flags: `required`, `unique`, `immutable`, `searchable`, `indexed`, `pii`, `sensitive`, `default` (literal or expression), `retain` (duration), `was` (rename source, §11.3), `deprecated_alias` (§9.1). Some field flags, including `was`, are not yet implemented.
 
 | Field option | Applies to | Effect |
 |---|---|---|
@@ -397,6 +415,7 @@ The native server checks reservations inside the write transaction. SQLite obtai
 
 ### 4.5 Computed fields
 
+<!-- planned: not built yet -->
 ```yaml
 computed:
   weighted_value: { type: money, expr: "amount * probability / 100", store: virtual }
@@ -484,16 +503,17 @@ lifecycle:
   states: [lead, qualified, proposal, won, lost]
   terminal: [won, lost]
   transitions:
-    - { from: lead, to: qualified, command: qualify_deal }
-    - { from: [qualified, proposal], to: lost, command: lose_deal }
-    - from: proposal
+    - { name: qualify, from: [lead], to: qualified }
+    - { name: propose, from: [qualified], to: proposal }
+    - { name: lose, from: [qualified, proposal], to: lost }
+    - name: win
+      from: [proposal]
       to: won
-      command: close_deal
       guard: "amount > 0 && company.status == 'active'"
       roles: [sales, manager]
 ```
 
-A `state` field can only change through a transition's command. Guards are CEL. Failed guard returns a structured error with trace (§13).
+The lifecycle field can only change along a transition: an update writes the new state, and the engine checks that a transition allows it. Guards are CEL. Failed guard returns a structured error with trace (§13).
 
 Basewright move guards can use `user.name`, `user.roles`, `user.mailbox`, `user.send_from` and `user.via`. `user.via` is
 `screen` for a browser session, `mcp` for any MCP request, `api` for REST using a key or an
@@ -1297,7 +1317,7 @@ Later layers MAY `hide: true` an inherited field/command (removes from UI and ge
 - **Version identity = content hash** (`sha256` of the normalised effective contract). Each environment also keeps a local sequence number (`seq`) for display only. Webhooks, events, audit and traces carry the **hash** (`keelsoncontracthash`), plus `seq` for convenience.
 - Templates use semver (`template:crm@3.2.0`).
 - **Contract format** uses semver: `format: keelson/1.0`. A minor version only adds optional properties/sections; a major version may change meaning. The engine rejects contracts with a higher minor than it supports, supports all minors of its major and the previous major, and ships `basewright upgrade-format`.
-- Properties prefixed `x-` are ignored by the engine (tooling metadata).
+- Properties prefixed `x-` are ignored by the engine (tooling metadata). Today this applies in the places listed in section 4. Other closed maps still reject extra keys.
 - Reserved now for future minors: `functions:` section and the `fn.<namespace>.<name>()` CEL namespace (WASM functions), `tenancy:` section.
 - **Capability requirements:** `basewright.yaml` declares what the contract needs beyond core, e.g. `requires: [fieldtype:ic_number@1, storage:postgres]`. The engine refuses to load a contract whose requirements its build doesn't satisfy, with a clear error.
 
@@ -1623,6 +1643,7 @@ Column-level PII encryption with a blind index for exact-match lookup is deferre
 
 ### 8.3 Policy model (contract)
 
+<!-- planned: not built yet -->
 ```yaml
 roles:
   owner:   { description: Full access }
@@ -1778,7 +1799,7 @@ Base: `/api/v1`. One deployment serves one environment (environment is bound by 
 | `GET /notifications` | caller's inbox and read and unread counts |
 | `POST /notifications/{id}/read`, `POST /notifications/read-all` | mark one or all notifications read |
 | `POST /notifications/{id}/clear`, `POST /notifications/clear-read` | clear one notification or all read notifications from the inbox |
-| `/changes/*` | Change requests (build scope to read or propose, owner to decide). `GET /changes` returns `{items, total, limit, offset, next_offset?}` with proposed changes first, each group newest first with id as the tie-breaker. `limit` defaults to 25 (1–200), `offset` to 0. Light items include the applied version, change class and test counts when known. `report=1` includes full reports with viewer redaction. `GET /changes/{id}` includes the report, proposed contract and test cases. Use `contract=0` to read just the change and its report. |
+| `/changes/*` | Validation and proposal return 422 with a fix for new misspelt settings, values outside their options and mixed-up types. Change requests (build scope to read or propose, owner to decide). `GET /changes` returns `{items, total, limit, offset, next_offset?}` with proposed changes first, each group newest first with id as the tie-breaker. `limit` defaults to 25 (1–200), `offset` to 0. Light items include the applied version, change class and test counts when known. `report=1` includes full reports with viewer redaction. `GET /changes/{id}` includes the report, proposed contract and test cases. Use `contract=0` to read just the change and its report. |
 | `/approvals/*` | pending operations + CR approvals |
 | `/agents/*` | Native [digital employee API](digital-employees.md#api), including chat, jobs, runs and job proposals |
 
@@ -2185,6 +2206,7 @@ subtotal as `200.00`. Open the saved design, choose the proposal in
 
 **Compatibility over time (REST + MCP).** `/v1` is the engine's API shape, not the contract's; contract changes never create `/v2`. Instead, breaking CRs MUST use **deprecation aliases**:
 
+<!-- planned: not built yet -->
 ```yaml
 fields:
   deal_value: { type: money, was: amount, deprecated_alias: { name: amount, since: "2026-12-01", sunset: "2027-03-01" } }
@@ -2409,7 +2431,7 @@ Rules:
 - `breaking`: expand phase allowed after 10-minute cooling-off with typed confirmation; contract phase only after the grace period (minimum 7 days) with a second typed confirmation.
 - An AI client is never an approver, even when acting for an approver user.
 
-Renames MUST be declared (`was:`); an undeclared remove+add of same type is classified `breaking` and the validator suggests `was:`. Tightening an invariant is `breaking` if any existing record violates it (validator counts violators during dry run).
+Field renames with `was:` are not implemented. Keep the original field name until its values have been migrated. Removing the field and adding another loses access to the original values. Tightening an invariant is `breaking` if any existing record violates it (validator counts violators during dry run).
 
 ### 11.4 Validation pipeline
 

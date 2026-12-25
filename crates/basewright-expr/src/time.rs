@@ -271,9 +271,20 @@ fn ordinal(d: i64) -> String {
     format!("{d}{suffix}")
 }
 
-/// Formats a date with `YYYY MMMM MMM MM M dddd ddd Do DD D HH mm ss`; text in
+/// Scans with the evaluator’s formatter, including its bracketed literals.
+/// This understands `YYYY MMMM MMM MM M dddd ddd Do DD D HH mm ss`; text in
 /// `[brackets]` and every other character is copied as is.
+pub fn has_date_token(pattern: &str) -> bool {
+    let mut found = false;
+    render(T::Day(0), 0, pattern, &mut found);
+    found
+}
+
 fn format(t: T, off: i64, pattern: &str) -> String {
+    render(t, off, pattern, &mut false)
+}
+
+fn render(t: T, off: i64, pattern: &str, found: &mut bool) -> String {
     let (days, sod) = local(t, off);
     let (y, m, d) = civil_from_days(days);
     let wd = (days + 4).rem_euclid(7) as usize; // 1970-01-01 was a Thursday
@@ -296,6 +307,7 @@ fn format(t: T, off: i64, pattern: &str) -> String {
         }
         for tok in ["YYYY", "MMMM", "MMM", "MM", "M", "dddd", "ddd", "Do", "DD", "D", "HH", "mm", "ss"] {
             if let Some(r) = rest.strip_prefix(tok) {
+                *found = true;
                 out.push_str(&match tok {
                     "YYYY" => format!("{y:04}"),
                     "MMMM" => month.to_string(),

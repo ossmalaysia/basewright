@@ -724,7 +724,7 @@ pub fn on_delete(db: &Connection, ent: &str, id: &str) -> Result<(), ApiErr> {
 pub fn check_action(c: &Value, ename: &str, edef: &Value, at: &str, n: &Value) -> Vec<String> {
     let Some(o) = n.as_object() else { return vec![format!("{}: give to and title, e.g. {{ to: owner, title: \"Quote {{number}} issued\" }}", at)] };
     let mut errs = vec![];
-    for k in o.keys() {
+    for k in o.keys().filter(|k| !crate::strict::extension(k)) {
         if !["to", "title", "body", "url"].contains(&k.as_str()) {
             errs.push(format!("{}: `{}` is not part of a notify (use to, title, body, url)", at, k));
         }

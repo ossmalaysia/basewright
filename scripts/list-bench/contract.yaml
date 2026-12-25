@@ -1,7 +1,7 @@
 app: { name: listbench, title: List benchmark }
 roles:
   rep: { title: Sales rep }
-  wide: { title: Sales rep, wide }
+  wide: { title: "Sales rep, wide" }
 entities:
   Person:
     label: name

@@ -31,7 +31,11 @@ When someone describes an app they want, do this in order:
    or `npx @ossmalaysia/basewright …` (needs Node.js, no install).
    `basewright help <command>` explains any command and never starts anything.
 2. **Write `contract.yaml`** for the described records, rules, stages and roles
-   (format below), then `basewright validate`.
+   (format below). Run `basewright validate`. Fix everything it reports.
+   Each message tells you how. Running apps keep working and only warn.
+   A change is refused only for mistakes that the change itself adds.
+   Put your own notes in keys that start with `x-`. Keep these notes out
+   of forms, views and exports.
 3. **Build and check the rules** with `basewright dev` (the loop below).
 4. **Test the roles.** `basewright dev` skips sign-in, so it cannot show what each
    role sees. Run a throwaway real server and sign in as test users:

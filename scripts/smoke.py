@@ -1086,7 +1086,10 @@ check("removing a role reports who is affected", c == 200 and any("hold the role
 http("POST", "/api/v1/users", {"name": "bea", "password": "bea long password", "role": "build"})
 http("POST", "/api/v1/users/bea/roles", {"roles": ["sales"]})
 st, hd, _ = raw("POST", "/api/v1/auth/login", json.dumps({"name": "bea", "password": "bea long password"}), {"Content-Type": "application/json"}); bea = hd["set-cookie"].split(";")[0]
-LEAK = ROLES.replace("    invariants:\n      - id: amount_non_negative", "    invariants:\n      - { id: leak, expr: \"[title, cost]\" }\n      - { id: probe, expr: \"cost != 400\", message: probe }\n      - id: amount_non_negative", 1)
+LEAK_LIST = ROLES.replace("    invariants:\n      - id: amount_non_negative", "    invariants:\n      - { id: leak, expr: \"[title, cost]\" }\n      - { id: probe, expr: \"cost != 400\", message: probe }\n      - id: amount_non_negative", 1)
+LEAK = LEAK_LIST.replace('      - { id: leak, expr: "[title, cost]" }', '      - { id: leak, expr: "coalesce(title, cost)" }\n      - { id: leak_cost, expr: "coalesce(cost, title)" }', 1)
+c, r = http("POST", "/api/v1/changes/validate", {"contract": LEAK_LIST}, session=bea)
+check("builder: rejecting a list invariant hides record values", c == 422 and r["error"]["code"] == "invalid_contract" and "Sam deal" not in json.dumps(r) and "400" not in json.dumps(r), str(r))
 check("fixture edited (leak)", LEAK != ROLES)
 c, r = http("POST", "/api/v1/changes/validate", {"contract": LEAK}, session=bea)
 check("builder: dry run does not read out hidden values or other people's records", c == 200 and "Sam deal" not in json.dumps(r) and "400" not in json.dumps(r) and "probe" not in json.dumps(r) and any("admins only" in i for i in r["impact"]), str(r))
