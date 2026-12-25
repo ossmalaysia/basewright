@@ -1258,7 +1258,7 @@ entities:
   one of their roles has a rule allowing the action (`read`, `create`,
   `update`, `delete`, or `all`) whose `where` is true for the record. An
   entity without `access` stays open to everyone who can sign in.
-- **`where`** sees the record's fields plus `user.name`, `user.roles`, `user.via`, `user.mailbox` and `user.send_from`.
+- **`where`** sees the record's fields plus `user.name`, `user.roles`, `user.via`, `user.mailbox`, `user.mailboxes` and `user.send_from`.
   On an update it must hold before and after the change, so "own records
   only" also stops handing a record to someone else.
 - **`type: user`** holds an account's user name; `default: current_user` fills
@@ -1442,11 +1442,18 @@ entities:
   Manager may approve". On a sending entity, `roles: [connector]` reserves
   a move for its connector. A move without `roles` is
   open to anyone who may update the record.
-- **Guards see `user.name`, `user.roles`, `user.via`, `user.mailbox` and `user.send_from`**. The surface is
+- **Guards see `user.name`, `user.roles`, `user.via`, `user.mailbox`, `user.mailboxes` and `user.send_from`**. The surface is
   `screen` for a signed-in browser, `mcp` for MCP, `api` for REST with an API key
   or OAuth token, and `system` for automations and connectors. For a screen-only
   move, use `guard: "user.via == 'screen'"`. Guards apply to admins too.
   Base permissions on the caller's identity, roles and `user.via`.
+- A digital employee’s **Reads from** can include several mailboxes. With none chosen,
+  its roles decide which mail it sees. A signed-in admin sets the ordered `mailboxes`
+  array on the employee API. Writing `mailbox` alone replaces the list. Use `[]` in
+  `mailboxes` to clear it. `user.mailboxes` is a list of text, empty when unassigned.
+  `user.mailbox` is the first address or `null`. Draft rules can use
+  `coalesce(user.send_from, user.mailbox)` to fall back to the first read mailbox.
+  A receive job runs once per record addressed to any assigned mailbox in To or CC.
 - **`set`** fills fields when the move happens. Use `current_user` for the
   signed-in person or `current_owner` for the person behind the call. Both
   need a `user` field. With an API key, `current_owner` uses the account that

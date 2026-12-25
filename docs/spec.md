@@ -515,7 +515,7 @@ lifecycle:
 
 The lifecycle field can only change along a transition: an update writes the new state, and the engine checks that a transition allows it. Guards are CEL. Failed guard returns a structured error with trace (§13).
 
-Basewright move guards can use `user.name`, `user.roles`, `user.mailbox`, `user.send_from` and `user.via`. `user.via` is
+Basewright move guards can use `user.name`, `user.roles`, `user.mailbox`, `user.mailboxes`, `user.send_from` and `user.via`. `user.via` is
 `screen` for a browser session, `mcp` for any MCP request, `api` for REST using a key or an
 OAuth token, or `system` for automations and connectors.
 Permissions depend on the caller's identity, scope and roles. A move's `set:` can fill a user
@@ -1339,24 +1339,27 @@ What Basewright builds on top (the crate does not provide these):
 |---|---|
 | fields of the current record (bare names), `self` | computed, invariants, guards, preconditions, effects |
 | `input` | commands |
-| `user.name`, `user.roles`, `user.via`, `user.mailbox`, `user.send_from` | move guards and access conditions |
+| `user.name`, `user.roles`, `user.via`, `user.mailbox`, `user.mailboxes`, `user.send_from` | move guards and access conditions |
 | `principal` (`user_id`, `roles`, `team_ids`, `managed_team_member_ids`) | everywhere except stored computed |
 | `now`, `today` | everywhere except stored computed; fixed once per request |
 | `event`, `item` | automations |
 | ref traversal `company.tier` | one hop in v1 (planner preloads) |
 
-`user.mailbox` is the caller's assigned digital employee read mailbox, or `null` for
-people and unassigned employees. An admin sets the optional `mailbox` field on the
-employee using a read address configured in the app's mail connector. For an entity
-with a mail `source.connector` and a field mapped `from: mailboxes`, employees with
-an assignment can only read records with that address in the comma-separated list,
-ignoring case and whitespace around each address. This filter also applies to MCP,
-related records, searches, summaries and views.
+A signed-in admin can set **Reads from** with the employee API's ordered
+`mailboxes` array. The list and detail return `user.mailboxes` as `mailboxes`
+(empty when unassigned) and its first entry as `mailbox` (`user.mailbox`, or
+`null`). Writing `mailbox` alone replaces the list. Omit both fields to keep it.
+Clear it with `"mailboxes": []` or `null`. With none chosen, its roles decide which mail it sees.
+
+For a mail source mapped with `from: mailboxes`, a record must match at least one
+assigned address. Compare each comma-separated address ignoring surrounding whitespace
+and ASCII case. Role rules still apply. A receive job runs once per employee and mail
+record addressed to any assigned mailbox in To or CC.
 
 `user.send_from` is the caller's configured digital employee sending address, or
 `null` when unset. Draft rules can check the sender profile against
 `coalesce(user.send_from, user.mailbox)` to use the sending address with a fallback
-to the read mailbox. Sending remains subject to its approval rules.
+to the first read mailbox. Sending remains subject to its approval rules.
 See [Digital employees](digital-employees.md#reading-and-drafting-mail).
 
 ### 5.3 Function library v1

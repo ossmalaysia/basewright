@@ -14,7 +14,7 @@ const email = {
 };
 const button = (el, label) => el.querySelectorAll('button').find(b => b.textContent === label);
 
-async function setup({admin = true, settings = email, read = mailbox, send = sender,
+async function setup({admin = true, settings = email, read = mailbox, assigned, send = sender,
   mailboxes = [mailbox, otherMailbox], sendAddresses = {'microsoft365.mail': [otherSender, sender]}, saveError} = {}) {
   const {document, main, $} = recordDom();
   const element = Object.getPrototypeOf(main);
@@ -24,7 +24,7 @@ async function setup({admin = true, settings = email, read = mailbox, send = sen
     if (name === 'value') this.value = value;
   };
   const detail = {name: 'sales-assistant', display_name: 'Sam', title: 'Sales assistant', manager: 'Riley',
-    enabled: true, mailbox: read, send_from: send, email: settings, jobs: [{id: 'daily', title: 'Daily pipeline review', kind: 'schedule', every_minutes: 1440}]};
+    enabled: true, mailbox: read, mailboxes: assigned, send_from: send, email: settings, jobs: [{id: 'daily', title: 'Daily pipeline review', kind: 'schedule', every_minutes: 1440}]};
   const calls = [];
   const context = vm.createContext({document, main, $, URLSearchParams, queueMicrotask,
     location: {hash: ''}, screenTiming: {cancel() {}},
@@ -32,10 +32,15 @@ async function setup({admin = true, settings = email, read = mailbox, send = sen
       ...Object.fromEntries(Object.keys(sendAddresses).map(connector => [connector, {send: {connector}}]))}},
     Option: function (label, value) { return $('option', {value}, label); },
     api: async (method, path, payload) => {
+      if (method === 'GET' && path.endsWith('/models')) return {models:[]};
       if (method === 'GET') return path === base ? structuredClone(detail) : {admin, mailboxes, send_addresses: sendAddresses};
       calls.push([method, path, JSON.parse(JSON.stringify(payload))]);
       if (saveError) throw saveError;
-      if (Object.hasOwn(payload, 'mailbox')) detail.mailbox = payload.mailbox;
+      assert.ok(!Object.hasOwn(payload, 'mailbox'));
+      if (payload.mailboxes) {
+        detail.mailboxes = payload.mailboxes;
+        detail.mailbox = payload.mailboxes[0] ?? null;
+      }
       if (Object.hasOwn(payload, 'send_from')) detail.send_from = payload.send_from;
       if (Object.hasOwn(payload, 'email')) detail.email = payload.email && {...payload.email, mailbox: detail.mailbox, sent_today: 0};
       return structuredClone(detail);
@@ -47,17 +52,23 @@ async function setup({admin = true, settings = email, read = mailbox, send = sen
     section('const ICONS={', '// built-in templates'),
     section('let uiId=0;', '// Optional records/searchRecords'),
     section('const canSeeEmployees=', 'function empChecks('),
-    section('function empForm(', 'function skillHasLinks('),
-    section('function employeeMailboxField(', 'function employeeDialog('),
+    section('function empChecks(', 'function providerDialog('),
+    section('const empAddressKey=', 'function employeeJobDialog('),
     section('const employeeAvatar=', 'async function employeesPage('),
     section('function employeeDraftHref(', 'function employeeWork('),
     section('async function employeePage(', 'const trainingPath='),
     section('function employeeScheduleWords(', 'function employeeJobCard('),
+    'globalThis.employeeReportParts = employeeReportParts;',
     'function employeeChat(){return ui.el("div","emp-chat-layout")}',
   ].join('\n'), context);
+  context.me = {actor:detail.manager};
   await context.employeePage({active: () => true}, detail.name);
   const card = name => main.querySelector('.emp-setup').children.find(el => el.dataset.employeeSetup === name);
-  return {calls, document, card, open() {
+  return {calls, document, card, context, edit() {
+    const closed = context.employeeDialog({people:[detail.manager], employees:[], roles:[], providers:[], skills:[],
+      mailboxes, send_addresses:sendAddresses}, structuredClone(detail));
+    return {closed, pane: document.body.querySelector('form')};
+  }, open() {
     const closed = button(card('email'), settings ? 'Edit' : 'Set up email').click();
     return {closed, pane: document.body.querySelector('#employee-email-account').firstChild};
   }};
@@ -133,9 +144,9 @@ test('Save uses the sending address field and writes only the email settings acc
   const {open, calls, card} = await setup({settings: null, send: null});
   const {pane, closed} = open();
   pane.querySelector('[role=switch]').click();
-  const readsFrom = field(pane, 'Reads from');
-  assert.deepEqual(readsFrom.options.map(o => o.value), ['', mailbox, otherMailbox]);
-  assert.equal(readsFrom.value, mailbox);
+  const readsFrom = pane.querySelector('fieldset');
+  assert.deepEqual(readsFrom.querySelectorAll('input').map(o => o.value), [mailbox, otherMailbox]);
+  assert.equal(readsFrom.querySelectorAll('input').find(i => i.checked).value, mailbox);
   const sendFrom = field(pane, 'Sends as · Microsoft 365');
   assert.deepEqual(sendFrom.options.map(o => o.value), ['', otherSender, sender]);
   assert.equal(sendFrom.value, '');
@@ -201,9 +212,9 @@ test('invalid CC and rejected Send As appear next to their fields', async () => 
     {err: {code: 'cannot_send_as', field: 'send_from'}});
   const {open, calls} = await setup({saveError, mailboxes: [otherMailbox], sendAddresses: {'microsoft365.mail': [otherSender]}});
   const {pane, closed} = open();
-  const readsFrom = field(pane, 'Reads from');
-  assert.equal(readsFrom.value, mailbox);
-  assert.equal(readsFrom.options.at(-1).disabled, true);
+  const readsFrom = pane.querySelector('fieldset');
+  assert.equal(readsFrom.querySelectorAll('input').find(i => i.checked).value, mailbox);
+  assert.ok(!readsFrom.querySelectorAll('input').at(-1).disabled);
   const sendFrom = field(pane, 'Sends as · Microsoft 365');
   assert.equal(sendFrom.value, sender);
   assert.equal(sendFrom.options.at(-1).disabled, true);
@@ -226,8 +237,8 @@ test('invalid CC and rejected Send As appear next to their fields', async () => 
 test('clearing Reads from saves only that address and leaves an editable send-only card', async () => {
   const {open, calls, card} = await setup();
   const {pane, closed} = open();
-  const readsFrom = field(pane, 'Reads from');
-  readsFrom.value = '';
+  const readsFrom = pane.querySelector('fieldset');
+  readsFrom.querySelector('input').checked = false;
   readsFrom.dispatch('change');
   const error = readsFrom.closest('.field').querySelector('.field-error');
   assert.equal(error.hidden, false);
@@ -239,7 +250,7 @@ test('clearing Reads from saves only that address and leaves an editable send-on
   assert.equal(error.hidden, true);
   await button(pane, 'Save').click();
   await closed;
-  assert.equal(calls[0][2].mailbox, null);
+  assert.deepEqual(calls[0][2].mailboxes, []);
   assert.equal(Object.hasOwn(calls[0][2], 'send_from'), false);
   assert.ok(card('email').textContent.includes('Reads from: None'));
   assert.ok(card('email').textContent.includes(`Sends as ${sender}`));
@@ -252,10 +263,10 @@ test('connector changes refresh send choices and address changes refresh the rep
     'microsoft365.mail': [sender], 'other.mail': [otherSender], 'empty.mail': [],
   }});
   const {pane, closed} = open();
-  const read = field(pane, 'Reads from');
+  const read = pane.querySelector('fieldset');
   const send = field(pane, 'Sends as · Microsoft 365');
   const hint = send.closest('.field').querySelector('.field-hint');
-  read.value = sender;
+  read.querySelectorAll('input')[1].checked = true;
   read.dispatch('change');
   assert.equal(hint.textContent, '');
   const connector = field(pane, 'Sending connector');
@@ -272,4 +283,159 @@ test('connector changes refresh send choices and address changes refresh the rep
   assert.match(hint.textContent, /Choose sender addresses in the connector's settings/);
   button(pane, 'Cancel').click();
   await closed;
+});
+
+const ticks = pane => pane.querySelector('fieldset').querySelectorAll('input');
+const tick = (box, checked) => { box.checked = checked; box.dispatch('change'); };
+
+test('saved order survives reticking and new addresses follow tick order', async () => {
+  const third = 'third@example.test';
+  const {open, calls, card, context} = await setup({assigned:[otherMailbox, mailbox], mailboxes:[third, mailbox.toUpperCase(), otherMailbox, sender]});
+  const names = [otherMailbox, mailbox].join(', ');
+  assert.ok(card('email').textContent.includes('Reads from '+names));
+  assert.ok(card('schedule').textContent.includes('When email arrives at '+names));
+  assert.equal(context.employeeScheduleWords({kind:'email', mailboxes:[otherMailbox,mailbox], mailbox}), 'When email arrives at '+names);
+  assert.equal(context.employeeReportParts({manager:'Riley',mailboxes:[mailbox,otherMailbox,third]})[1], mailbox+' +2');
+  const {pane,closed} = open();
+  const boxes = ticks(pane);
+  assert.deepEqual(boxes.map(b=>b.checked),[false,true,true,false]);
+  tick(boxes[2],false);
+  tick(boxes[3],true);
+  tick(boxes[2],true);
+  tick(boxes[0],true);
+  await button(pane,'Save').click();
+  await closed;
+  assert.deepEqual(calls[0][2],{mailboxes:[otherMailbox,mailbox,sender,third]});
+});
+
+test('the first mailbox ticked stays first in Edit and through Email settings', async () => {
+  const expected = [otherMailbox, mailbox];
+  for (const nested of [false,true]) {
+    const {edit,calls,document,context} = await setup({read:null,assigned:[]});
+    const {pane,closed} = edit();
+    const group = context.empReads([mailbox,otherMailbox],[]);
+    for (const boxes of [group.el.querySelectorAll('input'),ticks(pane)]) {
+      tick(boxes[1],true);
+      tick(boxes[0],true);
+    }
+    assert.deepEqual(Array.from(group.value()),expected);
+    if (nested) {
+      const saved = button(pane,'Email settings').click();
+      await button(document.body.querySelector('#employee-email-account'),'Save').click();
+      await saved;
+    }
+    await button(pane,'Save').click();
+    await closed;
+    assert.deepEqual(calls[0][2].mailboxes,expected);
+    if (nested) assert.ok(!Object.hasOwn(calls[1][2],'mailboxes'));
+  }
+});
+
+test('switching email off keeps unsaved Edit choices for its own Save', async () => {
+  const {edit,calls,document} = await setup();
+  const {pane,closed} = edit();
+  tick(ticks(pane)[0],false);
+  tick(ticks(pane)[1],true);
+  field(pane,'Sends as').value = otherSender;
+  const saved = button(pane,'Email settings').click();
+  const dialog = document.body.querySelector('#employee-email-account');
+  dialog.querySelector('[role=switch]').click();
+  await button(dialog,'Save').click();
+  await saved;
+  assert.deepEqual(calls[0][2],{email:null});
+  assert.deepEqual(ticks(pane).map(box=>box.checked),[false,true]);
+  assert.equal(field(pane,'Sends as').value,otherSender);
+  await button(pane,'Save').click();
+  await closed;
+  assert.deepEqual(calls[1][2].mailboxes,[otherMailbox]);
+  assert.equal(calls[1][2].send_from,otherSender);
+});
+
+test('mailbox errors focus the first tick and clear when its state changes', async () => {
+  for (const name of ['mailbox','mailboxes']) {
+    const {open,document} = await setup({saveError:Object.assign(new Error('Read failed'),{err:{field:name}})});
+    const {pane,closed} = open();
+    await button(pane,'Save').click();
+    const group = pane.querySelector('fieldset');
+    assert.equal(document.activeElement,ticks(pane)[0]);
+    assert.equal(group.getAttribute('aria-invalid'),'true');
+    assert.equal(group.querySelector('.field-error').textContent,'Read failed');
+    tick(ticks(pane)[1],true);
+    assert.equal(group.querySelector('.field-error').hidden,true);
+    await button(pane,'Cancel').click();
+    await closed;
+  }
+});
+
+test('nested email settings use drafts, preserve them on cancel and update both saved baselines', async () => {
+  for (const cancel of [true,false]) {
+    const {edit,calls,document,context} = await setup();
+    if (cancel) vm.runInContext("function isPhone(){return true} ui.sheet({id:'employee-setup',title:'Setup'})",context);
+    const {pane,closed} = edit();
+    assert.equal(pane.querySelector('h3').textContent,'Edit Sam');
+    const settings = button(pane,'Email settings');
+    const send = field(pane,'Sends as');
+    send.value = otherSender;
+    send.dispatch('change');
+    assert.ok(send.closest('.field').querySelector('.field-hint').textContent.includes(otherSender));
+    tick(ticks(pane)[1],true);
+    const top = () => document.body.querySelector('#employee-email-account').firstChild;
+    const dismissed = settings.click();
+    assert.equal(top().parentElement.getAttribute('data-layer'),'nested');
+    assert.equal(field(top(),'Sends as · Microsoft 365').value,otherSender);
+    assert.deepEqual(ticks(top()).map(b=>b.checked),[true,true]);
+    tick(ticks(top())[0],false);
+    top().querySelector('input').dispatch('keydown',{key:'Escape'});
+    await dismissed;
+    assert.equal(document.activeElement,settings);
+    assert.equal(document.body.querySelectorAll('form').length,1);
+    assert.deepEqual(ticks(pane).map(b=>b.checked),[true,true]);
+    assert.equal(send.value,otherSender);
+    assert.deepEqual(calls,[]);
+    const saved = settings.click();
+    tick(ticks(top())[0],false);
+    await button(top(),'Save').click();
+    await saved;
+    assert.deepEqual(calls[0][2],{mailboxes:[otherMailbox],send_from:otherSender});
+    assert.deepEqual(ticks(pane).map(b=>b.checked),[false,true]);
+    assert.equal(field(pane,'Sends as').value,otherSender);
+    assert.equal(document.activeElement,settings);
+    await button(pane,cancel?'Cancel':'Save').click();
+    assert.ok(await closed);
+    assert.equal(calls.length,cancel?1:2);
+    if (!cancel) for (const key of ['mailbox','mailboxes','send_from']) assert.ok(!Object.hasOwn(calls[1][2],key));
+  }
+});
+
+test('Edit sends only changed addresses, clears the sender and updates its hint as mailboxes change', async () => {
+  const {edit,calls} = await setup({mailboxes:[mailbox,sender.toUpperCase()]});
+  const {pane,closed} = edit();
+  const from = field(pane,'Sends as');
+  const hint = from.closest('.field').querySelector('.field-hint');
+  assert.ok(hint.textContent.includes(sender));
+  tick(ticks(pane)[1],true);
+  assert.ok(!hint.textContent.includes(sender));
+  tick(ticks(pane)[1],false);
+  assert.ok(hint.textContent.includes(sender));
+  from.value = '';
+  from.dispatch('change');
+  assert.ok(!hint.textContent.includes(sender));
+  await button(pane,'Save').click();
+  await closed;
+  assert.equal(calls[0][2].send_from,null);
+  assert.ok(!Object.hasOwn(calls[0][2],'mailboxes'));
+  assert.ok(!Object.hasOwn(calls[0][2],'mailbox'));
+});
+
+test('Edit routes read and send errors to the corresponding controls', async () => {
+  for (const name of ['mailbox','mailboxes','send_from']) {
+    const {edit,document} = await setup({saveError:Object.assign(new Error('Address error'),{err:{field:name}})});
+    const {pane,closed} = edit();
+    await button(pane,'Save').click();
+    const control = name === 'send_from' ? field(pane,'Sends as') : ticks(pane)[0];
+    assert.equal(document.activeElement,control);
+    assert.match(control.closest('.field').querySelector('.field-error').textContent,/Address error/);
+    await button(pane,'Cancel').click();
+    assert.ok(!await closed);
+  }
 });

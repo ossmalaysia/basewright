@@ -124,7 +124,8 @@ pub fn user_binding(contract: &Value, actor: &Actor) -> Value {
 fn user_value(actor: &Actor, mine: &BTreeSet<String>) -> Value {
     json!({
         "name": actor.name, "via": actor.via.as_str(), "roles": mine.iter().collect::<Vec<_>>(),
-        "mailbox": actor.mailbox,
+        "mailbox": actor.mailbox.as_ref().map(|m| m.first()),
+        "mailboxes": actor.mailbox.iter().flat_map(|m| m.iter()).collect::<Vec<_>>(),
         "send_from": actor.send_from,
     })
 }
@@ -143,10 +144,10 @@ fn mailbox_visible(edef: &Value, actor: &Actor, record: &Value) -> bool {
     if !mailbox_scoped(edef, actor) {
         return true;
     }
-    let address = actor.mailbox.as_deref().unwrap();
+    let addresses = actor.mailbox.as_ref().unwrap();
     mailbox_fields(edef).filter_map(|field| record[field].as_str())
         .flat_map(|joined| joined.split(','))
-        .any(|entry| entry.trim().eq_ignore_ascii_case(address))
+        .any(|entry| addresses.contains(entry.trim()))
 }
 
 /// May this person perform `action` on this record? Reads the records a rule
@@ -2396,7 +2397,7 @@ pub enum AccessSql { All, Pred(String, Vec<crate::db::Param>), Untranslatable }
 /// The mailbox-only part also narrows candidate scans with a result limit,
 /// even when a contract's own access rules must be evaluated in Rust.
 pub(crate) fn mailbox_read_sql(db: &Db, edef: &Value, actor: &Actor) -> Option<(String, Vec<crate::db::Param>)> {
-    let address = actor.mailbox.as_deref()?;
+    let addresses = actor.mailbox.as_ref()?;
     if !mailbox_scoped(edef, actor) {
         return None;
     }
@@ -2408,15 +2409,15 @@ pub(crate) fn mailbox_read_sql(db: &Db, edef: &Value, actor: &Actor) -> Option<(
         if db.is_postgres() {
             format!("({kind} = 'string' AND EXISTS (
                 SELECT 1 FROM unnest(string_to_array({value}, ',')) AS mailbox_entry(value)
-                WHERE lower(btrim(mailbox_entry.value, ?2) COLLATE \"C\") = ?1))")
+                WHERE lower(btrim(mailbox_entry.value, ?2) COLLATE \"C\") IN (SELECT value FROM jsonb_array_elements_text(CAST(?1 AS TEXT)::jsonb))))")
         } else {
             // JSON-escape the text before turning its commas into array delimiters.
             format!("({kind} = 'text' AND EXISTS (
                 SELECT 1 FROM json_each(replace(json_array(CAST({value} AS TEXT)), ',', '\",\"')) AS mailbox_entry
-                WHERE lower(trim(mailbox_entry.value, ?2)) = ?1))")
+                WHERE lower(trim(mailbox_entry.value, ?2)) IN (SELECT value FROM json_each(?1))))")
         }
     }).collect::<Vec<_>>();
-    Some((format!("({})", clauses.join(" OR ")), crate::params![address.to_ascii_lowercase(), WHITESPACE]))
+    Some((format!("({})", clauses.join(" OR ")), crate::params![json!(addresses.iter().map(str::to_ascii_lowercase).collect::<Vec<_>>()).to_string(), WHITESPACE]))
 }
 
 pub fn read_sql(db: &Db, contract: &Value, edef: &Value, actor: &Actor) -> AccessSql {
@@ -2461,7 +2462,7 @@ fn translate_read(db: &Db, contract: &Value, edef: &Value, actor: &Actor, mine: 
     let text = |e: &Expr| match &e.kind {
         Kind::Lit(Value::String(s)) if !s.is_empty() => Some(s.clone()),
         Kind::Path(p) if p == &["user", "name"] && !actor.name.is_empty() => Some(actor.name.clone()),
-        Kind::Path(p) if p == &["user", "mailbox"] => actor.mailbox.clone(),
+        Kind::Path(p) if p == &["user", "mailbox"] => actor.mailbox.as_ref().map(|m| m.first().to_owned()),
         Kind::Path(p) if p == &["user", "send_from"] => actor.send_from.clone(),
         _ => None,
     };

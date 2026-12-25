@@ -134,9 +134,8 @@ Only an admin signed in on the screen can create one (the same rule as adding a 
   name or job title leave the account ID and existing assignments intact.
 - **Roles** decide what it can read and change. Give it the narrowest roles that do the job.
 - **Manager** is the person it asks, and who is told when a task fails.
-- **Reads from** lets an admin choose one address from the mail connector's configured read
-  mailboxes, or **None**. The field appears when there are mailboxes to choose from, and
-  the assigned address appears under **Email and WhatsApp** when email is on.
+- **Reads from** can include several configured mailboxes. With none chosen, its roles
+  decide which mail it sees.
 - **Instructions** describe the job. **Always ask first** lists what it must check with its
   manager before doing.
 - **Tools** can be narrowed further. It always keeps `ask_manager`, `remember`, `forget`
@@ -151,17 +150,19 @@ roles and removal are managed from the Digital employees page.
 ## Reading and drafting mail
 
 For a mail-sourced entity with a field mapped as `{ type: text, from: mailboxes }`,
-an employee with an assigned mailbox can read a record only if that address is in the
-record's comma-separated mailbox list. Addresses are matched individually, ignoring
-case and surrounding whitespace. The employee's role rules still apply. Lists, search,
-related sections, summaries, views and MCP use the same restriction. Direct reads of
-out-of-scope records return `not_found`. People and employees with **None** keep their
-usual access.
+an employee can read a record if any assigned address appears in the record's
+comma-separated mailbox list and its roles allow the read. Matching ignores ASCII
+case and surrounding whitespace. Lists, search, related sections, summaries, views
+and MCP use the same restriction. Out-of-scope reads return `not_found`.
 
-An admin sets the assignment when creating or updating an employee with
-`PUT /api/v1/agents/employees/<name>`. Omit `mailbox` to preserve the assignment on
-update, or send `"mailbox": null` to clear it. Employee detail and the employee list
-include the saved address. The employee, its run token and API keys cannot set it.
+A signed-in admin can set `"mailboxes": ["support@example.test", "billing@example.test"]`
+on `PUT /api/v1/agents/employees/<name>`. Addresses are trimmed, lowercased and
+deduplicated in order. Use `null` or `[]` to clear the list. Sending `mailbox` alone
+replaces the list with one address or clears it with `null`. If you send both fields,
+the first address must agree or both must be empty. Omit both to keep the assignment.
+
+In rules, `user.mailboxes` is the ordered list of addresses or `[]`.
+`user.mailbox` is the first address or `null`.
 
 To require an employee's draft to use the profile for its sending address, add
 the following condition to the draft role's create and update rules. `profile`
@@ -171,7 +172,7 @@ is a reference to the sender profile and `mailbox` is its stored email field.
 where: "coalesce(user.send_from, user.mailbox) == null || lower(profile.mailbox) == lower(coalesce(user.send_from, user.mailbox))"
 ```
 
-This rule falls back to the read mailbox and allows any profile when both
+This rule falls back to the first read mailbox and allows any profile when both
 addresses are unset. `user.send_from` and `user.mailbox` follow the current caller,
 including an employee using an API key. The outgoing entity’s send move controls delivery.
 
@@ -197,7 +198,7 @@ failure and the manager is notified.
 | Approval setting | When Basewright can send automatically |
 | --- | --- |
 | `manager` | Every draft waits for review. |
-| `known_threads` | A reply has a stored incoming message in that thread addressed to the employee’s read or send address, from a correspondent outside those two addresses, and evidence for each recipient. Recognized dates and times can go out automatically. Other numbers, wording about prices, discounts, currencies or percentages, and attachments require review. Recipients configured in **Always CC** can be added to these replies. |
+| `known_threads` | A reply has a stored incoming message in that thread addressed to the employee’s sending address or any read mailbox, from someone outside all those addresses, and evidence for each recipient. Recognized dates and times can go out automatically. Other numbers, wording about prices, discounts, currencies or percentages, and attachments require review. Recipients configured in **Always CC** can be added to these replies. |
 | `auto` | The employee is below its daily cap. |
 
 Both `known_threads` and `auto` use the same daily cap. Once the limit is
@@ -213,7 +214,7 @@ send on screen, it says “Written by an AI assistant and checked by our team.�
 Practice runs never send.
 
 The optional incoming job runs once when sync files a new message addressed to the
-assigned mailbox in To or CC. The employee needs read access to the mail record.
+employee in To or CC at any assigned mailbox. Copies in several mailboxes start one job. The employee needs read access to the mail record.
 The job gets the readable mail fields as untrusted data in its brief. Automatic
 replies, bulk and list mail, mail from any employee’s read or send address, and mail
 received while the employee is paused are skipped. Only the selected receive job
@@ -231,7 +232,7 @@ detail returns `email: null` or the following fields.
 | Field | Meaning |
 | --- | --- |
 | `connector` | The outgoing entity’s sending connector, such as `microsoft365.mail`. |
-| `mailbox` | The employee’s read mailbox. Read-only inside `email`. Write the top-level `mailbox` field to change the assignment. |
+| `mailbox` | The first read mailbox. Read-only inside `email`. |
 | `display_name` | The name recipients see on mail from the employee. |
 | `approval` | `manager`, `known_threads`, or `auto`. |
 | `daily_cap` | The daily send limit for automatic sending in `known_threads` and `auto`. Defaults to 20. |
@@ -240,9 +241,9 @@ detail returns `email: null` or the following fields.
 | `on_receive_job` | An existing job ID for this employee, or `null`. Selecting a job requires a read mailbox. |
 | `signature` | Optional plain text above the automatic disclosure. |
 
-Employee detail and lists include the top-level `mailbox` and `send_from` fields.
+Employee detail and lists include the top-level `mailboxes` (an array), `mailbox` (first or null) and `send_from` fields.
 The list also includes `email_on`.
-On PUT, omit either address to keep it, or send `null` to clear it. Email requires
+On PUT, omit `send_from` to keep it or send `null` to clear it. Email requires
 `send_from`, and the chosen connector must allow that address. `GET /api/v1/agents`
 also gives signed-in admins `mailboxes` for reading and `send_addresses`, a map of
 connector IDs to their allowed sending addresses.

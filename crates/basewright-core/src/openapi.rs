@@ -384,7 +384,8 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
     }));
     let employee_addresses = json!({"type": "object", "properties": {
         "name": {"type": "string", "description": "The employee account ID."},
-        "mailbox": {"type": ["string", "null"], "format": "email", "description": "The configured mailbox the employee reads. Null uses role-based read access alone."},
+        "mailbox": {"type": ["string", "null"], "format": "email", "description": "The first read mailbox. Writing this field alone replaces the list."},
+        "mailboxes": {"type": ["array", "null"], "items": {"type": "string", "format": "email"}, "description": "Ordered read addresses. Null or [] clears the list and leaves access to roles. Responses always return an array."},
         "send_from": {"type": ["string", "null"], "format": "email", "description": "The address the employee sends as. Required while email is on and must be allowed by its sending connector."}
     }});
     let mut employee_list_item = employee_addresses.clone();
@@ -403,7 +404,7 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
         "get": {"operationId": "getEmployee", "tags": ["agents"], "description": "Returns a digital employee the caller manages.",
             "responses": {"200": ok_json(employee_addresses.clone()), "403": err.clone(), "404": err.clone()}},
         "put": {"operationId": "saveEmployee", "tags": ["agents"], "security": [{"browserSession": []}],
-            "description": "Signed-in admin only. Create or update the employee. Omit mailbox or send_from to keep its value, or set it to null to clear it. A receive job requires mailbox. Email requires send_from.",
+            "description": "Signed-in admin only. Create or update the employee. Omit both mailbox and mailboxes to keep the assignment. If supplied together, mailbox must match the first address or both must be empty. A receive job requires at least one mailbox. Omit send_from to keep it or use null to clear it. Email requires send_from.",
             "requestBody": {"required": true, "content": {"application/json": {"schema": employee_addresses.clone()}}},
             "responses": {"200": ok_json(employee_addresses), "403": err.clone(), "422": err.clone()}}
     }));

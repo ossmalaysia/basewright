@@ -406,6 +406,14 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
  .dialog.training-picker{width:100%;height:100dvh;max-height:100dvh;border-radius:0;padding-bottom:calc(var(--space-4) + env(safe-area-inset-bottom))}
  .training-picker>.dialog-footer{flex-direction:row}
  .training-picker>.dialog-footer>.btn{width:auto;flex:1}
+ .dialog.emp-form{padding:0;gap:0}
+ .emp-form>.dialog-header{padding-inline:var(--space-3);flex:none;border-bottom:var(--border-w) solid var(--color-border)}
+ .emp-form>.dialog-header h3{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .emp-form>.dialog-body{padding:var(--space-3);scroll-padding-block:var(--space-3)}
+ .emp-form>.dialog-footer{flex:none;flex-direction:row;border-top:var(--border-w) solid var(--color-border);padding:var(--space-2) var(--space-3) calc(var(--space-2) + env(safe-area-inset-bottom))}
+ .emp-form>.dialog-footer>.btn{width:auto;flex:1;min-width:0;height:var(--tap)}
+ .emp-form .check-label{min-height:var(--tap)}
+ .emp-model>.btn.btn-icon{min-width:var(--tap)}
 }
 .skill-filters,.skill-chips,.emp-account-preview{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
 .skill-filters .segmented{max-width:100%;flex-wrap:wrap}.skill-filters .btn,.skill-chips .btn{height:auto;white-space:normal;overflow-wrap:anywhere}
@@ -522,8 +530,21 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-instructions,.emp-setup-fact{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-wrap}
 .emp-setup-fact{-webkit-line-clamp:2}
 .emp-always-ask{background:var(--color-warning-subtle);color:var(--color-warning-text);border-radius:var(--radius-md);padding:var(--space-2)}
-.emp-setup-row{display:grid;justify-items:start;gap:var(--space-1)}
+.emp-setup-row{display:grid;justify-items:start;grid-template-columns:minmax(0,1fr);gap:var(--space-1);overflow-wrap:anywhere}
 .emp-setup-row+.emp-setup-row{border-top:var(--border-w) solid var(--color-border);padding-block-start:var(--space-2)}
+.emp-form fieldset{border:0;min-inline-size:0;margin:0;padding:0}
+.emp-form legend{padding:0;margin-block-end:var(--space-2)}
+.emp-form fieldset.field>.field-stack{gap:0}
+.emp-form>.dialog-body>:first-child>.banner{margin-block-end:var(--space-3)}
+.emp-form .check-label,.emp-form .field-hint,.emp-form .field-label{overflow-wrap:anywhere;min-width:0}
+.emp-form .check-label>.check{flex:none}
+.emp-form .check-label>span{min-width:0;overflow-wrap:anywhere}
+.emp-group{padding-block-start:var(--space-3);border-top:var(--border-w) solid var(--color-border)}
+.emp-group>h4,.emp-group>summary{margin:0;font-size:var(--text-md);color:var(--color-text-muted);font-weight:var(--weight-semibold)}
+.emp-group>summary{margin-block-end:var(--space-4)}
+.emp-group>.btn{align-self:flex-start}
+.emp-model>.btn.btn-icon{width:var(--control-h-md);color:var(--color-text-muted)}
+.field-hint .emp-model-status[data-ui]{font:inherit;color:inherit}
 .emp-email-fields{gap:var(--space-3)}
 .emp-email-approval{margin:0;padding:0;border:0}
 .emp-email-approval>legend{padding:0;margin-block-end:var(--space-2)}
@@ -7398,6 +7419,7 @@ const EMP_RUN={queued:['Queued','neutral'],running:['Working','info'],waiting:['
 const EMP_MODE={api:'API',claude_code:'Claude Code',codex:'Codex'},EMP_KIND={anthropic:'Anthropic',openai:'OpenAI-compatible'};
 const EMP_EFFORT=[['','Provider default'],['off','Off'],['low','Low'],['medium','Medium'],['high','High']];
 const employeeEffortOptions=()=>EMP_EFFORT.map(([value,label])=>[value,uiText(label)]);
+function employeeMailboxes(a){return a?.mailboxes??(a?.mailbox?[a.mailbox]:[])}
 const empName=a=>a.display_name?.trim()||a.title?.trim()||a.name||empLabel();
 const empRole=a=>a.display_name?.trim()?a.title?.trim()||'':'';
 const empInitials=a=>empName(a).split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join('').toLocaleUpperCase(locale);
@@ -7436,7 +7458,22 @@ function empChecks(label,names,chosen,hint,labelOf=n=>n){
 function empForm({title,titleName,fields,save,validate,onError,saveLabel='Save',size='md',id,initialFocus,noValidate=false}){
  const form=$('form',{noValidate}),errors=ui.el('div',''),error=ui.formError(errors);
  const ok=ui.button({label:saveLabel,kind:'primary',type:'submit'}),cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)});
- const d=ui.dialog({id,title:uiText(title,titleName),body:[errors,ui.el('div','field-stack',fields.filter(Boolean).map(f=>f.el||f))],actions:[cancel,ok],form,size,initialFocus,layer:overlays.some(d=>d.el.id==='employee-setup')?'nested':undefined});
+ const render=f=>f.el||f;
+ const group=f=>{
+  if(!Array.isArray(f.fields))return render(f);
+  const stack=ui.el('div','field-stack',f.fields.filter(Boolean).map(render));
+  if(!f.fold)return ui.el('section','field-stack emp-group',[ui.el('h4','',uiText(f.heading)),stack]);
+  const fold=ui.el('details','read-section emp-group',[ui.el('summary','',uiText(f.heading)),stack]);
+  for(const field of f.fields)if(field?.setError){
+   const set=field.setError.bind(field);
+   field.setError=message=>{if(message)fold.open=true;set(message)};
+  }
+  return fold;
+ };
+ if(fields.some(f=>f?.fold))form.addEventListener('invalid',e=>{const fold=e.target.closest('details');if(fold)fold.open=true},true);
+ const nested=overlays.some(d=>d.el.id==='employee-setup'||d.pane?.classList.contains('emp-form'));
+ const d=ui.dialog({id,initialFocus,layer:nested?'nested':undefined,title:uiText(title,titleName),body:[errors,ui.el('div','field-stack',fields.filter(Boolean).map(group))],actions:[cancel,ok],form,size});
+ form.classList.add('emp-form');
  form.onsubmit=e=>{e.preventDefault();error.clear();if(validate&&!validate())return;return ui.busy(ok,async()=>{try{d.close((await save())??true)}catch(x){if(!onError?.(x))error.set(uiText(x.message))}})};
  return d.result}
 const empText=(label,value,o={})=>{const control=o.rows?ui.textarea({value:value??'',rows:o.rows}):ui.input({value:value??'',type:o.type||'text',placeholder:o.placeholder,autocomplete:'off'});if(o.type==='number'){control.min=o.min??0;control.step=o.step||'1'}return ui.field({label:uiText(label),hint:o.hint&&uiText(o.hint),required:!!o.required,control})};
@@ -7568,7 +7605,7 @@ function empModel(value,{showDefault=false}={}){
  const browse=ui.el('button','btn btn-ghost btn-md btn-icon',ui.icon('chevron-down'),{
   type:'button','aria-label':uiText('Choose a model'),title:uiText('Choose a model')});
  const options=ui.el('ul','ref-list model-options',[],{hidden:''});
- const wrap=ui.el('div','ref-picker',[control,browse,options]);
+ const wrap=ui.el('div','ref-picker inline-clear emp-model',[control,browse,options]);
  const toggle=show=>{options.hidden=!show;browse.setAttribute('aria-expanded',String(show))};
  browse.onclick=()=>toggle(options.hidden);
  wrap.onfocusout=e=>{if(!wrap.contains(e.relatedTarget))toggle(false)};
@@ -7576,7 +7613,7 @@ function empModel(value,{showDefault=false}={}){
   if(e.key==='Escape'&&!options.hidden){e.stopPropagation();toggle(false);browse.focus()}
  };
  const defaultHint=showDefault?ui.el('span',''):null;
- const status=ui.el('span','',[],{role:'status'});
+ const status=ui.el('span','emp-model-status',[],{role:'status'});
  const field=ui.field({label:uiText('Model'),hint:[uiText('Pick from the list or type a model id'),defaultHint,status],control:{el:wrap,control}});
  if(field.control!==control){control.id=control.id||field.control.id;field.control=control}
  let defaultModel=null;
@@ -7648,18 +7685,68 @@ function providerDialog(o,old){
   return api('PUT','/agents/providers/'+encodeURIComponent(old?old.name:name.control.value.trim()),b)}})}
 
 
-function employeeMailboxField(addresses,assigned,{label,hint,showEmpty=false}){
- if(!addresses.length&&!showEmpty)return null;
- const field=ui.field({label,hint,control:ui.select()});
+const empAddressKey=address=>address.replace(/[A-Z]/g,c=>c.toLowerCase());
+function empReads(addresses,saved,selected=saved){
+ const configured=new Set(addresses.map(empAddressKey)),checked=new Set(selected.map(empAddressKey));
+ const choices=[...addresses,...saved.filter(a=>!configured.has(empAddressKey(a)))];
+ const boxes=choices.map(address=>{
+  const missing=!configured.has(empAddressKey(address));
+  const box=ui.checkbox({label:ui.el('span','',missing?[address,' · ',uiText('not set up for reading')]:address),checked:checked.has(empAddressKey(address))});
+  box.control.value=address;
+  box.control.addEventListener('change',()=>{
+   const key=empAddressKey(address);
+   if(box.control.checked)checked.add(key);
+   else checked.delete(key);
+  });
+  return box;
+ });
+ const id='emp-read-'+(++uiId),error=ui.el('p','field-error',[],{id:id+'-error',role:'alert',hidden:''});
+ const hint=ui.el('p','field-hint',uiText('It reads only mail that reached the ticked mailboxes. With none ticked, its roles decide which mail it sees.'),{id:id+'-hint'});
+ const el=ui.el('fieldset','field',[ui.el('legend','field-label',uiText('Reads from')),hint,
+  boxes.length?ui.el('div','field-stack',boxes):ui.el('p','field-hint',uiText('None yet.')),error],{'aria-describedby':hint.id+' '+error.id,tabindex:'-1'});
+ const setError=message=>{
+  error.hidden=!message;error.textContent=message||'';
+  el.classList.toggle('is-invalid',!!message);el.setAttribute('aria-invalid',String(!!message));
+ };
+ el.onchange=()=>setError(null);
+ const value=()=>{
+  const ticked=new Map(boxes.filter(b=>b.control.checked).map(b=>[empAddressKey(b.control.value),b.control.value]));
+  const result=[];
+  for(const address of saved)if(ticked.delete(empAddressKey(address)))result.push(address);
+  for(const key of checked)if(ticked.has(key)){
+   result.push(ticked.get(key));
+   ticked.delete(key);
+  }
+  return [...result,...ticked.values()];
+ };
+ return{el,control:boxes[0]?.control||el,value,setError};
+}
+function empConnectors(old){
+ const ids=[...new Set(Object.values(meta.entities||{}).map(e=>e.send?.connector).filter(Boolean))];
+ if(old?.connector&&!ids.includes(old.connector))ids.unshift(old.connector);
+ return ids;
+}
+function empReplyHint(address,reads){
+ return address&&reads.length&&!reads.some(a=>empAddressKey(a)===empAddressKey(address))?
+  uiText('Replies to {address} are not read by this {name}.',empLabel(false,true)).replace('{address}',()=>address):'';
+}
+function empEmailChanges(body,a,reads,address){
+ const saved=employeeMailboxes(a);
+ if(reads.length!==saved.length||reads.some((v,i)=>empAddressKey(v)!==empAddressKey(saved[i])))body.mailboxes=reads;
+ if(empAddressKey(address)!==empAddressKey(a?.send_from||''))body.send_from=address||null;
+}
+function empSender(addresses,assigned,hint,selected=assigned){
+ const field=ui.field({label:uiText('Sends as'),hint,control:ui.select()});
  field.setAddresses=(choices,selected)=>{
   const options=choices.map(address=>new Option(address,address));
-  if(assigned&&!choices.includes(assigned)){
+  const match=address=>choices.find(a=>empAddressKey(a)===empAddressKey(address));
+  if(assigned&&!match(assigned)){
    const saved=new Option(assigned,assigned);saved.disabled=true;options.push(saved);
   }
   field.control.replaceChildren(new Option(uiText('None'),''),...options);
-  field.control.value=selected===assigned||choices.includes(selected)?selected:'';
+  field.control.value=match(selected)||(selected===assigned?assigned:'');
  };
- field.setAddresses(addresses,assigned);
+ field.setAddresses(addresses,selected);
  field.control.onchange=()=>field.setError(null);
  return field;
 }
@@ -7686,8 +7773,32 @@ function employeeDialog(o,old){
   paint();
  }
  const manager=empPick('Manager',o.people.map(n=>[n,n]),old?.manager||me.actor,{hint:'The person it asks when unsure, and who reviews its work.'});
- const assigned=old?.mailbox??'';
- const mailbox=employeeMailboxField(o.mailboxes||[],assigned,{label:uiText('Reads from'),hint:uiText('It reads only mail that reached this mailbox. With None, its roles decide which mail it sees.')});
+ let savedEmail=old,emailSaved=false,mailbox,sendFrom;
+ const emailGroup=ui.el('section','field-stack emp-group');
+ const reads=()=>mailbox?.value()||[],sender=()=>sendFrom?.control.value||'';
+ const settings=old?ui.button({label:'Email settings',size:'sm',onClick:async()=>{
+  settings.focus();
+  const saved=await employeeEmailAccount(o,savedEmail,{reads:reads(),sender:sender()});
+  settings.focus();
+  if(!saved)return;
+  savedEmail={...savedEmail,mailboxes:saved.mailboxes,mailbox:saved.mailbox,send_from:saved.send_from,email:saved.email};
+  emailSaved=true;
+  if(saved.email)paintEmail();
+ }}):null;
+ function paintEmail(){
+  const assigned=employeeMailboxes(savedEmail),address=savedEmail?.send_from||'';
+  const choices=o.send_addresses?.[savedEmail?.email?.connector||empConnectors()[0]]||[];
+  mailbox=o.mailboxes?.length||assigned.length?empReads(o.mailboxes||[],assigned):null;
+  const hint=uiText('The address its emails go out from.');
+  sendFrom=choices.length||address?empSender(choices,address,hint):null;
+  if(sendFrom){
+   const paint=()=>{sendFrom.el.querySelector('.field-hint').textContent=empReplyHint(sender(),reads())||hint};
+   if(mailbox)mailbox.el.addEventListener('change',paint);
+   sendFrom.control.addEventListener('change',paint);paint();
+  }
+  emailGroup.replaceChildren(ui.el('h4','',uiText('Email')), ...[mailbox?.el,sendFrom?.el,settings].filter(Boolean));
+ }
+ paintEmail();
  const provider=empPick('Model provider',o.providers.map(p=>[p.name,(p.title||p.name)+' · '+EMP_MODE[p.mode]]),old?.provider||o.providers[0]?.name);
  const model=empModel(old?.model,{showDefault:true});
  const effort=empPick('Thinking effort',employeeEffortOptions(),old?.effort??'');
@@ -7702,7 +7813,10 @@ function employeeDialog(o,old){
  const taken=new Set([...o.people,...o.employees.map(e=>e.name)]);
  const fieldError=(field,message,focus=field.control)=>{field.setError(uiText(message));focus.focus();return true};
  const accountError=message=>fieldError(account,message,account.control.hidden?(name.control.value.trim()?name.control:title.control):account.control);
- return empForm({title:old?'Edit {name}':'Add {name}',titleName:empLabel(false,true),size:'lg',fields:[name,title,account,manager,mailbox,provider,model,effort,roles,instructions,mustAsk,skills,tools,steps,tokens,budget],validate:()=>{
+ return empForm({title:old?'Edit {name}':'Add {name}',titleName:old?empName(old):empLabel(false,true),size:'lg',fields:[name,title,account,manager,
+  (mailbox||sendFrom||settings)&&emailGroup,{heading:'AI model',fields:[provider,model,effort]},
+  {heading:'What it does',fields:[roles,instructions,mustAsk,skills]},
+  {heading:'Limits and tools',fold:true,fields:[tools,steps,tokens,budget]}],validate:()=>{
   name.setError(null);title.setError(null);account.setError(null);
   if(/[\r\n\u0085\u2028\u2029]/.test(name.control.value)||/[\v\f]/u.test(name.control.value))return !fieldError(name,'Enter a name on one line');
   if(Array.from(name.control.value.trim()).length>40)return !fieldError(name,'Name must be 40 characters or fewer');
@@ -7713,16 +7827,19 @@ function employeeDialog(o,old){
   return !message;
  },onError:e=>{
   if(e.err?.field==='display_name')return fieldError(name,e.message);
-  if(e.err?.field==='mailbox'&&mailbox)return fieldError(mailbox,e.message);
+  if(['mailbox','mailboxes'].includes(e.err?.field)&&mailbox)return fieldError(mailbox,e.message);
+  if(e.err?.field==='send_from'&&sendFrom)return fieldError(sendFrom,e.message);
+  const limit=new Map([['max_steps',steps],['monthly_tokens',tokens],['monthly_budget',budget]]).get(e.err?.field);
+  if(limit)return fieldError(limit,e.message);
   if(e.err?.code==='invalid_name'||e.err?.code==='name_taken'||e.err?.field==='name')return accountError(e.message);
   if(e.err?.field==='title')return fieldError(title,e.message);
  },save:async()=>{
   const b={display_name:name.control.value.trim(),title:title.control.value.trim(),manager:manager.control.value,provider:provider.control.value,model:model.control.value.trim(),effort:effort.control.value,roles:roles.value(),instructions:instructions.control.value,must_ask:mustAsk.control.value,skills:skills.value(),max_steps:Number(steps.control.value)||20,monthly_tokens:Number(tokens.control.value)||0,monthly_budget:Number(budget.control.value)||0};
-  if(mailbox&&mailbox.control.value!==assigned)b.mailbox=mailbox.control.value||null;
+  empEmailChanges(b,savedEmail,reads(),sender());
   if(tools){const chosen=tools.value();b.tools=chosen.length===old.available_tools.length?null:chosen}
   const saved=await api('PUT','/agents/employees/'+encodeURIComponent(account.control.value),b);
   rememberEmployeeLabel(saved);
-  return saved}})}
+  return saved}}).then(result=>result??(emailSaved||null))}
 
 function employeeJobDialog(o,agent,old,apply){
  const title=empText('Title',old?.title),kind=empPick('Starts',[['watch','When a record is added or changed'],['schedule','On a schedule']],old?.kind||'watch');
@@ -7830,7 +7947,11 @@ const employeeAvatar=a=>ui.el('span','emp-chat-avatar',empInitials(a),{'aria-hid
 const employeeState=a=>ui.chip({label:uiText(a.enabled?'On':'Paused'),tone:a.enabled?'success':'neutral',dot:true});
 const employeeNeedCount=a=>(a.drafts?.length??a.drafts_waiting??0)+(a.questions?.length??a.waiting??0);
 const employeeNeedChip=a=>employeeNeedCount(a)?ui.chip({label:uiText('{name} need you',employeeNeedCount(a)),tone:'warning'}):null;
-const employeeReportParts=a=>[uiText('Reports to {name}',empAccountLabel(a.manager)),((a.email_on||a.email)?a.send_from:a.mailbox)||uiText('No email yet')];
+const employeeReadSummary=a=>{
+ const reads=employeeMailboxes(a);
+ return reads.length>1?uiText('{name} +{count}').replace('{count}',()=>reads.length-1).replace('{name}',()=>reads[0]):reads[0];
+};
+const employeeReportParts=a=>[uiText('Reports to {name}',empAccountLabel(a.manager)),((a.email_on||a.email)?a.send_from:employeeReadSummary(a))||uiText('No email yet')];
 const employeeReports=a=>employeeReportParts(a).join(' · ');
 function employeeBudget(a){
  const cost=empMoney(a.month?.cost);
@@ -7972,9 +8093,10 @@ function employeeSetup(a,o,actions){
   o.admin?empActions([tiny('Edit',()=>actions.job(j)),tiny('Remove',()=>actions.removeJob(j))]):null,
  ],{'data-employee-job':j.id}));
  const email=a.email;
- const receiveJob=email&&a.mailbox&&(a.jobs||[]).find(j=>j.id===email.on_receive_job);
+ const readNames=employeeMailboxes(a).join(', ');
+ const receiveJob=email&&readNames&&(a.jobs||[]).find(j=>j.id===email.on_receive_job);
  const schedule=receiveJob?[...jobs,ui.el('div','emp-setup-row',[
-  ui.el('div','',[uiText('When email arrives at {name}',a.mailbox),' · ',ui.el('strong','',receiveJob.title)]),
+  ui.el('div','',[uiText('When email arrives at {name}',readNames),' · ',ui.el('strong','',receiveJob.title)]),
  ])]:jobs;
  const skills=[...new Set((a.skills||[]).map(s=>s.replace(/(?:-v|@)\d+$/i,'').split('-').map(word=>word.charAt(0).toLocaleUpperCase(locale)+word.slice(1)).join(' ')))];
  return [
@@ -7993,7 +8115,7 @@ function employeeSetup(a,o,actions){
   card('email',uiText('Email and WhatsApp'),o.admin&&email?[tiny('Edit',actions.email)]:[],[
    ui.el('div','emp-setup-row',email?[
     ui.el('div','emp-chips',[uiText('Sends as {name}',a.send_from||uiText('None')),ui.chip({label:uiText('On'),tone:'success',dot:true})]),
-    ui.el('div','',a.mailbox?uiText('Reads from {name}',a.mailbox):uiText('Reads from: None')),
+    ui.el('div','',readNames?uiText('Reads from {name}',readNames):uiText('Reads from: None')),
     ui.el('p','field-hint',employeeEmailSummary(email,empAccountLabel(a.manager))),
    ]:[uiText('No email yet'),o.admin?tiny('Set up email',actions.email):null]),
    ui.el('div','emp-setup-row',[ui.el('div','emp-chips',[uiText('WhatsApp'),ui.chip({label:uiText('Not set up'),tone:'neutral'})]),
@@ -8020,23 +8142,22 @@ function employeeEmailSummary(email,manager){
  return email.always_cc?.length?approval+' · '+uiText('CC {name}',email.always_cc.join(', ')):approval;
 }
 
-function employeeEmailAccount(o,a){
- const old=a.email,assigned=a.mailbox??'',sender=a.send_from??'',manager=empAccountLabel(a.manager);
- const connectors=[...new Set(Object.values(meta.entities||{}).map(e=>e.send?.connector).filter(Boolean))];
- if(old?.connector&&!connectors.includes(old.connector))connectors.unshift(old.connector);
+function employeeEmailAccount(o,a,draft){
+ const old=a.email,assigned=employeeMailboxes(a),sender=a.send_from??'',manager=empAccountLabel(a.manager);
+ const connectors=empConnectors(old);
  const connectorTitle=id=>id==='microsoft365.mail'?uiText('Microsoft 365'):id;
  const defaultConnector=old?.connector||connectors[0];
  const connector=connectors.length>1?empPick('Sending connector',connectors.map(id=>[id,connectorTitle(id)]),defaultConnector):null;
  const chosenConnector=()=>connector?.control.value||defaultConnector;
- const mailbox=employeeMailboxField(o.mailboxes||[],assigned,{label:uiText('Reads from'),showEmpty:true});
+ const mailbox=empReads(o.mailboxes||[],assigned,draft?.reads);
  const noConnector='Add an outgoing mail connector to this app.';
  const sendChoices=()=>o.send_addresses?.[chosenConnector()]||[];
- const sendFrom=employeeMailboxField(sendChoices(),sender,{label:uiText('Sends as'),hint:uiText(noConnector),showEmpty:true});
+ const sendFrom=empSender(sendChoices(),sender,uiText(noConnector),draft?.sender);
  const sendHint=sendFrom.el.querySelector('.field-hint');
  const paintSendHint=()=>{
   const address=sendFrom.control.value;
   sendHint.textContent=!chosenConnector()?uiText(noConnector):!sendChoices().length?uiText("Choose sender addresses in the connector's settings."):
-   address&&address.toLowerCase()!==mailbox.control.value.toLowerCase()?uiText('Replies to {address} are not read by this {name}.',empLabel(false,true)).replace('{address}',()=>address):'';
+   empReplyHint(address,mailbox.value());
  };
  const paintConnector=()=>{
   const title=connectorTitle(chosenConnector());
@@ -8049,10 +8170,10 @@ function employeeEmailAccount(o,a){
  const displayName=empText('Name shown to customers',old?.display_name??empName(a));
  const cc=empText('Always CC',(old?.always_cc||[]).join(', '),{hint:'Separate email addresses with commas.'});
  const receive=empPick('When email arrives',[['',uiText('Do nothing')],...(a.jobs||[]).map(j=>[j.id,j.title])],old?.on_receive_job||'');
- const needsMailbox=()=>receive.control.value&&!mailbox.control.value;
+ const needsMailbox=()=>receive.control.value&&!mailbox.value().length;
  const mailboxRequired=uiText('Choose a read mailbox for this job.');
  const paintMailboxError=()=>mailbox.setError(needsMailbox()?mailboxRequired:null);
- mailbox.control.onchange=()=>{paintMailboxError();paintSendHint()};
+ mailbox.el.onchange=()=>{paintMailboxError();paintSendHint()};
  receive.control.onchange=()=>{receive.setError(null);paintMailboxError()};
  sendFrom.control.onchange=()=>{sendFrom.setError(null);paintSendHint()};
  paintMailboxError();
@@ -8109,7 +8230,7 @@ function employeeEmailAccount(o,a){
  const details=ui.el('div','field-stack emp-email-fields',[connector,mailbox,sendFrom,displayName,approval,cc,receive,signature,disclosure]);
  details.hidden=!enabled;
  const toggle=ui.toggle({label:uiText('Can send and receive email'),checked:enabled,onChange:value=>{enabled=value;details.hidden=!value;if(value)paintMailboxError()}});
- const fields={'mailbox':mailbox,'send_from':sendFrom,'email.connector':connector||sendFrom,'email.display_name':displayName,
+ const fields={'mailboxes':mailbox,'mailbox':mailbox,'send_from':sendFrom,'email.connector':connector||sendFrom,'email.display_name':displayName,
   'email.daily_cap':cap,'email.always_cc':cc,'email.on_receive_job':receive,'email.signature':signature};
  const fieldError=(field,message)=>{field.setError(message);field.control.focus();return true};
  for(const field of [displayName,cc,receive,signature,cap])field.control.addEventListener('input',()=>field.setError(null));
@@ -8136,8 +8257,7 @@ function employeeEmailAccount(o,a){
     body.email={connector:chosenConnector(),display_name:displayName.control.value.trim(),approval:mode,
      daily_cap:validCap()?capValue():savedCap,always_cc:addresses(),on_receive_job:receive.control.value||null,signature:signature.control.value};
     if(old&&Object.keys(body.email).every(key=>JSON.stringify(body.email[key])===JSON.stringify(old[key])))delete body.email;
-    if(mailbox.control.value!==assigned)body.mailbox=mailbox.control.value||null;
-    if(sendFrom.control.value!==sender)body.send_from=sendFrom.control.value||null;
+    empEmailChanges(body,a,mailbox.value(),sendFrom.control.value);
    }
    return api('PUT','/agents/employees/'+encodeURIComponent(a.name),body);
   }});
@@ -8843,7 +8963,7 @@ function employeeSteps(steps,{working=false,workingName,open=false,onToggle}={})
 }
 function employeeScheduleWords(job,includeTime=false){
  if(job.kind==='watch')return uiText(job.event==='changed'?'When a {name} changes':'When a {name} is added',etitle(job.entity));
- if(job.kind==='email')return uiText('When email arrives at {name}',job.mailbox);
+ if(job.kind==='email')return uiText('When email arrives at {name}',employeeMailboxes(job).join(', '));
  const n=job.every_minutes;
  const interval=n===60?uiText('Every hour'):n===1440?uiText('Every day'):
   n%60===0?uiText('Every {name} hours',n/60):uiText('Every {name} minutes',n);

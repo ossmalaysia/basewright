@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS _agents (
     model TEXT NOT NULL, instructions TEXT NOT NULL, must_ask TEXT NOT NULL, tools TEXT,
     skills TEXT NOT NULL, max_steps BIGINT NOT NULL, monthly_tokens BIGINT NOT NULL DEFAULT 0,
     monthly_budget BIGINT NOT NULL DEFAULT 0, enabled BIGINT NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL, created_by TEXT NOT NULL, effort TEXT, display_name TEXT, mailbox TEXT, send_from TEXT, email TEXT
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, effort TEXT, display_name TEXT, mailbox TEXT, mailboxes TEXT, send_from TEXT, email TEXT
 );
 CREATE TABLE IF NOT EXISTS _agent_jobs (
     id TEXT PRIMARY KEY, agent TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL,
@@ -106,6 +106,7 @@ pub(crate) fn migrate(db: &Connection, contract: &Value) -> Result<(), crate::db
     add("_agents", "effort TEXT")?;
     add("_agents", "display_name TEXT")?;
     add("_agents", "mailbox TEXT")?;
+    add("_agents", "mailboxes TEXT")?;
     if db.transactional() {
         db.transaction(|| -> Result<(), crate::db::DbErr> {
             if add("_agents", "email TEXT")? {
@@ -526,16 +527,28 @@ pub fn effective_default_model(provider: &Value, host: Option<&dyn Host>) -> Opt
 
 // ---- employees -----------------------------------------------------------
 
-const AGENT_COLS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,effort,display_name,mailbox,send_from";
+const AGENT_COLS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,effort,display_name,mailbox,send_from,mailboxes";
+
+fn read_mailboxes(mailbox: Option<String>, stored: Option<String>) -> Option<crate::auth::Mailboxes> {
+    let first = mailbox?;
+    // An older binary may have replaced only the first address.
+    let list = parse_list(stored).filter(|list| {
+        list.first().is_some_and(|a| a.eq_ignore_ascii_case(&first))
+            && list.iter().all(|a| crate::connectors::mailbox_address(a))
+    });
+    Some(crate::auth::Mailboxes::new(list.unwrap_or_else(|| vec![first])).unwrap())
+}
 
 fn agent_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
+    let mailbox = read_mailboxes(r.get(16)?, r.get(18)?);
     Ok(json!({
+        "mailboxes": mailbox.iter().flat_map(|m| m.iter()).collect::<Vec<_>>(),
         "name": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "manager": r.get::<_, String>(2)?,
         "provider": r.get::<_, String>(3)?, "model": r.get::<_, String>(4)?, "instructions": r.get::<_, String>(5)?,
         "must_ask": r.get::<_, String>(6)?, "tools": parse_list(r.get(7)?), "skills": parse_list(Some(r.get(8)?)).unwrap_or_default(),
         "max_steps": r.get::<_, i64>(9)?, "monthly_tokens": r.get::<_, i64>(10)?, "monthly_budget": dollars(r.get(11)?),
         "enabled": r.get::<_, i64>(12)? != 0, "created_at": r.get::<_, String>(13)?, "effort": r.get::<_, Option<String>>(14)?,
-        "display_name": r.get::<_, Option<String>>(15)?, "mailbox": r.get::<_, Option<String>>(16)?, "send_from": r.get::<_, Option<String>>(17)?,
+        "display_name": r.get::<_, Option<String>>(15)?, "mailbox": mailbox.as_ref().map(|m| m.first()), "send_from": r.get::<_, Option<String>>(17)?,
     }))
 }
 
@@ -644,7 +657,7 @@ fn employees(db: &Connection, actor: &Actor) -> Result<Vec<Value>, ApiErr> {
     let mut st = db.prepare(&format!("SELECT {AGENT_COLS}, CASE WHEN email IS NULL THEN 0 ELSE 1 END FROM _agents ORDER BY name")).map_err(dberr)?;
     let rows: Vec<Value> = st.query_map(params![], |r| {
         let mut employee = agent_from(r)?;
-        employee["email_on"] = json!(r.get::<_, i64>(18)? != 0);
+        employee["email_on"] = json!(r.get::<_, i64>(19)? != 0);
         Ok(employee)
     }).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
     rows.into_iter().filter(|a| manages(actor, a)).map(|a| with_usage(db, actor, a)).collect()
@@ -690,17 +703,41 @@ fn save_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -
         }
         _ => return Err(field_err("invalid", "Enter a name on one line", "display_name")),
     };
-    let mailbox = match b.get("mailbox") {
-        None => get("mailbox"),
-        Some(Value::Null) => None,
+    let previous: Vec<String> = old.as_ref().map(|o| serde_json::from_value(o["mailboxes"].clone()))
+        .transpose().map_err(|_| err(500, "invalid_mailbox", "Cannot read assigned mailboxes"))?.unwrap_or_default();
+    let address = |value: &Value, field: &str| {
+        value.as_str().map(str::trim).filter(|s| crate::connectors::mailbox_address(s)).map(str::to_ascii_lowercase)
+            .ok_or_else(|| field_err("invalid_mailbox", "Enter one email address", field))
+    };
+    let single = b.get("mailbox").filter(|v| !v.is_null()).map(|v| address(v, "mailbox")).transpose()?;
+    let addresses = match b.get("mailboxes") {
+        None if !b.contains_key("mailbox") => previous.clone(),
+        None => single.iter().cloned().collect(),
+        Some(Value::Null) => vec![],
         Some(value) => {
-            let address = value.as_str().map(str::trim).filter(|s| crate::connectors::mailbox_address(s))
-                .ok_or_else(|| field_err("invalid_mailbox", "Enter one email address", "mailbox"))?;
-            Some(crate::connectors::service::employee_mailboxes(&app.contract).into_iter()
-                .find(|known| known.eq_ignore_ascii_case(address))
-                .ok_or_else(|| field_err("unknown_mailbox", "Choose a mailbox configured for reading in this app", "mailbox"))?)
+            let mut list = vec![];
+            for entry in value.as_array().ok_or_else(|| field_err("invalid_mailbox", "Enter a list of email addresses", "mailboxes"))? {
+                let a = address(entry, "mailboxes")?;
+                if !list.contains(&a) { list.push(a); }
+            }
+            list
         }
     };
+    let mailbox = addresses.first().cloned();
+    if b.contains_key("mailbox") && single != mailbox {
+        return Err(field_err("mailbox_conflict", "Mailbox must match the first address", "mailboxes"));
+    }
+    let removed = previous.iter().any(|a| !addresses.iter().any(|b| a.eq_ignore_ascii_case(b)));
+    if b.contains_key("mailboxes") || b.contains_key("mailbox") {
+        let known = crate::connectors::service::employee_mailboxes(&app.contract);
+        for a in &addresses {
+            if !previous.iter().chain(&known).any(|k| k.eq_ignore_ascii_case(a)) {
+                let field = if b.contains_key("mailboxes") { "mailboxes" } else { "mailbox" };
+                return Err(field_err("unknown_mailbox", "Choose a mailbox configured for reading in this app", field));
+            }
+        }
+    }
+    let mailboxes = mailbox.as_ref().map(|_| json!(addresses).to_string());
     let send_from = match b.get("send_from") {
         None => get("send_from"),
         Some(Value::Null) => None,
@@ -735,20 +772,20 @@ fn save_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -
     let enabled = b.get("enabled").and_then(Value::as_bool).or_else(|| old.as_ref().and_then(|o| o["enabled"].as_bool())).unwrap_or(true);
     if old.is_none() {
         users::create_bot(db, name).map_err(|e| field_err("invalid_user", e, "name"))?;
-        db.execute(&format!("INSERT INTO _agents ({AGENT_COLS},created_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"),
+        db.execute(&format!("INSERT INTO _agents ({AGENT_COLS},created_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"),
             params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
-                max_steps, monthly_tokens, monthly_budget, enabled as i64, now(), effort, display_name, mailbox, send_from, actor.name]).map_err(dberr)?;
+                max_steps, monthly_tokens, monthly_budget, enabled as i64, now(), effort, display_name, mailbox, send_from, mailboxes, actor.name]).map_err(dberr)?;
     } else {
         db.execute("UPDATE _agents SET title=?2, manager=?3, provider=?4, model=?5, instructions=?6, must_ask=?7, tools=?8, skills=?9, max_steps=?10, monthly_tokens=?11, monthly_budget=?12, enabled=?13, effort=?14,
             display_name=CASE WHEN CAST(?16 AS BIGINT)=1 THEN ?15 ELSE display_name END,
-            mailbox=?17, send_from=?18 WHERE name=?1",
+            mailbox=?17, send_from=?18, mailboxes=?19 WHERE name=?1",
             params![name, title, manager, p["name"].as_str(), model, instructions, must_ask, tools.as_ref().map(|t| json!(t).to_string()), json!(skills).to_string(),
                 max_steps, monthly_tokens, monthly_budget, enabled as i64, effort, display_name, b.contains_key("display_name") as i64,
-                mailbox, send_from]).map_err(dberr)?;
+                mailbox, send_from, mailboxes]).map_err(dberr)?;
     }
     if let Some(value) = b.get("email") {
         email::save(app, name, value, mailbox.as_deref(), send_from.as_deref())?;
-    } else if b.contains_key("mailbox") || b.contains_key("send_from") {
+    } else if b.contains_key("mailbox") || b.contains_key("mailboxes") || b.contains_key("send_from") {
         if let Some(settings) = email::account(db, name, false)?.and_then(|a| a.settings) {
             email::check_receive_mailbox(&settings, mailbox.as_deref())?;
             if b.contains_key("send_from") {
@@ -757,12 +794,12 @@ fn save_employee(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -
         }
     }
     let sender_changed = old.as_ref().and_then(|o| o["send_from"].as_str()) != send_from.as_deref();
-    if b.contains_key("email") || b.contains_key("mailbox") || sender_changed || !enabled {
+    if b.contains_key("email") || removed || sender_changed || !enabled {
         email::cancel_waiting_mail(db, name)?;
     }
     users::set_roles(db, name, &roles).map_err(|e| err(422, "cannot_change", e))?;
     crate::audit_checked(db, "_agent", name, &format!("{} (manager {manager}, roles [{}], mailbox {}, send_from {}, enabled {enabled})",
-        if old.is_some() { "update" } else { "create" }, roles.join(", "), mailbox.as_deref().unwrap_or_default(), send_from.as_deref().unwrap_or_default()))?;
+        if old.is_some() { "update" } else { "create" }, roles.join(", "), addresses.join(", "), send_from.as_deref().unwrap_or_default()))?;
     Ok(())
 }
 
@@ -795,7 +832,7 @@ fn bot_actor_with(name: &str, roles: &[String]) -> Actor {
 
 /// The employee as it acts: its own roles, never more than use scope.
 pub fn bot_actor(db: &Connection, name: &str) -> Option<Actor> {
-    let (mailbox, send_from) = db.query_row("SELECT mailbox, send_from FROM _agents WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    let (mailbox, send_from) = db.query_row("SELECT mailbox, send_from, mailboxes FROM _agents WHERE name = ?1", params![name], |r| Ok((read_mailboxes(r.get(0)?, r.get(2)?), r.get(1)?))).ok()?;
     Some(Actor { mailbox, send_from, ..bot_actor_with(name, &users::roles_of(db, name)) })
 }
 
