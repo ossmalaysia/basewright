@@ -930,8 +930,8 @@ negated equality does not pin currency. Never add different currencies together.
 **Access:** the runner reads exclusively through the ordinary list pipeline, with
 row access and computed-field checks. A view is withheld (404 and absent from
 `list_views` and the served contract) if its entity cannot be read or its `where`,
-groups, date or filters reveal a hidden field. Hidden sum measures have
-`hidden: true` in result metadata and no row values; their definitions are removed
+groups, date or filters reveal a hidden field. A hidden measure has only its name
+and `hidden: true` in result metadata and no row values. Its definition is removed
 from the served contract. Sorting by a hidden measure with a limit withholds the
 view; this includes the default limit. `/api/v1/meta` and MCP `describe_app` never
 show a withheld view's definition.
@@ -942,7 +942,7 @@ runs it. MCP offers read-only `list_views` and
 `run_view {name, from?, to?, filters?: {}, group?: {}}` to signed-in users (`use`
 scope). The result includes `name`, `label`, `description`, `on`, `where`,
 `date: {field, from, to}` (or null), `filters_applied`, `timezone`, UTC `as_of`,
-`group_by`, `measures: [{name, of, hidden?}]`, `rows`, `records`, `groups_total`,
+`group_by`, `measures: [{name, of} | {name, hidden: true}]`, `rows`, `records`, `groups_total`,
 and `truncated`. More than 20,000 readable records after caller date/exact filters,
 before `where`, returns 422 `too_many_records`: narrow with `from`/`to`.
 

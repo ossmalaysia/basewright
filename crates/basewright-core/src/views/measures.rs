@@ -255,16 +255,15 @@ pub(super) fn meta(v: &Value, measures: &[Measure], hidden: &BTreeSet<String>) -
         .iter()
         .map(|m| {
             let mut item = json!({"name":m.name});
-            let withheld = hidden.contains(&m.name);
-            if !typed || !withheld {
-                item["of"] = v["measures"][&m.name].clone();
+            if hidden.contains(&m.name) {
+                item["hidden"] = json!(true);
+                return item;
             }
-            if !withheld && v.get("compare").is_some() && m.kind() == "percent" {
+            item["of"] = v["measures"][&m.name].clone();
+            if v.get("compare").is_some() && m.kind() == "percent" {
                 item["change"] = json!("points");
             }
-            if withheld {
-                item["hidden"] = json!(true);
-            } else if typed {
+            if typed {
                 item["type"] = json!(m.kind());
                 if m.kind() == "money" {
                     if let Some((key, value)) = &m.currency {

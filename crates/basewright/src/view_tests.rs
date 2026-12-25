@@ -787,6 +787,11 @@ fn view_case_expectations_and_validation() {
     let mut case = json!({"name":"view totals", "given":{"Deal":[{"id":"d1","owner":"a","value":10},{"id":"d2","owner":"b","value":20}]},"when":{"view":{"name":"totals","as":{"user":"a","roles":["own"]}}},"expect":{"view":{"rows":[{"deals":1,"doubled":"20.0"}],"records":1}}});
     let r = basewright_core::cases::run(&c, &case);
     assert_eq!(r["passed"], true, "{r}");
+    let mut restricted = c.clone();
+    restricted["views"]["totals"]["measures"]["extra"] = json!("sum(secret)");
+    let result = basewright_core::cases::run(&restricted, &case);
+    assert!(!result.to_string().contains("secret"), "{result}");
+    assert_eq!(result["passed"], true, "{result}");
     case["expect"]["view"]["rows"][0]["deals"] = json!(2);
     let r = basewright_core::cases::run(&c, &case);
     assert_eq!(r["passed"], false, "{r}");

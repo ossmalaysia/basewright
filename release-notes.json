@@ -4,7 +4,8 @@
     "summary": "Catch contract mistakes before approval.",
     "changes": [
       "`basewright validate` and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.",
-      "The warehouse template shows the last movement again. It used to be blank every time."
+      "The warehouse template shows the last movement again. It used to be blank every time.",
+      "Summaries now hide the formula for any total you cannot see, so it cannot reveal a private field name."
     ]
   },
   "releases": [

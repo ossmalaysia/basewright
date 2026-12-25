@@ -60,7 +60,8 @@ views:
 ```
 
 A view that uses none of the new settings must give byte-for-byte the same result as
-today, apart from the raised record limit.
+today, apart from the raised record limit and the omission of `of` on hidden measures.
+The definition can name a field the caller cannot read.
 
 ## 1. Date buckets
 Add `week(f)`, `quarter(f)` and `year(f)` beside `month(f)` and `day(f)`, for the same

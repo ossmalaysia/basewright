@@ -571,16 +571,8 @@ fn view_measure_legacy_and_currency() {
             json!([{"name":"n","of":"count()"},{"name":"s","of":"sum(cost)"}])
         );
         let partial = who("a", &["partial"]);
-        for (groups, expected) in [
-            (
-                json!([]),
-                json!({"name":"s","of":"sum(cost)","hidden":true}),
-            ),
-            (
-                json!(["year(created_at)"]),
-                json!({"name":"s","hidden":true}),
-            ),
-        ] {
+        for groups in [json!([]), json!(["year(created_at)"])] {
+            let expected = json!({"name":"s","hidden":true});
             c["views"]["summary"] =
                 json!({"on":"Deal","measures":spec["measures"],"group_by":groups});
             let out = views::run(&db, &c, &partial, "summary", &json!({})).unwrap();
@@ -612,5 +604,69 @@ fn view_measure_legacy_and_currency() {
         assert!(!views::list(&c, &actor)
             .iter()
             .any(|v| v["name"] == "prices"));
+    });
+}
+
+#[test]
+fn view_hidden_definitions() {
+    each(|db, mut c| {
+        let measures = json!({"n":"count()","s":"sum(private_flag)","t":"sum(cost)"});
+        c["views"] = json!({"summary":{"on":"Deal","measures":measures}});
+        let mut app = basewright_core::App {
+            db,
+            contract: c,
+            contract_path: String::new(),
+            throttle: basewright_core::users::Throttle::default(),
+            files: None,
+        };
+        let actor = who("a", &["partial"]);
+        let clean = |answer: &Value| {
+            assert!(!answer.to_string().contains("private_flag"), "{answer}");
+        };
+        let list = json!(views::list(&app.contract, &actor));
+        clean(&list);
+        assert_eq!(list[0]["measures"][1], json!({"name":"s","hidden":true}));
+        let run = views::run(&app.db, &app.contract, &actor, "summary", &json!({})).unwrap();
+        clean(&run);
+        assert!(!run.to_string().contains("cost"));
+        for path in ["/api/v1/views", "/api/v1/views/summary"] {
+            let (status, answer) = basewright_core::handle(
+                &app.db, &app.contract, &actor, "GET", path, "",
+            ).unwrap();
+            assert_eq!(status, 200);
+            clean(&answer);
+            if path.ends_with("/summary") {
+                assert!(!answer.to_string().contains("cost"));
+            }
+        }
+        let (_, meta) = basewright_core::route(&mut app, &actor, "GET", "/api/v1/meta", "").unwrap();
+        clean(&meta);
+        for (name, args) in [
+            ("list_views", json!({})),
+            ("run_view", json!({"name":"summary"})),
+            ("describe_app", json!({})),
+        ] {
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":args}});
+            let answer = basewright_core::mcp::handle(&mut app, &actor, &request).unwrap();
+            assert_ne!(answer["result"]["isError"], true, "{answer}");
+            clean(&answer);
+            if name == "run_view" {
+                assert!(!answer.to_string().contains("cost"));
+            }
+        }
+        let mut spec = json!({"entity":"Deal","group_by":[],"measures":measures});
+        let err = views::summarize(&app.db, &app.contract, &actor, &spec).unwrap_err();
+        assert_eq!(err, refusal("private_flag"));
+        spec["measures"]["s"] = json!("sum(absent)");
+        let missing = views::summarize(&app.db, &app.contract, &actor, &spec).unwrap_err();
+        assert_eq!(
+            json!(err).to_string().replace("private_flag", "FIELD"),
+            json!(missing).to_string().replace("absent", "FIELD")
+        );
+        spec["measures"].as_object_mut().unwrap().remove("s");
+        let summary = views::summarize(&app.db, &app.contract, &actor, &spec).unwrap();
+        assert_eq!(summary["measures"][1], json!({"name":"t","hidden":true}));
+        assert!(!summary.to_string().contains("cost"));
     });
 }
