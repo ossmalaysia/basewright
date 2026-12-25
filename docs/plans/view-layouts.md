@@ -162,6 +162,11 @@ the range are known; otherwise the result says `compare: null`.
   For a percent measure, `_change` is the difference in points even when the earlier
   value is zero, and the metadata says so. For other measures, divide the difference
   by the absolute earlier value and multiply by 100. A zero divisor gives null.
+- When comparison stops at today, `_compared` gives the figure used for each
+  visible measure whose rounded value through today differs from the full figure.
+  Include null when the shorter range has no value. Omit the key when nothing
+  differs or the range is complete. This applies to rows, including `_other`, and
+  all totals, using the combined records for each figure.
 - Rows are matched by group value. A group that is a bucket of the `date` field is
   matched by position from the start of its own range instead, so December this year
   sits beside December last year.
@@ -197,20 +202,34 @@ the entries other than those.
 - `order: {entry: [values]}` lists values in the order to show them. Unlisted values
   follow, sorted. On an enum field the declared order is the default. `order` also
   works on a table view.
-- Default order without `sort`: buckets and ordered entries in their own order,
-  anything else by the first measure this person can see, largest first.
+- A line always runs in date order; `sort` can order its series or a bar's
+  buckets.
+- Each group that `sort` leaves out keeps its default order: buckets and ordered
+  entries in their own order, anything else by the first measure this person can
+  see, largest first.
 - `line`, and `bar` on a bucket, include every bucket between the ends of the range
-  (or the first and last with data), so a quiet month reads as zero. At most 400.
+  (or the first and last with data), so a quiet month reads as zero.
+  More than 400 buckets gives 422 `too_many_buckets`.
 - `limit` counts axis values: default 12 for `bar`, 6 for `donut`, 100 rows for
   `pivot`; buckets are never cut by it. What is cut from a bar or donut is added up in
-  one last row per currency (and series) with `_other: true`, null for the axis value,
-  and `_groups` for how many were joined. More than 8 series are joined the same way.
+  one last row per currency (and series) with `_other: true` and null for the axis
+  value. Series beyond the first 8 are joined the same way.
+  `_other_by` gives the counts joined per dimension in each currency, and
+  `_groups` gives the axis count if joined, otherwise the series count.
+- A pivot orders each level within its parent by that level's order or totals.
+  Its `limit` counts row combinations and defaults to 100, with up to 1,000 allowed.
   A pivot has at most 50 columns (422 `too_many_columns` beyond).
 - Add totals the client cannot work out itself: `totals` (one row per currency) for
   every layout except the plain table; for `pivot` also `row_totals` and
   `column_totals`. They cover all matching records, including rows that were cut. An
   average, lowest, highest, ratio or percent is worked out from the records, never by
   adding up rows.
+- `currency_fields` names the currency groups, with currencies shown by record
+  count, largest first. Each row and total gives its record count in `_records`.
+  A donut gives each slice's percentage by measure in `_share`, and a two-group
+  bar gives `axis_totals` for its displayed positions.
+- When comparison stops at today, `date.compared_to` gives the last current day
+  used, including on a table.
 - `rows` keep today's flat shape for every layout, so drill-down and existing clients
   work unchanged. `_other` rows cannot be drilled into.
 - A chart or number whose shown measures are all hidden from a person is withheld.

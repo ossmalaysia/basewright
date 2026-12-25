@@ -67,7 +67,7 @@ impl Bucket {
         (aligned <= end).then(|| self.value(aligned))
     }
 
-    fn value(self, day: i64) -> String {
+    pub(super) fn value(self, day: i64) -> String {
         let (y, m, _) = civil_from_days(day);
         match self {
             Day => date(day),

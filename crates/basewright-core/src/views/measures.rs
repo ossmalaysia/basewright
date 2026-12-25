@@ -153,9 +153,13 @@ impl Measure {
                     return Err("different currencies: group by the currency field or use an equality filter on it".into());
                 }
                 if matches!(self.op, Op::Sum) {
-                    return Err(format!("adds up {f} in different currencies: add {currency} to group_by"));
+                    return Err(format!(
+                        "adds up {f} in different currencies: add {currency} to group_by"
+                    ));
                 }
-                return Err(format!("compares {f} in different currencies: add {currency} to group_by"));
+                return Err(format!(
+                    "compares {f} in different currencies: add {currency} to group_by"
+                ));
             }
         }
         Ok(())
@@ -168,7 +172,17 @@ impl Measure {
         }
     }
 
-    fn kind(&self) -> &'static str {
+    pub(super) fn stackable(&self) -> bool {
+        matches!(self.op, Op::Count | Op::Sum)
+    }
+
+    pub(super) fn currency_field(&self) -> Option<&str> {
+        self.currency
+            .as_ref()
+            .and_then(|(k, f)| (*k == "currency_field").then_some(f.as_str()))
+    }
+
+    pub(super) fn kind(&self) -> &'static str {
         match self.op {
             Op::Count => "count",
             Op::Divide { percent: true, .. } => "percent",
@@ -311,6 +325,16 @@ impl Total {
         self.count += 1;
     }
 
+    fn merge(&mut self, other: &Self, m: &Measure) {
+        self.count += other.count;
+        self.empty += other.empty;
+        self.cents = self.cents.saturating_add(other.cents);
+        self.sum += other.sum;
+        if cmp(&other.extreme, &self.extreme, matches!(m.op, Op::Max)).is_lt() {
+            self.extreme = other.extreme.clone();
+        }
+    }
+
     fn raw(&self, m: &Measure) -> Option<f64> {
         match m.op {
             Op::Count => Some(self.count as f64),
@@ -333,6 +357,7 @@ impl Group {
         Self {
             row,
             totals: vec![Total::default(); width],
+            records: 0,
             through_today: None,
             previous: None,
         }
@@ -353,6 +378,7 @@ impl Group {
                 }
             }
         };
+        self.records += 1;
         add(&mut self.totals);
         // A future-only group compares as empty through today.
         if let Some(included) = through_today {
@@ -365,6 +391,31 @@ impl Group {
         }
     }
 
+    pub(super) fn merge(&mut self, other: &Self, measures: &[Measure]) {
+        let merge = |dest: &mut [Total], src: &[Total]| {
+            for ((a, b), m) in dest.iter_mut().zip(src).zip(measures) {
+                a.merge(b, m);
+            }
+        };
+        self.records += other.records;
+        merge(&mut self.totals, &other.totals);
+        for (dest, src) in [
+            (&mut self.previous, &other.previous),
+            (&mut self.through_today, &other.through_today),
+        ] {
+            if let Some(values) = src {
+                merge(
+                    dest.get_or_insert_with(|| vec![Total::default(); measures.len()]),
+                    values,
+                );
+            }
+        }
+    }
+
+    pub(super) fn figure(&self, i: usize, measures: &[Measure]) -> Value {
+        measures[i].value(i, &self.totals, measures)
+    }
+
     pub(super) fn finish(
         mut self,
         measures: &[Measure],
@@ -373,6 +424,7 @@ impl Group {
     ) -> Value {
         let mut values = Map::new();
         let mut changes = Map::new();
+        let mut compared = Map::new();
         if compare {
             self.previous
                 .get_or_insert_with(|| vec![Total::default(); measures.len()]);
@@ -388,6 +440,9 @@ impl Group {
                     .through_today
                     .as_ref()
                     .map(|totals| m.value(i, totals, measures));
+                if let Some(value) = partial.as_ref().filter(|x| **x != current) {
+                    compared.insert(m.name.clone(), value.clone());
+                }
                 changes.insert(
                     m.name.clone(),
                     m.change(partial.as_ref().unwrap_or(&current), &earlier),
@@ -396,6 +451,9 @@ impl Group {
             }
             self.row[&m.name] = current;
             self.row[format!("{}_empty", m.name)] = json!(self.totals[i].empty);
+        }
+        if !compared.is_empty() {
+            self.row["_compared"] = Value::Object(compared);
         }
         if compare {
             self.row["_previous"] = Value::Object(values);

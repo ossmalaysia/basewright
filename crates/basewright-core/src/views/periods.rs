@@ -269,8 +269,11 @@ impl<'a> Comparison<'a> {
     ) {
         current.hidden.extend(earlier.hidden);
         for mut group in earlier.rows.into_values() {
-            // Unpaired positions still count toward the scan limits and access checks.
+            // Margins still include days beyond the end of a shorter month.
             if !self.align(groups, &mut group.row) {
+                let mut unmatched = Group::new(group.row, width);
+                unmatched.previous = Some(group.totals);
+                current.unmatched.push(unmatched);
                 continue;
             }
             let keys: Vec<_> = groups.iter().map(|g| &group.row[*g]).collect();
@@ -284,18 +287,20 @@ impl<'a> Comparison<'a> {
     }
 
     fn align(&self, groups: &[&str], row: &mut Value) -> bool {
+        let mut paired = true;
         for &g in groups {
             if let Some((kind, f)) = buckets::parse(g) {
                 if f == self.field {
                     let Some(label) = row[g].as_str().and_then(|s| {
                         kind.align(s, self.previous.0, self.current.0, self.current.1)
                     }) else {
-                        return false;
+                        paired = false;
+                        continue;
                     };
                     row[g] = json!(label);
                 }
             }
         }
-        true
+        paired
     }
 }

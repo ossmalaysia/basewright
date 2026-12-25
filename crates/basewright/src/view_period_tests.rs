@@ -122,10 +122,13 @@ fn view_period_ranges() {
         ] {
             clock(today);
             let out = run(&db, &c, json!({"period":name}));
-            assert_eq!(
-                out["date"],
-                json!({"field":"due","period":name,"from":from,"to":to})
-            );
+            let mut expected = json!({"field":"due","period":name,"from":from,"to":to});
+            if from <= today && today < to {
+                expected["compared_to"] = json!(today);
+            } else {
+                assert!(out["date"].get("compared_to").is_none());
+            }
+            assert_eq!(out["date"], expected);
         }
     });
 }
@@ -351,7 +354,7 @@ fn view_period_figures() {
         );
         assert_eq!(
             out["date"],
-            json!({"field":"due","period":"this_month","from":"2026-12-01","to":"2026-12-31"})
+            json!({"field":"due","period":"this_month","from":"2026-12-01","to":"2026-12-31","compared_to":"2026-12-25"})
         );
         let row = &out["rows"][0];
         assert_eq!(row["total"], 100.0);
@@ -364,6 +367,9 @@ fn view_period_figures() {
             .unwrap()
             .iter()
             .any(|m| m["name"] == "rate" && m["change"] == "points"));
+        let open = run(&db, &c, json!({"from":"2026-12-01"}));
+        assert_eq!(open["compare"], Value::Null);
+        assert!(open["date"].get("compared_to").is_none());
         c["views"]["deals"]
             .as_object_mut()
             .unwrap()
@@ -376,6 +382,7 @@ fn view_period_figures() {
         assert_eq!(main, plain["rows"][0]);
         assert_eq!(plain["records"], out["records"]);
         assert!(plain.get("compare").is_none());
+        assert!(plain["date"].get("compared_to").is_none());
     });
 }
 
