@@ -1,12 +1,12 @@
 # Dashboard and chart screens (approved 2026-12-26)
 
 The screens for the view layouts in [view-layouts.md](view-layouts.md). The owner
-approved the look on 2026-12-26. Open
-[view-screens-mockup.html](view-screens-mockup.html) in a browser: it is the
-reference for layout, spacing and behaviour in light, dark, desktop and phone. Its
-code is throwaway. Build with the `ui.*` helpers, tokens and patterns of
-`ui/index.html`, following `docs/ui.md`: one file, no framework, no library, nothing
-fetched.
+approved the look on 2026-12-26. These pictures are the reference for layout and
+spacing: [dashboard](view-screens/dashboard.png), [dark](view-screens/dashboard-dark.png),
+[phone](view-screens/dashboard-phone.png) and
+[chart types](view-screens/chart-types.png). The yellow strip at the top is not part of
+the design. Build with the `ui.*` helpers, tokens and patterns of `ui/index.html`,
+following `docs/ui.md`: one file, no framework, no library, nothing fetched.
 
 The engine works out every figure, total, comparison, "other" row and order. The screen
 only draws them. If a number is missing from the result, fix the engine rather than
