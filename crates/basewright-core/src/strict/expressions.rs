@@ -37,7 +37,7 @@ impl Scan<'_> {
         if head == "user" && p.len() == 2 {
             return match p[1].as_str() {
                 "name" | "via" | "mailbox" | "send_from" => Text,
-                "roles" => List(Box::new(Text)),
+                "roles" | "mailboxes" => List(Box::new(Text)),
                 _ => Unknown,
             };
         }

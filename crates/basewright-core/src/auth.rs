@@ -55,10 +55,47 @@ impl Via {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(try_from = "serde_json::Value")]
+pub struct Mailboxes(Vec<String>);
+
+impl Mailboxes {
+    pub fn new(addresses: Vec<String>) -> Option<Self> {
+        (!addresses.is_empty()).then_some(Self(addresses))
+    }
+
+    pub fn first(&self) -> &str { &self.0[0] }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+
+    pub fn contains(&self, address: &str) -> bool {
+        self.iter().any(|a| a.eq_ignore_ascii_case(address))
+    }
+}
+
+impl TryFrom<serde_json::Value> for Mailboxes {
+    type Error = &'static str;
+
+    fn try_from(value: serde_json::Value) -> Result<Self, Self::Error> {
+        if let serde_json::Value::String(address) = value {
+            return Ok(Self(vec![address]));
+        }
+        serde_json::from_value(value).ok().and_then(Self::new).ok_or("Expected one or more mailboxes")
+    }
+}
+
+impl serde::Serialize for Mailboxes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0.len() == 1 { serializer.serialize_str(self.first()) } else { self.0.serialize(serializer) }
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Actor {
-    /// The digital employee's assigned read mailbox, when set.
-    pub mailbox: Option<String>,
+    /// The digital employee's assigned read mailboxes, when set.
+    pub mailbox: Option<Mailboxes>,
     /// The digital employee's configured sending address, when set.
     pub send_from: Option<String>,
     pub via: Via,
@@ -167,4 +204,26 @@ pub(crate) fn bearer_actor(db: &Connection, bearer: &str) -> Option<Actor> {
 
 pub(crate) fn dev_actor() -> Actor {
     Actor { mailbox: None, send_from: None, via: Via::Api, client: None, owner: None, key: false, name: "dev".into(), scope: Scope::Owner, roles: vec![], all_data: true }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn saved_actor_mailboxes() {
+        assert!(Mailboxes::new(vec![]).is_none());
+        let mut saved = json!(dev_actor());
+        for value in [json!("a@example.test"), json!(["a@example.test", "b@example.test"])] {
+            saved["mailbox"] = value;
+            let actor: Actor = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(actor.mailbox.as_ref().unwrap().first(), "a@example.test");
+            assert_eq!(json!(actor), saved);
+        }
+        for value in [json!([]), json!({}), json!(["a@example.test", 42])] {
+            saved["mailbox"] = value;
+            assert!(serde_json::from_value::<Actor>(saved.clone()).is_err());
+        }
+    }
 }

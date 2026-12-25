@@ -97,7 +97,7 @@ pub(super) fn send_submitted_employee_draft(
             Ok((message, _)) => message,
             Err(reason) => return wait(&reason),
         };
-        if let Some(reason) = automatic_hold(app, &actor, account.mailbox.as_deref(), policy, &preview, &msg, now, None)? {
+        if let Some(reason) = automatic_hold(app, &actor, account.mailbox.as_ref(), policy, &preview, &msg, now, None)? {
             return wait(reason);
         }
         // Submission already went through the employee's write permissions.
@@ -154,7 +154,7 @@ pub(super) fn send_submitted_employee_draft(
 fn automatic_hold(
     app: &App,
     actor: &Actor,
-    read_mailbox: Option<&str>,
+    read_mailbox: Option<&crate::auth::Mailboxes>,
     policy: &email::Settings,
     draft: &Draft<'_>,
     message: &Message,
@@ -253,7 +253,7 @@ pub(super) fn send_attempt(
         if let Some(reason) = email::inbound_review_reason(&app.db, &authored, Some(&row.id))? {
             return fail(reason.into());
         }
-        if let Some(error) = automatic_hold(app, &reader, account.mailbox.as_deref(), policy, &draft, &message, now, Some(&row.id))? {
+        if let Some(error) = automatic_hold(app, &reader, account.mailbox.as_ref(), policy, &draft, &message, now, Some(&row.id))? {
             return fail(error.into());
         }
     }
@@ -395,7 +395,7 @@ fn financial(text: &str, draft: bool) -> bool {
 fn permitted(
     app: &App,
     reader: &Actor,
-    read_mailbox: Option<&str>,
+    read_mailbox: Option<&crate::auth::Mailboxes>,
     settings: &email::Settings,
     draft: &Draft<'_>,
     message: &Message,
@@ -422,12 +422,12 @@ fn permitted(
     let db = &app.db;
     let matching = |facts: &Map<String, Value>| {
         facts.get("direction").and_then(Value::as_str) == Some("IN")
-            && (email::addressed_to(facts, send_from) || read_mailbox.is_some_and(|mailbox| email::addressed_to(facts, mailbox)))
+            && (email::addressed_to(facts, send_from) || read_mailbox.is_some_and(|m| m.iter().any(|a| email::addressed_to(facts, a))))
             && facts
                 .get("from")
                 .and_then(Value::as_str)
                 .is_some_and(|a| connectors::mailbox_address(a) && !a.eq_ignore_ascii_case(send_from)
-                    && !read_mailbox.is_some_and(|mailbox| a.eq_ignore_ascii_case(mailbox)))
+                    && !read_mailbox.is_some_and(|m| m.contains(a)))
     };
     let mut stmt = db
         .prepare(
