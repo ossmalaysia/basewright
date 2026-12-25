@@ -13,6 +13,8 @@ mod list_tests;
 mod view_tests;
 #[cfg(test)]
 mod view_scan_tests;
+#[cfg(test)]
+mod view_measure_tests;
 #[cfg(test)] mod calendar_tests;
 #[cfg(test)]
 mod related_tests;

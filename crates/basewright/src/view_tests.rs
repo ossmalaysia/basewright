@@ -99,7 +99,7 @@ fn view_validation_errors() {
         ("group_by", json!(["month(status)"]), "group_by"),
         ("group_by", json!(["day(customer.name)"]), "group_by"),
         ("measures", json!({}), "at least one"),
-        ("measures", json!({"x":"avg(value)"}), "count()"),
+        ("measures", json!({"x":"median(value)"}), "count()"),
         ("measures", json!({"x":"sum(status)"}), "count()"),
         ("measures", json!({"x":"sum(customer.value)"}), "own field"),
         ("measures", json!({"Bad":"count()"}), "measure `Bad`"),
@@ -649,7 +649,7 @@ fn view_summarize_ops_validation_and_currency() {
         ("where", json!("true")),
         ("limit", json!(0)),
         ("sort", json!("unknown")),
-        ("measures", json!({"n":"avg(value)"})),
+        ("measures", json!({"n":"median(value)"})),
         ("group_by", json!(["month(status)"])),
     ] {
         let mut invalid = base.clone();

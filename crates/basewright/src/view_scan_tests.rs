@@ -39,6 +39,21 @@ views:
     where: "owner != 'c'"
     group_by: [customer]
     measures: {n: "count()", total: "sum(amount)", extra: "sum(secret)"}
+  detail:
+    on: Deal
+    date: due
+    filters: [owner, stage]
+    where: "owner != 'c'"
+    group_by: ["week(due)", "quarter(due)", "year(due)", customer.owner]
+    measures:
+      n: "count()"
+      active: "count(stage == 'open')"
+      volume: "sum(amount, stage == 'open')"
+      mean: "avg(amount)"
+      lo: "min(amount)"
+      hi: "max(amount)"
+      per: "ratio(volume, n)"
+      share: "percent(active, n)"
   months:
     on: Deal
     group_by: ["month(due)"]
@@ -152,6 +167,60 @@ fn compare((db, mut c): (Db, Value)) {
                 .find(|m| m["name"] == "total")
                 .unwrap();
             assert_eq!(total["hidden"] == true, hidden);
+            let mut detail = BTreeMap::new();
+            for (&id, items) in &groups {
+                let owner = match id {
+                    "x" | "y" => Some("a"),
+                    "z" if actor.all_data => Some("b"),
+                    _ => None,
+                };
+                for &item in items {
+                    let day: usize = item["due"].as_str().unwrap()[8..].parse().unwrap();
+                    let week = format!("2026-W{:02}", (day + 2) / 7 + 1);
+                    detail
+                        .entry((week, owner))
+                        .or_insert_with(Vec::new)
+                        .push(item);
+                }
+            }
+            let result = views::run(&db, &c, &actor, "detail", &args).unwrap();
+            assert_eq!(result["groups_total"], detail.len());
+            for row in result["rows"].as_array().unwrap() {
+                let key = (
+                    row["week(due)"].as_str().unwrap().to_owned(),
+                    row["customer.owner"].as_str(),
+                );
+                let entries = &detail[&key];
+                assert_eq!(row["quarter(due)"], "2026-Q1");
+                assert_eq!(row["year(due)"], "2026");
+                assert_eq!(row["n"], entries.len());
+                if hidden {
+                    assert!(row.get("active").is_none());
+                    assert!(row.get("share").is_none());
+                    continue;
+                }
+                let values: Vec<_> = entries
+                    .iter()
+                    .filter_map(|r| r["amount"].as_u64())
+                    .collect();
+                let open: Vec<_> = entries.iter().filter(|r| r["stage"] == "open").collect();
+                let amounts: Vec<_> = open.iter().filter_map(|r| r["amount"].as_u64()).collect();
+                let sum = amounts.iter().sum::<u64>() as f64;
+                let count = entries.len() as f64;
+                assert_eq!(row["active"], open.len());
+                assert_eq!(row["volume"], sum);
+                assert_eq!(row["volume_empty"], open.len() - amounts.len());
+                assert_eq!(row["mean_empty"], entries.len() - values.len());
+                assert_eq!(row["lo"], json!(values.iter().min()));
+                assert_eq!(row["hi"], json!(values.iter().max()));
+                let mean = values.iter().sum::<u64>() as f64 / values.len() as f64;
+                assert_eq!(row["mean"], json!((mean * 10000.0).round() / 10000.0));
+                assert_eq!(row["per"], (sum / count * 10000.0).round() / 10000.0);
+                assert_eq!(
+                    row["share"],
+                    (open.len() as f64 / count * 100.0 * 100.0).round() / 100.0
+                );
+            }
             let mut expected = vec![];
             for (id, items) in groups {
                 let mut row = json!({"customer":id,"n":items.len(),"n_empty":0});

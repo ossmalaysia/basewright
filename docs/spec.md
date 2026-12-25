@@ -1046,18 +1046,22 @@ exist and be unreadable.
 
 **Ad-hoc summaries:** MCP `summarize` and `POST /api/v1/summarize` (use scope)
 accept `{entity, filters: [{field, op, value}], group_by: [...], measures:
-{name: "count()" | "sum(f)"}, sort?, limit?}`. Filters are optional; an empty
+{name: "count()" | "sum(f)" | "avg(f)" | "min(f)" | "max(f)" | "ratio(a, b)" |
+"percent(a, b)"}, sort?, limit?}`. Filters are optional; an empty
 `group_by` returns totals. Operators: `eq`, `in` (1–50 scalars), `from`, `to`,
 and `is_null` (value `true`). No caller expression text or `where` is accepted.
 The same validation, access, cents, `_empty`, timezone, cap, labels, sorting
 and truncation rules as named views apply. Hidden and unknown fields both
 return 400 `unknown_filter` / "not a field"; an unreadable entity returns 404.
-Summing money with a currency field requires that field in `group_by` or an
+Measuring money with a currency field requires that field in `group_by` or an
 `eq` filter on it. List filter rules apply: `in` works on text, enums, refs,
 users and email, and values must be non-empty and contain no commas; ranges
 work on dates, datetimes and numbers.
 
-Every summary row includes `list_filter`, a URL-encoded list query string
+Groups accept own non-file fields and `day`, `week`, `month`, `quarter` or `year`
+of an own date or datetime. One stored ref can lead to a stored non-file field,
+such as `customer.region`. With a linked group every row has `list_filter: null`.
+Otherwise each row includes `list_filter`, a URL-encoded list query string
 combining the spec's filters and the group's values. `month(f)` becomes
 `f.from=YYYY-MM-01&f.to=<last day>`; `day(f)` uses that day for both bounds;
 null uses `f=`. Pass it to the entity's list endpoint to see the records

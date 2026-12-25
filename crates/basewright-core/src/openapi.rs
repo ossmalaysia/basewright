@@ -192,7 +192,7 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
         }));
     }
     let obj = json!({"type": "object"});
-    paths.insert("/api/v1/summarize".into(), json!({"post": {"operationId":"summarize", "tags":["views"], "description":"Ad-hoc summary of readable records (use scope). Prefer a named view. Never mix currencies; report _empty. Each row includes list_filter. Summaries read up to 1,000,000 records and form up to 50,000 groups.", "requestBody":{"required":true,"content":{"application/json":{"schema":crate::views::summarize_schema()}}}, "responses":{"200":ok_json(obj.clone()),"400":err.clone(),"404":err.clone(),"422":err.clone()}}}));
+    paths.insert("/api/v1/summarize".into(), json!({"post": {"operationId":"summarize", "tags":["views"], "description":"Ad-hoc summary of readable records (use scope). Prefer a named view. Never mix currencies; report _empty. Group by own fields, day/month/week/quarter/year of a date or datetime, or one ref to a stored non-file field. Use count(), sum(f), avg(f), min(f), max(f), ratio(a, b) or percent(a, b). Linked groups have list_filter null. Summaries read up to 1,000,000 records and form up to 50,000 groups.", "requestBody":{"required":true,"content":{"application/json":{"schema":crate::views::summarize_schema()}}}, "responses":{"200":ok_json(obj.clone()),"400":err.clone(),"404":err.clone(),"422":err.clone()}}}));
     paths.insert("/api/v1/exports".into(), json!({"get": {
         "operationId":"listExports", "tags":["exports"], "description":"List available named exports and their accepted exact filters.",
         "responses":{"200":ok_json(json!({"type":"object","properties":{"items":{"type":"array","items":obj.clone()}}}))}
