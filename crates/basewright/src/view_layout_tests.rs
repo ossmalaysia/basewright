@@ -424,9 +424,9 @@ fn view_layout_currencies_series_and_order() {
             json!({"layout":"donut","group_by":["stage"],"chart":{"show":"n"},"limit":1}),
         );
         let out = run(db, c, json!({}));
-        assert_eq!(out["rows"][0]["stage"], "new");
-        assert_eq!(out["rows"][0]["_share"]["n"], 25.0);
-        assert_eq!(out["rows"][1]["_share"]["n"], 75.0);
+        assert_eq!(out["rows"][0]["stage"], "won");
+        assert_eq!(out["rows"][0]["_share"]["n"], 37.5);
+        assert_eq!(out["rows"][1]["_share"]["n"], 62.5);
         configure(
             c,
             json!({"group_by":["stage"],"chart":{"order":{"stage":["lost"]}}}),
@@ -962,8 +962,8 @@ fn view_layout_sort_one_dimension() {
             json!({"layout":"bar","group_by":["stage","area"],"sort":"-area","limit":1,"chart":{"show":"total"}}),
         );
         let out = run(db, c, json!({}));
-        assert_eq!(out["rows"][0]["stage"], "new");
-        assert_eq!(out["rows"][0]["area"], "d");
+        assert_eq!(out["rows"][0]["stage"], "won");
+        assert_eq!(out["rows"][0]["area"], "b");
         configure(
             c,
             json!({"layout":"bar","group_by":["stage","area"],"sort":"stage","measures":{"total":"sum(amount)"},"chart":{"show":"total"}}),
@@ -1212,5 +1212,119 @@ fn view_layout_table_compared_to() {
                 !expected.is_null()
             );
         }
+    })
+}
+
+#[test]
+fn view_layout_choice_axis_limit() {
+    each(|db, c| {
+        c["entities"]["Deal"]["fields"]["stage"]["values"] = json!(["new", "lost", "won"]);
+        for layout in ["donut", "bar"] {
+            configure(
+                c,
+                json!({"layout":layout,"group_by":["stage"],"limit":2,"chart":{"show":"total"}}),
+            );
+            let out = run(db, c, json!({}));
+            let rows = &out["rows"];
+            assert_eq!(rows[0]["stage"], "lost");
+            assert_eq!(rows[1]["stage"], "won");
+            assert_eq!(rows[2]["_other"], true);
+            assert_eq!(rows[2]["total"], 10.0);
+            assert_eq!(rows[2]["_other_by"], json!({"stage":1}));
+            assert_eq!(out["totals"][0]["total"], 74.0);
+
+            let v = &mut c["views"]["deals"];
+            v["limit"] = json!(1);
+            v["chart"]["show"] = json!("n");
+            let tied = run(db, c, json!({}));
+            assert_eq!(tied["rows"][0]["stage"], "lost");
+
+            c["views"]["deals"]["chart"] = json!({"show":"total","order":{"stage":["new"]}});
+            assert_eq!(run(db, c, json!({}))["rows"][0]["stage"], "new");
+            c["views"]["deals"]["chart"] = json!({"show":"total"});
+            for (sort, first) in [("stage", "lost"), ("n", "new")] {
+                c["views"]["deals"]["sort"] = json!(sort);
+                assert_eq!(run(db, c, json!({}))["rows"][0]["stage"], first);
+            }
+        }
+        configure(
+            c,
+            json!({"layout":"bar","group_by":["stage","area"],"limit":1,"chart":{"show":"total"}}),
+        );
+        let out = run(db, c, json!({}));
+        assert_eq!(out["axis_totals"][0]["stage"], "won");
+        assert_eq!(out["axis_totals"][0]["total"], 46.0);
+        assert_eq!(out["axis_totals"][1]["_other"], true);
+        assert_eq!(out["axis_totals"][1]["total"], 28.0);
+    })
+}
+
+#[test]
+fn view_layout_choice_series_limit() {
+    each(|db, c| {
+        let stages = ["new", "lost", "c", "d", "e", "f", "g", "h", "i", "won"];
+        c["entities"]["Deal"]["fields"]["stage"]["values"] = json!(stages);
+        for (i, stage) in stages.iter().enumerate() {
+            let day = "2026-05-01";
+            let row = json!({"day":day,"stage":stage,"amount":([2,1,2,4,3,6,5,8,7,9][i])});
+            insert_raw(
+                db,
+                "Deal",
+                &format!("s{i}"),
+                Some(day),
+                Some(day),
+                &row.to_string(),
+            );
+        }
+        for layout in ["bar", "line"] {
+            configure(
+                c,
+                json!({"layout":layout,"group_by":["month(day)","stage"],"chart":{"show":"total"}}),
+            );
+            let out = run(db, c, json!({"from":"2026-05-01","to":"2026-05-31"}));
+            let rows = out["rows"].as_array().unwrap();
+            let kept: Vec<_> = rows.iter().map(|r| r["stage"].clone()).collect();
+            assert_eq!(
+                json!(kept),
+                json!(["new", "d", "e", "f", "g", "h", "i", "won", null])
+            );
+            assert_eq!(rows[8]["_other"], true);
+            assert_eq!(rows[8]["_groups"], 2);
+            assert_eq!(rows[8]["total"], 3.0);
+        }
+    })
+}
+
+#[test]
+fn view_layout_choice_visible_measure_and_currency() {
+    each(|db, c| {
+        configure(
+            c,
+            json!({"layout":"bar","group_by":["stage"],"limit":1,"chart":{"show":["private","total"]},
+                "measures":{"n":"count(stage == 'new')","private":"sum(secret, stage == 'lost')","total":"sum(amount)"}}),
+        );
+        let actor = who("a", &["limited"]);
+        let out = views::run(db, c, &actor, "deals", &json!({})).unwrap();
+        assert_eq!(out["chart"]["show"], json!(["total"]));
+        assert_eq!(out["rows"][0]["stage"], "won");
+        assert!(out["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r.get("private").is_none()));
+        assert_eq!(run(db, c, json!({}))["rows"][0]["stage"], "lost");
+
+        configure(
+            c,
+            json!({"layout":"donut","group_by":["code","stage"],"limit":1,
+                "measures":{"money":"sum(price)"},"chart":{"show":"money"}}),
+        );
+        let out = run(db, c, json!({}));
+        assert_eq!(out["rows"][0]["code"], "USD");
+        assert_eq!(out["rows"][0]["stage"], "won");
+        assert_eq!(out["rows"][1]["money"], 16.0);
+        assert_eq!(out["rows"][2]["code"], "EUR");
+        assert_eq!(out["rows"][2]["stage"], "new");
+        assert_eq!(out["rows"][3]["money"], 4.0);
     })
 }

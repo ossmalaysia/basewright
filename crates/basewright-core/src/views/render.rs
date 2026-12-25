@@ -55,11 +55,15 @@ impl Render<'_> {
         row
     }
 
-    fn compare_field(&self, f: &str, a: &Value, b: &Value) -> Option<Ordering> {
+    fn declared_values(&self, f: &str) -> Option<&Vec<Value>> {
         let e = &self.contract["entities"][self.view["on"].as_str()?];
-        let values = stored_path_field(self.contract, e, f)
+        stored_path_field(self.contract, e, f)
             .filter(|d| d["type"] == "enum")
-            .and_then(|d| d["values"].as_array());
+            .and_then(|d| d["values"].as_array())
+    }
+
+    fn compare_field(&self, f: &str, a: &Value, b: &Value) -> Option<Ordering> {
+        let values = self.declared_values(f);
         if let Some(order) = self.chart.order.get(f).or(values) {
             let pos = |v: &Value| order.iter().position(|x| x == v).unwrap_or(order.len());
             return Some(pos(a).cmp(&pos(b)).then_with(|| cmp(a, b, false)));
@@ -110,18 +114,33 @@ impl Render<'_> {
         self.compare_rows(fields, a, b, score)
     }
 
-    fn rank(&self, groups: &[Group], fields: &[&str]) -> Vec<String> {
+    fn choice_measure(&self, field: &str) -> Option<usize> {
+        if self.chart.order.contains_key(field) || self.declared_values(field).is_none() {
+            return None;
+        }
+        if let Some(sort) = self.view["sort"].as_str() {
+            let name = sort.trim_start_matches('-');
+            if name == field || self.measures.iter().any(|m| m.name == name) {
+                return None;
+            }
+        }
+        let shown = self.chart.shown(self.hidden);
+        let first = *shown.first()?;
+        self.measures.iter().position(|m| m.name == first)
+    }
+
+    fn rank(&self, groups: &[Group], fields: &[&str], max: usize) -> Vec<String> {
         // Each pivot level uses the totals of its own prefix, within its parent.
         let mut parents = BTreeMap::new();
         for depth in 1..fields.len() {
             parents = self
-                .rank_level(groups, &fields[..depth], &parents)
+                .rank_level(groups, &fields[..depth], &parents, usize::MAX)
                 .into_iter()
                 .enumerate()
                 .map(|(i, k)| (k, i))
                 .collect();
         }
-        self.rank_level(groups, fields, &parents)
+        self.rank_level(groups, fields, &parents, max)
     }
 
     fn rank_level(
@@ -129,6 +148,7 @@ impl Render<'_> {
         groups: &[Group],
         fields: &[&str],
         parents: &BTreeMap<String, usize>,
+        max: usize,
     ) -> Vec<String> {
         let (field, prefix) = fields.split_last().unwrap();
         let chronological = self.chart.layout == Line && *field == self.chart.entries[0];
@@ -136,7 +156,12 @@ impl Render<'_> {
         for g in groups {
             self.add(&mut sums, project(&g.row, fields), g)
         }
-        let sort = self.sorter();
+        let choice = if sums.len() > max && self.chart.layout != Pivot {
+            self.choice_measure(field)
+        } else {
+            None
+        };
+        let sort = choice.map(|i| (i, true)).or_else(|| self.sorter());
         let mut ranked: Vec<_> = sums
             .into_values()
             .map(|g| {
@@ -157,9 +182,20 @@ impl Render<'_> {
                     return cmp(&a[*field], &b[*field], false);
                 }
                 let score = cmp(x, y, sort.is_some_and(|(_, desc)| desc));
-                self.compare_rows(&[*field], a, b, score)
+                let order = self.compare_rows(&[*field], a, b, score);
+                if choice.is_some() {
+                    score.then(order)
+                } else {
+                    order
+                }
             })
         });
+        if choice.is_some() {
+            // Only the kept values need to return to drawing order.
+            ranked[..max].sort_by(|(_, a, _), (_, b, _)| {
+                self.compare_rows(&[*field], a, b, Ordering::Equal)
+            });
+        }
         ranked
             .into_iter()
             .map(|(_, row, _)| key(&row, fields))
@@ -305,17 +341,6 @@ impl Render<'_> {
             let (a, b) = entries.split_at(entries.len().min(1));
             (a.to_vec(), b.to_vec())
         };
-        // Rank each dimension across all its cells before applying either limit.
-        let mut axes = if axis.is_empty() {
-            vec!["[]".into()]
-        } else {
-            self.rank(&groups, &axis)
-        };
-        let series_keys = if series.is_empty() {
-            vec!["[]".into()]
-        } else {
-            self.rank(&groups, &series)
-        };
         let bucket = axis.first().and_then(|g| buckets::parse(g));
         let layout = self.chart.layout;
         let limit = self.view["limit"].as_u64().map(|n| n as usize);
@@ -325,6 +350,18 @@ impl Render<'_> {
             Donut if bucket.is_none() => limit.unwrap_or(6),
             _ => usize::MAX,
         };
+        let series_max = if layout == Pivot { 50 } else { 8 };
+        // Rank each dimension across all its cells before applying either limit.
+        let mut axes = if axis.is_empty() {
+            vec!["[]".into()]
+        } else {
+            self.rank(&groups, &axis, max)
+        };
+        let series_keys = if series.is_empty() {
+            vec!["[]".into()]
+        } else {
+            self.rank(&groups, &series, series_max)
+        };
         if layout == Pivot && series_keys.len() > 50 {
             return Err((
                 422,
@@ -333,7 +370,6 @@ impl Render<'_> {
                 None,
             ));
         }
-        let series_max = if layout == Pivot { 50 } else { 8 };
         let cut = axes.len() > max;
         let folded = series_keys.len() > series_max;
         if cut || folded {
@@ -386,7 +422,7 @@ impl Render<'_> {
         if matches!(layout, Line | Bar) {
             if let Some((kind, field)) = bucket {
                 self.fill(&mut groups, axis[0], kind, field, &currency)?;
-                axes = self.rank(&groups, &axis);
+                axes = self.rank(&groups, &axis, max);
             }
         }
         let positions = |names: Vec<String>| {

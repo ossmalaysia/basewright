@@ -213,7 +213,11 @@ the entries other than those.
 - `limit` counts axis values: default 12 for `bar`, 6 for `donut`, 100 rows for
   `pivot`; buckets are never cut by it. What is cut from a bar or donut is added up in
   one last row per currency (and series) with `_other: true` and null for the axis
-  value. Series beyond the first 8 are joined the same way.
+  value. Series beyond the first 8 are joined the same way. When a bar or donut axis
+  or a bar or line series follows a choice field’s declared order, keep the largest
+  values of the first shown measure the caller can see in each currency, with null
+  last. Break ties and draw the kept values in declared order. An explicit `order`
+  for that entry or a `sort` by that entry or a measure decides what to keep instead.
   `_other_by` gives the counts joined per dimension in each currency, and
   `_groups` gives the axis count if joined, otherwise the series count.
 - A pivot orders each level within its parent by that level's order or totals.
