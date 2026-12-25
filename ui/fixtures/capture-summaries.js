@@ -36,7 +36,7 @@ globalThis.captureSummaries = async (page) => {
     if (p === '/auth/state') return json(route,{dev:true});
     if (p === '/whoami') return json(route,{actor:'Reader',scope:'use',roles:[]});
     if (p === '/meta') return json(route,meta);
-    if (p === '/views') return json(route,{items:views});
+    if (p === '/views') return json(route,{items:[...views,{name:'board',layout:'dashboard',tiles:[{view:'pipeline'}]}]});
     if (p.startsWith('/views/')) {
       const v = views.find(v => v.name === p.split('/').pop());
       if (!v) return json(route,{error:{message:'Unknown view'}},404);
@@ -83,6 +83,7 @@ globalThis.captureSummaries = async (page) => {
         if (new URL(page.url()).hash!=='#/Summaries'+period.hash) log.push(state+' saved preset hash');
         if (!await page.getByText('5 – 11 Dec 2026. Applies to Won by month, Unpaid by customer. The others cover all time.',{exact:true}).isVisible()) log.push(state+' date hint');
       }
+      if (calls.some(u=>u.pathname==='/api/v1/views/board')) log.push(state+' opened dashboard on Summaries');
       for (const v of views) if (!calls.some(u=>u.pathname==='/api/v1/views/'+v.name)) log.push(state+' missing view: '+v.name);
       if (name==='drill') {
         await page.locator('#main tbody a, #main .sum-list a').first().click();

@@ -142,34 +142,40 @@ pub fn check(contract: &Value, case: &Value) -> Vec<String> {
                     if let Err(e) = crate::views::periods::requested(v, args) {
                         errs.push(format!("{at}.view: {}",e.2));
                     }
-                    if calendar {
-                        if let Err(e) = crate::views::calendar_bounds(args) {
+                    if v["layout"] == "dashboard" {
+                        if let Err(e) = crate::views::dashboard::arguments(v, args) {
                             errs.push(format!("{at}.view: {}", e.2));
                         }
-                    }
-                    for (k, value) in args {
-                        match k.as_str() {
-                            "offset" if calendar => {
-                                if let Err(e) = crate::views::calendar_offset(value) {
-                                    errs.push(format!("{at}.view: {}", e.2));
-                                }
+                    } else {
+                        if calendar {
+                            if let Err(e) = crate::views::calendar_bounds(args) {
+                                errs.push(format!("{at}.view: {}", e.2));
                             }
-                            "period" if body.get("period").is_some() => {}
-                            "from" | "to" if calendar => {}
-                            "from" | "to" => {
-                                if let Some(f) = v["date"].as_str() {
-                                    if !value.is_string() || crate::listing::prepare_filter(&contract["entities"][v["on"].as_str().unwrap_or("")], &format!("{f}.{k}"), text(value), crate::timezone_offset(contract).unwrap_or(0)).is_err() {
-                                        errs.push(format!("{at}.view: {k} must be a date or datetime"));
+                        }
+                        for (k, value) in args {
+                            match k.as_str() {
+                                "offset" if calendar => {
+                                    if let Err(e) = crate::views::calendar_offset(value) {
+                                        errs.push(format!("{at}.view: {}", e.2));
                                     }
-                                } else { errs.push(format!("{at}.view: this view has no date field")); }
-                            }
-                            "group" if calendar => errs.push(format!("{at}.view: group is not allowed for a calendar")),
-                            "group" => {
-                                let groups: Vec<&str> = v["group_by"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                                if value.as_object().is_none_or(|o| o.len() != groups.len() || o.keys().any(|k| !groups.contains(&k.as_str())) || o.values().any(|x| x.is_array() || x.is_object())) { errs.push(format!("{at}.view: group must name exactly the group_by entries with scalar values")); }
-                            }
-                            _ => {
-                                if !v["filters"].as_array().is_some_and(|fs| fs.contains(&json!(k))) || value.is_array() || value.is_object() { errs.push(format!("{at}.view: unknown or invalid filter `{k}`")); }
+                                }
+                                "period" if body.get("period").is_some() => {}
+                                "from" | "to" if calendar => {}
+                                "from" | "to" => {
+                                    if let Some(f) = v["date"].as_str() {
+                                        if !value.is_string() || crate::listing::prepare_filter(&contract["entities"][v["on"].as_str().unwrap_or("")], &format!("{f}.{k}"), text(value), crate::timezone_offset(contract).unwrap_or(0)).is_err() {
+                                            errs.push(format!("{at}.view: {k} must be a date or datetime"));
+                                        }
+                                    } else { errs.push(format!("{at}.view: this view has no date field")); }
+                                }
+                                "group" if calendar => errs.push(format!("{at}.view: group is not allowed for a calendar")),
+                                "group" => {
+                                    let groups: Vec<&str> = v["group_by"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                                    if value.as_object().is_none_or(|o| o.len() != groups.len() || o.keys().any(|k| !groups.contains(&k.as_str())) || o.values().any(|x| x.is_array() || x.is_object())) { errs.push(format!("{at}.view: group must name exactly the group_by entries with scalar values")); }
+                                }
+                                _ => {
+                                    if !v["filters"].as_array().is_some_and(|fs| fs.contains(&json!(k))) || value.is_array() || value.is_object() { errs.push(format!("{at}.view: unknown or invalid filter `{k}`")); }
+                                }
                             }
                         }
                     }
@@ -250,10 +256,14 @@ pub(crate) fn check_expect(contract: &Value, exp: &Map<String, Value>, ids: &[St
             "refused" if !v.is_string() => errs.push("expect.refused: the code of the refusal, e.g. forbidden".into()),
             "notified" | "failed_runs" if !(v.is_array() || v.is_string()) => errs.push(format!("expect.{}: a list of names", k)),
             "view" => {
-                if v.as_object().is_none_or(|o| o.keys().any(|k| !["rows", "records"].contains(&k.as_str())))
+                if v.get("tiles").is_some() && (v.get("rows").is_some() || v.get("records").is_some()) {
+                    errs.push("expect.view: tiles cannot be combined with rows or records".into());
+                }
+                if v.as_object().is_none_or(|o| o.keys().any(|k| !["rows", "records", "tiles"].contains(&k.as_str())))
+                    || v.get("tiles").is_some_and(|x| x.as_array().is_none_or(|a| a.iter().any(|n| !n.is_string())))
                     || v.get("rows").is_some_and(|r| r.as_array().is_none_or(|a| a.iter().any(|x| !x.is_object())))
                     || v.get("records").is_some_and(|r| !r.is_u64()) {
-                    errs.push("expect.view: { rows: [field maps], records: number }".into());
+                    errs.push("expect.view: { rows: [field maps], records: number } or { tiles: [view names] }".into());
                 }
             }
             "read" => {
@@ -573,6 +583,7 @@ impl<'a> Case<'a> {
         if kind == "view" {
             self.last_view = None;
             let name = body["name"].as_str().unwrap_or("");
+            // A dashboard has no single connector that can act for every tile.
             let ent = contract["views"][name]["on"].as_str().unwrap_or("");
             let who = self.actor(body.get("as").or(self.case.get("as")), ent).map_err(bad)?;
             let args = self.real(&crate::views::action_args(body)?);
@@ -685,6 +696,16 @@ impl<'a> Case<'a> {
         if let Some(want) = exp.get("view") {
             match &self.last_view {
                 None => out.push("expect.view: no successful view action to compare".into()),
+                Some(got) if want.get("tiles").is_some() && got["layout"] != "dashboard" => {
+                    out.push("expect.view.tiles needs a dashboard".into());
+                }
+                Some(got) if got["layout"] == "dashboard" && want.get("tiles").is_none() => {
+                    out.push("expect.view for a dashboard needs tiles".into());
+                }
+                Some(got) if got["layout"] == "dashboard" => {
+                    let names: Vec<_> = got["tiles"].as_array().into_iter().flatten().map(|t| &t["view"]).collect();
+                    compare_view(&json!({"tiles":names}), &self.real(want), "view", &mut out);
+                }
                 Some(got) => compare_view(got, &self.real(want), "view", &mut out),
             }
         }

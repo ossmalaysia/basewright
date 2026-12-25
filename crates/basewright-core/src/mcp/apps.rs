@@ -429,7 +429,7 @@ pub(super) fn result(app: &App, actor: &Actor, name: &str, args: &Value, data: V
                 }
             }
         }
-        if name == "run_view" && data["records"].is_array() {
+        if name == "run_view" && data["layout"] != "dashboard" && data["records"].is_array() {
             if let Some(view) = args["name"].as_str() {
                 meta["entity"] = app.contract["views"][view]["on"].clone();
             }
@@ -473,6 +473,16 @@ mod tests {
             check("resources/read", json!({"uri":"file:///private"})),
             "MCP other"
         );
+    }
+
+    #[test]
+    fn mcp_dashboard_card_handles_rows_and_refusals() {
+        let input = json!({"tool":"run_view","arguments":{"name":"board","period":"today"}});
+        let (_, args) = card_request(&input).unwrap();
+        assert_eq!(args["period"], "today");
+        assert!(HTML.contains("data.layout === 'dashboard'"));
+        assert!(HTML.contains("for (const tile of data.tiles)"));
+        assert!(HTML.contains("tile.error.message"));
     }
 
     #[test]

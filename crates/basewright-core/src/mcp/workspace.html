@@ -535,6 +535,27 @@ function items() {
 function report() {
   const {name,data,args,meta} = screen;
   const area = el('div','scroller');
+  if (data.layout === 'dashboard') {
+    heading(data.label,'');
+    for (const tile of data.tiles) {
+      area.append(el('h3','',tile.label));
+      if (tile.error) {
+        area.append(el('p','note',tile.error.message));
+        continue;
+      }
+      const result = tile.result;
+      const measures = result.measures.filter(m=>!m.hidden);
+      for (const item of result.rows) {
+        const label = result.group_by.map(k=>item._other_by?.[k]?'Other':format(item[k+'_label'] ?? item[k])).join(' · ');
+        const metrics = measures.map(m=>human(m.name)+' '+format(item[m.name],m,item));
+        row(area,label || 'Total',metrics.join(' · '));
+      }
+      if (!result.rows.length) area.append(el('p','note','Nothing to show.'));
+    }
+    view.append(area);
+    footer('Dashboard');
+    return;
+  }
   if (Array.isArray(data.records)) {
     heading('Matching records',data.records.length);
     for (const id of data.records) row(area,id,'',meta.entity && (()=>openRecord(meta.entity,id)));
@@ -558,11 +579,11 @@ function report() {
           r.colour && el('span','pill',format(r.colour)));
         continue;
       }
-      const label = groups.map(g=>format(r[g+'_label'] ?? r[g])).join(' · ') || 'Total';
+      const label = groups.map(g=>r._other_by?.[g]?'Other':format(r[g+'_label'] ?? r[g])).join(' · ') || 'Total';
       const metrics = measures.map(m=>human(m.name)+' '+format(r[m.name],meta.measures?.[m.name],r)+
         (r[m.name+'_empty'] ? ' ('+r[m.name+'_empty']+' empty)' : ''));
       const group = Object.fromEntries(groups.map(g=>[g,r[g]]));
-      const go = name === 'run_view' ? ()=>navigate(name,{...args,group}) : null;
+      const go = name === 'run_view' && !r._other ? ()=>navigate(name,{...args,group}) : null;
       const body = row(area,label,metrics.join(' · '),go);
       if (count && groups.length) {
         const fill = el('span');

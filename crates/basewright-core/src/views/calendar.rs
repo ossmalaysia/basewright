@@ -15,8 +15,11 @@ pub(super) fn check_calendar(c: &Value, e: &Value, v: &Value, error: &mut impl F
         return;
     };
     for k in obj.keys() {
-        if !["date", "end", "lane", "colour_by", "label"].contains(&k.as_str()) {
-            error(format!("calendar: unknown key `{k}`"));
+        if !crate::strict::setting_names("calendar").any(|name| name == k) {
+            error(format!(
+                "calendar: unknown key `{k}`. {}",
+                crate::strict::setting_hint("calendar", k)
+            ));
         }
     }
     for k in ["date", "end"] {

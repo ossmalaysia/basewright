@@ -90,6 +90,16 @@ fn apply(meta: &mut Value, labels: &Labels) {
         .flatten()
     {
         set(view, &format!("view.{name}"), "label");
+        for tile in view
+            .get_mut("tiles")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(target) = tile["view"].as_str() {
+                set(tile, &format!("view.{name}.tile.{target}"), "label");
+            }
+        }
     }
     let mut enums = json!({});
     for (entity, def) in meta["entities"].as_object_mut().into_iter().flatten() {
@@ -167,5 +177,15 @@ mod tests {
         assert_eq!(m["menu"][0]["items"][0]["title"], "员工");
         assert_eq!(m["enum_labels"], json!({"Active":"在职"}));
         assert!(!m.to_string().contains("hr_note"));
+    }
+
+    #[test]
+    fn i18n_dashboard_labels_follow_visible_tiles_by_view_name() {
+        let mut meta = json!({"views":{"board":{"layout":"dashboard","tiles":[{"view":"deals"}]}}});
+        apply(&mut meta, &serde_json::from_value(json!({"view.board":"Board","view.board.tile.deals":"Deals","view.board.tile.private":"Hidden"})).unwrap());
+        assert_eq!(
+            meta["views"]["board"]["tiles"],
+            json!([{"view":"deals","label":"Deals"}])
+        );
     }
 }

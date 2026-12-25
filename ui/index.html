@@ -1350,8 +1350,8 @@ const ui={
    if(!rs.length){const td=ui.el('td','table-empty',empty||ui.empty({title:'No records yet'}));td.colSpan=columns.length;body.append(ui.el('tr','table-row',td));return}
    for(const r of rs){
     const row=ui.el('tr','table-row'),href=onRowHref?onRowHref(r):null;
-    columns.forEach((c,i)=>{const content=cell(r,c),td=content?.tagName==='TD'?content:ui.el('td','',content);td.dataset.l=c.title;if(c.num)td.classList.add('num');if(onRowHref)for(const a of td.querySelectorAll('a'))a.tabIndex=-1;if(i===0&&onRowHref){const link=ui.link({href:onRowHref(r),label:'',quiet:true});row.dataset.focusItem=link.getAttribute('href');if(td.querySelector('a')){link.append(ui.icon('arrow-right'));link.setAttribute('aria-label',td.textContent||String(r.id));td.prepend(link)}else{link.append(...td.childNodes);if(!link.textContent)link.textContent=String(r.id);td.append(link)}}if(!td.title)td.title=td.textContent;row.append(td)});
-    if(onRowHref||onRowClick)row.onclick=e=>{if(!e.target.closest('a,button,input,select')){if(onRowClick)onRowClick(r);else row.querySelector('a').click()}};
+    columns.forEach((c,i)=>{const content=cell(r,c),td=content?.tagName==='TD'?content:ui.el('td','',content);td.dataset.l=c.title;if(c.num)td.classList.add('num');if(onRowHref)for(const a of td.querySelectorAll('a'))a.tabIndex=-1;if(i===0&&onRowHref){if(href!=null){const link=ui.link({href:onRowHref(r),label:'',quiet:true});row.dataset.focusItem=link.getAttribute('href');if(td.querySelector('a')){link.append(ui.icon('arrow-right'));link.setAttribute('aria-label',td.textContent||String(r.id));td.prepend(link)}else{link.append(...td.childNodes);if(!link.textContent)link.textContent=String(r.id);td.append(link)}}}if(!td.title)td.title=td.textContent;row.append(td)});
+    if(href!=null||onRowClick)row.onclick=e=>{if(!e.target.closest('a,button,input,select')){if(onRowClick)onRowClick(r);else row.querySelector('a').click()}};
     body.append(row);
     if(phoneCards){
      const {title,sub,chip,meta,actions}=phoneCard(r);
@@ -2966,6 +2966,8 @@ function calDateSpan(from,to){
  const start={day:'numeric'};if(from.slice(0,7)!==to.slice(0,7))start.month='short';if(from.slice(0,4)!==to.slice(0,4))start.year='numeric';
  return calFmt(from,start)+' – '+calFmt(to,{day:'numeric',month:'short',year:'numeric'})
 }
+function isSummaryView(v){return v.layout!=='calendar'&&v.layout!=='dashboard'}
+function sumOther(r,key){return r._other===true&&Object.hasOwn(r._other_by||{},key)}
 // calendar-helpers:end
 
 // One catalogue at startup. A view's canonical path also identifies it in the menu.
@@ -3180,6 +3182,7 @@ async function summariesPage(){
  const endpoint=(v,p)=>'/views/'+encodeURIComponent(v.name)+(p.size?'?'+p:'');
  const say=e=>ui.banner({tone:'danger',text:e.message});
  const drill=async(v,r,errors)=>{
+  if(r._other)return;
   errors.replaceChildren();const p=params(v);for(const g of v.group_by||[])p.set('group.'+g,JSON.stringify(r[g]??null));
   try{const data=await api('GET',endpoint(v,p));if(!active())return;
    if(!Array.isArray(data.records))throw new Error('This server cannot open records for an ungrouped summary.');
@@ -3219,29 +3222,29 @@ async function summariesPage(){
    snapshot=shownData;
    if(typeof embedded!=='undefined'&&embedded)chat.report(livePage,v,data,card);
    const groups=data.group_by||[],measures=(data.measures||[]).filter(m=>!m.hidden),rows=data.rows||[],first=measures[0];
-   const field=m=>fdef(v.on,/^sum\(([^)]+)\)$/.exec(m.of||'')?.[1]),currency=m=>{const f=field(m);return f?.type==='money'&&groups.includes(f.currency)?f.currency:null};
+   const field=m=>fdef(v.on,/^(?:sum|avg|min|max)\(([^,)]+)/.exec(m.of||'')?.[1]?.trim()),currency=m=>{if(m.currency_field)return m.currency_field;const f=field(m);return f?.type==='money'&&groups.includes(f.currency)?f.currency:null};
    // Partition even count bars by every grouped money currency before finding maxima.
-   const currencies=[...new Set(measures.map(currency).filter(Boolean))];if(groups.includes('currency')&&!currencies.includes('currency'))currencies.push('currency');
+   const currencies=[...new Set(data.currency_fields||measures.map(currency).filter(Boolean))];if(!data.currency_fields&&groups.includes('currency')&&!currencies.includes('currency'))currencies.push('currency');
    const key=r=>JSON.stringify(currencies.map(k=>r[k]??null)),maxima=new Map();
    // Bars follow the first money measure when there is one, else the first measure; they compare within one currency only.
    const lead=measures.find(currency)||first;
    for(const r of rows)maxima.set(key(r),Math.max(maxima.get(key(r))||0,Number(r[lead?.name])||0));
-   const words=s=>{s=String(s).replace(/_/g,' ');return s.charAt(0).toUpperCase()+s.slice(1)},colName=k=>{const b=/^(month|day)\(([^)]+)\)$/.exec(k);if(b)return words(fieldName(v.on,b[2]))+(b[1]==='month'?' (month)':' (day)');return words(fieldName(v.on,k))};
+   const words=s=>{s=String(s).replace(/_/g,' ');return s.charAt(0).toUpperCase()+s.slice(1)},colName=k=>{const b=/^(week|quarter|year|month|day)\(([^)]+)\)$/.exec(k);if(b)return words(fieldName(v.on,b[2]))+' ('+b[1]+')';return words(fieldName(v.on,k))};
    const none=k=>'No '+colName(k).toLowerCase();
    const columns=[...groups.map(key=>({key,title:colName(key)})),...measures.map(m=>({key:m.name,title:words(m.name),num:true}))];
    const cell=(r,c)=>{const value=r[c.key];if(groups.includes(c.key)){
-     if(value==null)return none(c.key);if(/^month\(/.test(c.key)){const [y,m]=String(value).split('-');return new Date(Number(y),Number(m)-1,1).toLocaleDateString(undefined,{month:'short',year:'numeric'})}
-     if(/^day\(/.test(c.key))return day(value);const f=fdef(v.on,c.key);if(f?.type==='ref')return r[c.key+'_label']||String(value);if(f?.type==='enum')return humanEnum(String(value));return fmt(c.key,value,v.on)}
+     if(sumOther(r,c.key))return uiText('Other');if(value==null)return none(c.key);if(/^month\(/.test(c.key)){const [y,m]=String(value).split('-');return new Date(Number(y),Number(m)-1,1).toLocaleDateString(undefined,{month:'short',year:'numeric'})}
+     if(/^day\(/.test(c.key))return day(value);const f=fdef(v.on,c.key);if(c.key.includes('.')||f?.type==='ref')return r[c.key+'_label']||String(value);if(f?.type==='enum')return humanEnum(String(value));return fmt(c.key,value,v.on)}
     const m=measures.find(m=>m.name===c.key);return m!==lead?text(r,m):ui.el('span','',[text(r,m),bar(r)])};
    // A sum whose every record lacks the field says so rather than showing 0.00 (known only when the view also counts).
-   const count=measures.find(m=>m.of==='count()'),blank=(r,m)=>m!==count&&!!count&&Number(r[m.name+'_empty'])>0&&Number(r[m.name+'_empty'])===Number(r[count.name]);
-   function text(r,m){const value=r[m.name],f=field(m),code=currency(m)?r[currency(m)]:f?.type==='money'&&/^[A-Z]{3}$/.test(f.currency||'')?f.currency:null;
-    if(blank(r,m))return'No '+m.name.replace(/_/g,' ');let s=value==null?'—':m.of==='count()'?Number(value).toLocaleString(undefined,{maximumFractionDigits:0}):f?.type==='money'?money(Number(value)):Number(value).toLocaleString();
-    if(f?.type==='money'&&code&&value!=null){try{s=new Intl.NumberFormat(undefined,{['style']:'currency',currency:code}).format(Object.is(value,-0)?0:value)}catch(e){s=String(code)+' '+money(Number(value))}}return s}
+   const count=measures.find(m=>m.of==='count()'),blank=(r,m)=>!data.layout&&m!==count&&!!count&&Number(r[m.name+'_empty'])>0&&Number(r[m.name+'_empty'])===Number(r[count.name]);
+   function text(r,m){const value=r[m.name],f=field(m),code=currency(m)?r[currency(m)]:m.currency||(f?.type==='money'&&/^[A-Z]{3}$/.test(f.currency||'')?f.currency:null);
+    if(r._records===0)return '—';if(blank(r,m))return'No '+m.name.replace(/_/g,' ');let s=value==null?'—':m.of==='count()'?Number(value).toLocaleString(undefined,{maximumFractionDigits:0}):f?.type==='money'?money(Number(value)):Number(value).toLocaleString();
+    if((m.type==='money'||f?.type==='money')&&code&&value!=null){try{s=new Intl.NumberFormat(undefined,{['style']:'currency',currency:code}).format(Object.is(value,-0)?0:value)}catch(e){s=String(code)+' '+money(Number(value))}}return s}
    // "14 deals", "1 deal", "Value MYR 312,940.00": a measure read on its own, under a row or in a heading.
    const named=measures.filter(m=>m!==count).length>1,line=(r,m)=>{if(m.of!=='count()')return blank(r,m)||!named?text(r,m):words(m.name)+' '+text(r,m);const n=Number(r[m.name]),w=m.name.replace(/_/g,' ');return text(r,m)+' '+(n===1&&/[^s]s$/.test(w)?w.slice(0,-1):w)};
    function bar(r){const b=ui.el('span','table-bar',[],{'aria-hidden':true}),max=maxima.get(key(r))||0;b.style.setProperty('--share',(max?Math.max(0,Number(r[lead.name])||0)/max*100:0)+'%');return b}
-   const open=r=>e=>{e.preventDefault();drill({...v,group_by:groups},r,errors)},itemKey=r=>JSON.stringify(groups.map(k=>r[k])),nothing=v.date?'Nothing in this period.':'Nothing to show yet.';let shown;
+   const open=r=>e=>{e.preventDefault();drill({...v,group_by:groups},r,errors)},itemKey=r=>JSON.stringify([r._other_by,...groups.map(k=>r[k])]),nothing=v.date?'Nothing in this period.':'Nothing to show yet.';let shown;
    // A phone says an empty view in one line rather than a tall empty state, so the next view stays in sight.
    if(isPhone()&&!rows.length)shown=ui.el('p','field-label',nothing);
    else if(isPhone()&&lead){
@@ -3250,15 +3253,16 @@ async function summariesPage(){
     const labels=groups.filter(g=>!currencies.includes(g)),parts=new Map();for(const r of rows){if(!parts.has(key(r)))parts.set(key(r),[]);parts.get(key(r)).push(r)}
     const cents=(rs,k)=>rs.reduce((n,r)=>n+Math.round((Number(r[k])||0)*100),0)/100;shown=ui.el('div','');
     const plain=rs=>!currencies.some(k=>rs[0][k]==null);
-    for(const rs of [...parts.values()].sort((a,b)=>plain(b)-plain(a))){
-     if(currencies.length||rs.length>1&&!data.truncated){const t={...rs[0]};for(const m of measures)for(const k of [m.name,m.name+'_empty'])t[k]=cents(rs,k);
+    for(const rs of data.totals?parts.values():[...parts.values()].sort((a,b)=>plain(b)-plain(a))){
+     if(currencies.length||rs.length>1&&!data.truncated){const t={...rs[0]};const total=data.totals?.find(x=>key(x)===key(t));
+      if(total)Object.assign(t,total);else for(const m of measures)for(const k of [m.name,m.name+'_empty'])t[k]=cents(rs,k);
       shown.append(ui.el('div','sum-head',[$('b',0,currencies.length?currencies.map(k=>rs[0][k]==null?none(k):String(rs[0][k])).join(' · '):'Total'),data.truncated?null:ui.el('span','',measures.map(m=>line(t,m)).join(' · '))]))}
      const list=ui.el('ul','list card-flush sum-list');
      for(const r of rs){const sub=measures.filter(m=>m!==lead).map(m=>line(r,m)),e=Number(r[lead.name+'_empty'])||0;if(e&&!blank(r,lead))sub.push(e+' without '+lead.name.replace(/_/g,' '));
-      const li=ui.listItem({title:labels.map(g=>cell(r,{key:g})).join(' · ')||'All records',subtitle:sub.join(' · '),amount:lead===count?line(r,lead):text(r,lead),href:location.hash,onClick:open(r)});
-      li.querySelector('.list-item-main').append(bar(r));list.append(ui.el('li','',li,{'data-focus-item':itemKey(r)}))}
+      const li=ui.listItem({title:labels.map(g=>cell(r,{key:g})).join(' · ')||'All records',subtitle:sub.join(' · '),amount:lead===count?line(r,lead):text(r,lead),href:r._other?null:location.hash,onClick:r._other?null:open(r)});
+      if(r._other)li.disabled=true;li.querySelector('.list-item-main').append(bar(r));list.append(ui.el('li','',li,{'data-focus-item':itemKey(r)}))}
      shown.append(list)}
-   }else{const table=ui.table({columns,rows,cell,cardsOnPhone:true,onRowHref:()=>location.hash,empty:ui.empty({title:nothing})});shown=table.el;
+   }else{const table=ui.table({columns,rows,cell,cardsOnPhone:true,onRowHref:r=>r._other?null:location.hash,empty:ui.empty({title:nothing})});shown=table.el;
     table.el.querySelectorAll('tbody tr').forEach((tr,i)=>{const a=tr.querySelector('a');if(a){tr.dataset.focusItem=itemKey(rows[i]);a.onclick=open(rows[i])}})}
    let note=data.records+' records · as of '+when(data.as_of);for(const m of measures){const empty=rows.reduce((n,r)=>n+(Number(r[m.name+'_empty'])||0),0);if(empty)note+=' · '+empty+' without '+m.name.replace(/_/g,' ')}
    if(data.truncated)note+=' · Showing '+rows.length+' of '+data.groups_total+' groups';content.replaceChildren(shown,ui.el('p','field-hint',note));
@@ -6916,7 +6920,7 @@ async function gallery(){side.replaceChildren(head('Basewright'),foot());if(!can
   if(!x.empty){const d=$('div');for(const n of x.entities)d.append(ui.chip({label:n}));body.append(d)}
   c.onclick=()=>ui.busy(c,async()=>{er.replaceChildren();try{await api('POST','/workspace',{template:x.id});await start()}catch(e){ui.formError(er).set(e.message)}});g.append(c)}
  main.replaceChildren(ui.pageHeader({title:'Start a workspace'}),ui.el('p','field-hint','Choose a template, or start from an empty workspace.'),g,er)}
-async function start(){try{const sr=await fetch(A+'/auth/state',{redirect:'manual'});if(sr.type==='opaqueredirect'&&gateSignIn())return;const st=await sr.json();screenTiming.session(st.signed_in===true);if(st.dev){}else if(!st.claimed)await setupAdmin(st.setup_code_required);else if(!st.signed_in)await signIn();me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner();applyDesign(meta.appearance?.design);if(meta.setup)return gallery();summaryViews=[];calendarViews=[];calZones.clear();try{const views=(await api('GET','/views')).items||[];if(language!=='en')for(const v of views)v.label=meta.views?.[v.name]?.label||v.label;summaryViews=views.filter(v=>!v.layout);calendarViews=views.filter(v=>v.layout==='calendar')}catch(e){}if(can('build'))try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){}await startLive();if(!liveSignedOut)poll();if(meta.app&&meta.app.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>el.content=meta.app.theme_color);const n=Object.keys(meta.entities);
+async function start(){try{const sr=await fetch(A+'/auth/state',{redirect:'manual'});if(sr.type==='opaqueredirect'&&gateSignIn())return;const st=await sr.json();screenTiming.session(st.signed_in===true);if(st.dev){}else if(!st.claimed)await setupAdmin(st.setup_code_required);else if(!st.signed_in)await signIn();me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner();applyDesign(meta.appearance?.design);if(meta.setup)return gallery();summaryViews=[];calendarViews=[];calZones.clear();try{const views=(await api('GET','/views')).items||[];if(language!=='en')for(const v of views)v.label=meta.views?.[v.name]?.label||v.label;summaryViews=views.filter(isSummaryView);calendarViews=views.filter(v=>v.layout==='calendar')}catch(e){}if(can('build'))try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){}await startLive();if(!liveSignedOut)poll();if(meta.app&&meta.app.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>el.content=meta.app.theme_color);const n=Object.keys(meta.entities);
  if(!n.length){cur=null;nav();main.replaceChildren($('h2',0,'Empty workspace'),$('p',{className:'mut'},'No entities yet. Open Contract to add them yourself, or connect an AI client (see Connect) and ask it to propose your app. Changes go live when you approve them.'));return}
  if(!liveSignedOut)route();seedInbox();inboxRefresh.wake()}catch(e){if(!navigator.onLine||e instanceof TypeError||/offline/.test(e.message)){ui.appBanner('off',offlineBanner);const b=$('button',{className:'p'},'Try again');b.onclick=()=>location.reload();main.replaceChildren($('h2',0,'You\u2019re offline'),$('p',{className:'mut'},'This app shows only what the server sends; nothing is kept on this device. Connect, then try again.'),b);return}main.textContent='Failed to load: '+e.message}}
 // Installable: the service worker keeps the shell, so the app opens and can say it is offline.

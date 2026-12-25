@@ -63,7 +63,6 @@ views:
       selected: "count(amount > 0)"
       total: "sum(amount, max(1, 2) == 2 && owner == 'a')"
       errors: "count(1 / 0 == 1)"
-      neither: "count(amount)"
       mean: "avg(amount)"
       low: "min(amount)"
       high: "max(amount)"
@@ -125,7 +124,9 @@ fn each(test: fn(Db, Value)) {
 
 #[test]
 fn view_measure_values() {
-    each(|db, c| {
+    each(|db, mut c| {
+        // Strict validation rejects this condition. Exercise the evaluator directly.
+        c["views"]["totals"]["measures"]["neither"] = json!("count(amount)");
         let out = views::run(&db, &c, &root(), "totals", &json!({})).unwrap();
         let row = &out["rows"][0];
         for (k, v) in [

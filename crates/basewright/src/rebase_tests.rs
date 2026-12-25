@@ -233,6 +233,146 @@ fn separate_changes(app: &mut App) {
     );
 }
 
+fn dashboard_proposal() -> String {
+    let mut yaml = CONTRACT
+        .replace(
+            "  Customer:\n",
+            "  Customer:\n    access: [{roles: [full, limited], allow: [read]}]\n",
+        )
+        .replace(
+            "  Product:\n",
+            "  Product:\n    access: [{roles: [full], allow: [read]}]\n",
+        );
+    yaml.push_str(
+        r#"roles:
+  full: {title: Full}
+  limited: {title: Limited}
+  blocked: {title: Blocked}
+views:
+  customers:
+    on: Customer
+    measures: {n: "count()"}
+  products:
+    on: Product
+    measures: {n: "count()"}
+  board:
+    layout: dashboard
+    tiles: [{view: customers}, {view: products}]
+"#,
+    );
+    yaml
+}
+
+fn check_change_reply(answer: &Value, admin: bool) {
+    let text = answer.to_string();
+    assert!(!text.contains("_dashboard_access"), "{answer}");
+    if !admin {
+        assert!(
+            !text.contains(" sees ") && !text.contains("2 tiles"),
+            "{answer}"
+        );
+    }
+}
+
+fn check_dashboard_report(answer: &Value, admin: bool) {
+    check_change_reply(answer, admin);
+    let report = &answer["report"];
+    let lines = report["changes"].as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["text"] == "Add dashboard board"),
+        "{report}"
+    );
+    for expected in [
+        "Role full sees the whole dashboard board",
+        "Role limited sees 1 of 2 tiles on dashboard board",
+        "Role blocked sees nothing of dashboard board (withheld)",
+    ] {
+        assert_eq!(
+            lines.iter().any(|line| line["text"] == expected),
+            admin,
+            "{report}"
+        );
+    }
+}
+
+fn change_tool(app: &mut App, actor: &Actor, name: &str, args: Value) -> Value {
+    let msg = json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":name,"arguments":args}
+    });
+    let reply = basewright_core::mcp::handle(app, actor, &msg).unwrap();
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    check_change_reply(&reply, actor.all_data);
+    serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+fn dashboard_reads(app: &mut App, change: &Value, status: &str, rebased: bool) {
+    for actor in [root(), builder()] {
+        let path = format!("changes/{}", id(change));
+        let get = send(app, &actor, "GET", &path, "").unwrap();
+        let tool = change_tool(app, &actor, "get_change", json!({"id":id(change)}));
+        let list = send(app, &actor, "GET", "changes?report=1", "").unwrap();
+        let tools = change_tool(app, &actor, "list_changes", json!({}));
+        check_change_reply(&list, actor.all_data);
+        check_change_reply(&tools, actor.all_data);
+        let find = |page: &Value| {
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == change["id"])
+                .unwrap()
+                .clone()
+        };
+        for item in [get, tool, find(&list), find(&tools)] {
+            assert_eq!(item["status"], status);
+            assert_eq!(item["report"].get("rebased").is_some(), rebased);
+            check_dashboard_report(&item, actor.all_data);
+        }
+    }
+}
+
+#[test]
+fn view_changes_dashboard_reports_stay_private_through_rebase_and_approval() {
+    for via_mcp in [false, true] {
+        for actor in [root(), builder()] {
+            for (db, contract) in [Some(open(CONTRACT)), crate::test_support::pg(CONTRACT)]
+                .into_iter()
+                .flatten()
+            {
+                let mut fixture = Fixture::with_db(db, contract);
+                let app = &mut fixture.app;
+                let live = propose(app, &left(), None);
+                let body = json!({"contract":dashboard_proposal(),"summary":"Add a dashboard"});
+                let proposed = if via_mcp {
+                    change_tool(app, &actor, "propose_change", body)
+                } else {
+                    send(app, &actor, "POST", "changes", &body.to_string()).unwrap()
+                };
+                check_dashboard_report(&proposed, actor.all_data);
+                dashboard_reads(app, &proposed, "proposed", false);
+                approve(app, &live, "").unwrap();
+                let rebased = update(app, &proposed);
+                check_dashboard_report(&rebased, false);
+                dashboard_reads(app, &rebased, "proposed", true);
+
+                // Approval requires owner scope. Report visibility still depends on all_data.
+                let approver = Actor {
+                    scope: Scope::Owner,
+                    ..actor.clone()
+                };
+                let path = format!("changes/{}/approve", id(&proposed));
+                let approval = json!({"base_version":rebased["base_version"]});
+                let applied = send(app, &approver, "POST", &path, &approval.to_string()).unwrap();
+                check_dashboard_report(&applied, approver.all_data);
+                dashboard_reads(app, &applied, "applied", true);
+            }
+        }
+    }
+}
+
 #[test]
 fn rebase_separate_changes_and_run_live_tests() {
     separate_changes(&mut Fixture::new().app);

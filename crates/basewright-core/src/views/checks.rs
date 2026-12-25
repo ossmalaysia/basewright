@@ -9,6 +9,12 @@ pub fn check(c: &Value) -> Vec<String> {
         return vec!["views: must be a map".into()];
     };
     for (name, v) in views {
+        if v["layout"] == "dashboard" {
+            dashboard::check(c, name, v, &mut |msg| {
+                errors.push(format!("views.{name}: {msg}"))
+            });
+            continue;
+        }
         match measures::parse(c, v, None) {
             Ok(parsed) => errors.extend(check_view(c, name, v, &BTreeSet::new(), &parsed, false)),
             Err(err) => errors.push(format!("views.{name}: {}", err.2)),
@@ -35,26 +41,11 @@ pub(super) fn check_view(
         return errors;
     };
     for k in obj.keys() {
-        if ![
-            "label",
-            "description",
-            "on",
-            "where",
-            "date",
-            "period",
-            "compare",
-            "filters",
-            "group_by",
-            "measures",
-            "sort",
-            "limit",
-            "layout",
-            "chart",
-            "calendar",
-        ]
-        .contains(&k.as_str())
-        {
-            error(format!("unknown key `{k}`"));
+        if !crate::strict::setting_names("view").any(|key| key == k) {
+            error(format!(
+                "unknown key `{k}`. {}",
+                crate::strict::setting_hint("view", k)
+            ));
         }
     }
     for k in ["label", "description", "where", "date", "sort"] {

@@ -6,6 +6,11 @@ pub(super) fn allowed(level: &str) -> (&'static str, &'static str) {
         // Ownership follows changes::parse_and_check and the public contract model.
         // The spec also documents format, layers and policies.
         // Contracts from before the rename used keelson as their version marker.
+        "view" => ("a view", "label description on where date period compare filters group_by measures sort limit layout chart calendar"),
+        "dashboard" => ("a dashboard", "label description layout period filters tiles"),
+        "tile" => ("a tile", "view label width period"),
+        "chart" => ("a chart", "show better stacked order columns"),
+        "calendar" => ("a calendar", "date end lane colour_by label"),
         "contract" => ("the contract", "keelson basewright app roles entities automations assets connectors exports forms guarantees menu_groups views webhooks settings format layers policies"),
         "app" => ("the app", "name title description version timezone theme_color labels currency currency_symbol"),
         "role" => ("a role", "title description inherits"),

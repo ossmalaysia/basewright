@@ -7,8 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 mod buckets;
 mod calendar;
 mod checks;
+pub(crate) mod dashboard;
 mod layout;
 mod measures;
+pub(crate) use measures::condition;
 pub(crate) mod periods;
 mod render;
 mod scan;
@@ -66,6 +68,7 @@ fn own(e: &Value, f: &str) -> bool {
 fn call<'a>(s: &'a str, fun: &str) -> Option<&'a str> {
     s.strip_prefix(fun)?.strip_prefix('(')?.strip_suffix(')')
 }
+
 fn group_field(s: &str) -> &str {
     buckets::parse(s).map_or_else(|| s.split_once('.').map_or(s, |(link, _)| link), |(_, f)| f)
 }
@@ -143,9 +146,16 @@ fn stored_path_field<'a>(c: &'a Value, e: &'a Value, path: &str) -> Option<&'a V
 
 /// Shared visibility decision for discovery, execution and the served contract.
 pub(crate) fn visible(c: &Value, actor: &Actor, v: &Value) -> Option<BTreeSet<String>> {
+    prepare(c, actor, v).map(|(_, _, hidden)| hidden)
+}
+
+type Prepared = (Vec<Measure>, Chart, BTreeSet<String>);
+
+fn prepare(c: &Value, actor: &Actor, v: &Value) -> Option<Prepared> {
     let parsed = measures::parse(c, v, None).ok()?;
     let chart = Chart::parse(c, v, &parsed).ok()?;
-    visible_with(c, actor, v, &parsed, &chart)
+    let hidden = visible_with(c, actor, v, &parsed, &chart)?;
+    Some((parsed, chart, hidden))
 }
 
 fn visible_with(
@@ -203,13 +213,14 @@ pub(crate) fn readable_calendar(c: &Value, actor: &Actor, v: &Value) -> Value {
 pub fn filter_contract(c: &Value, actor: &Actor, out: &mut Value) {
     if let Some(vs) = out.get_mut("views").and_then(Value::as_object_mut) {
         vs.retain(|_, v| {
-            let Ok(parsed) = measures::parse(c, v, None) else {
-                return false;
-            };
-            let Ok(chart) = Chart::parse(c, v, &parsed) else {
-                return false;
-            };
-            let Some(hidden) = visible_with(c, actor, v, &parsed, &chart) else {
+            if v["layout"] == "dashboard" {
+                let Some(filtered) = dashboard::visible(c, actor, v) else {
+                    return false;
+                };
+                *v = filtered;
+                return true;
+            }
+            let Some((_, chart, hidden)) = prepare(c, actor, v) else {
                 return false;
             };
             if chart.layout == Layout::Calendar {
@@ -226,9 +237,13 @@ pub fn filter_contract(c: &Value, actor: &Actor, out: &mut Value) {
 }
 pub fn list(c: &Value, actor: &Actor) -> Vec<Value> {
     c["views"].as_object().into_iter().flatten().filter_map(|(name, v)| {
-        let parsed = measures::parse(c, v, None).ok()?;
-        let chart = Chart::parse(c, v, &parsed).ok()?;
-        let hidden = visible_with(c, actor, v, &parsed, &chart)?;
+        if v["layout"] == "dashboard" {
+            let mut item = dashboard::visible(c, actor, v)?;
+            item["name"] = json!(name);
+            item["label"] = json!(v["label"].as_str().unwrap_or(name));
+            return Some(item);
+        }
+        let (parsed, chart, hidden) = prepare(c, actor, v)?;
         let mut item = json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"], "on": v["on"], "date": v["date"], "filters": strings(v,"filters"), "group_by": strings(v,"group_by"), "measures": measures::meta(v, &parsed, &hidden)});
         if chart.layout == Layout::Calendar {
             item["layout"] = json!("calendar");
@@ -341,6 +356,16 @@ fn cmp(a: &Value, b: &Value, desc: bool) -> std::cmp::Ordering {
     }
 }
 
+// Never include database text. It can contain stored values.
+fn read_error() -> ApiErr {
+    (
+        500,
+        "db_error",
+        "the view could not be read".to_string(),
+        None,
+    )
+}
+
 fn missing_view() -> ApiErr {
     (404, "not_found", "no such view".into(), None)
 }
@@ -353,9 +378,24 @@ pub fn run(
     args: &Value,
 ) -> Result<Value, ApiErr> {
     let v = c["views"].get(name).ok_or_else(missing_view)?;
-    let parsed = measures::parse(c, v, None).map_err(|_| missing_view())?;
-    let chart = Chart::parse(c, v, &parsed).map_err(|_| missing_view())?;
-    let hidden = visible_with(c, actor, v, &parsed, &chart).ok_or_else(missing_view)?;
+    if v["layout"] == "dashboard" {
+        let board = dashboard::visible(c, actor, v).ok_or_else(missing_view)?;
+        return dashboard::run(db, c, actor, name, board, args);
+    }
+    let prepared = prepare(c, actor, v).ok_or_else(missing_view)?;
+    run_prepared(db, c, actor, name, v, args, &prepared)
+}
+
+fn run_prepared(
+    db: &Connection,
+    c: &Value,
+    actor: &Actor,
+    name: &str,
+    v: &Value,
+    args: &Value,
+    prepared: &Prepared,
+) -> Result<Value, ApiErr> {
+    let (parsed, chart, hidden) = prepared;
     let args = args
         .as_object()
         .ok_or_else(|| bad("arguments must be an object"))?;
@@ -416,9 +456,9 @@ pub fn run(
         actor,
         name,
         v,
-        &hidden,
-        &parsed,
-        &chart,
+        hidden,
+        parsed,
+        chart,
         args,
         period,
         Value::Object(applied),

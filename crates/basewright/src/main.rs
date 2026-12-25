@@ -19,6 +19,8 @@ mod view_measure_tests;
 mod view_period_tests;
 #[cfg(test)]
 mod view_layout_tests;
+#[cfg(test)]
+mod view_dashboard_tests;
 #[cfg(test)] mod calendar_tests;
 #[cfg(test)]
 mod related_tests;

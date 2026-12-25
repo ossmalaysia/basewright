@@ -240,8 +240,7 @@ pub(super) fn execute(
             result["compare"] = comparison.as_ref().map(|span| span.info(&v["compare"])).unwrap_or_default();
         }
         Ok(result)
-    }).map_err(|_| (500, "db_error", "the view could not be read".to_string(), None))?
-    // no database text: it can contain stored data
+    }).map_err(|_| read_error())?
 }
 
 fn group_labels(

@@ -157,7 +157,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
       if(token!==generation)return;
       labs={};refs={};refMore={};people=null;calZones.clear();
       for(const v of views.items)v.label=meta.views?.[v.name]?.label||v.label;
-      summaryViews=views.items.filter(v=>!v.layout);
+      summaryViews=views.items.filter(isSummaryView);
       calendarViews=views.items.filter(v=>v.layout==='calendar');
       const h=typeof destination==='function'?destination():destination;
       return await navigateTo(h,false);

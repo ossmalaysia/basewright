@@ -1238,7 +1238,9 @@ fn ui_honours_a_connector_entitys_marks() {
 
 #[test]
 fn ui_calendar_views_have_their_own_route_and_use_the_view_endpoint() {
-    assert!(UI.contains("summaryViews=views.filter(v=>!v.layout)"));
+    assert!(UI.contains("summaryViews=views.filter(isSummaryView)"));
+    assert!(UI.contains("v.layout!=='calendar'&&v.layout!=='dashboard'"));
+    assert!(UI.contains("onRowHref:r=>r._other?null:location.hash"));
     assert!(UI.contains("calendarViews=views.filter(v=>v.layout==='calendar')"));
     let route = UI.split_once("async function route(").unwrap().1.split_once("function firstEntity()").unwrap().0;
     let calendar = route.find("n==='Calendar'&&id&&calendarViews.find(v=>v.name===id)").unwrap();

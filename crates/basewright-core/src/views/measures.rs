@@ -23,6 +23,19 @@ pub(super) struct Measure {
     money: bool,
 }
 
+fn parts(s: &str) -> Option<(&str, &str)> {
+    let (fun, tail) = s.split_once('(')?;
+    Some((fun, tail.strip_suffix(')')?))
+}
+
+pub(crate) fn condition(of: &str) -> Option<&str> {
+    match parts(of)? {
+        ("count", args) if !args.is_empty() => Some(args),
+        ("sum", args) => args.split_once(',').map(|(_, expr)| expr.trim()),
+        _ => None,
+    }
+}
+
 impl Measure {
     fn parse(
         c: &Value,
@@ -34,16 +47,12 @@ impl Measure {
     ) -> Result<Self, String> {
         const FORMS: &str =
             "expected count(), sum(f), avg(f), min(f), max(f), ratio(a, b) or percent(a, b)";
-        let (fun, args) = s
-            .split_once('(')
-            .and_then(|(f, a)| a.strip_suffix(')').map(|a| (f, a)))
-            .ok_or(FORMS)?;
+        let (fun, args) = parts(s).ok_or(FORMS)?;
         let (op, field, condition) = match fun {
-            "count" => (Op::Count, None, (!args.is_empty()).then_some(args)),
+            "count" => (Op::Count, None, condition(s)),
             "sum" => {
-                let (f, expr) = args
-                    .split_once(',')
-                    .map_or((args, None), |(f, x)| (f.trim(), Some(x.trim())));
+                let expr = condition(s);
+                let f = args.split_once(',').map_or(args, |(field, _)| field.trim());
                 (Op::Sum, Some(f), expr)
             }
             "avg" => (Op::Avg, Some(args), None),

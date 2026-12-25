@@ -39,7 +39,7 @@ pub(crate) struct Named {
     period: Period,
 }
 
-fn named(name: &str) -> Result<Named, ApiErr> {
+pub(super) fn named(name: &str) -> Result<Named, ApiErr> {
     PERIODS
         .iter()
         .find(|(key, _)| *key == name)
@@ -108,7 +108,7 @@ pub(crate) fn requested(v: &Value, args: &Map<String, Value>) -> Result<Option<N
         if v["layout"] == "calendar" {
             return Err(bad("period is not allowed for a calendar"));
         }
-        if v["date"].as_str().is_none() {
+        if v["layout"] != "dashboard" && v["date"].as_str().is_none() {
             return Err(bad("period: this view has no date field"));
         }
         if explicit {

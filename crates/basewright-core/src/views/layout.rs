@@ -26,6 +26,26 @@ pub(super) struct Chart {
 }
 
 impl Chart {
+    pub(super) fn tile_layout(&self) -> &'static str {
+        match self.layout {
+            Table => "table",
+            Calendar => "calendar",
+            Number => "number",
+            Bar => "bar",
+            Line => "line",
+            Donut => "donut",
+            Pivot => "pivot",
+        }
+    }
+
+    pub(super) fn tile_width(&self) -> u64 {
+        match self.layout {
+            Layout::Number => 1,
+            Layout::Table | Layout::Pivot => 4,
+            _ => 2,
+        }
+    }
+
     pub(super) fn parse(c: &Value, v: &Value, measures: &[Measure]) -> Result<Self, String> {
         let (layout, keys): (_, &[&str]) = match v.get("layout") {
             None => (Table, &["order"]),
@@ -51,8 +71,11 @@ impl Chart {
                 return Err("chart is not allowed for a calendar".into());
             }
             for key in map.keys() {
-                if !["show", "better", "stacked", "order", "columns"].contains(&key.as_str()) {
-                    return Err(format!("chart: unknown key `{key}`"));
+                if !crate::strict::setting_names("chart").any(|name| name == key) {
+                    return Err(format!(
+                        "chart: unknown key `{key}`. {}",
+                        crate::strict::setting_hint("chart", key)
+                    ));
                 }
                 if !keys.contains(&key.as_str()) {
                     return Err(format!(
@@ -222,14 +245,8 @@ impl Chart {
         self.show.is_empty() || !self.shown(hidden).is_empty()
     }
     pub(super) fn metadata(&self, out: &mut Value, hidden: &BTreeSet<String>) {
-        if let Some(name) = match self.layout {
-            Table | Calendar => None,
-            Number => Some("number"),
-            Bar => Some("bar"),
-            Line => Some("line"),
-            Donut => Some("donut"),
-            Pivot => Some("pivot"),
-        } {
+        if !matches!(self.layout, Table | Calendar) {
+            let name = self.tile_layout();
             out["layout"] = json!(name);
             out["chart"] = self.options.clone();
             if out["chart"].is_null() {

@@ -350,7 +350,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
 mod tests {
     use super::*;
 
-    fn contract() -> Value { json!({"entities": {"Widget": {}}, "views": {"ByYear": {}}}) }
+    fn contract() -> Value { json!({"entities": {"Widget": {}}, "views": {"ByYear": {}, "Board":{"layout":"dashboard"}}}) }
 
     #[test]
     fn parses_ranges_and_sort_defaults() {
@@ -417,6 +417,7 @@ mod tests {
         assert_eq!(rest("GET", "/api/v1/records/%57idget/sensitive%2Fid?name=private"), Some("GET /api/v1/records/Widget/:id".into()));
         assert_eq!(rest("GET", "/api/v1/records/Widget/sensitive/related/secret"), Some("GET /api/v1/records/Widget/:id/related/:id".into()));
         assert_eq!(rest("GET", "/api/v1/records/unknown"), Some("other".into()));
+        assert_eq!(rest("GET", "/api/v1/views/Board"), Some("GET /api/v1/views/Board".into()));
         assert_eq!(rest("GET", "/api/v1/views/unknown"), Some("other".into()));
         assert_eq!(rest("GET", "/api/v1/views/ByYear"), Some("GET /api/v1/views/ByYear".into()));
         assert_eq!(rest("GET", "/api/v1/search?q=private"), Some("GET /api/v1/search".into()));
