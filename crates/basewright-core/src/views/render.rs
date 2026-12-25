@@ -243,6 +243,8 @@ impl Render<'_> {
         unmatched: Vec<Group>,
     ) -> Result<(Vec<Value>, Value), ApiErr> {
         let currency: Vec<_> = self.chart.currencies.iter().map(String::as_str).collect();
+        // Reserve existing cells even for currencies we have yet to draw.
+        let mut count = groups.len();
         let mut parts = BTreeMap::<String, Part>::new();
         if currency.is_empty() {
             parts.insert("[]".into(), Part::default());
@@ -275,7 +277,7 @@ impl Render<'_> {
             out["column_totals"] = json!([]);
         }
         for part in parts {
-            self.partition(part, &mut rows, &mut out)?
+            self.partition(part, &mut rows, &mut out, &mut count)?
         }
         Ok((rows, out))
     }
@@ -309,7 +311,13 @@ impl Render<'_> {
             .collect()
     }
 
-    fn partition(&self, part: Part, rows: &mut Vec<Value>, out: &mut Value) -> Result<(), ApiErr> {
+    fn partition(
+        &self,
+        part: Part,
+        rows: &mut Vec<Value>,
+        out: &mut Value,
+        count: &mut usize,
+    ) -> Result<(), ApiErr> {
         let Part {
             currency,
             mut groups,
@@ -421,7 +429,7 @@ impl Render<'_> {
         }
         if matches!(layout, Line | Bar) {
             if let Some((kind, field)) = bucket {
-                self.fill(&mut groups, axis[0], kind, field, &currency)?;
+                self.fill(&mut groups, axis[0], kind, field, &currency, count)?;
                 axes = self.rank(&groups, &axis, max);
             }
         }
@@ -494,6 +502,7 @@ impl Render<'_> {
         kind: buckets::Bucket,
         field: &str,
         currency: &Value,
+        group_count: &mut usize,
     ) -> Result<(), ApiErr> {
         let fields = strings(self.view, "group_by");
         let mut series = BTreeMap::new();
@@ -552,6 +561,16 @@ impl Render<'_> {
                 let mut row = base.clone();
                 row[axis] = json!(label);
                 if !present.contains(&(key(&row, &fields), row["_other"] == true)) {
+                    check_groups(*group_count + 1).map_err(|_| {
+                        (
+                            422,
+                            "too_many_buckets",
+                            "this chart has too many groups: narrow the date range or the filters"
+                                .into(),
+                            None,
+                        )
+                    })?;
+                    *group_count += 1;
                     groups.push(Group::new(row, self.measures.len()))
                 }
             }

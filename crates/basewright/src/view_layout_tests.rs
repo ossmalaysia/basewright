@@ -354,6 +354,50 @@ fn view_layout_pivot_margins() {
 }
 
 #[test]
+fn view_layout_fill_counts_all_currencies() {
+    each(|db, c| {
+        for i in 0..9 {
+            let row = json!({"day":"2026-02-01","code":format!("C{i}"),"price":1});
+            insert_raw(
+                db,
+                "Deal",
+                &format!("extra{i}"),
+                Some("2026-02-01"),
+                Some("2026-02-01"),
+                &row.to_string(),
+            );
+        }
+        configure(
+            c,
+            json!({"layout":"line","group_by":["code","day(day)"],"measures":{"total":"sum(price)"}}),
+        );
+        let range = json!({"from":"2026-02-01","to":"2026-02-03"});
+        c["views"]["monthly"] = c["views"]["deals"].clone();
+        c["views"]["monthly"]["group_by"] = json!(["code","month(day)"]);
+        c["views"]["board"] = json!({"layout":"dashboard","tiles":[
+            {"view":"deals"},{"view":"monthly"},{"view":"monthly"}
+        ]});
+        views::set_group_cap(29);
+        let err = views::run(db, c, &root(), "deals", &range).unwrap_err();
+        let shorter = run(db, c, json!({"from":"2026-02-01","to":"2026-02-02"}));
+        views::set_group_cap(19);
+        let board = views::run(db, c, &root(), "board", &range).unwrap();
+        views::set_group_cap(30);
+        let exact = run(db, c, range);
+        views::set_group_cap(views::GROUP_CAP);
+        assert_eq!((err.0, err.1), (422, "too_many_buckets"));
+        assert!(err.2.contains("narrow the date range or the filters"));
+        assert_eq!(board["tiles"][0]["error"]["code"], "too_many_buckets");
+        for i in [1, 2] {
+            let rows = board["tiles"][i]["result"]["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 10);
+        }
+        assert_eq!(shorter["rows"].as_array().unwrap().len(), 20);
+        assert_eq!(exact["rows"].as_array().unwrap().len(), 30);
+    })
+}
+
+#[test]
 fn view_layout_gaps_and_unpaired_days() {
     each(|db, c| {
         for layout in ["line", "bar"] {

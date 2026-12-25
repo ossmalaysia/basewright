@@ -209,7 +209,8 @@ the entries other than those.
   see, largest first.
 - `line`, and `bar` on a bucket, include every bucket between the ends of the range
   (or the first and last with data), so a quiet month reads as zero.
-  More than 400 buckets gives 422 `too_many_buckets`.
+  More than 400 buckets per currency or 50,000 groups across currencies after filling
+  gaps gives 422 `too_many_buckets`.
 - `limit` counts axis values: default 12 for `bar`, 6 for `donut`, 100 rows for
   `pivot`; buckets are never cut by it. What is cut from a bar or donut is added up in
   one last row per currency (and series) with `_other: true` and null for the axis
