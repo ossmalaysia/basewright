@@ -259,6 +259,9 @@ pub(super) fn meta(v: &Value, measures: &[Measure], hidden: &BTreeSet<String>) -
             if !typed || !withheld {
                 item["of"] = v["measures"][&m.name].clone();
             }
+            if !withheld && v.get("compare").is_some() && m.kind() == "percent" {
+                item["change"] = json!("points");
+            }
             if withheld {
                 item["hidden"] = json!(true);
             } else if typed {
@@ -322,7 +325,8 @@ impl Total {
 }
 
 fn rounded(n: f64, scale: f64) -> Value {
-    json!((n * scale).round() / scale)
+    let value = (n * scale).round() / scale;
+    json!(if value == 0.0 { 0.0 } else { value })
 }
 
 impl Group {
@@ -330,6 +334,8 @@ impl Group {
         Self {
             row,
             totals: vec![Total::default(); width],
+            through_today: None,
+            previous: None,
         }
     }
 
@@ -339,45 +345,107 @@ impl Group {
         row: &Value,
         measures: &[Measure],
         hidden: &BTreeSet<String>,
+        through_today: Option<bool>,
     ) {
-        for (m, total) in measures.iter().zip(&mut self.totals) {
-            if !hidden.contains(&m.name) {
-                total.add(m, e, row);
+        let add = |values: &mut [Total]| {
+            for (m, total) in measures.iter().zip(values) {
+                if !hidden.contains(&m.name) {
+                    total.add(m, e, row);
+                }
+            }
+        };
+        add(&mut self.totals);
+        // A future-only group compares as empty through today.
+        if let Some(included) = through_today {
+            let partial = self
+                .through_today
+                .get_or_insert_with(|| vec![Total::default(); measures.len()]);
+            if included {
+                add(partial)
             }
         }
     }
 
-    pub(super) fn finish(mut self, measures: &[Measure], hidden: &BTreeSet<String>) -> Value {
-        let part = |i: usize| self.totals[i].raw(&measures[i]);
-        for (m, t) in measures.iter().zip(&self.totals) {
+    pub(super) fn finish(
+        mut self,
+        measures: &[Measure],
+        hidden: &BTreeSet<String>,
+        compare: bool,
+    ) -> Value {
+        let mut values = Map::new();
+        let mut changes = Map::new();
+        if compare {
+            self.previous
+                .get_or_insert_with(|| vec![Total::default(); measures.len()]);
+        }
+        for (i, m) in measures.iter().enumerate() {
             if hidden.contains(&m.name) {
                 continue;
             }
-            self.row[&m.name] = match &m.op {
-                Op::Count => json!(t.count),
-                Op::Sum => json!(t.cents as f64 / 100.0),
-                Op::Avg => t
-                    .raw(m)
-                    .map(|x| rounded(x, if m.money { 100.0 } else { 10000.0 }))
-                    .unwrap_or_default(),
-                Op::Min | Op::Max => t.extreme.clone(),
-                Op::Divide {
-                    left,
-                    right,
-                    percent,
-                } => match (part(*left), part(*right)) {
-                    (Some(a), Some(b)) if b != 0.0 => {
-                        if *percent {
-                            rounded(a / b * 100.0, 100.0)
-                        } else {
-                            rounded(a / b, 10000.0)
-                        }
-                    }
-                    _ => Value::Null,
-                },
-            };
-            self.row[format!("{}_empty", m.name)] = json!(t.empty);
+            let current = m.value(i, &self.totals, measures);
+            if let Some(previous) = &self.previous {
+                let earlier = m.value(i, previous, measures);
+                let partial = self
+                    .through_today
+                    .as_ref()
+                    .map(|totals| m.value(i, totals, measures));
+                changes.insert(
+                    m.name.clone(),
+                    m.change(partial.as_ref().unwrap_or(&current), &earlier),
+                );
+                values.insert(m.name.clone(), earlier);
+            }
+            self.row[&m.name] = current;
+            self.row[format!("{}_empty", m.name)] = json!(self.totals[i].empty);
+        }
+        if compare {
+            self.row["_previous"] = Value::Object(values);
+            self.row["_change"] = Value::Object(changes);
         }
         self.row
+    }
+}
+
+impl Measure {
+    fn change(&self, current: &Value, previous: &Value) -> Value {
+        let (Some(a), Some(b)) = (current.as_f64(), previous.as_f64()) else {
+            return Value::Null;
+        };
+        let delta = if matches!(self.op, Op::Divide { percent: true, .. }) {
+            a - b
+        } else if b == 0.0 {
+            return Value::Null;
+        } else {
+            (a - b) / b.abs() * 100.0
+        };
+        rounded(delta, 100.0)
+    }
+
+    fn value(&self, index: usize, totals: &[Total], measures: &[Measure]) -> Value {
+        let t = &totals[index];
+        let part = |i: usize| totals[i].raw(&measures[i]);
+        match &self.op {
+            Op::Count => json!(t.count),
+            Op::Sum => json!(t.cents as f64 / 100.0),
+            Op::Avg => t
+                .raw(self)
+                .map(|x| rounded(x, if self.money { 100.0 } else { 10000.0 }))
+                .unwrap_or_default(),
+            Op::Min | Op::Max => t.extreme.clone(),
+            Op::Divide {
+                left,
+                right,
+                percent,
+            } => match (part(*left), part(*right)) {
+                (Some(a), Some(b)) if b != 0.0 => {
+                    if *percent {
+                        rounded(a / b * 100.0, 100.0)
+                    } else {
+                        rounded(a / b, 10000.0)
+                    }
+                }
+                _ => Value::Null,
+            },
+        }
     }
 }

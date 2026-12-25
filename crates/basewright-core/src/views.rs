@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod buckets;
 mod measures;
+pub(crate) mod periods;
 
 pub const RECORD_CAP: usize = 20_000;
 #[cfg(feature = "test-hooks")]
@@ -63,9 +64,10 @@ fn unknown_group(entry: &str) -> ApiErr {
 
 // Older tables have no type or currency keys.
 fn new_settings(v: &Value, measures: &[Measure]) -> bool {
-    strings(v, "group_by")
-        .iter()
-        .any(|g| g.contains('.') || buckets::parse(g).is_some_and(|(b, _)| b.new_setting()))
+    periods::configured(v)
+        || strings(v, "group_by")
+            .iter()
+            .any(|g| g.contains('.') || buckets::parse(g).is_some_and(|(b, _)| b.new_setting()))
         || measures.iter().any(|m| !m.legacy())
 }
 
@@ -142,6 +144,8 @@ fn check_view(
             "on",
             "where",
             "date",
+            "period",
+            "compare",
             "filters",
             "group_by",
             "measures",
@@ -225,6 +229,7 @@ fn check_view(
             ));
         }
     }
+    periods::check(v, &mut error);
     if let Some(layout) = v.get("layout") {
         if layout == "calendar" {
             check_calendar(c, e, v, &mut error);
@@ -493,12 +498,17 @@ pub fn filter_contract(c: &Value, actor: &Actor, out: &mut Value) {
 pub fn list(c: &Value, actor: &Actor) -> Vec<Value> {
     c["views"].as_object().into_iter().flatten().filter_map(|(name, v)| {
         let parsed=measures::parse(c,v,None).ok()?;
-        let hidden = visible_with(c, actor, v,&parsed)?;
+        let hidden = visible_with(c, actor, v, &parsed)?;
         let mut item = json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"], "on": v["on"], "date": v["date"], "filters": strings(v,"filters"), "group_by": strings(v,"group_by"), "measures": measures::meta(v, &parsed, &hidden)});
         if v["layout"] == "calendar" {
             item["layout"] = json!("calendar");
             item["calendar"] = calendar_meta(c, actor, v, false);
             item["date"] = item["calendar"]["date"].clone();
+        }
+        for key in ["period", "compare"] {
+            if let Some(value) = v.get(key) {
+                item[key] = value.clone();
+            }
         }
         Some(item)
     }).collect()
@@ -617,9 +627,19 @@ pub fn run(
     let args = args
         .as_object()
         .ok_or_else(|| bad("arguments must be an object"))?;
+    let period = periods::requested(v, args)?;
     if v["layout"] == "calendar" {
         return run_calendar(db, c, actor, name, v, args);
     }
+    set_clock(c);
+    let mut resolved;
+    let args = if let Some(named) = period {
+        resolved = args.clone();
+        named.resolve(&mut resolved);
+        &resolved
+    } else {
+        args
+    };
     let filters = strings(v, "filters");
     let groups = strings(v, "group_by");
     let mut query = url::form_urlencoded::Serializer::new(String::new());
@@ -627,6 +647,7 @@ pub fn run(
     for (k, val) in args {
         match k.as_str() {
             "group" => {}
+            "period" if period.is_some() => {}
             "from" | "to" => {
                 let date = v["date"]
                     .as_str()
@@ -634,7 +655,9 @@ pub fn run(
                 let s = val
                     .as_str()
                     .ok_or_else(|| bad(format!("{k} must be a date or datetime")))?;
-                query.append_pair(&format!("{date}.{k}"), s);
+                if v.get("compare").is_none() {
+                    query.append_pair(&format!("{date}.{k}"), s);
+                }
             }
             _ if filters.contains(&k.as_str()) => {
                 query.append_pair(k, &scalar(val)?);
@@ -661,6 +684,7 @@ pub fn run(
         &hidden,
         &parsed,
         args,
+        period,
         Value::Object(applied),
         query.finish(),
         drill,
@@ -1091,6 +1115,8 @@ struct Totals {
 struct Group {
     row: Value,
     totals: Vec<measures::Total>,
+    through_today: Option<Vec<measures::Total>>,
+    previous: Option<Vec<measures::Total>>,
 }
 
 struct Hit {
@@ -1166,6 +1192,7 @@ fn execute(
     hidden: &BTreeSet<String>,
     parsed: &[Measure],
     args: &Map<String, Value>,
+    period: Option<periods::Named>,
     applied: Value,
     base_query: String,
     drill: Option<&Map<String, Value>>,
@@ -1195,8 +1222,25 @@ fn execute(
     }
     query.append_pair("fields", &fields.into_iter().collect::<Vec<_>>().join(","));
     let query = query.finish();
-    set_clock(c);
     let offset = basewright_engine::clock().unwrap().offset_min;
+    let comparison = if drill.is_none() {
+        periods::Comparison::new(v, args, offset, period)
+    } else {
+        None
+    };
+    let date = periods::metadata(v, args, period.map(|p| p.name), offset);
+    let current_query =
+        if let Some(field) = v["date"].as_str().filter(|_| v.get("compare").is_some()) {
+            let mut q = url::form_urlencoded::Serializer::new(query.clone());
+            for k in ["from", "to"] {
+                if let Some(value) = args.get(k).and_then(Value::as_str) {
+                    q.append_pair(&format!("{field}.{k}"), value);
+                }
+            }
+            q.finish()
+        } else {
+            query.clone()
+        };
     db.read_snapshot(|| {
         let mut candidates = 0;
         let dynamic = |path: &Vec<String>| access::path_has_field_grants(c, e, actor, path);
@@ -1213,7 +1257,11 @@ fn execute(
             .chain(group_paths.iter().map(|(_, path)| path))
             .chain(measure_paths.iter().map(|(_, path)| *path))
             .cloned().collect();
-        let visit = |totals: &mut Totals, items: Vec<Value>, sort: Option<&(String, bool)>| {
+        let visit = |prior: usize,
+                     cutoff: Option<(&str, &str)>,
+                     totals: &mut Totals,
+                     items: Vec<Value>,
+                     sort: Option<&(String, bool)>| {
             let links = access::Links::new(db, c);
             let mut selected = Vec::new();
             links.prefetch_projection(ent, &items, &checked);
@@ -1253,7 +1301,7 @@ fn execute(
                 let group = match totals.rows.entry(key) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::btree_map::Entry::Vacant(entry) => {
-                        check_groups(next)?;
+                        check_groups(prior + next)?;
                         let mut out = json!({});
                         for (g, val) in groups.iter().zip(keys) {
                             out[*g] = val;
@@ -1261,7 +1309,10 @@ fn execute(
                         entry.insert(Group::new(out, parsed.len()))
                     }
                 };
-                group.add(e, row, parsed, &totals.hidden);
+                let through_today = cutoff.map(|(field, end)| {
+                    calendar_day(&row[field], offset).is_some_and(|day| day.as_str() <= end)
+                });
+                group.add(e, row, parsed, &totals.hidden, through_today);
             }
             if let Some((field, desc)) = sort {
                 if selected.is_empty() {
@@ -1273,7 +1324,15 @@ fn execute(
             }
             Ok(())
         };
-        let mut totals = listing::scan(db, c, actor, ent, &query, drill.is_some(), &mut candidates, visit)?;
+        let cutoff = comparison.as_ref().and_then(periods::Comparison::cutoff);
+        let mut totals = listing::scan(db, c, actor, ent, &current_query, drill.is_some(), &mut candidates,
+            |totals, items, sort| visit(0, cutoff, totals, items, sort))?;
+        if let Some(span) = &comparison {
+            let prior = totals.rows.len();
+            let earlier = listing::scan(db, c, actor, ent, &span.query(query), false, &mut candidates,
+                |totals, items, sort| visit(prior, None, totals, items, sort))?;
+            span.merge(&groups, &mut totals, earlier, parsed.len());
+        }
         totals.hidden.extend(hidden.iter().cloned());
         let mut hidden = totals.hidden;
         measures::hide_parts(parsed, &mut hidden);
@@ -1289,7 +1348,9 @@ fn execute(
         if groups.is_empty() && rows.is_empty() {
             rows.insert("[]".into(), Group::new(json!({}), parsed.len()));
         }
-        let mut rows: Vec<Value> = rows.into_values().map(|group| group.finish(parsed, &hidden)).collect();
+        let mut rows: Vec<Value> = rows.into_values()
+            .map(|group| group.finish(parsed, &hidden, comparison.is_some()))
+            .collect();
         rows.sort_by(|a, b| {
             if let Some(s) = v["sort"].as_str() { let k = s.strip_prefix('-').unwrap_or(s); let o = cmp(&a[k], &b[k], s.starts_with('-')); if !o.is_eq() { return o; } }
             groups.iter().map(|g| cmp(&a[*g], &b[*g], false)).find(|o| !o.is_eq()).unwrap_or(std::cmp::Ordering::Equal)
@@ -1308,7 +1369,11 @@ fn execute(
         let limit = v["limit"].as_u64().unwrap_or(100) as usize;
         rows.truncate(limit);
         group_labels(db, c, actor, e, &groups, &mut rows)?;
-        Ok(json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"], "on": ent, "where": v["where"], "date": v["date"].as_str().map(|f| json!({"field": f, "from": args.get("from"), "to": args.get("to")})), "filters_applied": applied, "timezone": c["app"].get("timezone").unwrap_or(&json!("+00:00")), "as_of": now(), "group_by": groups, "measures": measures::meta(v, parsed, &hidden), "rows": rows, "records": records, "groups_total": groups_total, "truncated": groups_total > limit}))
+        let mut result = json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"], "on": ent, "where": v["where"], "date": date, "filters_applied": applied, "timezone": c["app"].get("timezone").unwrap_or(&json!("+00:00")), "as_of": now(), "group_by": groups, "measures": measures::meta(v, parsed, &hidden), "rows": rows, "records": records, "groups_total": groups_total, "truncated": groups_total > limit});
+        if v.get("compare").is_some() {
+            result["compare"] = comparison.as_ref().map(|span| span.info(&v["compare"])).unwrap_or_default();
+        }
+        Ok(result)
     }).map_err(|_| (500, "db_error", "the view could not be read".to_string(), None))?
     // no database text: it can contain stored data
 }
@@ -1480,6 +1545,7 @@ pub fn summarize(db: &Connection, c: &Value, actor: &Actor, spec: &Value) -> Res
     }
     let query = query.finish();
     listing::parse(c, e, actor, &query)?;
+    set_clock(c);
     execute(
         db,
         c,
@@ -1489,6 +1555,7 @@ pub fn summarize(db: &Connection, c: &Value, actor: &Actor, spec: &Value) -> Res
         &BTreeSet::new(),
         &parsed,
         &Map::new(),
+        None,
         json!(filters),
         query,
         None,
@@ -1542,7 +1609,7 @@ pub fn action_args(a: &Value) -> Result<Value, ApiErr> {
         .ok_or_else(|| bad("view action must be an object"))?;
     if let Some(k) = o
         .keys()
-        .find(|k| !["name", "as", "from", "to", "filters", "group", "offset"].contains(&k.as_str()))
+        .find(|k| !["name", "as", "from", "to", "period", "filters", "group", "offset"].contains(&k.as_str()))
     {
         return Err(bad(format!("unknown argument `{k}`")));
     }
@@ -1555,7 +1622,10 @@ pub fn action_args(a: &Value) -> Result<Value, ApiErr> {
     {
         return Err(bad("filters must contain only declared filter fields"));
     }
-    for k in ["from", "to", "group", "offset"] {
+    if o.contains_key("period") && a.get("period").is_some() {
+        return Err(bad("period was given twice"));
+    }
+    for k in ["from", "to", "period", "group", "offset"] {
         if let Some(v) = a.get(k) {
             o.insert(k.into(), v.clone());
         }

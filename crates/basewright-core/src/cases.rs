@@ -139,6 +139,9 @@ pub fn check(contract: &Value, case: &Value) -> Vec<String> {
                     let v = &contract["views"][name];
                     let calendar = v["layout"] == "calendar";
                     let args = args.as_object().unwrap();
+                    if let Err(e) = crate::views::periods::requested(v, args) {
+                        errs.push(format!("{at}.view: {}",e.2));
+                    }
                     if calendar {
                         if let Err(e) = crate::views::calendar_bounds(args) {
                             errs.push(format!("{at}.view: {}", e.2));
@@ -151,6 +154,7 @@ pub fn check(contract: &Value, case: &Value) -> Vec<String> {
                                     errs.push(format!("{at}.view: {}", e.2));
                                 }
                             }
+                            "period" if body.get("period").is_some() => {}
                             "from" | "to" if calendar => {}
                             "from" | "to" => {
                                 if let Some(f) = v["date"].as_str() {

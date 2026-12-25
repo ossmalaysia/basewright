@@ -147,12 +147,20 @@ the range are known; otherwise the result says `compare: null`.
   range touches and keep the end day (the last day stays the last day, and a day that
   does not exist becomes the last day). So 1–25 Dec compares with 1–25 Nov, and
   1 Oct–31 Dec with 1 Jul–30 Sep. Otherwise take the same number of days just before.
+  For `today`, `last_7_days`, `last_30_days` and `last_90_days`, shift both ends back
+  1, 7, 30 and 90 days respectively, even when the range starts on the first.
+  For `this_week` and `last_week`, shift both ends back 7 days after cutting an
+  unfinished week at today.
 - An unfinished current period: when `to` is after today and `from` is not, compare
   up to today only, so that this month so far is set against the same days last month.
+  When `previous_period` shifts by months, count the months in the full range from
+  `from` to `to`, then shift the range ending today by that many months.
   The main figures still use the full range. Report the bounds used.
 - Each row gains `_previous: {measure: value}` and `_change: {measure: percent}`
-  (2 decimals; null when the previous value is zero, null or the measure is itself a
-  percent, where `_change` is the difference in points and the metadata says so).
+  rounded to 2 decimals, with zero written as 0. A null on either side gives null.
+  For a percent measure, `_change` is the difference in points even when the earlier
+  value is zero, and the metadata says so. For other measures, divide the difference
+  by the absolute earlier value and multiply by 100. A zero divisor gives null.
 - Rows are matched by group value. A group that is a bucket of the `date` field is
   matched by position from the start of its own range instead, so December this year
   sits beside December last year.

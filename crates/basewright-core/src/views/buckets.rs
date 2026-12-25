@@ -25,7 +25,7 @@ pub(super) fn parse(entry: &str) -> Option<(Bucket, &str)> {
         .find_map(|&(name, kind)| call(entry, name).map(|f| (kind, f)))
 }
 
-fn monday(day: i64) -> i64 {
+pub(super) fn monday(day: i64) -> i64 {
     day - (day + 3).rem_euclid(7)
 }
 
@@ -33,7 +33,7 @@ fn week_one(year: i64) -> i64 {
     monday(days_from_civil(year, 1, 4))
 }
 
-fn date(day: i64) -> String {
+pub(super) fn date(day: i64) -> String {
     let (y, m, d) = civil_from_days(day);
     format!("{y:04}-{m:02}-{d:02}")
 }
@@ -41,6 +41,30 @@ fn date(day: i64) -> String {
 impl Bucket {
     pub(super) fn new_setting(self) -> bool {
         !matches!(self, Day | Month)
+    }
+
+    // Align the buckets containing the two starts, including partial weeks.
+    pub(super) fn align(self, value: &str, start: i64, target: i64, end: i64) -> Option<String> {
+        let (first, _) = self.bounds(value)?;
+        let day = calendar_date(&json!(first), "date").ok()?;
+        let aligned = match self {
+            Day => target + day - start,
+            Week => monday(target) + day - monday(start),
+            Month | Quarter | Year => {
+                let width = match self {
+                    Month => 1,
+                    Quarter => 3,
+                    _ => 12,
+                };
+                let index = |day| {
+                    let (y, m, _) = civil_from_days(day);
+                    (12 * y + m - 1) / width
+                };
+                let month = (index(target) + index(day) - index(start)) * width;
+                days_from_civil(month / 12, month % 12 + 1, 1)
+            }
+        };
+        (aligned <= end).then(|| self.value(aligned))
     }
 
     fn value(self, day: i64) -> String {
