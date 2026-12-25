@@ -93,6 +93,8 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
       <h2>Next release <span class="tag">Not released yet</span></h2>
       <p class="summary">Merged and tested; included in the next release.</p>
       <ul>
+        <li><code>basewright validate</code> and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.</li>
+        <li>The warehouse template shows the last movement again. It used to be blank every time.</li>
         <li><b>Field limits bind staff roles too</b>: a <code>fields:</code> list on an access rule now applies to every role, not only outside users, in lists, search, exports, files, documents, history and AI tools. Check before upgrading: an app that already has <code>fields:</code> on a staff rule shows those people less than before.</li>
         <li><code>fill_from</code> gains <code>share</code>: name the links whose values may be used in wording shown to people who cannot open the linked record.</li>
         <li>Contract tests gain a <code>read</code> check for what a role can see on a record.</li>

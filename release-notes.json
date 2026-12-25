@@ -3,6 +3,8 @@
   "next": {
     "summary": "Merged and tested; included in the next release.",
     "changes": [
+      "`basewright validate` and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.",
+      "The warehouse template shows the last movement again. It used to be blank every time.",
       "**Field limits bind staff roles too**: a `fields:` list on an access rule now applies to every role, not only outside users, in lists, search, exports, files, documents, history and AI tools. Check before upgrading: an app that already has `fields:` on a staff rule shows those people less than before.",
       "`fill_from` gains `share`: name the links whose values may be used in wording shown to people who cannot open the linked record.",
       "Contract tests gain a `read` check for what a role can see on a record.",

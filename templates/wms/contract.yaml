@@ -168,7 +168,7 @@ entities:
       on_hand: { type: number, label: On hand, rollup: { entity: StockMovement, via: bin_stock, op: sum, field: qty, store: true, min: 0, message: "Not enough stock in this bin" } }
       reserved: { type: number, label: Reserved for picks, rollup: { entity: PickTask, via: bin_stock, op: sum, field: qty, where: "status == 'OPEN'" } }
       available: { type: number, expr: "coalesce(on_hand, 0) - coalesce(reserved, 0)" }
-      last_movement: { type: datetime, rollup: { entity: StockMovement, via: bin_stock, op: max, field: posted_at } }
+      last_movement: { type: datetime, rollup: { entity: StockMovement, via: bin_stock, op: latest, by: posted_at, field: posted_at } }
       pick_date: { type: date, label: Pick by date, expr: "if(product.pick_rule == 'FEFO', expiry, if(product.pick_rule == 'FIFO', received_on, null))" }
       sku: { type: text, expr: "product.sku" }
       bin_code: { type: text, expr: "bin.code" }

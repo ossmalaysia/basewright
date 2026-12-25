@@ -312,6 +312,46 @@ fn open_app(contract_path: &str, db_path: &str) -> Result<App, String> {
     Ok(App { db, contract, contract_path: contract_path.to_string(), throttle: users::Throttle::default(), files })
 }
 
+fn validate_contract(path: &str) -> i32 {
+    match std::fs::read_to_string(path)
+        .map_err(|e| vec![format!("cannot read {}: {}", path, e)])
+        .and_then(|text| basewright_core::strict::validate(&text))
+    {
+        Ok(c) => {
+            for warning in basewright_core::related::warnings(&c) {
+                eprintln!("warning: {}", warning);
+            }
+            println!("OK {}", path);
+            0
+        }
+        Err(errors) => {
+            for message in errors {
+                eprintln!("error: {}", message);
+            }
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn validate_exit_codes_for_strict_contracts() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../basewright-core/src/strict");
+    assert_eq!(validate_contract(dir.join("accepted-mistakes.yaml").to_str().unwrap()), 1);
+    assert_eq!(validate_contract(dir.join("corrected.yaml").to_str().unwrap()), 0);
+}
+
+fn warn_contract(contract: &Value) {
+    let Ok(findings) = std::panic::catch_unwind(|| basewright_core::strict::check(contract)) else {
+        eprintln!("warning: strict checks could not finish for this contract");
+        return;
+    };
+    for f in findings.iter().take(20) {
+        eprintln!("warning: {}", f.message.replace(['\n', '\r'], " "));
+    }
+    if findings.len() > 20 { eprintln!("warning: and {} more", findings.len() - 20); }
+}
+
 fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_url: &str, dev: bool, remote: &tunnel::Remote, delivery: basewright_core::connectors::sending::Delivery) -> i32 {
     // refuse a tunnel in dev mode, and find cloudflared, before anything is opened
     let cloudflared = match tunnel::check(remote, dev, host).and_then(|_| remote.tunnel.as_ref().map(|_| tunnel::find_cloudflared(remote.cloudflared.as_deref())).transpose()) {
@@ -328,6 +368,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             return 1;
         }
     };
+    warn_contract(&app.contract);
     let production = delivery.production && !dev;
     // Read and send with the same token store as Settings → Connectors.
     let connector_mgr = Box::leak(Box::new(connector_server::Manager::for_server_mode(contract_path, db_path, delivery, dev)));
@@ -556,6 +597,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
                 match now_text.as_deref().map(changes::parse_and_check) {
                     Some(Ok(c)) => match changes::sync_from_disk(&core.app.db, now_text.as_deref().unwrap_or("")) {
                         Ok(()) => {
+                            warn_contract(&c);
                             core.app.contract = c;
                             core.dev_errors.clear();
                             reloaded = true;
@@ -1665,21 +1707,7 @@ fn main() {
         }
         Some("validate") => {
             let p = positional(rest).unwrap_or_else(|| "contract.yaml".to_string());
-            match std::fs::read_to_string(&p).map_err(|e| vec![format!("cannot read {}: {}", p, e)]).and_then(|t| changes::parse_and_check(&t)) {
-                Ok(c) => {
-                    for w in basewright_core::related::warnings(&c) {
-                        eprintln!("warning: {}", w);
-                    }
-                    println!("OK {}", p);
-                    0
-                }
-                Err(errs) => {
-                    for e in errs {
-                        eprintln!("error: {}", e);
-                    }
-                    1
-                }
-            }
+            validate_contract(&p)
         }
         Some("--help" | "-h" | "help") => {
             println!("{}", help::OVERVIEW);
