@@ -48,7 +48,7 @@ globalThis.captureSummaries = async (page) => {
         }
         return json(route,{records:Array.from({length:55},(_,i)=>'r'+(i+1)),truncated:true});
       }
-      if (state === 'error' && v.name === 'pipeline') return json(route,{error:{code:'too_many_records',message:'this view reads 21,000 records, more than 20,000: narrow it with from/to'}},422);
+      if (state === 'error' && v.name === 'pipeline') return json(route,{error:{code:'too_many_records',message:'this view reads more than 1,000,000 records: narrow it with from/to'}},422);
       const items = state === 'empty' ? [] : rows[v.name];
       return json(route,{...v,date:v.date?{field:v.date,from:u.searchParams.get('from'),to:u.searchParams.get('to')}:null,rows:items,records:state==='empty'?0:20,as_of:'2026-12-05T02:30:00Z',timezone:'+08:00',groups_total:state==='truncated'?120:items.length,truncated:state==='truncated'});
     }

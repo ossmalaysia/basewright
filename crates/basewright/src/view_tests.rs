@@ -13,7 +13,7 @@ struct Reset;
 impl Drop for Reset {
     fn drop(&mut self) {
         listing::set_strategy(listing::Strategy::Auto);
-        views::set_record_cap(views::RECORD_CAP);
+        views::set_candidate_cap(views::CANDIDATE_CAP);
         basewright_core::set_time(None);
     }
 }
@@ -382,13 +382,13 @@ fn view_cap_arguments_and_rest() {
             400
         );
     }
-    views::set_record_cap(2);
+    views::set_candidate_cap(2);
     let err = views::run(&db, &c, &root(), "pipeline", &json!({})).unwrap_err();
     assert_eq!(err.0, 422);
     assert_eq!(err.1, "too_many_records");
-    assert!(err.2.contains("reads 6 records"));
+    assert_eq!(err.2, "this view reads more than 2 records: narrow it with from/to");
     assert!(views::run(&db, &c, &root(), "pipeline", &json!({"to":"2026-10-31"})).is_ok());
-    views::set_record_cap(views::RECORD_CAP);
+    views::set_candidate_cap(views::CANDIDATE_CAP);
     let out = basewright_core::handle(
         &db,
         &c,
@@ -659,7 +659,7 @@ fn view_summarize_ops_validation_and_currency() {
             400
         );
     }
-    views::set_record_cap(2);
+    views::set_candidate_cap(2);
     assert_eq!(
         views::summarize(&db, &c, &root(), &base).unwrap_err().1,
         "too_many_records"

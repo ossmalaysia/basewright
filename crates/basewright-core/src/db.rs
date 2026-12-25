@@ -168,6 +168,9 @@ pub trait Backend {
     fn execute(&self, sql: &str, params: &[Param]) -> Result<usize, DbErr>;
     fn execute_batch(&self, sql: &str) -> Result<(), DbErr>;
     fn query(&self, sql: &str, params: &[Param]) -> Result<Vec<Row>, DbErr>;
+    fn rollback_scan(&self) -> Result<(), DbErr> {
+        self.execute_batch("ROLLBACK TO SAVEPOINT view_scan")
+    }
     fn begin_read(&self) -> Result<(), DbErr> { Ok(()) }
     /// Start a transaction. Backends that cannot run one through this
     /// interface leave the default, which does nothing: the statements then
@@ -307,6 +310,10 @@ impl Db {
 
     pub fn execute<P: Into<Params>>(&self, sql: &str, params: P) -> Result<usize, DbErr> {
         self.timed(|db| db.execute(sql, &params.into().0))
+    }
+
+    pub(crate) fn rollback_scan(&self) -> Result<(), DbErr> {
+        self.timed(|db| db.rollback_scan())
     }
 
     pub fn execute_batch(&self, sql: &str) -> Result<(), DbErr> {

@@ -10,7 +10,7 @@ thread_local! { static CAP: std::cell::Cell<usize> = const { std::cell::Cell::ne
 pub fn set_record_cap(cap: usize) {
     CAP.with(|v| v.set(cap));
 }
-/// The most records a view, or a related section that filters record by
+/// The most records a calendar, or a related section that filters record by
 /// record, reads (lowered by tests).
 pub(crate) fn record_cap() -> usize {
     cap()
@@ -955,6 +955,162 @@ fn run_calendar(
     }).map_err(|_| (500, "db_error", "the view could not be read".to_string(), None))?
 }
 
+pub const CANDIDATE_CAP: usize = 1_000_000;
+pub const GROUP_CAP: usize = 50_000;
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(CANDIDATE_CAP) };
+    static GROUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(GROUP_CAP) };
+}
+#[cfg(feature = "test-hooks")]
+pub fn set_candidate_cap(cap: usize) {
+    CANDIDATES.with(|v| v.set(cap));
+}
+#[cfg(feature = "test-hooks")]
+pub fn set_group_cap(cap: usize) {
+    GROUPS.with(|v| v.set(cap));
+}
+
+pub(crate) fn check_candidates(count: usize) -> Result<(), ApiErr> {
+    #[cfg(feature = "test-hooks")]
+    let limit = CANDIDATES.with(|v| v.get());
+    #[cfg(not(feature = "test-hooks"))]
+    let limit = CANDIDATE_CAP;
+    if count > limit {
+        let max = if limit == CANDIDATE_CAP { "1,000,000".into() } else { limit.to_string() };
+        return Err((
+            422,
+            "too_many_records",
+            format!("this view reads more than {max} records: narrow it with from/to"),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+fn check_groups(count: usize) -> Result<(), ApiErr> {
+    #[cfg(feature = "test-hooks")]
+    let limit = GROUPS.with(|v| v.get());
+    #[cfg(not(feature = "test-hooks"))]
+    let limit = GROUP_CAP;
+    if count > limit {
+        let max = if limit == GROUP_CAP { "50,000".into() } else { limit.to_string() };
+        return Err((
+            422,
+            "too_many_groups",
+            format!("this view has more than {max} groups: group by fewer fields"),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Totals {
+    rows: BTreeMap<String, Group>,
+    hidden: BTreeSet<String>,
+    records: usize,
+    best: Vec<Hit>,
+    matches: usize,
+}
+
+struct Group {
+    row: Value,
+    sums: Vec<i64>,
+    empty: Vec<usize>,
+}
+
+impl Group {
+    fn new(row: Value, width: usize) -> Self {
+        Self { row, sums: vec![0; width], empty: vec![0; width] }
+    }
+
+    fn add(&mut self, row: &Value, measures: &[(&str, Option<&str>)]) {
+        for (i, (_, field)) in measures.iter().enumerate() {
+            match field {
+                None => self.sums[i] += 1,
+                Some(field) => match row[*field].as_f64() {
+                    Some(n) => self.sums[i] = self.sums[i].saturating_add((n * 100.0).round() as i64),
+                    None => self.empty[i] += 1,
+                },
+            }
+        }
+    }
+
+    fn finish(mut self, measures: &[(&str, Option<&str>)], hidden: &BTreeSet<String>) -> Value {
+        for (i, (name, field)) in measures.iter().enumerate() {
+            if hidden.contains(*name) {
+                continue;
+            }
+            self.row[*name] =
+                if field.is_none() { json!(self.sums[i]) } else { json!(self.sums[i] as f64 / 100.0) };
+            self.row[format!("{name}_empty")] = json!(self.empty[i]);
+        }
+        self.row
+    }
+}
+
+struct Hit {
+    id: String,
+    value: Value,
+}
+
+impl Totals {
+    fn keep_matches(
+        &mut self,
+        db: &Connection,
+        ent: &str,
+        rows: &[Value],
+        field: &str,
+        names: Option<&Value>,
+        desc: bool,
+    ) -> Result<(), ApiErr> {
+        self.matches += rows.len();
+        for row in rows {
+            let value = if let Some(names) = names {
+                listing::ref_name(names, &row[field]).map(Value::String).unwrap_or_default()
+            } else {
+                row[field].clone()
+            };
+            self.best.push(Hit { id: row["id"].as_str().unwrap().into(), value });
+        }
+        // Ask the database for the stable list order of just these candidates.
+        // PostgreSQL's default collation can differ from the scan cursor's.
+        let ids = serde_json::to_string(&self.best.iter().map(|hit| &hit.id).collect::<Vec<_>>()).unwrap();
+        let ids_sql = if db.is_postgres() {
+            "SELECT jsonb_array_elements_text(CAST(?1 AS TEXT)::jsonb)"
+        } else {
+            "SELECT value FROM json_each(?1)"
+        };
+        let sql = format!(r#"SELECT id FROM "{ent}" WHERE id IN ({ids_sql}) ORDER BY {}"#, db.order_tail());
+        let order = db
+            .prepare(&sql)
+            .map_err(listing::scan_error)?
+            .query_map(params![ids], |r| r.get::<_, String>(0))
+            .map_err(listing::scan_error)?
+            .enumerate()
+            .map(|(i, id)| id.map(|id| (id, i)))
+            .collect::<Result<BTreeMap<_, _>, _>>()
+            .map_err(listing::scan_error)?;
+        self.best.sort_by(|a, b| {
+            let tie = order[&a.id].cmp(&order[&b.id]);
+            match (a.value.is_null(), b.value.is_null()) {
+                (true, true) => return tie,
+                (true, false) => return std::cmp::Ordering::Greater,
+                (false, true) => return std::cmp::Ordering::Less,
+                _ => {}
+            }
+            // Descending ref order reverses equal names too.
+            let cmp = value_cmp(&a.value, &b.value);
+            let cmp = if names.is_some() { cmp.then(tie) } else { cmp };
+            (if desc { cmp.reverse() } else { cmp }).then(tie)
+        });
+        self.best.truncate(500);
+        Ok(())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute(
     db: &Connection,
@@ -997,22 +1153,10 @@ fn execute(
         }
     }
     query.append_pair("fields", &fields.into_iter().collect::<Vec<_>>().join(","));
-    if groups.iter().any(|g| typ(e, g) == Some("ref")) {
-        query.append_pair("labels", "1");
-    }
     let query = query.finish();
     set_clock(c);
-    // Keep the count and full listing in the same read snapshot.
     db.read_snapshot(|| {
-        let count = listing::list(db, c, actor, ent, e, &format!("{query}&limit=1"))?;
-        let total = count["total"].as_u64().unwrap_or(0) as usize;
-        check_cap(total)?;
-        let data = listing::list(db, c, actor, ent, e, &format!("{query}&limit={RECORD_CAP}"))?;
-        let mut rows: BTreeMap<String, (Value, Vec<i64>, Vec<usize>)> = BTreeMap::new();
-        let mut ids = vec![]; let mut matches = 0; let mut records = 0;
-        if groups.is_empty() && drill.is_none() { rows.insert("[]".into(), (json!({}), vec![0; measures.len()], vec![0; measures.len()])); }
-        let links = access::Links::new(db, c);
-        let mut hidden = hidden.clone();
+        let mut candidates = 0;
         let dynamic = |path: &Vec<String>| access::path_has_field_grants(c, e, actor, path);
         let where_paths: Vec<_> = expr.as_ref().map(basewright_expr::paths).unwrap_or_default()
             .into_iter().filter(dynamic).collect();
@@ -1022,46 +1166,79 @@ fn execute(
             field.map(|f| (*measure, vec![f.to_owned()]))).filter(|(_, path)| dynamic(path)).collect();
         let checked: Vec<_> = where_paths.iter().chain(&group_paths).chain(measure_paths.iter().map(|(_, path)| path))
             .cloned().collect();
-        let items = data["items"].as_array().map(Vec::as_slice).unwrap_or_default();
-        links.prefetch_projection(ent, items, &checked);
-        for row in items {
-            let visible = |path: &[String]| access::projected_path_visible(&links, ent, e, actor, row, path);
-            if where_paths.iter().any(|path| !visible(path)) || !matches_where(expr.as_ref(), e, row) { continue; }
-            if let Some(path) = group_paths.iter().find(|path| !visible(path)) {
-                if name == "summarize" {
-                    let field = &path[0];
-                    return Err((400, "unknown_filter", format!("cannot filter on `{field}`: it is not a field"), Some(field.clone())));
+        let visit = |totals: &mut Totals, items: Vec<Value>, sort: Option<&(String, bool)>| {
+            let links = access::Links::new(db, c);
+            let mut selected = Vec::new();
+            links.prefetch_projection(ent, &items, &checked);
+            for item in items {
+                let row = &item;
+                let visible = |path: &[String]| access::projected_path_visible(&links, ent, e, actor, row, path);
+                if where_paths.iter().any(|path| !visible(path)) || !matches_where(expr.as_ref(), e, row) {
+                    continue;
                 }
-                continue;
-            }
-            for (measure, path) in &measure_paths {
-                if !visible(path) {
-                    hidden.insert((*measure).into());
+                if let Some(path) = group_paths.iter().find(|path| !visible(path)) {
+                    if name == "summarize" {
+                        let field = &path[0];
+                        return Err((
+                            400,
+                            "unknown_filter",
+                            format!("cannot filter on `{field}`: it is not a field"),
+                            Some(field.clone()),
+                        ));
+                    }
+                    continue;
                 }
-            }
-            let keys: Vec<Value> = groups.iter().map(|g| bucket(g, row, e)).collect();
-            if let Some(g) = drill {
-                if groups.iter().zip(&keys).all(|(k, val)| &g[*k] == val) { matches += 1; if ids.len() < 500 { ids.push(row["id"].clone()); } }
-                continue;
-            }
-            records += 1;
-            let key = serde_json::to_string(&keys).unwrap();
-            let (out, sums, empty) = rows.entry(key).or_insert_with(|| (json!({}), vec![0; measures.len()], vec![0; measures.len()]));
-            for (g, val) in groups.iter().zip(keys) {
-                out[*g] = val.clone();
-                if typ(e, g) == Some("ref") {
-                    if let Some(id) = val.as_str() {
-                        let target = e["fields"][*g]["entity"].as_str().unwrap_or("");
-                        if let Some(label) = data["_labels"][target].get(id) { out[format!("{g}_label")] = label.clone(); }
+                for (measure, path) in &measure_paths {
+                    if !visible(path) {
+                        totals.hidden.insert((*measure).into());
                     }
                 }
+                let keys: Vec<Value> = groups.iter().map(|g| bucket(g, row, e)).collect();
+                if let Some(g) = drill {
+                    if groups.iter().zip(&keys).all(|(k, val)| &g[*k] == val) {
+                        selected.push(item);
+                    }
+                    continue;
+                }
+                totals.records += 1;
+                let key = serde_json::to_string(&keys).unwrap();
+                let next = totals.rows.len() + 1;
+                let group = match totals.rows.entry(key) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        check_groups(next)?;
+                        let mut out = json!({});
+                        for (g, val) in groups.iter().zip(keys) {
+                            out[*g] = val;
+                        }
+                        entry.insert(Group::new(out, measures.len()))
+                    }
+                };
+                group.add(row, &measures);
             }
-            for (i, (_, f)) in measures.iter().enumerate() {
-                match f { None => sums[i] += 1, Some(f) => match row[*f].as_f64() { Some(n) => sums[i] = sums[i].saturating_add((n * 100.0).round() as i64), None => empty[i] += 1 } }
+            if let Some((field, desc)) = sort {
+                if selected.is_empty() {
+                    return Ok(());
+                }
+                let names = (typ(e, field) == Some("ref"))
+                    .then(|| listing::sort_names(db, c, actor, ent, &selected, field));
+                totals.keep_matches(db, ent, &selected, field, names.as_ref(), *desc)?;
             }
+            Ok(())
+        };
+        let mut totals = listing::scan(db, c, actor, ent, &query, drill.is_some(), &mut candidates, visit)?;
+        if drill.is_some() {
+            let ids: Vec<_> = totals.best.into_iter().map(|hit| hit.id).collect();
+            return Ok(json!({"records": ids, "truncated": totals.matches > 500}));
         }
-        if drill.is_some() { return Ok(json!({"records": ids, "truncated": matches > 500})); }
-        let mut rows: Vec<Value> = rows.into_values().map(|(mut row, sums, empty)| { for (i, (m, f)) in measures.iter().enumerate().filter(|(_, (m, _))| !hidden.contains(*m)) { row[*m] = if f.is_none() { json!(sums[i]) } else { json!(sums[i] as f64 / 100.0) }; row[format!("{m}_empty")] = json!(empty[i]); } row }).collect();
+        let records = totals.records;
+        let mut rows = totals.rows;
+        if groups.is_empty() && rows.is_empty() {
+            rows.insert("[]".into(), Group::new(json!({}), measures.len()));
+        }
+        totals.hidden.extend(hidden.iter().cloned());
+        let hidden = totals.hidden;
+        let mut rows: Vec<Value> = rows.into_values().map(|group| group.finish(&measures, &hidden)).collect();
         rows.sort_by(|a, b| {
             if let Some(s) = v["sort"].as_str() { let k = s.strip_prefix('-').unwrap_or(s); let o = cmp(&a[k], &b[k], s.starts_with('-')); if !o.is_eq() { return o; } }
             groups.iter().map(|g| cmp(&a[*g], &b[*g], false)).find(|o| !o.is_eq()).unwrap_or(std::cmp::Ordering::Equal)
@@ -1071,7 +1248,26 @@ fn execute(
                 row["list_filter"] = json!(row_filter(&base_query, &groups, row)?);
             }
         }
-        let groups_total = rows.len(); let limit = v["limit"].as_u64().unwrap_or(100) as usize; rows.truncate(limit);
+        let groups_total = rows.len();
+        let limit = v["limit"].as_u64().unwrap_or(100) as usize;
+        rows.truncate(limit);
+        let refs: BTreeSet<_> =
+            groups.iter().filter(|g| typ(e, g) == Some("ref")).map(|g| g.to_string()).collect();
+        if !refs.is_empty() {
+            let names = labels::for_items(db, c, actor, ent, e, &rows, Some(&refs));
+            for row in &mut rows {
+                for field in &refs {
+                    let target = e["fields"][field]["entity"].as_str().unwrap();
+                    let key = format!("{field}_label");
+                    if row.get(&key).is_some() {
+                        continue;
+                    }
+                    if let Some(label) = row[field].as_str().and_then(|id| names[target].get(id)) {
+                        row[key] = label.clone();
+                    }
+                }
+            }
+        }
         Ok(json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"], "on": ent, "where": v["where"], "date": v["date"].as_str().map(|f| json!({"field": f, "from": args.get("from"), "to": args.get("to")})), "filters_applied": applied, "timezone": c["app"].get("timezone").unwrap_or(&json!("+00:00")), "as_of": now(), "group_by": groups, "measures": measure_meta(v, &hidden), "rows": rows, "records": records, "groups_total": groups_total, "truncated": groups_total > limit}))
     }).map_err(|_| (500, "db_error", "the view could not be read".to_string(), None))?
     // no database text: it can contain stored data

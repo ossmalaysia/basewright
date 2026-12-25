@@ -1618,6 +1618,18 @@ pub fn apply_query(edef: &Value, query: &str, items: Vec<Value>) -> Result<(Vec<
     query_page(edef, query, items).map(|(items, next, _)| (items, next))
 }
 
+// Numbers by value, everything else as text.
+fn value_cmp(x: &Value, y: &Value) -> std::cmp::Ordering {
+    match (x.as_f64(), y.as_f64()) {
+        (Some(p), Some(q)) => p.partial_cmp(&q).unwrap_or(std::cmp::Ordering::Equal),
+        _ if x.is_string() && y.is_string() => x.as_str().cmp(&y.as_str()),
+        _ => {
+            let text = |value: &Value| value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
+            text(x).cmp(&text(y))
+        }
+    }
+}
+
 /// `apply_query`, plus how many records matched before paging.
 pub fn query_page(edef: &Value, query: &str, items: Vec<Value>) -> Result<(Vec<Value>, Option<usize>, usize), ApiErr> {
     query_page_at(edef, query, items, 0, None).map(|(items, next, total, _)| (items, next, total))
@@ -1670,11 +1682,6 @@ pub(crate) fn query_page_at(edef: &Value, query: &str, items: Vec<Value>, offset
         let v = listing::prepare_filter(edef, &k, v, offset_min)?;
         items.retain(|r| listing::matches_filter(edef, &k, &v, r));
     }
-    // Numbers by value, everything else as text.
-    let value_cmp = |x: &Value, y: &Value| match (x.as_f64(), y.as_f64()) {
-        (Some(p), Some(q)) => p.partial_cmp(&q).unwrap_or(std::cmp::Ordering::Equal),
-        _ => x.as_str().map(String::from).unwrap_or_else(|| x.to_string()).cmp(&y.as_str().map(String::from).unwrap_or_else(|| y.to_string())),
-    };
     let id_of = |r: &Value| r.get("id").and_then(Value::as_str).unwrap_or("").to_string();
     // keyset (listing::Seek): only records with a value; ties by id, in the sort's direction
     let before = items.len();
