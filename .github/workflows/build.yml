@@ -198,6 +198,29 @@ jobs:
           CODE=$(grep -ao 'Setup code: [A-Z0-9-]*' "$RUNNER_TEMP/wrangler.log" | head -1 | awk '{print $3}')
           [ -n "$CODE" ] || { cat "$RUNNER_TEMP/wrangler.log"; exit 1; }
           python3 ../../scripts/worker-smoke.py http://127.0.0.1:8787 "$CODE"
+      - name: Templates that save several records in one step, in the same runtime
+        working-directory: crates/basewright-worker
+        env:
+          CI: "1"
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          # each on a fresh workspace, from the bundle built above
+          sed '/^\[build\]/,/^$/d' wrangler.ci.toml > wrangler.templates.toml
+          PORT=8790
+          for TEMPLATE in hr accounting wms distribution; do
+            PORT=$((PORT + 1)); URL="http://127.0.0.1:$PORT"; LOG="$RUNNER_TEMP/wrangler-$TEMPLATE.log"
+            "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler" dev -c wrangler.templates.toml --port "$PORT" --inspector-port "$((PORT + 1000))" --ip 127.0.0.1 --persist-to "$RUNNER_TEMP/state-$TEMPLATE" > "$LOG" 2>&1 &
+            for _ in $(seq 1 60); do curl -fsS -m 2 "$URL/healthz" >/dev/null 2>&1 && break; sleep 1; done
+            CODE=$(grep -ao 'Setup code: [A-Z0-9-]*' "$LOG" | head -1 | awk '{print $3}')
+            [ -n "$CODE" ] || { cat "$LOG"; exit 1; }
+            if [ "$TEMPLATE" = distribution ]; then
+              python3 ../../scripts/distribution-smoke.py --url "$URL" --setup-code "$CODE"
+            else
+              python3 ../../scripts/worker-templates.py "$URL" "$CODE" "$TEMPLATE"
+            fi
+            kill %%
+            wait %% 2>/dev/null || true
+          done
       - name: Package for deployment without Rust
         working-directory: crates/basewright-worker
         run: |

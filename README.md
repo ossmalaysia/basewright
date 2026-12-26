@@ -245,7 +245,7 @@ CRM is [`templates/crm/contract.yaml`](templates/crm/contract.yaml).
 - Declare [named file exports](docs/exports.md) with columns, filters and optional roles. Choose **Export** on a list or browse **Downloads → Available exports**. Native servers can [prepare files in the background](docs/downloads.md), send a private in-app notice and run scheduled exports. The server applies access checks and records the output digest.
 - Use [working days, threshold tables and integer ratios](docs/spec.md#5-expression-language) to calculate quantities from configurable schedules or date ranges. An entity's `no_overlap` rules can prevent conflicting reservations in each group.
 - Calendar views and [approval inboxes](docs/approvals.md) can continue to the next page. [Scheduled automations](docs/design-automations.md) support a day of the month or the last day.
-- On transactional servers an authorized transition can [suspend a linked account](docs/account-suspension.md). An administrator can reactivate it in **Settings → People**.
+- An authorized transition can [suspend a linked account](docs/account-suspension.md). An administrator can reactivate it in **Settings → People**.
 
 ### Attachments
 
@@ -414,8 +414,7 @@ What we may build next is in the [roadmap](docs/roadmap.md).
 - Single sign-on, email password reset, two-factor sign-in.
 - Clean-up of files no longer attached to a record (they are kept).
 - A parent's rules are re-checked when one of its lines changes only when the
-  line's link says `part_of: true`; saving several records in one step
-  (`POST /api/v1/batch`) is not available on the Cloudflare Worker.
+  line's link says `part_of: true`.
 - Emailing documents, and making many at once. A free HTML template has no
   PDF from the server (the browser saves it as PDF); layouts do. PDFs do not
   shape scripts that join letters (Tamil, Arabic).

@@ -2,8 +2,7 @@
 
 Manage employees, onboarding, leave and expenses for a small team. The template
 uses MYR and UTC+8. It includes four sample departments and no personal data.
-Use a **native Basewright server with a transactional database**. Cloudflare Worker
-cannot save employee records with this account suspension rule.
+It runs on a native Basewright server and on the Cloudflare Worker.
 
 [Staff profile](screenshots/02-profile.png) · [Work calendars](screenshots/18-work-calendars.png) · [Approvals](screenshots/07-inbox.png) · [Mobile](screenshots/12-mobile.png)
 

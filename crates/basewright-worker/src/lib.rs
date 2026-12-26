@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::future::{poll_fn, Future};
 use std::rc::Rc;
 use std::task::Poll;
-use worker::wasm_bindgen::JsCast;
+use worker::wasm_bindgen::{self, JsCast, JsValue};
 use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
 
@@ -25,9 +25,36 @@ const FILES_BINDING: &str = "FILES";
 /// A file change the core asked for during one request. R2 can only be
 /// reached asynchronously, so the Durable Object carries these out after the
 /// core has answered and before the reply is sent.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum FileOp {
     Put(String, Vec<u8>),
     Delete(String),
+}
+
+/// How often one request or slice of automations may ask for more bytes from
+/// R2 and be run again. One round is the rule; a document that only the
+/// finished record can tell may need the next.
+const FETCH_ROUNDS: usize = 5;
+
+/// Ends a transaction for the files asked for inside it: `queue` holds those,
+/// `before` the earlier ones. An undone one leaves no trace in R2 either.
+fn settle_files(queue: &mut Vec<FileOp>, mut before: Vec<FileOp>, kept: bool) {
+    if kept {
+        before.append(queue);
+    }
+    *queue = before;
+}
+
+#[test]
+fn files_of_an_undone_transaction_are_forgotten() {
+    let earlier = || vec![FileOp::Put("upload".into(), vec![1])];
+    let inside = || vec![FileOp::Put("invoice".into(), vec![2]), FileOp::Delete("old".into())];
+    let mut queue = inside();
+    settle_files(&mut queue, earlier(), false);
+    assert_eq!(queue, earlier());
+    let mut queue = inside();
+    settle_files(&mut queue, earlier(), true);
+    assert_eq!(queue, earlier().into_iter().chain(inside()).collect::<Vec<_>>());
 }
 
 /// Bytes read from R2 that the core needs inside a request (assets and
@@ -38,7 +65,7 @@ struct Fetched {
     bytes: HashMap<String, Vec<u8>>,
     total: usize,
     /// Ids the core asked for that were not here. If the core refused the
-    /// request for them (`fetch_needed`, before writing anything), they are
+    /// request for them (`fetch_needed`, keeping nothing it wrote), they are
     /// fetched and the request is run again.
     wanted: Vec<String>,
     /// Ids R2 did not have when fetched: read answers that they are missing
@@ -101,12 +128,56 @@ fn db_err(e: worker::Error) -> DbErr {
     DbErr { message: e.to_string(), no_rows: false }
 }
 
-/// The core writes `?1, ?2, ...`; Durable Object SQL binds plain `?` in order.
-/// Rewrite the statement and lay the values out in the order they are used.
-fn positional(sql: &str, params: &[Param]) -> (String, Vec<SqlStorageValue>) {
+/// The most values Durable Object SQLite binds in one statement.
+const MAX_BOUND: usize = 100;
+
+/// The statement and its values as Durable Object SQL takes them. More than it
+/// can bind (a page of linked records read at once) go in as one JSON list.
+fn bindings(sql: &str, params: &[Param]) -> (String, Vec<SqlStorageValue>) {
+    let mut values = vec![];
+    let plain = placeholders(sql, |n| {
+        values.push(match params.get(n.wrapping_sub(1)) {
+            Some(Param::Int(v)) => SqlStorageValue::Integer(*v),
+            Some(Param::Text(s)) => SqlStorageValue::String(s.clone()),
+            Some(Param::Null) | None => SqlStorageValue::Null,
+        });
+        "?".to_string()
+    });
+    if values.len() <= MAX_BOUND {
+        return (plain, values);
+    }
+    let list: Vec<Value> = params.iter().map(|p| match p {
+        Param::Int(v) => json!(v),
+        Param::Text(s) => json!(s),
+        Param::Null => Value::Null,
+    }).collect();
+    let packed = placeholders(sql, |n| format!("json_extract(?1, '$[{}]')", n.wrapping_sub(1)));
+    (packed, vec![SqlStorageValue::String(Value::Array(list).to_string())])
+}
+
+#[test]
+fn long_lists_are_bound_as_one_value() {
+    let sql = |n: usize| format!("SELECT '?1' FROM t WHERE a = ?2 AND id IN ({})", (1..=n).map(|i| format!("?{i}")).collect::<Vec<_>>().join(","));
+    let params: Vec<Param> = (0..100).map(|i| match i {
+        0 => Param::Text("it's".into()),
+        1 => Param::Null,
+        _ => Param::Int(i),
+    }).collect();
+    let (short, values) = bindings(&sql(99), &params);
+    assert!(short.starts_with("SELECT '?1' FROM t WHERE a = ? AND id IN (?,?,"), "{short}");
+    assert_eq!(values.len(), 100);
+    // one more use of a value is one more to bind
+    let (long, values) = bindings(&sql(100), &params);
+    assert!(long.starts_with("SELECT '?1' FROM t WHERE a = json_extract(?1, '$[1]') AND id IN (json_extract(?1, '$[0]'),"), "{long}");
+    assert!(long.ends_with("json_extract(?1, '$[99]'))"), "{long}");
+    let [SqlStorageValue::String(list)] = values.as_slice() else { panic!("one value") };
+    assert!(list.starts_with("[\"it's\",null,2,"), "{list}");
+}
+
+/// The core writes `?1, ?2, ...`. Rewrites each one outside quotes.
+fn placeholders(sql: &str, mut write: impl FnMut(usize) -> String) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
-    let mut values = vec![];
     let mut quote: Option<char> = None;
     let mut i = 0;
     while i < chars.len() {
@@ -128,21 +199,36 @@ fn positional(sql: &str, params: &[Param]) -> (String, Vec<SqlStorageValue>) {
                     n = n * 10 + d as usize;
                     i += 1;
                 }
-                out.push('?');
-                values.push(match params.get(n.wrapping_sub(1)) {
-                    Some(Param::Int(v)) => SqlStorageValue::Integer(*v),
-                    Some(Param::Text(s)) => SqlStorageValue::String(s.clone()),
-                    Some(Param::Null) | None => SqlStorageValue::Null,
-                });
+                out.push_str(&write(n));
             }
             None => out.push(c),
         }
         i += 1;
     }
-    (out, values)
+    out
 }
 
-struct DurableSqlite(SqlStorage);
+struct DurableSqlite {
+    sql: SqlStorage,
+    storage: Storage,
+    file_ops: Rc<RefCell<Vec<FileOp>>>,
+}
+
+fn open_db(state: &State, file_ops: &Rc<RefCell<Vec<FileOp>>>) -> Db {
+    let storage = state.storage();
+    Db::new(Box::new(DurableSqlite { sql: storage.sql(), storage, file_ops: file_ops.clone() }))
+}
+
+// worker 0.9 has no transactionSync method.
+#[wasm_bindgen::prelude::wasm_bindgen(wasm_bindgen = worker::wasm_bindgen)]
+extern "C" {
+    type SyncTransactions;
+    #[wasm_bindgen(method, catch, js_name = transactionSync)]
+    fn transaction_sync(
+        this: &SyncTransactions,
+        work: &mut dyn FnMut() -> std::result::Result<(), JsValue>,
+    ) -> std::result::Result<(), JsValue>;
+}
 
 // Index writes inflate the cursor count. Schema statements can report writes
 // while changes() still holds the count from an earlier statement.
@@ -195,8 +281,8 @@ fn direct_changes_only() {
 
 impl DurableSqlite {
     fn run(&self, sql: &str, params: &[Param]) -> std::result::Result<SqlCursor, DbErr> {
-        let (sql, values) = positional(sql, params);
-        self.0.exec(&sql, values).map_err(db_err)
+        let (sql, values) = bindings(sql, params);
+        self.sql.exec(&sql, values).map_err(db_err)
     }
 
     fn drain(&self, sql: &str, params: &[Param]) -> std::result::Result<usize, DbErr> {
@@ -213,10 +299,45 @@ impl DurableSqlite {
 
 impl Backend for DurableSqlite {
     fn size(&self) -> Option<i64> {
-        Some(self.0.database_size() as i64)
+        Some(self.sql.database_size() as i64)
     }
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
+    }
+    fn transactional(&self) -> bool {
+        true
+    }
+    /// A Durable Object refuses `BEGIN` and `ROLLBACK` as SQL. Its own call
+    /// keeps what the work wrote unless the work throws.
+    fn scoped(&self, work: &mut dyn FnMut() -> bool) -> Option<std::result::Result<(), DbErr>> {
+        #[derive(PartialEq)]
+        enum Work {
+            NotRun,
+            Started,
+            Kept,
+            Undone,
+        }
+        const UNDO: &str = "basewright: undo";
+        let mut state = Work::NotRun;
+        let before = std::mem::take(&mut *self.file_ops.borrow_mut());
+        // A panic is thrown on below, so nothing it left half done is seen again.
+        let mut run = std::panic::AssertUnwindSafe((work, &mut state));
+        let storage: &SyncTransactions = self.storage.as_raw().unchecked_ref();
+        let result = storage.transaction_sync(&mut move || {
+            let (work, state) = &mut *run;
+            **state = Work::Started;
+            let keep = work();
+            **state = if keep { Work::Kept } else { Work::Undone };
+            if keep { Ok(()) } else { Err(UNDO.into()) }
+        });
+        settle_files(&mut self.file_ops.borrow_mut(), before, result.is_ok());
+        Some(match result {
+            Ok(()) => Ok(()),
+            // Not an error of the database: the work itself broke off.
+            Err(e) if state == Work::Started => wasm_bindgen::throw_val(e),
+            Err(e) if state == Work::Undone && e.as_string().as_deref() == Some(UNDO) => Ok(()),
+            Err(e) => Err(db_err(e.into())),
+        })
     }
     fn execute(&self, sql: &str, params: &[Param]) -> std::result::Result<usize, DbErr> {
         let written = self.drain(sql, params)?;
@@ -288,7 +409,7 @@ impl Workspace {
     /// Open the workspace the first time this object is asked for anything.
     fn open(&self) -> std::result::Result<Server, String> {
         basewright_core::set_logger(|message| console_error!("basewright: {}", message));
-        let db = Db::new(Box::new(DurableSqlite(self.state.storage().sql())));
+        let db = open_db(&self.state, &self.file_ops);
         auth::ensure(&db)?;
         oauth::ensure(&db)?;
         users::ensure(&db)?;
@@ -375,12 +496,12 @@ impl Workspace {
             return;
         }
         let checked = self.version_checked.clone();
+        let db = open_db(&self.state, &self.file_ops);
         let storage = self.state.storage();
         let result = self.state.block_concurrency_while(async move {
             if checked.get() {
                 return Ok(true);
             }
-            let db = Db::new(Box::new(DurableSqlite(storage.sql())));
             let version = env!("CARGO_PKG_VERSION");
             let change = match basewright_core::worker_versions::pending(&db, version) {
                 Ok(Some(change)) => change,
@@ -499,7 +620,7 @@ impl DurableObject for Workspace {
         // is awaited: while this waits, a request may run and clear the
         // shared list.
         let mut ops: Vec<FileOp> = vec![];
-        for _ in 0..2 {
+        for _ in 0..FETCH_ROUNDS {
             let _ = basewright_core::files::take_fetch_refused();
             let slice = self.server.borrow_mut().as_mut().map(|s| s.run_automations(100, 200)).unwrap_or_default();
             ops.append(&mut self.file_ops.borrow_mut());
@@ -579,17 +700,20 @@ impl DurableObject for Workspace {
         let _ = basewright_core::files::take_fetch_refused();
         let mut out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
         // The core needed bytes it did not have (a document's images) and
-        // refused the request with `fetch_needed` before writing anything, a
-        // document number included (`documents::prepare` runs first): fetch
-        // them and run it once more. A request that was not refused that way is
-        // never run again (it may have written), whatever it asked for.
-        let wanted = std::mem::take(&mut self.fetched.borrow_mut().wanted);
-        if basewright_core::files::take_fetch_refused() && !wanted.is_empty() {
+        // refused the request with `fetch_needed`, keeping nothing it wrote, a
+        // document number included: fetch them and run it again. A request that
+        // was not refused that way is never run again (it may have written),
+        // whatever it asked for.
+        for _ in 0..FETCH_ROUNDS {
+            let wanted = std::mem::take(&mut self.fetched.borrow_mut().wanted);
+            if !basewright_core::files::take_fetch_refused() || wanted.is_empty() {
+                break;
+            }
             self.file_ops.borrow_mut().clear();
             self.fetch_into_memory(wanted).await;
             out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
-            let _ = basewright_core::files::take_fetch_refused();
         }
+        let _ = basewright_core::files::take_fetch_refused();
         self.fetched.borrow_mut().wanted.clear();
         // No borrow of the server is held from here on: other requests may run
         // while R2 is awaited.

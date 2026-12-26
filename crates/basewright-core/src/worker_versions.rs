@@ -46,7 +46,6 @@ impl Upgrade {
     /// Returns false when an existing workspace lacked a usable recovery point.
     pub fn record(self, db: &Db, version: &str, bookmark: Option<String>) -> Result<bool, DbErr> {
         let available = !self.needs_bookmark() || bookmark.is_some();
-        // Durable Object SQLite groups synchronous writes automatically.
         db.transaction(|| {
             db.execute_batch(
                 "CREATE TABLE IF NOT EXISTS _worker_versions (

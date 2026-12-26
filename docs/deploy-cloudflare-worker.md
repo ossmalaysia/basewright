@@ -21,6 +21,9 @@ audit). It is still an early release; treat a production deployment as a trial.
 | `basewright dev`, service mode, `basewright backup` | Yes | No. Develop locally with the program, then propose to the Worker |
 | First admin | Free on the server itself; setup code from elsewhere | Always needs the setup code |
 | Attachments | `files/` folder next to the database | R2 bucket bound as `FILES` (optional) |
+| Steps that change several records | Yes | Yes. A step that fails keeps nothing |
+| Background and scheduled downloads | Yes | No. Every export downloads straight away |
+| Email and other connectors, calendars, AI employees | Yes | Not yet |
 | Idle cost | The server keeps running | Scales to zero |
 
 One Durable Object is one workspace: a single, always-consistent instance, the

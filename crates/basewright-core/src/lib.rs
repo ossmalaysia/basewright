@@ -312,7 +312,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(uploadlink::DDL);
     ddl.push_str(connectors::DDL);
     ddl.push_str(connectors::sending::DDL);
-    if db.transactional() && !db.is_postgres() { ddl.push_str(calendars::DDL); }
+    if db.background() && !db.is_postgres() { ddl.push_str(calendars::DDL); }
     ddl.push_str(numbering::DDL);
     ddl.push_str(assets::DDL);
     ddl.push_str(documents::DDL);
@@ -325,7 +325,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         design TEXT NOT NULL CHECK (design IN ('classic', 'modern'))
     );");
-    if db.transactional() { ddl.push_str(jobs::DDL); }
+    if db.background() { ddl.push_str(jobs::DDL); }
     ddl.push_str(stored_rollups::DDL);
     ddl.push_str(merge::DDL);
     ddl.push_str(agents::DDL);
@@ -340,7 +340,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
         }
     }
     db.execute_batch(&ddl).map_err(|e| format!("schema: {}", e))?;
-    if db.transactional() { export_schedule::ensure(db)?; }
+    if db.background() { export_schedule::ensure(db)?; }
     // audit logs from before the client address was recorded
     let _ = db.execute(if db.is_postgres() { "ALTER TABLE _audit ADD COLUMN IF NOT EXISTS ip TEXT" } else { "ALTER TABLE _audit ADD COLUMN ip TEXT" }, params![]);
     documents::migrate(db);
@@ -1922,13 +1922,13 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
     parts::before_write(db, contract, actor, ent, edef, &id, old_rec.as_ref(), Some(&Value::Object(data.clone())))?;
     // the move this write makes decides whether a number is due and which documents are kept
     let mv = basewright_engine::find_move(edef, old_rec.as_ref(), &Value::Object(data.clone())).cloned();
-    if !db.transactional() && connectors::sending::is_on(edef, mv.as_ref()) {
+    if !db.background() && connectors::sending::is_on(edef, mv.as_ref()) {
         return Err((409, "send_unavailable", "Sending email needs the native Basewright server".into(), None));
     }
     let creating = target.is_none();
     // records the move makes (`creates:`): kept with the move or not at all, so only where a save can be undone
     if move_creates::makes(mv.as_ref()) && (creating || !db.transactional()) {
-        return Err((409, "creates_unavailable", if creating { "a move that makes records can only be made from an existing record".into() } else { "a move that makes records needs the native Basewright server (on the Cloudflare Worker, use a batch)".into() }, None));
+        return Err((409, "creates_unavailable", if creating { "a move that makes records can only be made from an existing record".into() } else { "a move that makes records needs a database that can undo a failed step".into() }, None));
     }
     let numbered = numbering::due(edef, creating, mv.as_ref(), &data);
     // documents kept on this move: in a batch, made at its end from the records
@@ -1977,8 +1977,8 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
             rec["updated_at"] = json!(at);
             rec
         };
-        // the checks that can refuse come before the number is taken: where a
-        // failed write cannot be undone (Cloudflare Worker), a refusal uses none
+        // the checks that can refuse come before the number is taken: a refusal
+        // then uses none even on a database that cannot undo a failed write
         check_users(db, edef, &data)?;
         users::suspension::on_write(db, ent, &id, contract, actor, old_rec.as_ref(), &data, mv.as_ref())?;
         check_refs(db, edef, &data)?;
@@ -2015,7 +2015,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                 check_final_unique(&mut shown)?;
             }
             // The pending loader projects the kept totals too. A refusal here
-            // changes neither a total nor a sequence on the Worker.
+            // changes neither a total nor a sequence.
             if template_writes {
                 documents::check_pending_template_write(db, contract, ent, &id, Some(pending(&shown)), actor)?;
             }
@@ -2812,6 +2812,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             let employee_names = agents::employee_names(&app.db)?;
             if !employee_names.is_empty() { m["employee_names"] = json!(employee_names); }
             m["background_exports"] = json!(jobs::supported(&app.db, actor));
+            // Without a queue, every export is made in its request, whatever its `execution`.
+            m["export_queue"] = json!(app.db.background());
             if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
                 entities.values().any(|e| e.get("calendar_push").is_some())) {
                 m["has_calendar_push"] = json!(true);

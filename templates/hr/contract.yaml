@@ -3,7 +3,7 @@ app:
   name: hr
   title: Human Resources
   version: "0.2.0"
-  description: "Staff, onboarding, leave calendars, receipt approvals and account suspension on native servers"
+  description: "Staff, onboarding, leave calendars, receipt approvals and account suspension"
   timezone: "+08:00"
 settings:
   currency_default: MYR

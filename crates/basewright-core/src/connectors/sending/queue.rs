@@ -600,7 +600,7 @@ pub fn resend_personal(app: &App, entity: &str, now: i64, id: &str, address: &st
 fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, can_send: impl Fn(&Message) -> bool) -> Result<(), ApiErr> {
     if email::practice_active(&app.db) { return Ok(()); }
     let edef = &app.contract["entities"][entity];
-    if connectors::source_of(edef).is_some() || !app.db.transactional() { return Ok(()); }
+    if connectors::source_of(edef).is_some() || !app.db.background() { return Ok(()); }
     let Some(connector) = super::connector_of(edef) else { return Ok(()) };
     let (Some(error), Some(on)) = (sender(connector).and_then(|s| s.signin_error()), contract::on_move(edef)) else { return Ok(()) };
     let db = &app.db;

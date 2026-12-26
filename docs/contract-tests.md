@@ -233,8 +233,7 @@ automations its writes would set off (listed, not run). With `contract`, the
 automation of a proposed contract is tried on the live records (its new tables
 are made inside the same rolled-back transaction); the CLI tries the
 contract file as proposed when it differs from the live one, and never loads
-it into the database. Owner scope: the trace quotes stored values. Not on the
-Cloudflare Worker (a write there cannot be undone).
+it into the database. Owner scope: the trace quotes stored values.
 
 ### A trial as a case
 

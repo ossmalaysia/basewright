@@ -1,5 +1,5 @@
 //! Exercise the embedded HR template on a real SQLite database.
-use crate::{documents_tests::workspace, test_support::who};
+use crate::{backends, documents_tests::{workspace, workspace_in, T}, filestore, test_support::who};
 use basewright_core::{auth::Scope, handle, template_list, template_text, users};
 use serde_json::{json, Value};
 
@@ -8,7 +8,19 @@ fn hr_template_scopes_staff_and_enforces_leave_and_reimbursement_decisions() {
     let gallery = template_list();
     assert!(gallery["items"].as_array().unwrap().iter()
         .any(|t| t["id"] == "hr" && t["title"] == "Human Resources"));
-    let t = workspace(&template_text("hr").unwrap());
+    staff_leave_and_claims(workspace(&template_text("hr").unwrap()));
+}
+
+#[test]
+fn hr_template_works_on_a_host_like_the_worker() {
+    staff_leave_and_claims(workspace_in(
+        &template_text("hr").unwrap(),
+        |d| std::rc::Rc::new(filestore::LocalDir { dir: d.join("files") }),
+        backends::open_like_worker,
+    ));
+}
+
+fn staff_leave_and_claims(t: T) {
     let app = &t.s.app;
     let db = &app.db;
     basewright_engine::set_clock(Some(basewright_engine::Clock { now_ms: 1_795_982_400_000, offset_min: 480 }));

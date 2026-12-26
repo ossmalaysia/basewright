@@ -2453,7 +2453,7 @@ function exportDefinitions(placement,entity){
  return Object.entries(meta.exports||{}).filter(([,d])=>(!entity||d.entity===entity)&&exportAt(d,placement));
 }
 function exportAt(d,placement){
- return (!d.placement||d.placement.includes(placement))&&(d.execution!=='background'||meta.background_exports);
+ return (!d.placement||d.placement.includes(placement))&&(d.execution!=='background'||meta.background_exports||meta.export_queue===false);
 }
 function canSeeDownloads(){return meta.background_exports||exportDefinitions('downloads').length>0}
 function exportFormat(d){return d.format==='fixed'?'Fixed-width TXT':d.format.toUpperCase()}

@@ -26,8 +26,8 @@
 //! out again. Every record touched is checked against its own rules and its
 //! `unique` fields once, at the end, as a batch is; any failure undoes the
 //! whole merge. A record of a sending entity that is being sent refuses the
-//! merge until the send is finished. Refused (`501`) where a write cannot be
-//! undone (Cloudflare Worker).
+//! merge until the send is finished. Refused (`501`) on a database that cannot
+//! undo a write.
 use crate::auth::Actor;
 use crate::{access, dberr, get_one, labels, now, params, stored_rollups, ApiErr, Connection};
 use serde_json::{json, Map, Value};
@@ -540,7 +540,7 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, ent: &str, keep_id:
         return Err(crate::denied(&format!("merge {} records", ent)));
     }
     if !db.transactional() {
-        return Err((501, "merge_not_supported", "this server's database cannot undo a half-finished merge (Cloudflare Worker), so merging is not available here".into(), None));
+        return Err((501, "merge_not_supported", "this server's database cannot undo a half-finished merge, so merging is not available here".into(), None));
     }
     let user = access::user_binding(contract, actor);
     let view = View { db, contract, actor };
@@ -555,12 +555,9 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, ent: &str, keep_id:
         let defs = stored_rollups::defs(contract);
         if affects_rollups(&p, &defs) {
             // The same recount as confirmation, with every write undone.
-            db.transaction(|| -> Result<(), ApiErr> {
-                db.execute_batch("SAVEPOINT merge_preview").map_err(dberr)?;
+            db.rehearse(|| {
                 let mut touched = BTreeMap::new();
-                let result = apply(&view, &p, &mut touched).and_then(|_| recount_rollups(&view, &defs, &touched));
-                db.execute_batch("ROLLBACK TO SAVEPOINT merge_preview; RELEASE SAVEPOINT merge_preview").map_err(dberr)?;
-                result
+                apply(&view, &p, &mut touched).and_then(|_| recount_rollups(&view, &defs, &touched))
             }).map_err(dberr).and_then(|r| r).map_err(|e| view.api_error(e))?;
         }
         let mut buf = [0u8; 32];

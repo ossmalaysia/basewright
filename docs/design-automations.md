@@ -84,7 +84,7 @@ ones did, e.g. `if: "customer == null"` after a step that may have set it.
 | `update: {record: <ref>, set}` | update a linked record, only a `part_of` parent in v1 |
 | `move: name` | a lifecycle move on this record (or `record:` its `part_of` parent) |
 | `create: {entity, data}` | create a record |
-| `for_each: {entity, via, where, do}` | `update`, `move` or `notify` on each record of `entity` whose ref `via` points at this one (at most 50). Each record's actions are one transaction with a row in `_automation_children`, so none is made twice; a refusal undoes that record's actions, is recorded and the others go on; the run then fails naming them and "Run again" retries only those (one no longer reached is `skipped`). Without transactions (the Worker) the row counts each action as it is made, so a retry continues the record from the next one |
+| `for_each: {entity, via, where, do}` | `update`, `move` or `notify` on each record of `entity` whose ref `via` points at this one (at most 50). Each record's actions are one transaction with a row in `_automation_children`, so none is made twice; a refusal undoes that record's actions, is recorded and the others go on; the run then fails naming them and "Run again" retries only those (one no longer reached is `skipped`). |
 
 ### Finding records by a value
 
@@ -234,10 +234,7 @@ trigger accept this record" has no answer.
     id)`. A unique key makes a retried request or a re-run harmless while a
     deal won twice fires twice.
   - The queue row is the **last statement** of the write, after the record
-    and the audit row, inside the same `db.transaction`. Native (SQLite,
-    Postgres): one transaction. Cloudflare Worker (Durable Object SQLite, no
-    rollback): the write is synchronous, so the row is committed with the
-    record, and a refusal earlier in the write never leaves a run behind.
+    and the audit row, inside the same `db.transaction`, on every host.
 - **Date triggers are future queue rows.** When a record is written, its
   date trigger's `due_at` is computed and its queued row replaced if the date
   changed (no scan of every record per tick). Adding a date automation only
@@ -264,7 +261,7 @@ trigger accept this record" has no answer.
 - **Schedules.** `last_slot` per automation; after downtime or a pause, catch
   up once, not once per missed slot. `for:` pages by id cursor, a few hundred
   records per slice, and only queues runs.
-- **Batches (native only; refused on the Worker today).** Triggers fire from
+- **Batches.** Triggers fire from
   the final state at commit, once per (automation, record, move made).
 - **Pause.** A switch outside the contract stops queuing; on resume, dates
   and schedules catch up once.

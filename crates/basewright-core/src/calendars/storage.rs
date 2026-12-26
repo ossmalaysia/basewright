@@ -295,4 +295,4 @@ fn rows(db: &Connection, sql: &str, args: Vec<crate::db::Param>) -> Result<Vec<T
     db.prepare(sql).map_err(dberr)?.query_map(args, Tracked::from_row).map_err(dberr)?.map(|row| row.map_err(dberr)).collect()
 }
 
-pub(super) fn backend_ok(db: &Connection) -> bool { db.transactional() && !db.is_postgres() }
+pub(super) fn backend_ok(db: &Connection) -> bool { db.background() && !db.is_postgres() }

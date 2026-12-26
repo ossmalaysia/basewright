@@ -55,11 +55,11 @@
 //!   contract), and an internal document's is made from the viewer's view.
 //! - **Numbers.** Everything a write could be refused for (who may issue,
 //!   bytes the host is still fetching) is checked before a number is taken
-//!   (`prepare`). Where a failed write cannot be undone (the Cloudflare
-//!   Worker), each document is also rendered first with the number the record
-//!   will most likely get, so one that cannot be made uses no number. Still
-//!   possible there: a template that fails only for the exact number given
-//!   (another record took the likely one), or the database failing mid-write.
+//!   (`prepare`), except what only the finished record can tell: a document
+//!   with a `when`, one made from a record template, and those of a batch. A
+//!   write refused later is undone, its number and documents included. On a
+//!   database that cannot undo, each document is also rendered first with the
+//!   number the record will most likely get.
 //! - **Deleted records.** Their kept documents stay in `_documents` and the
 //!   file store, as the record of what was sent, but no route reaches them
 //!   once the record is gone (404).
@@ -1195,9 +1195,9 @@ fn issue_record<'a>(db: &Connection, ent: &str, id: &str, due: &[(&String, &Valu
 /// in file fields of the record and its lines), so bytes the host is still
 /// fetching refuse the write with `fetch_needed` while it has written
 /// nothing. `data` is the record as it will be stored, with its `id`. With
-/// `dry_run` each document is also rendered from it, for a host whose failed
-/// write cannot be undone (the Cloudflare Worker): a document that cannot be
-/// made then refuses the move before its number is taken. `data` then holds
+/// `dry_run` each document is also rendered from it, for a database that
+/// cannot undo a failed write: a document that cannot be made then refuses the
+/// move before its number is taken. `data` then holds
 /// the number the record will most likely get (`numbering::preview`).
 #[allow(clippy::too_many_arguments)]
 pub fn prepare(db: &Connection, contract: &Value, ent: &str, edef: &Value, id: &str, mv: Option<&Value>, data: &Map<String, Value>, actor: &Actor, dry_run: bool, pending: Option<&Value>) -> Result<(), ApiErr> {

@@ -57,7 +57,7 @@ Use a lowercase name matching `[a-z][a-z0-9_]*` up to 100 characters. Each defin
 
 | Field | Default | Effect |
 |---|---|---|
-| `execution` | `auto` | `immediate` returns the file with the request. `background` requests a queued job. `auto` selects a background job when more than 500 source records are readable after exact filters, before applying `where`. |
+| `execution` | `auto` | `immediate` returns the file with the request. `background` requests a queued job, or returns the file with the request on a host with no queue (Cloudflare Workers). `auto` selects a background job when more than 500 source records are readable after exact filters, before applying `where`. |
 | `placement` | `[entity_list, downloads]` | List one or both locations, without duplicates. Placement controls discovery. Access still depends on the caller's role and record permissions. |
 | `retention` | `7d` | Keep a generated background file for the specified duration. Enter a whole number of hours or days, from `1h` through `720h` or `1d` through `30d`. |
 | `notify` | `true` | Request a notification about the background export. Set this to `false` to opt out. |

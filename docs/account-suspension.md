@@ -1,6 +1,6 @@
 # Suspend a linked account on a lifecycle move
 
-An authorized person can close a membership and suspend the linked Basewright account in the same transaction. This feature is opt-in on native transactional servers. Suspension takes effect when the move commits. A date field by itself never schedules an access change.
+An authorized person can close a membership and suspend the linked Basewright account in the same transaction. This feature is opt-in. Suspension takes effect when the move commits. A date field by itself never schedules an access change.
 
 ```yaml
 roles:

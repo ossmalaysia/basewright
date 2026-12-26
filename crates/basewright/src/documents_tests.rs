@@ -42,13 +42,21 @@ pub fn workspace_with(yaml: &str, store: impl FnOnce(&std::path::Path) -> Rc<dyn
     workspace_on(yaml, store, false)
 }
 
-/// `workspace_with`; `no_undo` gives it a database that cannot undo a write,
-/// as on the Cloudflare Worker.
+/// `workspace_with`; `no_undo` gives it a database that cannot undo a write.
 pub fn workspace_on(yaml: &str, store: impl FnOnce(&std::path::Path) -> Rc<dyn basewright_core::files::FileStore>, no_undo: bool) -> T {
+    workspace_in(yaml, store, if no_undo { backends::open_without_transactions } else { backends::open })
+}
+
+/// `workspace_with`, in the database `open` makes.
+pub fn workspace_in(
+    yaml: &str,
+    store: impl FnOnce(&std::path::Path) -> Rc<dyn basewright_core::files::FileStore>,
+    open: fn(&str) -> Result<basewright_core::db::Db, basewright_core::db::DbErr>,
+) -> T {
     let dir = std::env::temp_dir().join(format!("basewright-docs-{}-{}", std::process::id(), basewright_core::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("k.db");
-    let db = if no_undo { backends::open_without_transactions(path.to_str().unwrap()) } else { backends::open(path.to_str().unwrap()) }.unwrap();
+    let db = open(path.to_str().unwrap()).unwrap();
     auth::ensure(&db).unwrap();
     oauth::ensure(&db).unwrap();
     users::ensure(&db).unwrap();

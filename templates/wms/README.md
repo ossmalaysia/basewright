@@ -81,7 +81,6 @@ column are available for further customization.
 | Limit | Effect | Engine feature |
 |---|---|---|
 | Receipt-line totals are calculated on read | Reading a line sums its receipt movements | `store: true` on a rollup (PR 78) |
-| Confirmation and approval require a native server | These moves need a database transaction to save the document and its movements together | `creates:` on a transition (PR 80) |
 | BinStock uses a numbered label and picks sort by number | The bin code appears separately | Sort by a computed value (PR 82), `{link.field}` in labels (PR 83) |
 | Count lines are added by hand or by an agent | Planning a count creates its header | Lines from a `for_each` (PR 84) |
 | Scan fields use ordinary text inputs | A scanner configured to send Enter can submit a dialog early | `input: barcode` fields (PR 85) |

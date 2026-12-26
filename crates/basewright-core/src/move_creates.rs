@@ -35,8 +35,8 @@
 //! - **The record's own lock** does not stop the records its own move makes
 //!   (a count `SUBMITTED` in `lock_states` can post its movements when it is
 //!   approved); every other lock does.
-//! - Moves from an existing record only (not a create), and not on the
-//!   Cloudflare Worker, where a save cannot be undone part-way.
+//! - Moves from an existing record only (not a create), and not on a database
+//!   that cannot undo a save part-way.
 use crate::auth::Actor;
 use crate::db::Db as Connection;
 use crate::{access, lookups, work_out, ApiErr};

@@ -1,4 +1,6 @@
-"""Run the Distribution ERP workflow on disposable SQLite with a local native binary."""
+"""Run the Distribution ERP workflow on disposable SQLite with a local native binary, or with
+--url and --setup-code on a new workspace that can only be reached over HTTP (the Cloudflare
+Worker under `wrangler dev`)."""
 
 from basewright_env import clean_engine_environment
 import argparse
@@ -12,23 +14,43 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPSConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlparse
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--binary", default=Path(__file__).resolve().parents[1] / "target/debug/basewright")
 parser.add_argument("--template", default=str(Path(__file__).resolve().parent.parent / "templates/distribution"))
+parser.add_argument("--url", help="http address of a new workspace, in place of --binary")
+parser.add_argument("--setup-code")
 args = parser.parse_args()
 binary = Path(args.binary).resolve()
 folder = Path(args.template).resolve()
 env = clean_engine_environment()
 pw = secrets.token_urlsafe(24)
+accounts = {}
+
+
+@contextmanager
+def deployed():
+    global connect, cookies
+    cookies = {}
+    url = urlparse(args.url)
+    connect = lambda: (HTTPSConnection if url.scheme == "https" else HTTPConnection)(url.netloc, timeout=60)
+    must("root", "POST", "auth/setup", {"name": "root", "password": pw, "setup_code": args.setup_code})
+    must("root", "POST", "workspace", {"template": "distribution"})
+    # `basewright import` needs the database file; here the chart of accounts is typed in.
+    for line in (folder / "starter.jsonl").read_text().splitlines():
+        record = json.loads(line)
+        if record["entity"] == "Account":
+            accounts[record["id"]] = add("root", "Account", **record["data"])
+    yield
 
 
 @contextmanager
 def sandbox():
-    global port, cookies
+    global connect, cookies
     cookies = {}
     with TemporaryDirectory(prefix="distribution-") as tmp:
         wd = Path(tmp)
@@ -47,6 +69,7 @@ def sandbox():
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
+        connect = lambda: HTTPConnection("127.0.0.1", port, timeout=60)
         proc = subprocess.Popen(
             [binary, "serve", "--db", "scratch.db", "--host", "127.0.0.1", "--port", str(port)],
             cwd=wd,
@@ -70,7 +93,7 @@ def sandbox():
 
 
 def req(user, method, path, body=None):
-    c = HTTPConnection("127.0.0.1", port, timeout=60)
+    c = connect()
     h = {"Content-Type": "application/json"}
     if user in cookies:
         h["Cookie"] = cookies[user]
@@ -108,7 +131,7 @@ def attempt(user, record, **fields):
 
 
 def upload(user, filename, body):
-    c = HTTPConnection("127.0.0.1", port, timeout=10)
+    c = connect()
     try:
         c.request(
             "POST",
@@ -122,6 +145,10 @@ def upload(user, filename, body):
         return answer["id"]
     finally:
         c.close()
+
+
+def account(id):
+    return accounts.get(id, id)
 
 
 def rows(user, entity):
@@ -219,7 +246,7 @@ def deliver(task, units, ref):
 
 
 def collect(inv, amount):
-    receipt = add("fina", "Receipt", customer=customer, date=today, bank_account="acc-1010", period=period)
+    receipt = add("fina", "Receipt", customer=customer, date=today, bank_account=account("acc-1010"), period=period)
     line = add("fina", "ReceiptLine", receipt=receipt, kind="INVOICE", invoice=inv, amount=amount + 1000)
     check(attempt("fina", "Receipt/" + receipt, status="POSTED") >= 400, "Overpayment refused")
     change("fina", "ReceiptLine/" + line, amount=amount)
@@ -227,13 +254,13 @@ def collect(inv, amount):
 
 
 today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
-with sandbox():
+with deployed() if args.url else sandbox():
     period = setup()
     for language, title in [("ms", "Pesanan jualan"), ("zh-CN", "销售订单")]:
         data = must("maya", "GET", "meta?lang=" + language)
         check(data["entities"]["SalesOrder"]["title"] == title, "Sales order translation in " + language)
-    customer = add("fina", "Customer", name="Meranti Hardware", ar_account="acc-1100", credit_limit=3000)
-    supplier = add("fina", "Supplier", name="Klang Supplies", ap_account="acc-2000")
+    customer = add("fina", "Customer", name="Meranti Hardware", ar_account=account("acc-1100"), credit_limit=3000)
+    supplier = add("fina", "Supplier", name="Klang Supplies", ap_account=account("acc-2000"))
     sku = add(
         "fina",
         "Item",
@@ -242,8 +269,8 @@ with sandbox():
         kind="GOODS",
         unit_price=10,
         unit_cost=6,
-        sales_account="acc-4000",
-        purchase_account="acc-5000",
+        sales_account=account("acc-4000"),
+        purchase_account=account("acc-5000"),
     )
     replenish(60, "GR-001")
     task = order(100, customer)
@@ -259,16 +286,15 @@ with sandbox():
     first = deliver(task, 60, "DO-001")
     check(read("fina", "SalesInvoice/" + first)["outstanding"] == 600, "RM600 invoiced for the first 60 units")
     check(read("lee", task)["to_ship"] == 40, "Backorder of 40 remains")
-    job = must("lee", "POST", "exports/dispatch", {})
-    for _ in range(160):
-        jobs = must("lee", "GET", "downloads")["items"]
-        if any(item["id"] == job["id"] and item["status"] == "ready" for item in jobs):
-            break
-        time.sleep(0.1)
-    check(
-        bool(must("lee", "GET", "downloads/" + job["id"])["content"]),
-        "Warehouse can download outstanding dispatches",
-    )
+    file = must("lee", "POST", "exports/dispatch", {})
+    if must("lee", "GET", "meta")["export_queue"]:
+        for _ in range(160):
+            jobs = must("lee", "GET", "downloads")["items"]
+            if any(item["id"] == file["id"] and item["status"] == "ready" for item in jobs):
+                break
+            time.sleep(0.1)
+        file = must("lee", "GET", "downloads/" + file["id"])
+    check(bool(file["content"]), "Warehouse can download outstanding dispatches")
     collect(first, 400)
     check(read("fina", "SalesInvoice/" + first)["outstanding"] == 200, "RM200 due on first invoice")
     replenish(40, "GR-002")

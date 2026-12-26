@@ -98,4 +98,4 @@ GET /api/v1/whoami includes a boolean has_password. A new account created by lin
 
 Scheduled exports use the current permissions of whoever holds the run_as name. Removing a manager leaves digital employees enabled as configured. An admin can choose a new manager. Check the record history and current assignments before reusing a name.
 
-Native account creation uses a transaction. End records the closure first so a cleanup failure leaves the account closed. A Worker can retain earlier writes. Repeat an interrupted removal to finish it. For a failed end, issue a fresh end. A one-use ID stays spent when a later step fails. Keep consumed IDs until the expiry allowance passes. A subject's latest end and removal survive account deletion.
+Account creation uses a transaction. End records the closure first so a cleanup failure leaves the account closed. Repeat an interrupted removal to finish it. For a failed end, issue a fresh end. A one-use ID stays spent when a later step fails. Keep consumed IDs until the expiry allowance passes. A subject's latest end and removal survive account deletion.

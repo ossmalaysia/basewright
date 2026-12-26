@@ -27,7 +27,7 @@ Open [the local workspace](http://127.0.0.1:8080) and create the first admin. As
 
 ## Reproduce the split delivery
 
-From the repository or extracted archive root, run the HTTP test with Python 3 and a native Basewright binary. It uses a temporary SQLite database and generated credentials.
+From the repository or extracted archive root, run the HTTP test with Python 3 and a native Basewright binary. It uses a temporary SQLite database and generated credentials. To test a running deployment instead, such as the Cloudflare Worker, give `--url` and `--setup-code` of a fresh workspace.
 
 ```sh
 python3 scripts/distribution-smoke.py --binary "$(command -v basewright)"

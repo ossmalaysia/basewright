@@ -56,9 +56,9 @@ on_hand: { type: number, rollup: { entity: StockMovement, via: bin_stock, op: su
   the delete path, batches and automations all go through these), the old and
   new contribution give a delta per parent, applied inside the write's
   transaction. A child that moves to another parent changes both totals.
-- **The floor.** Every floor is first checked against the stored value, so on
-  the Cloudflare Worker, where a write can't be undone, nothing is written
-  when a floor would be crossed. Then each total is changed with
+- **The floor.** Every floor is first checked against the stored value, so
+  even a database that can't undo a write keeps nothing when a floor would be
+  crossed. Then each total is changed with
   `INSERT ... ON CONFLICT DO UPDATE SET value = value + delta WHERE value + delta >= min`.
   On PostgreSQL that statement locks the row and re-checks after a concurrent
   commit, so two servers can't both take the last unit. A refusal is

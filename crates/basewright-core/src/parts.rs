@@ -25,8 +25,7 @@
 //! every read, but its parent's rules are not re-checked when it changes.
 //!
 //! The check runs before the write is stored, against a `Loader` that sees the
-//! pending write, so it holds on every host, including the Cloudflare Worker
-//! where a transaction cannot be rolled back. In a batch (`batch`), a record's
+//! pending write, so it holds even where a transaction cannot be rolled back. In a batch (`batch`), a record's
 //! own invariants are checked at each operation that writes it, as the batch
 //! has the records then; one that held at the record's last write is not
 //! checked again, unless a part of it changed in the batch. Everything else
@@ -388,7 +387,7 @@ pub fn batch(db: &Connection, contract: &Value, actor: &Actor, body: &str) -> Re
         return Err((413, "batch_too_large", format!("a batch holds at most {} operations; this one has {}", BATCH_MAX, ops.len()), Some("operations".to_string())));
     }
     if !db.transactional() {
-        return Err((501, "batch_not_supported", "this server's database cannot undo a half-finished batch (Cloudflare Worker), so batches are not available here; send the writes one by one".to_string(), None));
+        return Err((501, "batch_not_supported", "this server's database cannot undo a half-finished batch, so batches are not available here; send the writes one by one".to_string(), None));
     }
     if deferring() {
         return Err(bad("a batch cannot run inside another batch".to_string()));
@@ -519,16 +518,22 @@ fn deferred_freezes(db: &Connection, contract: &Value, actor: &Actor, freezes: V
         }
     }
     todo.sort_by_key(|f| f.op);
+    // One that needs bytes the host is still fetching does not stop the others, so
+    // the host learns of every file the batch needs before it runs the batch again.
+    let mut fetch = None;
     for f in todo {
         let Some(edef) = entity(contract, &f.entity) else { continue };
         let Ok(rec) = get_one(db, &f.entity, &f.id) else { continue };
         // its fields, as a single write hands them over (no version or timestamps)
         let fields = edef.get("fields").and_then(|f| f.as_object());
         let data: Map<String, Value> = rec.as_object().into_iter().flatten().filter(|(k, _)| fields.map(|f| f.contains_key(*k)).unwrap_or(false)).map(|(k, v)| (k.clone(), v.clone())).collect();
-        let files = crate::documents::freeze(db, contract, &f.entity, edef, &f.id, Some(&f.mv), &data, actor, None).map_err(|e| (f.op, e))?;
-        kept.extend(files);
+        match crate::documents::freeze(db, contract, &f.entity, edef, &f.id, Some(&f.mv), &data, actor, None) {
+            Ok(files) => kept.extend(files),
+            Err(e) if e.1 == "fetch_needed" => fetch = fetch.or(Some((f.op, e))),
+            Err(e) => return Err((f.op, e)),
+        }
     }
-    Ok(())
+    fetch.map_or(Ok(()), Err)
 }
 
 /// The checks left for the end of a batch, each record once (its latest

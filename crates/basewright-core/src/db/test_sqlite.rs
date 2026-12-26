@@ -49,6 +49,7 @@ impl Backend for Sqlite {
         rows.map(|r| r.map_err(db_error)).collect()
     }
     fn transactional(&self) -> bool { true }
+    fn background(&self) -> bool { true }
     fn begin_read(&self) -> Result<(), DbErr> { self.execute_batch("BEGIN") }
     fn begin(&self) -> Result<(), DbErr> { self.execute_batch("BEGIN IMMEDIATE") }
     fn commit(&self) -> Result<(), DbErr> { self.execute_batch("COMMIT") }

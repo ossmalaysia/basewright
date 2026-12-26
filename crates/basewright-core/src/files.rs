@@ -42,7 +42,7 @@ pub trait FileStore {
     }
     /// After `read` failed: is the host fetching these bytes now, so the same
     /// request would succeed if run again? The core then refuses the request
-    /// before it writes anything (`fetch_needed`), and the host runs it again.
+    /// (`fetch_needed`), keeping nothing it wrote, and the host runs it again.
     fn fetching(&self, _id: &str) -> bool {
         false
     }
@@ -53,8 +53,9 @@ thread_local! {
 }
 
 /// The refusal a request gets when it needs bytes the host is still fetching
-/// (see `FileStore::fetching`). It is made before anything is written, and
-/// it notes itself so the host knows running the request again is safe.
+/// (see `FileStore::fetching`). It is made before anything is written, or
+/// inside a transaction that it undoes, and it notes itself so the host knows
+/// running the request again is safe.
 pub fn fetch_needed(what: &str) -> ApiErr {
     FETCH_REFUSED.with(|f| f.set(true));
     (503, "fetch_needed", format!("not read from file storage yet: {}; try again", what), None)
