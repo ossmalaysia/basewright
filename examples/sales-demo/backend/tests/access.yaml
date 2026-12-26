@@ -1,0 +1,371 @@
+- name: Sales owns a new deal
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+  when:
+    - create: { entity: Deal, data: { title: Sample, company: c, amount: 100 } }
+  expect: { Deal: { owner: sales.demo, stage: Lead } }
+
+- name: Sales cannot create for another owner
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - create: { entity: Deal, data: { title: Sample, company: c, amount: 100, owner: manager.demo } }
+  expect: { refused: field_not_allowed }
+
+- name: Sales cannot give away a deal
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - update: { entity: Deal, id: d, data: { owner: manager.demo } }
+  expect: { refused: field_not_allowed }
+
+- name: Sales cannot set cost
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - update: { entity: Deal, id: d, data: { cost: 30 } }
+  expect: { refused: field_not_allowed }
+
+- name: Sales cannot find another owner’s deal to qualify
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: manager.demo, stage: Lead, probability: 10 }]
+  when:
+    - move: { entity: Deal, id: d, name: qualify }
+  expect: { refused: not_found }
+
+- name: Sales cannot change another deal
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: manager.demo, stage: Lead, probability: 10 }]
+  when:
+    - update: { entity: Deal, id: d, data: { amount: 80 } }
+  expect: { refused: not_found }
+
+- name: Manager sets owner and figures
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+  when:
+    - update: { entity: Company, id: c, as: { user: sales.demo, roles: [sales] }, data: { name: Example } }
+    - create: { entity: Deal, data: { title: Sample, company: c, amount: 100, owner: sales.demo, cost: 55 } }
+  expect: { Deal: { cost: 55, margin: 45, owner: sales.demo } }
+
+- name: Manager changes another deal
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - update: { entity: Deal, id: d, data: { owner: manager.demo, cost: 50 } }
+  expect: { d: { owner: manager.demo, cost: 50 } }
+
+- name: No margin without cost
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, owner: manager.demo, stage: Lead, probability: 10 }]
+  when:
+    - update: { entity: Deal, id: d, data: { amount: 80 } }
+  expect: { d: { margin: null } }
+
+- name: Sales cannot delete a company
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+  when:
+    - delete: { entity: Company, id: c }
+  expect: { refused: not_allowed }
+
+- name: Sales cannot delete a deal
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - delete: { entity: Deal, id: d }
+  expect: { refused: not_allowed }
+
+- name: Sales cannot delete a task
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Task: [{ id: t, subject: Call }]
+  when:
+    - delete: { entity: Task, id: t }
+  expect: { refused: not_allowed }
+
+- name: Sales cannot delete a contact
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Contact: [{ id: p, name: Test, company: c }]
+  when:
+    - delete: { entity: Contact, id: p }
+  expect: { refused: not_allowed }
+
+- name: Sales cannot merge companies
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }, { id: b, name: Other }]
+  when:
+    - merge: { entity: Company, id: c, drop: b }
+  expect: { refused: not_mergeable }
+
+- name: Sales cannot publish instructions
+  as: { user: sales.demo, roles: [sales] }
+  when:
+    - create: { entity: AgentSkill, data: { name: test, description: Example, body: Sample } }
+  expect: { refused: not_allowed }
+
+- name: Sales moves from Lead to Qualified
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - move: { entity: Deal, id: d, name: qualify }
+  expect: { d: { stage: Qualified } }
+
+- name: Sales moves from Qualified to Proposal
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Qualified, probability: 10 }]
+  when:
+    - move: { entity: Deal, id: d, name: propose }
+  expect: { d: { stage: Proposal } }
+
+- name: Sales moves from Proposal to Won
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Proposal, probability: 10 }]
+  when:
+    - move: { entity: Deal, id: d, name: win }
+  expect: { d: { stage: Won } }
+
+- name: Sales moves from Lead to Lost
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - move: { entity: Deal, id: d, name: lose, data: { lost_reason: Cancelled } }
+  expect: { d: { stage: Lost } }
+
+- name: Sales cannot skip stages
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - move: { entity: Deal, id: d, name: win }
+  expect: { refused: transition_not_allowed }
+
+- name: Manager cannot delete a company
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+  when:
+    - delete: { entity: Company, id: c }
+  expect: { refused: not_allowed }
+
+- name: Manager cannot delete a deal
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - delete: { entity: Deal, id: d }
+  expect: { refused: not_allowed }
+
+- name: Manager cannot delete a task
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Task: [{ id: t, subject: Call }]
+  when:
+    - delete: { entity: Task, id: t }
+  expect: { refused: not_allowed }
+
+- name: Manager cannot delete a contact
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Contact: [{ id: p, name: Test, company: c }]
+  when:
+    - delete: { entity: Contact, id: p }
+  expect: { refused: not_allowed }
+
+- name: Manager cannot merge companies
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }, { id: b, name: Other }]
+  when:
+    - merge: { entity: Company, id: c, drop: b }
+  expect: { refused: not_mergeable }
+
+- name: Manager cannot publish instructions
+  as: { user: manager.demo, roles: [manager] }
+  when:
+    - create: { entity: AgentSkill, data: { name: test, description: Example, body: Sample } }
+  expect: { refused: not_allowed }
+
+- name: Manager moves from Lead to Qualified
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: manager.demo, stage: Lead, probability: 10 }]
+  when:
+    - move: { entity: Deal, id: d, name: qualify }
+  expect: { d: { stage: Qualified } }
+
+- name: Manager moves from Qualified to Proposal
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: manager.demo, stage: Qualified, probability: 10 }]
+  when:
+    - move: { entity: Deal, id: d, name: propose }
+  expect: { d: { stage: Proposal } }
+
+- name: Manager moves from Proposal to Won
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: manager.demo, stage: Proposal, probability: 10 }]
+  when:
+    - move: { entity: Deal, id: d, name: win }
+  expect: { d: { stage: Won } }
+
+- name: Manager moves from Lead to Lost
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: manager.demo, stage: Lead, probability: 10 }]
+  when:
+    - move: { entity: Deal, id: d, name: lose, data: { lost_reason: Cancelled } }
+  expect: { d: { stage: Lost } }
+
+- name: Manager cannot skip stages
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - move: { entity: Deal, id: d, name: win }
+  expect: { refused: transition_not_allowed }
+
+- name: Sales can keep shared records up to date
+  as: { user: sales.demo, roles: [sales] }
+  when:
+    - create: { entity: Company, name: c, data: { name: Example } }
+    - update: { entity: Company, id: c, data: { industry: Services } }
+    - create: { entity: Contact, name: p, data: { name: Example, company: c } }
+    - update: { entity: Contact, id: p, data: { primary: true } }
+    - create: { entity: Task, name: t, data: { subject: Call, contact: p } }
+    - update: { entity: Task, id: t, data: { done: true } }
+  expect:
+    c: { industry: Services }
+    p: { primary: true }
+    t: { done: true }
+
+- name: Sales cannot update a skill
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    AgentSkill: [{ id: s, name: sample, description: Example, body: Example }]
+  when:
+    - update: { entity: AgentSkill, id: s, data: { body: Changed } }
+  expect: { refused: not_allowed }
+
+- name: Sales cannot delete a skill
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    AgentSkill: [{ id: s, name: sample, description: Example, body: Example }]
+  when:
+    - delete: { entity: AgentSkill, id: s }
+  expect: { refused: not_allowed }
+
+- name: Manager can keep shared records up to date
+  as: { user: manager.demo, roles: [manager] }
+  when:
+    - create: { entity: Company, name: c, data: { name: Example } }
+    - update: { entity: Company, id: c, data: { industry: Services } }
+    - create: { entity: Contact, name: p, data: { name: Example, company: c } }
+    - update: { entity: Contact, id: p, data: { primary: true } }
+    - create: { entity: Task, name: t, data: { subject: Call, contact: p } }
+    - update: { entity: Task, id: t, data: { done: true } }
+  expect:
+    c: { industry: Services }
+    p: { primary: true }
+    t: { done: true }
+
+- name: Manager cannot update a skill
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    AgentSkill: [{ id: s, name: sample, description: Example, body: Example }]
+  when:
+    - update: { entity: AgentSkill, id: s, data: { body: Changed } }
+  expect: { refused: not_allowed }
+
+- name: Manager cannot delete a skill
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    AgentSkill: [{ id: s, name: sample, description: Example, body: Example }]
+  when:
+    - delete: { entity: AgentSkill, id: s }
+  expect: { refused: not_allowed }
+
+- name: Sales cannot set cost on a new deal
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+  when:
+    - create: { entity: Deal, data: { title: Sample, company: c, amount: 100, cost: 20 } }
+  expect: { refused: field_not_allowed }
+
+- name: Sales can edit a deal they own
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - update: { entity: Deal, id: d, data: { amount: 120 } }
+  expect: { d: { amount: 120, owner: sales.demo, weighted_amount: 12 } }
+
+- name: A task can link to a deal outside the sales pipeline
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Private, company: c, owner: manager.demo, amount: 100, stage: Lead }]
+    Task: [{ id: t, subject: Call, deal: d }]
+  when:
+    - update: { entity: Task, id: t, data: { done: true } }
+  expect: { t: { done: true, deal: d } }
+
+- name: Sales cannot set the calculated margin
+  as: { user: sales.demo, roles: [sales] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead }]
+  when:
+    - update: { entity: Deal, id: d, data: { margin: 90 } }
+  expect: { refused: field_not_allowed }
+
+- name: A manager can qualify a salesperson's deal
+  as: { user: manager.demo, roles: [manager] }
+  given:
+    Company: [{ id: c, name: Test }]
+    Deal: [{ id: d, title: Sample, company: c, amount: 100, cost: 60, owner: sales.demo, stage: Lead, probability: 10 }]
+  when:
+    - update: { entity: Company, id: c, as: { user: sales.demo, roles: [sales] }, data: { name: Example } }
+    - move: { entity: Deal, id: d, name: qualify }
+  expect: { d: { stage: Qualified, margin: 40 } }

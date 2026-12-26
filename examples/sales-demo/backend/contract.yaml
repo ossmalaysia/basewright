@@ -1,0 +1,109 @@
+basewright: 1
+app:
+  name: sales-demo
+  title: Acme Sales
+  version: "1.1.0"
+  description: "Sales CRM: companies, contacts, deals and tasks"
+  timezone: "+08:00"
+settings:
+  currency_default: MYR
+roles:
+  sales: { title: Sales }
+  manager: { title: Sales manager, inherits: [sales] }
+guarantees:
+  - id: private_deal_figures
+    says: Sales never sees cost or margin.
+    only: { who: [manager], see: [Deal.cost, Deal.margin] }
+  - id: fixed_owner
+    says: Sales cannot set the deal owner.
+    only: { who: [manager], write: [Deal.owner] }
+  - id: weighted_deal_amount_is_calculated
+    says: The app calculates the weighted deal amount and nobody else can set it.
+    never: { who: [any], write: [Deal.weighted_amount] }
+entities:
+  Company:
+    description: An organisation we sell to.
+    access:
+      - { roles: [sales], allow: [read, create, update] }
+    fields:
+      name: { type: text, label: Company name, required: true, max: 200, searchable: true }
+      industry: { type: enum, label: Industry, values: [Manufacturing, Retail, Services, Technology, Other], default: Other }
+      website: { type: url, label: Website }
+      phone: { type: phone, label: Main phone }
+      email: { type: email, label: General email }
+      employees: { type: number, label: Employees }
+      active: { type: bool, label: Active customer, default: true }
+  Contact:
+    description: A person at a company.
+    access:
+      - { roles: [sales], allow: [read, create, update] }
+    fields:
+      name: { type: text, label: Full name, required: true, max: 200, searchable: true }
+      job_title: { type: text, label: Job title, max: 120 }
+      email: { type: email, label: Email, unique: true }
+      phone: { type: phone, label: Mobile }
+      linkedin: { type: url, label: LinkedIn profile }
+      company: { type: ref, label: Company, entity: Company, required: true }
+      primary: { type: bool, label: Main contact, default: false }
+  Deal:
+    description: A sales opportunity with a company.
+    access:
+      - { roles: [sales], allow: [read, create, update], where: "owner == user.name" }
+      - { roles: [manager], allow: [read, create, update] }
+    fields:
+      title: { type: text, label: Deal name, required: true, max: 200, searchable: true }
+      stage: { type: enum, label: Stage, values: [Lead, Qualified, Proposal, Won, Lost], default: Lead }
+      company: { type: ref, label: Company, entity: Company, required: true }
+      contact: { type: ref, label: Contact, entity: Contact }
+      amount: { type: money, label: Amount, currency: MYR, required: true }
+      owner: { type: user, default: current_user, write: [manager] }
+      cost: { type: money, label: Cost, currency: MYR, read: [manager], write: [manager] }
+      probability: { type: number, label: Probability (%), default: 10 }
+      close_date: { type: date, label: Expected close date }
+      lost_reason: { type: text, label: Lost reason }
+    computed:
+      margin: { type: money, expr: "amount - cost" }
+      weighted_amount: { type: money, expr: "amount * probability / 100" }
+    invariants:
+      - id: amount_non_negative
+        expr: "amount >= 0"
+        message: "Deal amount cannot be negative"
+      - id: probability_range
+        expr: "probability >= 0 && probability <= 100"
+        message: "Probability must be between 0 and 100"
+    lifecycle:
+      field: stage
+      initial: Lead
+      states: [Lead, Qualified, Proposal, Won, Lost]
+      terminal: [Won, Lost]
+      transitions:
+        - { name: qualify, from: [Lead], to: Qualified }
+        - { name: propose, from: [Qualified], to: Proposal }
+        - { name: win, from: [Proposal], to: Won }
+        - { name: lose, from: [Lead, Qualified, Proposal], to: Lost, guard: "trim(lost_reason) != ''", message: "Give a lost reason before marking a deal Lost" }
+  Task:
+    description: A follow-up action, optionally linked to a deal or contact.
+    access:
+      - { roles: [sales], allow: [read, create, update] }
+    fields:
+      subject: { type: text, label: Subject, required: true, max: 200 }
+      due_date: { type: date, label: Due date }
+      done: { type: bool, label: Done, default: false }
+      priority: { type: enum, label: Priority, values: [Low, Normal, High], default: Normal }
+      deal: { type: ref, label: Deal, entity: Deal }
+      contact: { type: ref, label: Contact, entity: Contact }
+  AgentSkill:
+    title: Skill
+    description: Instructions that digital employees and AI agents open when a job needs them.
+    label: name
+    skills: { name: name, description: description, body: body }
+    access:
+      - { roles: [sales], allow: [read] }
+    fields:
+      name: { type: text, label: Name, required: true, unique: true }
+      description: { type: text, label: When to use it, required: true }
+      body: { type: text, label: Instructions, required: true }
+    invariants:
+      - { id: skill_name, expr: "len(name) <= 64 && matches(name, '^[a-z0-9]+(-[a-z0-9]+)*$')", message: "Use up to 64 lowercase letters or digits with single hyphens between words" }
+      - { id: skill_description, expr: "len(description) <= 300", message: "Describe when to use the skill in 300 characters or fewer" }
+      - { id: skill_body, expr: "len(body) <= 20000", message: "Limit instructions to 20000 characters" }
