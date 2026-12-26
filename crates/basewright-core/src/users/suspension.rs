@@ -135,12 +135,17 @@ pub(crate) fn on_write(db: &Connection, ent: &str, id: &str, contract: &Value, a
 
 // An error revoking credentials must roll back the move as well. Revoke
 // again before reactivation to discard any in-flight grant or session.
-fn revoke(db: &Connection, name: &str) -> Result<(), ApiErr> {
+pub(super) fn revoke(db: &Connection, name: &str) -> Result<(), ApiErr> {
     super::forget_downloads(db, name).map_err(|e| (500, "download_cleanup_failed", e, None))?;
+    if super::account_tables(db).map_err(|e| (500, "upload_cleanup_failed", e, None))?.contains("_upload_links") {
+        db.execute("DELETE FROM _upload_links WHERE account=?1 AND used_at IS NULL",
+            params![name]).map_err(dberr)?;
+    }
     for sql in [
         "DELETE FROM _sessions WHERE \"user\" = ?1",
         "DELETE FROM _oauth_tokens WHERE actor = ?1",
         "DELETE FROM _oauth_codes WHERE actor = ?1",
+        "DELETE FROM _push_outbox WHERE subscription_id IN (SELECT id FROM _push_subscriptions WHERE \"user\"=?1)",
         "DELETE FROM _push_subscriptions WHERE \"user\" = ?1",
     ] {
         db.execute(sql, params![name]).map_err(dberr)?;

@@ -33,7 +33,7 @@ fn parse(def: &Value) -> Result<Schedule<'_>, &'static str> {
             !s.is_empty()
                 && s.len() <= 64
                 && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.@".contains(&b))
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.@+".contains(&b))
         })
         .ok_or("run_as must be a user name")?;
     let mut filters = Map::new();
@@ -247,6 +247,7 @@ mod tests {
 
     #[test]
     fn validate_every_account_and_filters() {
+        assert!(parse(&json!({"schedule":{"every":"hourly","run_as":"lee+work"}})).is_ok());
         let mut c = contract();
         assert!(crate::exports::check(&c).is_empty());
         for value in [

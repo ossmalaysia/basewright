@@ -1196,6 +1196,30 @@ views:
     }
 
     #[test]
+    fn sign_in_query_stays_out_of_errors_and_saved_timings() {
+        let dir = Dir::new("performance-link");
+        let file = dir.0.join("performance.json");
+        let store = Arc::new(Store::new(file.clone(), 2, 1, now));
+        let mut server = fixture(&store);
+        server.links = basewright_core::users::links::Settings::load(|key| Some(match key {
+            "BASEWRIGHT_LINK_KEY" => "a".repeat(32),
+            "BASEWRIGHT_LINK_URL" | "BASEWRIGHT_PUBLIC_URL" => "https://example.com".into(),
+            _ => return None,
+        })).unwrap();
+        let key = auth::create(&server.app.db, "admin", Scope::Owner, &[]).unwrap();
+        let req = request("GET", "/auth/link?t=private-sign-in-query", Value::Null, "");
+        let denied = run(&mut server, &req, &store, None);
+        assert_eq!(denied.status, 403);
+        let report = run(&mut server, &request("GET", "/api/v1/performance", Value::Null, &key), &store, None);
+        assert_eq!(report.status, 200);
+        store.save();
+        for text in [format!("{:?}", denied.headers), String::from_utf8(denied.body).unwrap(),
+                     String::from_utf8(report.body).unwrap(), std::fs::read_to_string(file).unwrap()] {
+            assert!(!text.contains("private-sign-in-query"));
+        }
+    }
+
+    #[test]
     fn records_and_search_never_leave_private_values_in_timings() {
         let dir = Dir::new("performance-requests");
         let file = dir.0.join("performance.json");

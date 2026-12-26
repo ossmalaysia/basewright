@@ -9,7 +9,7 @@
 //! per-address sign-in brake.
 use std::io::BufRead;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -276,7 +276,7 @@ fn supervise(t: &Tunnel, exe: PathBuf, mode: Mode, port: u16) {
             return;
         }
         let (args, env) = command_line(&mode, port);
-        let mut cmd = Command::new(&exe);
+        let mut cmd = basewright_core::env::child(&exe);
         cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         // a token in the environment would turn a quick tunnel into a named one
         cmd.env_remove("TUNNEL_TOKEN");

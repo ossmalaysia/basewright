@@ -4278,3 +4278,19 @@ fn skills_use_the_fields_granted_on_each_record() {
     assert!(messages.contains("Open guide steps"));
     assert!(!messages.contains("Limited guide steps"));
 }
+
+#[test]
+fn replacing_a_manager_leaves_the_employee_working() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    ok(&mut r, &root(), "DELETE", "users/alex", Value::Null);
+    users::create(&r.app.db, "alex", "replacement password", basewright_core::auth::Scope::Use).unwrap();
+    let employee = ok(&mut r, &root(), "GET", "agents", Value::Null)["employees"][0].clone();
+    assert_eq!(employee["manager"], "");
+    assert_eq!(employee["enabled"], true);
+    assert_eq!(call(&mut r, &alex(), "GET", "agents/employees/pm", Value::Null).unwrap_err().0, 404);
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"manager":"sam"}));
+    let updated = ok(&mut r, &root(), "GET", "agents", Value::Null)["employees"][0].clone();
+    assert_eq!(updated["manager"], "sam");
+    assert_eq!(updated["enabled"], true);
+}

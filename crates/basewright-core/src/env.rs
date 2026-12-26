@@ -26,6 +26,23 @@ pub fn get_with<T>(name: &str, lookup: impl Fn(&str) -> Option<T>) -> Option<T> 
     }
 }
 
+/// Contracts and child processes cannot read the trusted site's settings.
+pub fn reserved(name: &str) -> bool {
+    let upper = name.trim().to_ascii_uppercase();
+    upper.starts_with("BASEWRIGHT_LINK_") || upper.starts_with("KEELSON_LINK_")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn child(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    for name in std::env::vars_os().map(|(k, _)| k) {
+        if reserved(&name.to_string_lossy()) {
+            cmd.env_remove(name);
+        }
+    }
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::get_with;

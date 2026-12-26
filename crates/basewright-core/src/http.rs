@@ -203,6 +203,7 @@ pub struct Response {
 
 pub struct Server {
     pub app: App,
+    pub links: Option<users::links::Settings>,
     pub public_url: String,
     /// Dev mode: direct requests from this machine need no sign-in.
     pub dev: bool,
@@ -253,7 +254,7 @@ impl Server {
 
     pub fn new(app: App, public_url: &str, dev: bool, follow_database: bool) -> Server {
         let loaded_version = changes::current_version(&app.db);
-        Server { app, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, agents: None, loaded_version, live_contract: Default::default() }
+        Server { app, links: None, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, agents: None, loaded_version, live_contract: Default::default() }
     }
 
     /// The server's public base URL: explicit --public-url, else what the proxy/tunnel reports.
@@ -400,6 +401,18 @@ impl Server {
             self.follow_contract_with_write_gate(write_gate);
         }
         let secure = base.starts_with("https://");
+        if (req.method == "GET" && matches!(req.path.as_str(), "/auth/start" | "/auth/link"))
+            || (req.method == "POST" && req.path == "/api/v1/auth/link/end") {
+            if let Some(settings) = &self.links {
+                return users::links::answer(self, settings, req);
+            }
+            return Response {
+                status: 404, content_type: "application/json".into(),
+                headers: vec![("Cache-Control".into(), "no-store".into()), ("Referrer-Policy".into(), "no-referrer".into())],
+                body: err_json("not_found", "no such route").into_bytes(),
+                serve_file: None, serve_width: None,
+            };
+        }
         let session_actor = cookie.and_then(|c| users::session(&self.app.db, c));
         // before any refusal, so every request through the tunnel counts (presence of headers only)
         self.gate.note(&req.path, &req.headers, req.is_forwarded(), session_actor.is_some());
@@ -515,7 +528,14 @@ impl Server {
         } else if protected && cross_site && req.method != "GET" {
             json_out(403, json!({"error": {"code": "cross_site", "message": "requests from other web origins are refused", "field": null}}))
         } else if req.method == "GET" && req.path == "/api/v1/auth/state" {
-            json_out(200, json!({"claimed": users::count(&self.app.db) > 0, "setup_code_required": !trusted_local, "signed_in": session_actor.is_some(), "dev": self.dev && trusted_local}))
+            let mut state = json!({"claimed": users::count(&self.app.db) > 0, "setup_code_required": !trusted_local, "signed_in": session_actor.is_some(), "dev": self.dev && trusted_local});
+            if let Some(s) = &self.links {
+                state["link"] = json!({"title":s.title});
+                if let Some(home) = &s.home {
+                    state["link"]["home"] = json!(home);
+                }
+            }
+            json_out(200, state)
         } else if req.method == "GET" && req.path == "/api/v1/dev/status" {
             json_out(200, json!({"dev": self.dev, "contract_version": changes::current_version(&self.app.db), "contract_ok": self.dev_errors.is_empty(), "contract_errors": self.dev_errors}))
         } else if req.method == "POST" && req.path == "/api/v1/auth/setup" {
@@ -586,12 +606,12 @@ impl Server {
             // sends nothing to other sites, including the client the code goes to.
             headers.push(("Referrer-Policy".into(), "same-origin".into()));
             if req.method == "GET" {
-                let (c, html) = oauth::authorize_page(&self.app.db, &app_title, &oauth::parse_form(&req.query), None, session_actor.as_ref());
+                let (c, html) = oauth::page_with_link(&self.app.db, &app_title, &oauth::parse_form(&req.query), None, session_actor.as_ref(), self.links.as_ref().map(|s| (s, req.query.as_str())));
                 (c, "text/html; charset=utf-8", html.into_bytes())
             } else if cross_site {
                 (403, "text/html; charset=utf-8", b"cross-site request refused".to_vec())
             } else {
-                match oauth::authorize_submit(&self.app.db, &mut self.app.throttle, &app_title, &oauth::parse_form(text), session_actor.as_ref()) {
+                match oauth::submit_with_link(&self.app.db, &mut self.app.throttle, &app_title, &oauth::parse_form(text), session_actor.as_ref(), self.links.as_ref().map(|s| (s, req.query.as_str()))) {
                     Ok(location) => {
                         headers.push(("Location".into(), location));
                         (302, "text/html; charset=utf-8", Vec::new())

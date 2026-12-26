@@ -602,5 +602,14 @@
   "cost unknown": "kos tidak diketahui",
   "Your answer": "Jawapan anda",
   "Remember this answer for next time": "Ingat jawapan ini untuk kali seterusnya",
-  "Send answer": "Hantar jawapan"
+  "Send answer": "Hantar jawapan",
+  "Continue with {name}": "Teruskan dengan {name}",
+  "Let back in": "Benarkan masuk semula",
+  "Let {name} back in?": "Benarkan {name} masuk semula?",
+  "Removed people": "Orang yang dialih keluar",
+  "Their next visit will create a new account with everyday access.": "Lawatan mereka yang seterusnya akan mencipta akaun baharu dengan akses harian.",
+  "They will stay out until you let them back in.": "Mereka tidak boleh masuk sehingga anda membenarkannya semula.",
+  "Use a password": "Gunakan kata laluan",
+  "Your account has no password. An admin can set one for you.": "Akaun anda tiada kata laluan. Pentadbir boleh menetapkannya untuk anda.",
+  "Your apps": "Aplikasi anda"
 }

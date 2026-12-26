@@ -602,5 +602,14 @@
   "cost unknown": "费用未知",
   "Your answer": "你的回答",
   "Remember this answer for next time": "记住这个答案以便下次使用",
-  "Send answer": "发送回答"
+  "Send answer": "发送回答",
+  "Continue with {name}": "使用 {name} 继续",
+  "Let back in": "允许重新登录",
+  "Let {name} back in?": "允许 {name} 重新登录吗？",
+  "Removed people": "已移除的人员",
+  "Their next visit will create a new account with everyday access.": "下次访问时，系统将创建一个具有日常操作权限的新账号。",
+  "They will stay out until you let them back in.": "在你允许其重新登录之前，此人将无法进入。",
+  "Use a password": "使用密码",
+  "Your account has no password. An admin can set one for you.": "你的账号没有密码。管理员可以为你设置密码。",
+  "Your apps": "你的应用"
 }
