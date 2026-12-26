@@ -1025,6 +1025,174 @@ fn view_layout_sort_one_dimension() {
     })
 }
 
+fn keys<'a>(rows: &'a Value, field: &str) -> Vec<&'a str> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[field].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn view_layout_measure_sort_keeps_pivot_bucket_order() {
+    each(|db, c| {
+        for (day, area, amount) in [("2026-07-01", "a", 1), ("2026-10-01", "b", 9)] {
+            let row = json!({"day":day,"area":area,"amount":amount});
+            insert_raw(db, "Deal", day, Some(day), Some(day), &row.to_string());
+        }
+        for (column, names, values) in [
+            (
+                "quarter(day)",
+                vec!["2026-Q1", "2026-Q2", "2026-Q3", "2026-Q4"],
+                vec![66, 8, 1, 9],
+            ),
+            (
+                "month(day)",
+                vec!["2026-01", "2026-02", "2026-04", "2026-07", "2026-10"],
+                vec![14, 52, 8, 1, 9],
+            ),
+        ] {
+            configure(
+                c,
+                json!({
+                    "layout":"pivot", "group_by":["area",column], "sort":"-total",
+                    "chart":{"columns":column,"show":"total"}
+                }),
+            );
+            let out = run(db, c, json!({}));
+            assert_eq!(keys(&out["row_totals"], "area"), ["a", "b", "d", "c"]);
+            assert_eq!(keys(&out["column_totals"], column), names);
+            for (i, value) in values.iter().enumerate() {
+                assert_eq!(out["column_totals"][i]["total"], *value as f64);
+            }
+            for (i, value) in [41.0, 31.0, 8.0, 4.0].iter().enumerate() {
+                assert_eq!(out["row_totals"][i]["total"], *value);
+            }
+            assert_eq!(out["totals"][0]["total"], 84.0);
+            assert_eq!(out["totals"][0]["_records"], 10);
+
+            c["views"]["deals"]["sort"] = json!(format!("-{column}"));
+            let descending = run(db, c, json!({}));
+            assert_eq!(
+                keys(&descending["column_totals"], column),
+                names.into_iter().rev().collect::<Vec<_>>()
+            );
+            assert_eq!(descending["totals"], out["totals"]);
+        }
+    })
+}
+
+#[test]
+fn view_layout_measure_sort_keeps_choice_columns_and_named_series() {
+    each(|db, c| {
+        let order = json!(["lost", "new", "won"]);
+        for layout in ["pivot", "bar"] {
+            let mut chart = json!({"show":"total","order":{"stage":order}});
+            if layout == "pivot" {
+                chart["columns"] = json!("stage");
+            }
+            configure(
+                c,
+                json!({
+                    "layout":layout, "group_by":["area","stage"], "sort":"-total", "chart":chart
+                }),
+            );
+            let out = run(db, c, json!({}));
+            let section = if layout == "pivot" {
+                "row_totals"
+            } else {
+                "axis_totals"
+            };
+            assert_eq!(keys(&out[section], "area"), ["a", "b", "d", "c"]);
+            assert_eq!(
+                keys(&out["rows"], "stage"),
+                ["lost", "won", "lost", "new", "won", "new", "lost"]
+            );
+            for (i, value) in [40.0, 22.0, 8.0, 4.0].iter().enumerate() {
+                assert_eq!(out[section][i]["total"], *value);
+            }
+            assert_eq!(out["totals"][0]["total"], 74.0);
+            assert_eq!(out["totals"][0]["_records"], 8);
+            if layout == "pivot" {
+                let cols = &out["column_totals"];
+                assert_eq!(keys(cols, "stage"), ["lost", "new", "won"]);
+                assert_eq!(cols[0]["total"], 18.0);
+                assert_eq!(cols[1]["total"], 10.0);
+                assert_eq!(cols[2]["total"], 46.0);
+            }
+
+            let v = &mut c["views"]["deals"];
+            v["sort"] = json!("-stage");
+            let by_name = run(db, c, json!({}));
+            assert_eq!(
+                keys(&by_name["rows"], "stage"),
+                ["won", "lost", "won", "new", "lost", "new", "lost"]
+            );
+            if layout == "pivot" {
+                assert_eq!(
+                    keys(&by_name["column_totals"], "stage"),
+                    ["won", "new", "lost"]
+                );
+            }
+
+            c["views"]["deals"]["chart"]
+                .as_object_mut()
+                .unwrap()
+                .remove("order");
+            c["views"]["deals"]["sort"] = json!("-total");
+            let declared = run(db, c, json!({}));
+            if layout == "pivot" {
+                assert_eq!(
+                    keys(&declared["column_totals"], "stage"),
+                    ["new", "won", "lost"]
+                );
+            } else {
+                // A declared choice order alone does not protect a series.
+                assert_eq!(
+                    keys(&declared["rows"], "stage"),
+                    ["won", "lost", "won", "lost", "new", "new", "lost"]
+                );
+            }
+        }
+        // A text column has no inherent order. The measure also ranks choice row levels.
+        configure(
+            c,
+            json!({
+                "layout":"pivot","group_by":["stage","area"],"sort":"-total",
+                "chart":{"columns":"area","show":"total"}
+            }),
+        );
+        let out = run(db, c, json!({}));
+        assert_eq!(keys(&out["row_totals"], "stage"), ["won", "lost", "new"]);
+        assert_eq!(keys(&out["column_totals"], "area"), ["a", "b", "d", "c"]);
+    })
+}
+
+#[test]
+fn view_layout_measure_sort_keeps_columns_within_each_currency() {
+    each(|db, c| {
+        configure(
+            c,
+            json!({
+                "layout":"pivot","group_by":["stage","code","area"],"sort":"-sales",
+                "measures":{"sales":"sum(price)"},
+                "chart":{"columns":"stage","order":{"stage":["lost","new","won"]}}
+            }),
+        );
+        let out = run(db, c, json!({}));
+        let cols = &out["column_totals"];
+        assert_eq!(keys(cols, "code"), ["USD", "USD", "USD", "EUR", "EUR"]);
+        assert_eq!(keys(cols, "stage"), ["lost", "new", "won", "lost", "new"]);
+        for (i, val) in [14.0, 2.0, 46.0, 4.0, 8.0].iter().enumerate() {
+            assert_eq!(cols[i]["sales"], *val);
+        }
+        assert_eq!(keys(&out["row_totals"], "area"), ["a", "b", "d", "c"]);
+        assert_eq!(keys(&out["totals"], "code"), ["USD", "EUR"]);
+        assert_eq!(out["totals"][0]["sales"], 62.0);
+        assert_eq!(out["totals"][1]["sales"], 12.0);
+    })
+}
+
 #[test]
 fn view_layout_pivot_orders_each_level() {
     each(|db, c| {
@@ -1341,6 +1509,21 @@ fn view_layout_choice_series_limit() {
             assert_eq!(rows[8]["_other"], true);
             assert_eq!(rows[8]["_groups"], 2);
             assert_eq!(rows[8]["total"], 3.0);
+
+            // An explicit series order selects the eight, including the two smallest.
+            let v = &mut c["views"]["deals"];
+            v["sort"] = json!("-total");
+            v["chart"]["order"] = json!({"stage":["lost","new","h","g","f","e","d","c","i","won"]});
+            let sorted = run(db, c, json!({"from":"2026-05-01","to":"2026-05-31"}));
+            let rows = sorted["rows"].as_array().unwrap();
+            let kept: Vec<_> = rows.iter().map(|r| r["stage"].clone()).collect();
+            assert_eq!(json!(kept), json!(["lost","new","h","g","f","e","d","c",null]));
+            assert_eq!(rows[8]["_other_by"], json!({"stage":2}));
+            assert_eq!(rows[8]["total"], 16.0);
+            assert_eq!(sorted["totals"], out["totals"]);
+            if layout == "bar" {
+                assert_eq!(sorted["axis_totals"], out["axis_totals"]);
+            }
         }
     })
 }

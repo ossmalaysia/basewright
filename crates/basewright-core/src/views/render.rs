@@ -77,8 +77,34 @@ impl Render<'_> {
             .map(|i| (i, true))
     }
 
-    fn compare_rows(&self, fields: &[&str], a: &Value, b: &Value, score: Ordering) -> Ordering {
-        if let Some(s) = self.view["sort"].as_str() {
+    // A measure ranks positions. Columns keep their named, date or choice
+    // order, and a series keeps its named order, even at the eight-series cut.
+    fn level_sort(&self, field: &str) -> Option<&str> {
+        let sort = self.view["sort"].as_str()?;
+        if sort.trim_start_matches('-') == field {
+            return Some(sort);
+        }
+        let named = self.chart.order.contains_key(field);
+        let keep = match self.chart.layout {
+            Pivot if self.chart.columns.as_deref() == Some(field) => {
+                named || buckets::parse(field).is_some()
+                    || layout::enum_values(self.contract, self.view, field).is_some()
+            }
+            Bar | Line => named && self.chart.entries.get(1).is_some_and(|f| f == field),
+            _ => false,
+        };
+        (!keep).then_some(sort)
+    }
+
+    fn compare_rows(
+        &self,
+        fields: &[&str],
+        a: &Value,
+        b: &Value,
+        score: Ordering,
+        sort: Option<&str>,
+    ) -> Ordering {
+        if let Some(s) = sort {
             let f = s.trim_start_matches('-');
             if fields.contains(&f) {
                 return cmp(&a[f], &b[f], s.starts_with('-')).then_with(|| by_value(a, b, fields));
@@ -104,16 +130,16 @@ impl Render<'_> {
             let name = &self.measures[i].name;
             cmp(&a[name], &b[name], desc)
         });
-        self.compare_rows(fields, a, b, score)
+        self.compare_rows(fields, a, b, score, self.view["sort"].as_str())
     }
 
-    fn choice_measure(&self, field: &str) -> Option<usize> {
+    fn choice_measure(&self, field: &str, sort: Option<&str>) -> Option<usize> {
         if self.chart.order.contains_key(field)
             || layout::enum_values(self.contract, self.view, field).is_none()
         {
             return None;
         }
-        if let Some(sort) = self.view["sort"].as_str() {
+        if let Some(sort) = sort {
             let name = sort.trim_start_matches('-');
             if name == field || self.measures.iter().any(|m| m.name == name) {
                 return None;
@@ -151,8 +177,9 @@ impl Render<'_> {
         for g in groups {
             self.add(&mut sums, project(&g.row, fields), g)
         }
+        let level_sort = self.level_sort(field);
         let choice = if sums.len() > max && self.chart.layout != Pivot {
-            self.choice_measure(field)
+            self.choice_measure(field, level_sort)
         } else {
             None
         };
@@ -177,7 +204,7 @@ impl Render<'_> {
                     return cmp(&a[*field], &b[*field], false);
                 }
                 let score = cmp(x, y, sort.is_some_and(|(_, desc)| desc));
-                let order = self.compare_rows(&[*field], a, b, score);
+                let order = self.compare_rows(&[*field], a, b, score, level_sort);
                 if choice.is_some() {
                     score.then(order)
                 } else {
@@ -188,7 +215,7 @@ impl Render<'_> {
         if choice.is_some() {
             // Only the kept values need to return to drawing order.
             ranked[..max].sort_by(|(_, a, _), (_, b, _)| {
-                self.compare_rows(&[*field], a, b, Ordering::Equal)
+                self.compare_rows(&[*field], a, b, Ordering::Equal, level_sort)
             });
         }
         ranked

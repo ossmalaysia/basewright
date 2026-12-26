@@ -224,8 +224,10 @@ the entries other than those.
 - `order: {entry: [values]}` lists values in the order to show them. Unlisted values
   follow, sorted. On an enum field the declared order is the default. `order` also
   works on a table view.
-- A line always runs in date order; `sort` can order its series or a bar's
-  buckets.
+- Lines run in date order. Sorting by an entry orders that entry. A measure
+  sort ranks bar and donut axes and pivot rows. It also ranks pivot columns
+  unless they have `chart.order`, date buckets or a declared choice order,
+  and bar or line series unless they have `chart.order`.
 - Each group that `sort` leaves out keeps its default order: buckets and ordered
   entries in their own order, anything else by the first measure this person can
   see, largest first.
@@ -240,7 +242,7 @@ the entries other than those.
   or a bar or line series follows a choice field’s declared order, keep the largest
   values of the first shown measure the caller can see in each currency, with null
   last. Break ties and draw the kept values in declared order. An explicit `order`
-  for that entry or a `sort` by that entry or a measure decides what to keep instead.
+  for that entry or a `sort` that applies to it decides what to keep instead.
   `_other_by` gives the counts joined per dimension in each currency, and
   `_groups` gives the axis count if joined, otherwise the series count.
 - A pivot orders each level within its parent by that level's order or totals.

@@ -987,8 +987,10 @@ currency gives 422 `too_many_columns`.
   readable names appear in the result's `chart.show`. `chart.order` works
   on tables, bars, lines, donuts and pivots. Unknown keys are errors.
 - Use `chart.order: {stage: [won, lost]}` to put values first, including on
-  tables. Lines run in date order. Use `sort` to rank a group or measure.
-  A date bucket on a bar can follow `sort`. Unlisted values follow the ordered ones.
+  tables. Unlisted values follow. Lines run in date order. Sorting by a group
+  orders that group. A measure sort ranks bars, donut slices and pivot rows.
+  It also ranks pivot columns unless they have `chart.order`, date buckets or a
+  declared choice order, and bar or line series unless they have `chart.order`.
   By default, buckets follow time, choices follow declaration order and
   other chart groups follow the first readable measure, largest first.
 - `limit` defaults to 12 bar positions, 6 donut slices or 100 pivot row
@@ -998,8 +1000,9 @@ currency gives 422 `too_many_columns`.
   For a choice axis on a bar or donut, or a choice series on a bar or line,
   the engine keeps the largest values of the first shown measure you may read
   in each currency, null last. Declared order breaks ties and orders the kept
-  values. An explicit `chart.order` for that group or `sort` by it or a measure
-  decides what stays instead.
+  values. The same ordering rules decide which values stay. Sorting by the
+  group itself takes priority over `chart.order`, which takes priority over a
+  measure sort for series.
 - Remaining axis values and series go into `_other: true` with the joined
   keys set to null. `_other_by` counts values joined for each group per
   currency. `_groups` counts combined axis values when present, otherwise series.
