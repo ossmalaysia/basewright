@@ -1039,8 +1039,11 @@ except conditional counts and sums. It rejects layouts, periods and comparisons.
 - A hidden input hides the measure, including a condition or either part of
   a division. This also applies to grants checked on individual records.
   Charts and new summary settings add measure `type` (`count`, `number`, `money` or `percent`).
-  Money carries `currency` or `currency_field`. Dividing money by a count gives
-  money. Two money inputs must use the same currency code or field.
+  Money carries `currency` or `currency_field`. When a view has a `layout` and its
+  `where` fixes the currency field to a literal code, a visible money measure
+  returns both `currency_field` and that code as `currency`.
+  Dividing money by a count gives money. Two money inputs must use the same
+  currency code or field.
 
 **Dates and changes**
 

@@ -108,13 +108,14 @@ fn valid_name(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
-fn pinned(e: &Expr, field: &str) -> bool {
+fn pinned<'a>(e: &'a Expr, field: &str) -> Option<&'a str> {
     match &e.kind {
-        Kind::Bin(op, a, b) if op == "&&" => pinned(a, field) || pinned(b, field),
-        Kind::Bin(op, a, b) if op == "==" => {
-            matches!((&a.kind, &b.kind), (Kind::Path(p), Kind::Lit(Value::String(_))) if p == &[field])
-        }
-        _ => false,
+        Kind::Bin(op, a, b) if op == "&&" => pinned(a, field).or_else(|| pinned(b, field)),
+        Kind::Bin(op, a, b) if op == "==" => match (&a.kind, &b.kind) {
+            (Kind::Path(p), Kind::Lit(Value::String(code))) if p == &[field] => Some(code),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

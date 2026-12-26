@@ -151,7 +151,7 @@ impl Measure {
         if let Some(("currency_field", currency)) = &self.currency {
             if !groups.contains(&currency.as_str())
                 && !pins.contains(currency)
-                && !expr.is_some_and(|x| pinned(x, currency))
+                && expr.and_then(|x| pinned(x, currency)).is_none()
             {
                 if ad_hoc {
                     return Err("different currencies: group by the currency field or use an equality filter on it".into());
@@ -269,6 +269,10 @@ pub(super) fn hide_parts(measures: &[Measure], hidden: &mut BTreeSet<String>) {
 
 pub(super) fn meta(v: &Value, measures: &[Measure], hidden: &BTreeSet<String>) -> Vec<Value> {
     let typed = new_settings(v, measures);
+    let condition = v["layout"]
+        .as_str()
+        .and_then(|_| v["where"].as_str())
+        .and_then(|s| basewright_expr::parse(s).ok());
     measures
         .iter()
         .map(|m| {
@@ -286,6 +290,11 @@ pub(super) fn meta(v: &Value, measures: &[Measure], hidden: &BTreeSet<String>) -
                 if m.kind() == "money" {
                     if let Some((key, value)) = &m.currency {
                         item[*key] = json!(value);
+                        if *key == "currency_field" {
+                            if let Some(code) = condition.as_ref().and_then(|expr| pinned(expr, value)) {
+                                item["currency"] = json!(code);
+                            }
+                        }
                     }
                 }
             }

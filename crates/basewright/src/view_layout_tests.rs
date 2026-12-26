@@ -1346,6 +1346,56 @@ fn view_layout_choice_series_limit() {
 }
 
 #[test]
+fn view_layout_pinned_money_names_the_code_in_catalogue_and_result() {
+    each(|db, c| {
+        configure(c, json!({
+            "layout":"number", "where":"stage == 'won' && code == 'USD'",
+            "measures":{"sales":"sum(price)"}
+        }));
+        for result in [views::list(c, &root())[0].clone(), run(db, c, json!({}))] {
+            let m = &result["measures"][0];
+            assert_eq!(m["currency_field"], "code");
+            assert_eq!(m["currency"], "USD");
+        }
+    })
+}
+
+#[test]
+fn view_layout_pinned_money_stays_private_when_currency_is_hidden() {
+    each(|db, c| {
+        configure(c, json!({
+            "layout":"number", "where":"code == 'USD'",
+            "measures":{"sales":"sum(price)", "n":"count()"}
+        }));
+        let actor = who("b", &["limited"]);
+        assert_eq!(views::list(c, &actor).len(), 1);
+        c["entities"]["Deal"]["fields"]["code"]["read"] = json!(["partial"]);
+        // The condition itself would expose an unreadable field.
+        assert!(views::list(c, &actor).is_empty());
+        assert!(views::run(db, c, &actor, "deals", &json!({})).is_err());
+    })
+}
+
+#[test]
+fn view_layout_plain_pinned_summary_keeps_legacy_metadata() {
+    each(|db, c| {
+        configure(c, json!({
+            "where":"code == 'USD'", "measures":{"sales":"sum(price)"}
+        }));
+        for result in [views::list(c, &root())[0].clone(), run(db, c, json!({}))] {
+            let m = &result["measures"][0];
+            assert_eq!(m, &json!({"name":"sales","of":"sum(price)"}));
+        }
+        // A named period also requests typed measures, independently of layouts.
+        c["views"]["deals"]["period"] = json!("this_year");
+        let result = run(db, c, json!({}));
+        let m = &result["measures"][0];
+        assert_eq!(m["currency_field"], "code");
+        assert!(m.get("currency").is_none());
+    })
+}
+
+#[test]
 fn view_layout_choice_visible_measure_and_currency() {
     each(|db, c| {
         configure(
