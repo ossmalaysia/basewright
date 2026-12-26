@@ -420,3 +420,244 @@ test('groups leave at least a bar between them and split the inner gaps',()=>{
     }
   }
 });
+
+const dashboard=vm.createContext({URLSearchParams,locale:'en-GB',uiText:pure.uiText});
+vm.runInContext(section('// calendar-helpers:start','// calendar-helpers:end')+'\n'+helpers+'\nglobalThis.periodNames=dashboardPeriods',dashboard);
+
+test('dashboard links keep each preset relative and send only declared filters',()=>{
+  const names=['customer','paid','person','status'];
+  const base='#/Dashboard/sample';
+  const filters='customer=c%2B1&paid=false&person=a+b&status=Open';
+  assert.deepEqual(Array.from(dashboard.periodNames),['this_month','last_month','this_quarter','last_quarter','this_year','last_year',
+    'last_7_days','last_30_days','last_90_days','last_12_months','all']);
+  for(const period of dashboard.periodNames){
+    const q=dashboard.dashboardQuery(new URLSearchParams('period='+period+'&from=2026-01-01&'+filters+'&unknown=1'),names);
+    assert.equal(dashboard.dashboardAddress(base,q,false),base+'?period='+period+'&'+filters);
+    assert.ok(dashboard.chartPeriod(period));
+  }
+  for(const dates of ['from=2026-01-01','to=2026-02-01','from=2026-01-01&to=2026-02-01']){
+    const q=dashboard.dashboardQuery(new URLSearchParams(dates+'&'+filters),names);
+    assert.equal(dashboard.dashboardAddress(base,q,true),base+'?'+dates+'&'+filters);
+  }
+  const empty=dashboard.dashboardQuery(new URLSearchParams('period=custom&paid='),names);
+  assert.equal(empty.size,0);
+  assert.equal(dashboard.dashboardAddress(base,empty,false),base);
+  assert.equal(dashboard.dashboardAddress(base,empty,true),base+'?period=custom');
+});
+
+test('dashboard comparison uses the answered cutoff, month and year boundaries',()=>{
+  const date={from:'2026-12-01',to:'2026-12-31',compared_to:'2026-12-26'};
+  const compare={from:'2026-11-01',to_date:'2026-11-26'};
+  const result={date,compare};
+  assert.equal(dashboard.dashboardRange(result),'1–26 Dec 2026, compared with 1–26 Nov');
+  assert.equal(dashboard.dashboardRange({date:{...date,compared_to:null}}),'1–31 Dec 2026');
+  assert.equal(dashboard.dashboardRange({date:{from:'2025-12-25',to:'2026-01-03'},compare:{from:'2025-12-15',to_date:'2025-12-24'}}),
+    '25 Dec 2025–3 Jan 2026, compared with 15–24 Dec 2025');
+  assert.equal(dashboard.dashboardRanges([{result},{result},{error:{}}]),dashboard.dashboardRange(result));
+  assert.equal(dashboard.dashboardRanges([{result},{result:{date,compare:{...compare,to_date:'2026-11-25'}}}]),'');
+  assert.equal(dashboard.dashboardRange({date:null}),'');
+});
+
+test('only tiles comparing the page period contribute to the shared range',()=>{
+  const date={period:'this_month',from:'2026-12-01',to:'2026-12-31',compared_to:'2026-12-26'};
+  const compare={from:'2026-11-01',to_date:'2026-11-26'};
+  const page={layout:'number',result:{layout:'number',date,compare}};
+  const fixed={not_filtered_by:['date'],result:{date:{...date,period:'last_12_months'},
+    compare:{from:'2025-12-01',to_date:'2025-12-26'}}};
+  const next={result:{date,compare:{from:'2025-12-01',to_date:'2025-12-26'}}};
+  assert.equal(dashboard.dashboardRanges([fixed,page,{error:{}}]),dashboard.dashboardRange(page.result));
+  assert.equal(dashboard.dashboardRanges([fixed,{result:{date}}]),null);
+  assert.equal(dashboard.dashboardRanges([fixed,page,next]),'');
+  assert.equal(dashboard.dashboardCaption(page,{},new Map(),true),dashboard.dashboardRange(page.result));
+  assert.equal(dashboard.dashboardCaption(fixed,{},new Map(),true),'Last 12 months');
+});
+
+test('tile notes name their own period and only skipped filters in use',()=>{
+  const labels=new Map([['customer','Customer'],['paid','Paid'],['tax','VAT'],['code','Client ID'],['link','eInvoice']]);
+  const tile={result:{date:{period:'last_12_months'},description:'Invoices'},not_filtered_by:['date','customer','paid','hidden']};
+  assert.equal(dashboard.dashboardCaption(tile,{customer:'c',hidden:true},labels,false),
+    'Invoices · Last 12 months · Not filtered by customer');
+  assert.equal(dashboard.dashboardCaption({...tile,result:{...tile.result,date:null}},{paid:false},labels,false),'Invoices · Any period · Not filtered by paid');
+  assert.equal(dashboard.dashboardCaption({...tile,result:{date:{period:'last_month'}}},{},labels,false),'Last month');
+  assert.equal(dashboard.dashboardCaption({result:{description:'Invoices',date:{period:'this_year'}}},{},labels,false),'Invoices');
+  const ignored={result:{date:{period:'this_month'}},not_filtered_by:['tax','code','link']};
+  assert.equal(dashboard.dashboardCaption(ignored,{tax:1,code:1,link:1},labels,false),
+    'This month · Not filtered by VAT · Not filtered by Client ID · Not filtered by eInvoice');
+});
+
+test('page numbers omit the repeated period, and custom dates leave just the currency',()=>{
+  const caption=r=>dashboard.dashboardCaption({result:r},{},new Map(),false);
+  const period={period:'this_month',from:'2026-02-01',to:'2026-02-28'};
+  const dates={from:period.from,to:period.to};
+  assert.equal(caption({layout:'number',date:period}),'');
+  assert.equal(caption({layout:'number',date:period,description:'Unpaid'}),'Unpaid');
+  assert.equal(caption({layout:'bar',date:period}),'This month');
+  assert.equal(caption({layout:'bar',date:dates}),'');
+
+  const c=chartDom(),state={tileKey:'monthly'};
+  const m={name:'value',currency:'USD',type:'money'};
+  const chart={show:['value']},result={...answer,measures:[m],chart,date:dates};
+  const host=c.ui.viewChart({view:{...result,caption:caption(result)},result,state});
+  assert.equal(host.querySelector('.chart-note').textContent,'USD');
+  for(const [date,description,note] of [
+    [{period:'last_12_months',...dates},'Compared with the year before','Last 12 months'],
+    [null,'Unpaid invoices by days overdue','Any period']
+  ]){
+    const tile={not_filtered_by:['date'],result:{...result,date,description,compare:{from:'2025-02-01',to_date:'2025-02-28'}}};
+    const caption=dashboard.dashboardCaption(tile,{},new Map(),true);
+    const chart=c.ui.viewChart({view:{...tile.result,caption},result:tile.result,state});
+    assert.equal(chart.querySelector('.chart-note').textContent,'USD · '+description+' · '+note);
+  }
+  const number={...result,layout:'number',description:'Unpaid',group_by:[],rows:[{value:20,_change:{value:15}}]};
+  const card=c.ui.viewChart({view:{...number,caption:caption(number)},result:number,state});
+  assert.match(card.textContent,/20.*15%.*Unpaid/);
+  assert.equal(card.children.indexOf(card.querySelector('.chart-note')),2);
+});
+
+test('the group count only explains missing rows without an Other entry',()=>{
+  const cut={rows:[{stage:'Paid'},{stage:'New'}],groups_total:5,truncated:true};
+  assert.equal(dashboard.dashboardTruncated(cut),true);
+  assert.equal(dashboard.dashboardTruncated({...cut,layout:'pivot'}),true);
+  assert.equal(dashboard.dashboardTruncated({...cut,truncated:false}),false);
+  assert.equal(dashboard.dashboardTruncated({...cut,groups_total:2}),false);
+  const rows=[...cut.rows,{_other:true,_other_by:{stage:3}}];
+  for(const groups_total of [3,5])assert.equal(dashboard.dashboardTruncated({...cut,rows,groups_total}),false);
+});
+
+test('widths follow catalogue order and pair only consecutive phone numbers',()=>{
+  const tiles=['number','number','number','bar','line','pivot','number'].map((layout,i)=>({layout,width:[1,1,1,3,2,4,1][i]}));
+  for(const width of [320,390,768])assert.deepEqual([...dashboard.dashboardWidths(tiles,width)],[1,1,2,2,2,2,2]);
+  for(const width of [769,820,1100])assert.deepEqual([...dashboard.dashboardWidths(tiles,width)],[1,1,2,2,2,2,2]);
+  for(const width of [1101,1280])assert.deepEqual([...dashboard.dashboardWidths(tiles,width)],[1,1,1,3,2,4,1]);
+  const mixed=[{width:3},{width:1},{width:4},{width:2},{width:1},{width:1},{width:1}];
+  assert.deepEqual([...dashboard.dashboardWidths(mixed,820)],[2,2,2,2,1,1,2]);
+  assert.deepEqual([...dashboard.dashboardWidths([{layout:'number'},{layout:'donut',width:1}],820)],[1,1]);
+  assert.deepEqual([...dashboard.dashboardWidths([{layout:'number'}],1101)],[1]);
+  assert.deepEqual([...dashboard.dashboardWidths([],390)],[]);
+});
+
+test('tile drill uses the returned dates, all time and applied filters',()=>{
+  const result={group_by:['stage'],date:{from:'2026-02-01',to:'2026-02-28',compared_to:'2026-02-03'},filters_applied:{paid:false,customer:'c+1'}};
+  const row={stage:'Open',_records:1};
+  assert.deepEqual(Object.fromEntries(pure.chartDrill(result,row)),{'group.stage':'"Open"',from:'2026-02-01',to:'2026-02-28',paid:'false',customer:'c+1'});
+  assert.equal(pure.chartDrill({...result,date:{field:'day',from:null,to:null}},row).get('period'),'all');
+  assert.equal(pure.chartDrill({...result,date:null},row).has('period'),false);
+});
+
+test('twelve values across two tiles keep shared colours and resolve collisions locally',()=>{
+  const shared=new Map(),first=new Map(),second=new Map();
+  const colour=(tile,k)=>pure.chartPalette(shared,tile,k,[]);
+  for(const k of 'ABCDEFGH')colour(first,k);
+  for(const k of 'AIJKLB')colour(second,k);
+  assert.equal(shared.size,12);
+  assert.equal(shared.get('A'),shared.get('I'));
+  assert.equal(new Set(second.values()).size,6);
+  assert.equal(colour(first,'A'),colour(second,'A'));
+  assert.equal(colour(second,'I'),2);
+  assert.equal(colour(second,'I'),2);
+});
+
+test('linked dashboard filters restore permitted labels, fall back to the ID, and browse on click',async()=>{
+  const c=chartDom(),urls=[];
+  Object.assign(c,{
+    labs:{},refMore:{},refLabels:{},clearTimeout,refLoads:{},
+    recordPath:(entity,id)=>'/records/'+entity+'/'+encodeURIComponent(id),
+    api:async(method,url)=>{
+      urls.push(url);
+      if(url.includes('/hidden?'))throw Error('Not found');
+      return {_labels:{Customer:{'c+1':'Sample Trading'}},items:[{id:'c+1'}]};
+    }
+  });
+  vm.runInContext([section('ui.refPicker=function refInput(', '// mcp-shared:end'),
+    section('function filterControl(', 'const refLoads='),
+    section('function dashboardFilter(', 'async function dashboardPage('),
+  ].join('\n'),c);
+  const pick=value=>c.dashboardFilter('customer',{field:{type:'ref',entity:'Customer'},label:'Customer'},value,()=>{});
+  const linked=pick('c+1'),missing=pick('hidden');
+  await new Promise(setImmediate);
+  assert.ok(linked.querySelector('.ref-picker-inline'));
+  assert.ok(linked.querySelector('.ref-browse'));
+  assert.ok(linked.querySelector('.ref-clear'));
+  const input=linked.querySelector('input');
+  assert.equal(input.value,'Sample Trading');
+  assert.equal(input.placeholder||input.attrs.placeholder,'All');
+  assert.equal(missing.querySelector('input').value,'hidden');
+  assert.equal(urls.length,2);
+  input.click();
+  await new Promise(setImmediate);
+  assert.equal(linked.querySelector('.ref-option').textContent,'Sample Trading');
+  assert.equal(urls.length,3);
+  assert.match(urls[2],/q=&/);
+});
+
+test('dashboard uses one answer, latest request wins, and errors leave the previous figures',async()=>{
+  const c=chartDom(),pending=[];
+  const board={label:'Sales',name:'sales',tiles:[{view:'monthly'}]};
+  const page={active:()=>true};
+  const get=(_,url)=>new Promise((resolve,reject)=>pending.push({resolve,reject,url}));
+  Object.assign(c,{
+    window:{innerWidth:390,addEventListener(){},removeEventListener(){}},
+    location:{hash:'#/Dashboard/sales'},history:{replaceState(a,b,url){c.location.hash=url}},
+    nav(){},ttl:{},summaryViews:[{name:'monthly',layout:'bar',on:'Deal'}],board,
+    liveScreen:()=>page,livePageReady:(p,refresh)=>{p.refresh=refresh},
+    liveInteraction:()=>false,liveVisible:()=>true,liveEqual:(a,b)=>JSON.stringify(a)===JSON.stringify(b),
+    keepView:(_,paint)=>paint(),when:String,api:get,quietGet:url=>get('GET',url),
+    Option:class {constructor(label,value){this.textContent=label;this.value=value}}
+  });
+  vm.runInContext([section('const periodField=', 'async function summariesPage('),
+    section('function summaryCards(', '// mcp-shared:end'),
+    "let cur,lastHash; const dashboardHref=v=>'#/Dashboard/'+v.name"
+  ].join('\n'),c);
+  const result=label=>({as_of:'2026-02-03',date:{period:'this_month'},tiles:[
+    {label,layout:'bar',width:2,view:'monthly',result:{...answer,filters_applied:{},date:{period:'this_month'}}}
+  ]});
+  const opened=vm.runInContext('dashboardPage(board,new URLSearchParams())',c);
+  assert.equal(pending.length,1);
+  assert.equal(pending[0].url,'/views/sales');
+  pending[0].resolve(result('First'));
+  assert.equal(await opened,true,c.main.textContent);
+  const period=c.main.querySelector('select');
+  assert.equal(period.value,'this_month');
+  for(const name of ['last_month','last_year']){
+    period.value=name;period.onchange();
+  }
+  assert.equal(pending.length,3);
+  assert.equal(c.location.hash,'#/Dashboard/sales?period=last_year');
+  assert.equal(pending[2].url,'/views/sales?period=last_year');
+  pending[2].resolve(result('Latest'));
+  pending[1].resolve(result('Obsolete'));
+  await new Promise(setImmediate);
+  const grid=c.main.querySelector('.dashboard-grid');
+  assert.equal(grid.querySelector('.card-title').textContent,'Latest');
+  const failed=page.refresh();
+  pending[3].reject(Error('Range unavailable'));
+  assert.equal(await failed,false);
+  assert.match(c.main.textContent,/Range unavailable/);
+  assert.equal(grid.querySelector('.card-title').textContent,'Latest');
+  const resumed=page.refresh();
+  pending[4].resolve({...result('Recovered'),tiles:[...result('Recovered').tiles,
+    {view:'missing',label:'Amounts',layout:'number',width:1,error:{message:'Too many records'}}]});
+  assert.equal(await resumed,true,c.main.textContent);
+  assert.doesNotMatch(c.main.textContent,/Range unavailable/);
+  assert.match(grid.textContent,/Recovered.*Too many records.*Try again/);
+});
+
+test('dashboard plots grow and then shrink without feeding back the earlier SVG height',()=>{
+  for(const [layout,group] of [['line','month(date)'],['bar','customer']]){
+    const c=chartDom();
+    const data={...answer,layout,group_by:[group],rows:[{[group]:layout==='line'?'2026-01':'A',value:3,_records:1}]};
+    const host=c.ui.viewChart({view:data,result:data,state:{tileKey:'one'}});
+    const grid=c.ui.el('div','dashboard-grid',host);
+    c.main.replaceChildren(grid);
+    const plot=host.querySelector('.chart-plot');
+    plot.clientWidth=240;
+    for(const h of [230,323,276,230]){
+      plot.clientHeight=h;
+      host.chartReady();
+      const svg=plot.querySelector('svg');
+      assert.equal(+svg.attrs.height,h);
+      host.chartReady();
+      assert.equal(plot.querySelector('svg'),svg);
+    }
+  }
+});

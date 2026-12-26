@@ -35,6 +35,8 @@ const chat = (() => {
     const state=current();
     if(!state){
       const path=hash.split('?')[0];
+      const board=dashboardViews.find(v=>dashboardHref(v)===path);
+      if(board)return {page:'dashboard',view:board.name};
       const calendar=calendarViews.find(v=>calHref(v)===path);
       if(calendar)return {page:'calendar',view:calendar.name};
       return {page:path==='#/Summaries/overview'?'overview':Object.keys(PAGES).find(k=>'#/'+k===path)?.toLowerCase()||'loading'};

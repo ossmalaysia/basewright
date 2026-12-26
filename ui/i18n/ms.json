@@ -646,5 +646,13 @@
   "WON": "BERJAYA",
   "Value": "Nilai",
   "Customer": "Pelanggan",
-  "Deal": "Urus niaga"
+  "Deal": "Urus niaga",
+  "Dashboards": "Papan pemuka",
+  "Any period": "Sebarang tempoh",
+  "Not filtered by {name}": "Tidak ditapis mengikut {name}",
+  ", compared with {name}": ", berbanding dengan {name}",
+  "This tile could not be loaded": "Jubin ini tidak dapat dimuatkan",
+  "Showing {name} groups": "Memaparkan {name} kumpulan",
+  "Try again": "Cuba lagi",
+  "Custom dates": "Tarikh tersuai"
 }

@@ -646,5 +646,13 @@
   "WON": "已赢得",
   "Value": "数值",
   "Customer": "客户",
-  "Deal": "交易"
+  "Deal": "交易",
+  "Dashboards": "仪表板",
+  "Any period": "不限时段",
+  "Not filtered by {name}": "未按{name}筛选",
+  ", compared with {name}": "，对比{name}",
+  "This tile could not be loaded": "无法加载此图块",
+  "Showing {name} groups": "显示 {name} 个分组",
+  "Try again": "重试",
+  "Custom dates": "自定义日期"
 }

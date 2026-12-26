@@ -90,6 +90,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
     workspaceNavigation(side);
     side.scrollTop=scroll;
     const destinations=[['#/Summaries/overview',uiText('Overview')],...Object.keys(meta.entities).map(e=>['#/'+e,etitle(e)]),
+      ...dashboardViews.map(v=>[dashboardHref(v),v.label||v.name]),
       ...calendarViews.map(v=>[calHref(v),v.label||v.name]),
       ...Object.keys(PAGES).filter(k=>(k!=='Downloads'||canSeeDownloads())&&(k!=='Summaries'||summaryViews.length)).map(k=>['#/'+k,uiText(k)])];
     const h=hash.split('?')[0], chosen=destinations.find(([url])=>url===h)?.[0]||'#/'+cur;
@@ -158,6 +159,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
       labs={};refs={};refMore={};people=null;calZones.clear();
       for(const v of views.items)v.label=meta.views?.[v.name]?.label||v.label;
       summaryViews=views.items.filter(isSummaryView);
+      dashboardViews=views.items.filter(v=>v.layout==='dashboard');
       calendarViews=views.items.filter(v=>v.layout==='calendar');
       const h=typeof destination==='function'?destination():destination;
       return await navigateTo(h,false);
@@ -173,6 +175,13 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
       const entity=args.entity||firstEntity();
       if(args.layout&&entity)layouts.set(entity,args.layout);
       if(page==='overview'||(!page&&!args.entity&&next.name==='open_workspace'))return '#/Summaries/overview';
+      if(next.name==='run_view'&&next.data.layout==='dashboard'){
+        const board=dashboardViews.find(v=>v.name===args.name);
+        if(board){
+          const q=new URLSearchParams({...args.filters,period:args.period||'',from:args.from||'',to:args.to||''});
+          return dashboardAddress(dashboardHref(board),dashboardQuery(q,board.filters||[]),false)
+        }
+      }
       if(page==='calendar'&&calendarViews.length){
         const view=calendarViews.find(v=>v.name===(args.view||args.name))||calendarViews[0];
         return calHref(view)+'?at='+encodeURIComponent(args.at||args.from||'');
@@ -214,7 +223,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
     const submit=e.target.form?.querySelector('button[type=submit]:enabled');
     if(submit){e.preventDefault();submit.click()}
   });
-  mq.addEventListener('change',()=>{if(active&&meta&&!dirty&&!overlays.length)route()});
+  mq.addEventListener('change',()=>{if(active&&meta&&!dirty&&!onDashboard()&&!overlays.length)route()});
   function encodeFile(file){
     return new Promise((resolve,reject)=>{
       const reader=new FileReader();

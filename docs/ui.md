@@ -261,11 +261,57 @@ The SVG flows down below 700 px and across on wider screens. It scales to the
 card with a 70% floor and scrolls inside the diagram region when wider. The
 layout is tested with `node --test ui/workflows.test.cjs`.
 
+## Dashboards
+
+Each visible dashboard has a link in **Dashboards** above the entity groups.
+The sidebar, search and page heading use its label. The collapsed sidebar
+shows the Summaries icon for each dashboard. A shared address such as
+`#/Dashboard/sales?period=this_quarter&paid=false` reopens the same selection.
+Changes replace the current history entry. Back returns to the preceding page.
+When an entity is called Dashboard, its records still open unless the name
+matches a dashboard in the signed-in person's catalogue.
+
+The period picker sends the selected name to the server. Custom dates use
+`from` and `to`. Leaving the period out uses the dashboard's default or each
+summary's own period. **All time** clears the range for tiles that follow it.
+The remaining controls use the list's choice, yes/no, person and linked-record
+filters. **All** clears that filter. A shared link looks up the selected
+record's label with the same access checks as a list.
+
+Click inside the linked-record picker to browse, or type to search. Its arrow
+and clear button sit inside the input.
+
+The filters show one comparison for tiles that compare and follow the page
+period. If those comparisons differ, each comparing tile that follows the
+page shows its own dates. With no such comparison the controls show the page
+range. A tile with its own period shows its description followed by the
+period name or **Any period** if undated. A tile also names selected filters it skips. Number tiles put
+these notes and any description below the amount and its change. Numbers
+following the page omit the repeated period. Other charts show the currency
+and named period when available. Custom dates stay beside the controls.
+
+One `GET /api/v1/views/<name>` supplies the tiles and the time beside **Refresh**.
+On a phone the heading and **Refresh** icon share the first row. The timestamp
+sits below the heading. The `.dashboard-controls` row wraps above the `.dashboard-grid`. The grid keeps
+the returned order and widths in four columns above 1100 px and two on tablets.
+A tile alone in a two-column row takes the full width. At 768 px and below
+only adjacent numbers share a row. The grid resizes in place, keeping table
+mode, currency, scroll position and unfinished dates. Plots fill the space
+below their legends. Tables and pivots report missing groups when an **Other**
+entry does not cover them. Cards share the Summaries chart, table and record sheet.
+Opening a group passes the tile's own dates and applied filters to its view.
+
+Live updates watch the tiles' record types at the same interval as Summaries.
+Figures dim during a refresh. A failed request leaves the last figures and
+their timestamp in place with **Try again**. A tile error has its own retry
+button that reloads the dashboard. In the chat workspace, **Ask AI** on a
+tile shares the same report as its Summaries card.
+
 ## Summaries
 
 `#/Summaries` is available to every signed-in person beside Notifications when one
 startup `GET /api/v1/views` returns summary views. The cached catalogue supplies
-cards in API order. Calendar views are listed separately and are excluded from
+cards in API order. Calendar views and dashboards have their own links and stay out of
 the Summaries period controls and cards. Each card runs `GET /api/v1/views/<name>`.
 The heading is “Summaries” and the hint is “Worked out now from the records you can see.”
 The period bar (`.sum-period`) appears when a view has a date. If any view

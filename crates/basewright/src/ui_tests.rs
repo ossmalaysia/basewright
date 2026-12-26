@@ -1307,6 +1307,32 @@ fn ui_calendar_docs_cover_restore_single_writer_and_separate_registration() {
 }
 
 #[test]
+fn ui_dashboards_use_the_catalogue_and_share_summary_cards() {
+    for part in [
+        "dashboardViews=views.filter(v=>v.layout==='dashboard')",
+        "dashboardViews.length)grp('dashboards'", "href:dashboardHref(v)",
+        "board?dashboardPage(board,q)", "history.replaceState(null,'',address)",
+        "dashboardFields(board,tiles,views)", "dashboardCaption(t,data.filters_applied",
+        "cardFor(v,t,state)", "ui.viewChart({", "livePageReady(livePage,()=>load(true)",
+        "seq!==request", "keepView(grid,()=>paint(data))", "grid.setAttribute('aria-busy','true')",
+        "chat.report(livePage,v,chartReport(data),card)",
+    ] {
+        assert!(UI.contains(part), "missing dashboard behaviour: {part}");
+    }
+    // Changing the number of columns must keep the current screen and its controls.
+    for listener in ["narrowWorkspace.addEventListener('change'", "mq.addEventListener('change'"] {
+        let resize = UI.split_once(listener).unwrap().1.lines().next().unwrap();
+        assert!(resize.contains("!onDashboard()") && resize.contains("route()"));
+    }
+    assert!(UI.contains("const onDashboard=()=>dashboardViews.some(v=>dashboardHref(v)===cur)"));
+    let page = UI.split_once("async function dashboardPage(").unwrap().1
+        .split_once("async function summariesPage(").unwrap().0;
+    assert_eq!(page.matches("api('GET',url)").count(), 1);
+    assert!(page.contains("'/views/'+encodeURIComponent(board.name)"));
+    assert!(!page.contains("innerHTML"));
+}
+
+#[test]
 fn ui_summaries_use_views_and_record_lists_only() {
     assert!(UI.contains("Summaries:()=>summariesPage()"));
     assert!(UI.contains("if(summaryViews.length)item('Summaries',side)"));
