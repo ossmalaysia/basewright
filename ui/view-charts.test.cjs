@@ -1,0 +1,422 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const {recordDom, recordSource, section} = require('./record-test-support.cjs');
+
+const helpers = section('// chart-helpers:start', '// chart-helpers:end');
+const pure = vm.createContext({URLSearchParams, uiText:(key,v)=>key.replace('{name}',v)});
+vm.runInContext(helpers,pure);
+
+test('round scales cover zero, a single point, both signs and wide exponents',()=>{
+  for(const values of [[],[0],[5],[-27],[-4.3,7.1],[1e-12],[-9e17,4e18],[1e-200,2e-200]]){
+    const ticks = Array.from(pure.chartTicks(values));
+    assert.ok(ticks.includes(0));
+    assert.ok(ticks[0]<=Math.min(...values,0));
+    assert.ok(ticks.at(-1)>=Math.max(...values,0));
+    assert.ok(ticks.length>=2 && ticks.length<=7);
+    const step=ticks[1]-ticks[0];
+    for(let i=1;i<ticks.length;i++)assert.ok(Math.abs((ticks[i]-ticks[i-1])/step-1)<1e-10);
+  }
+  assert.equal(pure.chartShort(9999,'en-US'),'9,999');
+  assert.equal(pure.chartShort(-150000,'en-US'),'-150K');
+  assert.equal(pure.chartShort(10000,'en-US'),'10K');
+});
+
+test('measured labels fit both margins, including a lone point and very narrow plots',()=>{
+  const measure=s=>Array.from(s).length*8;
+  assert.equal(pure.chartFit('Invoice',32,measure),'Inv…');
+  assert.equal(pure.chartFit('Invoice',4,measure),'');
+  assert.equal(pure.chartFit('开票日期',32,measure),'开票日期');
+  for(const w of [16,130,297,870])for(const n of [1,2,12,90,400]){
+    const labels=pure.chartLabels(w,Array(n).fill('September 2026'),measure);
+    let end=0;
+    for(const {x,name} of labels){
+      const half=measure(name)/2;
+      assert.ok(x-half>=end && x+half<=w);
+      end=x+half;
+    }
+    if(n===1&&w>=measure('September 2026'))assert.equal(labels[0].x,w/2);
+    if(w<measure('September 2026'))assert.equal(labels.length,0);
+    for(const a of labels)assert.equal(a.name,'September 2026');
+  }
+});
+
+test('one palette per dimension retains the first choice or appearance order',()=>{
+  const map=new Map();
+  assert.equal(pure.chartColour(map,'won',['open','lost','won']),3);
+  assert.equal(pure.chartColour(map,'lost'),2);
+  assert.equal(pure.chartColour(map,null,[],true),'other');
+  assert.equal(pure.chartColour(map,'won',[],false,true),1);
+  const seen=new Map();
+  assert.deepEqual(['c','a','c','b'].map(k=>pure.chartColour(seen,k)),[1,2,1,3]);
+});
+
+test('currencies follow engine record counts, rows and margins keep their order',()=>{
+  const rows=[{c:'USD',v:9},{c:'MYR',v:1},{c:'MYR',v:8}];
+  const parts=pure.chartParts({currency_fields:['c'],rows,totals:[{c:'USD',_records:2},{c:'MYR',_records:20}],axis_totals:[{c:'USD',v:9}]});
+  assert.equal(parts[0].currency,'MYR');
+  assert.deepEqual(Array.from(parts[0].rows),rows.slice(1));
+  assert.equal(parts[1].axis_totals[0].v,9);
+  assert.equal(parts[0].total.v,undefined);
+});
+
+test('period names and line keys use returned dates and stop comparisons at today',()=>{
+  assert.equal(pure.chartPeriod('last_12_months'),'Last 12 months');
+  assert.equal(pure.chartPeriod('last_quarter'),'Last quarter');
+  const date={from:'2026-01-01',to:'2026-12-31',compared_to:'2026-12-26'};
+  const prev={from:'2025-01-01',to_date:'2025-12-26'};
+  assert.deepEqual(Array.from(pure.chartPeriods(date,prev)),['2026','2025']);
+  const old={from:'2025-12-01',to_date:'2025-12-26'};
+  assert.deepEqual(Array.from(pure.chartPeriods(date,old,(a,b)=>a+' / '+b)),['2026-01-01 / 2026-12-31','2025-12-01 / 2025-12-26']);
+  assert.equal(pure.chartPeriods(date,null).length,0);
+});
+
+test('the reported change includes the compared value even if it is zero',()=>{
+  const row={_previous:{x:163900},_change:{x:12.4}};
+  const change=(m={})=>pure.chartChange(row,{name:'x',...m},n=>n.toLocaleString('en-US'),'en-US');
+  assert.equal(change(),'↑ 12.4% from 163,900');
+  row._compared={x:0};
+  row._change.x=-4.1;
+  assert.equal(change({change:'points'}),'↓ 4.1 points 0 up to today, from 163,900');
+  delete row._compared;
+  row._change.x=null;
+  assert.equal(change(),'from 163,900');
+  row._previous.x=null;
+  assert.equal(change(),'');
+});
+
+test('drill uses exact scalar keys and answered bounds, skips gaps and folded groups',()=>{
+  const data={date:{period:'this_month',from:'2026-12-01',to:'2026-12-31'},group_by:['paid','customer','month(date)']};
+  const row={paid:false,customer:null,'month(date)':'2026-12',_records:3};
+  const p=pure.chartDrill(data,row);
+  assert.deepEqual(Object.fromEntries(p),{'group.paid':'false','group.customer':'null','group.month(date)':'"2026-12"',from:data.date.from,to:data.date.to});
+  for(const r of [{...row,_records:0},{...row,_other:true},{paid:true},null])assert.equal(pure.chartDrill(data,r),null);
+  assert.equal(pure.chartDrill({...data,date:{period:'all'}},row).get('period'),'all');
+});
+
+test('stack drawing separates negative values, breaks at null and leaves rows intact',()=>{
+  const cells=new Map([5,-7,null,2,-3].map((x,i)=>[i,{x}]));
+  const result=pure.chartBands(cells,'x',[0,1,2,3,4],true);
+  assert.deepEqual(Array.from(result,b=>b&&[b.start,b.end]),[[0,5],[0,-7],null,[5,7],[-7,-10]]);
+  assert.equal(cells.get(2).x,null);
+});
+
+test('all six theme blocks carry the approved palette',()=>{
+  const fs=require('node:fs');
+  const plan=fs.readFileSync(__dirname+'/../docs/plans/view-screens.md','utf8');
+  const palette=plan.split('\n').filter(line=>line.startsWith('| `--color-series-')).map(line=>line.split('|').slice(1,-1).map(x=>x.trim().replaceAll('`','')));
+  assert.equal(palette.length,9);
+  const blocks=section('/* tokens:start','/* tokens:end').split('}').filter(b=>b.includes('--color-series-1:'));
+  assert.equal(blocks.length,6);
+  for(const [i,index] of [1,2,2,3,4,4].entries())for(const entry of palette)assert.ok(blocks[i].includes(entry[0]+':'+entry[index]+';'));
+});
+
+test('targets do not take the middle of another bar at phone or desktop widths',()=>{
+  const contains=({x,y,width,height},cx,cy)=>cx>=x&&cx<x+width&&cy>=y&&cy<y+height;
+  const check=boxes=>{
+    for(const [i,{fill:r,hit}] of boxes.entries()){
+      const cx=r.x+r.width/2,cy=r.y+r.height/2;
+      assert.ok(contains(hit,cx,cy));
+      assert.deepEqual(boxes.flatMap((b,j)=>contains(b.hit,cx,cy)?[j]:[]),[i]);
+    }
+  };
+  for(const [width,n,series] of [[300,90,1],[978,90,1],[340,4,3],[340,12,3]]){
+    const slot=width/n,lanes=pure.chartBarGroup(slot,series,24,2);
+    const boxes=Array.from({length:n*series},(_,i)=>pure.chartBarBox(
+      (Math.floor(i/series)+.5)*slot+lanes[i%series].offset,lanes[i%series],205,36,44,2,false,false));
+    check(boxes);
+    boxes.forEach(({hit},i)=>{
+      const lane=lanes[i%series],mid=(Math.floor(i/series)+.5)*slot+lane.offset;
+      assert.ok(hit.x>=mid-lane.before-1e-8);
+      assert.ok(hit.x+hit.width<=mid+lane.after+1e-8);
+    });
+  }
+  for(const side of [false,true]){
+    const edges=[0,.25,2,3,7,8,68];
+    const bars=edges.slice(1).map((v,i)=>pure.chartBarBox(78,pure.chartBarGroup(52,1,24,2)[0],edges[i],v,44,2,true,side));
+    check(bars);
+    check(Array.from({length:12},(_,i)=>pure.chartBarBox(22+i*44,pure.chartBarGroup(44,1,18,2)[0],88,90,44,2,false,side)));
+  }
+});
+
+test('a pointer between points selects the nearest current point in either paint order',()=>{
+  const pts=[{x:22,y:60},{x:22,y:66},{x:65,y:66}];
+  for(const order of [pts,pts.slice().reverse()]){
+    for(const p of pts)assert.equal(pure.chartNearest(order,p.x,p.y),p);
+    assert.equal(pure.chartNearest(order,42,61),pts[0]);
+    assert.equal(pure.chartNearest(order,42,64),pts[1]);
+    assert.equal(pure.chartNearest(order,49,63),pts[2]);
+    assert.equal(pure.chartNearest([],5,0),undefined);
+  }
+});
+
+test('column annotations fit as a complete set, including the surrounding column heights',()=>{
+  const labels=[{mid:10,half:9,at:50},{mid:30,half:9,at:60}];
+  const apply=(a,b=[],n=2)=>pure.chartAnnotations(a,b,n,2,14);
+  assert.equal(apply(labels).length,0);
+  assert.equal(apply(labels,[],3).length,0);
+  labels[1].at=100;
+  assert.equal(apply(labels).length,2);
+  assert.equal(apply(labels,[{mid:22,half:6,top:30,bottom:90}]).length,0);
+  assert.equal(apply(labels,[{mid:22,half:6,top:120,bottom:160}]).length,2);
+});
+
+test('large choice lists allocate in observed order and keep colours after filtering',()=>{
+  for(const n of [9,12]){
+    const choices=Array.from({length:n},(_,i)=>'v'+i);
+    const map=new Map(),ink=k=>pure.chartColour(map,k,choices);
+    const seen=[choices[8],choices[0],choices.at(-1),...choices.slice(1,7)];
+    const keys=[...new Set(seen)].slice(0,8);
+    assert.deepEqual(keys.map(ink),[1,2,3,4,5,6,7,8]);
+    assert.deepEqual([ink(choices[0]),ink(choices[8])],[2,1]);
+    assert.equal(pure.chartColour(map,null,choices,true),'other');
+  }
+});
+
+test('integer counts, compact amounts and percentages respect the space available',()=>{
+  for(const values of [[1],[2],[3],[0,4,6],[-2,1],[6,7,8],[10001]])assert.ok(pure.chartTicks(values).every(Number.isInteger));
+  assert.ok(pure.chartTicks([0,.73]).some(v=>!Number.isInteger(v)));
+  assert.equal(pure.chartShort(61.75,'en-US',true),'61.8%');
+  assert.equal(pure.chartDelta(28.58,{change:'points'},'en-US',1),'↑ 28.6 points');
+  for(const width of [32,64,90]){
+    const label=pure.chartAmount('184,200','184K',width,x=>x.length*8);
+    assert.equal(label,width>=56?'184,200':'184K');
+  }
+});
+
+function chartDom(){
+  const {document,main,$}=recordDom();
+  const sizes={bar:24,height:230,gap:2,hit:44,dot:4};
+  document.createElement=tag=>{
+    const el=$(tag);
+    if(tag==='canvas')el.getContext=()=>({measureText:s=>({width:String(s).length*7})});
+    return el;
+  };
+  const c=vm.createContext({$,document,main,Event:class{constructor(type){this.type=type}},meta:{entities:{}},URLSearchParams,ICONS:{},uiId:0,
+    ResizeObserver:class {observe(){}},
+    getComputedStyle:()=>({fontFamily:'sans-serif',getPropertyValue:k=>sizes[k.slice(8)]||12})});
+  vm.runInContext([recordSource,section('// calendar-helpers:start','// calendar-helpers:end'),
+    section('function workflowSvg(', '// Summaries use'),
+    'const fieldName=(e,k)=>k,fdef=()=>null,fmt=(k,v)=>v,day=String,money=String;globalThis.ui=ui'
+  ].join('\n'),c);
+  return c;
+}
+
+const answer={layout:'bar',on:'Deal',label:'Value by month',currency_fields:[],group_by:['month(date)'],
+  measures:[{name:'value',type:'number'},{name:'internal',hidden:true}],chart:{show:['value','internal']},
+  totals:[{value:10}],records:3,rows:[{'month(date)':'2026-03',value:10,internal:991,_records:3}]};
+
+test('one point, a gap, signed bars and a narrow plot redraw without invalid coordinates',()=>{
+  const c=chartDom();
+  for(const layout of ['line','bar'])for(const numbers of [[-1],[12,null,-5],Array(90).fill(0)]){
+    const rows=numbers.map((value,i)=>({'day(date)':new Date(Date.UTC(2026,1,i+1)).toISOString().slice(0,10),value,_records:1}));
+    const data={...answer,layout,rows,group_by:['day(date)']};
+    const host=c.ui.viewChart({view:data,result:data});
+    c.main.replaceChildren(host);
+    const plot=host.querySelector('.chart-plot');
+    for(const width of [302,960,198]){
+      plot.clientWidth=width;
+      host.chartReady();
+      const svg=plot.querySelector('svg');
+      for(const mark of svg.querySelectorAll('line,circle,rect,text')){
+        assert.doesNotMatch(JSON.stringify(mark.attrs),/NaN|Infinity/);
+        for(const key of ['r','width','height'])assert.ok(!(Number(mark.attrs[key])<0));
+      }
+      if(layout==='line'&&numbers.length<=3){
+        assert.equal(svg.querySelectorAll('circle').length,numbers.filter(n=>n!=null).length*2);
+        assert.equal(svg.querySelectorAll('line').filter(x=>x.attrs.class==='chart-path').length,0);
+      }
+    }
+  }
+});
+
+test('table and embedded report exclude hidden fields and preserve the engine change',()=>{
+  const c=chartDom();
+  const row={...answer.rows[0],_change:{value:-10},_previous:{value:25},_compared:{value:22.5}};
+  const data={...answer,rows:[row]};
+  const chart=c.ui.viewChart({view:answer,result:data,state:{table:true}});
+  assert.match(chart.textContent,/22.5 up to today, from 25/);
+  assert.doesNotMatch(chart.textContent,/991|internal/);
+  const report=c.chartReport(data);
+  assert.equal(report.measures.length,1);
+  assert.match(report.rows[0].value_label,/↓ 10% 22.5 up to today, from 25/);
+  assert.equal(report.rows[0].internal_label,undefined);
+  assert.equal(row.value_label,undefined);
+});
+
+test('the gallery renders every example with local data and the empty state',()=>{
+  const c=chartDom();
+  const samples=c.chartGallery();
+  assert.equal(samples.length,9);
+  assert.ok(samples.at(-1).textContent.includes('Nothing to show yet.'));
+  assert.equal(samples.filter(card=>card.querySelector('.segmented')).length>=1,true);
+});
+
+test('the workspace compiles the same chart renderer, and the report keeps group and measure text',()=>{
+  const fs=require('node:fs');
+  const read=name=>fs.readFileSync(__dirname+'/'+name,'utf8');
+  const mcp='../crates/basewright-core/src/mcp/';
+  const shared=read('index.html').split('// mcp-shared:start').slice(1)
+    .map(x=>x.split('// mcp-shared:end')[0]).join('');
+  const chat=read(mcp+'chat.js');
+  const adapter=read(mcp+'embedded.js').replace('/*thin-components*/',()=>shared)
+    .replace('/*chat-controls*/',()=>chat);
+  const page=read(mcp+'workspace.html').replace('/*embedded-adapter*/',()=>adapter);
+  const script=page.split('<script>')[1].split('</script>')[0];
+  new vm.Script(script);
+  assert.ok(script.includes('ui.viewChart=function viewChart'));
+  assert.ok(script.includes('chat.report(livePage,v,chartReport(data),card)'));
+  const report=vm.runInNewContext('('+chat.slice(chat.indexOf('function reportData('),chat.indexOf('function report('))+')',
+    {line:(label,value)=>label+': '+value});
+  const c=chartDom();
+  const data={...answer,rows:[{...answer.rows[0],_change:{value:23},_previous:{value:40},_compared:{value:49.2}}]};
+  const output=report(answer.label,c.chartReport(data));
+  assert.match(output.rows[0],/Mar.*value: 10 · ↑ 23% 49.2 up to today, from 40/);
+  assert.doesNotMatch(output.rows[0],/991|internal/);
+});
+
+test('current line points alone own focus, tips and clicks even over the earlier line',()=>{
+  const c=chartDom(),opened=[];
+  const rows=['2026-01','2026-02','2026-03'].map((month,i)=>(
+    {'month(date)':month,value:10+i,_previous:{value:10.01+i},_records:1}));
+  const data={...answer,layout:'line',rows,
+    date:{from:'2026-01-01',to:'2026-12-31'},compare:{from:'2025-01-01',to_date:'2025-12-31'}};
+  const chart=c.ui.viewChart({view:data,result:data,onOpen:r=>opened.push(r)});
+  c.main.replaceChildren(chart);
+  chart.querySelector('.chart-plot').clientWidth=340;
+  chart.chartReady();
+  const svg=chart.querySelector('svg'),all=svg.querySelectorAll('g');
+  assert.equal(all.length,6);
+  for(const g of all.slice(0,3)){
+    assert.equal(g.attrs['aria-hidden'],'true');
+    assert.equal(g.attrs.tabindex,undefined);
+    assert.equal(g.dataset.mark,undefined);
+    assert.equal(g.querySelector('circle'),null);
+  }
+  const current=all.slice(3);
+  assert.equal(svg.querySelectorAll('circle').length,4);
+  assert.match(current[0].attrs['aria-label'],/2025 · 10.01/);
+  svg.getBoundingClientRect=()=>({left:45,top:53});
+  chart.getBoundingClientRect=()=>({width:340,height:230,left:45,top:53});
+  for(const p of current)p.getBoundingClientRect=()=>({left:100,top:95,bottom:120,width:24});
+  for(const k of ['offsetHeight','offsetWidth'])chart.querySelector('.chart-tip')[k]=40;
+  const second=current[1].querySelector('circle').attrs;
+  const e={clientX:45+Number(second.cx)+14,clientY:53+Number(second.cy)};
+  svg.onpointermove(e);
+  const guide=svg.querySelectorAll('line').find(n=>n.attrs.class==='chart-guide');
+  assert.equal(Number(guide.attrs.x1),Number(second.cx));
+  svg.onclick(e);
+  assert.equal(opened.length,1);
+  assert.equal(opened[0],rows[1]);
+});
+
+test('the action belongs to the card; number, pivot and their extra visible measures are text',()=>{
+  const c=chartDom(),measure={name:'rate',type:'percent',change:'points'};
+  const data={...answer,layout:'number',group_by:[],measures:[measure,{name:'won'},{name:'n'}],
+    rows:[{rate:35.71,won:5,n:14,_change:{rate:-28.58},_previous:{rate:64.29}}],
+    chart:{show:['rate'],better:'up'}};
+  const card=c.ui.viewChart({view:data,result:data});
+  assert.equal(card.actions.length,0);
+  assert.match(card.textContent,/35.7%↓ 28.6 points from 64.3%Won 5 · N 14/);
+  assert.doesNotMatch(card.textContent,/Show as table/);
+  const trend=card.querySelector('.field-hint').children[0];
+  assert.equal(trend.textContent,'↓ 28.6 points');
+  assert.equal(trend.dataset.good,'false');
+  assert.match(card.querySelector('.chart-amount').parentElement.attrs['aria-label'],/35.71%.*28.58 points from 64.29%/);
+  const plot=c.ui.viewChart({view:answer,result:answer});
+  assert.equal(plot.actions.length,1);
+  assert.equal(plot.querySelector('.chart-switch'),null);
+  const pivot=c.chartGallery().find(el=>el.querySelector('.card-title')?.textContent==='Pivot');
+  assert.ok(pivot.querySelector('table'));
+  assert.equal(pivot.querySelector('.chart-switch'),null);
+});
+
+test('row currency precedes the returned literal; the caption and header use the same chart',()=>{
+  const c=chartDom();
+  const m={name:'value',currency_field:'code',currency:'USD',type:'money'};
+  const data={...answer,measures:[m],chart:{show:['value']}};
+  const card=c.ui.viewChart({view:{...answer,caption:'This month'},result:data});
+  assert.equal(card.querySelector('.chart-note').textContent,'USD · This month');
+  const number={...data,layout:'number',group_by:[],rows:[{code:'EUR',value:20}]};
+  assert.equal(c.ui.viewChart({view:number,result:number}).querySelector('.chart-amount').textContent,'EUR 20');
+  delete number.rows[0].code;
+  assert.equal(c.ui.viewChart({view:number,result:number}).querySelector('.chart-amount').textContent,'USD 20');
+});
+
+
+test('tooltip and accessible name include each visible group once and use table labels',()=>{
+  const c=chartDom();
+  const data={...answer,group_by:['customer'],chart:{show:['value']},
+    measures:[...answer.measures,{name:'invoices'}],
+    rows:[{customer:'customer-2',customer_label:'Sample Trading',value:32784,invoices:12,_records:12}]};
+  const host=c.ui.viewChart({view:data,result:data});
+  c.main.replaceChildren(host);
+  const plot=host.querySelector('.chart-plot');
+  plot.clientWidth=978;host.chartReady();
+  const svg=plot.querySelector('svg');
+  const description=svg.querySelector('g').attrs['aria-label'];
+  assert.equal(description.split('Sample Trading').length,2);
+  assert.match(description,/Invoices · 12/);
+  assert.doesNotMatch(description,/internal/);
+  const texts=svg.querySelectorAll('text').map(el=>el.textContent);
+  assert.ok(texts.includes('Sample Trading'));
+  assert.ok(texts.includes('32,784'));
+});
+
+test('the renderer leaves a lane per column and omits every grouped value label',()=>{
+  const c=chartDom(),axis='day(date)';
+  for(const [width,n,groups]of [[300,90,1],[978,90,1],[340,4,3]]){
+    const rows=Array.from({length:n*groups},(_,i)=>({
+      [axis]:new Date(Date.UTC(2026,1,Math.floor(i/groups)+1)).toISOString().slice(0,10),
+      status:'g'+i%groups,value:10+i%4,_records:1}));
+    const data={...answer,rows,group_by:groups===1?[axis]:[axis,'status']};
+    const host=c.ui.viewChart({view:data,result:data});
+    c.main.replaceChildren(host);
+    host.querySelector('.chart-plot').clientWidth=width;
+    host.chartReady();
+    const svg=host.querySelector('svg');
+    // Marks are painted by series; compare their geometric order.
+    const targets=svg.querySelectorAll('rect').filter(r=>r.attrs.class==='chart-hit')
+      .sort((a,b)=>Number(a.attrs.x)-Number(b.attrs.x));
+    assert.equal(targets.length,rows.length);
+    for(let i=1;i<targets.length;i++){
+      const a=targets[i-1].attrs,b=targets[i].attrs;
+      assert.ok(Number(a.x)+Number(a.width)<=Number(b.x)+1e-7);
+    }
+    for(const node of svg.querySelectorAll('text')){
+      assert.doesNotMatch(node.textContent,/…/);
+      assert.notEqual(node.attrs.class,'chart-value');
+    }
+  }
+});
+
+
+test('groups leave at least a bar between them and split the inner gaps',()=>{
+  for(const width of [300,900])for(const count of [2,3,6])for(const side of [false,true]){
+    const slot=width/4,lanes=pure.chartBarGroup(slot,count,24,2);
+    const axis=side?'y':'x',size=side?'height':'width';
+    const bars=Array.from({length:4*count},(_,i)=>{
+      const lane=lanes[i%count],centre=(Math.floor(i/count)+.5)*slot;
+      return pure.chartBarBox(centre+lane.offset,lane,0,80,44,2,false,side);
+    });
+    for(const [i,{fill,hit}] of bars.entries()){
+      const mid=fill[axis]+fill[size]/2;
+      assert.deepEqual(bars.filter(b=>mid>=b.hit[axis]&&mid<b.hit[axis]+b.hit[size]),[bars[i]]);
+      if(i%count===0){
+        const last=bars[i+count-1].fill;
+        assert.ok(Math.abs((fill[axis]+last[axis]+last[size])/2-(i/count+.5)*slot)<1e-7);
+      }
+      if(!i)continue;
+      const prev=bars[i-1],edge=prev.fill[axis]+prev.fill[size];
+      const gap=fill[axis]-edge;
+      assert.ok(prev.hit[axis]+prev.hit[size]<=hit[axis]+1e-7);
+      if(i%count===0){
+        assert.ok(gap>2&&gap>=fill[size]-1e-7);
+      }else{
+        assert.ok(Math.abs(gap-2)<1e-7);
+        assert.ok(prev.hit[axis]+prev.hit[size]<=edge+gap/2+1e-7);
+        assert.ok(hit[axis]>=edge+gap/2-1e-7);
+      }
+    }
+  }
+});

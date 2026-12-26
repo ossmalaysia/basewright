@@ -99,6 +99,12 @@ fn ui_colours_only_in_tokens() {
 
 #[test]
 fn ui_dark_blocks_identical() {
+    for selector in [":root{", ":root[data-theme=dark]{", ":root[data-design=modern]{", ":root[data-design=modern][data-theme=dark]{"] {
+        let palette = block(selector);
+        for series in ["1", "2", "3", "4", "5", "6", "7", "8", "other"] {
+            assert!(palette.contains_key(format!("--color-series-{series}").as_str()), "{selector} series {series}");
+        }
+    }
     assert_eq!(block(":root[data-design=modern][data-theme=dark]{"), block("@media (prefers-color-scheme:dark){:root[data-design=modern]:not([data-theme=light]){"));
     assert_eq!(block(":root[data-theme=dark]{"), block("@media (prefers-color-scheme:dark){:root:not([data-theme=light]){"));
 }

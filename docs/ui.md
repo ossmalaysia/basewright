@@ -72,6 +72,11 @@ Every colour, size and gap comes from a CSS custom property declared at the top 
 | `--side-w`, `--rail-w`, `--topbar-h`, `--drawer-w`, `--measure-*` | Shell dimensions and content widths |
 | `--size-*`, `--bar-w`, `--bar-w-lg` | Component dimensions, including table limits and the retained 84 px card image height (`--size-card-image`) |
 
+Charts use `--color-series-1` through `--color-series-8` in order and
+`--color-series-other` for folded groups and previous periods. Each design
+defines the series in light, explicit dark and system dark. The `--chart-*`
+tokens size the bars, gaps, strokes, dots, plot, ring, targets and tooltip.
+
 Raw palette tokens stay inside the single `tokens:start` / `tokens:end` block.
 Components use semantic tokens. The old compatibility aliases have been removed.
 `--banner-stack-h` is published by the banner stack's resize observer;
@@ -262,10 +267,12 @@ layout is tested with `node --test ui/workflows.test.cjs`.
 startup `GET /api/v1/views` returns summary views. The cached catalogue supplies
 cards in API order. Calendar views are listed separately and are excluded from
 the Summaries period controls and cards. Each card runs `GET /api/v1/views/<name>`.
-The heading is
-“Summaries” and the hint is “Worked out now from the records you can see. Ask your
-AI client for charts.” The period bar (`.sum-period`) shows only when some view has
-a date. The “Period” select defaults to “All time” and offers the last 7 or 30
+The heading is “Summaries” and the hint is “Worked out now from the records you can see.”
+The period bar (`.sum-period`) appears when a view has a date. If any view
+declares a period, the select starts with **Each summary's own period**.
+The request omits bounds and each card shows the period and dates returned
+by the engine. **All time** (`?period=all`) clears dated views’ own periods.
+Otherwise the first option stays **All time**. Presets include the last 7 or 30
 days, this month, last month, this quarter, this year, and custom dates. Presets
 use the app's time zone and keep their names in the hash so links stay relative.
 Rolling ranges include today, and month, quarter, and year presets cover the
@@ -275,16 +282,28 @@ and older links with a bound open as Custom dates. The hint shows resolved
 preset dates and names the views the period applies to. Cards for views without
 a date say “All time”.
 
-On a desktop each card shows the label, muted description, and a `cardsOnPhone`
+Cards with a layout use `ui.viewChart({view,result,onOpen,state})`. The
+`.view-chart` component owns the `.chart-*` controls, marks, legends, tooltip
+and tables. Number, bar, line, donut and pivot use the visible measures,
+comparisons, shares and totals in the answer. Negative slices use bars.
+The caller passes `chart.actions` to the card's header. A single currency
+precedes the caption. The currency selector stays above the plot.
+**Show as table** and **Show as chart** switch presentations on bars,
+lines and donuts. Numbers list every visible measure and pivots use a table.
+When **All time** overrides a default, the affected card names that period.
+Arrow keys move between marks. Enter opens the grouped records for the
+displayed bounds. Currency, presentation, focus and scroll survive live refreshes.
+The Charts section of the component gallery exercises all five layouts.
+
+On a desktop each plain summary card shows the label, muted description, and a `cardsOnPhone`
 table of groups and visible measures. Enums, reference labels, calendar buckets,
 counts and money are formatted for the reader. Table subpart `.table-bar` uses
 `--share` for its width, `--color-accent-subtle`, `--radius-sm`, and
 `--size-handle-h`. The bar follows the first money measure whose currency is
 grouped (else the first measure) and is scaled separately for each grouped
-currency. The default `--share` lives in the token block; only that property is
-set by the page.
+currency. The default `--share` lives in the token block; the plain table sets it on each bar.
 
-On a phone (`.sum-list`) the groups are split by every grouped currency. Each part
+On a phone the plain summary list (`.sum-list`) splits groups by every grouped currency. Each part
 has a `.sum-head` (the currency, “No currency” last, and the part's totals of
 every visible measure, added in cents within that one currency and left out when
 groups were truncated), then one `ui.listItem` per group: the other group keys as
@@ -301,7 +320,7 @@ when the view also counts) says “No <measure>” instead of 0.00. An empty vie
 desktop, one line on a phone. Skeletons show pending calls; server errors stay
 inside their card, including the `too_many_records` message.
 
-A row has one Tab stop. It calls the same view with JSON scalar `group.<entry>`
+A plain summary row has one Tab stop. It calls the same view with JSON scalar `group.<entry>`
 values and the selected bounds, then opens a record sheet. Labels come from
 `GET /api/v1/records/<Entity>?id.in=...&labels=1&limit=50&fields=id` in batches of
 50. Links use `#/<Entity>/<id>`; a truncated result says “and more”. If label
