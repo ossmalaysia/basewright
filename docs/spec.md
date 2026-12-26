@@ -1821,6 +1821,8 @@ Barcode and QR rectangles in layout blocks and table cells count toward the
 1,000,000 drawing-command limit. Excess barcode work is refused before layout
 in both PDF and HTML with `422 render_failed` and the "too large to draw" message.
 
+Admins can read `GET /api/v1/usage`. The trusted site can sign `POST /api/v1/auth/link/usage` and `POST /api/v1/auth/link/limits` (422 `invalid_limits` for an invalid setting). Adding past a limit returns 403 `limit_reached` with a null field. See [Usage and limits](limits.md).
+
 Both live routes accept a session cookie or bearer credential with Use scope.
 `GET /live` returns `{cursor, reset, types, unread, contract_version, build, agent_runs?, poll_seconds?}`.
 When the person who runs the server sets `BASEWRIGHT_LIVE_POLL_SECONDS`,

@@ -473,3 +473,34 @@ fn the_contract_checks_for_each() {
     let with_if = "  a:\n    run_as: ops_bot\n    when: { entity: Deal, moves: { to: LOST } }\n    if: \"margin > 10\"\n    do:\n      - for_each: { entity: Quotation, via: deal, do: [{ move: withdraw }] }\n";
     refused(with_if, "the `if` reads `margin` of Deal");
 }
+
+#[test]
+fn a_limit_stops_the_loop_with_one_failure() {
+    let recipe = one(
+        r#"{ entity: Quotation, via: deal, do: [{ create: { entity: Task, data: { title: "'Follow up'", quotation: "id" } } }] }"#,
+    );
+    let app = app(&recipe);
+    let (d, quotes) = deal_with(&app, "Test", &[("A", "DRAFT"), ("B", "DRAFT"), ("C", "DRAFT")]);
+    let read = |path| handle(&app.db, &app.contract, &root(), "GET", path, "").unwrap().1;
+    let max = read("/api/v1/usage")["records"]["total"].as_i64().unwrap() + 1;
+    crate::limits_tests::set(&app.db, max);
+    patch(&app, "Deal", &d, json!({"stage": "LOST"}));
+
+    assert_eq!(run_due(&app, 100, 60_000).ran, 1);
+    let rows = runs(&app);
+    assert_eq!(rows.len(), 1, "no retry queued: {rows:?}");
+    let r = &rows[0];
+    assert_eq!(r["status"], "failed", "{r}");
+    assert_eq!(r["attempts"], 1, "{r}");
+    assert!(r["error"].as_str().unwrap().contains(&format!("{max} records")), "{r}");
+    // The second quotation stops the loop before the third. A refusal
+    // handled per quotation would leave failed children and carry on.
+    assert_eq!(r["children"]["done"], 1, "{r}");
+    assert_eq!(r["children"]["failed"], 0, "{r}");
+    let tasks = read("/api/v1/records/Task");
+    let made = tasks["items"].as_array().unwrap();
+    assert_eq!(made.len(), 1, "{tasks}");
+    assert_eq!(made[0]["quotation"], r["children"]["items"][0]["record_id"]);
+    assert!(quotes.iter().any(|id| made[0]["quotation"] == id.as_str()));
+    assert_eq!(crate::limits_tests::n(&app.db), max);
+}

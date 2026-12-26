@@ -18,6 +18,9 @@ services:
       - BASEWRIGHT_LINK_URL
       - BASEWRIGHT_LINK_TITLE
       - BASEWRIGHT_LINK_HOME
+      - BASEWRIGHT_MAX_RECORDS
+      - BASEWRIGHT_MAX_FILES_MB
+      - BASEWRIGHT_LIMIT_MESSAGE
       - KEELSON_PUBLIC_URL # Pass the legacy value through to the engine fallback.
     volumes:
       - keelson-data:/data
