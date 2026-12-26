@@ -72,7 +72,7 @@ test('the create picker browses and searches with exact filters without using th
   await form.open();
   await form.browse();
   assert.deepEqual(Object.fromEntries(form.queries()[0]), {
-    q: '', limit: '50', labels: '1', fields: 'id', company: 'North & East', active: 'false', priority: '0',
+    q: '', limit: '50', labels: '1', fields: 'id', quick_total: '1', company: 'North & East', active: 'false', priority: '0',
   });
   assert.deepEqual(form.choices(), ['Ava']);
   const input = form.field('person');
@@ -90,7 +90,7 @@ test('the picker sends a constant with no source field and keeps the current sel
   await form.open();
   await form.browse();
   assert.deepEqual(Object.fromEntries(form.queries()[0]), {
-    q: '', limit: '50', labels: '1', fields: 'id', active: 'true',
+    q: '', limit: '50', labels: '1', fields: 'id', quick_total: '1', active: 'true',
   });
   assert.deepEqual(form.choices(), ['Cal']);
   assert.equal(form.field('person').value, 'Ava');
@@ -101,7 +101,7 @@ test('the picker sends field and constant pairs together', async () => {
   await form.open();
   await form.browse();
   assert.deepEqual(Object.fromEntries(form.queries()[0]), {
-    q: '', limit: '50', labels: '1', fields: 'id', company: 'North & East', active: 'false', priority: '0', stage: 'OPEN',
+    q: '', limit: '50', labels: '1', fields: 'id', quick_total: '1', company: 'North & East', active: 'false', priority: '0', stage: 'OPEN',
   });
   assert.deepEqual(form.choices(), ['Ava']);
 });

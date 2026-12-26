@@ -21,7 +21,7 @@ pub(crate) fn check(contract: &Value) -> Vec<String> {
                 let Some(target_def) = entities.get(target_entity) else { continue };
                 for (target, pair) in pairs {
                     let target_field = target_def["fields"].get(target).filter(|f| {
-                        f["type"] != "file" && !matches!(target.as_str(), "q" | "sort" | "limit" | "offset" | "fields" | "labels")
+                        f["type"] != "file" && !matches!(target.as_str(), "q" | "sort" | "limit" | "offset" | "fields" | "labels" | "quick_total")
                     });
                     if target_field.is_none() {
                         errors.push(format!("{at}: target `{target_entity}.{target}` must be a stored field that supports exact-match filters"));

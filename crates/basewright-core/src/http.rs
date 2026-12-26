@@ -233,6 +233,8 @@ pub struct Server {
     /// between the threads of a server so every answer tells the same.
     pub gate: std::sync::Arc<crate::remote_access::Gate>,
     loaded_version: i64,
+    /// How often screens check for changes without a stream, in seconds.
+    pub poll_seconds: Option<u8>,
     live_contract: live::Contract,
 }
 
@@ -254,7 +256,7 @@ impl Server {
 
     pub fn new(app: App, public_url: &str, dev: bool, follow_database: bool) -> Server {
         let loaded_version = changes::current_version(&app.db);
-        Server { app, links: None, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, agents: None, loaded_version, live_contract: Default::default() }
+        Server { app, links: None, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, agents: None, loaded_version, poll_seconds: None, live_contract: Default::default() }
     }
 
     /// The server's public base URL: explicit --public-url, else what the proxy/tunnel reports.
@@ -688,7 +690,7 @@ impl Server {
                                         None if session_actor.is_some() => live::Credentials::session(cookie.unwrap()),
                                         None => live::Credentials::Dev,
                                     };
-                                    accept(live::Subscription { actor, credentials, since: req.header("Last-Event-ID").or(since) })?;
+                                    accept(live::Subscription { actor, credentials, poll_seconds: self.poll_seconds, since: req.header("Last-Event-ID").or(since) })?;
                                 }
                                 headers.push(("Cache-Control".into(), "no-store, no-transform".into()));
                                 headers.push(("X-Accel-Buffering".into(), "no".into()));
@@ -699,7 +701,7 @@ impl Server {
                                     let (version, contract) = self.live_contract.get(db)?;
                                     let delta = live::delta(db, since.as_deref())?;
                                     let unread = crate::push::unread_count(db, &actor)?;
-                                    let mut data = delta.answer(delta.visible_types(contract, &actor), unread, version, &ui_build());
+                                    let mut data = delta.answer(delta.visible_types(contract, &actor), unread, version, &ui_build(), self.poll_seconds);
                                     let runs = live::agent_runs(db, contract, &actor)?;
                                     if runs.as_array().is_some_and(|runs| !runs.is_empty()) {
                                         data["agent_runs"] = runs;

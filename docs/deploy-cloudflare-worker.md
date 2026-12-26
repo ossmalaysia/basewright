@@ -123,6 +123,8 @@ Basewright (the caller must be able to read the record and the field) and served
 through the Worker; the bucket itself stays private. Uploads are capped at
 10 MB; set `BASEWRIGHT_MAX_UPLOAD_MB` under `[vars]` to change it.
 
+The person who runs the server can set `BASEWRIGHT_LIVE_POLL_SECONDS` under `[vars]` to a whole number from 3 to 60. This sets how often open screens check for updates when the stream is unavailable.
+
 Assets and issued documents live in the same bucket. R2 is written after the
 database has committed, so a write to R2 that fails cannot undo it; Basewright
 repairs the database instead and logs `could not store object` in the

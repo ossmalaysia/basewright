@@ -555,3 +555,193 @@ test('end checks immediately, recovers a reset once, and stops quietly on 401',a
   await a.conn.resume();await h.advance(60000);
   assert.equal(streams.length,2);
 });
+
+test('paced fallback checks only when due and notices input and employee pages',async()=>{
+  const h=harness(),{client}=transport(h);
+  let idle=0,busy=false;
+  const a=client({Source:undefined,idle:()=>idle,busy:()=>busy});
+  for(let i=0;i<12;i++)a.responses.push(delta(String(i),{poll_seconds:15}));
+  await a.conn.resume();
+  await h.advance(3000);
+  assert.equal(a.checks.length,1);
+  await h.advance(12000);
+  assert.equal(a.checks.length,2);
+  await h.advance(15000);
+  assert.equal(a.checks.length,3);
+  idle=300000;
+  await h.advance(59999);
+  assert.equal(a.checks.length,3);
+  await h.advance(1);
+  assert.equal(a.checks.length,4);
+  await h.advance(20000);
+  idle=0;
+  a.conn.activity();
+  await h.advance(3000);
+  assert.equal(a.checks.length,5);
+  busy=true;
+  await h.advance(3000);
+  assert.equal(a.checks.length,6);
+  a.conn.pause();
+});
+
+test('overview work waits five minutes only with a server pace',async()=>{
+  for(const seconds of [undefined,15]){
+    const h=harness({screen:null,ftimer:null,document:{getElementById:()=>null},listSequence:{invalidate(){}},meta:{},location:{hash:''},lastHash:'',liveVisible:()=>true});
+    h.run(section('function liveScreen(', 'function liveInteraction('));
+    let calls=0;
+    const page=h.run('liveScreen([],30000,true)');
+    page.refresh=()=>{calls++};
+    h.run('livePollSeconds='+seconds);
+    page.work.request();await flush();
+    page.work.request();await h.advance(30000);
+    assert.equal(calls,seconds?1:2);
+    await h.advance(270000);assert.equal(calls,2);
+  }
+});
+
+test('remembered counts share filters across pages and expire once per screen',async()=>{
+  const h=harness({URLSearchParams}),cache=h.listTotals();
+  let calls=0;
+  const page={active:()=>true,work:{request(){calls++}}};
+  function read(query,quiet,expected,data){
+    const params=new URLSearchParams(query);
+    const finish=cache.read('/records/Deal',params,quiet,page);
+    assert.equal(params.has('quick_total'),expected);
+    return finish(data);
+  }
+  read('q=a&stage=Won&limit=1',false,false,{total:20});
+  assert.equal(read('stage=Won&q=a&offset=20&sort=x&fields=id&labels=1',true,true,{items:[{}],next_offset:21}),22);
+  assert.equal(read('stage=Won&q=a',true,true,{items:[{}]}),20);
+  read('q=b',true,false,{total:3000});
+  await h.advance(60000);assert.equal(calls,1);
+  read('stage=Won&q=a',true,false,{total:19});
+  read('q=b',true,true,{items:[{}]});
+  cache.clear();
+  read('q=b',true,false,{total:2999});
+  for(let i=0;i<50;i++)read('q='+i,false,false,{total:i});
+  read('q=b',true,false,{total:1});
+});
+
+test('writes through api clear remembered counts and invalidate reads in flight',async()=>{
+  const h=harness({URLSearchParams,A:'/api',screenTiming:{start(){},end(){}},ui:{appBanner(){}},
+    fetch:async()=>({ok:true,json:async()=>({})})});
+  h.run(section('async function api(', 'const main=document'));
+  const read=h.run('listCounts.read'),query=new URLSearchParams();
+  read('/records/Deal',query,false)({total:3000});
+  await h.run("api('GET','/records/Deal')");
+  const finish=read('/records/Deal',query,true);
+  assert.equal(query.get('quick_total'),'1');
+  await h.run("api('PATCH','/records/Deal/d1',{})");
+  finish({total:3000});
+  read('/records/Deal',query,true);
+  assert.equal(query.has('quick_total'),false);
+});
+
+test('a quiet count completed during a write expires when the write ends',async()=>{
+  for(const outcome of ['saved','refused','offline']){
+    let complete;
+    const h=harness({URLSearchParams,A:'/api',screenTiming:{start(){},end(){}},ui:{appBanner(){}},offlineBanner:'',
+      fetch:(_,o)=>o.method==='GET'?{ok:true,json:async()=>({total:3000})}:new Promise((resolve,reject)=>{
+        complete=()=>outcome==='offline'?reject(new Error('offline')):resolve({ok:outcome==='saved',status:403,json:async()=>({})});
+      })});
+    h.run(section('async function api(', 'const main=document'));
+    const write=h.run("api('PATCH','/records/Deal/d1',{})");
+    const read=h.run('listCounts.read'),params=new URLSearchParams();
+    const finish=read('/records/Deal',params,true);
+    finish(await h.run("api('GET','/records/Deal')"));
+    read('/records/Deal',params,true);
+    assert.equal(params.get('quick_total'),'1');
+    complete();
+    if(outcome==='saved')await write;else await assert.rejects(write);
+    read('/records/Deal',params,true);
+    assert.equal(params.has('quick_total'),false,outcome);
+  }
+});
+
+test('chat clears remembered totals at both ends of a write and keeps them on reads',async()=>{
+  const embedded=fs.readFileSync(`${__dirname}/../crates/basewright-core/src/mcp/embedded.js`,'utf8');
+  let clears=0,complete;
+  const result={id:'d1'},failure=Error('refused');
+  const api=vm.runInNewContext(embedded.slice(embedded.indexOf('function api('),embedded.indexOf('function preference('))+';api',{
+    listCounts:{clear(){clears++}},
+    toolData:name=>name==='workspace_read'?Promise.resolve(result):new Promise((resolve,reject)=>{
+      complete=ok=>ok?resolve(result):reject(failure);
+    })
+  });
+  for(const ok of [true,false]){
+    clears=0;
+    const pending=api('PATCH','/records/Deal/d1');
+    assert.equal(clears,1);
+    assert.equal(await api('GET','/records/Deal'),result);
+    assert.equal(clears,1);
+    complete(ok);
+    if(ok)assert.equal(await pending,result);
+    else await assert.rejects(pending,e=>e===failure);
+    assert.equal(clears,2);
+  }
+  assert.throws(()=>api('PUT','/unknown'),/unavailable in chat/);
+});
+
+test('quiet list loads keep the number stable and recount even without a second hint',async()=>{
+  const requests=[];
+  const h=harness({URLSearchParams,DateClass:Date,ps:()=>1,listFields:()=>['id'],cols:()=>[],liveVisible:()=>true,liveInteraction:()=>false,
+    api:async(m,path)=>get(path),quietGet:get});
+  function get(path){
+    requests.push(path);
+    return {items:[{id:'a'}],next_offset:1,...(path.includes('quick_total')?{}:{total:3000})};
+  }
+  h.run(`const now=Date.now;Date=class extends DateClass{static now(){return now()}};let screen={active:()=>true,work:{request:()=>load(false,true)}},cur='Deal',off=0,rows=[],filt='',filters={},sort=null,labs={},total=0;
+    `+section('let listShown=', '// The address says'));
+  await h.run('load(false)');
+  assert.equal(await h.run('load(false,true)'),false);
+  assert.match(requests[1],/quick_total=1/);
+  assert.equal(h.run('total'),3000);
+  await h.advance(299999);assert.equal(requests.length,2);
+  await h.advance(1);assert.equal(requests.length,3);
+  assert.doesNotMatch(requests[2],/quick_total/);
+});
+
+test('overview remembers separate counts and its Refresh button counts immediately',async()=>{
+  const calls=[],numbers=[];
+  let refresh,button,stale=false,requested=0,paints=0;
+  const metrics={replaceChildren(){numbers.length=0;paints++},append(n){numbers.push(n)}};
+  function el(tag,cls,children){
+    if(cls==='overview-metrics')return metrics;
+    if(cls==='overview-metric')return children[1].children[1];
+    if(tag==='strong')return children;
+    return {children,append(){},replaceChildren(){}};
+  }
+  const page={active:()=>true,work:{request(){requested++}}};
+  function get(path){
+    if(path.startsWith('/inbox')){
+      if(stale)h.run('inboxRevision++;inbox.n=2');
+      return {items:[],count:stale?1:2,can_approve:true};
+    }
+    calls.push(path);
+    return path.includes('quick_total')?{items:[{}],next_offset:1}:{total:path.includes('stage=')?4:3000};
+  }
+  const h=harness({URLSearchParams,meta:{entities:{Deal:{lifecycle:{initial:'New',field:'stage'}}}},firstEntity:()=> 'Deal',
+    fdef:()=>({type:'enum'}),calendarViews:[],liveScreen:()=>page,calToday:()=>'',calFmt:()=>'',main:el(),
+    ui:{el,icon:el,pageHeader:el,button:o=>{button=o.onClick},busy:(_,run)=>run(),link:el},
+    livePageReady:(_,run)=>{refresh=run},liveInteraction:()=>false,inboxRevision:0,inbox:{n:0},setInbox(){},
+    api:async(m,path)=>get(path),quietGet:get,etitle:x=>x,humanEnum:x=>x});
+  h.run(section('async function workspaceOverview(', 'async function calendarPage('));
+  await h.run('workspaceOverview()');
+  await refresh();
+  assert.deepEqual(calls.map(s=>s.includes('quick_total')), [false,false,true,true]);
+  await button({});
+  assert.ok(calls.slice(-2).every(s=>!s.includes('quick_total')));
+  await h.advance(60000);await refresh();
+  assert.deepEqual(calls.slice(-2).map(s=>s.includes('quick_total')),[true,false]);
+  const previousRequests=requested;
+  stale=true;
+  await button({});
+  assert.deepEqual(numbers,['3000','4']);
+  assert.equal(requested,previousRequests+1);
+  stale=false;
+  await refresh();
+  assert.deepEqual(numbers,['3000','4','2']);
+  const before=paints;
+  await refresh();
+  assert.equal(paints,before);
+});

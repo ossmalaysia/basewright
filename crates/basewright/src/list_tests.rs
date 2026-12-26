@@ -335,6 +335,7 @@ fn exact_pages_and_null_boundaries_equal_the_reference() {
     for offset in (0..1001).step_by(50).chain(990..1001) { for limit in 0..4 { for sort in ["amount","-amount"] {
         let q = format!("sort={sort}&offset={offset}&limit={limit}");
         assert_eq!(listing::list(&db,&c,&root(),"Deal",e,&q),listing::reference(&db,&c,&root(),"Deal",e,&q));
+        assert_eq!(listing::list(&db,&c,&root(),"Deal",e,&format!("{q}&quick_total=true")),listing::reference(&db,&c,&root(),"Deal",e,&q));
     } } }
     for q in ["id=d0001", "id=", "created_at=a", "created_at=", "updated_at=x", "updated_at=", "title=true", "title=", "version=1&limit=3", "sort=id&limit=3", "sort=-updated_at&limit=3", "sort=version&limit=3", "title=%27%20OR%201=1%20--", "title=%25", "title=_"] {
         assert_eq!(listing::list(&db,&c,&root(),"Deal",e,q),listing::reference(&db,&c,&root(),"Deal",e,q),"{q}");
@@ -373,7 +374,10 @@ entities:
     assert_eq!(out["total"],100);
     assert!(db.reads().rows-before.rows>=300); // Reference verifies the translated count.
     listing::set_strategy(listing::Strategy::CorruptAccess);
-    for q in ["limit=20", "limit=0", "limit=1"] {
+    // d0000 is readable, but the extra row d0001 belongs to b.
+    let query = "sort=id&limit=1&quick_total=1";
+    assert_eq!(listing::list(&db,&c,&a,"Deal",e,query),listing::reference(&db,&c,&a,"Deal",e,query));
+    for q in ["limit=20", "limit=0", "limit=1", "limit=20&quick_total=1", "offset=1&limit=1&quick_total=1"] {
         let out=listing::list(&db,&c,&a,"Deal",e,q);
         assert_eq!(out,listing::reference(&db,&c,&a,"Deal",e,q), "{q}");
     }
@@ -848,4 +852,71 @@ fn a_barcode_input_is_only_for_text_fields() {
     assert_eq!(check(json!({"type": "text", "input": "barcode"})), "");
     assert!(check(json!({"type": "number", "input": "barcode"})).contains("Pick.fields.scanned.input: `barcode` is for a text field"));
     assert!(check(json!({"type": "text", "input": "camera"})).contains("Pick.fields.scanned.input: must be `barcode`"));
+}
+
+#[test]
+fn quick_counts_depend_on_visible_pages() {
+    let (db, c) = open(r#"
+roles:
+  own: {title: Own}
+entities:
+  Deal:
+    fields:
+      owner: {type: text}
+      rank: {type: number, index: true}
+    access:
+      - {roles: [own], allow: [read], where: "owner == user.name"}
+"#);
+    let entity = &c["entities"]["Deal"];
+    let api = basewright_core::openapi::build(&c, "http://localhost", 1);
+    let params = &api["paths"]["/api/v1/records/Deal"]["get"]["parameters"];
+    assert!(params.as_array().unwrap().iter().any(|p| p["name"] == "quick_total"));
+    let mut inserted = 0;
+    for size in [0, 1, 100, 2000, 2001, 3000] {
+        for i in inserted..size {
+            let data = if i < 50 { r#"{"owner":"a","rank":1}"# } else { r#"{"owner":"b"}"# };
+            crate::test_support::insert_raw(&db, "Deal", &format!("d{i:04}"), Some("x"), Some("x"), data);
+        }
+        inserted = size;
+        let counted = listing::list(&db, &c, &root(), "Deal", entity, "limit=1&labels=1").unwrap();
+        for flag in ["1", "yes", "true", ""] {
+            let query = format!("limit=1&labels=1&quick_total={flag}");
+            let answer = listing::list(&db, &c, &root(), "Deal", entity, &query).unwrap();
+            assert_eq!(answer.get("total").cloned(), (size <= 2000).then(|| json!(size)));
+            assert_eq!(answer.get("next_offset").is_some(), size > 1);
+            let mut expected = counted.clone();
+            if size > 2000 { expected.as_object_mut().unwrap().remove("total"); }
+            assert_eq!(answer, expected);
+        }
+        if matches!(size, 100 | 3000) {
+            let actor = who("a", &["own"]);
+            let before = db.reads();
+            let first = listing::list(&db, &c, &actor, "Deal", entity, "limit=20&quick_total=1").unwrap();
+            assert!(first.get("total").is_none());
+            assert_eq!(first["next_offset"], 20);
+            assert!(db.reads().rows - before.rows < 50);
+            let last = listing::list(&db, &c, &actor, "Deal", entity, "limit=20&offset=40&quick_total=1").unwrap();
+            assert_eq!(last["total"], 50);
+            assert!(last.get("next_offset").is_none());
+        }
+    }
+    // Only the first 50 records have a rank. Empty ranks come last in both directions.
+    for sort in ["rank", "-rank"] {
+        for offset in [40, 45, 50, 2990] {
+            let query = format!("sort={sort}&limit=10&offset={offset}");
+            let mut counted = listing::list(&db, &c, &root(), "Deal", entity, &query).unwrap();
+            let quick = listing::list(&db, &c, &root(), "Deal", entity, &format!("{query}&quick_total=1")).unwrap();
+            if quick.get("total").is_none() { counted.as_object_mut().unwrap().remove("total"); }
+            assert_eq!(quick, counted, "{query}");
+        }
+    }
+    for flag in ["no", "false", "0"] {
+        let answer = listing::list(&db, &c, &root(), "Deal", entity, &format!("limit=1&quick_total={flag}")).unwrap();
+        assert_eq!(answer["total"], 3000);
+    }
+    for query in ["limit=0", "limit=1&offset=3000", "offset=2999&limit=1", "owner=a&limit=50"] {
+        let normal = listing::list(&db, &c, &root(), "Deal", entity, query).unwrap();
+        let quick = listing::list(&db, &c, &root(), "Deal", entity, &format!("{query}&quick_total=1")).unwrap();
+        assert_eq!(quick, normal);
+    }
 }
