@@ -1763,8 +1763,9 @@ Mark the moves that are approval decisions with `approval`:
   update access, the move's `roles`, its guard, invariants, locks and the
   fields the caller may write. Check linked records individually. Treat inputs
   and unreadable details as unknown and omit moves ruled out by visible facts.
-  `needs_input` means the guard reads an input. `guard_hidden` means unreadable
-  details leave the outcome open. Both can be true.
+  `needs_input` means a rule reads the decision's inputs, so the result is known
+  only once they are filled in. `guard_hidden` means unreadable details leave
+  the outcome open. Both can be true.
   Newest waiting first. Each item: `entity`, `id`, `version`, `label`,
   `state`, `waiting_since` (the record's last change: the time it arrived
   when the waiting state is in `lock_states`), `summary` (the entity's

@@ -29,9 +29,11 @@
 //! - A record is listed when the caller may read it and make at least one of
 //!   those moves on it right now, with every check the save itself makes:
 //!   update access, the move's `roles`, its guard, the record's invariants,
-//!   locks and fields the caller may not write. Treat inputs (`needs_input`)
+//!   locks and fields the caller may not write. Treat inputs
 //!   and unreadable values as unknown. Omit a move if visible facts rule it
-//!   out. Set `guard_hidden` if unreadable details leave the guard open.
+//!   out. Set `guard_hidden` if unreadable details leave a rule open.
+//!   `needs_input` means a rule reads the decision's inputs, so the result
+//!   is known only once they are filled in.
 //! - Each item: `{ entity, id, version, label, state, waiting_since,
 //!   summary, decisions: [{ move, title, to, inputs: [{ field, title, type,
 //!   values }], needs_input, guard_hidden }] }`. `summary` holds the entity's `list`
@@ -160,19 +162,49 @@ struct Columns {
     summary: Vec<String>,
 }
 
+fn input_fields<'a>(edef: &'a Value, t: &'a Value, inputs: &[&'a str]) -> BTreeSet<&'a str> {
+    let mut fields: BTreeSet<_> = inputs.iter().copied().collect();
+    if fields.is_empty() { return fields; }
+    let computed: Vec<_> = edef["computed"].as_object().into_iter().flatten().filter_map(|(name, def)| {
+        let expr = basewright_expr::parse(def["expr"].as_str()?).ok()?;
+        Some((name.as_str(), basewright_expr::paths(&expr)))
+    }).collect();
+    loop {
+        let before = fields.len();
+        for (name, value) in t["set"].as_object().into_iter().flatten() {
+            if let Some(source) = value.as_str().and_then(|s| s.split('.').next()) {
+                if fields.contains(source) {
+                    fields.insert(name.as_str());
+                }
+            }
+        }
+        for &(name, ref paths) in &computed {
+            if paths.iter().any(|p| fields.contains(p[0].as_str())) {
+                fields.insert(name);
+            }
+        }
+        if fields.len() == before { break; }
+    }
+    fields
+}
+
 enum Guard {
     Known(bool),
+    Error,
     Open { hidden: bool },
 }
 
 /// Only && and || can settle a guard with unknown paths. A settled branch
 /// contributes no hidden dependency, even when another branch needs input.
-fn partial_guard(expr: &basewright_expr::Expr, unknown: &[Vec<String>], inputs: &[&str], bindings: &Value) -> Guard {
+fn partial_guard(expr: &basewright_expr::Expr, unseen: &[Vec<String>], inputs: &BTreeSet<&str>, bindings: &Value, null_passes: bool) -> Guard {
     let paths = basewright_expr::paths(expr);
-    if paths.iter().all(|path| !unknown.contains(path)) {
+    if paths.iter().all(|path| !inputs.contains(path[0].as_str()) && !unseen.contains(path)) {
         return match basewright_expr::eval(expr, bindings) {
-            Ok(v) => Guard::Known(v == Value::Bool(true)),
-            Err(_) => Guard::Open { hidden: false },
+            Ok(Value::Bool(v)) => Guard::Known(v),
+            // In && and ||, null behaves like false for a guard and true for
+            // an invariant when all we need to know is whether the result passes.
+            Ok(Value::Null) => Guard::Known(null_passes),
+            _ => Guard::Error,
         };
     }
     if let basewright_expr::Kind::Bin(op, left, right) = &expr.kind {
@@ -180,7 +212,9 @@ fn partial_guard(expr: &basewright_expr::Expr, unknown: &[Vec<String>], inputs: 
             let decisive = op == "||";
             let mut open = None;
             for side in [left, right] {
-                match partial_guard(side, unknown, inputs, bindings) {
+                match partial_guard(side, unseen, inputs, bindings, null_passes) {
+                    Guard::Error if open.is_some() && !decisive => return Guard::Known(false),
+                    Guard::Error => return open.map_or(Guard::Error, |hidden| Guard::Open { hidden }),
                     Guard::Known(value) if value == decisive => return Guard::Known(value),
                     Guard::Open { hidden } => open = Some(open.unwrap_or(false) || hidden),
                     _ => {}
@@ -189,7 +223,7 @@ fn partial_guard(expr: &basewright_expr::Expr, unknown: &[Vec<String>], inputs: 
             return open.map_or(Guard::Known(!decisive), |hidden| Guard::Open { hidden });
         }
     }
-    Guard::Open { hidden: paths.iter().any(|p| unknown.contains(p) && !inputs.contains(&p[0].as_str())) }
+    Guard::Open { hidden: paths.iter().any(|p| unseen.contains(p)) }
 }
 
 /// The decisions `actor` may make on `cur` (a stored record of `ent`) right now.
@@ -212,7 +246,7 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
     let base: Map<String, Value> = cur.as_object().into_iter().flatten().filter(|(k, _)| fields.map(|f| f.contains_key(*k)).unwrap_or(false)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let old = Value::Object(base.clone());
     let mut out = vec![];
-    for t in transitions(edef) {
+    'moves: for t in transitions(edef) {
         let send = mail && crate::connectors::sending::is_on(edef, Some(t));
         let send_back = mail && t["to"] == edef["lifecycle"]["initial"];
         let from = match approval_from(t) {
@@ -233,24 +267,38 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
         let Ok(guard) = t["guard"].as_str().map(basewright_expr::parse).transpose() else { continue };
         let expr = guard.as_ref();
         let paths = expr.map(basewright_expr::paths).unwrap_or_default();
-        let is_input = |path: &[String]| inputs.contains(&path[0].as_str());
-        let needs_input = paths.iter().any(|path| is_input(path));
-        let mut unknown: Vec<_> = paths.iter().filter(|path| is_input(path)
-            || !access::record_path_seen(&scan.links, edef, actor, cur, path)).cloned().collect();
+        let affected = input_fields(edef, t, &inputs);
+        let reads_input = |path: &Vec<String>| affected.contains(path[0].as_str());
+        let mut needs_input = paths.iter().any(reads_input);
+        let mut rules = vec![];
+        if !inputs.is_empty() {
+            for (i, rule) in edef["invariants"].as_array().into_iter().flatten().enumerate() {
+                let Some(expr) = rule["expr"].as_str().and_then(|src| basewright_expr::parse(src).ok()) else { continue };
+                if basewright_expr::paths(&expr).iter().any(reads_input) {
+                    rules.push((i, expr));
+                }
+            }
+        }
+        let unseen_now = |path: &Vec<String>| !access::record_path_seen(&scan.links, edef, actor, cur, path);
         // A move can redirect a visible path to a record the caller cannot read.
         let computed = |key: &str| edef["computed"].get(key).is_some();
-        let deferred = !unknown.is_empty() || paths.iter().any(|p| p[0] == field || t["set"].get(&p[0]).is_some()
+        let deferred = needs_input || paths.iter().any(unseen_now) || paths.iter().any(|p| p[0] == field || t["set"].get(&p[0]).is_some()
             || (t.get("set").is_some() && computed(&p[0])));
         let mut input = Map::new();
         input.insert(field.to_string(), json!(to));
         let Ok(validated) = crate::validate(edef, &input, Some(base.clone())) else { continue };
-        let proposed = if deferred {
+        let proposed = if deferred || !rules.is_empty() {
             // Check every other rule before inspecting the result of set:.
             let mut e2 = edef.clone();
-            if let Some(ts) = e2.pointer_mut("/lifecycle/transitions").and_then(|x| x.as_array_mut()) {
-                for x in ts.iter_mut().filter(|x| x.get("to") == t.get("to") && x.get("from") == t.get("from")) {
-                    if let Some(o) = x.as_object_mut() {
-                        o.remove("guard");
+            for (i, _) in rules.iter().rev() {
+                e2["invariants"].as_array_mut().unwrap().remove(*i);
+            }
+            if deferred {
+                if let Some(ts) = e2.pointer_mut("/lifecycle/transitions").and_then(|x| x.as_array_mut()) {
+                    for x in ts.iter_mut().filter(|x| x.get("to") == t.get("to") && x.get("from") == t.get("from")) {
+                        if let Some(o) = x.as_object_mut() {
+                            o.remove("guard");
+                        }
                     }
                 }
             }
@@ -260,22 +308,33 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
         };
         let Some(mut proposed) = proposed else { continue };
         let mut guard_hidden = false;
-        if let Some(expr) = expr.filter(|_| deferred) {
+        if deferred || !rules.is_empty() {
             crate::work_out(scan.loader, ent, edef, cur["id"].as_str(), &mut proposed);
-            for path in paths {
+            let mut bindings = basewright_engine::bindings(edef, &proposed);
+            let unseen_paths = |paths: Vec<Vec<String>>| paths.into_iter().filter(|path| {
                 let key = path[0].as_str();
-                if (computed(key) || cur[key] != proposed[key]) && !unknown.contains(&path)
-                    && !access::record_path_seen(&scan.links, edef, actor, &proposed, &path) {
-                    unknown.push(path);
+                unseen_now(path) || ((computed(key) || cur[key] != proposed[key])
+                    && !access::record_path_seen(&scan.links, edef, actor, &proposed, path))
+            }).collect::<Vec<_>>();
+            for (_, rule) in &rules {
+                let unseen = unseen_paths(basewright_expr::paths(rule));
+                match partial_guard(rule, &unseen, &affected, &bindings, true) {
+                    Guard::Error | Guard::Known(false) => continue 'moves,
+                    Guard::Known(true) => {}
+                    Guard::Open { hidden } => {
+                        needs_input = true;
+                        guard_hidden |= hidden;
+                    }
                 }
             }
-            let mut bindings = basewright_engine::bindings(edef, &proposed);
-            bindings["user"] = access::user_binding(contract, actor);
-            match partial_guard(expr, &unknown, &inputs, &bindings) {
-                Guard::Known(false) => continue,
-                Guard::Known(true) => {}
-                Guard::Open { .. } if unknown.is_empty() => continue, // ordinary guard evaluation failed
-                Guard::Open { hidden } => guard_hidden = hidden,
+            if let Some(expr) = expr.filter(|_| deferred) {
+                let unseen = unseen_paths(paths);
+                bindings["user"] = access::user_binding(contract, actor);
+                match partial_guard(expr, &unseen, &affected, &bindings, false) {
+                    Guard::Error | Guard::Known(false) => continue,
+                    Guard::Known(true) => {}
+                    Guard::Open { hidden } => guard_hidden |= hidden,
+                }
             }
         }
         let ins: Vec<Value> = inputs
@@ -545,6 +604,7 @@ pub(crate) fn mail_decision(app: &crate::App, actor: &Actor, ent: &str, id: &str
     let hide = access::hidden(contract, edef, actor);
     if hide.contains(field) || !access::can_with(&scan.links, edef, actor, "read", &cur) { return Ok(None); }
     let cols = Columns { hide, no_write: access::unwritable(contract, edef, actor), summary: vec![] };
+    loader.prefetch_links(ent, edef, std::slice::from_ref(&cur));
     let mut moves = decisions(&scan, ent, edef, &cur, &cols, true);
     for decision in &mut moves {
         decision["kind"] = json!(if decision["move"] == edef["send"]["on"] { "send" } else { "send_back" });

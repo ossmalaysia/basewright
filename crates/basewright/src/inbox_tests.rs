@@ -511,14 +511,27 @@ fn computed_guard_checks_the_link_after_set() {
 fn team_guard_visibility_reads_are_batched() {
     let yaml = TEAM.replace("      balance: { type: ref", "      reviewer: { type: text }\n      balance: { type: ref")
         .replace("guard: \"balance.employee.login", "set: { reviewer: title }\n          guard: \"reviewer == title && balance.employee.login");
-    let t = workspace(&yaml);
+    check_team_reads(&yaml, false);
+    let rule = TEAM.replace("      balance: { type: ref", "      note: { type: text }\n      balance: { type: ref")
+        .replace("    lifecycle:", "    invariants:\n      - { id: noted, expr: \"state != 'Accepted' || (balance.employee.active == 'active' && trim(coalesce(note, '')) != '')\", message: Add a note }\n    lifecycle:")
+        .replace("          to: Accepted", "          to: Accepted\n          inputs: [note]");
+    check_team_reads(&rule, true);
+}
+
+fn check_team_reads(yaml: &str, needs_input: bool) {
+    let t = workspace(yaml);
     let db = &t.s.app.db;
     let measure = |count| {
         let before = db.reads().queries;
         let page = basewright_core::inbox::run(db, &t.s.app.contract, &crate::test_support::who("reviewer", &["manager"]), "").unwrap();
         let queries = db.reads().queries - before;
         assert_eq!(page["count"], count);
-        assert!(page["items"].as_array().unwrap().iter().all(|r| r["decisions"][0]["move"] == "approve" && r["decisions"][0]["guard_hidden"] == false));
+        for row in page["items"].as_array().unwrap() {
+            let decision = &row["decisions"][0];
+            assert_eq!(decision["move"], "approve");
+            assert_eq!(decision["guard_hidden"], false);
+            assert_eq!(decision["needs_input"], needs_input);
+        }
         queries
     };
     team_request(&t, "first", "reviewer", "active");
@@ -544,4 +557,143 @@ fn a_conflicting_reservation_cannot_be_approved_from_the_inbox() {
     assert_eq!(page["count"], 1);
     assert_eq!(page["items"][0]["id"], "free");
     assert_eq!(mv(&mut t, "Leave", "conflict", json!({"status":"Granted"})).0, 422);
+}
+
+const REVIEW: &str = r#"
+basewright: 1
+app: { name: review, title: Review }
+roles:
+  manager: { title: Manager }
+  boss: { title: Boss }
+entities:
+  Request:
+    label: title
+    fields:
+      title: { type: text, required: true }
+      checker: { type: text }
+      amount: { type: money }
+      rating: { type: text, read: [boss] }
+      note: { type: text }
+      reason: { type: text }
+      checked_at: { type: datetime }
+      status: { type: enum, values: [Draft, Waiting, Confirmed], default: Draft }
+    access:
+      - { roles: [manager], allow: [all] }
+    invariants:
+      - { id: noted, expr: "status != 'Confirmed' || checked_at == null || trim(coalesce(note, '')) != ''", message: Add your comment }
+      - { id: explained, expr: "status != 'Draft' || checked_at == null || trim(reason) != ''", message: Give a reason }
+    lifecycle:
+      field: status
+      initial: Draft
+      states: [Draft, Waiting, Confirmed]
+      transitions:
+        - { name: submit, from: [Draft], to: Waiting }
+        - { name: confirm, from: [Waiting], to: Confirmed, roles: [manager], approval: true, inputs: [note], set: { checked_at: now }, guard: "user.name == checker" }
+        - { name: back, from: [Waiting], to: Draft, roles: [manager], approval: true, inputs: [reason], set: { checked_at: now }, guard: "user.name == checker" }
+"#;
+
+#[test]
+fn decision_invariants_wait_for_the_comment_on_save() {
+    let mut t = workspace(REVIEW);
+    let manager = t.manager.clone();
+    let checker = t.json(&manager, "GET", "/api/v1/whoami", Value::Null).1["actor"].clone();
+    let id = add(&mut t, "Request", json!({"title":"Trip","checker":checker}));
+    assert_eq!(mv(&mut t, "Request", &id, json!({"status":"Waiting"})).0, 200);
+    let page = inbox(&mut t, &manager, "");
+    assert_eq!(listed(&page), vec![("Trip".into(), vec!["confirm".into(), "back".into()])]);
+    for d in page["items"][0]["decisions"].as_array().unwrap() {
+        assert_eq!(d["needs_input"], true);
+        assert_eq!(d["guard_hidden"], false);
+    }
+    let other = crate::test_support::who("another", &["manager"]);
+    assert!(listed(&basewright_core::inbox::run(&t.s.app.db, &t.s.app.contract, &other, "").unwrap()).is_empty());
+    let path = format!("/api/v1/records/Request/{id}");
+    let version = &page["items"][0]["version"];
+    let (code, error) = t.json(&manager, "PATCH", &path, json!({"status":"Confirmed","version":version}));
+    assert_eq!(code, 422, "{error}");
+    assert!(error.to_string().contains("Add your comment"), "{error}");
+    assert_eq!(page, inbox(&mut t, &manager, ""));
+    let (code, result) = t.json(&manager, "PATCH", &path, json!({"status":"Confirmed","version":version,"note":"Checked"}));
+    assert_eq!(code, 200, "{result}");
+    assert!(listed(&inbox(&mut t, &manager, "")).is_empty());
+}
+
+#[test]
+fn decision_rules_use_visible_facts_and_follow_computed_inputs() {
+    let app = REVIEW.replace("checked_at == null || trim(coalesce(note, '')) != ''", "amount <= 100 && trim(coalesce(note, '')) != ''")
+        .replace("name: back, from: [Waiting], to: Draft, roles: [manager], approval: true", "name: back, from: [Waiting], to: Draft, roles: [manager], approval: false");
+    let page = |yaml: &str, amount: i32, rating: &str| {
+        let t = workspace(yaml);
+        seed_at(&t, "Request", "one", "2026-01-01T00:00:00Z", json!({"title":"Trip","checker":"sam","status":"Waiting","amount":amount,"rating":rating}));
+        basewright_core::inbox::run(&t.s.app.db, &t.s.app.contract, &crate::test_support::who("sam", &["manager"]), "").unwrap()
+    };
+    assert_eq!(page(&app, 500, "allowed")["count"], 0);
+    assert_eq!(page(&app, 50, "allowed")["items"][0]["decisions"][0]["needs_input"], true);
+    let fixed = app.replace(" && trim(coalesce(note, '')) != ''", "");
+    assert_eq!(page(&fixed, 500, "allowed")["count"], 0);
+
+    assert_eq!(page(&fixed, 50, "allowed")["items"][0]["decisions"][0]["needs_input"], false);
+
+    let comment = "trim(coalesce(note, '')) != ''";
+    let rule = |expr: &str| app.replace("amount <= 100 && trim(coalesce(note, '')) != ''", expr);
+    let error = "1 / amount > 5";
+    assert_eq!(page(&rule(&format!("{comment} || {error}")), 0, "allowed")["items"][0]["decisions"][0]["needs_input"], true);
+    assert_eq!(page(&rule(&format!("{comment} && {error}")), 0, "allowed")["count"], 0);
+    assert_eq!(page(&rule(&format!("{error} || {comment}")), 0, "allowed")["count"], 0);
+    let guarded = |op: &str| fixed.replace("user.name == checker", &format!("null {op} {comment}"));
+    assert_eq!(page(&guarded("||"), 50, "allowed")["items"][0]["decisions"][0]["needs_input"], true);
+    assert_eq!(page(&guarded("&&"), 50, "allowed")["count"], 0);
+
+    let nullable = app.replace("amount <= 100", "null");
+    assert_eq!(page(&nullable, 50, "allowed")["items"][0]["decisions"][0]["needs_input"], true);
+    let satisfied = nullable.replace("null && trim", "null || trim");
+    assert_eq!(page(&satisfied, 50, "allowed")["items"][0]["decisions"][0]["needs_input"], false);
+
+    let hidden = app.replace("amount <= 100", "rating == 'allowed'");
+    let r = page(&hidden, 50, "allowed");
+    assert_eq!(r, page(&hidden, 50, "denied"));
+    assert_eq!(r["items"][0]["decisions"][0]["guard_hidden"], true);
+    assert_eq!(r["items"][0]["decisions"][0]["needs_input"], true);
+    for word in ["rating", "allowed", "denied"] {
+        assert!(!r.to_string().contains(word), "{r}");
+    }
+
+    let conditional = hidden.replace(", read: [boss]", "")
+        .replace("allow: [all]", "allow: [read, update], fields: [title, checker, amount, note, reason, checked_at, status] }\n      - { roles: [manager], allow: [read], fields: [rating], where: \"status == 'Confirmed'\"");
+    let mixed = rule("comment == 'allowed'").replace("    access:", "    computed:\n      comment: { type: text, expr: \"trim(coalesce(note, rating))\" }\n    access:");
+    for yaml in [conditional, mixed] {
+        let r = page(&yaml, 50, "allowed");
+        assert_eq!(r, page(&yaml, 50, "denied"));
+        assert_eq!(r["items"][0]["decisions"][0]["guard_hidden"], true);
+        assert_eq!(r["items"][0]["decisions"][0]["needs_input"], true);
+    }
+
+    let computed = app.replace("    access:", "    computed:\n      cleaned: { type: text, expr: trim(note) }\n      comment: { type: text, expr: cleaned }\n    access:")
+        .replace("trim(coalesce(note, ''))", "comment");
+    assert_eq!(page(&computed, 50, "allowed")["items"][0]["decisions"][0]["needs_input"], true);
+    let guard = computed.replace("amount <= 100 && comment != ''", "amount <= 100")
+        .replace("user.name == checker", "comment != ''");
+    assert_eq!(page(&guard, 50, "allowed")["items"][0]["decisions"][0]["needs_input"], true);
+}
+
+#[test]
+fn decision_rule_follows_a_copied_note() {
+    for (source, computed) in [("note", ""), ("cleaned", "    computed:\n      cleaned: { type: text, expr: trim(note) }\n")] {
+        let app = REVIEW.replace("      note:", "      final_note: { type: text }\n      note:")
+            .replace("    access:", &format!("{computed}    access:"))
+            .replace("inputs: [note], set: { checked_at: now }", &format!("inputs: [note], set: {{ checked_at: now, final_note: {source} }}"))
+            .replace("checked_at == null || trim(coalesce(note, '')) != ''", "trim(coalesce(final_note, '')) != ''");
+        let mut t = workspace(&app);
+        let manager = t.manager.clone();
+        let checker = t.json(&manager, "GET", "/api/v1/whoami", Value::Null).1["actor"].clone();
+        let id = add(&mut t, "Request", json!({"title":"Trip","checker":checker}));
+        assert_eq!(mv(&mut t, "Request", &id, json!({"status":"Waiting"})).0, 200);
+        let page = inbox(&mut t, &manager, "");
+        let decision = &page["items"][0]["decisions"][0];
+        assert_eq!(decision["move"], "confirm");
+        assert_eq!(decision["needs_input"], true);
+        let path = format!("/api/v1/records/Request/{id}");
+        let (code, result) = t.json(&manager, "PATCH", &path, json!({"status":"Confirmed","version":page["items"][0]["version"],"note":"Checked"}));
+        assert_eq!(code, 200, "{result}");
+    }
 }
