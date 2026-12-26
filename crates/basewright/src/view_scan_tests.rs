@@ -469,7 +469,7 @@ fn above_limit((db, c): (Db, Value)) {
 
 #[cfg(unix)]
 fn peak_bytes() -> i64 {
-    let mut usage = std::mem::MaybeUninit::uninit();
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
     // getrusage writes the structure on success. macOS reports bytes.
     unsafe {
         assert_eq!(libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()), 0);

@@ -1523,7 +1523,7 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
  const browse=()=>{clearTimeout(timer);return search(browseAll||getFilters?'':input.value)};
  const setupCombobox=()=>{
   if(inline&&filter)input.onclick=()=>{if(list.hidden)browse()};
-  input.value=label(selected);for(const[k,v]of Object.entries({role:'combobox','aria-expanded':'false','aria-controls':id+'-list','aria-autocomplete':'list'}))input.setAttribute(k,v);input.oninput=()=>{clearTimeout(timer);seq++;term=input.value;timer=setTimeout(search,parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-debounce')))};input.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();input.value=label(selected)}else if(e.key==='Tab'){close();input.value=label(selected)}else if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active)}else if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();if(list.hidden){browse();return}if(!choices.length)return;active=(active+(e.key==='ArrowDown'?1:choices.length-1)+choices.length)%choices.length;paint()}};const b=ui.iconButton({icon:'chevron-down',label:'Choose '+entity,onClick:browse});b.disabled=disabled;b.classList.add('ref-browse');el.prepend(input,b,list);el.control=input};
+  input.value=label(selected);for(const[k,v]of Object.entries({role:'combobox','aria-expanded':'false','aria-controls':id+'-list','aria-autocomplete':'list'}))input.setAttribute(k,v);input.oninput=()=>{clearTimeout(timer);seq++;term=input.value;timer=setTimeout(search,Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-debounce')))};input.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();input.value=label(selected)}else if(e.key==='Tab'){close();input.value=label(selected)}else if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active)}else if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();if(list.hidden){browse();return}if(!choices.length)return;active=(active+(e.key==='ArrowDown'?1:choices.length-1)+choices.length)%choices.length;paint()}};const b=ui.iconButton({icon:'chevron-down',label:'Choose '+entity,onClick:browse});b.disabled=disabled;b.classList.add('ref-browse');el.prepend(input,b,list);el.control=input};
  if(searchable||getFilters||searchRecords||refMore[entity])setupCombobox();else{
   const options=(records||refs[entity]||[]).map(r=>[r.id,label(r.id)]);
   if(value&&!options.some(o=>o[0]===value))options.unshift([value,label(value)]);
@@ -3588,7 +3588,7 @@ function summaryFieldName(on,k){
  const [link,leaf]=field.split('.');
  const target=leaf&&fdef(on,link)?.entity;
  const title=target?fieldName(target,leaf):fieldName(on,field);
- return String(title).replace(/_/g,' ').replace(/^./,c=>c.toUpperCase())
+ return String(title).replaceAll('_',' ').replace(/^./,c=>c.toUpperCase())
 }
 function chartGroup(row,k,on,short=false){
  const value=row[k];
@@ -3662,7 +3662,7 @@ function chartSvg(plot,draw){
   const w=plot.clientWidth,hint=plot.closest?.('.dashboard-grid')?plot.clientHeight:0;
   if(!w||width===w&&height===hint)return;
   width=w;height=hint;
-  const css=getComputedStyle(plot),px=name=>parseFloat(css.getPropertyValue('--chart-'+name));
+  const css=getComputedStyle(plot),px=name=>Number.parseFloat(css.getPropertyValue('--chart-'+name));
   const svg=workflowSvg('svg',{width:'100%',height:px('height')});
   const ctx=document.createElement('canvas').getContext('2d');
   ctx.font=css.getPropertyValue('--text-xs')+' '+css.fontFamily;
@@ -3876,7 +3876,7 @@ function chartPlot(ctx,measures,line){
 }
 
 function chartNumber(ctx,row,m){
- const {data,part,measures,label,mark}=ctx,k=m.name,delta=row._change?.[k],better=data.chart.better;
+ const {data,measures,label,mark}=ctx,k=m.name,delta=row._change?.[k],better=data.chart.better;
  const code=chartCurrency(row,m),amount=ui.el('div','chart-amount',[code?ui.el('small','',code+' '):null,chartValue(row[k],m,1)]);
  const change=ui.el('div','field-hint');
  const deltaText=chartDelta(delta,m,locale,1);
@@ -4317,7 +4317,8 @@ function summaryCards({livePage,active,params,colours,own,period}){
    await turn(0);
   }catch(e){if(active())errors.replaceChildren(say(e))}
  };
- return (v,tile,state={colours})=>{
+ return (v,tile,given)=>{
+  const state=given||{colours};
   const card=ui.card({title:v.label}),body=card.querySelector('.card-body'),content=ui.el('div',''),errors=ui.el('div','');
   if(!tile)content.append(ui.skeleton({kind:'rows'}));
   const caption=ui.el('p','field-hint');
@@ -4352,8 +4353,8 @@ function summaryCards({livePage,active,params,colours,own,period}){
    // Bars follow the first money measure when there is one, else the first measure; they compare within one currency only.
    const lead=measures.find(currency)||first;
    for(const r of rows)maxima.set(key(r),Math.max(maxima.get(key(r))||0,Number(r[lead?.name])||0));
-   const measureName=k=>meta.views?.[v.name]?.measure_labels?.[k]||k.replace(/_/g,' ');
-   const words=s=>{s=String(s).replace(/_/g,' ');return s.charAt(0).toUpperCase()+s.slice(1)},colName=k=>{const b=/^(week|quarter|year|month|day)\(([^)]+)\)$/.exec(k);if(b)return words(fieldName(v.on,b[2]))+' ('+uiText(b[1])+')';return summaryFieldName(v.on,k)};
+   const measureName=k=>meta.views?.[v.name]?.measure_labels?.[k]||k.replaceAll('_',' ');
+   const words=s=>{s=String(s).replaceAll('_',' ');return s.charAt(0).toUpperCase()+s.slice(1)},colName=k=>{const b=/^(week|quarter|year|month|day)\(([^)]+)\)$/.exec(k);if(b)return words(fieldName(v.on,b[2]))+' ('+uiText(b[1])+')';return summaryFieldName(v.on,k)};
    const none=k=>uiText('No {name}',colName(k).toLowerCase());
    const columns=[...groups.map(key=>({key,title:colName(key)})),...measures.map(m=>({key:m.name,title:words(measureName(m.name)),num:true}))];
    const cell=(r,c)=>{const value=r[c.key];if(groups.includes(c.key)){
