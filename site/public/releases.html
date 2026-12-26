@@ -91,6 +91,17 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
     <section class="release" id="next">
       <h2>Next release <span class="tag">Not released yet</span></h2>
+      <p class="summary">Merged and tested; included in the next release.</p>
+      <ul>
+        <li><b>The HR, accounting, distribution and warehouse templates work on Cloudflare.</b> Steps that change several records together, such as posting an invoice, confirming a pick, merging duplicates or suspending a leaver's account, used to be refused there. They now run, and a step that fails keeps nothing.</li>
+        <li>The gallery can start the accounting, distribution and HR templates with their own records: a chart of accounts and tax codes, or sample departments. This used to need <code>basewright import</code>, which Cloudflare does not have.</li>
+        <li>On Cloudflare, exports set to <code>execution: background</code> download straight away. They used to be missing from the list.</li>
+        <li>On Cloudflare, balances and stock levels are right in long lists. With about 100 records or more they could show as 0.</li>
+      </ul>
+    </section>
+
+    <section class="release" id="v0.0.27">
+      <h2><a href="#v0.0.27">0.0.27</a> <span class="meta">27 Dec 2026</span> <span class="tag">Latest</span></h2>
       <p class="summary">Charts and dashboards, sign-in from a site you trust, and contract mistakes caught before approval.</p>
       <ul>
         <li><b>Dashboards</b>: put up to 20 summaries on one page with shared dates and filters. Each person sees only the tiles whose records they may read, and selecting a bar, slice or point opens the records behind it. The accounting template has an Owner dashboard and the CRM template has a Sales pipeline.</li>
@@ -98,6 +109,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>Views can compare a period with the one before or with last year, group by week, quarter, year or a field of a linked record, and work out averages, ratios and percentages.</li>
         <li>Summaries read up to 1,000,000 records. The limit was 20,000.</li>
         <li>You can open the records behind a summary in apps that use a fixed currency. It used to fail.</li>
+        <li><b>Field limits bind staff roles too</b>: a <code>fields:</code> list on an access rule now applies to every role, not only outside users, in lists, search, exports, files, documents, history and AI tools. Check before upgrading: an app that already has <code>fields:</code> on a staff rule shows those people less than before.</li>
         <li>Summaries now hide the formula for any total you cannot see, so it cannot reveal a private field name.</li>
         <li>The Approvals list no longer leaves out a request when a record rule needs the comment or file you give with your decision.</li>
         <li>The Approvals list no longer offers a decision that its rule would refuse, such as sending back a request that waits for someone else. If the rule uses details you can't see, the request is listed and says so.</li>
@@ -108,20 +120,22 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>Open lists and the overview reuse recent counts. Large lists can refresh without counting every record again.</li>
         <li>Lists sorted by last change open faster on large types.</li>
         <li><code>basewright validate</code> and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.</li>
-        <li><b>The HR, accounting, distribution and warehouse templates work on Cloudflare.</b> Steps that change several records together, such as posting an invoice, confirming a pick, merging duplicates or suspending a leaver's account, used to be refused there. They now run, and a step that fails keeps nothing.</li>
-        <li>The gallery can start the accounting, distribution and HR templates with their own records: a chart of accounts and tax codes, or sample departments. This used to need <code>basewright import</code>, which Cloudflare does not have.</li>
-        <li>On Cloudflare, exports set to <code>execution: background</code> download straight away. They used to be missing from the list.</li>
-        <li>On Cloudflare, balances and stock levels are right in long lists. With about 100 records or more they could show as 0.</li>
         <li>On Cloudflare, an app's webhooks now reach their address. They used to stay on <code>sending</code>, and those still waiting go out after the update. Admins there now also get a notification when an automation fails.</li>
         <li>The warehouse template shows the last movement again. It used to be blank every time.</li>
         <li>Before an upgrade, the Cloudflare Worker saves an exact database recovery point when available. You can use it for 30 days.</li>
         <li>Set <code>BASEWRIGHT_LOCATION_HINT</code> before the first request to suggest where Cloudflare creates a new workspace database.</li>
         <li>Basewright never logs a setup code you supply through <code>BASEWRIGHT_SETUP_CODE</code>.</li>
+        <li><code>fill_from</code> gains <code>share</code>: name the links whose values may be used in wording shown to people who cannot open the linked record.</li>
+        <li>Contract tests gain a <code>read</code> check for what a role can see on a record.</li>
+        <li><b>Open PDF</b> button on a record opens its document in one click: the draft if it was never issued or is being revised, otherwise the newest issued version.</li>
+        <li>An AI staff member's email now has two settings: <b>Reads from</b>, the mailbox it can see, and <b>Sends as</b>, an address the mail connector can really send from. Existing AI staff keep their current address for sending. Access rules can use <code>user.send_from</code>.</li>
+        <li>The AI staff page fits phones: the chat runs edge to edge, the message box stays in view, and the menu stays on screen.</li>
       </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.27">Downloads and checksums</a></p>
     </section>
 
     <section class="release" id="v0.0.26">
-      <h2><a href="#v0.0.26">0.0.26</a> <span class="meta">24 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.26">0.0.26</a> <span class="meta">24 Dec 2026</span></h2>
       <p class="summary">AI assistants answer in text and show a card in chat only when a table, summary, record or approval list helps.</p>
       <ul>
         <li><b>Cards in chat only when they help</b>: in Claude and other chat apps, reading records no longer opens a card every time. The AI answers in text, or calls the new MCP tool <code>show_card</code> when a table, summary, record or approval list is worth showing. Refresh the connector's tools after upgrading.</li>
