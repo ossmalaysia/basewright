@@ -90,7 +90,7 @@ test('a queued response links directly to the job and never saves an empty file'
   assert.equal(h.actions[0].href,'#/Downloads/export%2F1');
 });
 
-function pageHarness({items=[],available=[],native=true,api}={}){
+function pageHarness({items=[],available=[],native=true,queue=true,api}={}){
   let active=true,requests=0,refresh,table,tabs;
   const calls=[],errors=[],paths=[],downloads=[];
   function node(tag,cls,content,attrs){
@@ -104,7 +104,7 @@ function pageHarness({items=[],available=[],native=true,api}={}){
   const ctx=vm.createContext({
     uiText:key=>key,
     ui,main:node('div'),cur:'Downloads',etitle:x=>x,when:t=>t,bytes:b=>b+' B',go:url=>paths.push(url),
-    meta:{exports:Object.fromEntries(available.map(d=>[d.name,d])),background_exports:native},
+    meta:{exports:Object.fromEntries(available.map(d=>[d.name,d])),background_exports:native,export_queue:queue},
     screen:{active:()=>active,work:{request(){requests++}}},
     livePageReady:(_,run)=>{refresh=run},liveEqual:(x,y)=>JSON.stringify(x)===JSON.stringify(y),
     keepView:(_,draw)=>draw(),liveInteraction:()=>false,quietGet:async()=>({items:items.slice(),available}),
@@ -134,6 +134,11 @@ test('the catalogue honors placement and suppresses background-only reports on u
   assert.deepEqual(Array.from(local.rows(),x=>x.name),['b','d']);
   assert.deepEqual(Array.from(local.definitions(),x=>x[0]),['a']);
   assert.equal(local.calls.length,0);
+  // a host with no queue at all makes every file straight away
+  const worker=pageHarness({available,native:false,queue:false});
+  await worker.load();
+  assert.deepEqual(Array.from(worker.rows(),x=>x.name),['b','c','d']);
+  assert.deepEqual(Array.from(worker.definitions(),x=>x[0]),['a','c']);
   const native=pageHarness({available});
   await native.load('available');
   assert.deepEqual(Array.from(native.rows(),x=>x.name),['b','c','d']);

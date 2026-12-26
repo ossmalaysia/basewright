@@ -30,7 +30,16 @@ fn mcp_tool(app: &mut basewright_core::App, actor: &Actor, name: &str, arguments
 fn the_warehouse_template_is_offered_and_its_ledger_holds() {
     let items = template_list()["items"].as_array().unwrap().clone();
     assert!(items.iter().any(|t| t["id"] == "wms" && t["title"] == "Warehouse"), "{:?}", items);
-    let (db, c) = test_support::open(&template_text("wms").unwrap());
+    ledger_holds(test_support::open);
+}
+
+#[test]
+fn the_warehouse_template_works_on_a_host_like_the_worker() {
+    ledger_holds(test_support::open_like_worker);
+}
+
+fn ledger_holds(open: fn(&str) -> (Db, Value)) {
+    let (db, c) = open(&template_text("wms").unwrap());
     users::ensure(&db).unwrap();
     for n in ["admin", "rina"] {
         users::create(&db, n, "a long password 1", Scope::Use).unwrap();

@@ -30,7 +30,16 @@ fn postings(db: &Db, c: &Value, a: &Actor, q: &str) -> Vec<Value> {
 fn the_accounting_template_is_offered_and_its_ledger_balances() {
     let items = template_list()["items"].as_array().unwrap().clone();
     assert!(items.iter().any(|t| t["id"] == "accounting" && t["title"] == "Accounting"), "{:?}", items);
-    let (db, c) = test_support::open(&template_text("accounting").unwrap());
+    ledger_balances(test_support::open);
+}
+
+#[test]
+fn the_accounting_template_works_on_a_host_like_the_worker() {
+    ledger_balances(test_support::open_like_worker);
+}
+
+fn ledger_balances(open: fn(&str) -> (Db, Value)) {
+    let (db, c) = open(&template_text("accounting").unwrap());
     users::ensure(&db).unwrap();
     for n in ["fina", "adam", "cindy"] {
         users::create(&db, n, "a long password 1", Scope::Use).unwrap();

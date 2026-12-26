@@ -112,6 +112,23 @@ pub fn record_version(db: &Connection, yaml: &str, by: &str, change_id: Option<&
     insert_version(db, yaml, by, change_id, note, None, true)
 }
 
+/// Makes a new workspace: its tables, its first version and `with`, the rest it
+/// starts with. A workspace is there with all of it, or not at all.
+pub fn first_version(db: &Connection, contract: &Value, yaml: &str, note: &str, with: impl FnOnce() -> Result<(), crate::ApiErr>) -> Result<(), crate::ApiErr> {
+    // Held until the transaction is over: another server waits, then finds the version.
+    let _lock = VersionLock::take(db).map_err(crate::dberr)?;
+    if current_version(db) > 0 {
+        return Err((409, "workspace_exists", "this workspace already has a contract".to_string(), None));
+    }
+    let failed = |e: String| (500, "db_error", e, None);
+    crate::ensure_tables(db, contract).map_err(failed)?;
+    db.transaction(|| {
+        insert_version(db, yaml, "setup", None, note, None, true).map_err(failed)?;
+        with()
+    })
+    .map_err(crate::dberr)?
+}
+
 /// Load the contract file, recording it if it differs from the last version.
 /// Check templates before rebuilding any changed kept values.
 pub fn sync_from_disk(db: &Connection, yaml: &str) -> Result<(), String> {

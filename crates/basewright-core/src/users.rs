@@ -192,7 +192,7 @@ pub(crate) fn role_of(db: &Connection, name: &str) -> Option<Scope> {
 // Downloads and their private notices belong to the permissions with
 // which they were produced. The user CLI can run before app tables exist.
 fn forget_downloads(db: &Connection, name: &str) -> Result<(), String> {
-    if !db.transactional() { return Ok(()); } // No download jobs or notices on Workers.
+    if !db.background() { return Ok(()); } // No download jobs or notices on Workers.
     crate::jobs::forget_user(db, name)?;
     let sql = if db.is_postgres() {
         "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = '_notifications'"

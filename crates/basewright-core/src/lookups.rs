@@ -318,7 +318,8 @@ impl<'a> Loader<'a> {
             if only.is_some_and(|s| !s.contains(name)) { continue; }
             // a kept total is one row per record, read for the whole page at once; its children are not needed
             if crate::stored_rollups::is_stored(c) {
-                let found = crate::stored_rollups::read_many(self.db, ent, name, ids);
+                // when that fails, each is read on its own, never taken as 0 from here
+                let Ok(found) = crate::stored_rollups::read_many(self.db, ent, name, ids) else { continue };
                 let mut kept = self.kept.borrow_mut();
                 for id in ids { kept.insert((ent.to_string(), id.clone(), name.clone()), found.get(id).copied().unwrap_or(0)); }
                 continue;

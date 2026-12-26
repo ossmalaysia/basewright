@@ -64,6 +64,7 @@ pub mod remote_access;
 pub mod backups;
 pub mod performance;
 pub mod search;
+mod starter;
 pub mod stored_rollups;
 pub mod uploadlink;
 pub mod users;
@@ -288,6 +289,8 @@ pub fn template_list() -> Value {
                 "version": c["app"]["version"].as_str().unwrap_or(""),
                 "entities": ents,
                 "empty": ents.is_empty(),
+                // records it can start with (`starter` in POST /workspace)
+                "starter": starter::of(id, &c).map(|s| s.summary()),
             }))
         })
         .collect();
@@ -312,7 +315,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(uploadlink::DDL);
     ddl.push_str(connectors::DDL);
     ddl.push_str(connectors::sending::DDL);
-    if db.transactional() && !db.is_postgres() { ddl.push_str(calendars::DDL); }
+    if db.background() && !db.is_postgres() { ddl.push_str(calendars::DDL); }
     ddl.push_str(numbering::DDL);
     ddl.push_str(assets::DDL);
     ddl.push_str(documents::DDL);
@@ -325,7 +328,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         design TEXT NOT NULL CHECK (design IN ('classic', 'modern'))
     );");
-    if db.transactional() { ddl.push_str(jobs::DDL); }
+    if db.background() { ddl.push_str(jobs::DDL); }
     ddl.push_str(stored_rollups::DDL);
     ddl.push_str(merge::DDL);
     ddl.push_str(agents::DDL);
@@ -340,7 +343,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
         }
     }
     db.execute_batch(&ddl).map_err(|e| format!("schema: {}", e))?;
-    if db.transactional() { export_schedule::ensure(db)?; }
+    if db.background() { export_schedule::ensure(db)?; }
     // audit logs from before the client address was recorded
     let _ = db.execute(if db.is_postgres() { "ALTER TABLE _audit ADD COLUMN IF NOT EXISTS ip TEXT" } else { "ALTER TABLE _audit ADD COLUMN ip TEXT" }, params![]);
     documents::migrate(db);
@@ -592,29 +595,54 @@ pub fn create_workspace(db: &Connection, contract_path: &str, body: &str) -> Res
     let b = parse_body(body)?;
     let id = b.get("template").and_then(|v| v.as_str()).unwrap_or("");
     let text = template_text(id).ok_or((422, "unknown_template", format!("unknown template `{}`", id), Some("template".to_string())))?;
+    let refuse = |code: &'static str, why: String| (422, code, why, Some("starter".to_string()));
+    let starter = match b.get("starter") {
+        None | Some(Value::Null | Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => {
+            let c = serde_yaml::from_str(&text).unwrap_or_default();
+            Some(starter::of(id, &c).ok_or_else(|| refuse("no_starter_records", format!("the template `{}` has no starter records to load", id)))?)
+        }
+        Some(_) => return Err(refuse("invalid_starter", "`starter` must be true or false".into())),
+    };
+    make_workspace(db, contract_path, id, &text, starter)
+}
+
+/// Makes the workspace from the contract of template `id`, with its starter
+/// records when given. Refused, it leaves no contract, record or file behind.
+fn make_workspace(db: &Connection, contract_path: &str, id: &str, text: &str, starter: Option<starter::Starter>) -> Result<Value, ApiErr> {
     // the same checks as any other contract: names, types, expressions, access rules
-    let c = changes::parse_and_check(&text).map_err(|errs| (422, "invalid_template", errs.join("; "), None))?;
+    let c = changes::parse_and_check(text).map_err(|errs| (422, "invalid_template", errs.join("; "), None))?;
     guarantees::review(&Value::Null, &c).enforce()?;
-    if let Some(dir) = std::path::Path::new(contract_path).parent() {
-        let _ = std::fs::create_dir_all(dir);
+    // Where there is a disk, the contract is also kept as a file.
+    let path = (!cfg!(target_arch = "wasm32")).then(|| std::path::Path::new(contract_path));
+    if path.is_some_and(|p| p.exists()) {
+        return Err((409, "workspace_exists", format!("{contract_path} already exists"), None));
     }
-    if changes::current_version(db) > 0 {
-        return Err((409, "workspace_exists", "this workspace already has a contract".to_string(), None));
-    }
-    // Where there is a disk, the contract is also kept as a file. create_new: never overwrite one.
-    if !cfg!(target_arch = "wasm32") {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
+    let file_made = std::cell::Cell::new(false);
+    let note = format!("created from template `{}`{}", id, if starter.is_some() { ", with its starter records" } else { "" });
+    let made = changes::first_version(db, &c, text, &note, || {
+        if let Some(records) = starter {
+            records.load(db, &c)?;
+        }
+        audit(db, "_workspace", id, "create_from_template");
+        // Last, because a running server opens the file as soon as it is there.
+        let Some(path) = path else { return Ok(()) };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // create_new: never overwrite one
+        let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(contract_path)
+            .open(path)
             .map_err(|e| (409, "workspace_exists", format!("cannot create {}: {}", contract_path, e), None))?;
-        f.write_all(text.as_bytes()).map_err(|e| (500, "io_error", e.to_string(), None))?;
+        file_made.set(true);
+        std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| (500, "io_error", e.to_string(), None))
+    });
+    if made.is_err() && file_made.get() {
+        let _ = std::fs::remove_file(contract_path);
     }
-    ensure_tables(db, &c).map_err(|e| (500, "db_error", e, None))?;
-    changes::record_version(db, &text, "setup", None, &format!("created from template `{}`", id)).map_err(|e| (500, "db_error", e, None))?;
-    audit(db, "_workspace", id, "create_from_template");
-    Ok(c)
+    made.map(|()| c)
 }
 
 fn check_app_labels(c: &Value) -> Vec<String> {
@@ -1922,13 +1950,13 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
     parts::before_write(db, contract, actor, ent, edef, &id, old_rec.as_ref(), Some(&Value::Object(data.clone())))?;
     // the move this write makes decides whether a number is due and which documents are kept
     let mv = basewright_engine::find_move(edef, old_rec.as_ref(), &Value::Object(data.clone())).cloned();
-    if !db.transactional() && connectors::sending::is_on(edef, mv.as_ref()) {
+    if !db.background() && connectors::sending::is_on(edef, mv.as_ref()) {
         return Err((409, "send_unavailable", "Sending email needs the native Basewright server".into(), None));
     }
     let creating = target.is_none();
     // records the move makes (`creates:`): kept with the move or not at all, so only where a save can be undone
     if move_creates::makes(mv.as_ref()) && (creating || !db.transactional()) {
-        return Err((409, "creates_unavailable", if creating { "a move that makes records can only be made from an existing record".into() } else { "a move that makes records needs the native Basewright server (on the Cloudflare Worker, use a batch)".into() }, None));
+        return Err((409, "creates_unavailable", if creating { "a move that makes records can only be made from an existing record".into() } else { "a move that makes records needs a database that can undo a failed step".into() }, None));
     }
     let numbered = numbering::due(edef, creating, mv.as_ref(), &data);
     // documents kept on this move: in a batch, made at its end from the records
@@ -1977,8 +2005,8 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
             rec["updated_at"] = json!(at);
             rec
         };
-        // the checks that can refuse come before the number is taken: where a
-        // failed write cannot be undone (Cloudflare Worker), a refusal uses none
+        // the checks that can refuse come before the number is taken: a refusal
+        // then uses none even on a database that cannot undo a failed write
         check_users(db, edef, &data)?;
         users::suspension::on_write(db, ent, &id, contract, actor, old_rec.as_ref(), &data, mv.as_ref())?;
         check_refs(db, edef, &data)?;
@@ -2015,7 +2043,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                 check_final_unique(&mut shown)?;
             }
             // The pending loader projects the kept totals too. A refusal here
-            // changes neither a total nor a sequence on the Worker.
+            // changes neither a total nor a sequence.
             if template_writes {
                 documents::check_pending_template_write(db, contract, ent, &id, Some(pending(&shown)), actor)?;
             }
@@ -2812,6 +2840,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             let employee_names = agents::employee_names(&app.db)?;
             if !employee_names.is_empty() { m["employee_names"] = json!(employee_names); }
             m["background_exports"] = json!(jobs::supported(&app.db, actor));
+            // Without a queue, every export is made in its request, whatever its `execution`.
+            m["export_queue"] = json!(app.db.background());
             if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
                 entities.values().any(|e| e.get("calendar_push").is_some())) {
                 m["has_calendar_push"] = json!(true);

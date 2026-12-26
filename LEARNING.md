@@ -11,10 +11,11 @@ docs now enforce. Hooks in `.claude/settings.json` prompt for entries.
 - shell: `rm` in compound commands is blocked by the safety check -> write to a fresh file name instead of deleting
 - approvals: `set` fields were editable after the move -> engine refuses changes to them outside their move
 - documents: setting entity `access` aside for an outside audience let rollups/lookups/lines the viewer cannot read leak -> hide `outside_hidden` (read lists only) PLUS the viewer's own `access::hidden`, and filter lines by the viewer (documents.rs `hidden_for`)
-- worker: re-running a request after fetching R2 bytes repeated committed writes -> core refuses with `fetch_needed` before writing and the worker re-runs only then (`files::take_fetch_refused`)
+- worker: re-running a request after fetching R2 bytes repeated committed writes -> core refuses with `fetch_needed`, keeping nothing it wrote, and the worker re-runs only then (`files::take_fetch_refused`)
 - documents: a freeze worked values out with a plain `Loader`, so lines read the stored parent, not the write -> render inside a write with `Loader::with_pending` (as parts.rs does); in a batch, render at the end from the final records
 - documents: anything shown for a kept version (list: filename, hash, size) leaks like the version itself -> gate it with `may_open`, as serving is
-- worker: a refusal after `numbering::assign` skips a number (no rollback) -> check, prefetch and dry-render before assigning (`documents::prepare`)
+- worker: SQL `BEGIN`/`SAVEPOINT` is refused in a Durable Object -> transactions go through `transactionSync` (`Backend::scoped`); undo a trial with `Db::rehearse`, never with raw SQL
+- worker: Durable Object SQLite takes at most 100 bound values per statement -> the Worker's backend packs longer lists into one JSON value (`bindings`); a swallowed query error had shown totals as 0
 - pdf tests: lopdf `extract_text` returns nothing for CID (Identity-H) fonts -> read text back through each font's ToUnicode map (layout_tests `page_text`); `pdftotext` is the second opinion
 - pdf viewer: a PDF in a `sandbox` iframe, or served with CSP `sandbox`/`object-src 'none'`, is blocked by browsers' viewers -> PDFs get `frame-ancestors 'self'` only and an unsandboxed frame (documents.rs `pdf_headers`, ui `viewDoc`)
 - pdf: a row/box taller than a page emitted all its ops on every page it spans (quadratic: 40k lines = 66 s, 3 GB) -> each page takes only the ops whose extent meets it (`Pager::place_tall`), and chars/ops/pages are capped before the work

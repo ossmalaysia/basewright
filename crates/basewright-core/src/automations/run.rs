@@ -721,9 +721,9 @@ fn child_conditions(source_conditions: &[String], via: &str, cond: Option<&str>)
 /// that record's actions only: it is recorded and the others go on; at the
 /// end the run fails, naming them, and "Run again" retries just those (a
 /// record no longer reached is marked `skipped`). A server or database error
-/// stops the run for a retry as any action's does. Where a write cannot be
-/// undone (the Cloudflare Worker), the row counts each action as it is made,
-/// so a retry finishes that record from the next one.
+/// stops the run for a retry as any action's does. On a database that cannot
+/// undo a write, the row counts each action as it is made, so a retry finishes
+/// that record from the next one.
 fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Value, action: &Value) -> Result<(), End> {
     let fe = &action["for_each"];
     let ent = fe.get("entity").and_then(|e| e.as_str()).unwrap_or("");
@@ -857,8 +857,8 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
                     }
                     handle(&app.db, &app.contract, who, req.method, &req.path, &req.body.to_string())?;
                 }
-                // with the action, as the run's step is: where a write cannot be undone (the
-                // Cloudflare Worker), a retry continues after the last action made, never repeats one
+                // with the action, as the run's step is: where a write cannot be undone,
+                // a retry continues after the last action made, never repeats one
                 let status = if k + 1 == actions.len() { "done" } else { "running" };
                 let n = app
                     .db
@@ -1054,7 +1054,7 @@ fn alert_owners(app: &App, run: &Run, msg: &str, code: &str) {
 /// (a proposed one) the tables it needs are made inside the same transaction.
 pub fn try_run(app: &mut App, name: &str, id: &str, contract: Option<Value>) -> Result<Value, ApiErr> {
     if !app.db.transactional() {
-        return Err((409, "not_here", "a dry run needs a database that can undo a write; this one cannot (Cloudflare Worker)".into(), None));
+        return Err((409, "not_here", "a dry run needs a database that can undo a write; this one cannot".into(), None));
     }
     let live = contract.map(|c| std::mem::replace(&mut app.contract, c));
     let out = try_inner(app, name, id, live.is_some());

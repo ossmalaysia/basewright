@@ -146,6 +146,15 @@ fn merge(db: &basewright_core::db::Db, c: &Value, ent: &str, keep: &str, body: V
 
 #[test]
 fn creates_review_merge_recalculates_kept_totals_and_removes_deleted_parents() {
+    merge_recalculates(open);
+}
+
+#[test]
+fn a_merge_is_previewed_and_made_on_a_host_like_the_worker() {
+    merge_recalculates(crate::test_support::open_like_worker);
+}
+
+fn merge_recalculates(open: fn(&str) -> (basewright_core::db::Db, Value)) {
     let (db, c) = open(&CONTRACT.replace("  Bin:\n", "  Bin:\n    merge: { roles: [], drop: delete }\n"));
     let make_bin = |code| req(&db, &c, "POST", "/api/v1/records/Bin", json!({"code": code})).unwrap()["id"].as_str().unwrap().to_string();
     let keep = make_bin("KEEP");

@@ -693,8 +693,7 @@ a `ref` to its parent, then:
   before `where` runs. Hidden values in `data` or `where` and unreadable
   lines refuse the entire move (`403`). The contract check also refuses
   copies and filters that expose values to readers who cannot see the source.
-  Moves from an existing record only; not on the
-  Cloudflare Worker (`409 creates_unavailable`: use a batch there).
+  Moves from an existing record only.
 
 ### Named file exports
 
@@ -717,7 +716,8 @@ exports:
 ```
 
 Use `placement: [entity_list, downloads]` or either location alone. On native
-servers, direct sessions can queue files with `execution: background`.
+servers, direct sessions can queue files with `execution: background`; on the
+Cloudflare Worker, which has no queue, such an export downloads straight away.
 The default `auto` queues above 500 readable source rows where available.
 Use `immediate` to return the file directly. Queued files default to
 `retention: 7d` and `notify: true` for private in-app notices. HTTP 202
@@ -1309,8 +1309,7 @@ Invoice:
   for one (409 `not_available` when `when` does not hold). MCP `start_from
   {entity, id, name?}` answers the same. To save, send `batch` to `POST
   /api/v1/batch` (MCP `batch_records`) after changing `operations[0].body`;
-  keep `$new.id` and `$new.<field>` as they are. Not on the Cloudflare Worker
-  (no batch there).
+  keep `$new.id` and `$new.<field>` as they are.
 
 ### Header and lines
 
@@ -1387,8 +1386,6 @@ Mark a line's link to its header `part_of: true` when the line belongs to it:
   Any failure saves nothing (no audit entry, no document number used, no
   document kept) and
   answers with that operation's status and error plus `"operation": <index>`.
-- Not available on the Cloudflare Worker (`501 batch_not_supported`): there,
-  send the writes one by one.
 
 ### Merging duplicates
 
@@ -1458,7 +1455,7 @@ preview and confirm only after they agree. `/api/v1/meta` sets `can.merge`
 on an entity the caller may merge (and shows the `merge` section only then).
 Refusals: `not_mergeable` (no `merge:`), `same_record`, `not_allowed`,
 `not_found` (either record unreadable), `merge_refused` (a `refuse` rule, with
-its message). Not on the Cloudflare Worker (`501 merge_not_supported`).
+its message).
 
 The preview and result list a collapse only if both child records are readable
 before the merge, with `hidden_collapses` counting omitted entries by child entity.
@@ -2015,9 +2012,7 @@ tool:
   undoes that record's actions only, is recorded, and the others go on;
   the run then fails naming the refused records, and "Run again" retries
   only those (a record done is never done twice; one no longer reached,
-  deleted or no longer matching `where`, is `skipped`). On the Cloudflare
-  Worker, where a write cannot be undone, a record's actions before the
-  refusal stay made and "Run again" continues it from the next one. Each
+  deleted or no longer matching `where`, is `skipped`). Each
   `for_each` counts at most 50 readable records after `where` filtering.
   Above 50 matches the run fails before changing any. Each record's
   actions count toward the 100 writes, and the writes fire other
@@ -3824,8 +3819,6 @@ order and **Stop queued runs** cancels work waiting to start.
 
 ## Not possible yet (say so rather than work around silently)
 
-- Saving several records in one step on the Cloudflare Worker (it works on
-  the native program and container).
 - Rules that depend on a team or reporting line ("my team's records"); only
   the person's own name and roles are available in `where`. A link to a
   record naming the people works ("the accounts I own or back up", see

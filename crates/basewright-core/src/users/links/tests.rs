@@ -544,6 +544,9 @@ impl Backend for Fault {
     fn transactional(&self) -> bool {
         self.transactions
     }
+    fn background(&self) -> bool {
+        self.transactions
+    }
     fn begin(&self) -> Result<(), DbErr> {
         if self.transactions {
             self.sqlite.begin()

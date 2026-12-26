@@ -101,7 +101,7 @@ fn current(db: &Db, version: i64) -> Result<bool, ApiErr> {
 }
 
 fn tick_at(db: &Db, c: &Value, version: i64, now: i64) -> Result<(), ApiErr> {
-    if !db.transactional() {
+    if !db.background() {
         return Ok(());
     }
     let tz = crate::timezone_offset(c).map_err(|e| (422, "invalid_timezone", e, None))?;

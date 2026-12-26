@@ -2,7 +2,8 @@
 
 `basewright import` loads records that already exist in another system: a move to
 Basewright where every record keeps its id, its dates, its state and its number.
-It is a command-line tool only; there is no API for it.
+It is a command-line tool only; there is no API for it. (A template's own
+[starter records](#starter-records-of-a-template) can also be loaded from the gallery.)
 
 ```
 basewright import [--contract contract.yaml] [--db basewright.db | --database-url postgres://...] <records.jsonl>
@@ -180,7 +181,22 @@ opens for whoever may read every field its audience is shown.
 ## Databases
 
 SQLite and PostgreSQL (`--database-url`); the tests import, export and import
-again on both. The Cloudflare Worker build has no import.
+again on both. The Cloudflare Worker build has no import, except a template's
+starter records.
+
+## Starter records of a template
+
+The accounting, distribution and HR templates come with records to start with,
+such as a chart of accounts: `starter.jsonl` next to the contract, in this
+format. The gallery loads them when its box stays ticked, on every host, the
+Cloudflare Worker included. So does `POST /api/v1/workspace` with
+`{"template": "accounting", "starter": true}`. If one record cannot be loaded,
+no workspace is made. `GET /api/v1/templates` says what a template offers
+(`starter: {title, records}`, or null).
+
+A template of your own in `templates/<id>/` offers its `starter.jsonl` the same
+way, unless the records come with files. Load those with `basewright import
+--files-dir`.
 
 ## From another app's database, and back out
 

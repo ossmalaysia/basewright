@@ -118,11 +118,11 @@ ageing reports show current balances grouped by days overdue.
 
 ## Starting a company
 
-1. Choose the template, then load the starter chart of accounts and tax codes
-   (47 accounts for a typical Sdn Bhd, SST codes SV-8, SV-6, ST-10, ST-5 and
-   purchase codes) from `starter.jsonl` in this folder:
-   `basewright import --contract contract.yaml starter.jsonl` (stop the server
-   first, see `docs/import.md`). Change or add accounts to
+1. Choose the template and leave its box ticked, to start with a chart of
+   accounts and tax codes (47 accounts for a typical Sdn Bhd, SST codes SV-8,
+   SV-6, ST-10, ST-5 and purchase codes). To add them later, stop the server and
+   load `starter.jsonl` in this folder: `basewright import --contract
+   contract.yaml starter.jsonl` (see `docs/import.md`). Change or add accounts to
    suit; the ones marked "Default account for" are what new customers,
    suppliers and SST use.
 2. Fill in the company profile (keep its key `main`): it is printed on every
@@ -165,8 +165,6 @@ separately:
   record up by value. The template works around both with a `CompanyProfile`
   keyed `main` and automations that fill `period` and `company` with
   `find()`, which arrive a moment after the save.
-- **Starter records with a template.** The gallery cannot load the starter
-  chart of accounts and tax codes; it takes `basewright import`.
 - **One message per guard.** A posting move checks several things (lines,
   period open, account set, not over what is owed) and can only say all of
   them in one message.

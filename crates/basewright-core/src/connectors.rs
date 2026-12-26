@@ -654,8 +654,8 @@ pub fn apply(app: &App, ent: &str, changes: &[Change]) -> Result<Report, ApiErr>
 
 fn apply_with_known(app: &App, ent: &str, changes: &[Change], addresses: &mut Option<KnownAddresses>) -> Result<Report, ApiErr> {
     let (edef, conn) = target(app, ent)?;
-    if !app.db.transactional() {
-        return Err((501, "connector_needs_transactions", "this database cannot undo a failed write, so connectors do not run on it".into(), None));
+    if !app.db.background() {
+        return Err((501, "connector_needs_transactions", "connectors need the native Basewright server".into(), None));
     }
     crate::set_clock(&app.contract);
     if addresses.is_none() && changes.iter().any(|ch| matches!(ch, Change::KnownOnly { .. })) {
@@ -719,8 +719,8 @@ pub fn fold(app: &App, ent: &str, keep: &str, drop: &str) -> Result<Value, ApiEr
         return Err((422, "invalid_fold", "choose two different record ids to fold".into(), None));
     }
     let db = &app.db;
-    if !db.transactional() {
-        return Err((501, "connector_needs_transactions", "this database cannot undo a failed write, so connectors do not run on it".into(), None));
+    if !db.background() {
+        return Err((501, "connector_needs_transactions", "connectors need the native Basewright server".into(), None));
     }
     let who = actor(conn.name());
     let saved = crate::ctx();

@@ -527,7 +527,7 @@ and the creator of an API key. The move is refused if the account is absent. API
 before this change and CLI-created keys have a null `created_by`.
 An account used for `current_user` or `current_owner` must be active.
 An explicit `suspend_user` on a role-restricted transition can suspend a
-verified linked account on a transactional server. See
+verified linked account. See
 [Account suspension](account-suspension.md) for binding, sign-in and recovery rules.
 
 When a move sets a field with `default: current_user`, a person can create the
@@ -546,7 +546,7 @@ the filter runs. An unreadable line or a hidden value used by `data` or `where`
 refuses the whole move with `403`. The contract check also refuses expressions
 that expose values or determine which records exist for readers who cannot
 read the source values. A create
-with a status, or a server whose writes are not transactional (Cloudflare Worker), returns
+with a status, or a database that cannot undo a failed step, returns
 `409 creates_unavailable`. See [Moves that make records](plans/move-creates.md).
 
 #### 4.7.1 Connectors
@@ -851,8 +851,7 @@ automations:
   as `trigger.<field>`. The name `trigger` is reserved in this scope.
   Actions run on the reached record as `run_as`. The same limit of 50
   readable records after `where` filtering, per-record transaction, chain limits,
-  refusal handling, retries and dry run apply to both forms. Workers continue
-  a partial record from the next action when they cannot undo its writes.
+  refusal handling, retries and dry run apply to both forms.
   Contract checks cover what a write can reveal through `same` and `where`.
   Peer and direct linked notifications require read access to both records
   and the values that decided the notification, including the step's `if`
@@ -1492,8 +1491,8 @@ stored as its SHA-256 in `_merge_tokens`, bound to the actor, the key,
 entity, both ids and the plan's digest). `{drop, confirm_token}` confirms:
 spent first, the plan recomputed, `409 stale_preview` when its digest
 differs; keys get `403 person_required`. Each merge is logged in `_merges
-(id, entity, keep_id, drop_id, at, actor, surface, plan)`. Not on hosts
-without transactions (`501 merge_not_supported`). Meta: `can.merge`.
+(id, entity, keep_id, drop_id, at, actor, surface, plan)`. A database that
+cannot undo a failed step refuses it (`501 merge_not_supported`). Meta: `can.merge`.
 Contract cases: `when: {merge: {entity, id, drop, as?}}`.
 
 The preview and result use read access before the merge, count unreadable moves
@@ -1723,7 +1722,7 @@ The read planner builds SQL from: entity + requested fields + view/filters + row
 - Outbox table `keelson_outbox(id, type, type_version, payload, contract_hash, causation_id, causation_depth, created_at, lease_owner, lease_until, dispatched_at, attempts, next_attempt_at)`.
 - **Lease-based claiming:** a short transaction claims rows (`UPDATE … SET lease_owner, lease_until WHERE id IN (SELECT … FOR UPDATE SKIP LOCKED LIMIT n)`) and commits; delivery happens outside any DB transaction; a second short transaction marks `dispatched_at` or schedules a retry. Expired leases are reclaimable. No transaction is held open across HTTP calls.
 - Delivery is **at-least-once**; consumers dedupe by event `id`. **Per-record ordering is not guaranteed**; consumers needing order use `row_version` in the payload.
-- **Automations are idempotent by construction:** a write that fires an automation inserts its run into `_automation_runs` as the last statement of the write's own transaction (on the Cloudflare Worker, where nothing rolls back, the write is synchronous and a refusal earlier in it never leaves a run behind). The run's unique key is `(automation, entity, id, record version after the write)`, inserted with `ON CONFLICT DO NOTHING`: a retried request queues nothing twice, while a deal won twice fires twice. A batch fires from its final state, once per automation and record.
+- **Automations are idempotent by construction:** a write that fires an automation inserts its run into `_automation_runs` as the last statement of the write's own transaction. The run's unique key is `(automation, entity, id, record version after the write)`, inserted with `ON CONFLICT DO NOTHING`: a retried request queues nothing twice, while a deal won twice fires twice. A batch fires from its final state, once per automation and record.
 - Consumers: automations, webhooks, internal audit projections, MCP resource notifications (later).
 
 ### 6.5 Automation runner

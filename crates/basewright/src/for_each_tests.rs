@@ -287,7 +287,7 @@ fn a_linked_record_can_be_told_about_and_the_where_decides_who_is_told() {
 
 /// A record whose second action is refused (the invariant on the note), on
 /// a database that undoes the refused record's first action, and on one
-/// that cannot undo a write (as on the Cloudflare Worker).
+/// that cannot undo a write.
 fn second_action_refused(app: &App, undoes: bool) {
     let (d, q) = deal_with(app, "Blocked", &[("A", "DRAFT")]);
     patch(app, "Deal", &d, json!({"stage": "LOST"}));
@@ -319,6 +319,9 @@ fn second_action_refused(app: &App, undoes: bool) {
 #[test]
 fn a_record_refused_part_way_is_finished_by_run_again_without_repeating_an_action() {
     second_action_refused(&app(LOST), true);
+    let (db, contract) = crate::test_support::open_like_worker(&contract_with(LOST));
+    users::ensure(&db).unwrap();
+    second_action_refused(&App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None }, true);
     // a database that cannot undo a write
     let dir = std::env::temp_dir().join(format!("basewright-foreach-{}-{}", std::process::id(), basewright_core::new_id()));
     std::fs::create_dir_all(&dir).unwrap();

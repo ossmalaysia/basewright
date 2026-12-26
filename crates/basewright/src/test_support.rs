@@ -8,7 +8,15 @@ use serde_json::Value;
 /// An in-memory database with the contract's tables, and a fixed clock:
 /// 2026-11-30 04:00 at +08:00.
 pub fn open(contract: &str) -> (Db, Value) {
-    let db = backends::open(":memory:").unwrap();
+    prepare(backends::open(":memory:").unwrap(), contract)
+}
+
+/// `open`, on a database with the Cloudflare Worker's transactions and limits.
+pub fn open_like_worker(contract: &str) -> (Db, Value) {
+    prepare(backends::open_like_worker(":memory:").unwrap(), contract)
+}
+
+fn prepare(db: Db, contract: &str) -> (Db, Value) {
     let c = changes::parse_and_check(contract).unwrap_or_else(|e| panic!("{:?}", e));
     basewright_core::ensure_tables(&db, &c).unwrap();
     basewright_engine::set_clock(Some(basewright_engine::Clock { now_ms: 1_795_982_400_000, offset_min: 480 }));

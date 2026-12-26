@@ -202,6 +202,8 @@ mod connector_m365_tests;
 mod connector_tests;
 #[cfg(test)]
 mod send_tests;
+#[cfg(test)]
+mod worker_host_tests;
 mod import_cli;
 mod dec;
 mod map;

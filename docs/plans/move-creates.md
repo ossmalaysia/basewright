@@ -58,9 +58,7 @@ Rules:
 - **No leaks.** An expression that reads a value the person may not see (a hidden
   field, or one through a link they cannot follow) is refused with `403`.
 - **Bounded.** `for_each` makes at most 200 records per entry.
-- **Where.** Moves from an existing record only. On the Cloudflare Worker, where a
-  save cannot be undone part way, the move is refused (`409 creates_unavailable`);
-  a batch still works there.
+- **Where.** Moves from an existing record only.
 - The contract check reports a wrong entity, an unknown field, an expression that
   does not parse or names an unknown field, and a `via` that does not point back.
 
