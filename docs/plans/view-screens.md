@@ -8,6 +8,8 @@ spacing: [dashboard](view-screens/dashboard.png), [dark](view-screens/dashboard-
 the design. Build with the `ui.*` helpers, tokens and patterns of `ui/index.html`,
 following `docs/ui.md`: one file, no framework, no library, nothing fetched.
 
+**2026-12-26.** Built. The engine calls the ring `donut` and the pivot `pivot`. The owner dashboard has three numbers. Receivables show current balances and monthly sales keeps a rolling year. An empty number tile shows one muted line. The smoke check uses 820 and 1280 px for tablet and desktop.
+
 The engine works out every figure, total, comparison, "other" row and order. The screen
 only draws them. If a number is missing from the result, fix the engine rather than
 adding it up here.

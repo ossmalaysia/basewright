@@ -9,7 +9,7 @@ theming stay out.
 
 The engine works out every number. A layout says how to show the result, so the
 screen, REST, MCP and contract tests all read the same figures under the same access
-rules. This plan covers the engine. The screens follow in a second change.
+rules. This plan covers the engine. [View screens](view-screens.md) covers the built-in charts and dashboard pages.
 
 ```yaml
 app: {currency: MYR}
@@ -334,8 +334,8 @@ Dashboards have no `on`, so check every reader of `contract.views`: `changes.rs`
   `tiles: [view names]`, which is how a contract tests who sees what.
 - MCP tool descriptions tell an agent how to add a chart or a dashboard with
   `propose_change`, and that `summarize` accepts the new buckets and measures.
-- The Summaries screen must not break: until the new screens land, show the new
-  layouts as the table it already draws and leave dashboards out.
+- Summaries draws each chart in its declared layout and keeps plain tables.
+  Dashboards open from their own menu group.
 
 ## 9. Documentation
 `docs/spec.md` §4.12, `skills/basewright/SKILL.md` (Views, with one full dashboard

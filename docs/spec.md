@@ -50,7 +50,7 @@ Basewright is a contract-driven application engine. A **contract** declares an a
 | Roles, record-level and field-level policies, MCP scopes | Attribute-based field rules depending on record values |
 | Change requests, dry run, approval, expand/contract migrations, rollback | Automatic cross-engine data migration |
 | Build mode with AI (Claude default, provider-pluggable) | Visual drag-and-drop builder |
-| Built-in UI: grid, form, record view, command buttons | Chart and dashboard screens, custom pages, theming |
+| Built-in UI: grid, form, record view, command buttons, charts and dashboards | Custom pages, theming |
 | Templates + extension layers; CRM template | Template marketplace |
 | Audit log, OpenTelemetry | |
 
@@ -877,8 +877,12 @@ See [Named file exports](exports.md) for contract syntax, format limits, permiss
 ### 4.12 Views
 
 A top-level `views:` map defines tables, charts, dashboards and calendars.
-Each run uses the caller's access. REST, MCP and contract tests can run charts
-and dashboards now. Their screens come in a later change.
+Each run uses the caller's access. **Summaries** shows tables, numbers, bars,
+lines, donuts and pivots. Use **Show as table** for the figures behind a chart,
+or select a group to see its records. **Dashboards** lists the boards you can
+read. A board shares dates and filters across its tiles. Each tile says which
+filters it skips. A tile can keep its own period. REST, MCP and contract tests
+run the same views.
 
 ```yaml
 app: {timezone: "+00:00", currency: USD}

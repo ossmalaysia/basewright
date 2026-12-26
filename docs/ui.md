@@ -49,6 +49,14 @@ The screen requests `GET /api/v1/meta?lang=ms` or `?lang=zh-CN`. The server appl
 
 Run `node --test ui/*.test.cjs` for UI tests and dictionary checks. After building the native binary, run `python3 scripts/appearance-smoke.py` with Python Playwright and Chromium to exercise sign-in, all three languages and responsive layouts on a disposable CRM database. The embedded outline icons use Tabler Icons under the [MIT licence](../ui/tabler-icons-LICENSE).
 
+Run `python3 scripts/dashboards-smoke.py target/debug/basewright` with the same
+browser tools. It creates a temporary accounting workspace, issues invoices and
+posts journals through REST. It checks the charts, record sheets and dashboard
+at 390, 820 and 1280 px in both designs, themes and all three languages. Pass
+`--screenshots templates/accounting/screenshots` to capture the owner dashboard
+on desktop and phone. The temporary contract adds a daily chart and a restricted
+reader for the checks.
+
 ## Design tokens
 
 Every colour, size and gap comes from a CSS custom property declared at the top of the `<style>`. Each design has light and dark variants. The base light colours are in `:root`, dark in `:root[data-theme=dark]` and, repeated, inside `@media (prefers-color-scheme:dark){:root:not([data-theme=light])...}` so that with no stored choice the page follows the operating system.
@@ -300,6 +308,11 @@ mode, currency, scroll position and unfinished dates. Plots fill the space
 below their legends. Tables and pivots report missing groups when an **Other**
 entry does not cover them. Cards share the Summaries chart, table and record sheet.
 Opening a group passes the tile's own dates and applied filters to its view.
+An empty number tile shows “Nothing to show yet.” in a single muted line.
+The grid uses `--dashboard-columns` and each card uses `--dashboard-span`.
+The pure helpers between the dashboard markers cover widths, addresses, filter
+availability and comparison ranges. The calendar and chart helpers share
+`calDateSpan` for Chinese ranges, with the year first.
 
 Live updates watch the tiles' record types at the same interval as Summaries.
 Figures dim during a refresh. A failed request leaves the last figures and
@@ -340,6 +353,11 @@ When **All time** overrides a default, the affected card names that period.
 Arrow keys move between marks. Enter opens the grouped records for the
 displayed bounds. Currency, presentation, focus and scroll survive live refreshes.
 The Charts section of the component gallery exercises all five layouts.
+`ui.viewChart` reads the returned rows, chart settings and totals. Use
+`view.<name>.measure.<key>` in a template dictionary to name a visible measure
+and `view.<board>.tile.<name>` to label its tile. Translate a summary’s caption with
+`view.<name>.description`. The record sheet uses
+`ui.sheet`, `ui.pager` and `ui.loadMore` with the current language.
 
 On a desktop each plain summary card shows the label, muted description, and a `cardsOnPhone`
 table of groups and visible measures. Enums, reference labels, calendar buckets,
@@ -367,14 +385,11 @@ desktop, one line on a phone. Skeletons show pending calls; server errors stay
 inside their card, including the `too_many_records` message.
 
 A plain summary row has one Tab stop. It calls the same view with JSON scalar `group.<entry>`
-values and the selected bounds, then opens a record sheet. Labels come from
-`GET /api/v1/records/<Entity>?id.in=...&labels=1&limit=50&fields=id` in batches of
-50. Links use `#/<Entity>/<id>`; a truncated result says “and more”. If label
-loading fails, record IDs remain linked and the sheet shows the server error.
-The current list implementation does not accept `id.in`, so the sheet is used
-instead of a filtered list. REST cannot represent an empty drill-down group;
-that case shows “This server cannot open records for an ungrouped summary.”
-No Rust logic is changed here.
+values and the selected bounds, then opens a record sheet. The sheet loads up to 500 matching IDs, 20 at a time, through
+`GET /api/v1/records/<Entity>?id.in=...&labels=1&limit=20&fields=...`.
+Each fetch checks access again. Desktop shows a paged table. Phones with
+a card layout use **Load more**. A record opens at `#/<Entity>/<id>`.
+The sheet shows a notice if the server cut the list short.
 
 `ui/fixtures/capture-summaries.js` fakes the catalogue, view and label calls for
 several views, an empty period, truncation, a `too_many_records` error, a record

@@ -741,8 +741,12 @@ A drill-down lists the group's records as a table of the entity's `list` columns
 grouped fields, which every row shares; a money column shows its currency), 20 to a page.
 
 A top-level `views:` map defines tables, charts, dashboards and calendars.
-Each run uses the caller's access. REST, MCP and contract tests can run charts
-and dashboards now. Their screens come in a later change.
+Each run uses the caller's access. **Summaries** shows tables, numbers, bars,
+lines, donuts and pivots. Use **Show as table** for the figures behind a chart,
+or select a group to see its records. **Dashboards** lists the boards you can
+read. A board shares dates and filters across its tiles. Each tile says which
+filters it skips. A tile can keep its own period. REST, MCP and contract tests
+run the same views.
 
 ```yaml
 app: {timezone: "+00:00", currency: USD}

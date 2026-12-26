@@ -78,8 +78,8 @@ acting, other records, or time passing.
 ## Later
 
 9. **A fuller built-in screen.** Filter controls, saved views, a board by
-   stage, and screens for the charts and dashboards defined in the contract.
-   The screens follow the engine in a separate change.
+   stage. Summaries now draws charts, and each dashboard has its own link,
+   period picker and filters.
 10. **Invitations, two-factor sign-in and password reset by email.** Adding a
     person sends them a welcome email with a one-time link to set their own
     password, instead of an admin passing on a temporary password by hand.
