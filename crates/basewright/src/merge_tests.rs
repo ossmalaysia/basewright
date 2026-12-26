@@ -281,8 +281,11 @@ fn a_merge_that_deletes_moves_links_first() {
     let q2 = id(&call(&db, &c, "POST", "records/Quotation", json!({"customer": w.drop, "deal": w.deal, "attention": same})));
     let p = merge_as(&db, &c, &manager(), "Contact", &w.other_contact, json!({"drop": same})).unwrap();
     assert_eq!(p["drop_action"], "delete");
+    let total = handle(&db,&c,&crate::test_support::root(),"GET","/api/v1/usage","").unwrap().1["records"]["total"].as_i64().unwrap();
+    crate::limits_tests::set(&db,total);
     merge_as(&db, &c, &manager(), "Contact", &w.other_contact, json!({"drop": same, "confirm_token": p["confirm_token"]})).unwrap();
     assert!(!exists(&db, "Contact", &same));
+    assert_eq!(crate::limits_tests::n(&db),total-1);
     assert_eq!(get(&db, &c, "Quotation", &q2)["attention"], json!(w.other_contact));
 }
 

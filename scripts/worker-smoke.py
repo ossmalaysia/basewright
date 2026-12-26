@@ -60,9 +60,7 @@ t0 = time.time()
 st, hd, text = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "jazz", "password": "correct horse battery", "setup_code": SETUP_CODE}), J)
 check(f"first admin created with the setup code ({time.time() - t0:.1f}s incl. password hashing)", st == 201 and "HttpOnly" in hd.get("set-cookie", ""), text)
 cookie = hd["set-cookie"].split(";")[0]
-if basewright_env("LINK_KEY"):
-    check_links(raw, check, BASE, basewright_env("LINK_KEY"))
-else:
+if not basewright_env("LINK_KEY"):
     check("links off by default", raw("GET", "/auth/start")[0] == 404 and raw("GET", "/auth/link?t=bad")[0] == 404 and raw("POST", "/api/v1/auth/link/end", "{}", J)[0] == 404)
 c, r = http("GET", "/assets/icon.png", anon=True); check("portal assets served", c == 200)
 c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"crm", "empty"})
@@ -75,6 +73,8 @@ c, r = http("GET", "/api/v1/downloads")
 check("the native download queue is unavailable on Workers", c == 404)
 
 # records and rules
+if basewright_env("LINK_KEY"):
+    check_links(raw, check, BASE, basewright_env("LINK_KEY"), http)
 c, co = http("POST", "/api/v1/records/Company", {"name": "Acme Sdn Bhd"}); check("create a record", c == 201 and co["id"], str(co))
 c, deal = http("POST", "/api/v1/records/Deal", {"title": "Server refresh", "company": co["id"], "amount": 60000, "probability": 40})
 check("computed field, default, ISO timestamp", c == 201 and deal["weighted_amount"] == 24000 and deal["stage"] == "Lead" and deal["created_at"].endswith("Z"), str(deal))

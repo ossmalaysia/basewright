@@ -215,9 +215,11 @@ pub fn run_inputs(db: &Connection, contract: &Value, store: Option<&dyn FileStor
     }
 
     // Bytes put in the store, removed again if the import does not commit.
+    crate::limits::settle(db, contract, items.len()).map_err(|e| vec![e.2])?;
     let mut stored: Vec<String> = vec![];
     let done = db.transaction(|| -> Result<(), Abort> {
         let as_errors = |e: crate::ApiErr| Abort::Errors(vec![e.2]);
+        let bytes = crate::limits::before_import(db).map_err(as_errors)?;
         crate::documents::lock_template_writes(db, contract).map_err(as_errors)?;
         let loader = crate::lookups::Loader::new(db, contract);
         let before = crate::documents::templates_before_write(&loader, None).map_err(as_errors)?;
@@ -374,10 +376,15 @@ pub fn run_inputs(db: &Connection, contract: &Value, store: Option<&dyn FileStor
         if !errors.is_empty() {
             return Err(Abort::Errors(errors));
         }
+        for (ent, n) in &report.created {
+            crate::limits::change(db, ent, *n as i64).map_err(as_errors)?;
+        }
         raise_series(db, contract, &items, &finals, &mut report).map_err(sql)?;
         if opts.check_refs {
             report.dangling = dangling(db, contract, &items, &finals);
         }
+        crate::limits::records(db, contract, report.created.values().sum::<usize>() as i64, false).map_err(as_errors)?;
+        crate::limits::after_import(db, bytes).map_err(as_errors)?;
         if opts.dry_run {
             return Err(Abort::DryRun);
         }

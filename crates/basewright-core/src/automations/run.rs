@@ -540,6 +540,13 @@ pub(crate) fn named_move(tdef: &Value, tent: &str, field: &str, cur: &Value, nam
 /// returned as {entity, id}.
 fn execute(app: &App, run: &Run, who: &Actor, step: i64, req: &Req, name: Option<&str>) -> Result<Option<Value>, ApiErr> {
     let db = &app.db;
+    let adding = if req.method == "POST" {
+        1
+    } else {
+        let ent = req.path.trim_matches('/').split('/').nth(3).unwrap_or_default();
+        crate::limits::possible_creates(&app.contract, ent)
+    };
+    crate::limits::settle(db, &app.contract, adding)?;
     set_chain(Some(Chain { run_id: run.id.clone(), root: run.root.clone(), depth: run.depth, fired_by: run.fired_by.clone() }));
     crate::set_ctx(&who.name, &format!("automation run {}", run.id));
     let done = db.transaction(|| -> Result<Option<Value>, ApiErr> {
@@ -803,6 +810,11 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
     let mut refused: Vec<String> = vec![];
     let mut template_error = false;
     let mut hidden_templates = false;
+    let adding: usize = actions.iter().map(|a| {
+        if a.get("move").is_some() { crate::limits::possible_creates(&app.contract, ent) }
+        else { usize::from(a.get("create").is_some()) }
+    }).sum();
+    crate::limits::settle(&app.db, &app.contract, todo.len().saturating_mul(adding)).map_err(|e| fail(app, run, e))?;
     for (cid, made) in &todo {
         if writes(app, &run.root) + actions.len() as i64 - made > MAX_WRITES {
             let msg = format!("stopped: the automations started by one change may make at most {} writes", MAX_WRITES);
@@ -872,7 +884,7 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
             Ok(()) => {}
             Err(e) if e.1 == "run_moved_on" => return Err(End::Unchanged),
             Err(e) if e.1 == "fetch_needed" => return Err(End::Fetch),
-            Err(e) if transient(&e) => return Err(fail(app, run, e)),
+            Err(e) if transient(&e) || e.1 == "limit_reached" => return Err(fail(app, run, e)),
             Err(e) => {
                 // refused by the rules: this record's actions are undone; recorded, never forced
                 template_error |= e.1 == crate::documents::TEMPLATE_ERROR_CODE;

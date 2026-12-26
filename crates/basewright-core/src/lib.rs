@@ -38,6 +38,7 @@ pub mod import;
 pub mod inbox;
 pub mod labels;
 pub mod listing;
+pub mod limits;
 pub mod live;
 pub mod views;
 pub mod webhooks;
@@ -304,6 +305,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
         let _ = db.execute("ALTER TABLE _audit ADD COLUMN actor TEXT", params![]);
         let _ = db.execute("ALTER TABLE _audit ADD COLUMN surface TEXT", params![]);
     }
+    ddl.push_str(limits::DDL);
     ddl.push_str(files::DDL);
     ddl.push_str(history::DDL);
     ddl.push_str(uploadlink::DDL);
@@ -1939,6 +1941,13 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         }
         documents::prepare(db, contract, ent, edef, &id, mv.as_ref(), &shown, actor, dry_run, None)?;
     }
+    if !parts::deferring() {
+        if creating {
+            limits::records(db, contract, 1, true)?;
+        } else if move_creates::makes(mv.as_ref()) {
+            limits::settle(db, contract, limits::move_rows(mv.as_ref()))?;
+        }
+    }
     // files a kept document wrote, deleted again if the write does not commit
     let mut kept: Vec<String> = vec![];
     let done = db.transaction(|| {
@@ -2025,6 +2034,8 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                     params![id, Value::Object(data.clone()).to_string(), at],
                 )
                 .map_err(dberr)?;
+                limits::change(db, ent, 1)?;
+                parts::created();
                 audit_checked(db, ent, &id, "create")?;
                 history::record(db, ent, edef, &id, 1, None, &data)?;
             }
@@ -2142,6 +2153,10 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
         },
         ("GET", "views", 3) => { need(actor, Scope::Use)?; return Ok((200, json!({"items": views::list(contract, actor)}))) },
         ("GET", "views", 4) => { need(actor, Scope::Use)?; return Ok((200, views::run(db, contract, actor, parts[3], &views::query_args(query)?)?)) },
+        ("GET", "usage", 3) => {
+            need(actor, Scope::Owner)?;
+            return Ok((200, limits::usage(db, contract)?));
+        }
         ("GET", "audit", 3) => {
             // The whole log names every record id, actor and account change across all entities,
             // regardless of record read rules, so only an admin reads it.
@@ -2382,6 +2397,7 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
                         let loader = lookups::Loader::new(db, contract);
                         documents::check_template_write(&loader, before, Some(actor), |_, _| false)?;
                     }
+                    limits::change(db, ent, -1)?;
                     after_delete(db, ent, edef, id, "delete")?;
                     Ok(())
                 })

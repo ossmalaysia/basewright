@@ -34,8 +34,8 @@ Encode a UTF-8 JSON object as unpadded base64url. Call that text P. Compute HMAC
 | Field | Meaning |
 | --- | --- |
 | aud | Exact public origin including scheme and non-default port, without a trailing slash |
-| act | `enter` or `end` |
-| sub | Permanent unique person ID at the trusted site, 1–200 characters without control characters. Never recycle it |
+| act | `enter`, `end`, `usage` or `limits` |
+| sub | Required for `enter` and `end`. Ignored for `usage` and `limits`. Permanent unique person ID at the trusted site, 1–200 characters without control characters. Never recycle it |
 | iat, exp | Integer Unix seconds. Expiry must be after issue and at most 60 seconds later. The server allows 10 seconds ahead for issue and 10 seconds past expiry |
 | jti | Fresh random identifier for each attempt, 16–128 ASCII letters, digits, hyphens or underscores. Use at least 128 random bits in production |
 | name | Required for enter. Stable unique account name, 1–64 ASCII letters, digits or any of `-_.@+` |
@@ -77,6 +77,8 @@ To create the first account by link, send an owner role. This skips the setup co
 Use and build set initial access. Later changes in Settings → People take precedence. Owner always grants admin access and clears a removal. A suspension still blocks every link.
 
 Removing someone keeps the trusted site’s ID blocked. An admin can list removals with GET /api/v1/users/removed. Each item has an opaque id, name, removed_at and removed_by. POST /api/v1/users/removed/{id}/allow with an empty JSON object lets them return. Their next valid link creates a fresh account. Historical records keep names. Choose a new name if record permissions or business rules depend on the old one.
+
+For the signed calls `usage` and `limits`, see [Usage and limits](limits.md).
 
 ## Ending access
 

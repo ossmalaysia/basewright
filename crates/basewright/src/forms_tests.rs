@@ -125,3 +125,32 @@ fn a_public_form_creates_records_without_a_key() {
     let (c, _, _) = post(&mut t, "POST", "/forms/nope", "{}", json, None, "203.0.113.12", &[]);
     assert_eq!(c, 404);
 }
+
+#[test]
+fn a_public_form_keeps_the_limit_message_private() {
+    let mut t = workspace(SITE);
+    basewright_core::limits::configure(
+        &t.s.app.db,
+        true,
+        |k| match k {
+            "BASEWRIGHT_MAX_RECORDS" => Some("0".into()),
+            "BASEWRIGHT_LIMIT_MESSAGE" => Some("private message".into()),
+            _ => None,
+        },
+        |_| panic!(),
+    )
+    .unwrap();
+    let (status, v, _) = post(
+        &mut t,
+        "POST",
+        "/forms/contact",
+        r#"{"name":"Ana","email":"ana@example.com","message":"Hi"}"#,
+        "application/json",
+        Some("https://www.example.com"),
+        "203.0.113.10",
+        &[],
+    );
+    assert_eq!(status, 404, "{v}");
+    assert_eq!(v["error"]["code"], "form_closed");
+    assert!(!v.to_string().contains("private message"));
+}

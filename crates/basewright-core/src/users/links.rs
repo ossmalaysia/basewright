@@ -136,13 +136,14 @@ impl Settings {
         if let Some(next) = v["next"].as_str().and_then(|path| self.destination(path)) {
             *retry_url = retry(next);
         }
-        let sub = v["sub"].as_str()?;
+        let account = matches!(act, "enter" | "end");
+        let sub = if account { v["sub"].as_str()? } else { "" };
         let id = v["jti"].as_str()?;
         let iat = v["iat"].as_i64()?;
         let exp = v["exp"].as_i64()?;
         if v["aud"] != self.origin
             || v["act"] != act
-            || !(1..=200).contains(&sub.chars().count())
+            || (account && !(1..=200).contains(&sub.chars().count()))
             || sub.chars().any(char::is_control)
             || !(16..=128).contains(&id.len())
             || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
@@ -178,6 +179,7 @@ enum Refusal {
     Invalid,
     Removed,
     Taken(String),
+    InvalidLimits(String),
     Failed(String),
 }
 impl From<DbErr> for Refusal {
@@ -224,7 +226,7 @@ fn consume(
             Err(error.into())
         };
     }
-    if act == "enter" {
+    if act != "end" {
         expire(db, now)?;
     }
 
@@ -487,8 +489,10 @@ pub(crate) fn answer(server: &Server, settings: &Settings, req: &Request) -> Res
     } else {
         let b = serde_json::from_slice::<Value>(&req.body).unwrap_or_default();
         let t = b["t"].as_str().unwrap_or("");
-        let (status, value) = match consume(db, settings, t, "end", None, &mut retry_url).and_then(|(v, _)| end(db, &v)) {
-            Ok(()) => (200, json!({"ended":true})),
+        let act = req.path.rsplit('/').next().unwrap_or("end");
+        let (status, value) = match consume(db, settings, t, act, None, &mut retry_url).and_then(|(v, _)| service(server, act, &v)) {
+            Ok(value) => (200, value),
+            Err(Refusal::InvalidLimits(msg)) => (422, json!({"error":{"code":"invalid_limits","message":msg,"field":null}})),
             Err(Refusal::Failed(reason)) => {
                 log_failure(&reason);
                 (500, json!({"error":{"code":"internal_error","message":"Something went wrong. Try again.","field":null}}))
@@ -507,6 +511,25 @@ pub(crate) fn answer(server: &Server, settings: &Settings, req: &Request) -> Res
     }
 }
 
+fn service(server: &Server, act: &str, v: &Value) -> Result<Value, Refusal> {
+    let db = &server.app.db;
+    if act == "end" {
+        end(db, v)?;
+        return Ok(json!({"ended":true}));
+    }
+    let failed = |e: crate::ApiErr| Refusal::Failed(e.2);
+    let applied = if act == "limits" {
+        let saved = crate::ctx();
+        crate::set_ctx("site", "link");
+        let result = crate::limits::apply(db, v);
+        crate::set_ctx(&saved.0, &saved.1);
+        Some(result.map_err(|e| if e.1 == "invalid_limits" { Refusal::InvalidLimits(e.2) } else { failed(e) })?)
+    } else { None };
+    let mut usage = crate::limits::usage(db, &server.app.contract).map_err(failed)?;
+    if let Some(applied) = applied { usage["applied"] = json!(applied); }
+    Ok(usage)
+}
+
 fn log_failure(reason: &str) {
     crate::log_diagnostic(&format!("sign-in link: {}", reason.lines().next().unwrap_or("database error")));
 }
@@ -515,7 +538,7 @@ fn refusal(error: Refusal, url: &str) -> (u16, &'static str, String) {
     let (status, message): (u16, String) = match error {
         Refusal::Removed => (403, "Your access was removed. Ask an admin of this app.".into()),
         Refusal::Taken(name) => (403, format!("This app already has an account named {name}. Ask an admin of this app to remove it, then try again.")),
-        Refusal::Invalid => (403, "This link did not work or was used already.".into()),
+        Refusal::Invalid | Refusal::InvalidLimits(_) => (403, "This link did not work or was used already.".into()),
         Refusal::Failed(reason) => {
             log_failure(&reason);
             (500, "Something went wrong. Try again.".into())

@@ -123,6 +123,8 @@ Basewright (the caller must be able to read the record and the field) and served
 through the Worker; the bucket itself stays private. Uploads are capped at
 10 MB; set `BASEWRIGHT_MAX_UPLOAD_MB` under `[vars]` to change it.
 
+Set `BASEWRIGHT_MAX_RECORDS`, `BASEWRIGHT_MAX_FILES_MB` and `BASEWRIGHT_LIMIT_MESSAGE` under `[vars]` to [limit additions](limits.md).
+
 The person who runs the server can set `BASEWRIGHT_LIVE_POLL_SECONDS` under `[vars]` to a whole number from 3 to 60. This sets how often open screens check for updates when the stream is unavailable.
 
 Assets and issued documents live in the same bucket. R2 is written after the

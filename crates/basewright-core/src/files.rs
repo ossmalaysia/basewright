@@ -227,6 +227,7 @@ pub(crate) fn upload_as(app: &App, uploader: &str, raw_name: &str, raw_mime: &st
     let name = clean_name(raw_name);
     let mime = clean_mime(raw_mime);
     let sha: String = Sha256::digest(bytes).iter().map(|b| format!("{:02x}", b)).collect();
+    crate::limits::upload(&app.db, bytes.len())?;
     store.put(&id, bytes).map_err(|e| (500, "file_store_error", format!("could not store the file: {}", e), None))?;
     app.db
         .execute(

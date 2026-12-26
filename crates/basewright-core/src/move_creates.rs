@@ -82,7 +82,7 @@ pub fn run(db: &Connection, contract: &Value, ent: &str, edef: &Value, id: &str,
             crate::parts::exempting(ent, id, || crate::handle_with_source(db, contract, actor, "POST", &format!("/api/v1/records/{}", target),
                 &Value::Object(body).to_string(), crate::WriteSource::Lifecycle))
                 .map_err(|e| {
-                    if e.2.lines().any(|line| line == crate::documents::WRITE_ERROR) {
+                    if e.1 == "limit_reached" || e.2.lines().any(|line| line == crate::documents::WRITE_ERROR) {
                         return e;
                     }
                     (e.0, e.1, format!("the move {} could not make its {}: {}", move_name, target, e.2), e.3)
