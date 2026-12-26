@@ -144,6 +144,9 @@ pub fn check(c: &Value) -> Vec<String> {
             }
         }
         if let Some(t) = o.get("turnstile_secret_env") {
+            if t.as_str().is_some_and(crate::env::reserved) {
+                errs.push(format!("{at}.turnstile_secret_env: this server setting is reserved"));
+            }
             if !t.as_str().map(env_name_ok).unwrap_or(false) {
                 errs.push(format!("{}.turnstile_secret_env: the name of a server setting that holds the Turnstile secret, e.g. TURNSTILE_SECRET", at));
             }
@@ -169,7 +172,7 @@ pub fn turnstile_for<'a>(contract: &'a Value, method: &str, path: &str) -> Optio
         return None;
     }
     let name = path.strip_prefix(PREFIX)?;
-    form(contract, name)?.get("turnstile_secret_env")?.as_str()
+    form(contract, name)?.get("turnstile_secret_env")?.as_str().filter(|n| !crate::env::reserved(n))
 }
 
 /// For the host: the Turnstile token in a form entry (JSON or urlencoded).
@@ -248,6 +251,9 @@ pub fn submit(db: &Connection, contract: &Value, name: &str, body: &[u8], conten
         Ok(d) => d,
         Err(e) => return refuse(400, "bad_request", &e, None),
     };
+    if def["turnstile_secret_env"].as_str().is_some_and(crate::env::reserved) {
+        return refuse(403, "reserved", "this server setting is reserved", None);
+    }
     if def.get("turnstile_secret_env").is_some() && !verified {
         return refuse(403, "not_verified", "Please confirm you are not a robot and send the form again.", None);
     }

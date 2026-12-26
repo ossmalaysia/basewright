@@ -461,6 +461,23 @@ impl Db {
     }
 }
 
+pub(crate) fn add_text_column(db: &Db, table: &str, column: &str) -> Result<(), String> {
+    if db.is_postgres() {
+        db.execute(&format!("ALTER TABLE IF EXISTS {table} ADD COLUMN IF NOT EXISTS {column} TEXT"), []).map_err(|e| e.to_string())?;
+    } else {
+        // The Worker supports PRAGMA table_info but limits other PRAGMAs.
+        let columns = db
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .and_then(|mut q| q.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<Vec<_>, _>>())
+            .map_err(|e| e.to_string())?;
+        // The account CLI can open a database without an upload table.
+        if !columns.is_empty() && !columns.iter().any(|name| name == column) {
+            db.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"), []).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod test_sqlite;
 

@@ -22,7 +22,7 @@ use crate::{audit, now, params, ApiErr, App};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _upload_links (hash TEXT PRIMARY KEY, uploaded_by TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, created_at TEXT NOT NULL, expires BIGINT NOT NULL, used_at TEXT, file_id TEXT);
+pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _upload_links (hash TEXT PRIMARY KEY, uploaded_by TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, created_at TEXT NOT NULL, expires BIGINT NOT NULL, used_at TEXT, file_id TEXT, account TEXT);
 ";
 
 /// How long a link stays good: 10 minutes.
@@ -79,10 +79,13 @@ pub fn create(app: &App, actor: &Actor, a: &Value) -> Result<Value, ApiErr> {
     let mut buf = [0u8; 24];
     getrandom::getrandom(&mut buf).map_err(|e| (500, "server_error", format!("no secure random source: {e}"), None))?;
     let token = format!("ul_{}", buf.iter().map(|b| format!("{:02x}", b)).collect::<String>());
+    // Personal keys upload under the key name. Keep the account that authorized
+    // the link even if the key is later deleted. Empty means standalone.
+    let account = actor.owner.as_deref().unwrap_or("");
     app.db
         .execute(
-            "INSERT INTO _upload_links (hash, uploaded_by, name, mime, created_at, expires) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![hash(&token), actor.name, name, mime, now(), t + TTL_SECS],
+            "INSERT INTO _upload_links (hash, uploaded_by, name, mime, created_at, expires, account) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![hash(&token), actor.name, name, mime, now(), t + TTL_SECS, account],
         )
         .map_err(crate::dberr)?;
     audit(&app.db, "_upload_link", name, "create upload link");
@@ -107,13 +110,15 @@ pub fn take(app: &App, token: &str, content_type: &str, bytes: &[u8]) -> Result<
     let h = hash(token);
     let row = app
         .db
-        .query_row("SELECT uploaded_by, name, mime, expires, used_at FROM _upload_links WHERE hash = ?1", params![h], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<String>>(4)?))
+        .query_row("SELECT uploaded_by, name, mime, expires, used_at, account FROM _upload_links WHERE hash = ?1 AND account IS NOT NULL", params![h], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, String>(5)?))
         })
         .ok();
-    let Some((who, name, mime, expires, used)) = row else {
-        return Err((404, "not_found", "this upload link is not known: ask for a new one (create_upload_link)".into(), None));
-    };
+    let unknown = || (404, "not_found", "this upload link is not known: ask for a new one (create_upload_link)".into(), None);
+    let (who, name, mime, expires, used, account) = row.ok_or_else(unknown)?;
+    if !account.is_empty() && !crate::users::active(&app.db, &account) {
+        return Err(unknown());
+    }
     if used.is_some() {
         return Err((409, "link_used", "this upload link was already used: each link takes one file; ask for a new one".into(), None));
     }
@@ -128,8 +133,14 @@ pub fn take(app: &App, token: &str, content_type: &str, bytes: &[u8]) -> Result<
         return Err((413, "too_large", format!("the file is {} bytes, more than this server's upload limit of {} bytes (BASEWRIGHT_MAX_UPLOAD_MB)", bytes.len(), max), None));
     }
     // claim it: one upload, even if two arrive at once
-    let claimed = app.db.execute("UPDATE _upload_links SET used_at = ?1 WHERE hash = ?2 AND used_at IS NULL", params![now(), h]).map_err(crate::dberr)?;
+    let claim = format!("UPDATE _upload_links SET used_at = ?1 WHERE hash = ?2 AND used_at IS NULL
+        AND (account='' OR EXISTS (SELECT 1 FROM _users WHERE name=account AND {}))",
+        crate::users::AVAILABLE);
+    let claimed = app.db.execute(&claim, params![now(), h]).map_err(crate::dberr)?;
     if claimed != 1 {
+        if !account.is_empty() && !crate::users::active(&app.db, &account) {
+            return Err(unknown());
+        }
         return Err((409, "link_used", "this upload link was already used: each link takes one file; ask for a new one".into(), None));
     }
     crate::set_ctx(&who, "api");

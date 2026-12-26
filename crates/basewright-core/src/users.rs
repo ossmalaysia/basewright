@@ -2,6 +2,7 @@
 //! is its admin (owner role). Passwords are stored as salted
 //! PBKDF2-HMAC-SHA256 hashes; sessions as SHA-256 hashes of random tokens.
 pub(crate) mod suspension;
+pub mod links;
 
 use crate::auth::{Actor, Scope};
 use crate::db::Db as Connection;
@@ -20,6 +21,8 @@ pub fn ensure(db: &Connection) -> Result<(), String> {
          CREATE TABLE IF NOT EXISTS _sessions (hash TEXT PRIMARY KEY, \"user\" TEXT NOT NULL, expires INTEGER NOT NULL);",
     )
     .map_err(|e| e.to_string())?;
+    links::ensure(db)?;
+    crate::db::add_text_column(db, "_upload_links", "account")?;
     db.execute_batch(suspension::DDL).map_err(|e| e.to_string())?;
     let _ = db.execute("ALTER TABLE _users ADD COLUMN roles TEXT", params![]); // databases from before roles
     // The preference belongs to this account and disappears with it. Existing
@@ -72,8 +75,8 @@ pub fn exists(db: &Connection, name: &str) -> bool {
 }
 
 fn check_name(name: &str) -> Result<(), String> {
-    if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.@".contains(c)) {
-        return Err("user name must be 1-64 letters, digits, '-', '_', '.' or '@'".into());
+    if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.@+".contains(c)) {
+        return Err("user name must be 1-64 letters, digits, '-', '_', '.', '+' or '@'".into());
     }
     Ok(())
 }
@@ -92,24 +95,31 @@ pub fn create(db: &Connection, name: &str, password: &str, role: Scope) -> Resul
     check_name(name)?;
     check_password(password)?;
     let salt = random_hex(16)?;
-    db.execute(
-        "INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![name, role.as_str(), salt, derive(password, &salt, ROUNDS), ROUNDS, crate::now()],
-    )
-    .map_err(|_| format!("a user named `{}` already exists", name))?;
-    Ok(())
+    let hash = derive(password, &salt, ROUNDS);
+    db.transaction(|| -> Result<(), String> {
+        clear_name(db, name, false)?;
+        db.execute(
+            "INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![name, role.as_str(), salt, hash, ROUNDS, crate::now()],
+        )
+        .map_err(|_| format!("a user named `{}` already exists", name))?;
+        Ok(())
+    }).map_err(|e| e.to_string())?
 }
 
 /// An account for a digital employee: it has roles like a person, and no
 /// password can match its hash, so nobody signs in as it.
 pub fn create_bot(db: &Connection, name: &str) -> Result<(), String> {
     check_name(name)?;
-    db.execute(
-        "INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, 'use', '', '!', 1, ?2)",
-        params![name, crate::now()],
-    )
-    .map_err(|_| format!("a user named `{}` already exists", name))?;
-    Ok(())
+    db.transaction(|| -> Result<(), String> {
+        clear_name(db, name, false)?;
+        db.execute(
+            "INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, 'use', '', '!', 1, ?2)",
+            params![name, crate::now()],
+        )
+        .map_err(|_| format!("a user named `{}` already exists", name))?;
+        Ok(())
+    }).map_err(|e| e.to_string())?
 }
 
 /// Create the very first account as admin. Atomic: fails if any user exists.
@@ -117,16 +127,23 @@ pub fn create_first_admin(db: &Connection, name: &str, password: &str) -> Result
     check_name(name)?;
     check_password(password)?;
     let salt = random_hex(16)?;
-    let n = db
-        .execute(
-            "INSERT INTO _users (name, role, salt, hash, rounds, created_at) SELECT CAST(?1 AS TEXT), 'owner', CAST(?2 AS TEXT), CAST(?3 AS TEXT), CAST(?4 AS BIGINT), CAST(?5 AS TEXT) WHERE NOT EXISTS (SELECT 1 FROM _users)",
-            params![name, salt, derive(password, &salt, ROUNDS), ROUNDS, crate::now()],
-        )
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err("this server already has an admin".into());
-    }
-    Ok(())
+    let hash = derive(password, &salt, ROUNDS);
+    db.transaction(|| -> Result<(), String> {
+        clear_name(db, name, false)?;
+        if db.is_postgres() {
+            db.execute_batch("LOCK TABLE _users IN SHARE ROW EXCLUSIVE MODE").map_err(|e| e.to_string())?;
+        }
+        let n = db
+            .execute(
+                "INSERT INTO _users (name, role, salt, hash, rounds, created_at) SELECT CAST(?1 AS TEXT), 'owner', CAST(?2 AS TEXT), CAST(?3 AS TEXT), CAST(?4 AS BIGINT), CAST(?5 AS TEXT) WHERE NOT EXISTS (SELECT 1 FROM _users)",
+                params![name, salt, hash, ROUNDS, crate::now()],
+            )
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("this server already has an admin".into());
+        }
+        Ok(())
+    }).map_err(|e| e.to_string())?
 }
 
 pub fn set_password(db: &Connection, name: &str, password: &str) -> Result<(), String> {
@@ -157,12 +174,19 @@ fn owners(db: &Connection) -> i64 {
     db.query_row("SELECT COUNT(*) FROM _users WHERE role = 'owner'", params![], |r| r.get(0)).unwrap_or(0)
 }
 
+pub(crate) const AVAILABLE: &str = "NOT EXISTS (SELECT 1 FROM _suspended_users s WHERE s.name=_users.name)
+    AND NOT EXISTS (SELECT 1 FROM _link_state l WHERE l.subject=_users.link_subject AND (l.closed=1 OR l.removed_at IS NOT NULL))";
+
+pub fn has_password(db: &Connection, name: &str) -> bool {
+    db.query_row("SELECT 1 FROM _users WHERE name=?1 AND length(hash)=64", params![name], |_| Ok(())).is_ok()
+}
+
 pub(crate) fn active(db: &Connection, name: &str) -> bool {
     role_of(db, name).is_some()
 }
 
 pub(crate) fn role_of(db: &Connection, name: &str) -> Option<Scope> {
-    db.query_row("SELECT role FROM _users WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?1)", params![name], |r| r.get::<_, String>(0)).ok().and_then(|r| Scope::parse(&r))
+    db.query_row(&format!("SELECT role FROM _users WHERE name = ?1 AND {AVAILABLE}"), params![name], |r| r.get::<_, String>(0)).ok().and_then(|r| Scope::parse(&r))
 }
 
 // Downloads and their private notices belong to the permissions with
@@ -189,7 +213,7 @@ fn account_for_update(db: &Connection, name: &str) -> Result<(Scope, Vec<String>
     let lock = if db.is_postgres() { " FOR UPDATE" } else { "" };
     let (role, roles) = db.query_row(&format!("SELECT role, roles FROM _users WHERE name = ?1{lock}"),
         params![name], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
-        .map_err(|_| format!("no user named `{}`", name))?;
+        .map_err(|e| if e.no_rows { format!("no user named `{}`", name) } else { e.to_string() })?;
     let scope = Scope::parse(&role).ok_or_else(|| "unknown account scope".to_string())?;
     Ok((scope, crate::auth::parse_roles(roles)))
 }
@@ -239,7 +263,72 @@ fn actor(db: &Connection, name: &str, scope: Scope) -> Actor {
     Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.to_string(), scope, roles: roles_of(db, name), all_data: scope == Scope::Owner }
 }
 
+fn account_tables(db: &Connection) -> Result<std::collections::HashSet<String>, String> {
+    let catalog = if db.is_postgres() {
+        "SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema()"
+    } else {
+        "SELECT name FROM sqlite_master WHERE type='table'"
+    };
+    db.prepare(catalog).and_then(|mut q| {
+        q.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<std::collections::HashSet<_>, _>>()
+    }).map_err(|e| e.to_string())
+}
+
+// CLI databases can contain just the account tables. Inspect the catalog once
+// so a missing optional table is harmless and a failed deletion is fatal.
+fn clear_name(db: &Connection, name: &str, removing: bool) -> Result<(), String> {
+    if !removing && db.query_row(
+        "SELECT COUNT(*) FROM _users WHERE name=?1", params![name], |r| r.get::<_, i64>(0)
+    ).map_err(|e| e.to_string())? != 0 {
+        return Err(format!("a user named `{name}` already exists"));
+    }
+    forget_downloads(db, name)?;
+    let tables = account_tables(db)?;
+    for (table, column) in [
+        ("_push_outbox", "notification_id IN (SELECT id FROM _notifications WHERE \"user\"=?1)"),
+        ("_push_outbox", "subscription_id IN (SELECT id FROM _push_subscriptions WHERE \"user\"=?1)"),
+        ("_sessions", "\"user\"=?1"),
+        ("_oauth_tokens", "actor=?1"),
+        ("_oauth_codes", "actor=?1"),
+        ("_keys", "created_by=?1"),
+        ("_push_subscriptions", "\"user\"=?1"),
+        ("_notifications", "\"user\"=?1"),
+        ("_preview_links", "created_by=?1"),
+        ("_upload_links", "account=?1 AND used_at IS NULL"),
+        ("_merge_tokens", "actor=?1"),
+        ("_suspension_links", "account=?1"),
+        ("_suspended_users", "name=?1"),
+    ] {
+        if tables.contains(table) {
+            db.execute(&format!("DELETE FROM {table} WHERE {column}"), params![name]).map_err(|e| e.to_string())?;
+        }
+    }
+    if tables.contains("_files") {
+        // Pending uploads are private. Detaching preserves attribution.
+        db.execute("UPDATE _files SET detached_at=?2 WHERE uploaded_by=?1 AND record_id IS NULL AND detached_at IS NULL",
+            params![name, crate::now()]).map_err(|e| e.to_string())?;
+    }
+    if tables.contains("_sends") {
+        db.execute("UPDATE _sends SET personal_approver=NULL, state=CASE WHEN state='queued' THEN 'failed' ELSE state END,
+            error='Account removed' WHERE personal_approver=?1 AND state NOT IN ('sent','delivered')",params![name]).map_err(|e| e.to_string())?;
+    }
+    if tables.contains("_agents") {
+        // A personal conversation must never be visible to the next holder.
+        db.execute("DELETE FROM _agent_tokens WHERE run IN (SELECT id FROM _agent_runs WHERE origin='chat' AND requested_by=?1)", params![name]).map_err(|e| e.to_string())?;
+        db.execute("UPDATE _agent_runs SET requested_by='', hidden_at=?2,
+            status=CASE WHEN status IN ('queued','running','waiting') THEN 'stopped' ELSE status END
+            WHERE origin='chat' AND requested_by=?1",params![name, crate::now()]).map_err(|e| e.to_string())?;
+        db.execute("UPDATE _agents SET manager='' WHERE manager=?1", params![name]).map_err(|e| e.to_string())?;
+        db.execute("UPDATE _agent_questions SET manager='' WHERE manager=?1", params![name]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn remove(db: &Connection, name: &str) -> Result<(), String> {
+    remove_by(db, name, "")
+}
+
+pub(crate) fn remove_by(db: &Connection, name: &str, by: &str) -> Result<(), String> {
     // Active and suspended accounts can both be removed. Never reactivate
     // one to remove it, or carry over a suspension link to a reused name.
     db.transaction(|| -> Result<(), String> {
@@ -247,19 +336,11 @@ pub fn remove(db: &Connection, name: &str) -> Result<(), String> {
         if role == Scope::Owner && owners(db) <= 1 {
             return Err("this is the only admin and cannot be removed".into());
         }
-        forget_downloads(db, name)?;
+        links::mark_removed(db, name, by)?;
+        clear_name(db, name, true)?;
         db.execute("DELETE FROM _users WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
-        db.execute("DELETE FROM _suspended_users WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
-        db.execute("DELETE FROM _suspension_links WHERE account = ?1", params![name]).map_err(|e| e.to_string())?;
         Ok(())
     }).map_err(|e| e.to_string())??;
-    sign_out_everywhere(db, name);
-    // the keys they made go with them, so a later account of the same name never
-    // inherits them (until then they are refused, as their maker has no role;
-    // the table may not exist when only the user tables were made)
-    let _ = db.execute("DELETE FROM _keys WHERE created_by = ?1", params![name]);
-    // their devices get no more notifications (the table may not exist on an old database)
-    let _ = db.execute("DELETE FROM _push_subscriptions WHERE \"user\" = ?1", params![name]);
     crate::connectors::service::user_removed(db, name);
     Ok(())
 }
@@ -393,11 +474,11 @@ pub fn verify(db: &Connection, throttle: &mut Throttle, name: &str, password: &s
     }
     // the slow password check runs without holding the brake's lock
     let row: Option<(String, String, u32)> =
-        db.query_row("SELECT salt, hash, rounds FROM _users WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?1)",
+        db.query_row(&format!("SELECT salt, hash, rounds FROM _users WHERE name = ?1 AND {AVAILABLE}"),
             params![name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok();
     let ok = match &row {
-        Some((salt, hash, rounds)) => same(&derive(password, salt, *rounds), hash),
-        None => {
+        Some((salt, hash, rounds)) if hash.len() == 64 => same(&derive(password, salt, *rounds), hash),
+        _ => {
             // spend the same time for unknown names
             let _ = derive(password, "0000000000000000", ROUNDS);
             false
@@ -416,9 +497,13 @@ pub fn verify(db: &Connection, throttle: &mut Throttle, name: &str, password: &s
 
 /// Start a browser session; returns the cookie value.
 pub fn start_session(db: &Connection, user: &str) -> Result<String, String> {
-    let token = random_hex(32)?;
     let _ = db.execute("DELETE FROM _sessions WHERE expires < ?1", params![epoch()]);
-    let inserted = db.execute("INSERT INTO _sessions (hash, \"user\", expires) SELECT ?1, name, ?3 FROM _users WHERE name = ?2 AND NOT EXISTS (SELECT 1 FROM _suspended_users WHERE name = ?2)",
+    insert_session(db, user)
+}
+
+fn insert_session(db: &Connection, user: &str) -> Result<String, String> {
+    let token = random_hex(32)?;
+    let inserted = db.execute(&format!("INSERT INTO _sessions (hash, \"user\", expires) SELECT ?1, name, ?3 FROM _users WHERE name = ?2 AND {AVAILABLE}"),
         params![hex(&Sha256::digest(token.as_bytes())), user, epoch() + SESSION_TTL]).map_err(|e| e.to_string())?;
     // A unique account can yield at most one session. Durable Object SQLite
     // also counts index writes, so only zero means the account was unavailable.
@@ -496,7 +581,11 @@ pub fn check_setup_code(throttle: &Throttle, expected: &str, given: Option<&str>
 /// stray marks (such as the byte-order mark Windows PowerShell adds when a
 /// code is piped into `wrangler secret put`) make no difference.
 pub fn normalize_setup_code(code: &str) -> String {
-    code.trim().trim_start_matches(['\u{feff}', '\u{ef}', '\u{bb}', '\u{bf}']).trim().to_uppercase()
+    trim_secret(code).to_uppercase()
+}
+
+fn trim_secret(code: &str) -> &str {
+    code.trim().trim_start_matches(['\u{feff}', '\u{ef}', '\u{bb}', '\u{bf}']).trim()
 }
 
 #[cfg(test)]

@@ -232,6 +232,11 @@ are kept.
 - **People** sign in with user name and password and get an HttpOnly,
   SameSite=Lax session cookie. Roles map to scopes: Staff = `use`,
   Builder = `build`, Admin = `owner`.
+- **[Sign-in links](sign-in-links.md)** start at `/auth/start` on either host.
+  The trusted site signs the destination and a digest bound to an HttpOnly
+  cookie. After checking the signature, claims and cookie, `/auth/link`
+  records the one-use ID and issues an ordinary session. The first entry
+  requires an owner. End closes access and revokes grants and unused uploads.
 - **First admin.** A new database has no users. The first account created is
   the admin. A request that did not come directly over loopback (for example
   through a tunnel) must also present a setup code the server prints at start
