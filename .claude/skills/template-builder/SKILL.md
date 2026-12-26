@@ -23,7 +23,7 @@ in its own PR with its own tests. The template PR carries no engine change.
 | File | What it holds |
 |---|---|
 | `contract.yaml` | The app. `app.title`, `app.version`, a one-line `app.description` (shown on the gallery card). Roles for each kind of user plus a bot role for automations. |
-| `starter.jsonl` | Optional starter records (fixed ids such as `acc-1100`) loaded with `basewright import`. |
+| `starter.jsonl` | Optional starter records (fixed ids such as `acc-1100`), offered by the gallery and loaded with `basewright import`. Embed the file and name it in `crates/basewright-core/src/starter.rs`; records with files load by import only. |
 | `README.md` | Screenshots first, then what is in it, how its key flow works (ledger, stock, ...), setup steps, roles, known limits, and **Engine findings**: each gap, its workaround and its status (proposed / PR / merged). Link `cost.md`. |
 | `cost.md` | **Required.** Build cost with and without Basewright; see below. |
 | `screenshots/` | PNGs of every main screen, list, form, report, approval inbox, phone view and each printed document (PDF rendered to PNG). Quantize to 128 colours; keep the folder around 1 MB. |

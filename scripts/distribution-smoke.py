@@ -29,7 +29,6 @@ binary = Path(args.binary).resolve()
 folder = Path(args.template).resolve()
 env = clean_engine_environment()
 pw = secrets.token_urlsafe(24)
-accounts = {}
 
 
 @contextmanager
@@ -39,12 +38,7 @@ def deployed():
     url = urlparse(args.url)
     connect = lambda: (HTTPSConnection if url.scheme == "https" else HTTPConnection)(url.netloc, timeout=60)
     must("root", "POST", "auth/setup", {"name": "root", "password": pw, "setup_code": args.setup_code})
-    must("root", "POST", "workspace", {"template": "distribution"})
-    # `basewright import` needs the database file; here the chart of accounts is typed in.
-    for line in (folder / "starter.jsonl").read_text().splitlines():
-        record = json.loads(line)
-        if record["entity"] == "Account":
-            accounts[record["id"]] = add("root", "Account", **record["data"])
+    must("root", "POST", "workspace", {"template": "distribution", "starter": True})
     yield
 
 
@@ -147,10 +141,6 @@ def upload(user, filename, body):
         c.close()
 
 
-def account(id):
-    return accounts.get(id, id)
-
-
 def rows(user, entity):
     return must(user, "GET", "records/" + entity)["items"]
 
@@ -246,7 +236,7 @@ def deliver(task, units, ref):
 
 
 def collect(inv, amount):
-    receipt = add("fina", "Receipt", customer=customer, date=today, bank_account=account("acc-1010"), period=period)
+    receipt = add("fina", "Receipt", customer=customer, date=today, bank_account="acc-1010", period=period)
     line = add("fina", "ReceiptLine", receipt=receipt, kind="INVOICE", invoice=inv, amount=amount + 1000)
     check(attempt("fina", "Receipt/" + receipt, status="POSTED") >= 400, "Overpayment refused")
     change("fina", "ReceiptLine/" + line, amount=amount)
@@ -259,8 +249,8 @@ with deployed() if args.url else sandbox():
     for language, title in [("ms", "Pesanan jualan"), ("zh-CN", "销售订单")]:
         data = must("maya", "GET", "meta?lang=" + language)
         check(data["entities"]["SalesOrder"]["title"] == title, "Sales order translation in " + language)
-    customer = add("fina", "Customer", name="Meranti Hardware", ar_account=account("acc-1100"), credit_limit=3000)
-    supplier = add("fina", "Supplier", name="Klang Supplies", ap_account=account("acc-2000"))
+    customer = add("fina", "Customer", name="Meranti Hardware", ar_account="acc-1100", credit_limit=3000)
+    supplier = add("fina", "Supplier", name="Klang Supplies", ap_account="acc-2000")
     sku = add(
         "fina",
         "Item",
@@ -269,8 +259,8 @@ with deployed() if args.url else sandbox():
         kind="GOODS",
         unit_price=10,
         unit_cost=6,
-        sales_account=account("acc-4000"),
-        purchase_account=account("acc-5000"),
+        sales_account="acc-4000",
+        purchase_account="acc-5000",
     )
     replenish(60, "GR-001")
     task = order(100, customer)

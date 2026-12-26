@@ -64,6 +64,7 @@ pub mod remote_access;
 pub mod backups;
 pub mod performance;
 pub mod search;
+mod starter;
 pub mod stored_rollups;
 pub mod uploadlink;
 pub mod users;
@@ -288,6 +289,8 @@ pub fn template_list() -> Value {
                 "version": c["app"]["version"].as_str().unwrap_or(""),
                 "entities": ents,
                 "empty": ents.is_empty(),
+                // records it can start with (`starter` in POST /workspace)
+                "starter": starter::of(id, &c).map(|s| s.summary()),
             }))
         })
         .collect();
@@ -592,29 +595,54 @@ pub fn create_workspace(db: &Connection, contract_path: &str, body: &str) -> Res
     let b = parse_body(body)?;
     let id = b.get("template").and_then(|v| v.as_str()).unwrap_or("");
     let text = template_text(id).ok_or((422, "unknown_template", format!("unknown template `{}`", id), Some("template".to_string())))?;
+    let refuse = |code: &'static str, why: String| (422, code, why, Some("starter".to_string()));
+    let starter = match b.get("starter") {
+        None | Some(Value::Null | Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => {
+            let c = serde_yaml::from_str(&text).unwrap_or_default();
+            Some(starter::of(id, &c).ok_or_else(|| refuse("no_starter_records", format!("the template `{}` has no starter records to load", id)))?)
+        }
+        Some(_) => return Err(refuse("invalid_starter", "`starter` must be true or false".into())),
+    };
+    make_workspace(db, contract_path, id, &text, starter)
+}
+
+/// Makes the workspace from the contract of template `id`, with its starter
+/// records when given. Refused, it leaves no contract, record or file behind.
+fn make_workspace(db: &Connection, contract_path: &str, id: &str, text: &str, starter: Option<starter::Starter>) -> Result<Value, ApiErr> {
     // the same checks as any other contract: names, types, expressions, access rules
-    let c = changes::parse_and_check(&text).map_err(|errs| (422, "invalid_template", errs.join("; "), None))?;
+    let c = changes::parse_and_check(text).map_err(|errs| (422, "invalid_template", errs.join("; "), None))?;
     guarantees::review(&Value::Null, &c).enforce()?;
-    if let Some(dir) = std::path::Path::new(contract_path).parent() {
-        let _ = std::fs::create_dir_all(dir);
+    // Where there is a disk, the contract is also kept as a file.
+    let path = (!cfg!(target_arch = "wasm32")).then(|| std::path::Path::new(contract_path));
+    if path.is_some_and(|p| p.exists()) {
+        return Err((409, "workspace_exists", format!("{contract_path} already exists"), None));
     }
-    if changes::current_version(db) > 0 {
-        return Err((409, "workspace_exists", "this workspace already has a contract".to_string(), None));
-    }
-    // Where there is a disk, the contract is also kept as a file. create_new: never overwrite one.
-    if !cfg!(target_arch = "wasm32") {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
+    let file_made = std::cell::Cell::new(false);
+    let note = format!("created from template `{}`{}", id, if starter.is_some() { ", with its starter records" } else { "" });
+    let made = changes::first_version(db, &c, text, &note, || {
+        if let Some(records) = starter {
+            records.load(db, &c)?;
+        }
+        audit(db, "_workspace", id, "create_from_template");
+        // Last, because a running server opens the file as soon as it is there.
+        let Some(path) = path else { return Ok(()) };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // create_new: never overwrite one
+        let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(contract_path)
+            .open(path)
             .map_err(|e| (409, "workspace_exists", format!("cannot create {}: {}", contract_path, e), None))?;
-        f.write_all(text.as_bytes()).map_err(|e| (500, "io_error", e.to_string(), None))?;
+        file_made.set(true);
+        std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| (500, "io_error", e.to_string(), None))
+    });
+    if made.is_err() && file_made.get() {
+        let _ = std::fs::remove_file(contract_path);
     }
-    ensure_tables(db, &c).map_err(|e| (500, "db_error", e, None))?;
-    changes::record_version(db, &text, "setup", None, &format!("created from template `{}`", id)).map_err(|e| (500, "db_error", e, None))?;
-    audit(db, "_workspace", id, "create_from_template");
-    Ok(c)
+    made.map(|()| c)
 }
 
 fn check_app_labels(c: &Value) -> Vec<String> {

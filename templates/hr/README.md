@@ -22,7 +22,8 @@ basewright import --db basewright.db --check-refs ../starter.jsonl
 basewright serve --db basewright.db
 ```
 
-Skip the import to create your own departments. Choose English, Bahasa Melayu
+In the gallery, the box under the template loads the same four departments.
+Skip the import, or clear the box, to create your own. Choose English, Bahasa Melayu
 or Simplified Chinese under **Settings → Language**. Missing translations
 keep their original labels.
 

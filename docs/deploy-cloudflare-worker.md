@@ -71,6 +71,8 @@ You need a Cloudflare account and Node.js.
 For [sign-in links from the trusted site](sign-in-links.md), configure `BASEWRIGHT_PUBLIC_URL`, `BASEWRIGHT_LINK_KEY`, `BASEWRIGHT_LINK_URL`, `BASEWRIGHT_LINK_TITLE`, and `BASEWRIGHT_LINK_HOME`. The title and the URL for the trusted site’s list of apps are optional. Keep the key in a secret. Send browsers to `/auth/start` on the app. The trusted site receives `next` and `state` and signs both after authenticating the person.
 
 Open the address, create the admin with your setup code, and pick a template.
+Accounting, distribution and HR can start with their own records, such as a
+chart of accounts.
 
 For upgrades, keep the name of your deployed Worker in `wrangler.toml` and
 retain the existing `FILES` bucket binding so the workspace and attachments

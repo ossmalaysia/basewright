@@ -4,7 +4,7 @@ A pilot for a Malaysian distributor selling physical goods in MYR. Sales, purcha
 
 ## Start a new workspace
 
-With a build containing this template, choose **Distribution ERP** in the gallery or run `basewright init --template distribution distribution-demo`. The optional starter data contains accounts and tax codes. Import it once, before entering transactions.
+With a build containing this template, choose **Distribution ERP** in the gallery or run `basewright init --template distribution distribution-demo`. The gallery also loads the starter accounts and tax codes unless you clear the box. After `basewright init`, import them once, before entering transactions.
 
 For the standalone download and the published Basewright 0.0.15 binary, start in `templates/distribution/`. Use a fresh folder and a local database. These commands assume `basewright` is on your PATH.
 

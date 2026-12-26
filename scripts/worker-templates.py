@@ -81,7 +81,7 @@ def person(name, *roles):
 
 def begin():
     must("root", "POST", "auth/setup", {"name": "root", "password": password, "setup_code": SETUP_CODE})
-    must("root", "POST", "workspace", {"template": TEMPLATE})
+    must("root", "POST", "workspace", {"template": TEMPLATE, "starter": TEMPLATE == "accounting"})
 
 
 def hr():
@@ -123,35 +123,33 @@ def accounting():
     fiscal = add("fina", "FiscalYear", code="FY" + year, starts=year + "-01-01")
     check("a year opens with its twelve periods", change("fina", "FiscalYear/" + fiscal, status="OPEN")["period_count"] == 12)
     period = rows("fina", "FiscalPeriod?code=" + today[:7])[0]["id"]
-    chart = [("1010", "Bank", "BANK"), ("1100", "Trade receivables", "RECEIVABLE"), ("2200", "Service tax", "TAX_PAYABLE"),
-             ("4000", "Sales", "SALES"), ("4010", "Other sales", "SALES")]
-    account = {code: add("fina", "Account", code=code, name=name, category=category) for code, name, category in chart}
-    tax = add("adam", "TaxCode", code="SV-8", description="Service tax", usage="SUPPLY", tax_type="SERVICE_TAX", rate=8, account=account["2200"])
-    customer = add("cindy", "Customer", name="Meranti Hardware", ar_account=account["1100"])
+    count = lambda entity: must("adam", "GET", f"records/{entity}?limit=1")["total"]
+    check("it starts with a chart of accounts and tax codes", (count("Account"), count("TaxCode")) == (47, 11))
+    customer = add("cindy", "Customer", name="Meranti Hardware", ar_account="acc-1100")
 
     def invoice(sales):
         doc = add("cindy", "SalesInvoice", customer=customer, date=today, period=period)
-        add("cindy", "SalesInvoiceLine", invoice=doc, description="Consulting", qty=2, unit_price=500, account=sales, tax_code=tax)
+        add("cindy", "SalesInvoiceLine", invoice=doc, description="Consulting", qty=2, unit_price=500, account=sales, tax_code="tax-SV-8")
         return doc
 
     def postings(doc):
         return rows("adam", "Posting?sales_invoice=" + doc)
 
-    first = invoice(account["4000"])
+    first = invoice("acc-4000")
     issued = change("cindy", "SalesInvoice/" + first, status="ISSUED")
     check("an invoice is issued and numbered", issued["total"] == 1080 and issued["number"].endswith("-00001"), issued)
     check("it posts three balanced entries", len(postings(first)) == 3 and sum(p["net"] for p in postings(first)) == 0)
 
     # The second posting is refused once the first is written.
-    second = invoice(account["4010"])
-    change("fina", "Account/" + account["4010"], active=False)
+    second = invoice("acc-4010")
+    change("fina", "Account/acc-4010", active=False)
     refused("cindy", "SalesInvoice/" + second, status="ISSUED")
     left = get("cindy", "SalesInvoice/" + second)
     check("a failure half way leaves nothing", left["status"] == "DRAFT" and not left.get("number") and not postings(second), left)
-    change("fina", "Account/" + account["4010"], active=True)
+    change("fina", "Account/acc-4010", active=True)
     check("and its number is still free", change("cindy", "SalesInvoice/" + second, status="ISSUED")["number"].endswith("-00002"))
 
-    receipt = add("cindy", "Receipt", customer=customer, date=today, bank_account=account["1010"], period=period)
+    receipt = add("cindy", "Receipt", customer=customer, date=today, bank_account="acc-1010", period=period)
     line = add("cindy", "ReceiptLine", receipt=receipt, kind="INVOICE", invoice=first, amount=2000)
     refused("cindy", "Receipt/" + receipt, status="POSTED")
     change("cindy", "ReceiptLine/" + line, amount=1080)
@@ -162,7 +160,7 @@ def accounting():
 
     make = {"method": "POST", "path": "/api/v1/records/SalesInvoice", "ref": "doc", "body": {"customer": customer, "date": today, "period": period}}
     item = {"method": "POST", "path": "/api/v1/records/SalesInvoiceLine",
-            "body": {"invoice": "$doc.id", "description": "Visit", "qty": 1, "unit_price": 10, "account": account["4000"]}}
+            "body": {"invoice": "$doc.id", "description": "Visit", "qty": 1, "unit_price": 10, "account": "acc-4000"}}
     issue = {"method": "PATCH", "path": "/api/v1/records/SalesInvoice/$doc.id", "body": {"status": "ISSUED"}}
     wrong = {"method": "POST", "path": "/api/v1/records/Customer", "body": {}}
     before = len(rows("cindy", "SalesInvoice"))
@@ -173,7 +171,7 @@ def accounting():
     r = must("root", "POST", "automations/invoice_period_new/try", {"record": first})
     check("an automation can be tried without saving", r["note"].startswith("A dry run"), r)
     # A Durable Object binds at most 100 values in one statement.
-    more = [{"method": "POST", "path": "/api/v1/records/Customer", "body": {"name": f"Customer {n}", "ar_account": account["1100"]}} for n in range(130)]
+    more = [{"method": "POST", "path": "/api/v1/records/Customer", "body": {"name": f"Customer {n}", "ar_account": "acc-1100"}} for n in range(130)]
     must("cindy", "POST", "batch", {"operations": more})
     owed = get("cindy", "Customer/" + customer)["balance"]
     top = rows("cindy", "Customer?sort=-balance&limit=200")

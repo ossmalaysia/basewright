@@ -1558,4 +1558,33 @@ with tempfile.TemporaryDirectory(prefix="basewright-core-") as scratch:
     srv.terminate()
     srv.wait(timeout=10)
 
+# --- a workspace starts with the records of its template, or not at all
+d3 = tempfile.mkdtemp(prefix="basewright-smoke-starter-")
+own = os.path.join(d3, "templates", "own")
+os.makedirs(own)
+open(os.path.join(own, "contract.yaml"), "w").write("app: { name: own, title: Own }\nentities:\n  Item:\n    fields:\n      name: { type: text, unique: true }\n")
+open(os.path.join(own, "starter.jsonl"), "w").write("".join(json.dumps({"entity": "Item", "id": i, "data": {"name": "Saw"}}) + "\n" for i in "ab"))
+srv = subprocess.Popen([BIN, "serve", "--contract", "contract.yaml", *dbargs("starter", os.path.join(d3, "k.db")), "--port", str(PORT)], cwd=d3, stdout=subprocess.DEVNULL)
+for _ in range(50):
+    try:
+        urllib.request.urlopen(BASE + "/", timeout=1)
+        break
+    except Exception:
+        time.sleep(0.1)
+st, hd, text = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"})
+cookie = hd["set-cookie"].split(";")[0]
+c, r = http("GET", "/api/v1/templates")
+check("templates say what they can start with", {t["id"]: t["starter"] and t["starter"]["records"] for t in r["items"]} ==
+      {"accounting": 58, "cms": None, "crm": None, "distribution": 58, "empty": None, "hr": 4, "own": 2, "wms": None}, str(r["items"]))
+c, r = http("POST", "/api/v1/workspace", {"template": "own", "starter": True})
+check("a starter record that does not fit is refused", c == 422 and r["error"]["code"] == "starter_refused", str(r))
+c, r = http("GET", "/api/v1/meta")
+check("the refusal leaves no workspace behind", r.get("setup") is True and not os.path.exists(os.path.join(d3, "contract.yaml")), str(r))
+c, r = http("POST", "/api/v1/workspace", {"template": "accounting", "starter": True})
+check("another template can be chosen after a refusal", c == 201, str(r))
+c, r = http("GET", "/api/v1/records/Account?limit=1")
+check("the workspace starts with the chart of accounts", c == 200 and r["total"] == 47, str(r))
+srv.terminate()
+srv.wait(timeout=10)
+
 print(f"\nall {passed} checks passed" + (" on PostgreSQL" if PG else ""))

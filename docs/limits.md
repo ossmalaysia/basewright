@@ -22,7 +22,7 @@ The file total includes uploads waiting to be attached, attached files, all asse
 
 A record or file addition over the limit returns `403 limit_reached` with the configured message or a description of the limit. A public form returns `404 form_closed`. A move that makes records must fit as a whole. A refused automation ends as failed. A connector keeps refused items and waits an hour before retrying them, up to 20 per pull.
 
-A batch checks the final record total. An import checks the final record and byte totals, including in a dry run. A total can stay the same or go down even above the limit. When people save at the same moment, the app can end up a few records or files over the limit.
+A batch checks the final record total. An import checks the final record and byte totals, including in a dry run. A template's starter records must fit too, or no workspace is made; it can be made without them. A total can stay the same or go down even above the limit. When people save at the same moment, the app can end up a few records or files over the limit.
 
 ## Reading the report
 
