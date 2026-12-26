@@ -376,6 +376,7 @@ roles, a manager, jobs and a memory, running on a model API, Claude Code or Code
 
 Basewright listens only on the local machine by default.
 
+- [Sign-in links from a trusted site](docs/sign-in-links.md) let people open an app after signing in there.
 - **In the cloud:** choose the database (the built-in SQLite file, or
   PostgreSQL such as Supabase or Render) and where the program runs. See
   [docs/deploy-cloud.md](docs/deploy-cloud.md).

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end smoke test: starts a real server in a temp dir and drives the
 REST API and the MCP endpoint. Usage: python3 scripts/smoke.py [path/to/basewright]"""
-from basewright_env import basewright_env
+from basewright_env import basewright_env, check_links
 import json, os, subprocess, sys, tempfile, time, urllib.request, urllib.error
 
 os.environ["BASEWRIGHT_MAX_UPLOAD_MB"] = "1"  # small, so the request size limit can be tested
@@ -96,7 +96,8 @@ echo '{"type":"result","is_error":false,"result":"Counted the companies.","sessi
 """)
 os.chmod(FAKE_CLAUDE, 0o700)
 os.environ["BASEWRIGHT_CLAUDE_BIN"] = FAKE_CLAUDE
-srv = subprocess.Popen([BIN, "serve", "--contract", CONTRACT, *dbargs("main", DB), "--port", str(PORT)], stdout=subprocess.DEVNULL)
+link_env = dict(os.environ, BASEWRIGHT_LINK_KEY="only-for-smoke-1234567890abcdef987654321", BASEWRIGHT_LINK_URL="https://example.com/open", BASEWRIGHT_PUBLIC_URL=BASE)
+srv = subprocess.Popen([BIN, "serve", "--contract", CONTRACT, *dbargs("main", DB), "--port", str(PORT)], stdout=subprocess.DEVNULL, env=link_env)
 for _ in range(50):
     try:
         urllib.request.urlopen(BASE + "/", timeout=1)
@@ -118,6 +119,8 @@ c, r = http("GET", "/api/v1/whoami"); check("admin session", c == 200 and r["act
 c, r = http("POST", "/api/v1/auth/login", {"name": "jazz", "password": "wrong password!"}, anon=True); check("wrong password refused", c == 401)
 st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"})
 check("login gives a session", st == 200 and "basewright_session=" in hd.get("set-cookie", ""))
+
+check_links(raw, check, BASE, link_env["BASEWRIGHT_LINK_KEY"])
 
 # --- setup mode: gallery, start from EMPTY workspace
 c, r = http("GET", "/api/v1/meta"); check("setup mode", c == 200 and r.get("setup") is True)

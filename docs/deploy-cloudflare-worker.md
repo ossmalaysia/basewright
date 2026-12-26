@@ -64,6 +64,8 @@ You need a Cloudflare account and Node.js.
    BASEWRIGHT_PUBLIC_URL = "https://keelson.<your-subdomain>.workers.dev"
    ```
 
+For [sign-in links from the trusted site](sign-in-links.md), configure `BASEWRIGHT_PUBLIC_URL`, `BASEWRIGHT_LINK_KEY`, `BASEWRIGHT_LINK_URL`, `BASEWRIGHT_LINK_TITLE`, and `BASEWRIGHT_LINK_HOME`. The title and the URL for the trusted site’s list of apps are optional. Keep the key in a secret.
+
 Open the address, create the admin with your setup code, and pick a template.
 
 For upgrades, keep the name of your deployed Worker in `wrangler.toml` and

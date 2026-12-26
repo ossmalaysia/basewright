@@ -3,7 +3,7 @@
 (the Cloudflare Worker build under `wrangler dev`, or any fresh deployment).
 Usage: python3 scripts/worker-smoke.py http://127.0.0.1:8787 <SETUP-CODE>
 The workspace must be new: no admin account and no contract yet."""
-from basewright_env import basewright_env
+from basewright_env import basewright_env, check_links
 import base64, hashlib, json, os, sys, time, urllib.parse
 from http.client import HTTPConnection, HTTPSConnection
 
@@ -60,6 +60,10 @@ t0 = time.time()
 st, hd, text = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "jazz", "password": "correct horse battery", "setup_code": SETUP_CODE}), J)
 check(f"first admin created with the setup code ({time.time() - t0:.1f}s incl. password hashing)", st == 201 and "HttpOnly" in hd.get("set-cookie", ""), text)
 cookie = hd["set-cookie"].split(";")[0]
+if basewright_env("LINK_KEY"):
+    check_links(raw, check, BASE, basewright_env("LINK_KEY"))
+else:
+    check("links off by default", raw("GET", "/auth/link?t=bad")[0] == 404 and raw("POST", "/api/v1/auth/link/end", "{}", J)[0] == 404)
 c, r = http("GET", "/assets/icon.png", anon=True); check("portal assets served", c == 200)
 c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"crm", "empty"})
 c, r = http("POST", "/api/v1/workspace", {"template": "crm"}); check("workspace created from the CRM template", c == 201, str(r)[:200])

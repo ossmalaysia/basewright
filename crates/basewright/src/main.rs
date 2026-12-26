@@ -405,6 +405,11 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     let timings = performance::Store::start(performance::path(contract_path, db_path), workers);
     tunnel::install_signals();
     let mut core = basewright_core::http::Server::new(app, public_url, dev, postgres || workers > 1);
+    core.links = basewright_core::users::links::Settings::load(|key| basewright_core::env::get(key))
+        .unwrap_or_else(|why| { eprintln!("Sign-in links disabled: {why}"); None });
+    if core.links.as_ref().is_some_and(|s| !s.home_configured()) && basewright_core::env::get("BASEWRIGHT_LINK_HOME").is_some() {
+        eprintln!("BASEWRIGHT_LINK_HOME needs an HTTPS address (HTTP only on loopback)");
+    }
     core.defer_attachments = true;
     let downloads = filestore::LocalDir::new(db_path);
     core.performance = Some(timings.clone());
@@ -495,6 +500,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         let streams = streams.clone();
         let timings = timings.clone();
         // one setup code and one brute-force brake for the whole server
+        let links = core.links.clone();
         let (setup_code, setup_code_file, throttle, mgr, gate) = (core.setup_code.clone(), core.setup_code_file.clone(), core.app.throttle.clone(), remote_mgr.clone(), core.gate.clone());
         // threads open their connections one at a time (PostgreSQL can trip
         // over simultaneous CREATE TABLE IF NOT EXISTS)
@@ -515,6 +521,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             let mut worker = basewright_core::http::Server::new(app, &public_url, false, true);
             worker.defer_attachments = true;
             let downloads = filestore::LocalDir::new(&db_path);
+            worker.links = links;
             worker.setup_code = setup_code;
             worker.setup_code_file = setup_code_file;
             worker.app.throttle = throttle;
@@ -1930,4 +1937,15 @@ mod database_target_tests {
             if let Some(value) = value { std::env::set_var(name, value); }
         }
     }
+}
+
+#[test]
+fn command_line_accepts_plus_in_account_names() {
+    let dir = std::env::temp_dir().join(format!("people-{}", users::setup_code()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("accounts.db");
+    let args = ["add", "lee+work", "--db", path.to_str().unwrap(), "--password", "temporary password"];
+    assert_eq!(user_cmd(&args.map(String::from)), 0);
+    assert!(users::exists(&open_db(path.to_str().unwrap()).unwrap(), "lee+work"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

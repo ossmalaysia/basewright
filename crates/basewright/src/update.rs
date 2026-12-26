@@ -204,7 +204,7 @@ pub fn main(args: &[String]) -> i32 {
         let _ = std::fs::set_permissions(&new_file, meta.permissions());
     }
     // Make sure the download runs here before replacing anything.
-    let new_version = std::process::Command::new(&new_file)
+    let new_version = basewright_core::env::child(&new_file)
         .arg("--version")
         .output()
         .ok()

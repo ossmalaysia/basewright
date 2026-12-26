@@ -19,7 +19,7 @@ use basewright_core::remote_access::{Host, Refusal};
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -874,7 +874,7 @@ pub fn run_login(exe: &Path, root: &Path, t: &dyn Transport, on_url: &dyn Fn(&st
 }
 
 fn login_in(exe: &Path, dir: &Path, slot: &Mutex<Option<Child>>, t: &dyn Transport, on_url: &dyn Fn(&str), cancelled: &dyn Fn() -> bool) -> Result<SignIn, String> {
-    let mut cmd = Command::new(exe);
+    let mut cmd = basewright_core::env::child(exe);
     cmd.args(["tunnel", "--config=", "--no-autoupdate", "login"]).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for (k, _) in std::env::vars_os() {
         let low = k.to_string_lossy().to_ascii_lowercase();

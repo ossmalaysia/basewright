@@ -207,11 +207,19 @@ impl Workspace {
             None => Value::Null,
         };
         ensure_tables(&db, &contract)?;
-        let public_url = basewright_core::env::get_with("BASEWRIGHT_PUBLIC_URL", |name| self.env.var(name).ok()).map(|v| v.to_string()).unwrap_or_default();
+        let setting = |key: &str| basewright_core::env::get_with(key, |name| {
+            self.env.secret(name).ok().map(|v| v.to_string()).or_else(|| self.env.var(name).ok().map(|v| v.to_string()))
+        });
+        let public_url = setting("BASEWRIGHT_PUBLIC_URL").unwrap_or_default();
         // attachments are on when the Worker has an R2 bucket bound as FILES
         let files: Option<Rc<dyn FileStore>> = self.env.bucket(FILES_BINDING).ok().map(|_| Rc::new(R2Store(self.file_ops.clone(), self.fetched.clone())) as Rc<dyn FileStore>);
         let app = App { db, contract, contract_path: "contract.yaml".to_string(), throttle: users::Throttle::default(), files };
         let mut server = Server::new(app, &public_url, false, true);
+        server.links = users::links::Settings::load(setting)
+            .unwrap_or_else(|why| { console_error!("Sign-in links disabled: {}", why); None });
+        if server.links.as_ref().is_some_and(|s| !s.home_configured()) && setting("BASEWRIGHT_LINK_HOME").is_some() {
+            console_error!("BASEWRIGHT_LINK_HOME needs an HTTPS address (HTTP only on loopback)");
+        }
         // The first admin must present a setup code, because a Worker is public
         // from the moment it is deployed. Set it yourself as the secret
         // BASEWRIGHT_SETUP_CODE, or read the generated one from the Worker's logs.

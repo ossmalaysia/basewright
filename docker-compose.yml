@@ -14,6 +14,10 @@ services:
     environment:
       # The address people and AI clients will use, e.g. https://basewright.example.com
       - BASEWRIGHT_PUBLIC_URL
+      - BASEWRIGHT_LINK_KEY
+      - BASEWRIGHT_LINK_URL
+      - BASEWRIGHT_LINK_TITLE
+      - BASEWRIGHT_LINK_HOME
       - KEELSON_PUBLIC_URL # Pass the legacy value through to the engine fallback.
     volumes:
       - keelson-data:/data

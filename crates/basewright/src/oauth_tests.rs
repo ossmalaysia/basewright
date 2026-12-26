@@ -95,3 +95,77 @@ fn a_form_from_another_site_or_a_sandbox_is_still_refused() {
         assert!(header(&r, "Location").is_none());
     }
 }
+
+#[test]
+fn trusted_site_returns_to_the_exact_consent_request() {
+    let mut s = server();
+    let query = client(&mut s).replace("state=s1", "state=x%2By%26z+%2520") + "&extra=a%20b&grant_scope=build";
+    let get = |s: &mut Server, headers: &[(&str, &str)]| {
+        let r = send(s, "GET", "/oauth/authorize", &query, "", headers);
+        assert_eq!(r.status, 200);
+        String::from_utf8(r.body).unwrap()
+    };
+    let original = get(&mut s, &[]);
+    assert!(!original.contains("Continue with"));
+    assert!(original.contains("required autofocus"));
+    assert!(!original.contains("<details"));
+    assert!(original.contains("Allow</button><button name=\"action\" value=\"deny\" formnovalidate>Cancel"));
+    let cookie = format!("{}={}", users::COOKIE, users::start_session(&s.app.db, "aisha").unwrap());
+    let signed = get(&mut s, &[("Cookie", &cookie)]);
+    assert!(signed.contains("aisha") && !signed.contains("name=\"password\""));
+    s.links = users::links::Settings::load(|k| Some(match k {
+        "BASEWRIGHT_LINK_KEY" => "a".repeat(32),
+        "BASEWRIGHT_PUBLIC_URL" => "https://example.com".into(),
+        "BASEWRIGHT_LINK_TITLE" => r#"Site "<x>&"#.into(),
+        "BASEWRIGHT_LINK_URL" => r#"https://example.com/open?a=1&b="<x>""#.into(),
+        _ => return None,
+    })).unwrap();
+    let html = get(&mut s, &[]);
+    assert!(html.contains("Continue with Site &quot;&lt;x&gt;&amp;"));
+    assert!(!html.contains("<x>"));
+    assert!(html.contains("<details><summary") && html.contains("Use a password"));
+    assert!(html.contains("a=1&amp;b=%22%3Cx%3E%22&amp;next="), "{html}");
+    let next = html.split_once("next=").unwrap().1.split('"').next().unwrap();
+    let target = format!("/oauth/authorize?{query}");
+    assert_eq!(next, enc(&target));
+    assert!(html.contains("value=\"build\" checked"));
+    assert!(signed.contains("value=\"build\" checked"));
+    assert!(!html.contains("<script"));
+    let mut rest = html.as_str();
+    for part in ["wants to work", "Continue with", "<details><summary", "Use a password",
+                 "name=\"username\"", "name=\"password\"", "What may it do?", "id=\"s1\"", "id=\"s2\"",
+                 ">Allow</button>", "</details>", "value=\"deny\" formnovalidate>Cancel", "</form>"] {
+        rest = rest.split_once(part).unwrap_or_else(|| panic!("missing or out of order: {part}")).1;
+    }
+    assert_eq!(get(&mut s, &[("Cookie", &cookie)]), signed);
+    let refusal = send(&mut s, "GET", "/auth/link", "t=bad", "", &[]);
+    let page = String::from_utf8(refusal.body).unwrap();
+    assert!(page.contains("Back to Site &quot;&lt;x&gt;&amp;") && !page.contains("<script"));
+    assert!(page.contains("prefers-color-scheme:dark") && page.contains("a=1&amp;b="));
+}
+
+#[test]
+fn closed_password_disclosure_allows_cancel_and_failed_login_reopens_it() {
+    let mut s = server();
+    let query = client(&mut s);
+    s.links = users::links::Settings::load(|k| Some(match k {
+        "BASEWRIGHT_LINK_KEY" => "a".repeat(32),
+        "BASEWRIGHT_PUBLIC_URL" => "https://example.com".into(),
+        "BASEWRIGHT_LINK_URL" => "https://example.com/open".into(),
+        _ => return None,
+    })).unwrap();
+    let origin = browser_origin(None);
+    let headers = [("Content-Type", "application/x-www-form-urlencoded"), ("Origin", origin.as_str())];
+    let cancel = send(&mut s, "POST", "/oauth/authorize", &query, &format!("{query}&action=deny"), &headers);
+    assert_eq!(cancel.status, 302);
+    assert_eq!(header(&cancel, "Location"), Some(format!("{CB}?error=access_denied&state=s1").as_str()));
+
+    let form = format!("{query}&username=aisha&password=wrong&grant_scope=build&action=allow");
+    let failed = send(&mut s, "POST", "/oauth/authorize", &query, &form, &headers);
+    assert_eq!(failed.status, 400);
+    let html = String::from_utf8(failed.body).unwrap();
+    assert!(html.contains("were not accepted"));
+    let fields = html.split_once("<details open>").unwrap().1.split_once("</details>").unwrap().0;
+    assert!(fields.contains("value=\"build\" checked"));
+    assert!(!fields.contains("value=\"use\" checked"));
+}
