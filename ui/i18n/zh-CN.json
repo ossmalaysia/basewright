@@ -331,6 +331,7 @@
   "Theme": "主题",
   "Theme and layout": "主题与布局",
   "Theme changed in this panel only.": "主题仅在此面板中更改。",
+  "This approval has a rule that uses details you can't see. It is checked when you decide.": "此审批有一条规则用到了你无权查看的详细信息。系统会在你做决定时检查这条规则。",
   "This app keeps no skill records yet. Add an entity with `skills: { name, description, body }` to the contract, and its records become the skills {name} and other AI agents use.": "此应用尚未保存技能记录。请在合约中添加带有 `skills: { name, description, body }` 的实体，其记录即可作为{name}和其他 AI 智能体使用的技能。",
   "This server cannot run {name}. They require a Basewright server you run yourself.": "此服务器无法运行{name}。请使用自行托管的 Basewright 服务器。",
   "This PDF is not in the app.": "此 PDF 不在应用内。",

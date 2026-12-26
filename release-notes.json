@@ -3,6 +3,7 @@
   "next": {
     "summary": "Catch contract mistakes before approval.",
     "changes": [
+      "The Approvals list no longer leaves out a request when its rule reads a linked record you may see only in some cases. If the rule uses details you can't see, the request is listed and says so.",
       "You can let people sign in through a site you already trust. Each sign-in link works once, in the browser that asked for it. The guide is docs/sign-in-links.md.",
       "Suspending or removing someone, or ending their access from a trusted site, also cancels upload links they have not used yet.",
       "The person who runs the server can choose how often open screens check for changes when the live stream is unavailable.",
