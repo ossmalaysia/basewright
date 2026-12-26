@@ -507,6 +507,7 @@ function approval(item) {
   const summary = summaryFields(item);
   view.append(details(summary));
   const actions = el('div','actions',button('Back to list',()=>render(screen)),space());
+  if (item.decisions.some(m=>m.guard_hidden)) view.append(el('p','note',"This approval has a rule that uses details you can't see. It is checked when you decide."));
   const moves = item.decisions.filter(m=>m.inputs.every(supported));
   if (moves.length < item.decisions.length) view.append(el('p','note','Some actions need a specialised input. Open the full record in Basewright for those actions.'));
   for (const move of moves) actions.append(button(move.title,()=>decision(item,move)));

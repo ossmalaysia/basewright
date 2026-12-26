@@ -1523,13 +1523,15 @@ Mark the moves that are approval decisions with `approval`:
   of every entity, in a waiting state on which the caller may make at least
   one approval move right now, checked as the save would check it: read and
   update access, the move's `roles`, its guard, invariants, locks and the
-  fields the caller may write. A guard that reads the move's `inputs` cannot
-  be known before they are filled: that decision says `needs_input: true`.
+  fields the caller may write. Check linked records individually. Treat inputs
+  and unreadable details as unknown and omit moves ruled out by visible facts.
+  `needs_input` means the guard reads an input. `guard_hidden` means unreadable
+  details leave the outcome open. Both can be true.
   Newest waiting first. Each item: `entity`, `id`, `version`, `label`,
   `state`, `waiting_since` (the record's last change: the time it arrived
   when the waiting state is in `lock_states`), `summary` (the entity's
   `list` columns the caller may read, less the stage and the label) and `decisions: [{ move, title, field,
-  to, inputs: [{ field, title, type, values }], needs_input }]`; plus
+  to, inputs: [{ field, title, type, values }], needs_input, guard_hidden }]`; plus
   `count`, `truncated`, `can_approve` (false: the caller's roles allow no
   decision anywhere; hide the inbox) and `_labels`. `?entity=` (repeatable)
   and `?limit=` (default 50, at most 200). Bounded: only entities with

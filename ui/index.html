@@ -9423,7 +9423,8 @@ async function approvalsPage(again,quiet,cursor=''){
  const bar=ui.pageHeader({title:[uiText('Approvals'),cursor?null:ui.counter(j.count)]}),errors=$('div'),er=ui.formError(errors),list=$('div');let primaryUsed=false;
  const add=(it,card)=>{card.dataset.focusItem=JSON.stringify([it.entity,it.id]);list.append(card)};
  for(const it of j.items){const E=meta.entities[it.entity];
-  if(!E){const t=(it.label||it.entity+' '+it.id);add(it,ui.card({title:t,body:[ui.el('p','field-hint',it.entity+' waiting since '+ago(it.waiting_since)+'. Refresh the app to decide it here.')],footer:[ui.button({label:'Refresh',onClick:refresh})]}));continue}
+  const hint=it.decisions.some(d=>d.guard_hidden)?ui.el('p','field-hint',uiText("This approval has a rule that uses details you can't see. It is checked when you decide.")):null;
+  if(!E){const t=(it.label||it.entity+' '+it.id);add(it,ui.card({title:t,body:[ui.el('p','field-hint',it.entity+' waiting since '+ago(it.waiting_since)+'. Refresh the app to decide it here.'),hint],footer:[ui.button({label:'Refresh',onClick:refresh})]}));continue}
   const name=E.sends?(it.subject||'Email with no subject'):it.label||etitle(it.entity)+' '+it.id,a=ui.link({href:'#/'+it.entity+'/'+encodeURIComponent(it.id),label:name});a.title='Open '+name;
   const sub=ui.el('dl','meta-list');
   for(const[k,v]of Object.entries(it.summary||{})){if(E.sends&&k==='created_at')continue;
@@ -9436,7 +9437,8 @@ async function approvalsPage(again,quiet,cursor=''){
    const move=E.lifecycle?.transitions?.find(t=>t.name===decision.name&&t.to===decision.to);
    const d=language!=='en'&&move?.title?{...decision,title:move.title}:decision;
    const negative=NEG.test(d.name||d.title),primary=first&&!d.inputs.length&&!negative&&!primaryUsed,b=ui.button({label:d.title+(d.inputs.length?'\u2026':''),kind:negative?'danger-secondary':primary?'primary':'secondary',onClick:()=>decide(it,d,b)});if(primary)primaryUsed=true;first=false;acts.push(b)}
-  add(it,ui.card({title:a,actions:[ui.chip({label:humanEnum(String(it.state)),tone:ui.toneFor(it.entity,E.lifecycle?.field,it.state),dot:true})],body:[ui.el('p','field-hint',etitle(it.entity)+' · '+uiText('Waiting since')+' '+ago(it.waiting_since)),E.sends&&!sub.children.length?null:sub],footer:acts.length?acts:null}))}
+  add(it,ui.card({title:a,actions:[ui.chip({label:humanEnum(String(it.state)),tone:ui.toneFor(it.entity,E.lifecycle?.field,it.state),dot:true})],body:[ui.el('p','field-hint',etitle(it.entity)+' · '+uiText('Waiting since')+' '+ago(it.waiting_since)),E.sends&&!sub.children.length?null:sub,
+   hint],footer:acts.length?acts:null}))}
  if(!j.items.length)list.append(ui.empty({title:uiText(j.next_cursor||cursor?'No approvals in this batch.':inbox.can?'Nothing is waiting for your approval.':'Your roles do not approve anything in this app.')}));
  if(cursor||j.next_cursor){
   const actions=[],move=async next=>{

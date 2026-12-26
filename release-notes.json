@@ -3,6 +3,7 @@
   "next": {
     "summary": "Catch contract mistakes before approval.",
     "changes": [
+      "The Approvals list no longer offers a decision that its rule would refuse, such as sending back a request that waits for someone else. If the rule uses details you can't see, the request is listed and says so.",
       "Admins can check how many records and files an app holds. The person running the app can limit new records and uploads. At the limit, people can still open, edit, delete and export existing records.",
       "You can let people sign in through a site you already trust. Each sign-in link works once, in the browser that asked for it. The guide is docs/sign-in-links.md.",
       "Suspending or removing someone, or ending their access from a trusted site, also cancels upload links they have not used yet.",
