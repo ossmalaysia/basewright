@@ -128,7 +128,8 @@ panel in a second message. Availability varies by organization.
 
 Use the entity and view names in the current contract. For `records`, supply
 an optional `id` to open a record, or `q` for list search. Use `new` with an
-entity to fill in a form. Other pages are `overview`, `summaries`, `calendar`
+entity to fill in a form. Other pages are `overview`, `summaries`, `dashboard`
+(with an optional `view`, defaulting to the first dashboard you can open), `calendar`
 (with an optional `view` and ISO date `at`), `approvals`, `notifications`,
 `files` and `downloads`.
 

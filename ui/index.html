@@ -4333,19 +4333,23 @@ function summaryCards({livePage,active,params,colours,own,period}){
   const paint=data=>{
    const {as_of,...shownData}=data;if(liveEqual(snapshot,shownData))return;
    snapshot=shownData;
-   if(typeof embedded!=='undefined'&&embedded)chat.report(livePage,v,chartReport(data),card);
+   const header=actions=>{
+    card.querySelector('.card-header').replaceChildren(card.querySelector('.card-title'),...actions);
+    if(typeof embedded!=='undefined'&&embedded)chat.report(livePage,v,chartReport(data),card);
+   };
    describe(data.date);
    const groups=data.group_by||[],measures=(data.measures||[]).filter(m=>!m.hidden),rows=data.rows||[],first=measures[0];
    if(['number','bar','line','donut','pivot'].includes(data.layout)){
     const focus=content.contains(document.activeElement)?document.activeElement.dataset.mark:null;
     const chart=ui.viewChart({view:{...v,caption:caption.textContent},result:data,state,onOpen:(r,args)=>drill({...v,on:data.on,group_by:groups},r,errors,args)});
     caption.hidden=true;
-    card.querySelector('.card-header').replaceChildren(card.querySelector('.card-title'),...chart.actions);
+    header(chart.actions);
     content.replaceChildren(chart);if(!tile)content.append(ui.el('p','field-hint',uiText('{name} records',data.records.toLocaleString(locale))+' · '+uiText('as of {name}',when(data.as_of))));
     if(tile&&dashboardTruncated(data))content.append(truncation(data));
     if(!tile)chart.chartReady();if(focus)chart.querySelector('[data-mark][tabindex="0"]')?.focus({preventScroll:true});
     return
    }
+   header([]);
    const field=m=>fdef(v.on,/^(?:sum|avg|min|max)\(([^,)]+)/.exec(m.of||'')?.[1]?.trim()),currency=m=>{if(m.currency_field)return m.currency_field;const f=field(m);return f?.type==='money'&&groups.includes(f.currency)?f.currency:null};
    // Partition even count bars by every grouped money currency before finding maxima.
    const currencies=[...new Set(data.currency_fields||measures.map(currency).filter(Boolean))];if(!data.currency_fields&&groups.includes('currency')&&!currencies.includes('currency'))currencies.push('currency');

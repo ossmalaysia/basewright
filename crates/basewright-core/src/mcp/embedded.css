@@ -36,7 +36,15 @@ html[data-embedded] #main{position:relative;inset:auto;margin:0;min-height:0;min
 .ai-choices [aria-pressed=true]{background:var(--color-accent-subtle);border-color:var(--color-accent);color:var(--color-accent-subtle-text)}
 .ai-panel textarea.input{resize:vertical;min-height:5em;max-height:10em}
 .ai-panel textarea.ai-data{background:var(--color-surface-sunken);font-size:var(--text-sm);height:8em}
-.ask-report{float:right}
+.card-header .ask-report[data-ui]{color:var(--color-link);border:none;margin-inline-start:auto}
+.card-header:has(.ask-report) .card-title{flex-basis:var(--measure-chart-title);max-width:100%;overflow-wrap:anywhere}
+.dashboard-grid .card-header:has(.ask-report){column-gap:calc(var(--space-2) + var(--space-1))}
+.dashboard-grid .ask-report[data-ui]{margin-inline-start:calc(-1 * var(--space-1));margin-block:calc((var(--text-md) * var(--leading-tight) - var(--switch-size)) / 2);padding-inline:var(--space-1);max-width:100%;white-space:normal}
+@media(max-width:768px){
+ .dashboard-grid .ask-report[data-ui]{--switch-size:var(--tap)}
+ .card-header:has(.ask-report):not(.dashboard-grid *){column-gap:var(--space-2)}
+ .card-header:has(.ask-report):not(.dashboard-grid *) :is(.chart-switch,.ask-report)[data-ui]{padding-inline:var(--space-1)}
+}
 @media(max-width:999px){html[data-embedded] #side{display:none}}
 @media(min-width:1000px){
  html[data-embedded] #app-shell{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}

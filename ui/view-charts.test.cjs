@@ -291,6 +291,30 @@ test('the workspace compiles the same chart renderer, and the report keeps group
   assert.doesNotMatch(output.rows[0],/991|internal/);
 });
 
+test('a dashboard answer labels visible rows and omits failed tiles and the total',()=>{
+  const chat=require('node:fs').readFileSync(__dirname+'/../crates/basewright-core/src/mcp/chat.js','utf8');
+  const c=chartDom();
+  const report=vm.runInNewContext('('+chat.slice(chat.indexOf('function reportData('),chat.indexOf('function report('))+')',
+    {line:(label,value)=>label+': '+value});
+  const dashboard=vm.runInNewContext('('+chat.slice(chat.indexOf('function dashboardReport('),chat.indexOf('function button('))+')',
+    {reportData:report,chartReport:c.chartReport,line:(label,value)=>label+': '+value,
+      meta:{views:{owner:{label:'Overview',tiles:[{view:'sales',label:'Sales'}]}}}});
+  const data={label:'Owner',tiles:[
+    {view:'sales',label:'Revenue',result:{...answer,rows:[...answer.rows,{'month(date)':'2026-04',value:12,internal:992}]}},
+    {view:'failed',label:'Failed',error:{message:'Unavailable'}},
+    {view:'orders',label:'Orders',result:{measures:[{name:'count'},{name:'secret',hidden:true}],rows:[{count:3,secret:7}]}}
+  ]};
+  const output=dashboard('owner',data);
+  assert.equal(output.title,'Overview');
+  assert.equal(output.count,0);
+  assert.equal(output.rows.length,3);
+  assert.match(output.rows[0],/^Sales: .*Mar.*value: 10/);
+  assert.match(output.rows[1],/^Sales: .*Apr.*value: 12/);
+  assert.equal(output.rows[2],'Orders: count: 3');
+  assert.doesNotMatch(output.rows.join(' '),/Failed|internal|991|992|secret/);
+  assert.equal(dashboard('owner',{tiles:Array(60).fill(data.tiles[2])}).rows.length,51);
+});
+
 test('current line points alone own focus, tips and clicks even over the earlier line',()=>{
   const c=chartDom(),opened=[];
   const rows=['2026-01','2026-02','2026-03'].map((month,i)=>(

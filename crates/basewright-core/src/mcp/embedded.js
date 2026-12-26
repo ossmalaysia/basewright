@@ -182,6 +182,10 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
           return dashboardAddress(dashboardHref(board),dashboardQuery(q,board.filters||[]),false)
         }
       }
+      if(page==='dashboard'){
+        const name=args.view||dashboardViews[0]?.name;
+        return name?dashboardHref({name}):'#/Dashboard';
+      }
       if(page==='calendar'&&calendarViews.length){
         const view=calendarViews.find(v=>v.name===(args.view||args.name))||calendarViews[0];
         return calHref(view)+'?at='+encodeURIComponent(args.at||args.from||'');

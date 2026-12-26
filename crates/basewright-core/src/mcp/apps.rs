@@ -102,8 +102,8 @@ fn with_script_hashes(page: &str) -> String {
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        super::tool("open_workspace", "Open the interactive Basewright workspace in the chat, for when the person asks to open, browse or edit something on screen. To answer a question or do a task yourself, use the data tools instead. Use records with entity and optional id or layout, new for an empty form, or calendar with a view name. If a workspace is already open and its app tools are available, prefer navigate, filter, select_record or refresh there. Opening never changes data. The result acknowledges the request only. It cannot tell whether the host displayed the workspace.",
-            json!({"page":{"type":"string","enum":["overview","records","new","calendar","summaries","approvals","notifications","files","downloads"]},
+        super::tool("open_workspace", "Open the interactive Basewright workspace in the chat, for when the person asks to open, browse or edit something on screen. To answer a question or do a task yourself, use the data tools instead. Use records with entity and optional id or layout, or new for an empty form. Use view to name a dashboard or calendar. The first one you can open is the default. If a workspace is already open and its app tools are available, prefer navigate, filter, select_record or refresh there. Opening never changes data. The result acknowledges the request only. It cannot tell whether the host displayed the workspace.",
+            json!({"page":{"type":"string","enum":["overview","records","new","dashboard","calendar","summaries","approvals","notifications","files","downloads"]},
                 "entity":{"type":"string"},"id":{"type":"string"},"view":{"type":"string"},"q":{"type":"string"},"at":{"type":"string","format":"date"},
                 "layout":{"type":"string","enum":["auto","table","cards","board","grid","timeline"]}}), &[], true, false),
         super::tool("workspace_theme", "Remember a chat appearance for the signed-in account.", json!({"theme":{"type":"string","enum":["host","light","dark"]}}), &["theme"],false,false),
@@ -447,6 +447,25 @@ pub(super) fn result(app: &App, actor: &Actor, name: &str, args: &Value, data: V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_and_chat_offer_the_same_pages() {
+        let workspace = tools()
+            .into_iter()
+            .find(|t| t["name"] == "open_workspace")
+            .unwrap();
+        let pages = &workspace["inputSchema"]["properties"]["page"]["enum"];
+        let list = include_str!("chat.js")
+            .split_once("const page = {type:'string',enum:")
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0
+            .replace('\'', "\"");
+        assert_eq!(pages, &serde_json::from_str::<Value>(&list).unwrap());
+        assert!(pages.as_array().unwrap().contains(&json!("dashboard")));
+    }
 
     #[test]
     fn discovery_timings_distinguish_ui_support_and_stale_links_without_logging_input() {
