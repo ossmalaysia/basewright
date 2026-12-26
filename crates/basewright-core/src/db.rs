@@ -449,7 +449,11 @@ impl Db {
     pub fn sort_index_name(&self, ent: &str, field: &str, suffix: &str) -> String {
         let mut name = format!("kx_{ent}_{field}~{suffix}");
         if self.is_postgres() && name.len() > 63 {
-            let hash = field.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+            // With an empty field a long entity name can swallow the suffix.
+            let changed = field.is_empty() && suffix == "changed";
+            let key = if changed { name.as_str() } else { field };
+            let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+            if changed { return format!("kx_{hash:016x}~changed"); }
             name = format!("kx_{ent}_{hash:016x}~{suffix}");
             name.truncate(63);
         }
@@ -457,7 +461,12 @@ impl Db {
     }
 
     pub fn list_indexes(&self, ent: &str, edef: &serde_json::Value) -> Vec<(String, String)> {
-        let mut out = vec![(self.sort_index_name(ent, "", "base"), if self.is_postgres() { "created_at, id" } else { "created_at, updated_at" }.into())];
+        // Keep the base count plan on fresh SQLite databases. On upgrades the
+        // changed index comes last and may serve the count at the same cost.
+        let mut out = vec![
+            (self.sort_index_name(ent, "", "changed"), if self.is_postgres() { "\"updated_at\" COLLATE \"C\" DESC, created_at, id" } else { "updated_at DESC, created_at" }.into()),
+            (self.sort_index_name(ent, "", "base"), if self.is_postgres() { "created_at, id" } else { "created_at, updated_at" }.into()),
+        ];
         // The count index has updated_at between created_at and rowid;
         // it cannot serve the reference tie order without a temporary sort.
         if !self.is_postgres() { out.push((self.sort_index_name(ent, "", "order"), "created_at".into())); }
@@ -506,6 +515,10 @@ mod list_index_names_tests {
     #[test]
     fn long_index_names_fit_postgres() {
         let db = Db::new(Box::new(NamesOnly));
+        let long = "E".repeat(59);
+        let changed = db.sort_index_name(&long, "", "changed");
+        assert!(changed.len() <= 63);
+        assert_ne!(changed, db.sort_index_name(&long, "", "base"));
         let names: Vec<String> = ["a", "d", "k"].iter().map(|s| db.sort_index_name(&"E".repeat(40), &"f".repeat(40), s)).collect();
         assert!(names.iter().all(|n| n.len() <= 63));
         assert_ne!(names[0], names[1]);

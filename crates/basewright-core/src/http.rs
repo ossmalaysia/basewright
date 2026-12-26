@@ -702,6 +702,7 @@ impl Server {
                                     let delta = live::delta(db, since.as_deref())?;
                                     let unread = crate::push::unread_count(db, &actor)?;
                                     let mut data = delta.answer(delta.visible_types(contract, &actor), unread, version, &ui_build(), self.poll_seconds);
+                                    if accept.is_none() { data["stream"] = json!(false); }
                                     let runs = live::agent_runs(db, contract, &actor)?;
                                     if runs.as_array().is_some_and(|runs| !runs.is_empty()) {
                                         data["agent_runs"] = runs;
@@ -858,9 +859,13 @@ impl Server {
                         None => answer,
                     };
                     match answer {
-                        Ok((c, v)) => {
+                        Ok((c, mut v)) => {
+                            let meta = req.method == "GET" && req.path == "/api/v1/meta" && c == 200;
+                            if meta && self.connectors.is_none() {
+                                v["background_jobs"] = json!(false);
+                            }
                             let result = json_out(c, v);
-                            if req.method == "GET" && req.path == "/api/v1/meta" && c == 200 {
+                            if meta {
                                 // Hash the exact representation plus authenticated context: even
                                 // identical metadata must not validate another caller's cache.
                                 let mut hash = Sha256::new();

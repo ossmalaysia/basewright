@@ -181,9 +181,11 @@ Events tables stack into labelled rows on phones and omit empty cells.
 
 ## Live updates
 
-The screen takes a live cursor before its first data load. Visible tabs for the same signed-in person share one event stream using a Web Lock and BroadcastChannel when both are available. The screen checks on returning to view and on push. If streaming is unavailable, it checks every three seconds, or every fifteen seconds after five minutes without input, and retries the stream with jitter. After forty seconds of stream silence it checks the cursor, at most once a minute. If the session ends or a sign-in gate answers, a banner offers **Sign in**.
+The screen takes a live cursor before its first data load. Visible tabs for the same signed-in person share one event stream using a Web Lock and BroadcastChannel when both are available. The screen checks on returning to view and on push. If streaming is unavailable, it checks every three seconds, or every fifteen seconds after five minutes without input, and retries the stream with jitter if the server supports it. With `stream: false` the screen keeps polling and skips stream attempts until a check omits the flag. After forty seconds of stream silence it checks the cursor, at most once a minute. If the session ends or a sign-in gate answers, a banner offers **Sign in**.
 
 The person who runs the server can set `BASEWRIGHT_LIVE_POLL_SECONDS` from 3 to 60. The server then sends `poll_seconds`. Without a stream, the screen checks at that interval. After five idle minutes it waits four times as long, between 15 and 60 seconds. Local timers check for input every three seconds at most. Employee chat and task screens keep the usual pace. With the setting, Overview and Summaries wait five minutes between automatic refreshes. Opening a page or choosing Refresh reads it at once.
+
+Admins’ screens check background jobs at startup, every minute and on returning to view. With `poll_seconds` they check about every five minutes, allowing half a minute for timer drift. With `background_jobs: false` they skip automatic checks. Opening a jobs page reads the status immediately.
 
 A quiet list refresh can reuse the last count for a minute, or five minutes above 2,000 records. If the server leaves out the count, the page asks again when that time runs out. Saving a change clears the remembered counts. Overview follows the same rules.
 

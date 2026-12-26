@@ -83,6 +83,9 @@ fn live_routes_authentication_and_query() {
         let err = json_body(s.handle(&request("GET", &url, &[("Authorization", &key)], Value::Null)), 400);
         assert_eq!(err["error"]["code"], "unknown_filter");
     }
+    assert_eq!(check(&mut s, ("Authorization", &key), None)["stream"], false);
+    let meta = s.handle(&request("GET", "/api/v1/meta", &[("Authorization", &key)], Value::Null));
+    assert_eq!(json_body(meta, 200)["background_jobs"], false);
     let unsupported = s.handle(&request("GET", "/api/v1/live/stream", &[("Authorization", &key)], Value::Null));
     assert_eq!(json_body(unsupported, 501)["error"]["code"], "stream_not_supported");
 }
@@ -110,7 +113,8 @@ fn live_types_and_unread_are_scoped() {
     notify(&s.app.db, "other", "theirs");
     let changed = check(&mut s, limited, Some(&baseline));
     assert_eq!(changed["types"], json!(["Deal"]));
-    assert_eq!(changed.as_object().unwrap().len(), 6);
+    // This in-process server has no event stream, so the answer also includes stream: false.
+    assert_eq!(changed.as_object().unwrap().len(), 7);
     assert_eq!(changed["unread"], 1);
     assert_eq!(json_body(s.handle(&request("GET", "/api/v1/notifications", &[limited], Value::Null)), 200)["unread"], changed["unread"]);
     let ident = json_body(s.handle(&request("GET", "/api/v1/whoami", &[limited], Value::Null)), 200);
@@ -494,6 +498,7 @@ fn live_interval_on_both_routes() {
         let answer = Wire::open(server.addr, "GET", "/api/v1/live", "1.1", &[]).body();
         let event = Wire::open(server.addr, "GET", live::STREAM_PATH, "1.1", &[]).next_live();
         for data in [answer, event] {
+            assert!(data.get("stream").is_none());
             assert_eq!(data.get("poll_seconds").cloned(), seconds.map(|n| json!(n)));
         }
     }

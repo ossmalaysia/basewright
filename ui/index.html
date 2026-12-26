@@ -5644,8 +5644,10 @@ function paintJobs(jobs){
  jobsBanner.hidden=!stalled;
  if(jobsCardView?.card.isConnected&&jobs)jobsCardView.paint(jobs);
 }
+let lastJobsRead=-Infinity;
 function pollJobs(){
  if(!can('owner')){paintJobs(null);return}
+ lastJobsRead=Date.now();
  if(!jobsFetch)jobsFetch=quietGet('/connectors/jobs').then(paintJobs).catch(()=>{}).finally(()=>{jobsFetch=null});
  return jobsFetch;
 }
@@ -8075,7 +8077,11 @@ async function start(){try{const sr=await fetch(A+'/auth/state',{redirect:'manua
 let unread=0;
 function paintCount(){for(const id of['bell','nvn']){const el=document.getElementById(id);if(!el)continue;el.querySelector('.counter')?.set(unread);const label=unread?'Notifications, '+unread+' unread':'Notifications';el.setAttribute('aria-label',label);el.title=id==='bell'&&unread?unread+' unread notifications':label}}
 // mcp-shared:end
-function poll(){if(!meta||meta.setup||document.hidden||locked||liveSignedOut)return;pollJobs();if(screen?.queuedEmail)screen.work.request()}
+function poll(){
+ if(!meta||meta.setup||document.hidden||locked||liveSignedOut)return;
+ if(meta.background_jobs!==false&&(!livePollSeconds||Date.now()-lastJobsRead>=270000))pollJobs();
+ if(screen?.queuedEmail)screen.work.request();
+}
 setInterval(poll,60000);document.addEventListener('visibilitychange',poll);
 document.getElementById('bell').onclick=()=>go('#/Notifications');document.getElementById('find').onclick=()=>palette();
 // a link inside the app: '#/Entity/id' opens that record
@@ -8179,6 +8185,7 @@ const liveQuery=cursor=>cursor?'?since='+encodeURIComponent(cursor):'';
 
 function liveConnection({person,locks,channel,Source,get,answer,signedOut,idle,busy=()=>false}){
  let session,last,revoked=false;
+ const canStream=()=>Source&&last&&last.stream!==false;
  const send=(s,m)=>s.channel?.postMessage({...m,person});
  const accept=(s,w,share)=>{
   if(session!==s)return;
@@ -8204,17 +8211,23 @@ function liveConnection({person,locks,channel,Source,get,answer,signedOut,idle,b
    try{
     const w=await get(liveQuery(prev?.cursor),s.abort.signal);
     if(session!==s)return;
+    const couldStream=canStream();
     if(last!==prev){
      // An event overtook the JSON read. Keep its cursor and facts, and replay any missing hints.
      const types=w.types.filter(t=>!seen.types.has(t)),reset=w.reset&&!seen.reset;
-     if(types.length||reset){
+     if(types.length||reset||w.stream===false){
       if(s.open){closeStream(s);fallback(s);retry(s)}
-      accept(s,reset?w:{...last,types,reset:false},true);
+      accept(s,reset?w:{...last,stream:w.stream,types,reset:false},true);
      }
-     return;
+    }else{
+     if(verify&&s.open&&liveChanged(prev,w)){closeStream(s);fallback(s);retry(s)}
+     accept(s,w,true);
     }
-    if(verify&&s.open&&liveChanged(prev,w)){closeStream(s);fallback(s);retry(s)}
-    accept(s,w,true);
+    if(w.stream===false){
+     closeStream(s);clearTimeout(s.retry);s.retry=null;fallback(s);
+    }else if(!couldStream&&s.leader&&canStream()){
+     clearTimeout(s.poll);s.poll=null;open(s);
+    }
    }catch(e){if(e.signIn)revoke(s,true)}
    finally{
     s.check=null;s.duringCheck=null;
@@ -8244,7 +8257,7 @@ function liveConnection({person,locks,channel,Source,get,answer,signedOut,idle,b
   },s.pollDelay);
  }
  function retry(s){
-  if(session!==s||!Source||s.retry||s.source)return;
+  if(session!==s||!canStream()||s.retry||s.source)return;
   s.retry=setTimeout(()=>{s.retry=null;open(s)},liveDelay(s.attempt++));
  }
  function failed(s){
@@ -8260,7 +8273,7 @@ function liveConnection({person,locks,channel,Source,get,answer,signedOut,idle,b
   },s.open?Math.max(0,s.heard+40000-Date.now(),s.checked+60000-Date.now()):15000);
  }
  function open(s){
-  if(session!==s||!s.leader||!Source)return;
+  if(session!==s||!s.leader||!canStream()||s.source)return;
   let stream;
   try{stream=new Source('/api/v1/live/stream'+liveQuery(last?.cursor))}catch(e){failed(s);return}
   s.source=stream;watch(s);
@@ -8277,7 +8290,7 @@ function liveConnection({person,locks,channel,Source,get,answer,signedOut,idle,b
  function lead(s){
   if(session!==s)return;
   s.leader=true;
-  if(Source)open(s);else fallback(s);
+  if(canStream())open(s);else fallback(s);
  }
  function compete(s){
   if(session!==s)return;
@@ -8300,7 +8313,7 @@ function liveConnection({person,locks,channel,Source,get,answer,signedOut,idle,b
    // A tab that missed a broadcast (for example while hidden) checks from its own cursor.
    if(!last||last.cursor!==m.since){
     if(last?.cursor!==m.answer.cursor)check(s);
-    else if(liveFacts(last,m.answer))accept(s,{...m.answer,reset:false,types:[]},false);
+    else if(last.stream!==m.answer.stream||liveFacts(last,m.answer))accept(s,{...m.answer,reset:false,types:[]},false);
     return;
    }
    accept(s,m.answer,false);

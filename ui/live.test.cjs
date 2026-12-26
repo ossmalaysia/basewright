@@ -88,7 +88,7 @@ function transport(h){
 }
 const delta=(cursor,props={})=>({cursor,reset:false,types:[],unread:0,contract_version:1,build:'screen',...props});
 
-function appHarness(record={id:'mail-1',stage:'SENDING',version:1}){
+function appHarness(record={id:'mail-1',stage:'SENDING',version:1},jitter=()=>0){
   const {$,main,document}=recordDom();
   const banners=new Map(),overlays=[],reads=[],reopens=[];
   let workerUpdates=0,heldRead;
@@ -102,7 +102,7 @@ function appHarness(record={id:'mail-1',stage:'SENDING',version:1}){
     else banners.set(id,{...opts,el:{querySelector:()=>({textContent:opts.text}),closest:()=>null}});
   };
   const h=harness({
-    document,main,overlays,window:{scrollX:0,scrollY:0,getSelection:()=>''},location:{hash:'#/Mail/mail-1'},
+    jitter,document,main,overlays,window:{scrollX:0,scrollY:0,getSelection:()=>''},location:{hash:'#/Mail/mail-1'},
     navigator:{serviceWorker:{async getRegistration(){return {async update(){workerUpdates++}}}}},
     meta:{entities:{Mail:{sends:true,send:{on:'approve'},fields:{subject:{type:'text',title:'Subject'}},
       lifecycle:{field:'stage',transitions:[{name:'approve',to:'SENDING'}]}}}},
@@ -113,17 +113,19 @@ function appHarness(record={id:'mail-1',stage:'SENDING',version:1}){
     async api(){return {...record}},
     async quietGet(url){reads.push(url);await heldRead;return {...record}},
     trackReopen:(...args)=>reopens.push(args),
-    paintCount(){},pollJobs(){},seedInbox(){},liveDay(){},updateBanner:()=>({text:'Update available'}),
+    paintCount(){},seedInbox(){},liveDay(){},updateBanner:()=>({text:'Update available'}),
     inboxRefresh:{request(){},wake(){}},
   });
   h.run([
     'let screen, ftimer, dayTimer, unread=0, locked=false, liveSignedOut=false, dirty=false, uiId=0;',
     'const live={pause(){},resume(){}}; const liveVisible=()=>!document.hidden;',
-    'function setInterval(fn,ms){const tick=()=>{fn();setTimeout(tick,ms)};setTimeout(tick,ms)}',
+    'function setInterval(fn,ms){const tick=()=>{fn();setTimeout(tick,ms+jitter())};setTimeout(tick,ms+jitter())}',
     section('function recordPath(', 'function crumbs('),
     section('function queuedEmailNotice(', 'function sameFormValue('),
     recordSource,
     'ui.appBanner=paintBanner;',
+    section('let lastJobsRead=', 'function backgroundJobsCard('),
+    'let jobsFetch; function paintJobs(){}',
     section('function poll(){', "document.getElementById('bell').onclick"),
     section('function liveScreen(', 'function liveInteraction('),
     section('function keepView(', 'function liveDay('),
@@ -277,6 +279,7 @@ test('the localized decision keeps the original record label and transition ID',
 
 test('the minute check reopens a queued email in place when its stage changes',async()=>{
   const h=appHarness();
+  h.run('meta.background_jobs=false;livePollSeconds=15');
   await h.open();
   h.main.scrollTop=120;
   h.setRecord({stage:'SENT'});
@@ -752,4 +755,109 @@ test('overview remembers separate counts and its Refresh button counts immediate
   const before=paints;
   await refresh();
   assert.equal(paints,before);
+});
+
+test('a failed first check waits for a stream decision, then polling can restore streaming',async()=>{
+  for(const seconds of [undefined,15]){
+    const h=harness(),{client,streams}=transport(h),a=client();
+    a.responses.push(new Error('offline'),delta('two',{stream:false,poll_seconds:seconds}),delta('three'));
+    await a.conn.resume();
+    await h.advance(3000);
+    assert.equal(a.checks.length,2);
+    assert.equal(streams.length,0);
+    await h.advance((seconds||3)*1000);
+    assert.equal(streams.length,1);
+    assert.match(streams[0].url,/since=three$/);
+  }
+});
+
+test('an error followed by stream false cancels retries and keeps checking',async()=>{
+  const h=harness(),{client,streams}=transport(h),a=client();
+  await a.conn.resume();
+  assert.equal(streams.length,1);
+  streams[0].onopen();
+  for(let i=0;i<6;i++)a.responses.push(delta(String(i),{stream:false}));
+  streams[0].onerror();await flush();
+  await h.advance(15000);
+  assert.equal(streams[0].closed,true);
+  assert.equal(streams.length,1);
+  assert.equal(a.checks.length,7);
+});
+
+test('only the new leader opens a stream when support returns',async()=>{
+  const h=harness(),{client,streams}=transport(h),a=client(),b=client();
+  for(const tab of [a,b]){
+    tab.responses.push(delta('one',{stream:false}));
+    await tab.conn.resume();
+  }
+  await flush();
+  assert.equal(streams.length,0);
+  a.conn.pause();await flush();
+  assert.equal(streams.length,0);
+  await h.advance(3000);
+  assert.equal(streams.length,1);
+});
+
+test('an overtaken check can withdraw streaming without any new hints',async()=>{
+  const h=harness(),{client,streams}=transport(h),a=client({locks:undefined});
+  await a.conn.resume();
+  streams[0].onopen();
+  a.responses.push(delta('one',{stream:false}));
+  a.conn.checkNow();
+  streams[0].emit('live',delta('two'));
+  await flush();
+  assert.equal(streams[0].closed,true);
+  a.conn.pause();
+  a.responses.push(new Error('offline'));
+  await a.conn.resume();
+  assert.equal(streams.length,1);
+});
+
+test('returning to a known stream survives a failed resume check',async()=>{
+  const h=harness(),{client,streams}=transport(h),a=client();
+  a.responses.push(delta('known',{poll_seconds:60}),new Error('offline'));
+  await a.conn.resume();
+  a.conn.pause();await flush();
+  await a.conn.resume();await flush();
+  assert.equal(streams.length,2);
+  assert.match(streams[1].url,/since=known$/);
+});
+
+test('a successful check after a stream error still waits for the retry',async()=>{
+  const h=harness(),{client,streams}=transport(h),a=client();
+  await a.conn.resume();
+  streams[0].onerror();await flush();
+  assert.equal(a.checks.length,2);
+  await h.advance(1999);assert.equal(streams.length,1);
+  await h.advance(1);assert.equal(streams.length,2);
+});
+
+test('jobs reads stay on pace across 600 uneven minute ticks',async()=>{
+  for(const seconds of [undefined,15]){
+    let tick=0;
+    const jitter=()=>++tick%2?-4:6;
+    const h=appHarness(undefined,jitter);
+    await h.advance(12345);
+    h.run("can=()=>true;livePollSeconds="+seconds+";poll()");
+    await flush();
+    const count=()=>h.reads.filter(path=>path==='/connectors/jobs').length;
+    assert.equal(count(),1);
+    for(let i=1;i<=600;i++){
+      await h.advance(i===1?60000-12345-4:60000+(i%2?-4:6));
+      assert.equal(count(),1+Math.floor(i/(seconds?5:1)),'tick '+i);
+    }
+    h.run('poll()');await flush();
+    assert.equal(count(),seconds?121:602);
+  }
+});
+
+test('automatic jobs reads skip a missing host while explicit reads stay immediate',async()=>{
+  for(const seconds of [undefined,15]){
+    const h=appHarness();
+    h.run("can=()=>true;meta.background_jobs=false;livePollSeconds="+seconds+";poll()");
+    await h.advance(300000);
+    assert.deepEqual(h.reads,[]);
+    h.run('pollJobs()');await flush();
+    assert.deepEqual(h.reads,['/connectors/jobs']);
+  }
 });

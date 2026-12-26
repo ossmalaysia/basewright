@@ -413,6 +413,9 @@ fn background_jobs_status_and_restart_require_admin_in_rest_and_mcp() {
             headers: vec![("Authorization".into(), format!("Bearer {token}"))],
             peer_loopback: true, peer_ip: Some("127.0.0.1".into()),
         });
+        let meta = request("GET", "/api/v1/meta");
+        assert_eq!(meta.status, 200);
+        assert!(serde_json::from_slice::<Value>(&meta.body).unwrap().get("background_jobs").is_none());
         let status = request("GET", "/api/v1/connectors");
         assert_eq!(status.status, if scope == Scope::Use { 403 } else { 200 });
         let body: Value = serde_json::from_slice(&status.body).unwrap();

@@ -308,7 +308,7 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
             "parameters": [since.clone()], "responses": {"200": ok_json(json!({"type": "object",
                 "required": ["cursor", "reset", "types", "unread", "contract_version", "build"], "properties": {
                     "cursor": {"type": "string"}, "reset": {"type": "boolean"}, "types": {"type": "array", "items": {"type": "string"}},
-                    "unread": {"type": "integer"}, "contract_version": {"type": "integer"}, "build": {"type": "string"}}})),
+                    "stream": {"const": false}, "unread": {"type": "integer"}, "contract_version": {"type": "integer"}, "build": {"type": "string"}}})),
                 "400": err.clone(), "401": err.clone()}}
     }));
     paths.insert("/api/v1/live/stream".into(), json!({
