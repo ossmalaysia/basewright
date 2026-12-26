@@ -368,6 +368,24 @@ fn ui_record_preserves_read_layout_and_contract_sections() {
 }
 
 #[test]
+fn ui_phones_keep_errors_titles_and_the_closed_menu_clear() {
+    // an error or focused field stops above the save bar, whose height is measured, and so do toasts
+    assert!(UI.contains("setProperty('--save-bar-h',el.offsetHeight+'px')"));
+    assert!(UI.contains("#main:has(.save-bar:not([hidden])){scroll-padding-bottom:calc(var(--save-bar-h)"));
+    assert!(UI.contains(".page:has(.save-bar:not([hidden])){padding-bottom:calc(var(--save-bar-h)"));
+    assert!(UI.contains("body:has(.save-bar:not([hidden])) .toast-stack{bottom:calc(var(--save-bar-h)"));
+    // the page title never breaks inside a word to make room for its controls
+    let title = UI.split_once(".page-header-row h2{").unwrap().1.split_once('}').unwrap().0;
+    assert!(title.contains("overflow-wrap:break-word") && !title.contains("anywhere"));
+    assert!(UI.contains(".page-header:not(.record-header)>.page-header-row:has(>.page-header-title+*+*)>.page-header-title{flex-basis:100%}"));
+    // a record's name may be one long word (an email address): it still wraps inside the page
+    assert!(UI.contains("form.page .page-header-title{overflow-wrap:anywhere}"));
+    // the closed drawer is hidden, so its shadow does not darken the edge of the page
+    assert!(UI.contains("transform:translateX(-100%);visibility:hidden;"));
+    assert!(UI.contains("body.open #side{transform:none;visibility:visible}"));
+}
+
+#[test]
 fn ui_record_inputs_and_lines_use_components() {
     let fields = UI.split_once("function fieldInput(").unwrap().1
         .split_once("// What the form sends").unwrap().0;
