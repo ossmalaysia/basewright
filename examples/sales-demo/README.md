@@ -77,7 +77,7 @@ fresh setup code, then repeat the backend deploy and setup steps.
 
 ## Deploy the pages
 
-Return to `examples/sales-demo`. Replace `set-after-backend-setup` in
+Return to `examples/sales-demo`. Replace the value of `BASEWRIGHT_CLIENT_ID` in
 `wrangler.jsonc` with the client id. The OpenNext adapter deploys the pages
 to `demo.basewright.app`.
 
