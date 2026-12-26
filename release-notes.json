@@ -1,7 +1,7 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "next": {
-    "summary": "Charts and dashboards, sign-in from a site you trust, and contract mistakes caught before approval.",
+    "summary": "Merged and tested; included in the next release.",
     "changes": [
       "**The HR, accounting, distribution and warehouse templates work on Cloudflare.** Steps that change several records together, such as posting an invoice, confirming a pick, merging duplicates or suspending a leaver's account, used to be refused there. They now run, and a step that fails keeps nothing.",
       "On Cloudflare, exports set to `execution: background` download straight away. They used to be missing from the list.",
