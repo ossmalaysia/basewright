@@ -557,6 +557,26 @@ pub fn setup_code() -> String {
     format!("{}-{}-{}-{}", &h[..4], &h[4..8], &h[8..12], &h[12..])
 }
 
+pub struct SetupCode {
+    pub code: String,
+    pub store: bool,
+    pub line: Option<String>,
+}
+
+pub fn choose_setup_code(supplied: Option<&str>, stored: Option<String>, generated: String, has_admin: bool) -> SetupCode {
+    if let Some(code) = supplied.filter(|s| !s.trim().is_empty()) {
+        return SetupCode {
+            code: normalize_setup_code(code),
+            store: false,
+            line: (!has_admin).then(|| "basewright: no admin account yet. Use the setup code set as BASEWRIGHT_SETUP_CODE.".to_string()),
+        };
+    }
+    let store = stored.is_none();
+    let code = stored.unwrap_or(generated);
+    let line = (!has_admin).then(|| format!("basewright: no admin account yet. Setup code: {}", code));
+    SetupCode { code, store, line }
+}
+
 /// The name wrong setup codes are counted under in the sign-in brake: one no
 /// account can have, as names never hold a control character.
 const SETUP_BRAKE: &str = "\u{1}setup";
@@ -590,7 +610,50 @@ fn trim_secret(code: &str) -> &str {
 
 #[cfg(test)]
 mod setup_code_tests {
-    use super::{check_setup_code, normalize_setup_code, setup_code, Throttle};
+    use super::{check_setup_code, choose_setup_code, normalize_setup_code, setup_code, Throttle};
+
+    #[test]
+    fn generated_setup_code_is_stored_and_logged() {
+        let choice = choose_setup_code(None, None, "NEW".into(), false);
+        assert_eq!(choice.code, "NEW");
+        assert!(choice.store);
+        assert_eq!(choice.line.as_deref(), Some("basewright: no admin account yet. Setup code: NEW"));
+    }
+
+    #[test]
+    fn stored_setup_code_is_reused_and_logged() {
+        let choice = choose_setup_code(None, Some("OLD".into()), "NEW".into(), false);
+        assert_eq!(choice.code, "OLD");
+        assert!(!choice.store);
+        assert_eq!(choice.line.as_deref(), Some("basewright: no admin account yet. Setup code: OLD"));
+    }
+
+    #[test]
+    fn supplied_setup_code_wins_and_stays_private_with_or_without_a_stored_code() {
+        for stored in [None, Some("OLD".into())] {
+            let choice = choose_setup_code(Some("my-secret"), stored, "NEW".into(), false);
+            assert_eq!(choice.code, "MY-SECRET");
+            assert!(!choice.store);
+            let line = choice.line.unwrap();
+            assert!(!line.to_uppercase().contains("MY-SECRET"));
+            assert_eq!(line, "basewright: no admin account yet. Use the setup code set as BASEWRIGHT_SETUP_CODE.");
+        }
+    }
+
+    #[test]
+    fn blank_setup_code_counts_as_absent() {
+        let choice = choose_setup_code(Some("   "), None, "NEW".into(), false);
+        assert_eq!(choice.code, "NEW");
+        assert!(choice.store);
+        assert_eq!(choice.line.as_deref(), Some("basewright: no admin account yet. Setup code: NEW"));
+    }
+
+    #[test]
+    fn existing_admin_suppresses_setup_line() {
+        for supplied in [None, Some("my-secret")] {
+            assert!(choose_setup_code(supplied, None, "NEW".into(), true).line.is_none());
+        }
+    }
 
     #[test]
     fn setup_code_has_64_bits_and_wrong_codes_hit_the_brake() {

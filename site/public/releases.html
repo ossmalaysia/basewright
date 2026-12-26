@@ -93,6 +93,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
       <h2>Next release <span class="tag">Not released yet</span></h2>
       <p class="summary">Catch contract mistakes before approval.</p>
       <ul>
+        <li>Basewright never logs a setup code you supply through <code>BASEWRIGHT_SETUP_CODE</code>.</li>
         <li>Set <code>BASEWRIGHT_LOCATION_HINT</code> before the first request to suggest where Cloudflare creates a new workspace database.</li>
         <li>Before an upgrade, the Cloudflare Worker saves an exact database recovery point when available. You can use it for 30 days.</li>
         <li>Admins can check how many records and files an app holds. The person running the app can limit new records and uploads. At the limit, people can still open, edit, delete and export existing records.</li>

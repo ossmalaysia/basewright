@@ -253,20 +253,16 @@ impl Workspace {
         // The first admin must present a setup code, because a Worker is public
         // from the moment it is deployed. Set it yourself as the secret
         // BASEWRIGHT_SETUP_CODE, or read the generated one from the Worker's logs.
-        // It is kept in the database so it survives this object being restarted.
-        let fixed = basewright_core::env::get_with("BASEWRIGHT_SETUP_CODE", |name| self.env.secret(name).ok()).map(|s| s.to_string()).filter(|s| !s.trim().is_empty());
+        // Only generated codes are kept in the database across restarts.
+        let supplied = basewright_core::env::get_with("BASEWRIGHT_SETUP_CODE", |name| self.env.secret(name).ok()).map(|s| s.to_string());
         let stored = server.app.db.query_row("SELECT value FROM _worker_meta WHERE key = 'setup_code'", params![], |r| r.get::<_, String>(0)).ok();
-        server.setup_code = match (fixed, stored) {
-            (Some(code), _) => users::normalize_setup_code(&code),
-            (None, Some(code)) => code,
-            (None, None) => {
-                let code = server.setup_code.clone();
-                let _ = server.app.db.execute("INSERT INTO _worker_meta (key, value) VALUES ('setup_code', ?1)", params![code]);
-                code
-            }
-        };
-        if users::count(&server.app.db) == 0 {
-            console_log!("basewright: no admin account yet. Setup code: {}", server.setup_code);
+        let choice = users::choose_setup_code(supplied.as_deref(), stored, server.setup_code, users::count(&server.app.db) > 0);
+        server.setup_code = choice.code;
+        if choice.store {
+            let _ = server.app.db.execute("INSERT INTO _worker_meta (key, value) VALUES ('setup_code', ?1)", params![server.setup_code]);
+        }
+        if let Some(line) = choice.line {
+            console_log!("{}", line);
         }
         Ok(server)
     }

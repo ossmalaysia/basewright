@@ -74,7 +74,7 @@ retain the existing `FILES` bucket binding so the workspace and attachments
 remain accessible.
 
 If you do not set `BASEWRIGHT_SETUP_CODE`, Basewright generates a code and writes it
-to the Worker's log (`npx wrangler tail`).
+to the Worker's log (`npx wrangler tail`). Basewright never logs a code you supply.
 
 ## Where the database is created
 
@@ -139,7 +139,7 @@ npx wrangler dev
 ```
 
 This runs the Worker in Cloudflare's own runtime on your machine, with a local
-Durable Object database under `.wrangler/`. The setup code appears in the
+Durable Object database under `.wrangler/`. A generated setup code appears in the
 terminal.
 
 ## Attachments

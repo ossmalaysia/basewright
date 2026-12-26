@@ -30,5 +30,5 @@ new_sqlite_classes = ["Workspace"]
 # binding = "FILES"
 # bucket_name = "keelson-files"
 
-# Set the code needed to create the first admin (otherwise read it from the logs):
+# Only generated setup codes appear in the logs. To set your own for the first admin:
 #   npx wrangler secret put BASEWRIGHT_SETUP_CODE
