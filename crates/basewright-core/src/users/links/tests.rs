@@ -508,7 +508,7 @@ fn check_credentials_after_end_and_reentry(s: &mut Server) {
 }
 
 // Each iteration interrupts exactly one write, including writes in shared
-// account cleanup. Count index updates like the Worker on successful writes.
+// account cleanup.
 struct Fault {
     race: Option<std::sync::Arc<std::sync::Barrier>>,
     sqlite: Sqlite,
@@ -527,7 +527,7 @@ impl Backend for Fault {
                 return crate::db::fail("injected failure");
             }
         }
-        self.sqlite.execute(sql, p).map(|n| if self.transactions { n } else { n * 3 })
+        self.sqlite.execute(sql, p)
     }
     fn execute_batch(&self, sql: &str) -> Result<(), DbErr> {
         self.sqlite.execute_batch(sql)

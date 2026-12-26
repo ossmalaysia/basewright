@@ -505,8 +505,7 @@ fn insert_session(db: &Connection, user: &str) -> Result<String, String> {
     let token = random_hex(32)?;
     let inserted = db.execute(&format!("INSERT INTO _sessions (hash, \"user\", expires) SELECT ?1, name, ?3 FROM _users WHERE name = ?2 AND {AVAILABLE}"),
         params![hex(&Sha256::digest(token.as_bytes())), user, epoch() + SESSION_TTL]).map_err(|e| e.to_string())?;
-    // A unique account can yield at most one session. Durable Object SQLite
-    // also counts index writes, so only zero means the account was unavailable.
+    // A unique account can yield at most one session.
     if inserted == 0 { return Err("account is unavailable".into()); }
     Ok(token)
 }

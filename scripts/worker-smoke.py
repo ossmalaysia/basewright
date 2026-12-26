@@ -5,6 +5,8 @@ Usage: python3 scripts/worker-smoke.py http://127.0.0.1:8787 <SETUP-CODE>
 The workspace must be new: no admin account and no contract yet."""
 from basewright_env import basewright_env, check_links
 import base64, hashlib, json, os, sys, time, urllib.parse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 from http.client import HTTPConnection, HTTPSConnection
 
 BASE = sys.argv[1].rstrip("/")
@@ -197,4 +199,115 @@ c, r = http("POST", "/api/v1/versions/2/rollback", {}); c, r = http("GET", "/api
 c, r = http("GET", "/api/v1/audit"); acts = [(a["actor"], a["surface"]) for a in r["items"]]
 check("audit names the person and the surface", ("sam", "mcp") in acts or ("sam", "ui") in acts and ("jazz", "ui") in acts)
 check("audit is newest first", r["items"][0]["at"] >= r["items"][-1]["at"])
+
+def check_automations(receiver, posts):
+    contract = NEW + """  Batch:
+    fields:
+      label: { type: text, required: true }
+      owner: { type: user, default: current_user }
+    access:
+      - { roles: [manager], allow: [all] }
+  BatchItem:
+    fields:
+      batch: { type: ref, entity: Batch, required: true }
+      label: { type: text, required: true }
+    access:
+      - { roles: [manager], allow: [all] }
+webhooks:
+  receipt: { url: "http://127.0.0.1:PORT/hook" }
+automations:
+  revisit:
+    run_as: manager
+    when: { entity: Company, created: true }
+    do:
+      - create: { entity: BatchItem, data: { batch: "'missing'", label: "'invalid'" } }
+  announce:
+    run_as: manager
+    when: { entity: Batch, created: true }
+    do:
+      - webhook: { to: receipt, fields: [label] }
+      - notify: { to: owner, title: "Batch ready" }
+      - create: { entity: BatchItem, data: { batch: "id", label: "'first'" } }
+  revise:
+    run_as: manager
+    when: { entity: Batch, changed: [label] }
+    do:
+      - if: "false"
+        update: { set: { label: "'unexpected'" } }
+      - for_each:
+          entity: BatchItem
+          via: batch
+          do:
+            - update: { set: { label: "label + '!'" } }
+""".replace(":PORT/", f":{receiver.server_port}/")
+    c, change = http("POST", "/api/v1/changes", {"contract": contract, "summary": "Batch notices"})
+    assert c == 201, change
+    c, result = http("POST", f"/api/v1/changes/{change['id']}/approve", {})
+    assert c == 200, result
+
+    def wait_for_run(name):
+        for _ in range(100):
+            c, runs = http("GET", "/api/v1/automations/runs?automation=" + name)
+            assert c == 200, runs
+            if runs["items"] and runs["items"][0]["status"] in ("done", "failed"):
+                break
+            time.sleep(.1)
+        return runs["items"]
+
+    existing = "/api/v1/automations/revisit/existing"
+    c, first = http("POST", existing, {})
+    c2, again = http("POST", existing, {})
+    check("one existing record queued once", c == c2 == 200 and first["seen"] == first["queued"] == 1
+          and again["queued"] == 0, (first, again))
+    failed = wait_for_run("revisit")
+    c, alerts = http("GET", "/api/v1/notifications")
+    check("invalid reference fails once and alerts the admin", c == 200 and len(failed) == 1
+          and failed[0]["status"] == "failed" and failed[0]["attempts"] == 1
+          and sum(n["id"].startswith("automation-failed-" + failed[0]["id"] + "-") for n in alerts["items"]) == 1, failed)
+    c, batch = http("POST", "/api/v1/records/Batch", {"label": "ready"})
+    assert c == 201, batch
+    runs = wait_for_run("announce")
+    for _ in range(50):
+        c, deliveries = http("GET", "/api/v1/webhooks/deliveries")
+        assert c == 200, deliveries
+        if deliveries["items"] and deliveries["items"][0]["status"] == "sent":
+            break
+        time.sleep(.1)
+    check("one webhook received and marked sent on the first attempt",
+          len(posts) == deliveries["total"] == 1 and posts[0]["id"] == batch["id"] and
+          posts[0]["data"] == {"label": "ready"} and deliveries["items"][0]["record_id"] == batch["id"]
+          and deliveries["items"][0]["status"] == "sent" and deliveries["items"][0]["attempts"] == 1, deliveries)
+    c, notices = http("GET", "/api/v1/notifications")
+    check("notification step recorded once", c == 200 and len(runs) == 1 and runs[0]["step"] >= 2 and
+          sum(n["title"] == "Batch ready" for n in notices["items"]) == 1, runs)
+    c, items = http("GET", "/api/v1/records/BatchItem")
+    check("one record created and run completed without retry", c == 200 and len(items["items"]) == 1
+          and runs[0]["status"] == "done" and runs[0]["attempts"] == 0 and runs[0]["step"] == 3, runs)
+    c, result = http("PATCH", "/api/v1/records/Batch/" + batch["id"], {"label": "changed"})
+    assert c == 200, result
+    runs = wait_for_run("revise")
+    check("false condition advances past the skipped step", len(runs) == 1 and runs[0]["step"] >= 1 and runs[0]["attempts"] == 0 and
+          http("GET", "/api/v1/records/Batch/" + batch["id"])[1]["label"] == "changed", runs)
+    c, items = http("GET", "/api/v1/records/BatchItem")
+    check("linked record updated once and loop completed", c == 200 and [i["label"] for i in items["items"]] == ["first!"]
+          and runs[0]["status"] == "done" and runs[0]["attempts"] == 0 and runs[0]["step"] == 2
+          and runs[0]["children"]["done"] == 1, runs)
+
+if u.hostname in ("localhost", "127.0.0.1", "::1"):
+    posts = []
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self):
+            posts.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(204)
+            self.end_headers()
+
+    with HTTPServer(("127.0.0.1", 0), Receiver) as receiver:
+        thread = Thread(target=receiver.serve_forever, daemon=True)
+        thread.start()
+        try:
+            check_automations(receiver, posts)
+        finally:
+            receiver.shutdown()
+            thread.join()
+
 print(f"\nall {passed} checks passed against {BASE}")
