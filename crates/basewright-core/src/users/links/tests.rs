@@ -210,6 +210,44 @@ fn upload_links_follow_the_account() {
     assert_eq!(store.0.get(), 3);
 }
 
+fn link_addresses(address: &str) -> Result<Option<Settings>, &'static str> {
+    Settings::load(|k| Some(if k.ends_with("KEY") { KEY } else { address }.to_owned()))
+}
+
+#[test]
+fn sign_in_addresses_allow_http_on_loopback() {
+    for host in [
+        "localhost",
+        "LOCALHOST",
+        "app.localhost",
+        "App.LocalHost:8790",
+        "a.b.localhost",
+        "127.0.0.1",
+        "127.1.2.3",
+        "[::1]",
+    ] {
+        assert!(link_addresses(&format!("http://{host}")).unwrap().unwrap().home.is_some(), "{host}");
+    }
+    for host in [
+        "localhost.example.com",
+        "xlocalhost",
+        "app.localhost.example.com",
+        "app-localhost",
+        "localhost.",
+        "app.localhost.",
+        ".localhost",
+        "a..localhost",
+        "10.0.0.1",
+        "0.0.0.0",
+        "example.com",
+    ] {
+        assert!(link_addresses(&format!("http://{host}")).is_err(), "{host}");
+        if !matches!(host, ".localhost" | "a..localhost") {
+            assert!(link_addresses(&format!("https://{host}")).unwrap().unwrap().home.is_some(), "{host}");
+        }
+    }
+}
+
 #[test]
 fn settings_and_contracts() {
     assert!(Settings::load(|_| None).unwrap().is_none());
@@ -911,7 +949,11 @@ fn start_renews_the_browser_cookie_and_replaces_reserved_parameters() {
     for bad in [format!("{cookie}; {cookie}"), format!("{cookie}0"), format!("basewright-link={value}")] {
         assert_ne!(header(&start(&mut s, &bad, "/"), "Set-Cookie"), set);
     }
-    s.links.as_mut().unwrap().origin = "http://localhost:8080".into();
+    s.links = link_addresses("https://app.localhost").unwrap();
+    let secure = start(&mut s, "", "/");
+    assert!(header(&secure, "Set-Cookie").starts_with("__Host-basewright-link="));
+    assert!(header(&secure, "Set-Cookie").contains("Secure"));
+    s.links = link_addresses("http://app.localhost:8790").unwrap();
     let local = start(&mut s, "", "/");
     assert!(header(&local, "Set-Cookie").starts_with("basewright-link="));
     assert!(!header(&local, "Set-Cookie").contains("Secure"));
