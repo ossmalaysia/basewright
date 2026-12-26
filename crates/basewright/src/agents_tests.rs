@@ -3005,6 +3005,33 @@ fn employee_needs_you_includes_job_and_chat_drafts_and_respects_record_and_chat_
 }
 
 #[test]
+fn employee_draft_return_guard_reads_input_and_linked_record() {
+    crate::send_tests::register();
+    let contract = include_str!("send_contract.yaml")
+        .replace("values: [Draft, Sending, Sent, Failed, Unknown]", "values: [Draft, Submitted, Sending, Sent, Failed, Unknown]")
+        .replace("lock_states: [Sending, Unknown]", "lock_states: [Submitted, Sending, Unknown]")
+        .replace("      draft: { type: text }", "      draft: { type: text }\n      note: { type: text }\n      review: { type: ref, entity: Issued }")
+        .replace("        - { name: send, from: [Draft, Failed]", "        - { name: submit, from: [Draft], to: Submitted }\n        - { name: return, from: [Submitted], to: Draft, inputs: [note], guard: \"review.detail == 'public' && note != ''\", approval: true }\n        - { name: send, from: [Submitted, Failed], approval: true");
+    let mut r = rig_with(&contract);
+    hire(&mut r, "api", json!({}));
+    let manager = who("alex", &["clerk"]);
+    let review = ok(&mut r, &root(), "POST", "records/Issued", json!({"detail":"public"}));
+    let chat = ok(&mut r, &manager, "POST", CHAT, json!({"message":"Draft an email"}));
+    let run = chat["conversation"].as_str().unwrap();
+    work(&mut r, run, vec![calls("create_record", json!({"entity":"OutgoingMail","data":{
+        "mailbox":"sender@example.test","extra_to":"support@example.test","subject":"Review","draft":"Hello","review":review["id"]
+    }}))]);
+    let rows = ok(&mut r, &root(), "GET", "records/OutgoingMail", Value::Null);
+    let id = rows["items"][0]["id"].as_str().unwrap();
+    submit_email_draft(&mut r, run, id);
+    let page = ok(&mut r, &manager, "GET", EMPLOYEE_PATH, Value::Null);
+    let card = &page["drafts"][0];
+    assert_eq!(card["id"], id);
+    assert_eq!(card["decisions"][0]["kind"], "send_back");
+    assert_eq!(card["decisions"][0]["needs_input"], true);
+}
+
+#[test]
 fn employee_email_refuses_an_unknown_connector() {
     let mut r = mailbox_rig();
     configure_mailboxes(&r);
