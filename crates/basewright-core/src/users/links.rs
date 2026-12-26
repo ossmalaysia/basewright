@@ -42,7 +42,9 @@ impl Settings {
             let raw = get(name).ok_or(error)?;
             let u = url::Url::parse(&raw).map_err(|_| error)?;
             let local = match u.host() {
-                Some(url::Host::Domain("localhost")) => true,
+                Some(url::Host::Domain(host)) => {
+                    host == "localhost" || (host.ends_with(".localhost") && host.split('.').all(|label| !label.is_empty()))
+                }
                 Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
                 Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
                 _ => false,

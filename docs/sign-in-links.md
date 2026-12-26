@@ -16,7 +16,7 @@ Set these on the server or as Worker bindings. Use a secret for the key.
 | BASEWRIGHT_LINK_TITLE | Optional label after “Continue with”. Defaults to the host of the link URL |
 | BASEWRIGHT_PUBLIC_URL | The public origin of this app, for example `https://app.example.com` |
 
-Use HTTPS. HTTP is accepted only on loopback. Set the public origin explicitly, without a path, query or fragment. An incoming Host header is chosen by the caller. Links are off unless all three required settings pass validation. Restart or redeploy after changes. With links on, GET /api/v1/auth/state includes a `link` object with `title`. When configured, `link.home` supplies the Your apps destination. Contracts cannot read link settings.
+Use HTTPS. HTTP is accepted only for `localhost`, names ending in `.localhost` and loopback IP addresses. Set the public origin explicitly, without a path, query or fragment. An incoming Host header is chosen by the caller. Links are off unless all three required settings pass validation. Restart or redeploy after changes. With links on, GET /api/v1/auth/state includes a `link` object with `title`. When configured, `link.home` supplies the Your apps destination. Contracts cannot read link settings.
 
 Trim surrounding whitespace, remove a leading byte-order mark (including the three misread bytes of a UTF-8 byte-order mark), then trim again. Count Unicode characters after this step and use the UTF-8 bytes with letter case preserved. Both servers must use exactly the same bytes.
 
