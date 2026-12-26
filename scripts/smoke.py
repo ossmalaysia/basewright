@@ -120,7 +120,6 @@ c, r = http("POST", "/api/v1/auth/login", {"name": "jazz", "password": "wrong pa
 st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"})
 check("login gives a session", st == 200 and "basewright_session=" in hd.get("set-cookie", ""))
 
-check_links(raw, check, BASE, link_env["BASEWRIGHT_LINK_KEY"])
 
 # --- setup mode: gallery, start from EMPTY workspace
 c, r = http("GET", "/api/v1/meta"); check("setup mode", c == 200 and r.get("setup") is True)
@@ -162,6 +161,7 @@ err, chg = tool("propose_change", {"contract": crm_yaml, "summary": "Start the C
 check("propose via mcp", not err and chg["status"] == "proposed")
 err, r = tool("create_record", {"entity": "Company", "data": {"name": "Acme"}}); check("not live before approval", err)
 c, r = http("POST", f"/api/v1/changes/{chg['id']}/approve", {}); check("owner approves", c == 200 and r["status"] == "applied")
+check_links(raw, check, BASE, link_env["BASEWRIGHT_LINK_KEY"], http)
 err, co = tool("create_record", {"entity": "Company", "data": {"name": "Acme Sdn Bhd"}}); check("live after approval, no restart", not err and co["id"])
 check("contract file written", "Deal" in open(CONTRACT).read())
 

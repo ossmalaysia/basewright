@@ -44,7 +44,7 @@ mod known_addresses;
 pub use known_addresses::{known_label, KNOWN_REQUIRED};
 use known_addresses::KnownAddresses;
 
-pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _connector_items (entity TEXT NOT NULL, provider_id TEXT NOT NULL, record_id TEXT, removed INTEGER NOT NULL DEFAULT 0, error TEXT, reread INTEGER NOT NULL DEFAULT 0, match_key TEXT, place TEXT, alias INTEGER NOT NULL DEFAULT 0, mail_thread TEXT, mail_context TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (entity, provider_id));\
+pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _connector_items (entity TEXT NOT NULL, provider_id TEXT NOT NULL, record_id TEXT, removed INTEGER NOT NULL DEFAULT 0, error TEXT, reread INTEGER NOT NULL DEFAULT 0, match_key TEXT, place TEXT, alias INTEGER NOT NULL DEFAULT 0, mail_thread TEXT, mail_context TEXT, limited INTEGER NOT NULL DEFAULT 0, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (entity, provider_id));\
 CREATE TABLE IF NOT EXISTS _connector_state (entity TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (entity, key));";
 
 /// The fact every connector may declare: the item was removed at the source.
@@ -570,7 +570,7 @@ pub fn item(db: &Connection, ent: &str, provider_id: &str) -> Result<Option<Item
 /// Adds columns to older databases (SQLite and PostgreSQL).
 pub fn migrate(db: &Connection) -> Result<(), crate::db::DbErr> {
     let if_missing = if db.is_postgres() { "IF NOT EXISTS " } else { "" };
-    for column in ["reread INTEGER NOT NULL DEFAULT 0", "match_key TEXT", "place TEXT", "alias INTEGER NOT NULL DEFAULT 0", "mail_thread TEXT", "mail_context TEXT"] {
+    for column in ["reread INTEGER NOT NULL DEFAULT 0", "match_key TEXT", "place TEXT", "alias INTEGER NOT NULL DEFAULT 0", "mail_thread TEXT", "mail_context TEXT", "limited INTEGER NOT NULL DEFAULT 0"] {
         let _ = db.execute(&format!("ALTER TABLE _connector_items ADD COLUMN {}{}", if_missing, column), params![]);
     }
     // An older database needs the match key before the index can be created.
@@ -618,14 +618,15 @@ struct ItemMatch {
 
 /// Every write of an item clears its mark to be read again: it was read
 /// (or it failed, and is then an ordinary failure).
-fn save_item(db: &Connection, ent: &str, id: &str, record: Option<&str>, removed: bool, error: Option<&str>, matching: Option<&ItemMatch>) -> Result<(), ApiErr> {
+#[allow(clippy::too_many_arguments)]
+fn save_item(db: &Connection, ent: &str, id: &str, record: Option<&str>, removed: bool, error: Option<&str>, limited: bool, matching: Option<&ItemMatch>) -> Result<(), ApiErr> {
     let t = crate::now();
     db.execute(
-        "INSERT INTO _connector_items (entity, provider_id, record_id, removed, error, first_seen, last_seen, match_key, place, alias) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, COALESCE(?9, CAST(0 AS BIGINT))) \
-         ON CONFLICT (entity, provider_id) DO UPDATE SET record_id = COALESCE(?3, _connector_items.record_id), removed = ?4, error = ?5, last_seen = ?6, reread = 0, \
+        "INSERT INTO _connector_items (entity, provider_id, record_id, removed, error, first_seen, last_seen, match_key, place, alias, limited) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, COALESCE(?9, CAST(0 AS BIGINT)), ?10) \
+         ON CONFLICT (entity, provider_id) DO UPDATE SET record_id = COALESCE(?3, _connector_items.record_id), removed = ?4, error = ?5, last_seen = ?6, reread = 0, limited = excluded.limited, \
          match_key = COALESCE(_connector_items.match_key, ?7), place = COALESCE(_connector_items.place, ?8), alias = COALESCE(?9, _connector_items.alias)",
-        params![ent, id, record, removed as i64, error, t, matching.and_then(|m| m.key.as_deref()), matching.and_then(|m| m.place.as_deref()), matching.map(|m| m.alias as i64)],
+        params![ent, id, record, removed as i64, error, t, matching.and_then(|m| m.key.as_deref()), matching.and_then(|m| m.place.as_deref()), matching.map(|m| m.alias as i64), limited as i64],
     )
     .map_err(crate::dberr)?;
     Ok(())
@@ -660,6 +661,7 @@ fn apply_with_known(app: &App, ent: &str, changes: &[Change], addresses: &mut Op
     if addresses.is_none() && changes.iter().any(|ch| matches!(ch, Change::KnownOnly { .. })) {
         *addresses = Some(KnownAddresses::load(app, edef)?);
     }
+    crate::limits::settle(&app.db, &app.contract, changes.len())?;
     let who = actor(conn.name());
     let saved = crate::ctx();
     crate::set_ctx(&who.name, "connector");
@@ -693,7 +695,7 @@ fn apply_with_known(app: &App, ent: &str, changes: &[Change], addresses: &mut Op
             Ok(Err(e)) => {
                 // the item's writes were undone; note the failure, keep its record and flag as they were
                 let removed = item(&app.db, ent, pid).ok().flatten().map(|i| i.removed).unwrap_or(false);
-                if let Err(e) = save_item(&app.db, ent, pid, None, removed, Some(&e.2), None) {
+                if let Err(e) = save_item(&app.db, ent, pid, None, removed, Some(&e.2), e.1 == "limit_reached", None) {
                     result = Err(e);
                     break;
                 }
@@ -774,10 +776,14 @@ pub fn pull_once(app: &App, ent: &str) -> Result<(Report, bool), ApiErr> {
 }
 
 /// The failed items of an entity, oldest first, at most `limit`.
+/// A single full item pauses other capacity probes for its type.
+/// Ordinary failures keep their usual retry order and budget.
 pub fn failed_ids(db: &Connection, ent: &str, limit: usize) -> Result<Vec<String>, ApiErr> {
-    db.prepare("SELECT provider_id FROM _connector_items WHERE entity = ?1 AND error IS NOT NULL ORDER BY last_seen, provider_id LIMIT ?2")
+    db.prepare("SELECT provider_id FROM _connector_items WHERE entity = ?1 AND error IS NOT NULL
+        AND (limited=0 OR NOT EXISTS (SELECT 1 FROM _connector_items WHERE entity=?1 AND limited=1 AND error IS NOT NULL AND last_seen > ?3))
+        ORDER BY last_seen, provider_id LIMIT ?2")
         .map_err(crate::dberr)?
-        .query_map(params![ent, limit as i64], |r| r.get::<_, String>(0))
+        .query_map(params![ent, limit as i64, crate::iso(crate::unix_millis().saturating_sub(3_600_000))], |r| r.get::<_, String>(0))
         .map_err(crate::dberr)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(crate::dberr)
@@ -902,13 +908,13 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
         let Some(cur) = current else {
             // an item that failed before it ever made a record: nothing to keep, nothing to retry
             if known.is_some() {
-                save_item(db, ent, pid, None, true, None, None)?;
+                save_item(db, ent, pid, None, true, None, false, None)?;
             }
             return Ok(Outcome::Skipped);
         };
         let rid = cur["id"].as_str().unwrap_or_default().to_string();
         if known.as_ref().map(|i| i.removed).unwrap_or(false) {
-            save_item(db, ent, pid, Some(&rid), true, None, None)?;
+            save_item(db, ent, pid, Some(&rid), true, None, false, None)?;
             return Ok(Outcome::Unchanged);
         }
         let another = db.query_row(
@@ -917,7 +923,7 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
             |r| r.get::<_, i64>(0),
         ).map_err(crate::dberr)?;
         if another != 0 {
-            save_item(db, ent, pid, Some(&rid), true, None, None)?;
+            save_item(db, ent, pid, Some(&rid), true, None, false, None)?;
             return Ok(Outcome::Unchanged);
         }
         let mut body = Map::new();
@@ -929,7 +935,7 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
         if !body.is_empty() {
             crate::handle(db, &app.contract, who, "PATCH", &path(&rid), &Value::Object(body).to_string())?;
         }
-        save_item(db, ent, pid, Some(&rid), true, None, None)?;
+        save_item(db, ent, pid, Some(&rid), true, None, false, None)?;
         return Ok(Outcome::Removed);
     }
     let facts = facts.expect("an upsert has facts");
@@ -1011,7 +1017,7 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
         None => {
             let (_, rec) = crate::handle(db, &app.contract, who, "POST", &format!("/api/v1/records/{}", ent), &Value::Object(body).to_string())?;
             let rid = rec["id"].as_str().unwrap_or_default().to_string();
-            save_item(db, ent, pid, Some(&rid), false, None, Some(&matching))?;
+            save_item(db, ent, pid, Some(&rid), false, None, false, Some(&matching))?;
             if conn.is_mail() {
                 save_mail_context(db, ent, pid, facts)?;
                 crate::agents::email::filed(app, conn.name(), ent, &rec, pid, facts)?;
@@ -1025,7 +1031,7 @@ fn apply_one(app: &App, ent: &str, edef: &Value, conn: &dyn Connector, who: &Act
             if changed {
                 crate::handle(db, &app.contract, who, "PATCH", &path(&rid), &Value::Object(body).to_string())?;
             }
-            save_item(db, ent, pid, Some(&rid), false, None, Some(&matching))?;
+            save_item(db, ent, pid, Some(&rid), false, None, false, Some(&matching))?;
             if conn.is_mail() {
                 save_mail_context(db, ent, pid, facts)?;
                 // A newly observed copy can carry a To/CC missing from the first filing.

@@ -370,3 +370,29 @@ fn many_moves_that_make_records_are_checked_quickly() {
     changes::parse_and_check(&src).unwrap_or_else(|e| panic!("{:?}", e));
     assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
 }
+
+#[test]
+fn a_full_app_undoes_the_move_and_reports_the_patch() {
+    let s = Stock::new(CONTRACT);
+    let b = s.bin("A-01", 6);
+    crate::limits_tests::set(&s.db, 3);
+    let (code, r) = s.pick_in_a_batch(&b, 4.0).unwrap();
+    assert_eq!(code, 403, "{r}");
+    assert_eq!(r["error"]["operation"], 1);
+    let p = s.make("Pick", json!({"bin":b,"qty":4}));
+    let picker = who("picker1", &["picker"]);
+    let full = basewright_core::unix_millis() + 3_601_000;
+    let counted = || crate::limits_tests::counted(&s.db, "Movement");
+    assert!(counted() < (full / 1000) as i64 - 3600);
+    for at in [full, full + 10_000] {
+        basewright_core::set_time(Some(at));
+        assert_eq!(s.confirm(&picker, &p, 4.0).unwrap_err().1, "limit_reached");
+        assert_eq!(counted(), (full / 1000) as i64);
+        assert_eq!(s.movements().len(), 1);
+        assert_eq!(crate::limits_tests::n(&s.db), 3);
+    }
+    basewright_core::set_time(None);
+    crate::limits_tests::set(&s.db, 4);
+    s.confirm(&picker, &p, 4.0).unwrap();
+    assert_eq!(s.movements()[1]["number"], "MV-002");
+}

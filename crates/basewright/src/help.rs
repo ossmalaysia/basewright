@@ -92,6 +92,8 @@ settings (Settings > Remote access on this machine, or `basewright remote-access
 starting, stopping or replacing cloudflared without a restart. With either, those
 settings are not used. See docs/remote-access.md.
 
+Set BASEWRIGHT_MAX_RECORDS, BASEWRIGHT_MAX_FILES_MB and BASEWRIGHT_LIMIT_MESSAGE to limit additions. See docs/limits.md.
+
 The first admin account: create it with  basewright user add --name <you> --role owner
 (no browser needed), or open http://localhost:8080 on this machine.
 Environment instead of flags: BASEWRIGHT_DATA_DIR, BASEWRIGHT_HOST, BASEWRIGHT_PORT or PORT,

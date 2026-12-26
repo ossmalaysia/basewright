@@ -141,6 +141,8 @@ mod push_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
+mod limits_tests;
+#[cfg(test)]
 mod import_tests;
 #[cfg(test)]
 mod remote_access_tests;
@@ -420,6 +422,10 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         .unwrap_or_else(|why| { eprintln!("Sign-in links disabled: {why}"); None });
     if core.links.as_ref().is_some_and(|s| !s.home_configured()) && basewright_core::env::get("BASEWRIGHT_LINK_HOME").is_some() {
         eprintln!("BASEWRIGHT_LINK_HOME needs an HTTPS address (HTTP only on loopback)");
+    }
+    if let Err(why) = basewright_core::limits::configure(&core.app.db, core.links.is_some(), |key| basewright_core::env::get(key), |msg| eprintln!("{msg}")) {
+        eprintln!("Could not set limits: {why}");
+        return 1;
     }
     core.poll_seconds = poll_seconds;
     core.defer_attachments = true;

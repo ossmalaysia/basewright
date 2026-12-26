@@ -743,6 +743,7 @@ fn apply(view: &View<'_>, p: &Value, touched: &mut BTreeMap<(String, String), Ma
                 remember(ent, drop_id, &data);
             }
             db.execute(&format!("DELETE FROM \"{}\" WHERE id = ?1", ent), params![drop_id]).map_err(dberr)?;
+            crate::limits::change(db, ent, -1)?;
             db.execute("DELETE FROM _rollup_values WHERE entity = ?1 AND id = ?2", params![ent, drop_id]).map_err(dberr)?;
             crate::after_delete(db, ent, edef, drop_id, &format!("merged into {} and deleted", keep_id))?;
         }

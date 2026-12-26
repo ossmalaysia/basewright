@@ -529,6 +529,7 @@ fn reconcile(app: &App, row: &Attempt, edef: &Value, lease: i64, clock: &impl Fn
 
 fn apply(app: &App, row: &Attempt, now: i64) -> Result<(), ApiErr> {
     let db = &app.db;
+    crate::limits::settle(db, &app.contract, 1)?;
     let res = db.transaction(|| {
         let n = db.execute("UPDATE _sends SET apply_at = NULL, apply_error = NULL WHERE id = ?1 AND apply_at = ?2 AND state = ?3",
             params![row.id, row.apply_at, row.state]).map_err(dberr)?;

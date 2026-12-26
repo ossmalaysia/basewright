@@ -164,6 +164,7 @@ pub enum Dialect {
 
 /// What a database must be able to do for Basewright.
 pub trait Backend {
+    fn size(&self) -> Option<i64> { None }
     fn dialect(&self) -> Dialect;
     fn execute(&self, sql: &str, params: &[Param]) -> Result<usize, DbErr>;
     fn execute_batch(&self, sql: &str) -> Result<(), DbErr>;
@@ -334,6 +335,9 @@ impl Db {
     pub(crate) fn in_transaction(&self) -> bool {
         self.in_tx.get()
     }
+
+    /// Database allocation in bytes, if the backend exposes it.
+    pub fn size(&self) -> Option<i64> { self.backend.size() }
 
     /// Can this database undo a failed transaction? (Not on the Cloudflare Worker.)
     pub fn transactional(&self) -> bool {
