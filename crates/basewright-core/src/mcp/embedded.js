@@ -1,3 +1,13 @@
+function viewArgs(name,params){
+  const group=Object.create(null),filters=Object.create(null),args={name,group};
+  for(const [k,v] of params){
+    if(k.startsWith('group.'))group[k.slice(6)]=JSON.parse(v);
+    else if(['from','to','period'].includes(k))args[k]=v;
+    else filters[k]=v;
+  }
+  if(Object.keys(filters).length)args.filters=filters;
+  return args;
+}
 // The host owns authentication and transport. Only the theme is saved on
 // the signed-in account. Navigation and other preferences stay in this frame.
 function mountWorkspace(request, capabilities, decode, hostContext) {
@@ -94,6 +104,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
     workspaceNavigation(side);
     side.scrollTop=scroll;
     const destinations=[['#/Summaries/overview',uiText('Overview')],...Object.keys(meta.entities).map(e=>['#/'+e,etitle(e)]),
+      ...dashboardViews.map(v=>[dashboardHref(v),v.label||v.name]),
       ...calendarViews.map(v=>[calHref(v),v.label||v.name]),
       ...Object.keys(PAGES).filter(k=>(k!=='Downloads'||canSeeDownloads())&&(k!=='Summaries'||summaryViews.length)).map(k=>['#/'+k,uiText(k)])];
     const h=hash.split('?')[0], chosen=destinations.find(([url])=>url===h)?.[0]||'#/'+cur;
@@ -117,13 +128,74 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
       if(await leaveOk()){dirty=false;void navigateTo(trail.pop(),false)}
     }),pick,more);
   }
+  let layout;
+  function styles(){
+    const on=active||!!layout;
+    byId('compact').media=on?'not all':'all';
+    byId('thin').media=on?'all':'not all';
+    root.toggleAttribute('data-embedded',on);
+  }
   function enable(on){
     active=on;live=on;
     byId('answer').hidden=on;
     byId('app-shell').hidden=!on;
-    byId('compact').media=on?'not all':'all';
-    byId('thin').media=on?'all':'not all';
-    root.toggleAttribute('data-embedded',on);
+    styles();
+    if(!on)layout?.();
+  }
+  function plain(){
+    if(layout)window.removeEventListener('resize',layout);
+    layout=null;styles();
+  }
+  async function charts(next,area,current){
+    if(active)return;
+    const token=generation;
+    if(!meta)await reloadMeta();
+    if(active||token!==generation||!current())return;
+    const {data,args}=next,board=meta.views?.[args.name],colours=new Map();
+    const tiles=data.tiles||[{view:args.name,label:data.label,layout:data.layout,width:4,result:data}];
+    const grid=ui.el('div','dashboard-grid');
+    const labels=new Map(Object.keys(data.filters_applied||{}).map(k=>[k,human(k)]));
+    const onDrill=(v,row,p)=>{if(p&&grid.isConnected&&!active)navigate('run_view',viewArgs(v.name,p))};
+    const cardFor=summaryCards({colours,onDrill});
+    const occurrences=new Map();
+    tiles.forEach(t=>{
+      const r=t.result,definition=meta.views?.[t.view];
+      const label=board?.tiles?.find(x=>x.view===t.view)?.label||t.label;
+      if(t.error){
+        const message=ui.el('strong','',uiText('This tile could not be loaded'));
+        grid.append(ui.card({title:label,body:[message,ui.el('p','field-hint',t.error.message)]}));
+        return;
+      }
+      const caption=data.tiles?dashboardCaption(t,data.filters_applied,labels,true,definition?.description)
+        :summaryCaption(definition?.description??data.description,[]);
+      const v={...r,name:t.view,label:data.tiles?label:definition?.label||label,caption};
+      const occurrence=occurrences.get(t.view)||0;
+      occurrences.set(t.view,occurrence+1);
+      const {card,paint}=cardFor(v,t,data.tiles?{colours,tileKey:JSON.stringify([t.view,occurrence])}:{colours});
+      paint(r);
+      if(!data.tiles){
+        card.querySelector('.card-title').hidden=true;
+        card.style.gridColumn='1 / -1';
+      }
+      grid.append(card);
+    });
+    layout=()=>{
+      if(active)return;
+      dashboardGrid(grid,tiles);
+      for(const chart of grid.querySelectorAll('.view-chart'))chart.chartReady();
+    };
+    try{
+      resize();styles();
+      area.replaceWith(grid);layout();
+      if(!data.tiles){
+        const title=byId('view').querySelector('h1');
+        if(board?.label)title.textContent=board.label;
+        byId('view').querySelector('.report-description')?.remove();
+      }
+      window.addEventListener('resize',layout);
+    }catch{
+      grid.replaceWith(area);plain();
+    }
   }
   async function close(){
     if(!await leaveOk())return;
@@ -161,7 +233,8 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
       if(token!==generation)return;
       labs={};refs={};refMore={};people=null;calZones.clear();
       for(const v of views.items)v.label=meta.views?.[v.name]?.label||v.label;
-      summaryViews=views.items.filter(v=>!v.layout);
+      summaryViews=views.items.filter(isSummaryView);
+      dashboardViews=views.items.filter(v=>v.layout==='dashboard');
       calendarViews=views.items.filter(v=>v.layout==='calendar');
       const h=typeof destination==='function'?destination():destination;
       return await navigateTo(h,false);
@@ -177,6 +250,17 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
       const entity=args.entity||firstEntity();
       if(args.layout&&entity)layouts.set(entity,args.layout);
       if(page==='overview'||(!page&&!args.entity&&next.name==='open_workspace'))return '#/Summaries/overview';
+      if(next.name==='run_view'&&next.data.layout==='dashboard'){
+        const board=dashboardViews.find(v=>v.name===args.name);
+        if(board){
+          const q=new URLSearchParams({...args.filters,period:args.period||'',from:args.from||'',to:args.to||''});
+          return dashboardAddress(dashboardHref(board),dashboardQuery(q,board.filters||[]),false)
+        }
+      }
+      if(page==='dashboard'){
+        const name=args.view||dashboardViews[0]?.name;
+        return name?dashboardHref({name}):'#/Dashboard';
+      }
       if(page==='calendar'&&calendarViews.length){
         const view=calendarViews.find(v=>v.name===(args.view||args.name))||calendarViews[0];
         return calHref(view)+'?at='+encodeURIComponent(args.at||args.from||'');
@@ -218,7 +302,7 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
     const submit=e.target.form?.querySelector('button[type=submit]:enabled');
     if(submit){e.preventDefault();submit.click()}
   });
-  mq.addEventListener('change',()=>{if(active&&meta&&!dirty&&!overlays.length)route()});
+  mq.addEventListener('change',()=>{if(active&&meta&&!dirty&&!onDashboard()&&!overlays.length)route()});
   function encodeFile(file){
     return new Promise((resolve,reject)=>{
       const reader=new FileReader();
@@ -324,5 +408,5 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
       }else panel.textContent=file.filename+' · '+String(file.info.size)+' bytes';
     }catch(e){panel.replaceChildren();err.set(e.message||'Preview unavailable. Try downloading the file.')}
   }
-  return {open,resize,chat};
+  return {open,resize,chat,charts,plain};
 }

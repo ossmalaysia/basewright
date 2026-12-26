@@ -653,9 +653,30 @@ fn report_with_guarantees(db: &Connection, old: &Value, new: &Value, review: gua
     for (name, v) in nv {
         if ov.get(name) == Some(v) { continue; }
         let (kind, verb) = if ov.contains_key(name) { ("view_changed", "Change") } else { ("view_added", "Add") };
-        push(kind, format!("{verb} view {name} on {}", v["on"].as_str().unwrap_or("")), &mut lines);
+        if v["layout"] == "dashboard" {
+            push(kind, format!("{verb} dashboard {name}"), &mut lines);
+        } else {
+            push(kind, format!("{verb} view {name} on {}", v["on"].as_str().unwrap_or("")), &mut lines);
+        }
         for role in nr.keys() {
             let actor = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
+            if v["layout"] == "dashboard" {
+                let total = v["tiles"].as_array().map_or(0, Vec::len);
+                let count = crate::views::dashboard::visible(new, &actor, v)
+                    .and_then(|board| board["tiles"].as_array().map(Vec::len))
+                    .unwrap_or(0);
+                let text = match count {
+                    0 => format!("Role {role} sees nothing of dashboard {name} (withheld)"),
+                    n if n == total => format!("Role {role} sees the whole dashboard {name}"),
+                    n => format!("Role {role} sees {n} of {total} tiles on dashboard {name}"),
+                };
+                lines.push(json!({
+                    "kind": "access_changed",
+                    "text": text,
+                    "_dashboard_access": true
+                }));
+                continue;
+            }
             let gets = match crate::views::visible(new, &actor, v) {
                 None => "nothing (withheld)".to_string(),
                 Some(_) if v["layout"] == "calendar" && crate::views::readable_calendar(new, &actor, v) != v["calendar"] => {
@@ -668,7 +689,11 @@ fn report_with_guarantees(db: &Connection, old: &Value, new: &Value, review: gua
         }
     }
     for name in ov.keys().filter(|name| !nv.contains_key(*name)) {
-        push("view_removed", format!("Remove view {name} on {}", ov[name]["on"].as_str().unwrap_or("")), &mut lines);
+        if ov[name]["layout"] == "dashboard" {
+            push("view_removed", format!("Remove dashboard {name}"), &mut lines);
+        } else {
+            push("view_removed", format!("Remove view {name} on {}", ov[name]["on"].as_str().unwrap_or("")), &mut lines);
+        }
     }
     lines.extend(crate::related::review(old, new, &nr.keys().cloned().collect::<Vec<_>>()));
     lines.extend(crate::create_from::review(old, new, &nr.keys().cloned().collect::<Vec<_>>()));
@@ -883,6 +908,12 @@ const DRY_RUN_TAIL: &str = "; they stay as they are but cannot be saved until fi
 /// counts, or in the rule's own error). Only someone who may read all data sees
 /// those lines; the notice for other viewers depends only on the contract.
 pub fn report_for(mut rep: Value, all_data: bool) -> Value {
+    if let Some(lines) = rep.get_mut("changes").and_then(Value::as_array_mut) {
+        lines.retain_mut(|line| {
+            let admin = line.as_object_mut().and_then(|o| o.remove("_dashboard_access")).is_some();
+            all_data || !admin
+        });
+    }
     if let Some(tests) = rep.get_mut("tests") {
         *tests = crate::cases::results_for(tests.take(), all_data);
     }

@@ -49,6 +49,14 @@ The screen requests `GET /api/v1/meta?lang=ms` or `?lang=zh-CN`. The server appl
 
 Run `node --test ui/*.test.cjs` for UI tests and dictionary checks. After building the native binary, run `python3 scripts/appearance-smoke.py` with Python Playwright and Chromium to exercise sign-in, all three languages and responsive layouts on a disposable CRM database. The embedded outline icons use Tabler Icons under the [MIT licence](../ui/tabler-icons-LICENSE).
 
+Run `python3 scripts/dashboards-smoke.py target/debug/basewright` with the same
+browser tools. It creates a temporary accounting workspace, issues invoices and
+posts journals through REST. It checks the charts, record sheets and dashboard
+at 390, 820 and 1280 px in both designs, themes and all three languages. Pass
+`--screenshots templates/accounting/screenshots` to capture the owner dashboard
+on desktop and phone. The temporary contract adds a daily chart and a restricted
+reader for the checks.
+
 ## Design tokens
 
 Every colour, size and gap comes from a CSS custom property declared at the top of the `<style>`. Each design has light and dark variants. The base light colours are in `:root`, dark in `:root[data-theme=dark]` and, repeated, inside `@media (prefers-color-scheme:dark){:root:not([data-theme=light])...}` so that with no stored choice the page follows the operating system.
@@ -71,6 +79,11 @@ Every colour, size and gap comes from a CSS custom property declared at the top 
 | `--z-*` | Sticky, popover, drawer, dialog, palette, sign-in, banner and toast layers |
 | `--side-w`, `--rail-w`, `--topbar-h`, `--drawer-w`, `--measure-*` | Shell dimensions and content widths |
 | `--size-*`, `--bar-w`, `--bar-w-lg` | Component dimensions, including table limits and the retained 84 px card image height (`--size-card-image`) |
+
+Charts use `--color-series-1` through `--color-series-8` in order and
+`--color-series-other` for folded groups and previous periods. Each design
+defines the series in light, explicit dark and system dark. The `--chart-*`
+tokens size the bars, gaps, strokes, dots, plot, ring, targets and tooltip.
 
 Raw palette tokens stay inside the single `tokens:start` / `tokens:end` block.
 Components use semantic tokens. The old compatibility aliases have been removed.
@@ -260,16 +273,69 @@ The SVG flows down below 700 px and across on wider screens. It scales to the
 card with a 70% floor and scrolls inside the diagram region when wider. The
 layout is tested with `node --test ui/workflows.test.cjs`.
 
+## Dashboards
+
+Each visible dashboard has a link in **Dashboards** above the entity groups.
+The sidebar, search and page heading use its label. The collapsed sidebar
+shows the Summaries icon for each dashboard. A shared address such as
+`#/Dashboard/sales?period=this_quarter&paid=false` reopens the same selection.
+Changes replace the current history entry. Back returns to the preceding page.
+When an entity is called Dashboard, its records still open unless the name
+matches a dashboard in the signed-in person's catalogue.
+
+The period picker sends the selected name to the server. Custom dates use
+`from` and `to`. Leaving the period out uses the dashboard's default or each
+summary's own period. **All time** clears the range for tiles that follow it.
+The remaining controls use the list's choice, yes/no, person and linked-record
+filters. **All** clears that filter. A shared link looks up the selected
+record's label with the same access checks as a list.
+
+Click inside the linked-record picker to browse, or type to search. Its arrow
+and clear button sit inside the input.
+
+The filters show one comparison for tiles that compare and follow the page
+period. If those comparisons differ, each comparing tile that follows the
+page shows its own dates. With no such comparison the controls show the page
+range. A tile with its own period shows its description followed by the
+period name or **Any period** if undated. A tile also names selected filters it skips. Number tiles put
+these notes and any description below the amount and its change. Numbers
+following the page omit the repeated period. Other charts show the currency
+and named period when available. Custom dates stay beside the controls.
+
+One `GET /api/v1/views/<name>` supplies the tiles and the time beside **Refresh**.
+On a phone the heading and **Refresh** icon share the first row. The timestamp
+sits below the heading. The `.dashboard-controls` row wraps above the `.dashboard-grid`. The grid keeps
+the returned order and widths in four columns above 1100 px and two on tablets.
+A tile alone in a two-column row takes the full width. At 768 px and below
+only adjacent numbers share a row. The grid resizes in place, keeping table
+mode, currency, scroll position and unfinished dates. Plots fill the space
+below their legends. Tables and pivots report missing groups when an **Other**
+entry does not cover them. Cards share the Summaries chart, table and record sheet.
+Opening a group passes the tile's own dates and applied filters to its view.
+An empty number tile shows “Nothing to show yet.” in a single muted line.
+The grid uses `--dashboard-columns` and each card uses `--dashboard-span`.
+The pure helpers between the dashboard markers cover widths, addresses, filter
+availability and comparison ranges. The calendar and chart helpers share
+`calDateSpan` for Chinese ranges, with the year first.
+
+Live updates watch the tiles' record types at the same interval as Summaries.
+Figures dim during a refresh. A failed request leaves the last figures and
+their timestamp in place with **Try again**. A tile error has its own retry
+button that reloads the dashboard. In the chat workspace, **Ask AI** on a
+tile shares the same report as its Summaries card.
+
 ## Summaries
 
 `#/Summaries` is available to every signed-in person beside Notifications when one
 startup `GET /api/v1/views` returns summary views. The cached catalogue supplies
-cards in API order. Calendar views are listed separately and are excluded from
+cards in API order. Calendar views and dashboards have their own links and stay out of
 the Summaries period controls and cards. Each card runs `GET /api/v1/views/<name>`.
-The heading is
-“Summaries” and the hint is “Worked out now from the records you can see. Ask your
-AI client for charts.” The period bar (`.sum-period`) shows only when some view has
-a date. The “Period” select defaults to “All time” and offers the last 7 or 30
+The heading is “Summaries” and the hint is “Worked out now from the records you can see.”
+The period bar (`.sum-period`) appears when a view has a date. If any view
+declares a period, the select starts with **Each summary's own period**.
+The request omits bounds and each card shows the period and dates returned
+by the engine. **All time** (`?period=all`) clears dated views’ own periods.
+Otherwise the first option stays **All time**. Presets include the last 7 or 30
 days, this month, last month, this quarter, this year, and custom dates. Presets
 use the app's time zone and keep their names in the hash so links stay relative.
 Rolling ranges include today, and month, quarter, and year presets cover the
@@ -279,16 +345,33 @@ and older links with a bound open as Custom dates. The hint shows resolved
 preset dates and names the views the period applies to. Cards for views without
 a date say “All time”.
 
-On a desktop each card shows the label, muted description, and a `cardsOnPhone`
+Cards with a layout use `ui.viewChart({view,result,onOpen,state})`. The
+`.view-chart` component owns the `.chart-*` controls, marks, legends, tooltip
+and tables. Number, bar, line, donut and pivot use the visible measures,
+comparisons, shares and totals in the answer. Negative slices use bars.
+The caller passes `chart.actions` to the card's header. A single currency
+precedes the caption. The currency selector stays above the plot.
+**Show as table** and **Show as chart** switch presentations on bars,
+lines and donuts. Numbers list every visible measure and pivots use a table.
+When **All time** overrides a default, the affected card names that period.
+Arrow keys move between marks. Enter opens the grouped records for the
+displayed bounds. Currency, presentation, focus and scroll survive live refreshes.
+The Charts section of the component gallery exercises all five layouts.
+`ui.viewChart` reads the returned rows, chart settings and totals. Use
+`view.<name>.measure.<key>` in a template dictionary to name a visible measure
+and `view.<board>.tile.<name>` to label its tile. Translate a summary’s caption with
+`view.<name>.description`. The record sheet uses
+`ui.sheet`, `ui.pager` and `ui.loadMore` with the current language.
+
+On a desktop each plain summary card shows the label, muted description, and a `cardsOnPhone`
 table of groups and visible measures. Enums, reference labels, calendar buckets,
 counts and money are formatted for the reader. Table subpart `.table-bar` uses
 `--share` for its width, `--color-accent-subtle`, `--radius-sm`, and
 `--size-handle-h`. The bar follows the first money measure whose currency is
 grouped (else the first measure) and is scaled separately for each grouped
-currency. The default `--share` lives in the token block; only that property is
-set by the page.
+currency. The default `--share` lives in the token block; the plain table sets it on each bar.
 
-On a phone (`.sum-list`) the groups are split by every grouped currency. Each part
+On a phone the plain summary list (`.sum-list`) splits groups by every grouped currency. Each part
 has a `.sum-head` (the currency, “No currency” last, and the part's totals of
 every visible measure, added in cents within that one currency and left out when
 groups were truncated), then one `ui.listItem` per group: the other group keys as
@@ -305,15 +388,12 @@ when the view also counts) says “No <measure>” instead of 0.00. An empty vie
 desktop, one line on a phone. Skeletons show pending calls; server errors stay
 inside their card, including the `too_many_records` message.
 
-A row has one Tab stop. It calls the same view with JSON scalar `group.<entry>`
-values and the selected bounds, then opens a record sheet. Labels come from
-`GET /api/v1/records/<Entity>?id.in=...&labels=1&limit=50&fields=id` in batches of
-50. Links use `#/<Entity>/<id>`; a truncated result says “and more”. If label
-loading fails, record IDs remain linked and the sheet shows the server error.
-The current list implementation does not accept `id.in`, so the sheet is used
-instead of a filtered list. REST cannot represent an empty drill-down group;
-that case shows “This server cannot open records for an ungrouped summary.”
-No Rust logic is changed here.
+A plain summary row has one Tab stop. It calls the same view with JSON scalar `group.<entry>`
+values and the selected bounds, then opens a record sheet. The sheet loads up to 500 matching IDs, 20 at a time, through
+`GET /api/v1/records/<Entity>?id.in=...&labels=1&limit=20&fields=...`.
+Each fetch checks access again. Desktop shows a paged table. Phones with
+a card layout use **Load more**. A record opens at `#/<Entity>/<id>`.
+The sheet shows a notice if the server cut the list short.
 
 `ui/fixtures/capture-summaries.js` fakes the catalogue, view and label calls for
 several views, an empty period, truncation, a `too_many_records` error, a record

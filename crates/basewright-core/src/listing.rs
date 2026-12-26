@@ -115,13 +115,7 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
     let conditional = access::conditional_fields(contract, edef, actor);
     let scan_cap = field_grant_scan_cap(contract, edef, actor, &q);
     exact &= q.sort.as_ref().is_none_or(|(f, _)| !conditional.contains(f));
-    for (f, v) in &q.filters {
-        if conditional.contains(filter_key(f).0) {
-            exact = false;
-            continue;
-        }
-        if let Some(sql) = filter_sql(db, edef, f, v, &mut binds) { wheres.push(sql); } else { exact = false; }
-    }
+    exact &= push_filters(db, edef, &q, &conditional, &mut wheres, &mut binds);
     let hide = list_hidden(contract, edef, actor);
     let (filters, _, _) = list_flags(edef, query);
     exact &= !needs_computed_for(edef, &fields_param(&filters).0, &hide);
@@ -158,7 +152,7 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
     match db.read_snapshot(|| {
         let items = read_candidates(db, &sql, binds, scan_cap)?;
         note_path(1);
-        render(db, contract, actor, ent, edef, query, &q, items, None)
+        render(db, contract, actor, ent, edef, query, &q, items, Page::Candidates)
     }) {
         Ok(Ok(out)) => Ok(out),
         Ok(Err(e)) if e.1 == "too_many_records" => Err(e),
@@ -183,8 +177,148 @@ pub fn reference_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef:
     let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" ORDER BY {}", db.order_tail());
     db.read_snapshot(|| {
         let items = read_candidates(db, &sql, vec![], scan_cap)?;
-        render(db, contract, actor, ent, edef, query, &parsed, items, None)
+        render(db, contract, actor, ent, edef, query, &parsed, items, Page::Candidates)
     }).map_err(dberr)?
+}
+
+const SCAN_BATCH: usize = 2_000;
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static BATCH: std::cell::Cell<usize> = const { std::cell::Cell::new(SCAN_BATCH) };
+}
+#[cfg(feature = "test-hooks")]
+pub fn set_scan_batch(size: usize) {
+    BATCH.with(|n| n.set(size.clamp(1, SCAN_BATCH)));
+}
+
+pub(crate) fn scan_error(_: crate::db::DbErr) -> ApiErr {
+    (500, "db_error", "the view could not be read".into(), None)
+}
+
+/// Walk inside the caller's snapshot. A retry owns a fresh accumulator so
+/// even a failure late in the walk cannot add any record twice.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scan<T: Default>(
+    db: &Db,
+    contract: &Value,
+    actor: &Actor,
+    ent: &str,
+    query: &str,
+    ordered: bool,
+    candidates: &mut usize,
+    mut visit: impl FnMut(&mut T, Vec<Value>, Option<&(String, bool)>) -> Result<(), ApiErr>,
+) -> Result<T, ApiErr> {
+    let edef = &contract["entities"][ent];
+    let mut parsed = parse(contract, edef, actor, query)?;
+    // Only a drill needs the sort field. Keep it through projection but
+    // leave ordering to the bounded set of matches.
+    let sort = if ordered {
+        let start = with_starting_order(contract, actor, edef, "", false);
+        let sort = parse(contract, edef, actor, &start)?.sort;
+        if let (Some((field, _)), Some(fields)) = (&sort, &mut parsed.fields) {
+            fields.insert(field.clone());
+        }
+        sort
+    } else {
+        None
+    };
+    let conditional = access::conditional_fields(contract, edef, actor);
+    let mut binds = vec![];
+    let mut clauses = vec![];
+    push_filters(db, edef, &parsed, &conditional, &mut clauses, &mut binds);
+    #[cfg(feature = "test-hooks")]
+    let size = BATCH.with(|v| v.get());
+    #[cfg(not(feature = "test-hooks"))]
+    let size = SCAN_BATCH;
+    let start = *candidates;
+    let mut narrowed = !clauses.is_empty();
+    'retry: loop {
+        let mut state = T::default();
+        let mut last: Option<String> = None;
+        loop {
+            let mut params = binds.clone();
+            let mut terms = clauses.clone();
+            // Use the primary key's collation for both the comparison and the order.
+            if let Some(id) = &last {
+                terms.push(format!("id > {}", bind(&mut params, id)));
+            }
+            let predicate =
+                if terms.is_empty() { String::new() } else { format!(" WHERE {}", terms.join(" AND ")) };
+            let sql = format!(
+                r#"SELECT id, version, created_at, updated_at, data FROM "{ent}"{predicate} ORDER BY id LIMIT {size}"#
+            );
+            #[cfg(feature = "test-hooks")]
+            let sql = if narrowed && last.is_some() && STRATEGY.with(|s| s.get()) == Strategy::SqlError {
+                "SELECT basewright_missing_list_function()".to_owned()
+            } else {
+                sql
+            };
+            let (items, cursor, n) = match read_batch(db, &sql, params, narrowed) {
+                Ok(batch) => batch,
+                Err(_) if narrowed => {
+                    narrowed = false;
+                    clauses.clear();
+                    binds.clear();
+                    *candidates = start;
+                    continue 'retry;
+                }
+                Err(err) => return Err(scan_error(err)),
+            };
+            last = cursor;
+            if n == 0 {
+                break;
+            }
+            *candidates += n;
+            views::check_candidates(*candidates)?;
+            let page =
+                render(db, contract, actor, ent, edef, query, &parsed, items, Page::Scan).map_err(|err| {
+                    if err.1 == "db_error" {
+                        (500, "db_error", "the view could not be read".into(), None)
+                    } else {
+                        err
+                    }
+                })?;
+            let Value::Array(items) = page else { unreachable!() };
+            visit(&mut state, items, sort.as_ref())?;
+            if n < size {
+                break;
+            }
+        }
+        return Ok(state);
+    }
+}
+
+fn read_batch(
+    db: &Db,
+    sql: &str,
+    params: Vec<crate::db::Param>,
+    narrowed: bool,
+) -> Result<(Vec<Value>, Option<String>, usize), crate::db::DbErr> {
+    // Keep the same snapshot if a failed PostgreSQL statement aborts the read.
+    let save = narrowed && db.is_postgres();
+    if save {
+        db.execute_batch("SAVEPOINT view_scan")?;
+    }
+    let mut last = None;
+    let result = db.prepare(sql).and_then(|mut stmt| {
+        stmt.query_map(params, |row| {
+            // A missing timestamp skips the record, but its id still advances the cursor.
+            let id: String = row.get(0)?;
+            let item = stored_row(row, &id).ok();
+            last = Some(id);
+            Ok(item)
+        })?
+        .collect::<Result<Vec<_>, _>>()
+    });
+    if save {
+        if result.is_err() {
+            db.rollback_scan()?;
+        }
+        db.execute_batch("RELEASE SAVEPOINT view_scan")?;
+    }
+    let rows = result?;
+    let count = rows.len();
+    Ok((rows.into_iter().flatten().collect(), last, count))
 }
 
 fn field_grant_scan_cap(contract: &Value, edef: &Value, actor: &Actor, q: &ListQuery) -> Option<usize> {
@@ -208,12 +342,52 @@ fn read_candidates(db: &Db, sql: &str, binds: Vec<crate::db::Param>, cap: Option
     Ok(rows)
 }
 
+fn stored_row(r: &crate::db::Row, id: &str) -> Result<Value, crate::db::DbErr> {
+    Ok(record(id, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))
+}
+
 fn read_rows(db: &Db, sql: &str, binds: Vec<crate::db::Param>) -> Result<Vec<Value>, ApiErr> {
-    Ok(db.prepare(sql).map_err(dberr)?.query_map(binds, |r| Ok(record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))).map_err(dberr)?.flatten().collect())
+    let rows = db
+        .prepare(sql)
+        .map_err(dberr)?
+        .query_map(binds, |r| stored_row(r, &r.get::<_, String>(0)?))
+        .map_err(dberr)?;
+    // As in exact pages, omit imported records with unreadable columns.
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+pub(crate) fn sort_names(
+    db: &Db,
+    contract: &Value,
+    actor: &Actor,
+    ent: &str,
+    items: &[Value],
+    field: &str,
+) -> Value {
+    let edef = &contract["entities"][ent];
+    let target = edef["fields"][field]["entity"].as_str().unwrap_or("");
+    let mut names =
+        labels::for_items(db, contract, actor, ent, edef, items, Some(&BTreeSet::from([field.into()])));
+    names.as_object_mut().and_then(|map| map.remove(target)).unwrap_or_default()
+}
+
+pub(crate) fn ref_name(names: &Value, value: &Value) -> Option<String> {
+    value.as_str().and_then(|id| names.get(id)?.as_str()).map(str::to_lowercase)
+}
+
+enum Page {
+    Candidates,
+    Exact(Option<usize>, Option<usize>, usize),
+    Scan,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query: &str, parsed: &ListQuery, items: Vec<Value>, exact: Option<(Option<usize>, Option<usize>, usize)>) -> Result<Value, ApiErr> {
+fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query: &str, parsed: &ListQuery, items: Vec<Value>, page: Page) -> Result<Value, ApiErr> {
+    let (exact, scan) = match page {
+        Page::Exact(total, next, missing) => (Some((total, next, missing)), false),
+        Page::Candidates => (None, false),
+        Page::Scan => (None, true),
+    };
     let hide = list_hidden(contract, edef, actor);
     let (query, want_labels, _) = list_flags(edef, query);
     let (query, _) = fields_param(&query);
@@ -232,7 +406,11 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
             || access::path_has_field_grants(contract, edef, actor, &[(*field).clone()]))).cloned().collect()
     };
     let computed = basewright_engine::Computed::compile_only(edef, &only);
-    let all_first = exact.is_none() && (grants.is_some() || needs_computed_for(edef, query, &hide));
+    let all_first = if scan {
+        grants.is_some() || !only.is_empty() || reads_links
+    } else {
+        exact.is_none() && (grants.is_some() || needs_computed_for(edef, query, &hide))
+    };
     // One loader for the returned page: shared links are read once.
     let loader = lookups::Loader::new(db, contract);
     // Exact execution has only the page. The reference re-reads raw page
@@ -322,6 +500,13 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
             v
         }).collect()
     };
+    if scan {
+        // Scan queries have no paging or ordering. Recheck every filter on
+        // the same visible values as the inexact list, before projection.
+        let (mut items, ..) = query_page_at(edef, query, items, timezone_offset(contract).unwrap_or(0), None)?;
+        for row in &mut items { project(row, parsed.fields.as_ref()); }
+        return Ok(Value::Array(items));
+    }
     // A link sorts by the name of the record it points at, as this person
     // may see it (a name they may not read counts as none and goes last),
     // never by its id. Keyset paging keeps the id order.
@@ -333,9 +518,8 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
     let (items, query) = match by_name {
         Some((f, desc)) => {
             let mut items = items;
-            let target = edef["fields"][f.as_str()]["entity"].as_str().unwrap_or("").to_string();
-            let names = labels::for_items(db, contract, actor, ent, edef, &items, Some(&BTreeSet::from([f.clone()])));
-            let name_of = |r: &Value| r.get(f.as_str()).and_then(Value::as_str).and_then(|id| names[target.as_str()][id].as_str()).map(str::to_lowercase);
+            let names = sort_names(db, contract, actor, ent, &items, &f);
+            let name_of = |r: &Value| ref_name(&names, &r[f.as_str()]);
             items.sort_by_cached_key(|r| name_of(r));
             // records with no name go last either way
             let (mut named, none): (Vec<Value>, Vec<Value>) = items.into_iter().partition(|r| name_of(r).is_some());
@@ -573,6 +757,31 @@ fn bind(binds: &mut Vec<crate::db::Param>, v: &str) -> String {
     binds.push(crate::db::Param::Text(v.into())); format!("?{}", binds.len())
 }
 
+fn push_filters(
+    db: &Db,
+    edef: &Value,
+    query: &ListQuery,
+    conditional: &BTreeSet<String>,
+    clauses: &mut Vec<String>,
+    binds: &mut Vec<crate::db::Param>,
+) -> bool {
+    let mut exact = true;
+    for (key, value) in &query.filters {
+        if conditional.contains(filter_key(key).0) {
+            exact = false;
+            continue;
+        }
+        let before = binds.len();
+        if let Some(sql) = filter_sql(db, edef, key, value, binds) {
+            clauses.push(format!("({sql})"));
+        } else {
+            binds.truncate(before);
+            exact = false;
+        }
+    }
+    exact
+}
+
 fn filter_sql(db: &Db, edef: &Value, f: &str, v: &str, binds: &mut Vec<crate::db::Param>) -> Option<String> {
     let (f, op) = filter_key(f);
     if op != "eq" {
@@ -747,7 +956,7 @@ fn exact_page(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value,
     let next = q.offset.saturating_add(items.len());
     if quick && !more && total.is_none() { total = Some(next); }
     let next = if q.seek.is_some() || quick { more.then_some(next) } else { (q.limit.is_some() && total.is_some_and(|n| next < n)).then_some(next) };
-    render(db, contract, actor, ent, edef, query, q, items, Some((total, next, missing))).map(Some)
+    render(db, contract, actor, ent, edef, query, q, items, Page::Exact(total, next, missing)).map(Some)
 }
 
 

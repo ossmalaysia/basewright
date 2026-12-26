@@ -47,8 +47,8 @@ kept the old tool list still opens a card for every read.
 | `search_records` | Matches across readable entities. |
 | `get_record` | Record details and eligible single-field edits. |
 | `my_pending_approvals` | Pending decisions and review with supported decision inputs. |
-| `run_view` | Named summary with group drill-down or a calendar agenda. |
-| `summarize` | Ad hoc grouped results and count comparisons. |
+| `run_view` | Interactive charts and dashboards with record drill-down, summary tables or a calendar agenda. Read-only hosts show a list. |
+| `summarize` | Group by dates or a linked field and calculate totals, averages, ranges and ratios. |
 
 `open_workspace` is a separate tool. It opens the shared Thin UI screens inside
 the chat.
@@ -128,7 +128,8 @@ panel in a second message. Availability varies by organization.
 
 Use the entity and view names in the current contract. For `records`, supply
 an optional `id` to open a record, or `q` for list search. Use `new` with an
-entity to fill in a form. Other pages are `overview`, `summaries`, `calendar`
+entity to fill in a form. Other pages are `overview`, `summaries`, `dashboard`
+(with an optional `view`, defaulting to the first dashboard you can open), `calendar`
 (with an optional `view` and ISO date `at`), `approvals`, `notifications`,
 `files` and `downloads`.
 

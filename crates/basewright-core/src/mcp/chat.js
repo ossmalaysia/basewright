@@ -4,13 +4,13 @@ const chat = (() => {
   const text = {type:'string',maxLength:500};
   const entity = {...text,description:'Exact entity key from describe_app'};
   const layout = {type:'string',enum:['auto','table','cards','board','timeline','grid']};
-  const page = {type:'string',enum:['overview','records','new','calendar','summaries','approvals','notifications','files','downloads']};
+  const page = {type:'string',enum:['overview','records','new','dashboard','calendar','summaries','approvals','notifications','files','downloads']};
   const tool = (name,description,properties={},required=[]) => ({
     name,description,inputSchema:{type:'object',properties,required,additionalProperties:false}
   });
   const tools = [
     tool('get_selection','Identify the current screen, selected record IDs, layout and filters. No unsaved values.'),
-    tool('navigate','Show a page in this open workspace. Use entity for records or new, and view for a calendar.',
+    tool('navigate','Show a page in this open workspace. Use entity for records or new. Use view to name a dashboard or calendar. The first one you can open is the default.',
       {page,entity,layout,id:text,view:text,at:text,q:text},['page']),
     tool('filter','Filter the current list. Omitted criteria are preserved. Pass an empty query and empty filters to reset.',
       {q:text,filters:{type:'object',additionalProperties:{type:['string','number','boolean']}},layout}),
@@ -35,6 +35,8 @@ const chat = (() => {
     const state=current();
     if(!state){
       const path=hash.split('?')[0];
+      const board=dashboardViews.find(v=>dashboardHref(v)===path);
+      if(board)return {page:'dashboard',view:board.name};
       const calendar=calendarViews.find(v=>calHref(v)===path);
       if(calendar)return {page:'calendar',view:calendar.name};
       return {page:path==='#/Summaries/overview'?'overview':Object.keys(PAGES).find(k=>'#/'+k===path)?.toLowerCase()||'loading'};
@@ -167,6 +169,11 @@ const chat = (() => {
     }
   }
   function routeFor(a){
+    if(a.page==='dashboard'){
+      const v=a.view?dashboardViews.find(v=>v.name===a.view):dashboardViews[0];
+      if(!v)fail(uiText('Unknown or inaccessible dashboard.'));
+      return dashboardHref(v);
+    }
     if(a.page==='calendar'){
       const v=a.view?calendarViews.find(v=>v.name===a.view):calendarViews[0];
       if(!v||a.at&&!/^\d{4}-\d\d-\d\d$/.test(a.at))fail('Invalid calendar or date.');
@@ -269,9 +276,20 @@ const chat = (() => {
   function report(p,v,data,card){
     if(!capabilities().message?.text||!p.active())return;
     card.querySelector('.ask-report')?.remove();
-    const b=ui.button({label:'Ask AI',size:'sm',onClick:()=>ask(reportData(v.label||v.name,data))});
+    const b=ui.button({label:uiText('Ask AI'),kind:'ghost',size:'sm',onClick:()=>ask(reportData(v.label||v.name,data))});
     b.classList.add('ask-report');
-    card.querySelector('.card-body').prepend(b);
+    card.querySelector('.card-header').append(b);
+  }
+  function dashboardReport(board,data){
+    const view=meta.views?.[board],rows=[];
+    for(const t of data.tiles){
+      if(t.error||!t.result)continue;
+      const label=view?.tiles?.find(x=>x.view===t.view)?.label||t.label;
+      const tile=reportData(label,chartReport(t.result));
+      for(const row of tile.rows.slice(0,51-rows.length))rows.push(line(label,row));
+      if(rows.length>50)break;
+    }
+    return {title:view?.label||data.label||board,rows,count:0};
   }
   function button(){
     const caps=capabilities();
@@ -284,7 +302,8 @@ const chat = (() => {
   // extra fields or rows when expanding it into the full workspace.
   function askQuick(next){
     if(!active||overlays.length)return;
-    if(next.data.rows)return ask(reportData(next.data.label||next.args.name||next.data.on,next.data));
+    if(next.data.layout==='dashboard')return ask(dashboardReport(next.args.name,next.data));
+    if(next.data.rows)return ask(reportData(next.data.label||next.args.name||next.data.on,chartReport(next.data)));
     const ent=next.meta.entity||next.args.entity;
     if(!Object.hasOwn(meta.entities,ent))return;
     const base={entity:ent,sources:templateSources(ent)};
