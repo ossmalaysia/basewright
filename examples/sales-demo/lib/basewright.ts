@@ -4,11 +4,7 @@
 // server code; tokens never reach the browser.
 import "server-only";
 
-export function basewrightEnv(suffix: string) {
-  return process.env[`BASEWRIGHT_${suffix}`] ?? process.env[`KEELSON_${suffix}`];
-}
-
-export const BASEWRIGHT_URL = basewrightEnv("URL") ?? "http://localhost:8080";
+export const BASEWRIGHT_URL = process.env.BASEWRIGHT_URL ?? "http://localhost:8080";
 
 /** An error the Basewright engine returned: a rule, lifecycle, access or validation refusal. */
 export class BasewrightError extends Error {

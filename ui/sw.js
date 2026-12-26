@@ -4,7 +4,7 @@
 // documents and files go straight to the server.
 const SHELL = 'basewright-shell-__VERSION__-swr1';
 const FILES = ['/', '/manifest.webmanifest', '/assets/icon.png?v=5', '/assets/icon-512.png?v=5', '/assets/icon-maskable-512.png?v=5', '/assets/badge.png?v=5'];
-const NETWORK_ONLY = ['/api/', '/mcp', '/oauth/', '/sw.js', '/app-icon.png', '/documents', '/files'];
+const NETWORK_ONLY = ['/api/', '/mcp', '/oauth/', '/auth/', '/sw.js', '/app-icon.png', '/documents', '/files'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

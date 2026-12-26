@@ -190,7 +190,8 @@ jobs:
           WRANGLER_SEND_METRICS: "false"
         run: |
           # attachments on: a local R2 bucket (simulated by wrangler dev), and a 1 MB upload cap to test
-          { cat wrangler.toml; printf '\n[[r2_buckets]]\nbinding = "FILES"\nbucket_name = "basewright-files-ci"\n\n[vars]\nBASEWRIGHT_MAX_UPLOAD_MB = "1"\n'; } > wrangler.ci.toml
+          export BASEWRIGHT_LINK_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          { cat wrangler.toml; printf '\n[[r2_buckets]]\nbinding = "FILES"\nbucket_name = "basewright-files-ci"\n\n[vars]\nBASEWRIGHT_MAX_UPLOAD_MB = "1"\nBASEWRIGHT_LINK_KEY = "%s"\nBASEWRIGHT_PUBLIC_URL = "http://127.0.0.1:8787"\nBASEWRIGHT_LINK_URL = "https://example.com/open"\n' "$BASEWRIGHT_LINK_KEY"; } > wrangler.ci.toml
           "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler" dev -c wrangler.ci.toml --port 8787 --ip 127.0.0.1 > "$RUNNER_TEMP/wrangler.log" 2>&1 &
           for _ in $(seq 1 90); do curl -fsS -m 2 http://127.0.0.1:8787/healthz >/dev/null 2>&1 && break; sleep 2; done
           CODE=$(grep -ao 'Setup code: [A-Z0-9-]*' "$RUNNER_TEMP/wrangler.log" | head -1 | awk '{print $3}')

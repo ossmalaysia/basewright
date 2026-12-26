@@ -5,7 +5,7 @@
 use crate::backup::Result;
 use crate::backup_s3::error;
 use serde_json::Value;
-use std::{io::Read, path::Path, process::{Command, Stdio}, time::{Duration, Instant}};
+use std::{io::Read, path::Path, process::Stdio, time::{Duration, Instant}};
 
 /// How long Wrangler may take to answer (it may renew its login over the network).
 const WAIT: Duration = Duration::from_secs(60);
@@ -26,7 +26,7 @@ pub fn available(program: &str) -> bool {
 
 /// A current Cloudflare token from Wrangler's login on this server.
 pub fn token(program: &str) -> Result<String> {
-    let spawn = || Command::new(program).args(["auth", "token", "--json"])
+    let spawn = || basewright_core::env::child(program).args(["auth", "token", "--json"])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     // "Text file busy" (ETXTBSY) passes once a just-written program is closed everywhere.
     let mut child = (0..3).find_map(|_| match spawn() {

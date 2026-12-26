@@ -1,0 +1,1004 @@
+use super::{allow, end, enter, linked, mark_removed, removed, retry, state, subject, Settings};
+use crate::http::{Request, Response, Server};
+use crate::params;
+use crate::push::{b64url, b64url_decode};
+use crate::users::{
+    actor_for, create, create_bot, epoch, exists, has_password, hex, list, random_hex, remove, remove_by, role_of,
+    session, session_hash, set_password, set_role, start_session, suspension, verify, Login, Throttle, COOKIE,
+};
+use crate::{
+    auth::{self, Scope},
+    db::{test_sqlite::Sqlite, Backend, Db as Connection, DbErr, Dialect, Param, Row},
+    oauth,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::cell::Cell;
+use std::rc::Rc;
+
+const KEY: &str = "0123456789abcdef0123456789ABCDEF";
+const ORIGIN: &str = "https://app.example.com";
+
+fn settings() -> Settings {
+    Settings::load(|k| {
+        Some(match k {
+            "BASEWRIGHT_LINK_KEY" => format!(" \u{feff}{KEY}\n"),
+            "BASEWRIGHT_PUBLIC_URL" => ORIGIN.into(),
+            "BASEWRIGHT_LINK_URL" => "https://example.com/open".into(),
+            _ => return None,
+        })
+    })
+    .unwrap()
+    .unwrap()
+}
+
+fn server(db: Connection) -> Server {
+    let contract = json!(null);
+    crate::ensure_tables(&db, &contract).unwrap();
+    ensure_accounts(&db);
+    let app = crate::App { db, contract, contract_path: String::new(), files: None, throttle: Throttle::default() };
+    let mut s = Server::new(app, ORIGIN, false, false);
+    s.links = Some(settings());
+    s
+}
+
+fn ensure_accounts(db: &Connection) {
+    super::super::ensure(db).unwrap();
+    auth::ensure(db).unwrap();
+    oauth::ensure(db).unwrap();
+}
+
+fn fresh() -> Server {
+    server(Connection::new(Box::new(Sqlite(rusqlite::Connection::open_in_memory().unwrap()))))
+}
+
+fn sign(first: &str, key: &str) -> String {
+    let mac = crate::webhooks::hmac_sha256(key.as_bytes(), format!("basewright link v1.{first}").as_bytes());
+    format!("{first}.{}", b64url(&mac))
+}
+
+fn token(v: &Value) -> String {
+    sign(&b64url(v.to_string().as_bytes()), KEY)
+}
+
+const BROWSER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn claims(name: &str, role: &str) -> Value {
+    let now = epoch();
+    json!({"aud":ORIGIN,"act":"enter","sub":format!("person-{name}"),"name":name,"role":role,
+        "state":state(BROWSER),"iat":now,"exp":now+45,"jti":random_hex(16).unwrap()})
+}
+
+fn ending(name: &str, at: i64) -> Value {
+    json!({"aud":ORIGIN,"act":"end","sub":format!("person-{name}"),"iat":at,"exp":at+60,"jti":random_hex(16).unwrap()})
+}
+
+fn send(s: &mut Server, t: &str, end: bool, cookie: &str) -> Response {
+    let cookie = format!("__Host-basewright-link={BROWSER}; {cookie}");
+    request_link(s, t, end, &cookie)
+}
+
+fn request_link(s: &mut Server, t: &str, end: bool, cookie: &str) -> Response {
+    let mut req = Request {
+        method: "GET".into(),
+        path: "/auth/link".into(),
+        query: format!("t={t}"),
+        body: vec![],
+        headers: vec![("Cookie".into(), cookie.into())],
+        peer_loopback: false,
+        peer_ip: None,
+    };
+    if end {
+        req.path = "/api/v1/auth/link/end".into();
+        req.method = "POST".into();
+        req.body = json!({"t":t}).to_string().into_bytes();
+        req.query.clear();
+    }
+    let r = s.handle(&req);
+    let output = format!("{:?} {}", r.headers, String::from_utf8_lossy(&r.body));
+    assert!(!output.contains(KEY) && !output.contains(t));
+    if !end && r.status != 404 {
+        for h in ["no-store", "no-referrer"] {
+            assert!(r.headers.iter().any(|(_, v)| v == h));
+        }
+    }
+    r
+}
+
+fn open(s: &mut Server, name: &str, role: &str) -> u16 {
+    send(s, &token(&claims(name, role)), false, "").status
+}
+
+#[test]
+fn cleanup_handles_missing_and_older_upload_tables() {
+    let s = fresh();
+    let db = &s.app.db;
+    db.execute("DROP TABLE _upload_links", []).unwrap();
+    suspension::revoke(db, "member").unwrap();
+    super::super::ensure(db).unwrap();
+    db.execute_batch("CREATE TABLE _upload_links(hash TEXT, uploaded_by TEXT, name TEXT, mime TEXT, expires BIGINT, used_at TEXT)").unwrap();
+    db.execute("INSERT INTO _upload_links VALUES (?1,'member','file','text/plain',?2,NULL)",
+        params![hex(&Sha256::digest(b"old")),epoch()+600]).unwrap();
+    super::super::ensure(db).unwrap();
+    assert_eq!(db.query_row("SELECT account FROM _upload_links", [], |r| r.get::<_, Option<String>>(0)).unwrap(), None);
+    assert_eq!(crate::uploadlink::take(&s.app, "old", "text/plain", b"hello").unwrap_err().0, 404);
+}
+
+#[test]
+fn upload_links_follow_the_account() {
+    use crate::uploadlink::{create, set_base, take};
+
+    #[derive(Default)]
+    struct Store(Cell<usize>);
+    impl crate::files::FileStore for Store {
+        fn put(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+        fn get(&self, _: &str) -> Result<Option<Vec<u8>>, String> { Ok(None) }
+        fn delete(&self, _: &str) -> Result<(), String> { Ok(()) }
+    }
+
+    let mut s = fresh();
+    let store = Rc::new(Store::default());
+    s.app.files = Some(store.clone());
+    set_base(ORIGIN);
+    assert_eq!(open(&mut s, "admin", "owner"), 303);
+    assert_eq!(open(&mut s, "member", "use"), 303);
+    let app = &s.app;
+    let db = &app.db;
+    let admin = actor_for(db, "admin").unwrap();
+    let member = actor_for(db, "member").unwrap();
+    let key = auth::create(db, "member", Scope::Owner, &[]).unwrap();
+    let personal = auth::create_for(db, "personal", Scope::Use, &[], Some("member")).unwrap();
+    let link = |actor: &crate::auth::Actor| {
+        let v = create(app, actor, &json!({"name":"a.txt"})).unwrap();
+        v["url"].as_str().unwrap().rsplit('/').next().unwrap().to_string()
+    };
+    let put = |t: &str| take(app, t, "text/plain", b"hello");
+    let unknown = put("unknown").unwrap_err();
+    assert_eq!(unknown.0, 404);
+    let other = link(&admin);
+    let standalone = link(&auth::authenticate(db, Some(&key)).unwrap());
+    let used = link(&member);
+    put(&used).unwrap();
+    let links = || {
+        db.execute("INSERT INTO _oauth_tokens(hash,actor,kind,scope,expires) VALUES ('test','member','access','use',?1)", params![epoch()+60]).unwrap();
+        let assistant = oauth::lookup_hash(db, "test").unwrap();
+        [link(&member), link(&assistant), link(&auth::authenticate(db, Some(&personal)).unwrap())]
+    };
+    let refused = |tokens: &[String]| {
+        for t in tokens {
+            assert_eq!(put(t).unwrap_err(), unknown);
+        }
+    };
+    let open = links();
+    let at = epoch();
+    // Stop end between its durable write and cleanup.
+    db.execute("UPDATE _link_state SET closed=1 WHERE subject=(SELECT link_subject FROM _users WHERE name='member')", []).unwrap();
+    refused(&open);
+    let unused = || db.query_row("SELECT COUNT(*) FROM _upload_links WHERE account='member' AND used_at IS NULL", [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(unused(), 3);
+    end(db, &ending("member", at)).unwrap_or_else(|_| panic!("end failed"));
+    assert_eq!(unused(), 0);
+    refused(&open);
+    put(&standalone).unwrap();
+    put(&other).unwrap();
+    let mut v = claims("member", "use");
+    v["iat"] = json!(at + 1);
+    enter(db, &v, false, [None, None]).unwrap_or_else(|_| panic!("enter failed"));
+    refused(&open);
+    assert_eq!(put(&used).unwrap_err().0, 409);
+
+    let suspended = links();
+    db.execute("INSERT INTO _suspended_users VALUES ('member')", []).unwrap();
+    refused(&suspended);
+    assert_eq!(unused(), 3);
+    suspension::revoke(db, "member").unwrap();
+    assert_eq!(unused(), 0);
+    suspension::reactivate(db, &admin, "member").unwrap();
+    refused(&suspended);
+
+    let removed = links();
+    mark_removed(db, "member", "admin").unwrap();
+    refused(&removed);
+    assert_eq!(unused(), 3);
+    remove(db, "member").unwrap();
+    refused(&removed);
+    super::super::create(db, "member", "another long password", Scope::Use).unwrap();
+    refused(&removed);
+    assert_eq!(store.0.get(), 3);
+}
+
+#[test]
+fn settings_and_contracts() {
+    assert!(Settings::load(|_| None).unwrap().is_none());
+    for missing in ["BASEWRIGHT_LINK_KEY", "BASEWRIGHT_LINK_URL", "BASEWRIGHT_PUBLIC_URL"] {
+        let result = Settings::load(|k| {
+            if k == missing {
+                None
+            } else if k.ends_with("KEY") {
+                Some(KEY.into())
+            } else {
+                Some(ORIGIN.into())
+            }
+        });
+        if missing.ends_with("KEY") {
+            assert!(result.unwrap().is_none());
+        } else {
+            assert!(result.err().unwrap().contains(missing));
+        }
+    }
+    for prefix in ["BASEWRIGHT", "KEELSON"] {
+        assert!(crate::env::reserved(&format!("{prefix}_LINK_HOME")));
+        let key = format!("{prefix}_LINK_KEY");
+        let form = json!({"forms":{"contact":{"turnstile_secret_env":key}}});
+        assert!(crate::forms::check(&form).iter().any(|e| e.contains("reserved")));
+        assert!(crate::forms::turnstile_for(&form, "POST", &format!("{}contact", crate::forms::PREFIX)).is_none());
+        for def in [json!({"url_env":key}), json!({"url":"https://example.com","secret_env":key})] {
+            let c = json!({"webhooks":{"hook":def}});
+            assert!(crate::webhooks::check(&c).iter().any(|e| e.contains("reserved")));
+            let d = crate::webhooks::Due { id: "a".into(), webhook: "hook".into(), body: "{}".into(), attempts: 0 };
+            assert!(crate::webhooks::prepare(&c, &d, &|_| panic!("reserved lookup"), 0)
+                .err()
+                .unwrap()
+                .contains("reserved"));
+        }
+    }
+    for (key, url, origin) in [
+        ("short", "https://example.com", ORIGIN),
+        (KEY, "http://example.com", ORIGIN),
+        (KEY, "https://example.com", "http://app.example.com"),
+        (KEY, "https://example.com", "https://app.example.com/a"),
+        (KEY, "https://member@example.com", ORIGIN),
+    ] {
+        let result = Settings::load(|k| {
+            Some(
+                if k.ends_with("KEY") {
+                    key
+                } else if k.contains("PUBLIC") {
+                    origin
+                } else {
+                    url
+                }
+                .to_owned(),
+            )
+        });
+        let error = result.err().unwrap();
+        assert!(!error.contains(key) && !error.contains(url) && !error.contains(origin));
+    }
+    let mut s = fresh();
+    let state = Request {
+        method: "GET".into(),
+        path: "/api/v1/auth/state".into(),
+        query: String::new(),
+        body: vec![],
+        headers: vec![],
+        peer_loopback: false,
+        peer_ip: None,
+    };
+    let r = s.handle(&state);
+    let info: Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(info["link"], json!({"title":"example.com"}));
+    for (home, valid) in [
+        ("https://example.com/apps?x=1&tag=2", true),
+        ("http://127.0.0.1/apps", true),
+        ("http://example.com/apps", false),
+        ("javascript:void(0)", false),
+        ("https://user@example.com", false),
+    ] {
+        s.links = Settings::load(|k| {
+            Some(match k {
+                "BASEWRIGHT_LINK_KEY" => KEY,
+                "BASEWRIGHT_PUBLIC_URL" => ORIGIN,
+                "BASEWRIGHT_LINK_URL" => "https://example.com/open",
+                "BASEWRIGHT_LINK_HOME" => home,
+                _ => return None,
+            }.to_owned())
+        }).unwrap();
+        let state_json: Value = serde_json::from_slice(&s.handle(&state).body).unwrap();
+        assert!(state_json["link"].get("url").is_none());
+        assert_eq!(state_json["link"]["title"], "example.com");
+        assert_eq!(state_json["link"]["home"].as_str(), valid.then_some(home));
+    }
+    s.links = None;
+    let info: Value = serde_json::from_slice(&s.handle(&state).body).unwrap();
+    assert!(info.get("link").is_none());
+    for end in [true, false] {
+        assert_eq!(send(&mut s, "bad", end, "").status, 404);
+    }
+}
+
+#[test]
+fn validation_and_replay() {
+    let mut s = fresh();
+    let v = claims("a+1", "owner");
+    let now = v["iat"].as_i64().unwrap();
+    let t = token(&v);
+    let first = t.split_once('.').unwrap().0;
+    let mut invalid = vec![sign(first, "wrong"), format!("x{t}"), sign("!!", KEY), "x".repeat(8193), format!("{t}=")];
+    for (k, value) in [
+        ("aud", json!("https://example.com")),
+        ("act", json!("end")),
+        ("sub", json!("")),
+        ("sub", json!("a\nb")),
+        ("sub", json!("a".repeat(201))),
+        ("jti", json!("tiny")),
+        ("jti", json!("!".repeat(16))),
+        ("exp", json!(now + 61)),
+        ("iat", json!(now + 11)),
+        ("exp", json!(now)),
+        ("exp", json!(1.5)),
+        ("role", json!("other")),
+        ("name", json!("bad name")),
+        ("next", json!(false)),
+    ] {
+        let mut bad = v.clone();
+        bad[k] = value;
+        invalid.push(token(&bad));
+    }
+    let mut expired = v.clone();
+    expired["iat"] = json!(now - 60);
+    expired["exp"] = json!(now - 11);
+    invalid.push(token(&expired));
+    for k in v.as_object().unwrap().keys() {
+        let mut bad = v.clone();
+        bad.as_object_mut().unwrap().remove(k);
+        invalid.push(token(&bad));
+    }
+    for path in [
+        "//x",
+        "/\\x",
+        "https://example.com",
+        "/a\t",
+        "/a\n",
+        "/a\r\n",
+        "/a b",
+        "/x\\y",
+        "/é",
+        "/auth/start?x",
+        "/auth/link?x",
+        "/auth/link",
+        "",
+    ] {
+        let mut bad = v.clone();
+        bad["next"] = json!(path);
+        invalid.push(token(&bad));
+    }
+    let standard = send(&mut s, "bad", false, "").body;
+    for bad in invalid {
+        let r = send(&mut s, &bad, false, "");
+        assert_eq!(r.status, 403);
+        assert_eq!(r.body, standard);
+    }
+    assert_eq!(send(&mut s, &t, true, "").status, 403);
+    assert_eq!(send(&mut s, &token(&ending("a", now)), false, "").status, 403);
+    assert!(settings().verify(&t, "enter", now - 10, &mut String::new()).is_some());
+    assert!(settings().verify(&t, "enter", now + 55, &mut String::new()).is_some());
+    assert!(settings().verify(&t, "enter", now + 56, &mut String::new()).is_none());
+    assert_eq!(send(&mut s, &t, false, "").status, 303);
+    assert_eq!(send(&mut s, &t, false, "").status, 403);
+}
+
+#[test]
+fn accounts_roles_removals_and_sessions() {
+    let mut s = fresh();
+    for role in ["use", "build"] {
+        assert_eq!(open(&mut s, "a", role), 403);
+    }
+    assert_eq!(open(&mut s, "a", "owner"), 303);
+    assert_eq!(open(&mut s, "a", "use"), 303);
+    assert_eq!(role_of(&s.app.db, "a"), Some(Scope::Owner));
+    create_bot(&s.app.db, "bot").unwrap();
+    assert_eq!(open(&mut s, "bot", "owner"), 403);
+    assert_eq!(open(&mut s, "b", "use"), 303);
+    assert_eq!(open(&mut s, "b", "build"), 303);
+    assert_eq!(role_of(&s.app.db, "b"), Some(Scope::Use));
+    set_role(&s.app.db, "b", Scope::Build).unwrap();
+    assert_eq!(open(&mut s, "b", "use"), 303);
+    assert_eq!(role_of(&s.app.db, "b"), Some(Scope::Build));
+    set_role(&s.app.db, "b", Scope::Use).unwrap();
+    s.app.db.execute("INSERT INTO _suspended_users(name) VALUES ('b')", []).unwrap();
+    assert_eq!(open(&mut s, "b", "owner"), 403);
+    s.app.db.execute("DELETE FROM _suspended_users", []).unwrap();
+    check_owner_promotion_and_removal(&mut s);
+}
+
+fn check_owner_promotion_and_removal(s: &mut Server) {
+    let previous = start_session(&s.app.db, "a").unwrap();
+    let mut v = claims("b", "owner");
+    v["next"] = json!("/x?q=1#part");
+    let r = send(s, &token(&v), false, &format!("{COOKIE}={previous}"));
+    assert_eq!(r.status, 303);
+    assert!(r.headers.iter().any(|(k, v)| k == "Location" && v == "/x?q=1#part"));
+    assert!(session(&s.app.db, &previous).is_none());
+    assert_eq!(role_of(&s.app.db, "b"), Some(Scope::Owner));
+    remove_by(&s.app.db, "b", "a").unwrap();
+    for role in ["use", "build"] {
+        let r = send(s, &token(&claims("b", role)), false, "");
+        assert!(String::from_utf8_lossy(&r.body).contains("Your access was removed"));
+        assert!(String::from_utf8_lossy(&r.body).contains("Try again"));
+        assert!(!exists(&s.app.db, "b"));
+    }
+    let rows = removed(&s.app.db).unwrap();
+    allow(&s.app.db, rows["items"][0]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(open(s, "b", "build"), 303);
+    assert_eq!(role_of(&s.app.db, "b"), Some(Scope::Build));
+    remove(&s.app.db, "b").unwrap();
+    assert_eq!(open(s, "b", "owner"), 303);
+    assert_eq!(removed(&s.app.db).unwrap()["items"], json!([]));
+}
+
+#[test]
+fn end_is_a_clock_barrier_and_revokes_access() {
+    let mut s = fresh();
+    let now = epoch();
+    let t = token(&ending("a", now));
+    assert_eq!(send(&mut s, &t, true, "").status, 200);
+    assert_eq!(send(&mut s, &t, true, "").status, 403);
+    assert_eq!(send(&mut s, &token(&ending("a", now - 2)), true, "").status, 200);
+    for delta in [-1, 0, 1] {
+        let mut v = claims("a", "owner");
+        v["iat"] = json!(now + delta);
+        assert_eq!(send(&mut s, &token(&v), false, "").status, if delta > 0 { 303 } else { 403 });
+    }
+    check_credentials_after_end_and_reentry(&mut s);
+}
+
+fn check_credentials_after_end_and_reentry(s: &mut Server) {
+    let db = &s.app.db;
+    let key = auth::create_for(db, "personal", Scope::Use, &[], Some("a")).unwrap();
+    let service = auth::create_for(db, "cli", Scope::Use, &[], None).unwrap();
+    let old = start_session(db, "a").unwrap();
+    assert!(!has_password(db, "a"));
+    set_password(db, "a", "correct horse battery").unwrap();
+    assert!(has_password(db, "a"));
+    let browser = start_session(db, "a").unwrap();
+    let earlier = token(&claims("a", "owner"));
+    let at = epoch() + 1;
+    assert_eq!(send(s, &token(&ending("a", at)), true, "").status, 200);
+    assert_eq!(send(s, &earlier, false, "").status, 403);
+    assert!(auth::authenticate(&s.app.db, Some(&key)).is_err());
+    assert!(auth::authenticate(&s.app.db, Some(&service)).is_ok());
+    assert!(matches!(verify(&s.app.db, &mut s.app.throttle, "a", "correct horse battery", None), Login::Wrong));
+    let mut v = claims("a", "use");
+    v["iat"] = json!(at + 1);
+    assert_eq!(send(s, &token(&v), false, "").status, 303);
+    assert!(matches!(verify(&s.app.db, &mut s.app.throttle, "a", "correct horse battery", None), Login::Ok(_)));
+    assert!(auth::authenticate(&s.app.db, Some(&key)).is_ok());
+    assert!(session(&s.app.db, &browser).is_none() && session(&s.app.db, &old).is_none());
+}
+
+// Each iteration interrupts exactly one write, including writes in shared
+// account cleanup. Count index updates like the Worker on successful writes.
+struct Fault {
+    race: Option<std::sync::Arc<std::sync::Barrier>>,
+    sqlite: Sqlite,
+    transactions: bool,
+    remaining: Rc<Cell<usize>>,
+}
+impl Backend for Fault {
+    fn dialect(&self) -> Dialect {
+        Dialect::Sqlite
+    }
+    fn execute(&self, sql: &str, p: &[Param]) -> Result<usize, DbErr> {
+        let n = self.remaining.get();
+        if n > 0 {
+            self.remaining.set(n - 1);
+            if n == 1 {
+                return crate::db::fail("injected failure");
+            }
+        }
+        self.sqlite.execute(sql, p).map(|n| if self.transactions { n } else { n * 3 })
+    }
+    fn execute_batch(&self, sql: &str) -> Result<(), DbErr> {
+        self.sqlite.execute_batch(sql)
+    }
+    fn query(&self, sql: &str, p: &[Param]) -> Result<Vec<Row>, DbErr> {
+        let rows = self.sqlite.query(sql, p)?;
+        if sql == "SELECT COUNT(*) FROM _users" {
+            if let Some(b) = &self.race {
+                b.wait();
+            }
+        }
+        Ok(rows)
+    }
+    fn transactional(&self) -> bool {
+        self.transactions
+    }
+    fn begin(&self) -> Result<(), DbErr> {
+        if self.transactions {
+            self.sqlite.begin()
+        } else {
+            Ok(())
+        }
+    }
+    fn commit(&self) -> Result<(), DbErr> {
+        if self.transactions {
+            self.sqlite.commit()
+        } else {
+            Ok(())
+        }
+    }
+    fn rollback(&self) -> Result<(), DbErr> {
+        if self.transactions {
+            self.sqlite.rollback()
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn interrupted_writes_and_name_reuse() {
+    for transactions in [false, true] {
+        for action in ["enter", "end", "remove"] {
+            check_interrupted_writes(transactions, action);
+        }
+    }
+}
+
+fn check_interrupted_writes(transactions: bool, action: &str) {
+    let mut finished = false;
+    for nth in 1..60 {
+        let remaining = Rc::new(Cell::new(0));
+        let mut s = server(Connection::new(Box::new(Fault {
+            race: None,
+            sqlite: Sqlite(rusqlite::Connection::open_in_memory().unwrap()),
+            transactions,
+            remaining: remaining.clone(),
+        })));
+        assert_eq!(open(&mut s, "admin", "owner"), 303);
+        let mut old = String::new();
+        if action != "enter" {
+            assert_eq!(open(&mut s, "member", "use"), 303);
+            old = start_session(&s.app.db, "member").unwrap();
+        }
+        let t = if action == "end" {
+            token(&ending("member", epoch() - 1))
+        } else {
+            token(&claims("member", "use"))
+        };
+        remaining.set(nth);
+        let success = if action == "remove" {
+            remove(&s.app.db, "member").is_ok()
+        } else {
+            let r = send(&mut s, &t, action == "end", "");
+            if r.status != 200 && r.status != 303 {
+                assert_eq!(r.status, 500);
+                assert!(String::from_utf8_lossy(&r.body).contains("Something went wrong. Try again."));
+            }
+            r.status == if action == "end" { 200 } else { 303 }
+        };
+        let missed = remaining.replace(0) > 0;
+        if missed {
+            assert!(success);
+            finished = true;
+            break;
+        }
+        assert!(!success, "{action} write {nth}");
+        check_recovery_and_name_reuse(&mut s, action, nth, &t, &old);
+    }
+    assert!(finished);
+}
+
+fn check_recovery_and_name_reuse(s: &mut Server, action: &str, nth: usize, t: &str, old: &str) {
+    let db = &s.app.db;
+    if exists(db, "member") {
+        assert_eq!(linked(db, &subject(&claims("member", "use"))).unwrap().as_deref(), Some("member"));
+    }
+    if action == "remove" {
+        remove(db, "member").unwrap();
+        create_bot(db, "member").unwrap();
+        assert!(session(db, old).is_none());
+        return;
+    }
+    if nth > 1 {
+        assert_eq!(send(s, t, action == "end", "").status, 403);
+    }
+    if action == "end" {
+        if nth >= 3 {
+            assert!(session(&s.app.db, old).is_none());
+        }
+        assert_eq!(send(s, &token(&ending("member", epoch() - 1)), true, "").status, 200);
+        assert!(session(&s.app.db, old).is_none());
+    }
+    assert_eq!(open(s, "member", "use"), 303);
+    assert!(session(&s.app.db, old).is_none());
+}
+
+#[test]
+fn two_connections_race_on_one_ticket_and_on_first_claim() {
+    for same_ticket in [true, false] {
+        let path = std::env::temp_dir().join(format!("links-{}.db", random_hex(12).unwrap()));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let connect = || {
+            server(Connection::new(Box::new(Fault {
+                race: Some(barrier.clone()),
+                sqlite: Sqlite(rusqlite::Connection::open(&path).unwrap()),
+                transactions: true,
+                remaining: Rc::new(Cell::new(0)),
+            })))
+        };
+        let mut s = connect();
+        let t = token(&claims("one", "owner"));
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                let mut second = connect();
+                send(&mut second, &t, false, "").status
+            });
+            let token2 = if same_ticket { t.clone() } else { token(&claims("two", "owner")) };
+            let a = send(&mut s, &token2, false, "").status;
+            let b = other.join().unwrap();
+            assert!(matches!((a, b), (303, 403) | (403, 303)), "{a} {b}, same {same_ticket}");
+        });
+        assert_eq!(s.app.db.query_row("SELECT COUNT(name) FROM _users", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        drop(s);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn worked_example() {
+    let doc = include_str!("../../../../../docs/sign-in-links.md");
+    let t = doc.lines().find(|line| line.starts_with("eyJ")).unwrap();
+    let v = settings().verify(t, "enter", 1700000000, &mut String::new()).unwrap();
+    assert_eq!(v["state"], state(BROWSER));
+    assert!(doc.contains(BROWSER));
+    assert_eq!(v["name"], "lee+work");
+    assert_eq!(v["next"], "/tasks?mine=1#today");
+    assert!(doc.contains(KEY));
+    assert!(doc.contains(std::str::from_utf8(&b64url_decode(t.split_once('.').unwrap().0).unwrap()).unwrap()));
+}
+
+#[test]
+fn old_private_rows_are_not_inherited_by_any_account_kind() {
+    let mut s = fresh();
+    assert_eq!(open(&mut s, "a", "owner"), 303);
+    for kind in ["linked", "password", "bot"] {
+        let db = &s.app.db;
+        // Simulate a database from before removal was fail-closed.
+        let key = auth::create_for(db, kind, Scope::Use, &[], Some("reused")).unwrap();
+        db.execute_batch(r#"
+            INSERT INTO _oauth_codes(hash,actor) VALUES ('code','reused');
+            INSERT INTO _oauth_tokens(hash,actor) VALUES ('grant','reused');
+            INSERT INTO _preview_links VALUES ('preview','Task','1','reused',123);
+            INSERT INTO _merge_tokens VALUES ('merge','reused','','Task','1','2','digest',123);
+            INSERT INTO _upload_links(hash,uploaded_by,name,mime,created_at,expires,account) VALUES ('upload','key','a','text/plain','then',123,'reused');
+            INSERT INTO _push_subscriptions(id,"user",endpoint,p256dh,auth,created_at) VALUES ('sub','reused','https://example.com','pk','auth','then');
+            INSERT INTO _notifications(id,"user",title,created_at) VALUES ('notice','reused','mine','then');
+            INSERT INTO _push_outbox(id,notification_id,subscription_id,due_at,status) VALUES ('push','notice','sub',0,'queued');
+            INSERT INTO _sessions(hash,"user",expires) VALUES ('session','reused',2000000000);
+            INSERT INTO _suspended_users(name) VALUES ('reused');
+            INSERT INTO _suspension_links VALUES ('Team','42','login','reused');
+        "#).unwrap();
+        match kind {
+            "linked" => assert_eq!(open(&mut s, "reused", "use"), 303),
+            "bot" => create_bot(&s.app.db, "reused").unwrap(),
+            _ => create(&s.app.db, "reused", "correct horse battery", Scope::Use).unwrap(),
+        }
+        let db = &s.app.db;
+        assert!(auth::authenticate(db, Some(&key)).is_err());
+        for table in [
+            "_keys",
+            "_oauth_codes",
+            "_oauth_tokens",
+            "_preview_links",
+            "_merge_tokens",
+            "_upload_links",
+            "_push_subscriptions",
+            "_notifications",
+            "_push_outbox",
+            "_suspended_users",
+            "_suspension_links",
+        ] {
+            assert_eq!(
+                db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap(),
+                0,
+                "{table}"
+            );
+        }
+        assert!(session_hash(db, "session").is_none());
+        remove(db, "reused").unwrap();
+    }
+}
+
+#[test]
+fn end_closes_a_person_with_all_grants_and_reentry_never_recovers_them() {
+    let mut s = fresh();
+    assert_eq!(open(&mut s, "a", "owner"), 303);
+    let db = &s.app.db;
+    db.execute_batch(r#"
+        INSERT INTO _oauth_codes(hash,actor) VALUES ('code','a');
+        INSERT INTO _oauth_tokens(hash,actor) VALUES ('grant','a');
+        INSERT INTO _push_subscriptions(id,"user",endpoint,p256dh,auth,created_at) VALUES ('sub','a','https://example.com','pk','auth','then');
+        INSERT INTO _notifications(id,"user",title,entity,created_at) VALUES ('notice','a','mine','_download','then');
+    "#).unwrap();
+    let at = epoch();
+    assert_eq!(send(&mut s, &token(&ending("a", at)), true, "").status, 200);
+    assert_eq!(send(&mut s, &token(&ending("a", at - 1)), true, "").status, 200);
+    let mut v = claims("a", "use");
+    v["iat"] = json!(at);
+    assert_eq!(send(&mut s, &token(&v), false, "").status, 403);
+    v["jti"] = json!(random_hex(16).unwrap());
+    v["iat"] = json!(at + 1);
+    assert_eq!(send(&mut s, &token(&v), false, "").status, 303);
+    for table in ["_oauth_codes", "_oauth_tokens", "_push_subscriptions", "_notifications"] {
+        assert_eq!(
+            s.app.db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap(),
+            0
+        );
+    }
+    let rows = s
+        .app
+        .db
+        .prepare("SELECT record_id,actor,action FROM _audit")
+        .unwrap()
+        .query_map([], |r| {
+            Ok(format!("{} {} {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+        .join("\n");
+    assert!(rows.contains("create account by link") && rows.contains("sign in by link"));
+    for secret in [v["sub"].as_str().unwrap(), v["jti"].as_str().unwrap(), KEY, &token(&v)] {
+        assert!(!rows.contains(secret));
+    }
+}
+
+#[test]
+fn subject_wins_over_another_accounts_name() {
+    let mut s = fresh();
+    assert_eq!(open(&mut s, "one", "owner"), 303);
+    assert_eq!(open(&mut s, "two", "use"), 303);
+    let mut v = claims("two", "build");
+    v["name"] = json!("one");
+    let r = send(&mut s, &token(&v), false, "");
+    assert_eq!(r.status, 303);
+    let cookie = r.headers.iter().find(|(k, _)| k == "Set-Cookie").unwrap().1.split(';').next().unwrap();
+    assert_eq!(session(&s.app.db, cookie.split_once('=').unwrap().1).unwrap().name, "two");
+    assert_eq!(list(&s.app.db).len(), 2);
+    assert_eq!(role_of(&s.app.db, "one"), Some(Scope::Owner));
+    assert_eq!(role_of(&s.app.db, "two"), Some(Scope::Use));
+    let mut renamed = claims("two", "use");
+    renamed["name"] = json!("a different display name");
+    assert_eq!(send(&mut s, &token(&renamed), false, "").status, 303);
+}
+
+#[test]
+fn older_account_sql_still_works_after_open_and_cleanup() {
+    let s = fresh();
+    let db = &s.app.db;
+    db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at)
+        SELECT CAST(?1 AS TEXT), 'owner', CAST(?2 AS TEXT), CAST(?3 AS TEXT), CAST(?4 AS BIGINT), CAST(?5 AS TEXT)
+        WHERE NOT EXISTS (SELECT 1 FROM _users)", params!["admin","s","h",1,"then"]).unwrap();
+    super::super::ensure(db).unwrap();
+    db.execute_batch("INSERT INTO _users(name,role,salt,hash,rounds,created_at)
+        VALUES ('former','use','salt','hash',1,'then');
+        INSERT INTO _agents(name,title,manager,provider,model,instructions,must_ask,skills,max_steps,created_at,created_by)
+        VALUES ('helper','Helper','former','local','model','','[]','[]',5,'then','admin');").unwrap();
+    remove(db, "former").unwrap();
+    db.execute("INSERT INTO _users(name,role,salt,hash,rounds,created_at) VALUES ('former','build','s','h',2,'today')", []).unwrap();
+    db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES (?1, 'use', '', '!', 1, ?2)",
+        params!["oldbot","now"]).unwrap();
+    let names = db.prepare("SELECT name, role, created_at, roles FROM _users ORDER BY created_at").unwrap()
+        .query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?)))
+        .unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+    assert_eq!(names.len(), 3);
+    assert!(names.iter().any(|(name, role, _, roles)| name == "oldbot" && role == "use" && roles.is_none()));
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM _users WHERE link_subject IS NULL", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+    let row = db.query_row("SELECT role,salt,hash,rounds FROM _users WHERE name='former'", [],
+        |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?))).unwrap();
+    assert_eq!(row, ("build".into(),"s".into(),"h".into(),2));
+    let employee = db.query_row("SELECT manager,enabled FROM _agents WHERE name='helper'", [],
+        |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).unwrap();
+    assert_eq!(employee, (String::new(),1));
+}
+
+#[test]
+fn plus_in_people_paths() {
+    let mut s = fresh();
+    assert_eq!(open(&mut s, "admin", "owner"), 303);
+    assert_eq!(open(&mut s, "lee+work", "use"), 303);
+    let actor = actor_for(&s.app.db, "admin").unwrap();
+    for (method, path, body) in [
+        ("POST", "lee+work/role", r#"{"role":"build"}"#),
+        ("POST", "lee%2Bwork/roles", r#"{"roles":[]}"#),
+        ("POST", "lee+work/password", r#"{"password":"long enough password"}"#),
+        ("POST", "lee+work/reactivate", "{}"),
+        ("DELETE", "lee+work", "{}"),
+    ] {
+        if path.ends_with("/reactivate") {
+            s.app.db.execute("INSERT INTO _suspended_users(name) VALUES ('lee+work')", []).unwrap();
+        }
+        let result = crate::route(&mut s.app, &actor, method, &format!("/api/v1/users/{path}"), body);
+        assert!(result.is_ok(), "{path}: {result:?}");
+    }
+    assert!(!exists(&s.app.db, "lee+work"));
+}
+
+#[test]
+fn sign_in_by_link_returns_to_the_original_consent_request() {
+    let mut s = fresh();
+    let (status, client) = oauth::register(&s.app.db, r#"{"client_name":"Assistant","redirect_uris":["https://example.com/cb"]}"#);
+    assert_eq!(status, 201);
+    let query = format!("response_type=code&client_id={}&redirect_uri=https%3A%2F%2Fexample.com%2Fcb&state=a%2Bb%26c&code_challenge={}&code_challenge_method=S256",
+        client["client_id"].as_str().unwrap(), "z".repeat(43));
+    let mut req = Request {
+        method: "GET".into(),
+        path: "/oauth/authorize".into(),
+        query: query.clone(),
+        body: vec![],
+        headers: vec![],
+        peer_loopback: false,
+        peer_ip: None,
+    };
+    let page = String::from_utf8(s.handle(&req).body).unwrap();
+    let href = page.split_once("href=\"/auth/start?").unwrap().1.split('"').next().unwrap();
+    let next = oauth::parse_form(&href.replace("&amp;", "&"))["next"].clone();
+    assert_eq!(next, format!("/oauth/authorize?{query}"));
+    let opening = start(&mut s, "", &next);
+    let url = url::Url::parse(header(&opening, "Location")).unwrap();
+    let fields = oauth::parse_form(url.query().unwrap());
+    let mut v = claims("lee+work", "owner");
+    v["next"] = json!(fields["next"]);
+    v["state"] = json!(fields["state"]);
+    let browser = header(&opening, "Set-Cookie").split(';').next().unwrap();
+    let r = request_link(&mut s, &token(&v), false, browser);
+    assert_eq!(r.status, 303);
+    let dest = &r.headers.iter().find(|(k, _)| k == "Location").unwrap().1;
+    assert_eq!(dest, &next);
+    let cookie = r.headers.iter().find(|(k, _)| k == "Set-Cookie").unwrap().1.split(';').next().unwrap();
+    req.headers.push(("Cookie".into(), cookie.into()));
+    let consent = s.handle(&req);
+    assert_eq!(consent.status, 200);
+    let html = String::from_utf8(consent.body).unwrap();
+    assert!(html.contains("lee+work") && !html.contains("Continue with"));
+    assert!(html.contains("value=\"a+b&amp;c\"") && html.contains(&"z".repeat(43)));
+}
+
+fn start(s: &mut Server, cookie: &str, next: &str) -> Response {
+    let req = Request {
+        method: "GET".into(),
+        path: "/auth/start".into(),
+        query: format!("next={}", oauth::pct_encode(next)),
+        body: vec![],
+        headers: vec![("Cookie".into(), cookie.into())],
+        peer_loopback: false,
+        peer_ip: None,
+    };
+    s.handle(&req)
+}
+
+fn header<'a>(r: &'a Response, key: &str) -> &'a str {
+    &r.headers.iter().find(|(k, _)| k == key).unwrap().1
+}
+
+#[test]
+fn start_renews_the_browser_cookie_and_replaces_reserved_parameters() {
+    let mut s = fresh();
+    s.links = None;
+    assert_eq!(start(&mut s, "", "/").status, 404);
+    let mut config = settings();
+    config.url = url::Url::parse("https://example.com/open?tag=1&next=old&tag=2&st%61te=x&next=y#open").unwrap();
+    s.links = Some(config);
+    let next = "/tasks?mine=1&sort=a%2Bb#today";
+    let before = s.app.db.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0)).unwrap();
+    let first = start(&mut s, "basewright-link=bad", next);
+    assert_eq!(s.app.db.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0)).unwrap(), before);
+    assert_eq!(first.status, 303);
+    assert_eq!(header(&first, "Cache-Control"), "no-store");
+    assert_eq!(header(&first, "Referrer-Policy"), "no-referrer");
+    let set = header(&first, "Set-Cookie");
+    for attr in ["__Host-basewright-link=", "HttpOnly", "Secure", "SameSite=Lax", "Max-Age=3600", "Path=/"] {
+        assert!(set.contains(attr));
+    }
+    assert!(!set.contains("Domain"));
+    let cookie = set.split(';').next().unwrap();
+    let value = cookie.split_once('=').unwrap().1;
+    assert_eq!(value.len(), 64);
+    let location = url::Url::parse(header(&first, "Location")).unwrap();
+    assert!(!location.as_str().contains(value));
+    assert_eq!(location.fragment(), Some("open"));
+    assert_eq!(location.query_pairs().into_owned().collect::<Vec<_>>(),
+        [("tag".into(),"1".into()),("tag".into(),"2".into()),("next".into(),next.into()),("state".into(),state(value))]);
+    for bad in ["//elsewhere", "https://example.com", "/\\evil", "/auth/link?t=x", "/a/../auth/start"] {
+        let r = start(&mut s, cookie, bad);
+        assert_eq!(header(&r, "Set-Cookie"), set);
+        assert_eq!(oauth::parse_form(url::Url::parse(header(&r, "Location")).unwrap().query().unwrap())["next"], "/");
+    }
+    for bad in [format!("{cookie}; {cookie}"), format!("{cookie}0"), format!("basewright-link={value}")] {
+        assert_ne!(header(&start(&mut s, &bad, "/"), "Set-Cookie"), set);
+    }
+    s.links.as_mut().unwrap().origin = "http://localhost:8080".into();
+    let local = start(&mut s, "", "/");
+    assert!(header(&local, "Set-Cookie").starts_with("basewright-link="));
+    assert!(!header(&local, "Set-Cookie").contains("Secure"));
+}
+
+#[test]
+fn only_the_starting_browser_can_spend_an_entry() {
+    let mut s = fresh();
+    let first = start(&mut s, "", "/a");
+    let cookie = header(&first, "Set-Cookie").split(';').next().unwrap();
+    let second = start(&mut s, cookie, "/b");
+    assert_eq!(header(&first, "Set-Cookie"), header(&second, "Set-Cookie"));
+    let other = start(&mut s, "", "/");
+    let wrong = header(&other, "Set-Cookie").split(';').next().unwrap();
+    for tab in [&first, &second] {
+        let url = url::Url::parse(header(tab, "Location")).unwrap();
+        let query = oauth::parse_form(url.query().unwrap());
+        let mut v = claims("admin", "owner");
+        v["next"] = json!(query["next"]);
+        v["state"] = json!(query["state"]);
+        let t = token(&v);
+        for bad in ["", wrong, &format!("{cookie}; {cookie}"), &format!("basewright-link={BROWSER}")] {
+            let r = request_link(&mut s, &t, false, bad);
+            assert_eq!(r.status, 403);
+            assert!(String::from_utf8_lossy(&r.body).contains(&retry(&query["next"])));
+        }
+        for bad in [Value::Null, json!(1), json!("wrong")] {
+            let mut altered = v.clone();
+            if bad.is_null() {
+                altered.as_object_mut().unwrap().remove("state");
+            } else {
+                altered["state"] = bad;
+            }
+            assert_eq!(request_link(&mut s, &token(&altered), false, cookie).status, 403);
+        }
+        let r = request_link(&mut s, &t, false, cookie);
+        assert_eq!(r.status, 303);
+        assert_eq!(header(&r, "Location"), query["next"]);
+        assert_eq!(request_link(&mut s, &t, false, cookie).status, 403);
+    }
+    let mut v = ending("admin", epoch());
+    v["state"] = json!({"ignored":true});
+    assert_eq!(request_link(&mut s, &token(&v), true, "").status, 200);
+}
+
+#[test]
+fn a_taken_name_is_only_shown_once_to_the_right_browser() {
+    let mut s = fresh();
+    assert_eq!(open(&mut s, "admin", "owner"), 303);
+    let mut v = claims("admin", "use");
+    v["sub"] = json!("other");
+    v["next"] = json!("/tasks?x=1#today");
+    let t = token(&v);
+    let bad = sign(t.split_once('.').unwrap().0,"wrong");
+    let page = |r: Response| {
+        assert_eq!(r.status, 403);
+        String::from_utf8(r.body).unwrap()
+    };
+    assert!(page(send(&mut s, &bad, false, "")).contains("href=\"/auth/start\""));
+    let refused = page(request_link(&mut s, &t, false, ""));
+    assert!(refused.contains("Try again") && refused.contains(&retry("/tasks?x=1#today")));
+    assert!(!refused.contains("named admin"));
+    assert!(page(send(&mut s, &t, false, "")).contains("This app already has an account named admin. Ask an admin of this app to remove it, then try again."));
+    assert!(!page(send(&mut s, &t, false, "")).contains("named admin"));
+}
+
+#[test]
+fn storage_errors_are_logged_once_and_kept_out_of_both_answers() {
+    thread_local! {
+        static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut s = fresh();
+    s.app.db.execute("DROP TABLE _link_used", []).unwrap();
+    crate::set_logger(|message| LOG.with(|lines| lines.borrow_mut().push(message.into())));
+    for v in [claims("private-person", "owner"), ending("private-person", epoch())] {
+        let r = send(&mut s, &token(&v), v["act"] == "end", "");
+        assert_eq!(r.status, 500);
+        let body = String::from_utf8(r.body).unwrap();
+        assert!(body.contains("Something went wrong. Try again.") && !body.contains("_link_used"));
+        LOG.with(|lines| {
+            let lines = lines.take();
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].contains("_link_used"));
+            for secret in [KEY, BROWSER, "private-person", &state(BROWSER), &token(&v)] {
+                assert!(!lines[0].contains(secret));
+            }
+        });
+    }
+    crate::set_logger(|message| eprintln!("basewright: {message}"));
+}

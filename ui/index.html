@@ -217,6 +217,11 @@ try {
 .empty[data-ui]{text-align:center;padding:var(--space-8) var(--space-4);white-space:normal}.empty[data-ui]>.icon,.empty-text{color:var(--color-text-muted)}.empty-title{font-size:var(--text-lg);font-weight:var(--weight-semibold)}
 .skeleton-group,.skeleton-rows{display:grid;gap:var(--space-3)}.skeleton{height:var(--text-xs);border-radius:var(--radius-sm);background:var(--color-surface-sunken);animation:ui-shimmer calc(var(--dur-base)*6) linear infinite}.skeleton-cards .skeleton{height:var(--size-list-item)}.skeleton-record .skeleton:nth-child(even){width:60%}@keyframes ui-shimmer{50%{opacity:.4}}
 /* Dialog, Sheet and Menu. */
+.btn.signin-link[data-ui]{white-space:normal;overflow-wrap:anywhere;height:auto;min-height:var(--control-h-md);width:100%;padding-block:var(--space-2)}
+.signin-link+details{margin-top:var(--space-4)}
+.signin-link+details>summary{cursor:pointer}
+.signin-link+details[open]>*+*{margin-top:var(--space-3)}
+
 .dialog-backdrop,.sheet-backdrop{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--color-overlay);z-index:var(--z-dialog)}.dialog-backdrop[data-layer=nested],.sheet-backdrop{z-index:var(--z-dialog-nested)}.dialog-backdrop[data-layer=palette]{z-index:var(--z-palette)}.dialog-backdrop[data-layer=signin]{z-index:var(--z-signin)}
 .dialog,.dialog-md,.sheet{display:flex;flex-direction:column;width:min(var(--measure-form),calc(100% - 2*var(--space-4)));max-height:92dvh;background:var(--color-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-3);padding:var(--space-4);gap:var(--space-4)}.dialog-sm{width:min(var(--measure-confirm),calc(100% - 2*var(--space-4)))}.dialog-lg{width:min(var(--measure-dialog-wide),calc(100% - 2*var(--space-4)))}.dialog-header,.sheet-header{display:flex;align-items:center;gap:var(--space-2)}.dialog-header h3,.sheet-header h3{flex:1;min-width:0;overflow-wrap:anywhere;margin:0;font-size:var(--text-lg)}.dialog-body,.sheet-body{overflow:auto;min-height:0;flex:1}.dialog .field-grid{grid-template-columns:1fr}.dialog-footer,.sheet-footer{display:flex;justify-content:flex-end;gap:var(--space-2);margin-top:auto}.sheet::before{content:'';align-self:center;width:var(--size-handle-w);height:var(--size-handle-h);background:var(--color-border-input);border-radius:var(--radius-full)}
 .dialog-email-account{width:min(var(--measure-email-account),calc(100% - 2*var(--space-4)))}
@@ -1437,7 +1442,7 @@ const ui={
   const handle={el,pane,close,dismiss,result,layer};el.onclick=e=>{if(e.target===el)dismiss()};
   if(!preview){if(id)overlays.find(d=>d.el.id===id)?.close();document.body.append(el);overlays.push(handle);syncOverlays();queueMicrotask(()=>{if(overlays.at(-1)===handle)(initialFocus||pane.querySelector('input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled])')||pane.querySelector('button:not([disabled])')||pane).focus()})}return handle},
  sheet(opts={}){const d=ui.dialog({...opts,layer:'nested'});if(isPhone()){d.el.className='sheet-backdrop';d.pane.className='sheet';for(const suffix of ['header','body','footer'])d.pane.querySelector('.dialog-'+suffix).className='sheet-'+suffix}return{...d,closed:d.result}},
- confirm:({title,message='',confirmLabel='OK',tone='primary',cancelLabel='Cancel',onOpen}={})=>{const yes=ui.button({label:confirmLabel,kind:tone,onClick:()=>d.close(true)}),no=ui.button({label:cancelLabel,kind:'ghost',onClick:()=>d.close(false)}),d=ui.dialog({title,body:message,actions:[no,yes],size:'sm',layer:'nested',initialFocus:yes});onOpen?.(d);return d.result.then(Boolean)},
+ confirm:({title,message='',confirmLabel='OK',tone='primary',cancelLabel='Cancel',onOpen,layer='nested'}={})=>{const yes=ui.button({label:confirmLabel,kind:tone,onClick:()=>d.close(true)}),no=ui.button({label:cancelLabel,kind:'ghost',onClick:()=>d.close(false)}),d=ui.dialog({title,body:message,actions:[no,yes],size:'sm',layer,initialFocus:yes});onOpen?.(d);return d.result.then(Boolean)},
  prompt:({title,label,type='text',minLength=0,hint,confirmLabel='OK'}={})=>{const input=ui.input({type,minLength,required:true,autocomplete:'new-password'}),fm=$('form'),yes=ui.button({label:confirmLabel,kind:'primary',type:'submit'}),no=ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)}),d=ui.dialog({title,body:ui.field({label,hint,control:input}).el,actions:[no,yes],form:fm,size:'sm',layer:'nested'});fm.onsubmit=e=>{e.preventDefault();d.close(input.value)};return d.result},
  notice:({title,message}={})=>{const ok=ui.button({label:'OK',kind:'primary',onClick:()=>d.close()}),d=ui.dialog({title,body:message,actions:[ok],size:'sm',layer:'nested',initialFocus:ok});return d.result.then(()=>{})},
  toast(message,{tone='info',action,timeout=tone==='danger'?0:Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-toast')),preview=false}={}){const el=ui.el('div','toast toast-'+tone,[ui.icon(tone==='danger'?'alert':'check'),ui.el('span','toast-text',message),action?ui.button({...action,kind:'ghost'}):null],{role:tone==='danger'?'alert':'status'});if(preview)return el;
@@ -1706,11 +1711,26 @@ const ROLE={use:uiText('Staff'),build:uiText('Builder'),owner:uiText('Admin')};
 async function post(u,b){const r=await fetch(A+u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});let j=null;try{j=await r.json()}catch(e){}
  if(!r.ok)throw new Error((j&&j.error&&j.error.message)||r.statusText);return j}
 function field(fm,label,props){label=uiText(label);const i=ui.input(props);fm.append(ui.field({label,control:i,required:props.required}).el);return i}
+let signInLink=null;
+async function visitTrustedSite(address){
+ if(!await leaveOk())return;
+ dirty=false;location.assign(address)
+}
+function signInOptions(fields,actions){
+ if(!signInLink)return {body:ui.card({body:fields}),actions:[...actions.children]};
+ const url=new URL('/auth/start',location.origin);
+ url.searchParams.set('next',location.pathname+location.search+location.hash);
+ const go=ui.button({href:url.href,label:'Continue with {name}',labelName:signInLink.title,kind:'primary',onClick:()=>visitTrustedSite(url.href)});
+ go.classList.add('signin-link');
+ const summary=ui.el('summary','',uiText('Use a password'),{tabindex:0});
+ const disclosure=ui.el('details','',[summary,...fields,actions]);
+ return {body:ui.card({body:[go,disclosure]}),initialFocus:go}
+}
 function signIn(msg){screenTiming.session(false);return new Promise(res=>{const fm=$('form');if(msg)fm.append(ui.el('p','field-hint',msg));
  fm.append(languagePicker());const u=field(fm,'User name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password',{type:'password',autocomplete:'current-password',required:true});
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Sign in',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
  fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();try{const w=await post('/auth/login',{name:u.value.trim(),password:p.value});screenTiming.session(true);dialog.close();locked=false;res(w&&w.name)}catch(x){ui.formError(er).set(x.message)}})};
- locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove();const dialog=ui.dialog({id:'si',title:uiText('Sign in to Basewright'),body:ui.card({body:[...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),meta?.app?.name||'Basewright']))})}
+ locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove();const dialog=ui.dialog({id:'si',title:uiText('Sign in to Basewright'),...signInOptions([...fm.children],a),form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),meta?.app?.name||'Basewright']))})}
 function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hidden;side.hidden=true;const fm=$('form');
  fm.append(languagePicker());const u=field(fm,'Your user name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password (at least 10 characters)',{type:'password',autocomplete:'new-password',required:true,minLength:10}),
   p2=field(fm,'Password again',{type:'password',autocomplete:'new-password',required:true});
@@ -1718,7 +1738,7 @@ function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hid
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Create admin account',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
  fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();if(p.value!==p2.value){ui.formError(er).set('The two passwords do not match.');return}
   try{await post('/auth/setup',{name:u.value.trim(),password:p.value,setup_code:c?c.value:undefined});screenTiming.session(true);dialog.close();side.hidden=sideHidden;res()}catch(x){ui.formError(er).set(x.message)}})};
- main.replaceChildren();a.remove();const dialog=ui.dialog({id:'si',title:uiText('Welcome to Basewright'),body:ui.card({body:[ui.el('p','field-hint','This server has no accounts yet. The first account is the admin: it can add people, approve changes to the app and manage access.'),...fm.children]}),actions:[...a.children],form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),'Basewright']))})}
+ main.replaceChildren();a.remove();const dialog=ui.dialog({id:'si',title:uiText('Welcome to Basewright'),...signInOptions([ui.el('p','field-hint','This server has no accounts yet. The first account is the admin: it can add people, approve changes to the app and manage access.'),...fm.children],a),form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),'Basewright']))})}
 let locked=false,signing=null;
 // No connection: say so, rather than show what may be out of date (nothing is kept offline).
 const offlineBanner={tone:'neutral-inverse',text:'You’re offline. Nothing shown here is saved or up to date until the connection is back.'};
@@ -1775,7 +1795,7 @@ function workspaceHeader(){
 // mcp-shared:start
 function workspaceNavigation(side){
  // Every item remains a link to its address, including in the rail.
- const icons={Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Downloads:'download',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Employees:'user',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
+ const icons={'Your apps':'external',Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Downloads:'download',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Employees:'user',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
  if(modernDesign())Object.assign(icons,{Approvals:'erp-approvals',Notifications:'erp-bell',Files:'erp-files',Downloads:'erp-download',Summaries:'erp-chart',Settings:'erp-gear',Calendars:'erp-date',Performance:'erp-chart'});
  const item=(n,p,fn,t)=>{t=n==='Employees'&&!t?empLabel(true):meta.entities[n]?(t||n):uiText(t||n);const a=ui.navItem({label:t,href:fn?'#':'#/'+n,icon:icons[n],current:n===cur&&!fn&&location.hash!=='#/Summaries/overview',count:['Approvals','Notifications'].includes(n)?0:undefined,onClick:e=>{closeMenu();if(fn){e.preventDefault();fn()}}});
   // Retain the initials as unique targets when the sidebar collapses.
@@ -1812,6 +1832,7 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
  const {item,grp}=workspaceNavigation(side);
  grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Workflows',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Workflows','Tests','Automations','Assets','Connect','Audit'].includes(cur));
  grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(canSeeEmployees())item('Employees',b);item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
+  if(signInLink?.home)item('Your apps',b,()=>visitTrustedSite(signInLink.home));
   item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;screenTiming.session(false);stopLive();
    // this device stops getting this person's notifications: the next person here must not see them
    try{const r='serviceWorker' in navigator&&await navigator.serviceWorker.getRegistration(),s=r&&r.pushManager&&await r.pushManager.getSubscription();if(s){await api('DELETE','/push/subscriptions',{endpoint:s.endpoint});await s.unsubscribe()}}catch(e){}
@@ -1863,7 +1884,7 @@ function go(h,waited=false){closeMenu();if(waited)screenTiming.skip(h);if(locati
 let lastHash='',dirty=false;
 // a form with changes not saved asks before anything else opens
 let leaving=null;
-async function leaveOk(edited=false){if(!dirty&&!edited)return true;if(!leaving)leaving=ui.confirm({title:uiText('Leave without saving?'),confirmLabel:'Leave',tone:'danger'}).finally(()=>{leaving=null});return leaving}
+async function leaveOk(edited=false){if(!dirty&&!edited)return true;if(!leaving)leaving=ui.confirm({layer:locked?'signin':'nested',title:uiText('Leave without saving?'),confirmLabel:'Leave',tone:'danger'}).finally(()=>{leaving=null});return leaving}
 // mcp-shared:end
 addEventListener('hashchange',async()=>{if(!meta)return;const target=location.hash;if(dirty){screenTiming.cancel();history.replaceState(null,'',lastHash);if(leaving)return;if(!await leaveOk())return;dirty=false;screenTiming.skip(target);location.hash=target;return}route()});
 // mcp-shared:start
@@ -6413,6 +6434,19 @@ function appearanceCard(){
   catch(e){error.set(e.message)}
   finally{options.disabled=false;sync()}};
  return ui.card({title:uiText('Workspace appearance'),body:[ui.el('div','field-hint',uiText('Choose a theme and layout for everyone in this workspace. Each person can still choose light or dark mode.')),options,errors,ui.el('div','design-actions',[save,current])]})}
+async function removedPeople(body,run){
+ const removed=await api('GET','/users/removed');
+ if(!removed.items.length)return;
+ body.append(ui.el('h4','',uiText('Removed people')));
+ for(const person of removed.items){
+  const allow=ui.button({label:'Let back in',kind:'secondary'});
+  allow.onclick=()=>ui.busy(allow,async()=>{
+   if(await ui.confirm({title:uiText('Let {name} back in?',person.name),message:uiText('Their next visit will create a new account with everyday access.'),confirmLabel:'Let back in'}))
+    return run(()=>api('POST','/users/removed/'+encodeURIComponent(person.id)+'/allow',{}))
+  });
+  body.append(ui.el('div','form-row',[ui.el('strong','',person.name),ui.el('time','field-hint',when(person.removed_at)),allow]))
+ }
+}
 async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')});const er=ui.el('div','');main.replaceChildren(bar,er);
  main.append(ui.card({title:uiText('Language'),body:languagePicker()}));
  if(can('owner'))main.append(ui.card({title:uiText('AI models'),body:ui.link({href:employeeModelsHref,label:uiText('Manage AI models')})}));
@@ -6425,6 +6459,7 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
  const roles=[['use','Staff: work with records'],['build','Builder: also propose changes'],['owner','Admin: also approve changes and manage access']];
  const pwCard=ui.card({title:uiText('My password')}),pw=pwCard.querySelector('.card-body');const r0=ui.el('div','form-row'),c0=ui.input({type:'password',placeholder:uiText('Current password'),autocomplete:'current-password'}),n0=ui.input({type:'password',placeholder:uiText('New password (10+ characters)'),autocomplete:'new-password'}),b0=ui.button({label:'Change'});
  b0.onclick=()=>ui.busy(b0,()=>run(async()=>{await api('POST','/account/password',{current:c0.value,new:n0.value});ui.toast('Password changed. Sign in again.');await signIn()}));r0.append(ui.field({label:uiText('Current password'),control:c0}).el,ui.field({label:uiText('New password (10+ characters)'),control:n0}).el,b0);pw.append(r0);
+ if(me.has_password===false)pw.replaceChildren(ui.el('p','field-hint',uiText('Your account has no password. An admin can set one for you.')));
  if(me.is_user)main.append(pwCard);
  if(!can('owner')){main.append(ui.el('p','field-hint',uiText('People and API keys are managed by an admin.')));return}
  const us=await api('GET','/users'),ks=await api('GET','/keys');
@@ -6434,7 +6469,7 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
  for(const u of us.items){const tr=$('tr');const rs=sel(roles.map(([k])=>[k,ROLE[k]]),u.role);rs.control.onchange=()=>ui.busy(rs.control,()=>run(()=>api('POST','/users/'+encodeURIComponent(u.name)+'/role',{role:rs.control.value})));
   const rp=ui.button({label:'Reset password',kind:'secondary',size:'md'}),rm=ui.button({label:'Remove',kind:'danger-secondary',size:'md'}),td1=$('td'),td2=$('td');td1.append(ui.field({label:'Access',control:rs,hideLabel:true}).el);
   rp.onclick=()=>ui.busy(rp,async()=>{const p=await ui.prompt({title:'New temporary password for '+u.name,label:'New temporary password',type:'password',minLength:10,hint:'Tell them to change it after signing in.'});if(p)return run(()=>api('POST','/users/'+encodeURIComponent(u.name)+'/password',{password:p}))});
-  rm.onclick=()=>ui.busy(rm,async()=>{if(await ui.confirm({title:'Remove '+u.name+'? Their sign-in and any AI client they connected stop working at once.',tone:'danger'}))return run(()=>api('DELETE','/users/'+encodeURIComponent(u.name)))});
+  rm.onclick=()=>ui.busy(rm,async()=>{if(await ui.confirm({message:u.linked?uiText('They will stay out until you let them back in.'):undefined,title:'Remove '+u.name+'? Their sign-in and any AI client they connected stop working at once.',tone:'danger'}))return run(()=>api('DELETE','/users/'+encodeURIComponent(u.name)))});
   const td3=$('td');for(const r of croles){const l=ui.toggle({label:((meta.roles[r]||{}).title||r),checked:(u.roles||[]).includes(r),onChange:checked=>ui.busy(l.control,()=>run(()=>api('POST','/users/'+encodeURIComponent(u.name)+'/roles',{roles:croles.filter(x=>x===r?checked:(u.roles||[]).includes(x))})))});td3.append(l)}
   const userName=$('td');
   userName.append(...(u.display_name?empIdentity(u):[u.name+(u.name===me.actor?' (you)':'')]));
@@ -6454,6 +6489,7 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
  const r1=ui.el('div','form-row'),un=ui.input({placeholder:'User name'}),up=ui.input({type:'password',placeholder:'Temporary password (10+ characters)',autocomplete:'new-password'}),ur=sel(roles,'use'),ua=ui.button({label:'Add person',kind:'primary',size:'md'});
  ua.onclick=()=>ui.busy(ua,()=>run(()=>api('POST','/users',{name:un.value.trim(),password:up.value,role:ur.control.value})));r1.append(ui.field({label:'User name',control:un}).el,ui.field({label:'Temporary password (10+ characters)',control:up}).el,ui.field({label:'Access',control:ur}).el,ua);ub.append(ui.table({columns:['Name','Access','Roles','Actions'].map((title,key)=>({title,key})),rows:peopleRows,empty:$('span'),cell:(r,c)=>r[c.key],cardsOnPhone:true}).el,r1);
  if(croles.length)ub.append(ui.el('p','field-hint','Roles are defined in this app\'s contract. They decide which records and fields a person can see and change. Admins see everything.'));main.append(ubCard);
+ if(signInLink)await removedPeople(ub,run);
  if(croles.length){const abCard=ui.card({title:'Who can do what'}),ab=abCard.querySelector('.card-body');try{const a=await api('GET','/access');
    // one folded section per role: a table of the entities it is limited on
    const mark=v=>{const s=String(v);return s.startsWith('yes')?'Yes':s==='no'?'No':'Some'},cond=v=>{const s=String(v);return s.startsWith('yes')||s==='no'?'':s.replace(/^only where /,'')};
@@ -8007,7 +8043,7 @@ async function gallery(){side.replaceChildren(head('Basewright'),foot());if(!can
   if(!x.empty){const d=$('div');for(const n of x.entities)d.append(ui.chip({label:n}));body.append(d)}
   c.onclick=()=>ui.busy(c,async()=>{er.replaceChildren();try{await api('POST','/workspace',{template:x.id});await start()}catch(e){ui.formError(er).set(e.message)}});g.append(c)}
  main.replaceChildren(ui.pageHeader({title:'Start a workspace'}),ui.el('p','field-hint','Choose a template, or start from an empty workspace.'),g,er)}
-async function start(){try{const sr=await fetch(A+'/auth/state',{redirect:'manual'});if(sr.type==='opaqueredirect'&&gateSignIn())return;const st=await sr.json();screenTiming.session(st.signed_in===true);if(st.dev){}else if(!st.claimed)await setupAdmin(st.setup_code_required);else if(!st.signed_in)await signIn();me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner();applyDesign(meta.appearance?.design);if(meta.setup)return gallery();summaryViews=[];dashboardViews=[];calendarViews=[];calZones.clear();try{const views=(await api('GET','/views')).items||[];if(language!=='en')for(const v of views)v.label=meta.views?.[v.name]?.label||v.label;summaryViews=views.filter(isSummaryView);dashboardViews=views.filter(v=>v.layout==='dashboard');calendarViews=views.filter(v=>v.layout==='calendar')}catch(e){}if(can('build'))try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){}await startLive();if(!liveSignedOut)poll();if(meta.app&&meta.app.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>el.content=meta.app.theme_color);const n=Object.keys(meta.entities);
+async function start(){try{const sr=await fetch(A+'/auth/state',{redirect:'manual'});if(sr.type==='opaqueredirect'&&gateSignIn())return;const st=await sr.json();signInLink=st.link;screenTiming.session(st.signed_in===true);if(st.dev){}else if(!st.claimed)await setupAdmin(st.setup_code_required);else if(!st.signed_in)await signIn();me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner();applyDesign(meta.appearance?.design);if(meta.setup)return gallery();summaryViews=[];dashboardViews=[];calendarViews=[];calZones.clear();try{const views=(await api('GET','/views')).items||[];if(language!=='en')for(const v of views)v.label=meta.views?.[v.name]?.label||v.label;summaryViews=views.filter(isSummaryView);dashboardViews=views.filter(v=>v.layout==='dashboard');calendarViews=views.filter(v=>v.layout==='calendar')}catch(e){/* Views are optional for startup. */}if(can('build'))try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){/* The automation indicator is optional. */}await startLive();if(!liveSignedOut)poll();if(meta.app&&meta.app.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>el.content=meta.app.theme_color);const n=Object.keys(meta.entities);
  if(!n.length){cur=null;nav();main.replaceChildren($('h2',0,'Empty workspace'),$('p',{className:'mut'},'No entities yet. Open Contract to add them yourself, or connect an AI client (see Connect) and ask it to propose your app. Changes go live when you approve them.'));return}
  if(!liveSignedOut)route();seedInbox();inboxRefresh.wake()}catch(e){if(!navigator.onLine||e instanceof TypeError||/offline/.test(e.message)){ui.appBanner('off',offlineBanner);const b=$('button',{className:'p'},'Try again');b.onclick=()=>location.reload();main.replaceChildren($('h2',0,'You\u2019re offline'),$('p',{className:'mut'},'This app shows only what the server sends; nothing is kept on this device. Connect, then try again.'),b);return}main.textContent='Failed to load: '+e.message}}
 // Installable: the service worker keeps the shell, so the app opens and can say it is offline.

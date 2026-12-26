@@ -1,13 +1,18 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "next": {
-    "summary": "Explore charts and dashboards and catch contract mistakes before approval.",
+    "summary": "Charts and dashboards, sign-in from a site you trust, and contract mistakes caught before approval.",
     "changes": [
-      "You can open the records behind a summary again in apps that use a fixed currency.",
-      "Define charts and dashboards in the contract and ask for them over REST or MCP. Compare this month so far with last month, or group sales by a linked customer region. Summaries can now scan up to 1,000,000 records. Summaries shows charts you can switch to tables. Open a dashboard from the menu, choose dates and filters, then select a mark to see its records. Accounting includes an Owner dashboard and CRM includes a Sales pipeline.",
+      "**Dashboards**: put up to 20 summaries on one page with shared dates and filters. Each person sees only the tiles whose records they may read, and selecting a bar, slice or point opens the records behind it. The accounting template has an Owner dashboard and the CRM template has a Sales pipeline.",
+      "**Charts**: a view can be a number, bars, a line, a donut or a pivot table (`layout:`). Bars, lines and donuts can also be shown as a table. AI assistants and REST get the same figures.",
+      "Views can compare a period with the one before or with last year, group by week, quarter, year or a field of a linked record, and work out averages, ratios and percentages.",
+      "Summaries read up to 1,000,000 records. The limit was 20,000.",
+      "You can open the records behind a summary in apps that use a fixed currency. It used to fail.",
+      "Summaries now hide the formula for any total you cannot see, so it cannot reveal a private field name.",
+      "You can let people sign in through a site you already trust. Each sign-in link works once, in the browser that asked for it. The guide is docs/sign-in-links.md.",
+      "Suspending or removing someone, or ending their access from a trusted site, also cancels upload links they have not used yet.",
       "`basewright validate` and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.",
-      "The warehouse template shows the last movement again. It used to be blank every time.",
-      "Summaries now hide the formula for any total you cannot see, so it cannot reveal a private field name."
+      "The warehouse template shows the last movement again. It used to be blank every time."
     ]
   },
   "releases": [

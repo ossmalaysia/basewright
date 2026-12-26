@@ -1,0 +1,43 @@
+{
+  "companies": [
+    {
+      "name": "Selatan Precision Engineering", "industry": "Manufacturing",
+      "website": "https://selatan.example", "email": "office@selatan.example", "phone": "+60 12-000 1001",
+      "contact": { "name": "Lina Tan", "job_title": "Plant manager", "email": "lina@selatan.example", "phone": "+60 12-000 1006", "primary": true }
+    },
+    {
+      "name": "Bunga Raya Florist", "industry": "Retail",
+      "website": "https://bungaraya.example", "email": "shop@bungaraya.example", "phone": "+60 12-000 1002",
+      "contact": { "name": "Aina Musa", "job_title": "Shop owner", "email": "aina@bungaraya.example", "phone": "+60 12-000 1007", "primary": true }
+    },
+    {
+      "name": "Harbour Cafe Group", "industry": "Services",
+      "website": "https://harbour.example", "email": "hello@harbour.example", "phone": "+60 12-000 1003",
+      "contact": { "name": "Ravi Lim", "job_title": "Operations manager", "email": "ravi@harbour.example", "phone": "+60 12-000 1008", "primary": true }
+    },
+    {
+      "name": "Tiga Batu Hardware", "industry": "Retail",
+      "website": "https://tigabatu.example", "email": "orders@tigabatu.example", "phone": "+60 12-000 1004",
+      "contact": { "name": "Mei Low", "job_title": "Purchasing lead", "email": "mei@tigabatu.example", "phone": "+60 12-000 1009", "primary": true }
+    },
+    {
+      "name": "Nusantara Cloud Works", "industry": "Technology",
+      "website": "https://nusantara.example", "email": "team@nusantara.example", "phone": "+60 12-000 1005",
+      "contact": { "name": "Amir Ng", "job_title": "Support lead", "email": "amir@nusantara.example", "phone": "+60 12-000 1010", "primary": true }
+    }
+  ],
+  "deals": [
+    { "title": "Factory floor tracking", "company": "Selatan Precision Engineering", "amount": 85000, "cost": 52000, "probability": 60, "stage": "Proposal", "owner": "manager.demo" },
+    { "title": "Online orders for Hari Raya", "company": "Bunga Raya Florist", "amount": 12000, "cost": 7500, "probability": 40, "stage": "Qualified", "owner": "sales.demo" },
+    { "title": "Outlet stock system", "company": "Harbour Cafe Group", "amount": 46000, "cost": 31000, "probability": 10, "stage": "Lead", "owner": "sales.demo" },
+    { "title": "Supplier portal", "company": "Tiga Batu Hardware", "amount": 38000, "cost": 22500, "probability": 100, "stage": "Won", "owner": "manager.demo" },
+    { "title": "Customer support desk", "company": "Nusantara Cloud Works", "amount": 33000, "cost": 18000, "probability": 70, "stage": "Proposal", "owner": "sales.demo" },
+    { "title": "Delivery scheduling", "company": "Tiga Batu Hardware", "amount": 19500, "cost": 11600, "probability": 10, "stage": "Lead", "owner": "manager.demo" },
+    { "title": "Loyalty programme", "company": "Harbour Cafe Group", "amount": 22000, "cost": 13500, "probability": 35, "stage": "Qualified", "owner": "manager.demo" }
+  ],
+  "tasks": [
+    { "subject": "Confirm the site visit", "deal": "Factory floor tracking", "days": 1 },
+    { "subject": "Review the order form", "deal": "Online orders for Hari Raya", "days": 3 },
+    { "subject": "Book a training session", "deal": "Customer support desk", "days": 5 }
+  ]
+}

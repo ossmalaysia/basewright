@@ -2,21 +2,17 @@
   // The demo front-end. People sign in on Basewright (OAuth with PKCE); BASEWRIGHT_CLIENT_ID
   // is this app's public client id there, from POST /oauth/register. DEMO_ACCOUNTS lists
   // the public demo logins shown on /signin; leave it out for a real app.
-  // Preserve this deployed Worker identity for the existing OAuth callback.
-  "name": "keelson-sales-demo",
+  "name": "basewright-sales-demo",
   "main": ".open-next/worker.js",
   "compatibility_date": "2026-06-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
-  "account_id": "d10123ae33a533932d129c18b35f1b8d",
   "workers_dev": false,
-  "routes": [
-    { "pattern": "demo.basewright.app", "custom_domain": true },
-    // Keep the existing callback and signed-in sessions on the previous demo hostname.
-    { "pattern": "demo.keelson.ossmalaysia.com", "custom_domain": true }
-  ],
-  // The deployed backend hostname and demo account secrets belong to the existing workspace.
-  "vars": { "BASEWRIGHT_URL": "https://keelson-e2e.jazz-tong.workers.dev", "BASEWRIGHT_CLIENT_ID": "kc_qmLliD3aXZ5j7I3tvDr1RGsE4YXOStNj_T4fPU5boyI",
-    "DEMO_ACCOUNTS": "[{\"name\":\"sales.demo\",\"secret\":\"keelson-demo-sales\",\"role\":\"Sales\",\"sees\":\"Only the deals they own. Cost and margin are hidden.\"},{\"name\":\"manager.demo\",\"secret\":\"keelson-demo-manager\",\"role\":\"Sales manager\",\"sees\":\"Every deal, including cost and margin.\"}]"
+  "preview_urls": false,
+  "routes": [{ "pattern": "demo.basewright.app", "custom_domain": true }],
+  "vars": {
+    "BASEWRIGHT_URL": "https://demo-app.basewright.app",
+    "BASEWRIGHT_CLIENT_ID": "kc_cSlyOKHxQ5bDazsRnwTiuzJrnEY6VaqEI_6_4QKx_G8",
+    "DEMO_ACCOUNTS": "[{\"name\":\"sales.demo\",\"secret\":\"basewright-demo-sales\",\"role\":\"Sales\",\"sees\":\"Only the deals they own. Cost and margin are hidden.\"},{\"name\":\"manager.demo\",\"secret\":\"basewright-demo-manager\",\"role\":\"Sales manager\",\"sees\":\"Every deal, including cost and margin.\"}]"
   }
 }

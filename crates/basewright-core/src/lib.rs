@@ -93,6 +93,19 @@ pub struct App {
 }
 
 thread_local! {
+    static LOGGER: std::cell::Cell<fn(&str)> = std::cell::Cell::new(|message| eprintln!("basewright: {message}"));
+}
+
+/// Install the host's log sink on this thread (the Worker uses console.error).
+pub fn set_logger(log: fn(&str)) {
+    LOGGER.with(|logger| logger.set(log));
+}
+
+pub(crate) fn log_diagnostic(message: &str) {
+    LOGGER.with(|logger| logger.get()(message));
+}
+
+thread_local! {
     /// Who is acting and through which surface, for the audit log.
     static CTX: RefCell<(String, String)> = RefCell::new(("local".to_string(), "cli".to_string()));
 }
@@ -2426,6 +2439,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
     documents::set_store(app.files.clone());
     match (method, p.as_slice()) {
         ("GET", ["whoami"]) => Ok((200, json!({
+            "has_password": !actor.key && users::has_password(&app.db, &actor.name),
             "actor": actor.name, "scope": actor.scope.as_str(), "is_user": !actor.key && users::exists(&app.db, &actor.name),
             "roles": access::effective(&app.contract, &actor.roles), "sees_all_data": actor.all_data,
             "setup": setup, "contract_version": changes::current_version(&app.db), "version": env!("CARGO_PKG_VERSION"),
@@ -2508,13 +2522,27 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             Ok((200, numbering::set_next(&app.db, &app.contract, actor, ent, field, &parse_body(body)?)?))
         }
         // ---- admin: people and API keys
+        ("GET", ["users", "removed"]) => {
+            need(actor, Scope::Owner)?;
+            Ok((200, users::links::removed(&app.db)?))
+        }
+        ("POST", ["users", "removed", id, "allow"]) => {
+            need_people_owner(actor)?;
+            Ok((200, users::links::allow(&app.db, id)?))
+        }
         ("GET", ["users"]) => {
             need(actor, Scope::Owner)?;
             let suspended = users::suspension::names(&app.db)?;
             let bots = agents::bots(&app.db);
             let names = agents::employee_names(&app.db)?;
+            let mut stmt = app.db.prepare("SELECT name FROM _users WHERE link_subject IS NOT NULL").map_err(dberr)?;
+            let linked = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(dberr)?
+                .collect::<Result<std::collections::HashSet<_>, _>>().map_err(dberr)?;
             let items: Vec<Value> = users::list(&app.db).into_iter().map(|(n, r, c, roles)| {
                 let mut user = json!({"name": n, "role": r, "created_at": c, "roles": roles, "suspended": suspended.contains(&n), "bot": bots.contains(&n)});
+                if linked.contains(&n) {
+                    user["linked"] = json!(true);
+                }
                 if let Some(employee) = names.get(&n) {
                     user["display_name"] = employee["display_name"].clone();
                     user["title"] = employee["title"].clone();
@@ -2540,7 +2568,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("DELETE", ["users", name]) => {
             need_people_owner(actor)?;
             agents::not_a_bot(&app.db, name)?;
-            users::remove(&app.db, name).map_err(|e| (422, "cannot_remove", e, None))?;
+            users::remove_by(&app.db, name, &actor.name).map_err(|e| (422, "cannot_remove", e, None))?;
             audit(&app.db, "_user", name, "remove");
             Ok((200, json!({"removed": name})))
         }

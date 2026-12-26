@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end smoke test: starts a real server in a temp dir and drives the
 REST API and the MCP endpoint. Usage: python3 scripts/smoke.py [path/to/basewright]"""
-from basewright_env import basewright_env
+from basewright_env import basewright_env, check_links
 import json, os, subprocess, sys, tempfile, time, urllib.request, urllib.error
 
 os.environ["BASEWRIGHT_MAX_UPLOAD_MB"] = "1"  # small, so the request size limit can be tested
@@ -96,7 +96,8 @@ echo '{"type":"result","is_error":false,"result":"Counted the companies.","sessi
 """)
 os.chmod(FAKE_CLAUDE, 0o700)
 os.environ["BASEWRIGHT_CLAUDE_BIN"] = FAKE_CLAUDE
-srv = subprocess.Popen([BIN, "serve", "--contract", CONTRACT, *dbargs("main", DB), "--port", str(PORT)], stdout=subprocess.DEVNULL)
+link_env = dict(os.environ, BASEWRIGHT_LINK_KEY="only-for-smoke-1234567890abcdef987654321", BASEWRIGHT_LINK_URL="https://example.com/open", BASEWRIGHT_PUBLIC_URL=BASE)
+srv = subprocess.Popen([BIN, "serve", "--contract", CONTRACT, *dbargs("main", DB), "--port", str(PORT)], stdout=subprocess.DEVNULL, env=link_env)
 for _ in range(50):
     try:
         urllib.request.urlopen(BASE + "/", timeout=1)
@@ -118,6 +119,8 @@ c, r = http("GET", "/api/v1/whoami"); check("admin session", c == 200 and r["act
 c, r = http("POST", "/api/v1/auth/login", {"name": "jazz", "password": "wrong password!"}, anon=True); check("wrong password refused", c == 401)
 st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"})
 check("login gives a session", st == 200 and "basewright_session=" in hd.get("set-cookie", ""))
+
+check_links(raw, check, BASE, link_env["BASEWRIGHT_LINK_KEY"])
 
 # --- setup mode: gallery, start from EMPTY workspace
 c, r = http("GET", "/api/v1/meta"); check("setup mode", c == 200 and r.get("setup") is True)
@@ -1535,6 +1538,9 @@ with tempfile.TemporaryDirectory(prefix="basewright-core-") as scratch:
     c, notices = http("GET", "/api/v1/notifications", session=operator)
     check("completion notice links to the job exactly once", c == 200 and
           sum(n.get("entity") == "_download" and n.get("record_id") == queued["id"] for n in notices["items"]) == 1, str(notices))
+    c, upload = http("POST", "/api/v1/uploads", {"name": "guest.txt"}, session=guest)
+    check("member requests an upload link", c == 201, str(upload))
+    upload_path = "/api/v1/uploads/" + upload["url"].rsplit("/", 1)[1]
     c, membership = http("POST", "/api/v1/records/Membership", {"account": "guest"})
     check("admin links an account", c == 201, str(membership))
     c, r = http("PATCH", "/api/v1/records/Membership/" + membership["id"], {"status": "Inactive"}, session=operator)
@@ -1544,6 +1550,7 @@ with tempfile.TemporaryDirectory(prefix="basewright-core-") as scratch:
     check("fresh login denied until reactivation", http("POST", "/api/v1/auth/login", creds, anon=True)[0] in (401, 403))
     check("operator cannot reactivate", http("POST", "/api/v1/users/guest/reactivate", {}, session=operator)[0] == 403)
     check("admin can reactivate", http("POST", "/api/v1/users/guest/reactivate", {})[0] == 200)
+    check("reactivation leaves the old upload link revoked", raw("PUT", upload_path, b"hello")[0] == 404)
     check("reactivation requires a new sign-in", http("GET", "/api/v1/whoami", session=guest)[0] == 401 and
           http("POST", "/api/v1/auth/login", creds, anon=True)[0] == 200)
     srv.terminate()
