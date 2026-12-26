@@ -3020,6 +3020,7 @@ business data in them:
   declared; a wide letterhead logo is not used, and serving it there makes
   that logo public), and always Basewright's own at 192 and 512 px and a
   maskable 512 px one.
+- `GET /assets/icon.png`, `GET /favicon.ico` and `GET /favicon.png` all serve Basewright's built-in 192×192 icon as `image/png`.
 - `GET /sw.js` (`Service-Worker-Allowed: /`, `Cache-Control: no-store`), a
   service worker that keeps only the app shell: the page, its icons and the
   manifest, under a name made of the engine version and a hash of the page

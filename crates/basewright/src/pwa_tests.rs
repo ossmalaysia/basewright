@@ -72,6 +72,17 @@ fn the_manifest_and_service_worker_are_public_and_say_nothing_else() {
 }
 
 #[test]
+fn built_in_favicons_are_public_pngs() {
+    let mut t = workspace(APP);
+    let icon = include_bytes!("../../../ui/assets/icon.png");
+    for path in ["/favicon.ico", "/favicon.png"] {
+        let r = anon(&mut t, path);
+        assert_eq!((r.status, r.content_type.as_str()), (200, "image/png"), "{path}");
+        assert_eq!(r.body.as_slice(), icon, "{path}");
+    }
+}
+
+#[test]
 fn a_notification_badge_is_public_see_through_and_used_by_the_service_worker() {
     let mut t = workspace(APP);
     let b = anon(&mut t, "/assets/badge.png");

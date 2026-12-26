@@ -10,6 +10,7 @@ mod apps;
 pub(crate) use apps::discovery_label;
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const DEFAULT_ICON_URL: &str = "https://raw.githubusercontent.com/ossmalaysia/basewright/main/brand/basewright-icon.png";
 
 /// Tools that only read, each answered by the same code as a REST GET (or,
 /// for summarize and run_view, by the view engine, which only reads). A native
@@ -763,6 +764,14 @@ fn handle_call(app: &mut App, actor: &Actor, name: &str, args: &Value, write_gat
     }
 }
 
+fn icon_url(env: Option<&str>) -> Option<&str> {
+    match env.map(str::trim) {
+        Some("") => None,
+        Some(url) if url.starts_with("https://") => Some(url),
+        _ => Some(DEFAULT_ICON_URL),
+    }
+}
+
 /// Handle one JSON-RPC message. `None` = notification, nothing to send back.
 pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
     handle_with_write_gate(app, actor, msg, None)
@@ -785,10 +794,26 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
             let want = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
             let version = if PROTOCOLS.contains(&want) { want } else { PROTOCOLS[0] };
             let title = app.contract["app"]["title"].as_str().unwrap_or("Basewright");
+            static ICONS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+            let icons = ICONS.get_or_init(|| {
+                let mut icons = Vec::with_capacity(2);
+                if let Some(url) = icon_url(crate::env::get("BASEWRIGHT_MCP_ICON_URL").as_deref()) {
+                    icons.push(json!({ "src": url, "mimeType": "image/png", "sizes": ["1024x1024"] }));
+                }
+                // The embedded fallback needs no separate request.
+                let icon_src = crate::assets::data_url("image/png", include_bytes!("../../../ui/assets/icon.png"));
+                icons.push(json!({ "src": icon_src, "mimeType": "image/png", "sizes": ["192x192"] }));
+                icons
+            });
             ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false, "subscribe": false }, "prompts": { "listChanged": false } },
-                "serverInfo": { "name": "basewright", "title": format!("Basewright - {}", title), "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": {
+                    "name": "basewright",
+                    "title": format!("Basewright - {}", title),
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "icons": icons,
+                },
                 "instructions": guides::instructions(actor),
             }))
         }
@@ -863,6 +888,41 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_info_lists_the_basewright_icons() {
+        let db = crate::Connection::new(Box::new(crate::db::test_sqlite::Sqlite(rusqlite::Connection::open_in_memory().unwrap())));
+        let mut app = App { db, contract: json!({}), contract_path: String::new(), throttle: Default::default(), files: None };
+        let response = handle(&mut app, &crate::auth::dev_actor(), &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": PROTOCOLS[0], "capabilities": {}, "clientInfo": { "name": "test", "version": "1.0.0" } },
+        })).unwrap();
+
+        let icons = response["result"]["serverInfo"]["icons"].as_array().unwrap();
+        assert_eq!(icons.len(), 2);
+        assert_eq!(icons[0], json!({
+            "src": "https://raw.githubusercontent.com/ossmalaysia/basewright/main/brand/basewright-icon.png",
+            "mimeType": "image/png",
+            "sizes": ["1024x1024"],
+        }));
+
+        let icon = &icons[1];
+        assert_eq!(icon["mimeType"], "image/png");
+        assert_eq!(icon["sizes"], json!(["192x192"]));
+        let base64 = icon["src"].as_str().unwrap().strip_prefix("data:image/png;base64,").unwrap();
+        assert_eq!(crate::files::decode_base64(base64).unwrap().as_slice(), include_bytes!("../../../ui/assets/icon.png"));
+    }
+
+    #[test]
+    fn icon_url_uses_the_default_or_an_https_override() {
+        assert_eq!(icon_url(None), Some(DEFAULT_ICON_URL));
+        assert_eq!(icon_url(Some("")), None);
+        assert_eq!(icon_url(Some("  ")), None);
+        assert_eq!(icon_url(Some(" https://example.com/i.png ")), Some("https://example.com/i.png"));
+        assert_eq!(icon_url(Some("http://x")), Some(DEFAULT_ICON_URL));
+    }
 
     #[test]
     fn performance_labels_cover_all_listed_mcp_tools() {
