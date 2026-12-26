@@ -12,7 +12,7 @@
   "routes": [{ "pattern": "demo.basewright.app", "custom_domain": true }],
   "vars": {
     "BASEWRIGHT_URL": "https://demo-app.basewright.app",
-    "BASEWRIGHT_CLIENT_ID": "set-after-backend-setup",
+    "BASEWRIGHT_CLIENT_ID": "kc_cSlyOKHxQ5bDazsRnwTiuzJrnEY6VaqEI_6_4QKx_G8",
     "DEMO_ACCOUNTS": "[{\"name\":\"sales.demo\",\"secret\":\"basewright-demo-sales\",\"role\":\"Sales\",\"sees\":\"Only the deals they own. Cost and margin are hidden.\"},{\"name\":\"manager.demo\",\"secret\":\"basewright-demo-manager\",\"role\":\"Sales manager\",\"sees\":\"Every deal, including cost and margin.\"}]"
   }
 }
