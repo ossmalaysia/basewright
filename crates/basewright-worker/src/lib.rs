@@ -11,7 +11,11 @@ use basewright_core::{auth, changes, ensure_tables, oauth, params, users, App};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::future::{poll_fn, Future};
 use std::rc::Rc;
+use std::task::Poll;
+use worker::wasm_bindgen::JsCast;
+use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
 
 /// The R2 bucket binding that turns attachments on. Without it, file routes
@@ -185,11 +189,31 @@ impl Backend for DurableSqlite {
     }
 }
 
+// worker 0.9 exposes the underlying storage but has no bookmark method.
+async fn current_bookmark(storage: &Storage) -> Option<String> {
+    let raw = storage.as_raw();
+    let method = js_sys::Reflect::get(raw, &"getCurrentBookmark".into())
+        .ok()?
+        .dyn_into::<js_sys::Function>().ok()?;
+    let promise = method.call0(raw).ok()?.dyn_into::<js_sys::Promise>().ok()?;
+    let mut bookmark = JsFuture::from(promise);
+    // Leave ample room before blockConcurrencyWhile's 30-second reset.
+    let mut timeout = Delay::from(std::time::Duration::from_secs(5));
+    poll_fn(|cx| {
+        if let Poll::Ready(value) = std::pin::Pin::new(&mut bookmark).poll(cx) {
+            return Poll::Ready(value.ok().and_then(|v| v.as_string()));
+        }
+        std::pin::Pin::new(&mut timeout).poll(cx).map(|_| None)
+    })
+    .await
+}
+
 #[durable_object]
 pub struct Workspace {
     state: State,
     env: Env,
     server: RefCell<Option<Server>>,
+    version_checked: Rc<std::cell::Cell<bool>>,
     file_ops: Rc<RefCell<Vec<FileOp>>>,
     fetched: Rc<RefCell<Fetched>>,
 }
@@ -281,8 +305,45 @@ impl Workspace {
 }
 
 impl Workspace {
+    // Both entry points pass here before any workspace write. Keep the
+    // bookmark and synchronous SQL in the same gate. Always resolve it, even
+    // on storage errors, since rejecting the callback resets the object.
+    async fn note_version(&self) {
+        if self.version_checked.get() {
+            return;
+        }
+        let checked = self.version_checked.clone();
+        let storage = self.state.storage();
+        let result = self.state.block_concurrency_while(async move {
+            if checked.get() {
+                return Ok(true);
+            }
+            let db = Db::new(Box::new(DurableSqlite(storage.sql())));
+            let version = env!("CARGO_PKG_VERSION");
+            let change = match basewright_core::worker_versions::pending(&db, version) {
+                Ok(Some(change)) => change,
+                other => {
+                    checked.set(true);
+                    return Ok(other.is_ok());
+                }
+            };
+            let bookmark = if change.needs_bookmark() {
+                current_bookmark(&storage).await
+            } else {
+                None
+            };
+            let recorded = change.record(&db, version, bookmark).unwrap_or(false);
+            checked.set(true);
+            Ok(recorded)
+        }).await;
+        if !matches!(result, Ok(true)) {
+            console_error!("basewright: could not save the upgrade recovery point");
+        }
+    }
+
     /// Opens the workspace if this object has not yet.
-    fn ensure_open(&self) -> std::result::Result<(), String> {
+    async fn ensure_open(&self) -> std::result::Result<(), String> {
+        self.note_version().await;
         let mut slot = self.server.borrow_mut();
         if slot.is_none() {
             *slot = Some(self.open()?);
@@ -362,14 +423,14 @@ impl Workspace {
 
 impl DurableObject for Workspace {
     fn new(state: State, env: Env) -> Self {
-        Workspace { state, env, server: RefCell::new(None), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())) }
+        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())) }
     }
 
     /// Automations: one slice of the queued runs that are due (about 200 ms or
     /// 100 runs), then the alarm is set again for the next one due. A run that
     /// needs file bytes (a document it issues) waits while they are fetched.
     async fn alarm(&self) -> Result<Response> {
-        if let Err(e) = self.ensure_open() {
+        if let Err(e) = self.ensure_open().await {
             return Response::error(format!("Basewright could not open its workspace: {}", e), 500);
         }
         // The file changes a slice asks for are taken at once, before anything
@@ -397,7 +458,7 @@ impl DurableObject for Workspace {
     }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
-        if let Err(e) = self.ensure_open() {
+        if let Err(e) = self.ensure_open().await {
             return Response::error(format!("Basewright could not open its workspace: {}", e), 500);
         }
         // the same cap on request bodies, uploads included, as the native

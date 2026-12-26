@@ -75,6 +75,30 @@ remain accessible.
 If you do not set `BASEWRIGHT_SETUP_CODE`, Basewright generates a code and writes it
 to the Worker's log (`npx wrangler tail`).
 
+## Going back after an upgrade
+
+Before a different Basewright version opens an existing workspace, the Worker
+records the previous and incoming versions, the time in Unix milliseconds and,
+when available, an exact Cloudflare recovery bookmark. Read the newest row
+in the Durable Object’s SQLite console:
+
+```sql
+SELECT from_version, to_version, at, bookmark
+FROM _worker_versions ORDER BY id DESC LIMIT 1;
+```
+
+The Worker keeps 20 rows. A blank (NULL) bookmark means there is no saved
+recovery point for that opening. Cloudflare can restore the database to the
+bookmark for 30 days. **Restoring loses everything written to the database
+since that point**, including the row itself. Files in R2 are separate.
+The local runtime has no recovery points, so you can’t use a bookmark recorded
+there to restore the database.
+
+Only code inside the Durable Object can [restore the database](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api).
+Call `await ctx.storage.onNextSessionRestoreBookmark(bookmark)` and save the
+bookmark it returns so you can undo the restore. Then call `ctx.abort()` to
+restart the object and apply the restore, and redeploy the older version afterwards.
+
 ## Build it yourself
 
 You need Node.js and Rust.

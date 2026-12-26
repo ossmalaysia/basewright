@@ -42,6 +42,7 @@ pub mod limits;
 pub mod live;
 pub mod views;
 pub mod webhooks;
+pub mod worker_versions;
 pub mod lookups;
 pub mod move_creates;
 pub mod mcp;
