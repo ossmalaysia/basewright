@@ -15,6 +15,13 @@ function server(address, reset) {
   }
 }
 
+function segment(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_.-]+$/.test(value) || /^\.+$/.test(value)) {
+    throw new Error("Invalid path segment");
+  }
+  return encodeURIComponent(value);
+}
+
 async function load(call) {
   const companies = new Map();
   for (const { contact, ...company } of data.companies) {
@@ -29,7 +36,7 @@ async function load(call) {
     const { id } = await call("Create deal", "/records/Deal", { ...fields, ...companies.get(company) });
     deals.set(fields.title, id);
     for (const next of stages.slice(1, stages.indexOf(stage) + 1)) {
-      await call("Move deal", "/records/Deal/" + id, { stage: next }, "PATCH");
+      await call("Move deal", "/records/Deal/" + segment(id), { stage: next }, "PATCH");
     }
   }
 
@@ -45,9 +52,9 @@ async function clear(call) {
     const path = "/records/" + entity;
     // Each deletion brings the next page forward.
     while (true) {
-      const { items } = await call("List " + entity, path + "?limit=100");
+      const { items } = await call("List " + entity, path, undefined, "GET", { limit: "100" });
       if (!items.length) break;
-      for (const { id } of items) await call("Delete " + entity, path + "/" + encodeURIComponent(id), undefined, "DELETE");
+      for (const { id } of items) await call("Delete " + entity, path + "/" + segment(id), undefined, "DELETE");
     }
   }
 }
@@ -60,7 +67,7 @@ export async function run(command, env = process.env, request = fetch) {
     return env[key];
   }
 
-  const url = server(required("BASEWRIGHT_URL"), reset);
+  const origin = server(required("BASEWRIGHT_URL"), reset);
   const admin = { name: env.DEMO_ADMIN_NAME || "admin", password: required("DEMO_ADMIN_PASSWORD") };
   const accounts = [
     { name: "sales.demo", password: required("DEMO_SALES_PASSWORD"), role: "sales" },
@@ -74,13 +81,18 @@ export async function run(command, env = process.env, request = fetch) {
   }
   let cookie;
 
-  async function call(step, path, body, method = body ? "POST" : "GET") {
+  async function call(step, path, body, method = body ? "POST" : "GET", query) {
     const register = path === "/oauth/register";
+    const url = new URL(register ? path : "/api/v1" + path, origin);
+    if (url.origin !== origin || !(url.pathname.startsWith("/api/v1/") || url.pathname === "/oauth/register")) {
+      throw new Error("Invalid request address");
+    }
+    for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, value);
     const headers = { "Content-Type": "application/json" };
     if (cookie && !register) headers.Cookie = cookie;
     let response;
     try {
-      response = await request(url + (register ? "" : "/api/v1") + path, {
+      response = await request(url.href, {
         method, headers, body: JSON.stringify(body), redirect: "error",
       });
     } catch {
@@ -108,7 +120,7 @@ export async function run(command, env = process.env, request = fetch) {
     const meta = await call("Check the app", "/meta");
     if (meta?.app?.name !== "sales-demo") throw new Error("Reset requires the sales-demo app");
     for (const { name, password } of accounts) {
-      await call("Reset password", "/users/" + name + "/password", { password });
+      await call("Reset password", "/users/" + segment(name) + "/password", { password });
     }
     await clear(call);
     await load(call);
@@ -122,26 +134,34 @@ export async function run(command, env = process.env, request = fetch) {
   await call("Create admin", "/auth/setup", { ...admin, setup_code });
   await call("Create workspace", "/workspace", { template: "empty" });
   const change = await call("Propose contract", "/changes", { contract, summary: "Set up the sales demo" });
-  await call("Approve contract", "/changes/" + change.id + "/approve", {});
+  await call("Approve contract", "/changes/" + segment(change.id) + "/approve", {});
   for (const { name, password, role } of accounts) {
     await call("Create account", "/users", { name, password, role: "use" });
-    await call("Assign role", "/users/" + name + "/roles", { roles: [role] });
+    await call("Assign role", "/users/" + segment(name) + "/roles", { roles: [role] });
   }
   await load(call);
   const callback = env.DEMO_CALLBACK_URL || "https://demo.basewright.app/auth/callback";
   const client = await call("Register client", "/oauth/register", { client_name: "Sales demo", redirect_uris: [callback] });
-  if (typeof client.client_id !== "string" || !client.client_id || redact(client.client_id) !== client.client_id) {
+  if (typeof client.client_id !== "string" || !/^kc_[A-Za-z0-9_-]{43}$/.test(client.client_id) || redact(client.client_id) !== client.client_id) {
     throw new Error("Registration returned no usable client id");
   }
   return client.client_id;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function oneLine(text) {
+  return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, " ").slice(0, 300);
+}
+
+export async function main(command, env, request) {
   try {
-    const id = await run(process.argv[2]);
+    const id = await run(command, env, request);
     if (id) console.log(id);
   } catch (error) {
-    console.error(error.message);
-    process.exitCode = 1;
+    console.error(oneLine(error.message));
+    return 1;
   }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await main(process.argv[2]) ?? 0;
 }
