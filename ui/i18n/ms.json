@@ -654,5 +654,20 @@
   "This tile could not be loaded": "Jubin ini tidak dapat dimuatkan",
   "Showing {name} groups": "Memaparkan {name} kumpulan",
   "Try again": "Cuba lagi",
-  "Custom dates": "Tarikh tersuai"
+  "Custom dates": "Tarikh tersuai",
+  "Applies to {name}.": "Digunakan untuk {name}.",
+  " The others cover all time.": " Yang lain merangkumi semua tempoh.",
+  "This server cannot open records for an ungrouped summary.": "Pelayan ini tidak boleh membuka rekod untuk ringkasan tanpa kumpulan.",
+  "Showing the first 500 records.": "Memaparkan 500 rekod pertama.",
+  "Showing {name}": "Memaparkan {name}",
+  "Pages": "Halaman",
+  "All records": "Semua rekod",
+  "{name} without": "{name} tanpa",
+  "Last hour": "Jam terakhir",
+  "Last 24 hours": "24 jam terakhir",
+  "day": "hari",
+  "week": "minggu",
+  "month": "bulan",
+  "quarter": "suku tahun",
+  "year": "tahun"
 }

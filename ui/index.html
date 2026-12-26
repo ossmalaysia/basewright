@@ -62,7 +62,7 @@ try {
  --shadow-2:0 4px 12px rgba(16,24,40,.10),0 1px 3px rgba(16,24,40,.08);
  --shadow-3:0 12px 32px rgba(16,24,40,.18),0 2px 6px rgba(16,24,40,.10);
  --plot-min:var(--chart-height);--switch-size:var(--control-h-sm);
- --dashboard-span:1;--dashboard-columns:4;--dashboard-fade:.55;--dashboard-filter:11rem;--dashboard-picker:14rem;
+ --measure-chart-title:8rem;--dashboard-span:1;--dashboard-columns:4;--dashboard-fade:.55;--dashboard-filter:11rem;--dashboard-picker:14rem;
  --chart-past:color-mix(in srgb,var(--color-series-other) 80%,var(--color-surface));--chart-swatch:10px;--chart-stroke:24px;--chart-heat:22%;--chart-bar:24px;--chart-gap:2px;--chart-line:2px;--chart-dot:4px;--chart-target:24px;--chart-height:230px;--chart-ring:150px;--chart-tip:300px;--chart-tint:0;--chart-x:0%;--chart-y:0%;--chart-ink:var(--color-series-1);
  /* theme-independent tokens (2.4–2.9) */
  --space-0:0;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:20px;--space-6:24px;--space-7:32px;--space-8:48px;
@@ -245,14 +245,16 @@ try {
 .chart-plot .chart-guide{stroke:var(--color-text-muted);pointer-events:none}
 .chart-plot g:has(.chart-hit)>:is(.chart-path,.chart-fill){pointer-events:none}
 .card-header .chart-switch[data-ui]{color:var(--color-link)}
-.card-header:has(.chart-switch) .card-title{min-width:0;overflow-wrap:anywhere}
+.card-header:has(.chart-switch) .card-title{flex-basis:var(--measure-chart-title);min-width:auto;max-width:100%;overflow-wrap:break-word}
 .view-chart+.field-hint{margin-block-start:var(--space-3)}
 .sum-period:has(+[hidden]){margin-bottom:var(--space-4)}
 .dashboard-grid{display:grid;grid-template-columns:repeat(var(--dashboard-columns),minmax(0,1fr));gap:var(--space-4)}
 .dashboard-grid[aria-busy=true]{opacity:var(--dashboard-fade)}
 .dashboard-grid>.card[data-ui]{grid-column:span var(--dashboard-span);min-width:0;max-width:none;margin:0;overflow-wrap:anywhere;display:flex;flex-direction:column}
 .dashboard-grid .card-header{align-items:start;margin-bottom:var(--space-1)}
-.dashboard-grid .chart-switch[data-ui]{margin-block:calc((var(--text-md) * var(--leading-tight) - var(--switch-size)) / 2);padding-inline:var(--space-1);max-width:100%;white-space:normal}
+/* Offset the switch padding on a new line and restore the gap on a shared line. */
+.dashboard-grid .card-header:has(.chart-switch){column-gap:calc(var(--space-2) + var(--space-1))}
+.dashboard-grid .chart-switch[data-ui]{margin-inline-start:calc(-1 * var(--space-1));margin-block:calc((var(--text-md) * var(--leading-tight) - var(--switch-size)) / 2);padding-inline:var(--space-1);max-width:100%;white-space:normal}
 .dashboard-grid .card-title{font-size:var(--text-md);min-width:0}
 .dashboard-grid .card-body,.dashboard-grid .card-body>div:has(.view-chart),.dashboard-grid .view-chart,.dashboard-grid .view-chart>div:has(>.chart-frame),.dashboard-grid .chart-frame{display:flex;flex-direction:column;flex:1 1 auto;min-width:0}
 .dashboard-grid .chart-frame>.chart-plot{flex:1 1 auto;contain:size;min-height:var(--plot-min)}
@@ -1498,8 +1500,8 @@ const ui={
  pager({offset,count,total,onPrev,onNext,pageSize}){const prev=ui.button({label:'Previous',size:'sm',icon:'chevron-left',disabled:offset<=0,onClick:()=>ui.busy(prev,onPrev)}),next=ui.button({label:'Next',size:'sm',icon:'chevron-right',disabled:offset+count>=total,onClick:()=>ui.busy(next,onNext)});
   const range=(total?offset+1:0)+'–'+(offset+count)+' '+uiText('of')+' '+total.toLocaleString(locale);
   const label=pageSize?[uiText('Page')+' '+(Math.floor(offset/pageSize)+1)+' '+uiText('of')+' '+Math.ceil(total/pageSize),$('br'),range]:range;
-  return ui.el('nav','pager',[ui.el('span','pager-range',label),prev,next],{'aria-label':'Pages'})},
- loadMore({shown,total,onMore}){const b=ui.button({label:'Load more',disabled:shown>=total,onClick:()=>ui.busy(b,async()=>{const first=await onMore();first?.focus()})});b.hidden=shown>=total;return ui.el('div','load-more',['Showing '+shown+' '+uiText('of')+' '+total.toLocaleString(locale),b])}
+  return ui.el('nav','pager',[ui.el('span','pager-range',label),prev,next],{'aria-label':uiText('Pages')})},
+ loadMore({shown,total,onMore}){const b=ui.button({label:'Load more',disabled:shown>=total,onClick:()=>ui.busy(b,async()=>{const first=await onMore();first?.focus()})});b.hidden=shown>=total;return ui.el('div','load-more',[uiText('Showing {name}',shown.toLocaleString(locale))+' '+uiText('of')+' '+total.toLocaleString(locale),b])}
 };
 // primitives:end
 // Optional records/searchRecords let the developer gallery exercise local data.
@@ -3091,6 +3093,12 @@ function calPeriod(at,show,from,to){
  return show==='month'?calFmt(at,{month:'long',year:'numeric'}):calDateSpan(from,to)
 }
 function calDateSpan(from,to){
+ if(typeof locale==='string'&&locale.startsWith('zh')){
+  const first=calFmt(from,{year:'numeric',month:'long',day:'numeric'});
+  if(from===to)return first;
+  const sameYear=from.slice(0,4)===to.slice(0,4),sameMonth=from.slice(0,7)===to.slice(0,7);
+  return first+' – '+calFmt(to,{year:sameYear?undefined:'numeric',month:sameMonth?undefined:'long',day:'numeric'})
+ }
  const start={day:'numeric'};if(from.slice(0,7)!==to.slice(0,7))start.month='short';if(from.slice(0,4)!==to.slice(0,4))start.year='numeric';
  return calFmt(from,start)+' – '+calFmt(to,{day:'numeric',month:'short',year:'numeric'})
 }
@@ -3282,6 +3290,19 @@ function workflowSvg(tag,attributes,...children){
 }
 
 // chart-helpers:start
+function summaryRecordFields(columns,field){
+ const fields=new Set(['id',...columns]);
+ for(const k of columns){
+  const f=field(k);
+  if(f?.type==='money'&&f.currency&&field(f.currency))fields.add(f.currency)
+ }
+ return [...fields].join(',')
+}
+function summaryCaption(description,notes){
+ const parts=notes.filter(Boolean);
+ if(description)parts.unshift(parts.length?description.replace(/[.。]$/,''):description);
+ return parts.join(' · ')
+}
 const chartSize={pad:8,top:24,bottom:26,row:36,bar:18,maxName:170,ring:72,hole:48,centre:75};
 function chartTicks(values){
  let low=0,high=0,whole=true;
@@ -3332,7 +3353,7 @@ function chartColour(map,key,choices=[],other=false,single=false){
  if(!map.has(key))map.set(key,map.size%8+1);
  return map.get(key)
 }
-const dashboardPeriods=['this_month','last_month','this_quarter','last_quarter','this_year','last_year','last_7_days','last_30_days','last_90_days','last_12_months','all'];
+const dashboardPeriods=['today','this_week','last_week','this_month','last_month','this_quarter','last_quarter','this_year','last_year','last_7_days','last_30_days','last_90_days','last_12_months','all'];
 function dashboardQuery(q,names){
  const args=new URLSearchParams();
  const period=q.get('period');
@@ -3377,18 +3398,22 @@ function dashboardRange({date,compare}){
  if(!from||!end)return [from,end].filter(Boolean).map(d=>calFmt(d,{day:'numeric',month:'short',year:'numeric'})).join(' – ');
  const span=(a,b,year)=>a===b?calFmt(b,{day:'numeric',month:'short',year}):
   calFmt(a,{day:'numeric',month:a.slice(0,7)===b.slice(0,7)?undefined:'short',year:a.slice(0,4)===b.slice(0,4)?undefined:'numeric'})+'–'+calFmt(b,{day:'numeric',month:'short',year});
- const current=span(from,end,'numeric');
+ const range=typeof locale==='string'&&locale.startsWith('zh')?calDateSpan:span;
+ const current=range(from,end,'numeric');
  if(!compare?.from||!compare.to_date)return current;
  const sameYear=compare.from.slice(0,4)===end.slice(0,4)&&compare.to_date.slice(0,4)===end.slice(0,4);
- const earlier=span(compare.from,compare.to_date,sameYear?undefined:'numeric');
+ const earlier=range(compare.from,compare.to_date,sameYear?undefined:'numeric');
  return current+uiText(', compared with {name}',earlier)
 }
-function dashboardCaption(tile,applied,labels,local){
+function dashboardHasPeriod(tiles,views){
+ return tiles.some(t=>!t.period&&!t.not_filtered_by?.includes('date')&&(t.result?.date||views.get(t.view)?.date))
+}
+function dashboardCaption(tile,applied,labels,local,description=tile.result.description){
  const r=tile.result,ignored=tile.not_filtered_by||[],own=ignored.includes('date');
  const period=r.date?chartPeriod(r.date.period||(!r.date.from&&!r.date.to?'all':'')):uiText('Any period');
- const parts=[r.description];
+ const parts=[];
  const number=(tile.layout||r.layout)==='number';
- if(own||!r.date||(!number&&!r.description))parts.push(period);
+ if(own||!r.date||(!number&&!description))parts.push(period);
  if(!own&&local&&r.compare)parts.push(dashboardRange(r));
  for(const k of ignored){
   if(!labels.has(k)||!Object.hasOwn(applied||{},k))continue;
@@ -3396,7 +3421,7 @@ function dashboardCaption(tile,applied,labels,local){
   const plain=(!locale||locale.startsWith('en'))&&/^[A-Z][^A-Z]*$/.test(label);
   parts.push(uiText('Not filtered by {name}',plain?label.toLowerCase():label))
  }
- return parts.filter(Boolean).join(' · ')
+ return summaryCaption(description,parts)
 }
 function chartPalette(shared,local,key,choices,other,single){
  const ink=chartColour(shared,key,choices,other,single);
@@ -3537,10 +3562,17 @@ function chartReport(data){
  });
  return {...data,measures,rows}
 }
+function summaryFieldName(on,k){
+ const field=/^\w+\((.+)\)$/.exec(k)?.[1]||k;
+ const [link,leaf]=field.split('.');
+ const target=leaf&&fdef(on,link)?.entity;
+ const title=target?fieldName(target,leaf):fieldName(on,field);
+ return String(title).replace(/_/g,' ').replace(/^./,c=>c.toUpperCase())
+}
 function chartGroup(row,k,on,short=false){
  const value=row[k];
  if(sumOther(row,k))return uiText('Other ({name})',row._other_by[k].toLocaleString(locale));
- if(value==null)return uiText('No {name}',fieldName(on,k).toLowerCase());
+ if(value==null)return uiText('No {name}',summaryFieldName(on,k).toLowerCase());
  if(row[k+'_label']!=null)return String(row[k+'_label']);
  if(/^month\(/.test(k))return calFmt(value+'-01',{month:'short',year:short?undefined:'numeric'});
  if(/^day\(/.test(k))return short?calFmt(value,{month:'short',day:'numeric'}):day(value);
@@ -3560,17 +3592,17 @@ function chartDetails(r,m,places=2){
  const k=m.name,format=v=>chartValue(v,m,places),share=r._share?.[k];
  return [format(r[k]),share==null?'':share.toLocaleString(locale)+'%',chartChange(r,m,format,locale,places)].filter(Boolean).join(' · ')
 }
-function chartTable({data,part,groups,measures,label,mark},pivot){
+function chartTable({data,part,groups,measures,shown,label,mark},pivot){
  const rows=part.rows,total=part.total,cols=data.chart.columns,fields=groups.filter(k=>k!==cols);
  const scale=new Map(),columns=[],totals=new Set([total,...part.column_totals||[],...part.row_totals||[]]);
  const column=(title,get,m)=>columns.push({key:String(columns.length),title,get,m,num:!!m});
  if(pivot){
   column(fields.map(label).join(' · '),r=>r===total?uiText('Total'):fields.map(k=>chartGroup(r,k,data.on)).join(' · '));
   const cells=new Map(rows.map(r=>[chartKey(r,groups),r]));
-  for(const m of measures){
+  for(const m of shown){
    scale.set(m,rows.reduce((max,r)=>Math.max(max,Math.abs(r[m.name]??0)),0));
    for(const col of part.column_totals||[]){
-    column([chartGroup(col,cols,data.on),measures.length>1?label(m.name):''].filter(Boolean).join(' · '),
+    column([chartGroup(col,cols,data.on),shown.length>1?label(m.name):''].filter(Boolean).join(' · '),
      r=>r===total?col:cells.get(chartKey({...r,[cols]:col[cols]},groups)),m)
    }
    column(uiText('Total'),r=>r,m)
@@ -3900,8 +3932,12 @@ ui.viewChart=function viewChart({view,result:data,onOpen,state={}}){
  const groups=(data.group_by||[]).filter(k=>!data.currency_fields?.includes(k)),parts=chartParts(data);
  const label=k=>{
   if(Object.hasOwn(view.fields||{},k))return view.fields[k];
-  const field=/^\w+\((.+)\)$/.exec(k)?.[1]||k;
-  return measures.find(m=>m.name===k)?.label||String(fieldName(data.on,field)).replace(/_/g,' ').replace(/^./,c=>c.toUpperCase())
+  const measure=measures.find(m=>m.name===k);
+  if(measure){
+   const caption=meta.views?.[view.name]?.measure_labels?.[k]||measure.label;
+   if(caption)return caption
+  }
+  return summaryFieldName(data.on,k)
  };
  const group=(r,k,short)=>chartGroup(r,k,data.on,short);
  const inks=new Map();
@@ -3917,7 +3953,8 @@ ui.viewChart=function viewChart({view,result:data,onOpen,state={}}){
   inks.clear();
   const head=ui.el('div','chart-head'),body=ui.el('div',''),{tip,mark,ready}=chartMarks(host,data,onOpen,state,label);
   const pivot=data.layout==='pivot',number=data.layout==='number';
-  const empty=!parts.length||!shown.length||!data.rows.length||data.records===0&&!data.compare;
+  const compact=number&&state.tileKey;
+  const empty=!parts.length||!shown.length||!data.rows.length||data.records===0&&(!data.compare||compact);
   if(!empty&&!host.actions.length&&!pivot&&!number){
    const toggle=ui.button({label:uiText(state.table?'Show as chart':'Show as table'),kind:'ghost',size:'sm',onClick:()=>{
     state.table=!state.table;
@@ -3932,12 +3969,13 @@ ui.viewChart=function viewChart({view,result:data,onOpen,state={}}){
    for(const ring of host.querySelectorAll('.chart-ring svg'))ring.fitTotal?.();
    ready()
   };
-  if(number&&state.tileKey)host.replaceChildren(head,body,description,tip);
+  if(compact)host.replaceChildren(head,body,description,tip);
   else host.replaceChildren(description,head,body,tip);
   const current=parts.find(p=>p.key===state.currency)||parts[0];
   const code=number||parts.length>1||empty?'':current.currency||chartCurrency(current.rows[0],shown[0]);
   description.textContent=[code,view.caption??view.description].filter(Boolean).join(' · ');
   if(empty){
+   if(compact){body.append(ui.el('p','field-hint',uiText('Nothing to show yet.')));return}
    body.append(data.date?.from||data.date?.to?ui.empty({title:uiText('Nothing in this period.'),text:uiText('Choose a longer period.')}):ui.empty({title:uiText('Nothing to show yet.')}));
    return
   }
@@ -3949,7 +3987,7 @@ ui.viewChart=function viewChart({view,result:data,onOpen,state={}}){
   }
   const summary=[];
   for(const part of number?parts:[current]){
-   const ctx={data,part,groups,measures,label,colour,group,mark},m=shown[0],r=part.rows[0];
+   const ctx={data,part,groups,measures,shown,label,colour,group,mark},m=shown[0],r=part.rows[0];
    const total=part.total;
    const info=[part.currency||chartCurrency(r,m),...shown.map(x=>[label(x.name),total?chartValue(total[x.name],x):''].join(' ')),...groups.map(label)];
    summary.push(info.filter(Boolean).join(' · '));
@@ -3998,11 +4036,11 @@ function chartGallery(){
 // Summaries use the startup catalogue; visiting other pages never reruns a view.
 let sumPeriodFocus='';
 const summaryPeriods=[['','All time'],['last-7-days','Last 7 days'],['last-30-days','Last 30 days'],['this-month','This month'],['last-month','Last month'],['this-quarter','This quarter'],['this-year','This year'],['custom','Custom dates']];
-const periodField=(options,value)=>ui.field({label:'Period',control:ui.select({options,value})});
+const periodField=(options,value)=>ui.field({label:uiText('Period'),control:ui.select({options:options.map(([k,label])=>[k,uiText(label)]),value})});
 function periodDateFields(from,to,onChange){
  const start=ui.input({type:'date',value:from}),end=ui.input({type:'date',value:to});
  start.onchange=end.onchange=()=>onChange(start.value,end.value);
- return [ui.field({label:'From',control:start}).el,ui.field({label:'To',control:end}).el]
+ return [ui.field({label:uiText('From'),control:start}).el,ui.field({label:uiText('To'),control:end}).el]
 }
 function periodQuery(period,from,to){
  const q=new URLSearchParams();if(period)q.set('period',period);
@@ -4056,7 +4094,9 @@ async function dashboardPage(board,q){
  const colours=new Map(),states=new Map(),cardFor=summaryCards({livePage,active,colours});
  const args=dashboardQuery(q,board.filters||[]);
  let fields=new Map();
- let custom=q.get('period')==='custom'||args.has('from')||args.has('to');
+ let dated=dashboardHasPeriod(catalogue,views);
+ if(!dated)for(const k of ['period','from','to'])args.delete(k);
+ let custom=dated&&(q.get('period')==='custom'||args.has('from')||args.has('to'));
  let tiles=catalogue,request=0,loaded=false;
  const options=dashboardPeriods.map(k=>[k,chartPeriod(k)]);
  if(!board.period)options.unshift(['',uiText("Each summary's own period")]);
@@ -4086,12 +4126,12 @@ async function dashboardPage(board,q){
   update()
  };
  function filtersForBoard(){
-  const items=[period.el,...(custom?dates:[])];
+  const items=dated?[period.el,...(custom?dates:[])]:[];
   for(const [k,field] of fields)items.push(dashboardFilter(k,field,args.get(k)||'',value=>{
    if(value)args.set(k,value);else args.delete(k);
    update()
   }));
-  controls.replaceChildren(...items,range)
+  controls.hidden=!items.length;controls.replaceChildren(...items,range)
  }
  const resize=()=>dashboardGrid(grid,tiles);
  window.addEventListener('resize',resize);
@@ -4101,22 +4141,26 @@ async function dashboardPage(board,q){
  function paint(data){
   tiles=data.tiles;
   const available=dashboardFields(board,tiles,views);
-  if(!liveEqual([...available],[...fields])){
+  const follows=dashboardHasPeriod(tiles,views);
+  if(dated!==follows||!liveEqual([...available],[...fields])){
+   dated=follows;
    fields=available;filtersForBoard()
   }
   if(!args.has('period')&&!custom)period.control.value=data.date?.period||'';
   stamp.textContent=uiText('as of {name}',when(data.as_of));
   const labels=new Map([...fields].map(([k,x])=>[k,x.label]));
   const shared=dashboardRanges(tiles);
-  range.textContent=shared??dashboardRange({date:data.date});
+  range.textContent=dated?(shared??dashboardRange({date:data.date})):'';
   const occurrences=new Map();
   const cards=tiles.map(t=>{
    const r=t.result;
+   const label=meta.views?.[board.name]?.tiles?.find(x=>x.view===t.view)?.label||t.label;
    if(t.error){
     const message=ui.el('strong','',uiText('This tile could not be loaded'));
-    return {card:ui.card({title:t.label,body:[message,ui.el('p','field-hint',t.error.message),retry()]})}
+    return {card:ui.card({title:label,body:[message,ui.el('p','field-hint',t.error.message),retry()]})}
    }
-   const v={...r,name:t.view,label:t.label,caption:dashboardCaption(t,data.filters_applied,labels,shared==='')};
+   const description=meta.views?.[t.view]?.description;
+   const v={...r,name:t.view,label,caption:dashboardCaption(t,data.filters_applied,labels,shared==='',description)};
    const occurrence=occurrences.get(t.view)||0,key=JSON.stringify([t.view,occurrence]);
    occurrences.set(t.view,occurrence+1);
    if(!states.has(key))states.set(key,{colours,tileKey:key});
@@ -4189,7 +4233,7 @@ async function summariesPage(){
   hint=ui.el('p','field-hint');paintHint();
   page.append(ui.el('div','sum-period',fields),hint)
  }
- function paintHint(){hint.hidden=own&&!period;hint.textContent=(range?calDateSpan(from,to)+'. ':'')+'Applies to '+dated.map(v=>v.label).join(', ')+'.'+(dated.length<summaryViews.length?' The others cover all time.':'')}
+ function paintHint(){hint.hidden=own&&!period;hint.textContent=(range?calDateSpan(from,to)+(language==='zh-CN'?'。':'. '):'')+uiText('Applies to {name}.',dated.map(v=>v.label).join(language==='zh-CN'?'、':', '))+(dated.length<summaryViews.length?uiText(' The others cover all time.'):'')}
  main.replaceChildren(page);
  if(restoreFocus)select?.focus({preventScroll:true});
  const active=()=>livePage.active()&&cur==='Summaries'&&page.isConnected;
@@ -4224,30 +4268,30 @@ function summaryCards({livePage,active,params,colours,own,period}){
   errors.replaceChildren();const p=bounds||params(v);
   if(!bounds)for(const g of v.group_by||[])p.set('group.'+g,JSON.stringify(r[g]??null));
   try{const data=await api('GET',endpoint(v,p));if(!active())return;
-   if(!Array.isArray(data.records))throw new Error('This server cannot open records for an ungrouped summary.');
+   if(!Array.isArray(data.records))throw new Error(uiText('This server cannot open records for an ungrouped summary.'));
    // The records as the entity's own list shows them: its `list` columns this person may read, less the
    // fields the group fixes (every row shares them). A money column carries its currency. 20 to a page;
    // each page is fetched (access-checked, at most 50 ids) when it is shown.
    const ent=v.on,ids=data.records.slice(0,500),size=20,href=id=>'#/'+encodeURIComponent(ent)+'/'+encodeURIComponent(id);
-   const fixed=new Set(v.group_by||[]),columns=listFields(ent).filter(k=>!fixed.has(k)),codes=columns.map(k=>fdef(ent,k)).filter(f=>f?.type==='money'&&f.currency).map(f=>f.currency);
-   const fields=[...new Set(['id',...columns,...codes])].join(','),phone=isPhone(),sp=phone&&cardSpec(ent);
-   const group=(v.group_by||[]).map(g=>bounds?chartGroup(r,g,v.on):r[g]==null?'No '+String(ftitle(ent,g)||g).toLowerCase():r[g+'_label']||humanEnum(String(r[g]))).join(' · ');
+   const fixed=new Set(v.group_by||[]),columns=listFields(ent).filter(k=>!fixed.has(k));
+   const fields=summaryRecordFields(columns,k=>fdef(ent,k)),phone=isPhone(),sp=phone&&cardSpec(ent);
+   const group=(v.group_by||[]).map(g=>bounds?chartGroup(r,g,v.on):r[g]==null?uiText('No {name}',summaryFieldName(ent,g).toLowerCase()):r[g+'_label']||humanEnum(String(r[g]))).join(' · ');
    const body=ui.el('div','',ui.skeleton({kind:'rows'})),sheet=ui.sheet({title:v.label+(group?' · '+group:''),body,size:'lg'});
-   const text=(x,k)=>{const f=fdef(ent,k),s=fmt(k,x[k],ent);if(f?.type==='enum'&&s)return humanEnum(s);const c=f?.type==='money'&&f.currency&&x[f.currency];return s&&typeof c==='string'&&c?c+' '+s:s};
+   const text=(x,k)=>{const f=fdef(ent,k),s=fmt(k,x[k],ent);if(f?.type==='enum'&&s)return humanEnum(s);const c=f?.type==='money'&&f.currency&&fdef(ent,f.currency)&&x[f.currency];return s&&typeof c==='string'&&c?c+' '+s:s};
    // id.in answers in its own order: put the page back in the summary's order.
    const fetchPage=async from=>{const page=ids.slice(from,from+size);if(!page.length)return[];
     const j=await api('GET','/records/'+encodeURIComponent(ent)+'?'+new URLSearchParams({'id.in':page.join(','),labels:'1',limit:String(size),fields}));
     for(const[e,m]of Object.entries(j._labels||{}))labs[e]=Object.assign(labs[e]||{},m);const by=new Map((j.items||[]).map(x=>[String(x.id),x]));return page.map(id=>by.get(String(id))).filter(Boolean)};
    let off=0,upto=0,shown=[];
    const paint=()=>{if(!sheet.el.isConnected)return;const kids=[];
-    if(!ids.length)kids.push(ui.empty({title:'Nothing in this period.'}));
+    if(!ids.length)kids.push(ui.empty({title:uiText('Nothing in this period.')}));
     else if(sp){const list=ui.el('ul','list card-flush');for(const x of shown){const c=cardOf(sp,x);list.append(ui.el('li','',ui.listItem({title:c.t,subtitle:c.s,amount:c.a,chip:c.b?{label:humanEnum(c.b),tone:ui.toneFor(ent,sp.badge,x[sp.badge])}:null,href:href(x.id),onClick:()=>sheet.close()})))}
      kids.push(list,ui.loadMore({shown:upto,total:ids.length,onMore:async()=>{const n=shown.length;shown=shown.concat(await fetchPage(upto));upto=Math.min(upto+size,ids.length);paint();return body.querySelectorAll('.list-item')[n]}}))}
     else{const t=ui.table({columns:columns.map(k=>{const f=fdef(ent,k);return{key:k,title:ftitle(ent,k),num:['number','money'].includes(f?.type)}}),rows:shown,onRowHref:x=>href(x.id),
       cell:(x,c)=>{const s=text(x,c.key);return fdef(ent,c.key)?.type==='enum'&&s?ui.chip({label:s,tone:ui.toneFor(ent,c.key,x[c.key])}):s}});
      for(const a of t.el.querySelectorAll('a'))a.addEventListener('click',()=>sheet.close());
      kids.push(t.el,ui.pager({offset:off,count:Math.min(size,ids.length-off),total:ids.length,onPrev:()=>turn(off-size),onNext:()=>turn(off+size)}))}
-    if(data.truncated)kids.push(ui.el('p','field-hint','Showing the first 500 records.'));body.replaceChildren(...kids)};
+    if(data.truncated)kids.push(ui.el('p','field-hint',uiText('Showing the first 500 records.')));body.replaceChildren(...kids)};
    const turn=async to=>{try{shown=await fetchPage(to);off=to;upto=Math.min(to+size,ids.length);paint()}catch(e){if(sheet.el.isConnected)body.append(say(e))}};
    await turn(0);
   }catch(e){if(active())errors.replaceChildren(say(e))}
@@ -4260,7 +4304,7 @@ function summaryCards({livePage,active,params,colours,own,period}){
    if(tile){caption.textContent=v.caption;return}
    const range=date?.period&&date.from&&date.to?[chartPeriod(date.period),calDateSpan(date.from,date.to)].filter(Boolean).join(' · '):'';
    const allTime=!v.date||own&&!period||v.period&&period==='all';
-   caption.textContent=[v.description,range||(allTime?uiText('All time'):'')].filter(Boolean).join(' · ')
+   caption.textContent=summaryCaption(meta.views?.[v.name]?.description??v.description,[range||(allTime?uiText('All time'):'')])
   };
   describe();body.append(caption,errors,content);
   let snapshot;
@@ -4287,23 +4331,24 @@ function summaryCards({livePage,active,params,colours,own,period}){
    // Bars follow the first money measure when there is one, else the first measure; they compare within one currency only.
    const lead=measures.find(currency)||first;
    for(const r of rows)maxima.set(key(r),Math.max(maxima.get(key(r))||0,Number(r[lead?.name])||0));
-   const words=s=>{s=String(s).replace(/_/g,' ');return s.charAt(0).toUpperCase()+s.slice(1)},colName=k=>{const b=/^(week|quarter|year|month|day)\(([^)]+)\)$/.exec(k);if(b)return words(fieldName(v.on,b[2]))+' ('+b[1]+')';return words(fieldName(v.on,k))};
-   const none=k=>'No '+colName(k).toLowerCase();
-   const columns=[...groups.map(key=>({key,title:colName(key)})),...measures.map(m=>({key:m.name,title:words(m.name),num:true}))];
+   const measureName=k=>meta.views?.[v.name]?.measure_labels?.[k]||k.replace(/_/g,' ');
+   const words=s=>{s=String(s).replace(/_/g,' ');return s.charAt(0).toUpperCase()+s.slice(1)},colName=k=>{const b=/^(week|quarter|year|month|day)\(([^)]+)\)$/.exec(k);if(b)return words(fieldName(v.on,b[2]))+' ('+uiText(b[1])+')';return summaryFieldName(v.on,k)};
+   const none=k=>uiText('No {name}',colName(k).toLowerCase());
+   const columns=[...groups.map(key=>({key,title:colName(key)})),...measures.map(m=>({key:m.name,title:words(measureName(m.name)),num:true}))];
    const cell=(r,c)=>{const value=r[c.key];if(groups.includes(c.key)){
-     if(sumOther(r,c.key))return uiText('Other');if(value==null)return none(c.key);if(/^month\(/.test(c.key)){const [y,m]=String(value).split('-');return new Date(Number(y),Number(m)-1,1).toLocaleDateString(undefined,{month:'short',year:'numeric'})}
+     if(sumOther(r,c.key))return uiText('Other');if(value==null)return none(c.key);if(/^month\(/.test(c.key))return calFmt(value+'-01',{month:'short',year:'numeric'});
      if(/^day\(/.test(c.key))return day(value);const f=fdef(v.on,c.key);if(c.key.includes('.')||f?.type==='ref')return r[c.key+'_label']||String(value);if(f?.type==='enum')return humanEnum(String(value));return fmt(c.key,value,v.on)}
     const m=measures.find(m=>m.name===c.key);return m!==lead?text(r,m):ui.el('span','',[text(r,m),bar(r)])};
    // A sum whose every record lacks the field says so rather than showing 0.00 (known only when the view also counts).
    const count=measures.find(m=>m.of==='count()'),blank=(r,m)=>!data.layout&&m!==count&&!!count&&Number(r[m.name+'_empty'])>0&&Number(r[m.name+'_empty'])===Number(r[count.name]);
    function text(r,m){const value=r[m.name],f=field(m),code=currency(m)?r[currency(m)]:m.currency||(f?.type==='money'&&/^[A-Z]{3}$/.test(f.currency||'')?f.currency:null);
-    if(r._records===0)return '—';if(blank(r,m))return'No '+m.name.replace(/_/g,' ');let s=value==null?'—':m.of==='count()'?Number(value).toLocaleString(undefined,{maximumFractionDigits:0}):f?.type==='money'?money(Number(value)):Number(value).toLocaleString();
-    if((m.type==='money'||f?.type==='money')&&code&&value!=null){try{s=new Intl.NumberFormat(undefined,{['style']:'currency',currency:code}).format(Object.is(value,-0)?0:value)}catch(e){s=String(code)+' '+money(Number(value))}}return s}
+    if(r._records===0)return '—';if(blank(r,m))return uiText('No {name}',measureName(m.name));let s=value==null?'—':m.of==='count()'?Number(value).toLocaleString(locale,{maximumFractionDigits:0}):f?.type==='money'?money(Number(value)):Number(value).toLocaleString(locale);
+    if((m.type==='money'||f?.type==='money')&&code&&value!=null){try{s=new Intl.NumberFormat(locale,{['style']:'currency',currency:code}).format(Object.is(value,-0)?0:value)}catch(e){s=String(code)+' '+money(Number(value))}}return s}
    // "14 deals", "1 deal", "Value MYR 312,940.00": a measure read on its own, under a row or in a heading.
-   const named=measures.filter(m=>m!==count).length>1,line=(r,m)=>{if(m.of!=='count()')return blank(r,m)||!named?text(r,m):words(m.name)+' '+text(r,m);const n=Number(r[m.name]),w=m.name.replace(/_/g,' ');return text(r,m)+' '+(n===1&&/[^s]s$/.test(w)?w.slice(0,-1):w)};
+   const named=measures.filter(m=>m!==count).length>1,line=(r,m)=>{if(m.of!=='count()')return blank(r,m)||!named?text(r,m):words(measureName(m.name))+' '+text(r,m);const n=Number(r[m.name]),w=measureName(m.name);return text(r,m)+' '+(n===1&&/[^s]s$/.test(w)?w.slice(0,-1):w)};
    function bar(r){const b=ui.el('span','table-bar',[],{'aria-hidden':true}),max=maxima.get(key(r))||0;b.style.setProperty('--share',(max?Math.max(0,Number(r[lead.name])||0)/max*100:0)+'%');return b}
    const blocked=r=>r._other||tile&&!chartDrill(data,r);
-   const open=r=>e=>{e.preventDefault();if(!blocked(r))drill({...v,group_by:groups},r,errors,tile||v.period||data.date?.period?chartDrill(data,r):null)},itemKey=r=>JSON.stringify([r._other_by,...groups.map(k=>r[k])]),nothing=v.date?'Nothing in this period.':'Nothing to show yet.';let shown;
+   const open=r=>e=>{e.preventDefault();if(!blocked(r))drill({...v,group_by:groups},r,errors,tile||v.period||data.date?.period?chartDrill(data,r):null)},itemKey=r=>JSON.stringify([r._other_by,...groups.map(k=>r[k])]),nothing=uiText(v.date?'Nothing in this period.':'Nothing to show yet.');let shown;
    // A phone says an empty view in one line rather than a tall empty state, so the next view stays in sight.
    if(isPhone()&&!rows.length)shown=ui.el('p','field-label',nothing);
    else if(isPhone()&&lead){
@@ -4315,10 +4360,10 @@ function summaryCards({livePage,active,params,colours,own,period}){
     for(const rs of tile||data.totals?parts.values():[...parts.values()].sort((a,b)=>plain(b)-plain(a))){
      if(currencies.length||rs.length>1&&!data.truncated&&(!tile||data.totals)){const t={...rs[0]};const total=data.totals?.find(x=>key(x)===key(t));
       if(total)Object.assign(t,total);else if(!tile)for(const m of measures)for(const k of [m.name,m.name+'_empty'])t[k]=cents(rs,k);
-      shown.append(ui.el('div','sum-head',[$('b',0,currencies.length?currencies.map(k=>rs[0][k]==null?none(k):String(rs[0][k])).join(' · '):'Total'),data.truncated?null:tile&&!total?null:ui.el('span','',measures.map(m=>line(t,m)).join(' · '))]))}
+      shown.append(ui.el('div','sum-head',[$('b',0,currencies.length?currencies.map(k=>rs[0][k]==null?none(k):String(rs[0][k])).join(' · '):uiText('Total')),data.truncated?null:tile&&!total?null:ui.el('span','',measures.map(m=>line(t,m)).join(' · '))]))}
      const list=ui.el('ul','list card-flush sum-list');
-     for(const r of rs){const sub=measures.filter(m=>m!==lead).map(m=>line(r,m)),e=Number(r[lead.name+'_empty'])||0;if(e&&!blank(r,lead))sub.push(e+' without '+lead.name.replace(/_/g,' '));
-      const li=ui.listItem({title:labels.map(g=>cell(r,{key:g})).join(' · ')||'All records',subtitle:sub.join(' · '),amount:lead===count?line(r,lead):text(r,lead),href:blocked(r)?null:location.hash,onClick:blocked(r)?null:open(r)});
+     for(const r of rs){const sub=measures.filter(m=>m!==lead).map(m=>line(r,m)),e=Number(r[lead.name+'_empty'])||0;if(e&&!blank(r,lead))sub.push(uiText('{name} without',e.toLocaleString(locale))+' '+measureName(lead.name));
+      const li=ui.listItem({title:labels.map(g=>cell(r,{key:g})).join(' · ')||uiText('All records'),subtitle:sub.join(' · '),amount:lead===count?line(r,lead):text(r,lead),href:blocked(r)?null:location.hash,onClick:blocked(r)?null:open(r)});
       if(blocked(r))li.disabled=true;li.querySelector('.list-item-main').append(bar(r));list.append(ui.el('li','',li,{'data-focus-item':itemKey(r)}))}
      shown.append(list)}
     }else{
@@ -4326,8 +4371,8 @@ function summaryCards({livePage,active,params,colours,own,period}){
     const table=ui.table({columns,rows,cell,cardsOnPhone:true,...links,empty:ui.empty({title:nothing})});shown=table.el;
     table.el.querySelectorAll('tbody tr').forEach((tr,i)=>{const a=tr.querySelector('a');if(a){tr.dataset.focusItem=itemKey(rows[i]);a.onclick=open(rows[i])}})}
    if(tile){content.replaceChildren(shown);if(dashboardTruncated(data))content.append(truncation(data));return}
-   let note=data.records+' records · as of '+when(data.as_of);for(const m of measures){const empty=rows.reduce((n,r)=>n+(Number(r[m.name+'_empty'])||0),0);if(empty)note+=' · '+empty+' without '+m.name.replace(/_/g,' ')}
-   if(data.truncated)note+=' · Showing '+rows.length+' of '+data.groups_total+' groups';content.replaceChildren(shown,ui.el('p','field-hint',note));
+   let note=uiText('{name} records',data.records.toLocaleString(locale))+' · '+uiText('as of {name}',when(data.as_of));for(const m of measures){const empty=rows.reduce((n,r)=>n+(Number(r[m.name+'_empty'])||0),0);if(empty)note+=' · '+uiText('{name} without',empty.toLocaleString(locale))+' '+measureName(m.name)}
+   if(data.truncated)note+=' · '+truncation(data).textContent;content.replaceChildren(shown,ui.el('p','field-hint',note));
   };
   return {card,content,paint,endpoint,say}
  }

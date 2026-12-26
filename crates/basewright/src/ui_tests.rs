@@ -1343,7 +1343,7 @@ fn ui_summaries_use_views_and_record_lists_only() {
         assert!(page.contains(&format!("ui.{helper}(")), "{helper}");
     }
     let period = UI.split_once("const periodField=").unwrap().1.split_once("function periodQuery(").unwrap().0;
-    assert!(period.contains("ui.field({label:'Period',control:ui.select("));
+    assert!(period.contains("ui.field({label:uiText('Period'),control:ui.select("));
     assert_eq!(period.matches("ui.input({type:'date'").count(), 2);
     assert!(page.contains("cardsOnPhone:true"));
     assert!(page.contains("filter(m=>!m.hidden)"));
@@ -1366,13 +1366,13 @@ fn ui_summaries_use_views_and_record_lists_only() {
     assert!(page.contains("Math.round((Number(r[k])||0)*100)"));
     assert!(page.contains("data.truncated?null:"));
     // a null group is named after its field, never "None"
-    assert!(page.contains("none=k=>'No '+colName(k).toLowerCase()"));
+    assert!(page.contains("none=k=>uiText('No {name}',colName(k).toLowerCase())"));
     assert!(!page.contains("'None'"));
     // the period bar shows only when a view has a date, and says which ones it bounds
     assert!(page.contains("summaryViews.filter(v=>v.date)"));
     assert!(page.contains("periodField(summaryPeriods,period)"));
     assert!(page.contains("sumRange(name,calToday(meta.app?.timezone||'UTC',Date.now()))"));
-    assert!(UI.contains("label:'From',control:start") && UI.contains("label:'To',control:end"));
+    assert!(UI.contains("label:uiText('From'),control:start") && UI.contains("label:uiText('To'),control:end"));
     assert!(page.contains("go('#/Summaries'"));
     assert!(page.contains("if(v.date)"));
     assert!(page.contains("liveScreen(summaryViews.map(v=>v.on),30000,true)"));

@@ -7,6 +7,22 @@ const helpers = section('// chart-helpers:start', '// chart-helpers:end');
 const pure = vm.createContext({URLSearchParams, uiText:(key,v)=>key.replace('{name}',v)});
 vm.runInContext(helpers,pure);
 
+test('record sheets request only readable currency fields',()=>{
+  const fields={amount:{type:'money',currency:'code'},code:{type:'text'}};
+  const requested=()=>pure.summaryRecordFields(['amount'],k=>fields[k]);
+  assert.equal(requested(),'id,amount,code');
+  delete fields.code;
+  assert.equal(requested(),'id,amount');
+  fields.amount.currency='MYR';
+  assert.equal(requested(),'id,amount');
+});
+
+test('only a joined caption loses its final stop',()=>{
+  assert.equal(pure.summaryCaption('Overdue.',[null]),'Overdue.');
+  assert.equal(pure.summaryCaption('Overdue.',['Any period']),'Overdue · Any period');
+  assert.equal(pure.summaryCaption('逾期。',['所有期间']),'逾期 · 所有期间');
+});
+
 test('round scales cover zero, a single point, both signs and wide exponents',()=>{
   for(const values of [[],[0],[5],[-27],[-4.3,7.1],[1e-12],[-9e17,4e18],[1e-200,2e-200]]){
     const ticks = Array.from(pure.chartTicks(values));
@@ -310,6 +326,24 @@ test('current line points alone own focus, tips and clicks even over the earlier
   assert.equal(opened[0],rows[1]);
 });
 
+test('pivot columns follow show and cell details include both visible measures',()=>{
+  const c=chartDom(),values={invoices:2,balance:125,_records:2};
+  for(const show of [['balance'],['balance','invoices']]){
+    const data={...answer,layout:'pivot',group_by:['customer','age'],chart:{columns:'age',show},
+      measures:[{name:'invoices',type:'number'},{name:'balance',type:'number'}],
+      rows:[{...values,customer:'A',age:'Current'}],totals:[values],
+      row_totals:[{...values,customer:'A'}],column_totals:[{...values,age:'Current'}]};
+    const card=c.ui.viewChart({view:data,result:data});
+    const cells=card.querySelector('tbody').children[0].children;
+    assert.equal(cells.length,1+2*show.length);
+    assert.equal(cells[1].textContent,'125');
+    if(show.length===2)assert.equal(cells[3].textContent,'2');
+    const detail=cells[1].children[0].attrs['aria-label'];
+    assert.match(detail,/Invoices · 2/);
+    assert.match(detail,/Balance · 125/);
+  }
+});
+
 test('the action belongs to the card; number, pivot and their extra visible measures are text',()=>{
   const c=chartDom(),measure={name:'rate',type:'percent',change:'points'};
   const data={...answer,layout:'number',group_by:[],measures:[measure,{name:'won'},{name:'n'}],
@@ -428,7 +462,7 @@ test('dashboard links keep each preset relative and send only declared filters',
   const names=['customer','paid','person','status'];
   const base='#/Dashboard/sample';
   const filters='customer=c%2B1&paid=false&person=a+b&status=Open';
-  assert.deepEqual(Array.from(dashboard.periodNames),['this_month','last_month','this_quarter','last_quarter','this_year','last_year',
+  assert.deepEqual(Array.from(dashboard.periodNames),['today','this_week','last_week','this_month','last_month','this_quarter','last_quarter','this_year','last_year',
     'last_7_days','last_30_days','last_90_days','last_12_months','all']);
   for(const period of dashboard.periodNames){
     const q=dashboard.dashboardQuery(new URLSearchParams('period='+period+'&from=2026-01-01&'+filters+'&unknown=1'),names);
@@ -557,6 +591,15 @@ test('twelve values across two tiles keep shared colours and resolve collisions 
   assert.equal(colour(second,'I'),2);
 });
 
+test('only visible dated tiles without a fixed period follow the board',()=>{
+  const views=new Map([['sales',{date:'date'}],['pipeline',{}]]);
+  const follows=tiles=>dashboard.dashboardHasPeriod(tiles,views);
+  assert.equal(follows([{view:'pipeline'}]),false);
+  assert.equal(follows([{view:'sales',period:'last_year'}]),false);
+  assert.equal(follows([{view:'sales',not_filtered_by:['date']}]),false);
+  assert.equal(follows([{view:'pipeline'},{view:'sales'}]),true);
+});
+
 test('linked dashboard filters restore permitted labels, fall back to the ID, and browse on click',async()=>{
   const c=chartDom(),urls=[];
   Object.assign(c,{
@@ -598,7 +641,7 @@ test('dashboard uses one answer, latest request wins, and errors leave the previ
   Object.assign(c,{
     window:{innerWidth:390,addEventListener(){},removeEventListener(){}},
     location:{hash:'#/Dashboard/sales'},history:{replaceState(a,b,url){c.location.hash=url}},
-    nav(){},ttl:{},summaryViews:[{name:'monthly',layout:'bar',on:'Deal'}],board,
+    nav(){},ttl:{},summaryViews:[{name:'monthly',layout:'bar',on:'Deal',date:'date'}],board,
     liveScreen:()=>page,livePageReady:(p,refresh)=>{p.refresh=refresh},
     liveInteraction:()=>false,liveVisible:()=>true,liveEqual:(a,b)=>JSON.stringify(a)===JSON.stringify(b),
     keepView:(_,paint)=>paint(),when:String,api:get,quietGet:url=>get('GET',url),
@@ -640,6 +683,21 @@ test('dashboard uses one answer, latest request wins, and errors leave the previ
   assert.equal(await resumed,true,c.main.textContent);
   assert.doesNotMatch(c.main.textContent,/Range unavailable/);
   assert.match(grid.textContent,/Recovered.*Too many records.*Try again/);
+
+  for(const fixed of [false,true]){
+    board.tiles=[fixed?{view:'monthly',period:'last_year'}:{view:'pipeline'}];
+    const openedAgain=vm.runInContext("dashboardPage(board,new URLSearchParams('period=last_month'))",c);
+    const request=pending.at(-1);
+    assert.equal(request.url,'/views/sales');
+    const data=result('Own dates');
+    data.tiles[0].view=board.tiles[0].view;
+    data.tiles[0].not_filtered_by=['date'];
+    if(!fixed)delete data.tiles[0].result.date;
+    request.resolve(data);
+    assert.equal(await openedAgain,true);
+    assert.equal(c.main.querySelector('.dashboard-controls').querySelector('select'),null);
+    assert.equal(c.main.querySelector('.card-title').textContent,'Own dates');
+  }
 });
 
 test('dashboard plots grow and then shrink without feeding back the earlier SVG height',()=>{
@@ -660,4 +718,44 @@ test('dashboard plots grow and then shrink without feeding back the earlier SVG 
       assert.equal(plot.querySelector('svg'),svg);
     }
   }
+});
+
+test('Chinese calendar, current and comparison spans lead with the year',()=>{
+  const zh=vm.createContext({locale:'zh-CN',uiText:(key,name)=>'，对比'+name});
+  vm.runInContext(section('// calendar-helpers:start','// calendar-helpers:end')+'\n'+helpers,zh);
+  const date={from:'2026-12-01',to:'2026-12-31',compared_to:'2026-12-26'};
+  const compare={from:'2026-11-01',to_date:'2026-11-26'};
+  assert.match(zh.calDateSpan(date.from,date.to),/^2026年12月1日.*31日$/);
+  assert.match(zh.dashboardRange({date,compare}),/^2026年12月1日.*26日，对比2026年11月1日.*26日$/);
+  assert.match(zh.calDateSpan('2025-12-31','2026-01-02'),/^2025年12月31日.*2026年1月2日$/);
+});
+
+test('a dashboard number without records stays compact even with a previous period',()=>{
+  const c=chartDom();
+  const data={...answer,layout:'number',group_by:[],rows:[{value:0,_records:0}],records:0,
+    date:{from:'2026-12-01',to:'2026-12-31'},compare:{from:'2026-11-01',to_date:'2026-11-30'}};
+  const card=c.ui.viewChart({view:data,result:data,state:{tileKey:'amount'}});
+  assert.equal(card.textContent,'Nothing to show yet.');
+  assert.equal(card.querySelector('.empty'),null);
+  assert.equal(card.querySelector('.chart-number'),null);
+  const emptyChart=c.ui.viewChart({view:answer,result:{...answer,rows:[],date:data.date},state:{tileKey:'trend'}});
+  assert.ok(emptyChart.querySelector('.empty'));
+  assert.match(emptyChart.textContent,/Nothing in this period/);
+});
+
+test('visible measure captions come from the localised view, even on a dashboard tile',()=>{
+  const c=chartDom();
+  c.meta.views={monthly:{measure_labels:{value:'Jumlah',internal:'Rahsia'}}};
+  const card=c.ui.viewChart({view:{...answer,name:'monthly'},result:answer,state:{tileKey:'month',table:true}});
+  assert.match(card.textContent,/Jumlah/);
+  assert.doesNotMatch(card.textContent,/Rahsia/);
+});
+
+test('Malay calendar spans keep their existing order and punctuation',()=>{
+  const ms=vm.createContext({locale:'ms-MY',uiText:pure.uiText});
+  vm.runInContext(section('// calendar-helpers:start','// calendar-helpers:end')+'\n'+helpers,ms);
+  const range={from:'2026-12-01',to:'2026-12-31'};
+  const end=new Intl.DateTimeFormat('ms-MY',{timeZone:'UTC',day:'numeric',month:'short',year:'numeric'}).format(new Date(range.to));
+  assert.equal(ms.calDateSpan(range.from,range.to),'1 – '+end);
+  assert.equal(ms.dashboardRange({date:range}),'1–'+end);
 });

@@ -654,5 +654,20 @@
   "This tile could not be loaded": "无法加载此图块",
   "Showing {name} groups": "显示 {name} 个分组",
   "Try again": "重试",
-  "Custom dates": "自定义日期"
+  "Custom dates": "自定义日期",
+  "Applies to {name}.": "适用于{name}。",
+  " The others cover all time.": "其他报表涵盖所有时间。",
+  "This server cannot open records for an ungrouped summary.": "此服务器无法打开未分组汇总的记录。",
+  "Showing the first 500 records.": "显示前 500 条记录。",
+  "Showing {name}": "已显示 {name}",
+  "Pages": "分页",
+  "All records": "全部记录",
+  "{name} without": "{name} 条缺少",
+  "Last hour": "过去一小时",
+  "Last 24 hours": "过去 24 小时",
+  "day": "日",
+  "week": "周",
+  "month": "月",
+  "quarter": "季度",
+  "year": "年"
 }
