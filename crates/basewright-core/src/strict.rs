@@ -6,6 +6,15 @@ use std::collections::HashMap;
 mod expressions;
 mod settings;
 pub(crate) use settings::extension;
+
+pub(crate) fn setting_names(level: &str) -> impl Iterator<Item = &'static str> {
+    settings::allowed(level).1.split_whitespace()
+}
+
+pub(crate) fn setting_hint(level: &str, key: &str) -> String {
+    settings::suggest(key, setting_names(level))
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -80,6 +89,33 @@ fn scan(contract: &Value) -> Vec<Finding> {
     for (part, k) in [("views", "on"), ("exports", "entity")] {
         for (name, v) in map(&contract[part]) {
             s.vars.clear();
+            if part == "views" {
+                let at = format!("views.{name}");
+                s.settings(
+                    v,
+                    &at,
+                    if v["layout"] == "dashboard" {
+                        "dashboard"
+                    } else {
+                        "view"
+                    },
+                );
+                s.settings(&v["chart"], &format!("{at}.chart"), "chart");
+                s.settings(&v["calendar"], &format!("{at}.calendar"), "calendar");
+                for (i, tile) in list(&v["tiles"]).enumerate() {
+                    s.settings(tile, &format!("{at}.tiles[{i}]"), "tile");
+                }
+                for (key, measure) in map(&v["measures"]) {
+                    if let Some(condition) = measure.as_str().and_then(crate::views::condition) {
+                        s.expr(
+                            strv(&v[k]),
+                            &Value::from(condition),
+                            &format!("{at}.measures.{key}"),
+                            Bool,
+                        );
+                    }
+                }
+            }
             s.expr(
                 strv(&v[k]),
                 &v["where"],

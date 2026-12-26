@@ -51,7 +51,7 @@ with the record (`index: true`) are worked out after loading.
 | update | `update: { entity: Deal, id: d1, data: { note: call back } }` |
 | delete | `delete: { entity: Deal, id: d1 }` |
 | a lifecycle move, by name | `move: { entity: Deal, id: d1, name: win }` (optional `data` for the move's inputs) |
-| run a named view | `view: { name: pipeline_by_stage, as: { user: sam, roles: [sales] }, filters: { owner: sam } }` (optional `from`, `to`, `group`, calendar `offset`) |
+| run a named view | `view: { name: pipeline_by_stage, as: { user: sam, roles: [sales] }, filters: { owner: sam } }` (optional `period` or `from`/`to`, `group`, calendar `offset`) |
 | merge a duplicate | `merge: { entity: Customer, id: c1, drop: c2 }` (`id`: the record kept; runs the preview and its confirmation as the actor) |
 | run an automation on a record | `run: { automation: big_note, id: d2 }` (any automation, whatever its trigger) |
 
@@ -120,6 +120,28 @@ If the actor cannot read a view, assert `expect: {refused: not_found}`
 for the HTTP 404 response. Case validation rejects invalid view names,
 arguments and actor roles.
 When several actions run views, `expect.view` checks the last view action.
+
+For a dashboard, check the exact list of visible view names in tile order.
+A tile that returns an error still counts. Run the tile's own view to check
+its figures. Use whole days for dashboard bounds. Choose either `period` or
+explicit bounds. For the sales dashboard in the spec, use this case.
+
+```yaml
+- name: sales can read both tiles
+  given: {}
+  when:
+    view:
+      name: sales_board
+      as: {user: seller, roles: [sales]}
+      period: this_month
+      filters: {area: north}
+  expect:
+    view:
+      tiles: [win_rate, sales_by_month]
+```
+
+Use `expect.view.tiles` on its own. A dashboard with no readable tiles gives
+`refused: not_found`. Run the case as each role that uses the dashboard.
 
 ## Running them
 

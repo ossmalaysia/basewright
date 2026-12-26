@@ -29,12 +29,12 @@
 //! - A record is listed when the caller may read it and make at least one of
 //!   those moves on it right now, with every check the save itself makes:
 //!   update access, the move's `roles`, its guard, the record's invariants,
-//!   locks and fields the caller may not write. A guard that reads one of
-//!   the move's `inputs` cannot be known before the person fills them: that
-//!   move is listed with `needs_input: true` (its other checks still apply).
+//!   locks and fields the caller may not write. Treat inputs (`needs_input`)
+//!   and unreadable values as unknown. Omit a move if visible facts rule it
+//!   out. Set `guard_hidden` if unreadable details leave the guard open.
 //! - Each item: `{ entity, id, version, label, state, waiting_since,
 //!   summary, decisions: [{ move, title, to, inputs: [{ field, title, type,
-//!   values }], needs_input }] }`. `summary` holds the entity's `list`
+//!   values }], needs_input, guard_hidden }] }`. `summary` holds the entity's `list`
 //!   columns the caller may read (not the stage, nor what the label shows); `waiting_since` is the record's last
 //!   change (`updated_at`), which is when it arrived when the waiting state
 //!   is one of `lock_states` (nothing but a move changes it there).
@@ -150,7 +150,7 @@ fn may_decide(contract: &Value, edef: &Value, actor: &Actor) -> bool {
 /// Access plans, rule lookups and rollups are shared for one read only.
 struct Scan<'a> {
     links: access::Links<'a>,
-    loader: crate::lookups::Loader<'a>,
+    loader: &'a crate::lookups::Loader<'a>,
     actor: &'a Actor,
 }
 
@@ -158,6 +158,38 @@ struct Columns {
     hide: BTreeSet<String>,
     no_write: BTreeSet<String>,
     summary: Vec<String>,
+}
+
+enum Guard {
+    Known(bool),
+    Open { hidden: bool },
+}
+
+/// Only && and || can settle a guard with unknown paths. A settled branch
+/// contributes no hidden dependency, even when another branch needs input.
+fn partial_guard(expr: &basewright_expr::Expr, unknown: &[Vec<String>], inputs: &[&str], bindings: &Value) -> Guard {
+    let paths = basewright_expr::paths(expr);
+    if paths.iter().all(|path| !unknown.contains(path)) {
+        return match basewright_expr::eval(expr, bindings) {
+            Ok(v) => Guard::Known(v == Value::Bool(true)),
+            Err(_) => Guard::Open { hidden: false },
+        };
+    }
+    if let basewright_expr::Kind::Bin(op, left, right) = &expr.kind {
+        if op == "&&" || op == "||" {
+            let decisive = op == "||";
+            let mut open = None;
+            for side in [left, right] {
+                match partial_guard(side, unknown, inputs, bindings) {
+                    Guard::Known(value) if value == decisive => return Guard::Known(value),
+                    Guard::Open { hidden } => open = Some(open.unwrap_or(false) || hidden),
+                    _ => {}
+                }
+            }
+            return open.map_or(Guard::Known(!decisive), |hidden| Guard::Open { hidden });
+        }
+    }
+    Guard::Open { hidden: paths.iter().any(|p| unknown.contains(p) && !inputs.contains(&p[0].as_str())) }
 }
 
 /// The decisions `actor` may make on `cur` (a stored record of `ent`) right now.
@@ -198,22 +230,22 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
             || allowed.as_ref().is_some_and(|fields| !fields.contains(*k))) {
             continue;
         }
-        if t["guard"].as_str().is_some_and(|guard|
-            !access::expression_visible(&scan.links, edef, actor, cur, guard)) {
-            continue;
-        }
-        // a guard that reads what the person types in is only known then
-        let needs_input = t
-            .get("guard")
-            .and_then(|g| g.as_str())
-            .and_then(|g| basewright_expr::parse(g).ok())
-            .map(|e| basewright_expr::references(&e).0.iter().any(|f| inputs.contains(&f.as_str())))
-            .unwrap_or(false);
+        let Ok(guard) = t["guard"].as_str().map(basewright_expr::parse).transpose() else { continue };
+        let expr = guard.as_ref();
+        let paths = expr.map(basewright_expr::paths).unwrap_or_default();
+        let is_input = |path: &[String]| inputs.contains(&path[0].as_str());
+        let needs_input = paths.iter().any(|path| is_input(path));
+        let mut unknown: Vec<_> = paths.iter().filter(|path| is_input(path)
+            || !access::record_path_seen(&scan.links, edef, actor, cur, path)).cloned().collect();
+        // A move can redirect a visible path to a record the caller cannot read.
+        let computed = |key: &str| edef["computed"].get(key).is_some();
+        let deferred = !unknown.is_empty() || paths.iter().any(|p| p[0] == field || t["set"].get(&p[0]).is_some()
+            || (t.get("set").is_some() && computed(&p[0])));
         let mut input = Map::new();
         input.insert(field.to_string(), json!(to));
         let Ok(validated) = crate::validate(edef, &input, Some(base.clone())) else { continue };
-        let ok = if needs_input {
-            // the guard waits for the inputs; everything else is checked without it
+        let proposed = if deferred {
+            // Check every other rule before inspecting the result of set:.
             let mut e2 = edef.clone();
             if let Some(ts) = e2.pointer_mut("/lifecycle/transitions").and_then(|x| x.as_array_mut()) {
                 for x in ts.iter_mut().filter(|x| x.get("to") == t.get("to") && x.get("from") == t.get("from")) {
@@ -226,8 +258,25 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
         } else {
             dry_run(scan, ent, edef, cur, &old, validated)
         };
-        if !ok {
-            continue;
+        let Some(mut proposed) = proposed else { continue };
+        let mut guard_hidden = false;
+        if let Some(expr) = expr.filter(|_| deferred) {
+            crate::work_out(scan.loader, ent, edef, cur["id"].as_str(), &mut proposed);
+            for path in paths {
+                let key = path[0].as_str();
+                if (computed(key) || cur[key] != proposed[key]) && !unknown.contains(&path)
+                    && !access::record_path_seen(&scan.links, edef, actor, &proposed, &path) {
+                    unknown.push(path);
+                }
+            }
+            let mut bindings = basewright_engine::bindings(edef, &proposed);
+            bindings["user"] = access::user_binding(contract, actor);
+            match partial_guard(expr, &unknown, &inputs, &bindings) {
+                Guard::Known(false) => continue,
+                Guard::Known(true) => {}
+                Guard::Open { .. } if unknown.is_empty() => continue, // ordinary guard evaluation failed
+                Guard::Open { hidden } => guard_hidden = hidden,
+            }
         }
         let ins: Vec<Value> = inputs
             .iter()
@@ -236,18 +285,18 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
                 Some(json!({"field": k, "title": crate::label(k, d), "type": d.get("type"), "values": d.get("values")}))
             })
             .collect();
-        out.push(json!({"move": t.get("name"), "title": move_title(t), "field": field, "to": to, "inputs": ins, "needs_input": needs_input}));
+        out.push(json!({"move": t.get("name"), "title": move_title(t), "field": field, "to": to, "inputs": ins, "needs_input": needs_input, "guard_hidden": guard_hidden}));
     }
     out
 }
 
-/// Would the save that makes this move pass the engine's rules? Nothing is written.
-fn dry_run(scan: &Scan, ent: &str, edef: &Value, cur: &Value, old: &Value, validated: Map<String, Value>) -> bool {
+/// Return the proposed record if the save passes the remaining checks. Nothing is written.
+fn dry_run(scan: &Scan, ent: &str, edef: &Value, cur: &Value, old: &Value, validated: Map<String, Value>) -> Option<Value> {
     let id = cur.get("id").and_then(|i| i.as_str());
     if crate::check_lock_moves(ent, edef, old, &validated).is_err() {
-        return false;
+        return None;
     }
-    match crate::rules_with_loader(&scan.loader, ent, id, edef, Some(old), validated, scan.actor) {
+    match crate::rules_with_loader(scan.loader, ent, id, edef, Some(old), validated, scan.actor) {
         Ok(data) => {
             // If a decision asks for inputs affecting a reservation, the
             // actual dates and group are known only at the final write.
@@ -259,12 +308,13 @@ fn dry_run(scan: &Scan, ent: &str, edef: &Value, cur: &Value, old: &Value, valid
                     inputs.iter().any(|k| group.contains(k) || rule["start"] == *k || rule["end"] == *k || rule["slot"]["field"] == *k)
                 });
                 if !deferred && crate::overlaps::preview(scan.loader.db, ent, edef, &data, id).is_err() {
-                    return false;
+                    return None;
                 }
             }
-            access::can_with(&scan.links, &scan.loader.contract["entities"][ent], scan.actor, "update", &Value::Object(data))
+            let proposed = Value::Object(data);
+            access::can_with(&scan.links, &scan.loader.contract["entities"][ent], scan.actor, "update", &proposed).then_some(proposed)
         }
-        Err(_) => false,
+        Err(_) => None,
     }
 }
 
@@ -348,7 +398,8 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         }
     }
     let started = crate::unix_millis();
-    let scan = Scan { links: access::Links::new(db, contract), loader: crate::lookups::Loader::new(db, contract), actor };
+    let loader = crate::lookups::Loader::new(db, contract);
+    let scan = Scan { links: access::Links::with_loader(&loader), loader: &loader, actor };
     let mut can_approve = false;
     let mut merged: Vec<(&str, Value)> = vec![];
     for (ent, edef) in ents {
@@ -427,7 +478,7 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         let allowed = access::field_rules(contract, edef, actor, "read")
             .and_then(|g| g.allowed(&scan.links, edef, actor, &cur));
         let hide = access::record_hidden(&scan.links, edef, actor, &cur);
-        let mut r = crate::fresh_with(&scan.loader, ent, edef, cur);
+        let mut r = crate::fresh_with(scan.loader, ent, edef, cur);
         if let Some(fields) = &allowed { access::retain_fields(&mut r, fields); }
         access::strip(&mut r, &hide);
         let summary: Map<String, Value> = cols.summary.iter().filter_map(|c| r.get(c).map(|v| (c.clone(), v.clone()))).collect();
@@ -489,7 +540,8 @@ pub(crate) fn mail_decision(app: &crate::App, actor: &Actor, ent: &str, id: &str
     let Some(state) = cur[field].as_str() else { return Ok(None) };
     // Failed and uncertain sends are handled on their record pages.
     if !mail_waiting(edef, state) { return Ok(None); }
-    let scan = Scan { links: access::Links::new(db, contract), loader: crate::lookups::Loader::new(db, contract), actor };
+    let loader = crate::lookups::Loader::new(db, contract);
+    let scan = Scan { links: access::Links::with_loader(&loader), loader: &loader, actor };
     let hide = access::hidden(contract, edef, actor);
     if hide.contains(field) || !access::can_with(&scan.links, edef, actor, "read", &cur) { return Ok(None); }
     let cols = Columns { hide, no_write: access::unwritable(contract, edef, actor), summary: vec![] };

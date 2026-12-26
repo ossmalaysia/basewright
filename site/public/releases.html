@@ -91,11 +91,15 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
     <section class="release" id="next">
       <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Catch contract mistakes before approval.</p>
+      <p class="summary">Charts and dashboards, sign-in from a site you trust, and contract mistakes caught before approval.</p>
       <ul>
-        <li>Basewright never logs a setup code you supply through <code>BASEWRIGHT_SETUP_CODE</code>.</li>
-        <li>Set <code>BASEWRIGHT_LOCATION_HINT</code> before the first request to suggest where Cloudflare creates a new workspace database.</li>
-        <li>Before an upgrade, the Cloudflare Worker saves an exact database recovery point when available. You can use it for 30 days.</li>
+        <li><b>Dashboards</b>: put up to 20 summaries on one page with shared dates and filters. Each person sees only the tiles whose records they may read, and selecting a bar, slice or point opens the records behind it. The accounting template has an Owner dashboard and the CRM template has a Sales pipeline.</li>
+        <li><b>Charts</b>: a view can be a number, bars, a line, a donut or a pivot table (<code>layout:</code>). Bars, lines and donuts can also be shown as a table. AI assistants and REST get the same figures.</li>
+        <li>Views can compare a period with the one before or with last year, group by week, quarter, year or a field of a linked record, and work out averages, ratios and percentages.</li>
+        <li>Summaries read up to 1,000,000 records. The limit was 20,000.</li>
+        <li>You can open the records behind a summary in apps that use a fixed currency. It used to fail.</li>
+        <li>Summaries now hide the formula for any total you cannot see, so it cannot reveal a private field name.</li>
+        <li>The Approvals list no longer offers a decision that its rule would refuse, such as sending back a request that waits for someone else. If the rule uses details you can't see, the request is listed and says so.</li>
         <li>Admins can check how many records and files an app holds. The person running the app can limit new records and uploads. At the limit, people can still open, edit, delete and export existing records.</li>
         <li>You can let people sign in through a site you already trust. Each sign-in link works once, in the browser that asked for it. The guide is docs/sign-in-links.md.</li>
         <li>Suspending or removing someone, or ending their access from a trusted site, also cancels upload links they have not used yet.</li>
@@ -103,6 +107,9 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>Open lists and the overview reuse recent counts. Large lists can refresh without counting every record again.</li>
         <li><code>basewright validate</code> and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.</li>
         <li>The warehouse template shows the last movement again. It used to be blank every time.</li>
+        <li>Before an upgrade, the Cloudflare Worker saves an exact database recovery point when available. You can use it for 30 days.</li>
+        <li>Set <code>BASEWRIGHT_LOCATION_HINT</code> before the first request to suggest where Cloudflare creates a new workspace database.</li>
+        <li>Basewright never logs a setup code you supply through <code>BASEWRIGHT_SETUP_CODE</code>.</li>
       </ul>
     </section>
 

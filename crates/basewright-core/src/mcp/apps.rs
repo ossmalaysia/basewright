@@ -102,8 +102,8 @@ fn with_script_hashes(page: &str) -> String {
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        super::tool("open_workspace", "Open the interactive Basewright workspace in the chat, for when the person asks to open, browse or edit something on screen. To answer a question or do a task yourself, use the data tools instead. Use records with entity and optional id or layout, new for an empty form, or calendar with a view name. If a workspace is already open and its app tools are available, prefer navigate, filter, select_record or refresh there. Opening never changes data. The result acknowledges the request only. It cannot tell whether the host displayed the workspace.",
-            json!({"page":{"type":"string","enum":["overview","records","new","calendar","summaries","approvals","notifications","files","downloads"]},
+        super::tool("open_workspace", "Open the interactive Basewright workspace in the chat, for when the person asks to open, browse or edit something on screen. To answer a question or do a task yourself, use the data tools instead. Use records with entity and optional id or layout, or new for an empty form. Use view to name a dashboard or calendar. The first one you can open is the default. If a workspace is already open and its app tools are available, prefer navigate, filter, select_record or refresh there. Opening never changes data. The result acknowledges the request only. It cannot tell whether the host displayed the workspace.",
+            json!({"page":{"type":"string","enum":["overview","records","new","dashboard","calendar","summaries","approvals","notifications","files","downloads"]},
                 "entity":{"type":"string"},"id":{"type":"string"},"view":{"type":"string"},"q":{"type":"string"},"at":{"type":"string","format":"date"},
                 "layout":{"type":"string","enum":["auto","table","cards","board","grid","timeline"]}}), &[], true, false),
         super::tool("workspace_theme", "Remember a chat appearance for the signed-in account.", json!({"theme":{"type":"string","enum":["host","light","dark"]}}), &["theme"],false,false),
@@ -429,7 +429,7 @@ pub(super) fn result(app: &App, actor: &Actor, name: &str, args: &Value, data: V
                 }
             }
         }
-        if name == "run_view" && data["records"].is_array() {
+        if name == "run_view" && data["layout"] != "dashboard" && data["records"].is_array() {
             if let Some(view) = args["name"].as_str() {
                 meta["entity"] = app.contract["views"][view]["on"].clone();
             }
@@ -447,6 +447,25 @@ pub(super) fn result(app: &App, actor: &Actor, name: &str, args: &Value, data: V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_and_chat_offer_the_same_pages() {
+        let workspace = tools()
+            .into_iter()
+            .find(|t| t["name"] == "open_workspace")
+            .unwrap();
+        let pages = &workspace["inputSchema"]["properties"]["page"]["enum"];
+        let list = include_str!("chat.js")
+            .split_once("const page = {type:'string',enum:")
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0
+            .replace('\'', "\"");
+        assert_eq!(pages, &serde_json::from_str::<Value>(&list).unwrap());
+        assert!(pages.as_array().unwrap().contains(&json!("dashboard")));
+    }
 
     #[test]
     fn discovery_timings_distinguish_ui_support_and_stale_links_without_logging_input() {
@@ -473,6 +492,20 @@ mod tests {
             check("resources/read", json!({"uri":"file:///private"})),
             "MCP other"
         );
+    }
+
+    #[test]
+    fn mcp_dashboard_card_handles_rows_and_refusals() {
+        let input = json!({"tool":"run_view","arguments":{"name":"board","period":"today"}});
+        let (_, args) = card_request(&input).unwrap();
+        assert_eq!(args["period"], "today");
+        assert!(HTML.contains("data.layout === 'dashboard'"));
+        assert!(HTML.contains("for (const tile of data.tiles)"));
+        assert!(HTML.contains("tile.error.message"));
+        assert!(HTML.contains("heading(data.label);"));
+        assert!(HTML.contains("canCall && name === 'run_view'"));
+        assert!(HTML.contains("workspace().charts(next"));
+        assert!(HTML.contains("screen===next && area.isConnected"));
     }
 
     #[test]

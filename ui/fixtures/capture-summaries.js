@@ -21,6 +21,25 @@ globalThis.captureSummaries = async (page) => {
     monthly: [{'month(closed_at)':'2026-11',currency:'MYR',value:5000}, {'month(closed_at)':'2026-12',currency:'MYR',value:1500}],
     unpaid: [{customer:'c1',customer_label:'Alder Works',currency:'MYR',balance:12000,balance_empty:3,invoices:6}, {customer:'123',customer_label:'Straits Studio',currency:'SGD',balance:2000,balance_empty:1,invoices:2}, {customer:null,currency:'MYR',balance:0,balance_empty:2,invoices:2}],
   };
+  const charts = {};
+  function sample(name,label,layout,group_by,items,extra={}) {
+    const v={name,label,layout,group_by,on:'Deal',date:null,measures:[{name:'deals',of:'count()',type:'count'}],chart:{show:['deals'],...extra.chart}};
+    views.push(v);
+    rows[name]=items.map(item=>({...item,_records:item.deals}));
+    charts[name]={currency_fields:[],...extra};
+  }
+  const stages=[{status:'OPEN',deals:6,_share:{deals:75}},{status:'WON',deals:2,_share:{deals:25}}];
+  const total={deals:8,_records:8},totals=[total];
+  const months=[{'month(closed_at)':'2026-11',deals:3,_records:3},{'month(closed_at)':'2026-12',deals:5,_records:5}];
+  sample('deal_count','Deals','number',[],[total],{totals});
+  sample('stages','Deals by stage','bar',['status'],stages,{totals});
+  sample('trend','Deals over time','line',['month(closed_at)'],months,{totals});
+  sample('mix','Stage mix','donut',['status'],stages,{totals});
+  sample('stage_month','Stages by month','pivot',['month(closed_at)','status'],[
+    {'month(closed_at)':'2026-11',status:'OPEN',deals:3},
+    {'month(closed_at)':'2026-12',status:'OPEN',deals:3},
+    {'month(closed_at)':'2026-12',status:'WON',deals:2},
+  ],{totals,row_totals:months,column_totals:stages,chart:{columns:'status'}});
   const meta = {app:{name:'Summaries fixture',timezone:'+08:00'},menu:[],entities:{
     Deal:{label:'{number} {title}',list:['number','title','customer','status','amount'],fields:{number:{type:'text',title:'Deal number'},title:{type:'text',title:'Title'},customer:{type:'ref',entity:'Customer',title:'Customer'},status:{type:'enum',values:['OPEN','WON']},currency:{type:'enum',values:['MYR','SGD']},amount:{type:'money',currency:'currency',title:'Estimated value'},closed_at:{type:'datetime'}}},
     Invoice:{fields:{customer:{type:'ref',entity:'Customer'},currency:{type:'enum',values:['MYR','SGD']},amount:{type:'money',currency:'currency'},issued:{type:'date'}}},
@@ -36,7 +55,7 @@ globalThis.captureSummaries = async (page) => {
     if (p === '/auth/state') return json(route,{dev:true});
     if (p === '/whoami') return json(route,{actor:'Reader',scope:'use',roles:[]});
     if (p === '/meta') return json(route,meta);
-    if (p === '/views') return json(route,{items:views});
+    if (p === '/views') return json(route,{items:[...views,{name:'board',layout:'dashboard',tiles:[{view:'pipeline'}]}]});
     if (p.startsWith('/views/')) {
       const v = views.find(v => v.name === p.split('/').pop());
       if (!v) return json(route,{error:{message:'Unknown view'}},404);
@@ -48,8 +67,9 @@ globalThis.captureSummaries = async (page) => {
         }
         return json(route,{records:Array.from({length:55},(_,i)=>'r'+(i+1)),truncated:true});
       }
-      if (state === 'error' && v.name === 'pipeline') return json(route,{error:{code:'too_many_records',message:'this view reads 21,000 records, more than 20,000: narrow it with from/to'}},422);
+      if (state === 'error' && v.name === 'pipeline') return json(route,{error:{code:'too_many_records',message:'this view reads more than 1,000,000 records: narrow it with from/to'}},422);
       const items = state === 'empty' ? [] : rows[v.name];
+      if (v.layout) return json(route,{...v,...charts[v.name],rows:items,date:null,records:state==='empty'?0:8,as_of:'2026-12-05T02:30:00Z'});
       return json(route,{...v,date:v.date?{field:v.date,from:u.searchParams.get('from'),to:u.searchParams.get('to')}:null,rows:items,records:state==='empty'?0:20,as_of:'2026-12-05T02:30:00Z',timezone:'+08:00',groups_total:state==='truncated'?120:items.length,truncated:state==='truncated'});
     }
     if (p.startsWith('/records/')) {
@@ -83,6 +103,7 @@ globalThis.captureSummaries = async (page) => {
         if (new URL(page.url()).hash!=='#/Summaries'+period.hash) log.push(state+' saved preset hash');
         if (!await page.getByText('5 – 11 Dec 2026. Applies to Won by month, Unpaid by customer. The others cover all time.',{exact:true}).isVisible()) log.push(state+' date hint');
       }
+      if (calls.some(u=>u.pathname==='/api/v1/views/board')) log.push(state+' opened dashboard on Summaries');
       for (const v of views) if (!calls.some(u=>u.pathname==='/api/v1/views/'+v.name)) log.push(state+' missing view: '+v.name);
       if (name==='drill') {
         await page.locator('#main tbody a, #main .sum-list a').first().click();
@@ -106,13 +127,13 @@ globalThis.captureSummaries = async (page) => {
       if (name==='several') {
         const shares=await page.locator('#main .card').first().locator('.table-bar').evaluateAll(es=>es.map(e=>e.style.getPropertyValue('--share')));
         if (shares.join(',')!=='100%,50%,100%,25%') log.push('currency bar shares: '+shares);
-        const bad=await page.locator('#main tbody tr').evaluateAll(rs=>rs.some(r=>r.querySelectorAll('a:not([tabindex="-1"])').length!==1));
+        const bad=await page.locator('#main .card:not(:has(.view-chart)) tbody tr').evaluateAll(rs=>rs.some(r=>r.querySelectorAll('a:not([tabindex="-1"])').length!==1));
         if(bad)log.push('row Tab stops');
         // a phone shows one row per group under a heading per currency, totals added within it only
         if (width===390) {
           const heads=await page.locator('#main .card').first().locator('.sum-head').allTextContents();
           if (heads.join('|').replace(/\s/g,' ')!=='MYRMYR 15,000.00 · 6 deals|SGDSGD 2,500.00 · 4 deals') log.push('phone headings: '+heads.join('|'));
-          if (await page.locator('#main tbody').count()) log.push('phone still shows a table');
+          if (await page.locator('#main .card:not(:has(.view-chart)) tbody').count()) log.push('phone still shows a table');
           if (await page.locator('#main .sum-list li').evaluateAll(ls=>ls.some(l=>l.querySelectorAll('a').length!==1))) log.push('phone row Tab stops');
           if (await page.locator('#main .card').nth(2).getByText('No customer',{exact:true}).count()!==1) log.push('null group not named');
         }

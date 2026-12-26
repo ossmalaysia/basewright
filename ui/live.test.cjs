@@ -256,6 +256,14 @@ test('an approval input dialog names the record',async()=>{
   assert.equal(h.dialogs[0].title,'Approve: Deal A');
 });
 
+test('an approval shows one note for all decisions with unreadable rules',async()=>{
+  const h=listPageHarness('Approvals');
+  const item=deal('A');
+  item.decisions.push(...['Reject','Return'].map(title=>({title,inputs:[],guard_hidden:true})));
+  await h.open([item,deal('B')]);
+  assert.equal(h.document.body.textContent.split("This approval has a rule that uses details you can't see. It is checked when you decide.").length,2);
+});
+
 test('the localized decision keeps the original record label and transition ID',async()=>{
   const h=listPageHarness('Approvals','zh-CN',[{name:'approve',to:'Accepted',title:'批准'}]);
   const item=deal('Save',[{field:'reason'}]);

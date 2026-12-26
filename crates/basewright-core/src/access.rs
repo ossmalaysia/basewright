@@ -721,6 +721,12 @@ fn projection_has(row: &Value, path: &[String]) -> bool {
     matches!(path, [field] if row.get(field).is_some())
 }
 
+/// An approval can check the actual linked row even without field grants.
+pub(crate) fn record_path_seen(links: &Links, edef: &Value, actor: &Actor, record: &Value, path: &[String]) -> bool {
+    path_visible(links, edef, actor, record, path)
+        || (!has_field_grants(links.contract, actor) && record_path_visible(links, edef, actor, record, path, 0, false))
+}
+
 pub(crate) fn projected_path_visible(links: &Links, ent: &str, edef: &Value, actor: &Actor, row: &Value, path: &[String]) -> bool {
     projection_has(row, path) || row["id"].as_str().and_then(|id| links.get(ent, id).ok().flatten())
         .is_some_and(|raw| path_visible(links, edef, actor, &raw, path))

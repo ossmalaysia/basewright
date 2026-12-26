@@ -17,7 +17,7 @@ you only *propose*; a human admin approves in the Basewright UI.
 **What Basewright is and is not.** Basewright is the backend: data, rules, roles,
 sign-in, audit, plus a thin built-in admin screen for checking data and
 approving changes. The app people use day to day (a phone screen, a customer
-web app, a dashboard) is a **separate front-end you build**, which calls
+web app, a custom portal) is a **separate front-end you build**, which calls
 Basewright's API from its server side. Basewright does not host that front-end.
 
 ## New app from a description: the whole path
@@ -736,12 +736,65 @@ over 20,000 source rows or 16 MiB of output fail without a partial file.
 
 #### Summaries
 
-The built-in screen shows available summary views on Summaries, with date bounds and record drill-down.
+Summaries offers date bounds and record drill-down for tables.
 A drill-down lists the group's records as a table of the entity's `list` columns (less the
 grouped fields, which every row shares; a money column shows its currency), 20 to a page.
 
-A top-level `views:` map defines named summaries and calendars over the records
-this person may read. The AI agent can draw charts from summary results.
+A top-level `views:` map defines tables, charts, dashboards and calendars.
+Each run uses the caller's access. **Summaries** shows tables, numbers, bars,
+lines, donuts and pivots. Use **Show as table** for the figures behind a chart,
+or select a group to see its records. **Dashboards** lists the boards you can
+read. A board shares dates and filters across its tiles. Each tile says which
+filters it skips. A tile can keep its own period. REST, MCP and contract tests
+run the same views.
+
+```yaml
+app: {timezone: "+00:00", currency: USD}
+roles:
+  sales: {title: Sales}
+entities:
+  Deal:
+    fields:
+      closed_on: {type: date}
+      area: {type: text}
+      stage: {type: enum, values: [won, lost]}
+      amount: {type: money}
+    access:
+      - {roles: [sales], allow: [read]}
+views:
+  win_rate:
+    on: Deal
+    date: closed_on
+    filters: [area]
+    compare: previous_period
+    measures:
+      closed: "count()"
+      won: "count(stage == 'won')"
+      rate: "percent(won, closed)"
+    layout: number
+    chart: {show: rate, better: up}
+  sales_by_month:
+    on: Deal
+    date: closed_on
+    filters: [area]
+    group_by: ["month(closed_on)"]
+    measures: {sales: "sum(amount, stage == 'won')"}
+    layout: line
+  sales_board:
+    label: Sales
+    layout: dashboard
+    period: this_month
+    filters: [area]
+    tiles:
+      - {view: win_rate, label: Share won}
+      - {view: sales_by_month, width: 3, period: last_12_months}
+```
+
+Run `sales_board` with `area: north`. Both tiles use that area. The win rate
+follows the dashboard dates. Sales always cover this month and the prior eleven.
+
+For a table, omit `layout`. This separate example assumes a Deal with the
+fields used below.
 
 ```yaml
 views:
@@ -760,8 +813,8 @@ views:
 
 - The view name and each measure name must match `[a-z][a-z0-9_]*`.
 - `label` defaults to the name; `description` is optional text explaining the number.
-- `on` names an entity. `where` is an optional expression over its own stored or
-  computed fields, including `created_at` and `updated_at`. Link paths such as
+- `on` names the source entity of a summary or calendar. `where` can use its own stored
+  or computed fields, including `created_at` and `updated_at`. Link paths such as
   `customer.name` are not allowed. Ordinary expression functions work, including
   `today()` and `now()` with the engine clock. Only an exactly true result counts;
   nulls and evaluation errors do not.
@@ -771,31 +824,27 @@ views:
 - `filters` optionally lists stored text, enum, ref, user, email or bool fields
   callers may filter by exact value. Values are bound through the list pipeline;
   unknown arguments are errors. Callers cannot submit expression text.
-- `group_by` optionally lists own non-file fields, or `month(f)` / `day(f)` of
-  date/datetime fields. No groups means one row of totals, including a zero count
-  when nothing matches. Null is its own group. Buckets are `YYYY-MM` / `YYYY-MM-DD`,
-  in `app.timezone` for datetimes; date fields keep their calendar date. Empty
-  months are absent. Ref groups use ids and add `<field>_label` only when the list
-  pipeline supplies an access-checked label.
-- `measures` is a nonempty map of `count()` or `sum(f)` where `f` is an own number
-  or money field. Sums round each value to cents before adding, then divide by 100.
-  Null/non-number values are skipped. Every row has `<measure>_empty`, counting
-  records without a numeric value (`count()` always has zero empty values).
+- `group_by` is optional. Without groups you get one total, even for zero
+  matches. Null forms a group. Ref groups use ids and add `<field>_label`
+  when the caller may read it. Tables omit empty buckets.
+- `measures` names at least one calculation. Sums round each value to cents
+  before adding. Empty values are skipped.
 - `sort` names a group entry or measure; prefix `-` for descending. Numbers sort
-  numerically, text lexically, nulls last. Without it, group keys sort ascending.
-- `limit` is 1–1000 groups, default 100. `groups_total` reports the full group count;
+  numerically, text lexically, nulls last. Plain tables default to ascending group keys.
+- For tables, `limit` is 1–1000 groups, default 100. `groups_total` gives the
+  full group count and
   `truncated` says whether groups were cut.
 
 **Currency:** if a money field has `currency: currency` (a field rather than a
-fixed code such as `MYR`), each sum must include that field in `group_by`, or pin it
+fixed code such as `MYR`), each money measure must include that field in `group_by`, or pin it
 with `currency == 'MYR'` at the top level of an `&&` chain in `where`. An `||` or
 negated equality does not pin currency. Never add different currencies together.
 
 **Access:** the runner reads exclusively through the ordinary list pipeline, with
 row access and computed-field checks. A view is withheld (404 and absent from
 `list_views` and the served contract) if its entity cannot be read or its `where`,
-groups, date or filters reveal a hidden field. Hidden sum measures have
-`hidden: true` in result metadata and no row values; their definitions are removed
+groups, date or filters reveal a hidden field. A hidden measure has only its name
+and `hidden: true` in result metadata and no row values. Its definition is removed
 from the served contract. Sorting by a hidden measure with a limit withholds the
 view; this includes the default limit. `/api/v1/meta` and MCP `describe_app` never
 show a withheld view's definition.
@@ -803,12 +852,13 @@ show a withheld view's definition.
 **REST and MCP:** `GET /api/v1/views` returns `{items: [...]}`;
 `GET /api/v1/views/pipeline_by_stage?from=2026-11-01&to=2026-11-30&owner=example-user`
 runs it. MCP offers read-only `list_views` and
-`run_view {name, from?, to?, filters?: {}, group?: {}}` to signed-in users (`use`
-scope). The result includes `name`, `label`, `description`, `on`, `where`,
+`run_view {name, period?, from?, to?, filters?: {}, group?: {}}`
+to signed-in users (`use` scope). The summary result includes `name`, `label`, `description`, `on`, `where`,
 `date: {field, from, to}` (or null), `filters_applied`, `timezone`, UTC `as_of`,
-`group_by`, `measures: [{name, of, hidden?}]`, `rows`, `records`, `groups_total`,
-and `truncated`. More than 20,000 readable records after caller date/exact filters,
-before `where`, returns 422 `too_many_records`: narrow with `from`/`to`.
+`group_by`, `measures: [{name, of} | {name, hidden: true}]`, `rows`, `records`, `groups_total`,
+and `truncated`. Summary scans allow 1,000,000 candidate records
+across both ranges and 50,000 groups. Beyond these limits the engine returns
+422 `too_many_records` or `too_many_groups`. Narrow the dates or use fewer groups.
 
 For drill-down pass `group` with every group entry as written, for example
 `{"month(closed_at)": "2026-11", "status": "OPEN", "currency": "MYR"}`.
@@ -824,7 +874,187 @@ When **the owner asks for a number**:
    expressed by a summary, use `list_records` and page through all results
    before computing a total.
 3. Answer with the definition (`description`/`where`), period, separate numbers
-   per currency, and `_empty` counts. Explain truncation. Draw charts yourself.
+   per currency, and `_empty` counts. Explain truncation. Use the layout
+   and totals returned by the engine.
+
+`list_views` includes the configured `layout`, `chart`, `period` and `compare`
+and the visible tiles of a dashboard. Try `run_view` with
+`{"name":"sales_board","period":"last_quarter","filters":{"area":"north"}}`.
+Use `propose_change` to add a chart or dashboard to a live contract.
+Use `summarize` for a one-off question. It accepts the same groups and measures
+except conditional counts and sums. It rejects layouts, periods and comparisons.
+
+**Groups and measures**
+
+- Group by a field, or use `day(f)`, `week(f)`, `month(f)`, `quarter(f)` or
+  `year(f)` on a date or datetime. Use `app.timezone` for datetimes. ISO weeks start on Monday.
+  For example, 1 January 2021 belongs to `2020-W53`. A quarter looks like `2026-Q4`.
+- Follow one stored ref to a stored field other than a file. For example,
+  `customer.region` stays the row key. A missing or unreadable customer counts
+  in the null group. A hidden link, entity or target field withholds the view.
+  A linked ref groups by id and adds `customer.region_label` only if readable.
+- Use `count()` for records. Use `sum(f)`, `avg(f)`, `min(f)` or `max(f)` on
+  a number or money field. In a contract, `count(stage == 'won')` and
+  `sum(amount, stage == 'won')` include only true matches. Conditions follow
+  `where`. An error skips that record for this measure.
+- `ratio(a, b)` divides two named measures. `percent(a, b)` multiplies that
+  ratio by 100. Each part must be a count, sum, average, minimum or maximum.
+  A missing part or zero divisor gives null. Division uses the original values.
+  Ratios and number averages round to four places, money averages and percentages
+  to two. Counts and sums start at zero. Empty averages and extremes are null.
+  `<measure>_empty` counts missing values among qualifying records.
+  Counts and divisions always report zero empty values.
+- A hidden input hides the measure, including a condition or either part of
+  a division. This also applies to grants checked on individual records.
+  Charts and new summary settings add measure `type` (`count`, `number`, `money` or `percent`).
+  Money carries `currency` or `currency_field`. When a view has a `layout` and its
+  `where` fixes the currency field to a literal code, a visible money measure
+  returns both `currency_field` and that code as `currency`.
+  Dividing money by a count gives money. Two money inputs must use the same
+  currency code or field.
+
+**Dates and changes**
+
+Set `date` to use `period` or `compare` on a summary. A caller can override the
+default with a named period or explicit bounds. Mixing them gives 400. Use `all` to clear
+the range. A field filter named `period` keeps its old meaning and conflicts
+with either setting. Calendars take their own dates.
+
+Choose `today`, `this_week`, `last_week`, `this_month`, `last_month`,
+`this_quarter`, `last_quarter`, `this_year`, `last_year`, `last_7_days`,
+`last_30_days`, `last_90_days` or `last_12_months`. Day ranges include today.
+Weeks begin on Monday. Calendar periods include their final day.
+`last_12_months` includes the current month and eleven before it.
+`date` reports the bounds and any named `period` used. For example, set
+`date: closed_on` and `period: this_quarter` on the win rate to give it a
+default when run on its own.
+
+`compare: previous_year` moves both dates back a year. Keep month ends and
+clamp 29 February to 28 February. `compare: previous_period` shifts named
+weeks by seven days and fixed day ranges by their length. Other ranges starting
+on the first move back as many months as the full range touches. Otherwise
+use the same number of days immediately before the range.
+Comparison needs two whole-day bounds. Otherwise `compare` is null.
+The result gives the mode in `compare.to` and the earlier bounds in
+`compare.from` and `compare.to_date`.
+Date buckets of the chosen field match by position. Other groups match by value.
+A group found only in the earlier period has zero counts and sums. Its other
+current measures are null. Both ranges use the same filters and snapshot.
+
+Rows and totals give the earlier figures in `_previous` and the percentage
+change in `_change`, rounded to two places. Divide the difference by the absolute
+earlier figure and multiply by 100. A zero divisor or missing value gives null.
+For `percent` use percentage points
+even from zero (`change: points`). If today falls before the end of the current
+range, the main figure covers the full range. The comparison ends today.
+`date.compared_to` gives that cutoff, including on a table. `_compared` gives the figure used to compute `_change` through today.
+It includes only measures whose rounded figure differs from the full figure.
+It includes null when the shorter range has no value. For example, with 15 deals
+this month, 12 through today and 10 by the same day last month, the row has
+`closed: 15`, `_previous: {closed: 10}`, `_compared: {closed: 12}` and
+`_change: {closed: 20}`. If `won` stays the same, it has no entry in `_compared`.
+A finished range omits `_compared`.
+
+**Choose a layout**
+
+Set `layout` on a summary. Put its options in `chart`. Use a table for exact
+values and drill-down. Choose a chart to answer a specific question.
+
+| Question | `layout` | What to group by |
+|---|---|---|
+| Which groups need a closer look? | Omit it for a table | Any groups |
+| What is our win rate? | `number` | None |
+| Which areas have the most deals? | `bar` | Area, optionally stage as the series |
+| How are sales changing? | `line` | A date bucket first, then an optional series |
+| What share belongs to each stage? | `donut` | One group |
+| How do areas compare across stages? | `pivot` | Two to five groups. Set `chart.columns` to one of them |
+| Which figures should we check together? | `dashboard` | Name existing views in `tiles` |
+| When is work due? | `calendar` | Set `calendar.date` |
+
+Group by a money measure's currency field to split a chart by currency.
+`currency_fields` lists those fields. Skip them when counting axes and series.
+Currencies come in record-count order, largest first. Chart `rows` stay flat.
+Each chart row and total gives its record count in `_records`. `totals` covers all
+matching records per currency for numbers, bars, lines, donuts and pivots. The engine
+recomputes each figure from records, including those beyond a limit. Two-group bars return `axis_totals`
+for the positions returned. Donut `_share` gives each shown measure's share
+as a percentage. A zero total gives null. A pivot returns `row_totals` and
+`column_totals` for the rows and columns returned. Over 50 columns per
+currency gives 422 `too_many_columns`.
+
+- `chart.show` defaults to the first measure. Pick a name or up to four distinct
+  names of one type. A number or a two-group bar or line takes one. Donuts
+  and stacked bars (`chart.stacked: true`) take counts or sums. Stacking needs two groups.
+  On a number, bar or line, set `chart.better` to `up` or `down` to say
+  which direction is good. Omit it for a neutral change.
+  A chart with every shown measure hidden is withheld. With a mix, only
+  readable names appear in the result's `chart.show`. `chart.order` works
+  on tables, bars, lines, donuts and pivots. Unknown keys are errors.
+- Use `chart.order: {stage: [won, lost]}` to put values first, including on
+  tables. Unlisted values follow. Lines run in date order. Sorting by a group
+  orders that group. A measure sort ranks bars, donut slices and pivot rows.
+  It also ranks pivot columns unless they have `chart.order`, date buckets or a
+  declared choice order, and bar or line series unless they have `chart.order`.
+  By default, buckets follow time, choices follow declaration order and
+  other chart groups follow the first readable measure, largest first.
+- `limit` defaults to 12 bar positions, 6 donut slices or 100 pivot row
+  combinations. Pivots accept up to 1,000 rows and order each level within
+  its parent. The limit never cuts date buckets. Bars and lines keep eight series.
+  Each limit applies separately in each currency.
+  For a choice axis on a bar or donut, or a choice series on a bar or line,
+  the engine keeps the largest values of the first shown measure you may read
+  in each currency, null last. Declared order breaks ties and orders the kept
+  values. The same ordering rules decide which values stay. Sorting by the
+  group itself takes priority over `chart.order`, which takes priority over a
+  measure sort for series.
+- Remaining axis values and series go into `_other: true` with the joined
+  keys set to null. `_other_by` counts values joined for each group per
+  currency. `_groups` counts combined axis values when present, otherwise series.
+  For example, if a bar combines three areas and two stages, the combined
+  cell has `_other_by: {area: 3, stage: 2}` and `_groups: 3`.
+  An `_other` row has no drill-down. Pivots omit excess rows.
+- Lines and bars on dates fill gaps across the range or between the first
+  and last buckets with data. Over 400 buckets per currency or 50,000 groups
+  for the whole chart after filling dates gives 422 `too_many_buckets`.
+  Narrow the dates or remove a series.
+
+For example, to compare win counts by area and stage, set `layout: bar`,
+`group_by: [area, stage]` and `chart: {show: won, stacked: true}`.
+To compare averages across the same groups, use `layout: pivot` and
+`chart: {columns: stage, show: mean}` with `mean: "avg(amount)"`.
+
+**Dashboards**
+
+Set `layout: dashboard` and declare 1–20 `tiles`. Omit `on`.
+Optional keys are `label`, `description`, `period` and `filters`. Each tile names a summary `view`.
+When the dashboard has no range, each view uses its own default.
+A tile `period` requires a dated view that accepts named periods. The tile
+keeps that range even when a caller overrides the dashboard dates.
+Calendars and dashboards cannot be tiles. Override `label` or set `width`
+from 1 to 4. Defaults are 1 for numbers, 4 for tables and pivots, 2 otherwise.
+Translate a tile label with `view.<dashboard>.tile.<view>`.
+For example, `view.sales_board.tile.win_rate` translates “Share won”.
+
+Dashboard `from` and `to` take whole days (`YYYY-MM-DD`). Dated views follow
+the dashboard range unless a tile sets its own `period`.
+List each dashboard filter once.
+At least one view must declare it. Shared fields need the same type, enum values
+and ref target. Only views declaring a filter receive it. `not_filtered_by`
+lists every dashboard filter the tile skips, even unused ones, and `date`
+when it skips the range.
+Reserve `date`, `period`, `group`, `from` and `to` for the engine.
+A view with a field filter named `period` skips named date ranges.
+
+The dashboard result includes `name`, `label`, `description`, `layout`, `date`,
+`filters_applied`, `as_of`, `timezone` and ordered `tiles`. All tiles read
+one snapshot. Each gives `view`, `label`, `width`, `layout`, `not_filtered_by`
+and its own `result`. A limit refusal gives that tile `error: {code, message}`.
+A database failure stops the run. Pass `group` to the tile's own view. A dashboard rejects `group` with 400.
+`list_views` and the served contract omit withheld tiles and filters that
+lose their last tile. A run also drops tiles whose measures are all hidden by
+record grants. It then drops any filter left without a tile.
+An empty dashboard answers like a missing view (404). A hidden filter gives
+the same error as an unknown argument.
 
 **Calendar views**
 
@@ -897,19 +1127,26 @@ exist and be unreadable.
 
 **Ad-hoc summaries:** MCP `summarize` and `POST /api/v1/summarize` (use scope)
 accept `{entity, filters: [{field, op, value}], group_by: [...], measures:
-{name: "count()" | "sum(f)"}, sort?, limit?}`. Filters are optional; an empty
+{name: "count()" | "sum(f)" | "avg(f)" | "min(f)" | "max(f)" | "ratio(a, b)" |
+"percent(a, b)"}, sort?, limit?}`. Filters are optional; an empty
 `group_by` returns totals. Operators: `eq`, `in` (1–50 scalars), `from`, `to`,
 and `is_null` (value `true`). No caller expression text or `where` is accepted.
-The same validation, access, cents, `_empty`, timezone, cap, labels, sorting
-and truncation rules as named views apply. Hidden and unknown fields both
+Use the same buckets, linked groups and measures as a named view, except
+for conditions in measures. `summarize` rejects `layout`, `chart`, `period`
+and `compare`. Named views and `summarize` share access checks, rounding, labels, date
+buckets, sorting and scan limits. Hidden and unknown fields both
 return 400 `unknown_filter` / "not a field"; an unreadable entity returns 404.
-Summing money with a currency field requires that field in `group_by` or an
+Measuring money with a currency field requires that field in `group_by` or an
 `eq` filter on it. List filter rules apply: `in` works on text, enums, refs,
 users and email, and values must be non-empty and contain no commas; ranges
 work on dates, datetimes and numbers.
 
-Every summary row includes `list_filter`, a URL-encoded list query string
-combining the spec's filters and the group's values. `month(f)` becomes
+Groups accept own non-file fields and `day`, `week`, `month`, `quarter` or `year`
+of an own date or datetime. One stored ref can lead to a stored non-file field,
+such as `customer.region`. With a linked group every row has `list_filter: null`.
+Otherwise each row includes `list_filter`, a URL-encoded list query string
+combining the spec's filters and the group's values. Buckets use their first and
+last days. `month(f)` becomes
 `f.from=YYYY-MM-01&f.to=<last day>`; `day(f)` uses that day for both bounds;
 null uses `f=`. Pass it to the entity's list endpoint to see the records
 behind the count. Repeated keys are intersected, so existing bounds remain
@@ -919,11 +1156,12 @@ Change review reports views added, changed or removed. For each added or
 changed view it reports each role's access: the whole view, without named
 measures, or nothing (withheld), marked as access changes.
 
-Contract cases support `view: {name, as: {user, roles}, from?, to?, filters?,
+Contract cases support `view: {name, as: {user, roles}, period?, from?, to?, filters?,
 group?}` and `expect: {view: {rows: [...], records: N}}`. The last view result
 is checked in row order, only for keys written, with the usual form value
 comparison. A withheld view can be tested with `refused: not_found`.
-See `docs/contract-tests.md` for a complete example.
+Use `expect.view.tiles` for the ordered list of visible view names on a dashboard.
+For example, `expect: {view: {tiles: [win_rate, sales_by_month]}}` checks both tiles.
 
 ### Related records
 
@@ -1523,13 +1761,15 @@ Mark the moves that are approval decisions with `approval`:
   of every entity, in a waiting state on which the caller may make at least
   one approval move right now, checked as the save would check it: read and
   update access, the move's `roles`, its guard, invariants, locks and the
-  fields the caller may write. A guard that reads the move's `inputs` cannot
-  be known before they are filled: that decision says `needs_input: true`.
+  fields the caller may write. Check linked records individually. Treat inputs
+  and unreadable details as unknown and omit moves ruled out by visible facts.
+  `needs_input` means the guard reads an input. `guard_hidden` means unreadable
+  details leave the outcome open. Both can be true.
   Newest waiting first. Each item: `entity`, `id`, `version`, `label`,
   `state`, `waiting_since` (the record's last change: the time it arrived
   when the waiting state is in `lock_states`), `summary` (the entity's
   `list` columns the caller may read, less the stage and the label) and `decisions: [{ move, title, field,
-  to, inputs: [{ field, title, type, values }], needs_input }]`; plus
+  to, inputs: [{ field, title, type, values }], needs_input, guard_hidden }]`; plus
   `count`, `truncated`, `can_approve` (false: the caller's roles allow no
   decision anywhere; hide the inbox) and `_labels`. `?entity=` (repeatable)
   and `?limit=` (default 50, at most 200). Bounded: only entities with

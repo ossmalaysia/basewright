@@ -2,8 +2,11 @@
 
 A lifecycle transition with `approval: true` makes its source states eligible
 for the approval inbox. Basewright checks read access, update access, the
-transition's roles, locks and record rules. A guard that depends on input
-the reviewer will supply is deferred and the decision has `needs_input: true`.
+transition's roles, locks and record rules. The inbox checks linked records individually.
+It treats unreadable details and pending inputs as unknown, and omits a
+decision if visible facts already rule it out. Each decision has two flags.
+`needs_input` says the guard reads an input. `guard_hidden` says the result
+is still open because the guard uses details you cannot see. Both can be true.
 An ordinary versioned record update makes the decision, and runs the checks
 again with the supplied inputs.
 

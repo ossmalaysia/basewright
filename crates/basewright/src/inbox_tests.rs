@@ -1,7 +1,7 @@
 //! The approval inbox (inbox.rs): `GET /api/v1/inbox` and MCP
 //! `my_pending_approvals` list the records waiting for a decision the caller
-//! may make right now, never a record they may not read, and never a
-//! decision a save would refuse.
+//! may make right now, never a record they may not read, with unresolved
+//! guards checked in full when the caller decides.
 use crate::documents_tests::{workspace, T};
 use serde_json::{json, Value};
 
@@ -353,6 +353,180 @@ entities:
     assert_eq!(page["count"], 40);
     assert_eq!(page["_labels"]["Group"].as_object().unwrap().len(), 40);
     assert!(queries <= 6, "expected batched link reads, got {queries} queries");
+}
+
+const TEAM: &str = r#"
+basewright: 1
+app: { name: team, title: Team }
+roles:
+  manager: { title: Manager }
+entities:
+  Employee:
+    label: login
+    fields:
+      login: { type: text }
+      supervisor: { type: text }
+      active: { type: text }
+    access:
+      - { roles: [manager], allow: [read], where: "supervisor == user.name" }
+  Balance:
+    fields:
+      employee: { type: ref, entity: Employee }
+    access:
+      - { roles: [manager], allow: [read] }
+  Request:
+    label: title
+    list: [title, state]
+    fields:
+      title: { type: text }
+      balance: { type: ref, entity: Balance }
+      state: { type: enum, values: [Open, Accepted, Declined], default: Open }
+    access:
+      - { roles: [manager], allow: [read, update] }
+    lifecycle:
+      field: state
+      initial: Open
+      states: [Open, Accepted, Declined]
+      transitions:
+        - name: approve
+          from: [Open]
+          to: Accepted
+          guard: "balance.employee.login != user.name && balance.employee.active == 'active'"
+          approval: true
+        - { name: decline, from: [Open], to: Declined, approval: true }
+"#;
+
+fn team_request(t: &T, id: &str, supervisor: &str, active: &str) {
+    let at = "2026-01-01T00:00:00Z";
+    seed_at(t, "Employee", id, at, json!({"login":"private-login","supervisor":supervisor,"active":active}));
+    seed_at(t, "Balance", id, at, json!({"employee":id}));
+    seed_at(t, "Request", id, at, json!({"title":id,"balance":id,"state":"Open"}));
+}
+
+#[test]
+fn approval_checks_the_linked_person_on_this_team_only() {
+    for grant in ["", ", fields: [login, supervisor, active]"] {
+        let yaml = TEAM.replace("allow: [read], where:", &format!("allow: [read]{grant}, where:"));
+        let mut t = workspace(&yaml);
+        let manager = t.manager.clone();
+        let me = t.json(&manager, "GET", "/api/v1/whoami", Value::Null).1["actor"].as_str().unwrap().to_string();
+        team_request(&t, "away", &me, "inactive");
+        team_request(&t, "here", &me, "active");
+        let page = inbox(&mut t, &manager, "");
+        assert_eq!(listed(&page), vec![("away".to_string(), vec!["decline".to_string()]), ("here".to_string(), vec!["approve".to_string(), "decline".to_string()])]);
+        for item in page["items"].as_array().unwrap() {
+            for d in item["decisions"].as_array().unwrap() {
+                assert_eq!(d["guard_hidden"], false);
+                assert_eq!(d["needs_input"], false);
+            }
+        }
+        let (code, body) = t.json(&manager, "PATCH", "/api/v1/records/Request/here", json!({"state":"Accepted","version":1}));
+        assert_eq!(code, 200, "{body}");
+
+        let hidden = |value: &str| {
+            let t = workspace(&yaml);
+            team_request(&t, "other", "another", value);
+            basewright_core::inbox::run(&t.s.app.db, &t.s.app.contract, &crate::test_support::who("reviewer", &["manager"]), "").unwrap()
+        };
+        let page = hidden("active");
+        assert_eq!(page, hidden("inactive"));
+        assert_eq!(page["items"][0]["decisions"][0]["guard_hidden"], true);
+        for word in ["Employee", "employee", "active", "private-login"] {
+            assert!(!page.to_string().contains(word), "{page}");
+        }
+    }
+}
+
+#[test]
+fn hidden_guards_and_inputs_use_only_visible_facts_after_set() {
+    let yaml = APP.replace("      dept: { type: text }", "      dept: { type: text }\n      reviewer: { type: text }\n      rating: { type: text, read: [boss] }")
+        .replace("  sales:    { title: Sales }", "  sales:    { title: Sales }\n  boss: { title: Boss }")
+        .replace("owner != user.name && amount <= 5000", "user.name == owner && rating == 'allowed'")
+        .replace("guard: \"trim(reason) != ''\"", "set: { reviewer: dept }\n          guard: \"reviewer != owner && trim(reason) != ''\"");
+    let page = |app: &str, rating: &str, name: &str| {
+        let t = workspace(app);
+        seed_at(&t, "Expense", "one", "2026-01-01T00:00:00Z", json!({"title":"One","amount":1,"status":"Pending","owner":"sam","dept":"sam","rating":rating}));
+        seed_at(&t, "Expense", "two", "2026-01-01T00:00:00Z", json!({"title":"Two","amount":1,"status":"Pending","owner":"lee","dept":"sam","rating":rating}));
+        basewright_core::inbox::run(&t.s.app.db, &t.s.app.contract, &crate::test_support::who(name, &["manager"]), "").unwrap()
+    };
+    let r = page(&yaml, "allowed", "sam");
+    assert_eq!(r, page(&yaml, "denied", "sam"));
+    assert_eq!(listed(&r), vec![("One".to_string(), vec!["approve".to_string()]), ("Two".to_string(), vec!["send_back".to_string()])]);
+    for word in ["rating", "allowed", "denied"] {
+        assert!(!r.to_string().contains(word), "{r}");
+    }
+    for item in r["items"].as_array().unwrap() {
+        let d = &item["decisions"][0];
+        assert_eq!(d["guard_hidden"], item["id"] == "one");
+        assert_eq!(d["needs_input"], item["id"] == "two");
+    }
+    assert_eq!(listed(&page(&yaml, "allowed", "pat")), vec![("Two".to_string(), vec!["send_back".to_string()])]);
+    let granted = yaml.replace("allow: [read, update], where:", "allow: [read, update], fields: [title, amount, owner, dept, reason, reviewer, status], where:");
+    assert_eq!(r, page(&granted, "allowed", "sam"));
+    assert_eq!(r, page(&granted, "denied", "sam"));
+
+    let either = yaml.replace("user.name == owner && rating == 'allowed'", "(user.name == owner && rating == 'allowed') || (user.name == dept && rating == 'allowed')");
+    assert_eq!(listed(&page(&either, "allowed", "pat")), vec![("Two".to_string(), vec!["send_back".to_string()])]);
+    let owner = page(&either, "allowed", "lee");
+    assert!(listed(&owner).contains(&("Two".to_string(), vec!["approve".to_string(), "send_back".to_string()])));
+    assert_eq!(owner["items"][0]["decisions"][0]["guard_hidden"], true);
+
+    let mixed = yaml.replace("reviewer != owner", "(reviewer != owner || rating == 'allowed')");
+    let r = page(&mixed, "allowed", "pat");
+    assert_eq!(r, page(&mixed, "denied", "pat"));
+    assert_eq!(r["count"], 2);
+    for item in r["items"].as_array().unwrap() {
+        let d = &item["decisions"][0];
+        assert_eq!(d["needs_input"], true);
+        assert_eq!(d["guard_hidden"], item["id"] == "one");
+    }
+}
+
+#[test]
+fn computed_guard_checks_the_link_after_set() {
+    let yaml = TEAM.replace("      balance: { type: ref, entity: Balance }", "      balance: { type: ref, entity: Balance }\n      next_balance: { type: ref, entity: Balance }")
+        .replace("    list: [title, state]", "    list: [title, state]\n    computed:\n      eligibility: { type: text, expr: balance.employee.active }")
+        .replace("guard: \"balance.employee.login != user.name && balance.employee.active == 'active'\"", "set: { balance: next_balance }\n          guard: \"eligibility == 'active'\"");
+    let page = |value: &str| {
+        let t = workspace(&yaml);
+        let at = "2026-01-01T00:00:00Z";
+        seed_at(&t, "Employee", "other", at, json!({"login":"private-login","supervisor":"another","active":value}));
+        seed_at(&t, "Balance", "other", at, json!({"employee":"other"}));
+        seed_at(&t, "Employee", "mine", at, json!({"login":"local","supervisor":"reviewer","active":"active"}));
+        seed_at(&t, "Balance", "mine", at, json!({"employee":"mine"}));
+        seed_at(&t, "Request", "mine", at, json!({"title":"Mine","balance":"mine","next_balance":"other","state":"Open"}));
+        basewright_core::inbox::run(&t.s.app.db, &t.s.app.contract, &crate::test_support::who("reviewer", &["manager"]), "").unwrap()
+    };
+    let r = page("active");
+    assert_eq!(r, page("inactive"));
+    assert_eq!(r["items"][0]["id"], "mine");
+    assert_eq!(r["items"][0]["decisions"][0]["move"], "approve");
+    assert_eq!(r["items"][0]["decisions"][0]["guard_hidden"], true);
+    for word in ["eligibility", "active", "private-login"] {
+        assert!(!r.to_string().contains(word), "{r}");
+    }
+}
+
+#[test]
+fn team_guard_visibility_reads_are_batched() {
+    let yaml = TEAM.replace("      balance: { type: ref", "      reviewer: { type: text }\n      balance: { type: ref")
+        .replace("guard: \"balance.employee.login", "set: { reviewer: title }\n          guard: \"reviewer == title && balance.employee.login");
+    let t = workspace(&yaml);
+    let db = &t.s.app.db;
+    let measure = |count| {
+        let before = db.reads().queries;
+        let page = basewright_core::inbox::run(db, &t.s.app.contract, &crate::test_support::who("reviewer", &["manager"]), "").unwrap();
+        let queries = db.reads().queries - before;
+        assert_eq!(page["count"], count);
+        assert!(page["items"].as_array().unwrap().iter().all(|r| r["decisions"][0]["move"] == "approve" && r["decisions"][0]["guard_hidden"] == false));
+        queries
+    };
+    team_request(&t, "first", "reviewer", "active");
+    let one = measure(1);
+    for i in 1..40 {
+        team_request(&t, &format!("r{i}"), "reviewer", "active");
+    }
+    assert!(measure(40) <= one, "link reads grew with the page");
 }
 
 #[test]
