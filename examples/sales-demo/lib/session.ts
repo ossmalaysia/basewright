@@ -4,10 +4,10 @@
 import "server-only";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { basewrightEnv, basewrightAs, BasewrightError, BASEWRIGHT_URL } from "./basewright";
+import { basewrightAs, BasewrightError, BASEWRIGHT_URL } from "./basewright";
 
-export const CLIENT_ID = basewrightEnv("CLIENT_ID") ?? "";
-export const COOKIE = { access: "kl_at", refresh: "kl_rt", expires: "kl_exp", verifier: "kl_pkce", state: "kl_state" } as const;
+export const CLIENT_ID = process.env.BASEWRIGHT_CLIENT_ID ?? "";
+export const COOKIE = { access: "bw_at", refresh: "bw_rt", expires: "bw_exp", verifier: "bw_pkce", state: "bw_state" } as const;
 export const secure = (url: string) => url.startsWith("https://");
 
 /** The signed-in person's access token, or null. */
