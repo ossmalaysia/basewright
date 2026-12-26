@@ -218,8 +218,7 @@ fn consume(
     // Autocommit before any account transaction, including on a refused entry.
     let used = db.execute("INSERT INTO _link_used (digest,expires) VALUES (?1,?2)", params![digest, v["exp"].as_i64()]);
     if let Err(error) = used {
-        // The primary key arbitrates concurrent attempts. The Worker counts
-        // secondary index updates too. Never infer uniqueness from that count.
+        // The primary key arbitrates concurrent attempts.
         return if db.query_row("SELECT 1 FROM _link_used WHERE digest=?1", params![digest], |_| Ok(())).is_ok() {
             Err(Refusal::Invalid)
         } else {
