@@ -288,7 +288,7 @@ request. See [the skill](../skills/basewright/SKILL.md).
 | Rust unit tests | Expression parsing and evaluation, engine rules, contract validation |
 | `scripts/smoke.py` | Starts real servers and drives ~115 checks: first admin, sessions, roles, records and rules, MCP, OAuth with PKCE, change approval and rollback, dev mode, `diff`/`propose`, a server claimed from a remote address |
 | `scripts/service-test.sh` | Installs, stops, starts and removes a real OS service; run in CI on Linux, macOS (both chips) and Windows |
-| `scripts/worker-smoke.py` | 56 HTTP-only checks against the Worker running in Cloudflare's local runtime (`wrangler dev`): first admin, rules, MCP, OAuth, roles, totals, change approval, rollback |
+| `scripts/worker-smoke.py` | 96 HTTP checks in CI, including first admin, rules, MCP, OAuth, roles, totals, change approval, rollback, automations and webhook delivery |
 | `scripts/install-test.sh` | Runs the installer and the npm launcher against a local copy of a release, including a tampered download; run in CI on all platforms |
 
 ## How this differs from the specification

@@ -144,10 +144,70 @@ fn positional(sql: &str, params: &[Param]) -> (String, Vec<SqlStorageValue>) {
 
 struct DurableSqlite(SqlStorage);
 
+// Index writes inflate the cursor count. Schema statements can report writes
+// while changes() still holds the count from an earlier statement.
+fn changed_rows(
+    sql: &str,
+    written: usize,
+    changes: impl FnOnce() -> std::result::Result<usize, DbErr>,
+) -> std::result::Result<usize, DbErr> {
+    let verb = sql.split_whitespace().next().unwrap_or_default();
+    if written == 0
+        || ["CREATE", "ALTER", "DROP"]
+            .iter()
+            .any(|op| verb.eq_ignore_ascii_case(op))
+    {
+        return Ok(0);
+    }
+    changes()
+}
+
+#[test]
+fn direct_changes_only() {
+    for (sql, written) in [
+        ("", 0),
+        ("SELECT 1", 0),
+        ("PRAGMA table_info(t)", 0),
+        ("DELETE FROM t WHERE id='missing'", 0),
+        ("CREATE TABLE t (id TEXT)", 2),
+        ("  \n\taLtEr TABLE t ADD v", 2),
+        ("drop table t", 2),
+    ] {
+        let count = changed_rows(sql, written, || panic!("unexpected query for {sql}"));
+        assert_eq!(count.unwrap(), 0);
+    }
+    let delete = "WITH c AS (SELECT 1) DELETE FROM t WHERE id IN (SELECT * FROM c)";
+    assert_eq!(changed_rows(delete, 4, || Ok(1)).unwrap(), 1);
+    assert_eq!(
+        changed_rows("insert into t values (1)", 3, || Ok(1)).unwrap(),
+        1
+    );
+    assert_eq!(changed_rows("Update t set v=1", 6, || Ok(2)).unwrap(), 2);
+    assert_eq!(
+        changed_rows("REPLACE INTO t VALUES (1)", 1, || Ok(0)).unwrap(),
+        0
+    );
+    let failed = changed_rows("DELETE FROM t", 2, || {
+        basewright_core::db::fail("query failed")
+    });
+    assert!(failed.is_err());
+}
+
 impl DurableSqlite {
     fn run(&self, sql: &str, params: &[Param]) -> std::result::Result<SqlCursor, DbErr> {
         let (sql, values) = positional(sql, params);
         self.0.exec(&sql, values).map_err(db_err)
+    }
+
+    fn drain(&self, sql: &str, params: &[Param]) -> std::result::Result<usize, DbErr> {
+        if sql.trim().is_empty() {
+            return Ok(0);
+        }
+        let cursor = self.run(sql, params)?;
+        for row in cursor.raw() {
+            row.map_err(db_err)?;
+        }
+        Ok(cursor.rows_written())
     }
 }
 
@@ -159,14 +219,20 @@ impl Backend for DurableSqlite {
         Dialect::Sqlite
     }
     fn execute(&self, sql: &str, params: &[Param]) -> std::result::Result<usize, DbErr> {
-        let cursor = self.run(sql, params)?;
-        for row in cursor.raw() {
-            row.map_err(db_err)?; // the statement runs as the cursor is read
-        }
-        Ok(cursor.rows_written())
+        let written = self.drain(sql, params)?;
+        changed_rows(sql, written, || {
+            let rows = self.query("SELECT changes()", &[])?;
+            if let [row] = rows.as_slice() {
+                let n: i64 = row.get(0)?;
+                if let Ok(count) = usize::try_from(n) {
+                    return Ok(count);
+                }
+            }
+            basewright_core::db::fail("invalid changes() result")
+        })
     }
     fn execute_batch(&self, sql: &str) -> std::result::Result<(), DbErr> {
-        self.execute(sql, &[]).map(|_| ())
+        self.drain(sql, &[]).map(|_| ())
     }
     fn query(&self, sql: &str, params: &[Param]) -> std::result::Result<Vec<Row>, DbErr> {
         let mut out = vec![];
