@@ -21,6 +21,9 @@ new_sqlite_classes = ["Workspace"]
 # [vars]
 # BASEWRIGHT_PUBLIC_URL = "https://basewright.example.workers.dev"
 
+# Optional region for a new workspace. Set under [vars] before the first request.
+# BASEWRIGHT_LOCATION_HINT = "apac"
+
 # File attachments: keep the bucket already in use, or create one for a new app.
 # and bind it as FILES. Without it, file fields answer 501; nothing else changes.
 # [[r2_buckets]]

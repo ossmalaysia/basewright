@@ -50,7 +50,8 @@ You need a Cloudflare account and Node.js.
    (`"code" | npx wrangler ...`): PowerShell adds an invisible byte-order mark.
    Basewright 0.0.2 and later ignore it, earlier versions reject the code.
 
-4. Deploy:
+4. Optionally [suggest a region](#where-the-database-is-created) with
+   `BASEWRIGHT_LOCATION_HINT` in `wrangler.toml`, then deploy:
 
    ```bash
    npx wrangler deploy
@@ -74,6 +75,24 @@ remain accessible.
 
 If you do not set `BASEWRIGHT_SETUP_CODE`, Basewright generates a code and writes it
 to the Worker's log (`npx wrangler tail`).
+
+## Where the database is created
+
+By default, Cloudflare creates the workspace near its first request. To suggest
+a region, set `BASEWRIGHT_LOCATION_HINT` under `[vars]` before that request.
+Cloudflare makes a best effort to place the database near the region you choose.
+Changing the hint later cannot move the database.
+
+[Cloudflare lists these location hints](https://developers.cloudflare.com/durable-objects/reference/data-location/):
+
+- `wnam` (western North America), `enam` (eastern North America), `sam` (South America)
+- `weur` (western Europe), `eeur` (eastern Europe)
+- `apac` (Asia-Pacific), `apac-ne` (northeast Asia-Pacific), `apac-se` (southeast Asia-Pacific)
+- `oc` (Oceania), `afr` (Africa), `me` (Middle East)
+
+Cloudflare currently places `sam`, `afr` and `me` objects in nearby supported
+regions. If Cloudflare rejects a hint, the request fails with HTTP 500 and the
+Worker logs `BASEWRIGHT_LOCATION_HINT`. Correct the setting and redeploy.
 
 ## Going back after an upgrade
 
@@ -170,8 +189,7 @@ runs a request again that was not refused that way.
   took 1.2 s including hashing and every sign-in worked. Whether the free
   Workers plan's processor-time limit allows this was not measured; if sign-in
   fails on the free plan, use the paid Workers plan.
-- **Region.** A Durable Object is created near its first request and stays
-  there. Cloudflare decides the location; you can hint a region but cannot pin
+- **Region.** A [location hint](#where-the-database-is-created) cannot pin
   the data to Malaysia. If residency is a requirement, use the program with a
   database in a region you choose.
 - **Backups.** Use Cloudflare's point-in-time recovery for Durable Objects.

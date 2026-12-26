@@ -607,8 +607,24 @@ impl DurableObject for Workspace {
 /// Every request goes to the one Durable Object that is this workspace.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let workspace = env.durable_object("WORKSPACE")?.id_from_name("workspace")?.get_stub()?;
-    workspace.fetch_with_request(req).await
+    let namespace = env.durable_object("WORKSPACE")?;
+    let id = namespace.id_from_name("workspace")?;
+    let setting = env
+        .var("BASEWRIGHT_LOCATION_HINT")
+        .ok()
+        .map(|v| v.to_string());
+    let Some(hint) = basewright_core::env::worker_location_hint(setting.as_deref()) else {
+        return id.get_stub()?.fetch_with_request(req).await;
+    };
+    let Ok(workspace) = id.get_stub_with_location_hint(hint) else {
+        console_error!("basewright: Cloudflare rejected BASEWRIGHT_LOCATION_HINT");
+        return Response::error("Could not reach the workspace", 500);
+    };
+    let response = workspace.fetch_with_request(req).await;
+    if response.is_err() {
+        console_error!("basewright: workspace did not answer. If this app has never been opened, check BASEWRIGHT_LOCATION_HINT");
+    }
+    response
 }
 
 /// One webhook POST from the Worker; answers the status code, or why there was none.
