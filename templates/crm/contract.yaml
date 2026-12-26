@@ -11,6 +11,41 @@ guarantees:
   - id: weighted_deal_amount_is_calculated
     says: The app calculates the weighted deal amount and nobody else can set it.
     never: { who: [any], write: [Deal.weighted_amount] }
+views:
+  open_pipeline:
+    label: Open deal value
+    on: Deal
+    where: "stage in ['Lead', 'Qualified', 'Proposal']"
+    filters: [company]
+    measures: { amount: "sum(amount)", deals: "count()" }
+    layout: number
+    chart: { show: amount, better: up }
+  weighted_pipeline:
+    label: Weighted open value
+    on: Deal
+    where: "stage in ['Lead', 'Qualified', 'Proposal']"
+    filters: [company]
+    measures: { weighted_amount: "sum(weighted_amount)" }
+    layout: number
+    chart: { better: up }
+  pipeline_by_stage:
+    label: Open deals by stage
+    on: Deal
+    where: "stage in ['Lead', 'Qualified', 'Proposal']"
+    filters: [company]
+    group_by: [stage]
+    measures: { amount: "sum(amount)", deals: "count()" }
+    layout: bar
+    chart: { show: amount }
+  sales_pipeline:
+    label: Sales pipeline
+    layout: dashboard
+    filters: [company]
+    tiles:
+      - {view: open_pipeline, width: 2}
+      - {view: weighted_pipeline, width: 2}
+      - {view: pipeline_by_stage, width: 4}
+
 entities:
   Company:
     description: An organisation we sell to.
@@ -84,38 +119,3 @@ entities:
       - { id: skill_name, expr: "len(name) <= 64 && matches(name, '^[a-z0-9]+(-[a-z0-9]+)*$')", message: "Use up to 64 lowercase letters or digits with single hyphens between words" }
       - { id: skill_description, expr: "len(description) <= 300", message: "Describe when to use the skill in 300 characters or fewer" }
       - { id: skill_body, expr: "len(body) <= 20000", message: "Limit instructions to 20000 characters" }
-
-views:
-  open_pipeline:
-    label: Open deal value
-    on: Deal
-    where: "stage in ['Lead', 'Qualified', 'Proposal']"
-    filters: [company]
-    measures: { amount: "sum(amount)", deals: "count()" }
-    layout: number
-    chart: { show: amount, better: up }
-  weighted_pipeline:
-    label: Weighted open value
-    on: Deal
-    where: "stage in ['Lead', 'Qualified', 'Proposal']"
-    filters: [company]
-    measures: { weighted_amount: "sum(weighted_amount)" }
-    layout: number
-    chart: { better: up }
-  pipeline_by_stage:
-    label: Open deals by stage
-    on: Deal
-    where: "stage in ['Lead', 'Qualified', 'Proposal']"
-    filters: [company]
-    group_by: [stage]
-    measures: { amount: "sum(amount)", deals: "count()" }
-    layout: bar
-    chart: { show: amount }
-  sales_pipeline:
-    label: Sales pipeline
-    layout: dashboard
-    filters: [company]
-    tiles:
-      - {view: open_pipeline, width: 2}
-      - {view: weighted_pipeline, width: 2}
-      - {view: pipeline_by_stage, width: 4}
