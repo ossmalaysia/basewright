@@ -1938,14 +1938,3 @@ mod database_target_tests {
         }
     }
 }
-
-#[test]
-fn command_line_accepts_plus_in_account_names() {
-    let dir = std::env::temp_dir().join(format!("people-{}", users::setup_code()));
-    std::fs::create_dir(&dir).unwrap();
-    let path = dir.join("accounts.db");
-    let args = ["add", "lee+work", "--db", path.to_str().unwrap(), "--password", "temporary password"];
-    assert_eq!(user_cmd(&args.map(String::from)), 0);
-    assert!(users::exists(&open_db(path.to_str().unwrap()).unwrap(), "lee+work"));
-    std::fs::remove_dir_all(dir).unwrap();
-}

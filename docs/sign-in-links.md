@@ -2,7 +2,7 @@
 
 A person who has signed in at the trusted site can open Basewright without typing a second password. The trusted site decides who may enter and can grant full control of this app. Enable this only for a site you trust with that authority.
 
-**Whoever opens a link signs in as the person it names.** This includes a browser where someone else is signed in. The trusted site must authenticate the person, choose their identity and role on the server, and send them directly to a fresh link it made for that person right then. Protect the open action against cross-site requests. Keep the link out of logs, analytics, messages, shared pages and caches. Redact the query string at the proxy. Use a server-to-server request to end access.
+An entry link works only in the browser that started the request. If someone sends their own link to another person, the second browser lacks the matching cookie. A successful entry can still replace an existing session. The trusted site must authenticate the person, check their access to this app and select their ID, name and role on the server. Protect the opening action against cross-site requests and bind the return parameters to the person's own sign-in attempt. Keep tokens out of logs, analytics, messages, shared pages and caches. Redact query strings at the proxy. Use a server-to-server request to end access.
 
 ## Settings
 
@@ -16,11 +16,16 @@ Set these on the server or as Worker bindings. Use a secret for the key.
 | BASEWRIGHT_LINK_TITLE | Optional label after “Continue with”. Defaults to the host of the link URL |
 | BASEWRIGHT_PUBLIC_URL | The public origin of this app, for example `https://app.example.com` |
 
-Use HTTPS. HTTP is accepted only on loopback. Set the public origin explicitly, without a path, query or fragment. An incoming Host header is chosen by the caller. Links are off unless all three required settings pass validation. Restart or redeploy after changes. With links on, GET /api/v1/auth/state includes a `link` object with `title` and `url`. When configured, `link.home` supplies the Your apps destination. Contracts cannot read link settings.
+Use HTTPS. HTTP is accepted only on loopback. Set the public origin explicitly, without a path, query or fragment. An incoming Host header is chosen by the caller. Links are off unless all three required settings pass validation. Restart or redeploy after changes. With links on, GET /api/v1/auth/state includes a `link` object with `title`. When configured, `link.home` supplies the Your apps destination. Contracts cannot read link settings.
 
 Trim surrounding whitespace, remove a leading byte-order mark (including the three misread bytes of a UTF-8 byte-order mark), then trim again. Count Unicode characters after this step and use the UTF-8 bytes with letter case preserved. Both servers must use exactly the same bytes.
 
-The opening page receives `next` as a query parameter. Keep the local path, query and fragment intact when signing it. In particular, preserve the complete authorization query when someone connects an assistant. Validate the local destination before signing it. The browser never needs the key.
+## Starting in the browser
+
+1. Send the browser to `GET /auth/start?next=%2Ftasks%3Fmine%3D1%23today` on the app. The first-run, sign-in and assistant consent pages do this for **Continue with**. The password option stays under **Use a password**. Even a signed-in browser goes through the trusted site.
+2. Basewright sets a host-only, HttpOnly, Secure, SameSite=Lax cookie named `__Host-basewright-link` at path `/`. On loopback HTTP it uses `basewright-link` without Secure. A start renews the same 32 random bytes, written as 64 lowercase hex characters, for one hour so two tabs can finish independently.
+3. The browser follows a 303 to `BASEWRIGHT_LINK_URL`. Its query keeps other parameters and replaces any `next` and `state`. Read both once with a query parser. Missing or unsuitable destinations become `/`. The state is unpadded base64url of the raw SHA-256 digest of the ASCII prefix `basewright link state v1.` followed by the cookie text. The trusted site receives the digest, while the cookie stays on the app host. Responses use `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+4. Keep the pair together through authentication. Preserve the path, query and fragment, including the complete authorization query when connecting an assistant. Sign both values into a fresh enter token and redirect the same browser directly to this app’s `/auth/link?t=P.S`. Keep the key on the server. Use a fixed app origin for the callback.
 
 ## Making a link
 
@@ -35,29 +40,39 @@ Encode a UTF-8 JSON object as unpadded base64url. Call that text P. Compute HMAC
 | jti | Fresh random identifier for each attempt, 16–128 ASCII letters, digits, hyphens or underscores. Use at least 128 random bits in production |
 | name | Required for enter. Stable unique account name, 1–64 ASCII letters, digits or any of `-_.@+` |
 | role | Required for enter. `use`, `build` or `owner` |
+| state | Required string for enter. Copy the exact value from the start redirect |
 | next | Optional local destination for enter. Defaults to / |
 
-Unknown fields are ignored. Send a browser to `GET /auth/link?t=P.S`. A destination must start with a single slash. No backslash, whitespace, control characters or non-ASCII bytes are allowed. Use at most 4,000 characters. A query and fragment are fine. The destination cannot lead back to /auth/link.
+Unknown fields are ignored. Send a browser to `GET /auth/link?t=P.S`. A destination must start with a single slash. No backslash, whitespace, control characters or non-ASCII bytes are allowed. Use at most 4,000 characters. A query and fragment are fine. The destination cannot lead back to `/auth/link` or `/auth/start`.
 
-A successful request ends the browser's previous session and returns 303 with a fresh session cookie and the destination. A refused link returns 403 with a way back to the trusted site. Generate a fresh token after every attempt, including after an error.
+Success ends the previous browser session and returns 303 with a fresh session cookie and the destination. The browser keeps the start cookie. The app checks the signature, fields and browser state before spending the one-use ID. A refusal for the wrong browser leaves the link usable in the original one.
+
+**Try again** starts another trip through `/auth/start`. It carries the local destination only if the signature verified and the path is safe. Issue a fresh token for each attempt.
+
+| Response | Meaning |
+| --- | --- |
+| 403 “This link did not work or was used already.” | The link failed validation, the browser did not match, the ID was spent or the account cannot sign in. Start again in the same browser. |
+| 403 “This app already has an account named lee+work. Ask an admin of this app to remove it, then try again.” | The proposed name belongs to another account. Confirm ownership before removing any account. The attempt spent its ID. |
+| 403 “Your access was removed. Ask an admin of this app.” | Ask an admin to use **Let back in** on the People page before retrying. |
+| 500 “Something went wrong. Try again.” | The server could not finish. Check the server log for the reason. |
 
 ### Worked example
 
-At Unix second 1700000000, with the example key `0123456789abcdef0123456789ABCDEF`, the exact JSON bytes, without a trailing newline, are
+For cookie value `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`, the state is `HoWpue7ad6P8uRJOPK-ukyhQ95BIJK5AodblCVVwKjk`. At Unix second 1700000000, with the example key `0123456789abcdef0123456789ABCDEF`, the exact JSON bytes, without a trailing newline, are
 
 ```json
-{"aud":"https://app.example.com","act":"enter","sub":"person-42","name":"lee+work","role":"use","iat":1700000000,"exp":1700000060,"jti":"6gS2qf_iwZA5lW-3","next":"/tasks?mine=1#today"}
+{"aud":"https://app.example.com","act":"enter","sub":"person-42","name":"lee+work","role":"use","iat":1700000000,"exp":1700000060,"jti":"6gS2qf_iwZA5lW-3","next":"/tasks?mine=1#today","state":"HoWpue7ad6P8uRJOPK-ukyhQ95BIJK5AodblCVVwKjk"}
 ```
 
 The full token is
 
 ```text
-eyJhdWQiOiJodHRwczovL2FwcC5leGFtcGxlLmNvbSIsImFjdCI6ImVudGVyIiwic3ViIjoicGVyc29uLTQyIiwibmFtZSI6ImxlZSt3b3JrIiwicm9sZSI6InVzZSIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoxNzAwMDAwMDYwLCJqdGkiOiI2Z1MycWZfaXdaQTVsVy0zIiwibmV4dCI6Ii90YXNrcz9taW5lPTEjdG9kYXkifQ.6wp5Pe7IUAGbmAaM_pPPS_pmk0Ws7NMUvxFAfdEcHnY
+eyJhdWQiOiJodHRwczovL2FwcC5leGFtcGxlLmNvbSIsImFjdCI6ImVudGVyIiwic3ViIjoicGVyc29uLTQyIiwibmFtZSI6ImxlZSt3b3JrIiwicm9sZSI6InVzZSIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoxNzAwMDAwMDYwLCJqdGkiOiI2Z1MycWZfaXdaQTVsVy0zIiwibmV4dCI6Ii90YXNrcz9taW5lPTEjdG9kYXkiLCJzdGF0ZSI6IkhvV3B1ZTdhZDZQOHVSSk9QSy11a3loUTk1QklKSzVBb2RibENWVndLamsifQ.q3ogT5TGyvISisHiZB8uqmtErhXvjUBPcmdGG1IeQPk
 ```
 
 ## Accounts and removal
 
-The first account needs an owner link and takes the place of first-admin setup. A new account has no usable password. Admins can set one. A linked account keeps its local name and contract roles. A change to the proposed name does not rename the account. Choose the name once and keep sending it. Reserve a distinct name for each person. For a new account, a collision with a person or a digital employee refuses the link. Basewright never joins accounts by name.
+To create the first account by link, send an owner role. This skips the setup code. A fresh account has no usable password. Admins can set one. A linked account keeps its local name and contract roles. A change to the proposed name does not rename the account. Choose the name once and keep sending it. Reserve a distinct name for each person. For a new account, a collision with a person or a digital employee refuses the link. Basewright never joins accounts by name.
 
 Use and build set initial access. Later changes in Settings → People take precedence. Owner always grants admin access and clears a removal. A suspension still blocks every link.
 
@@ -65,9 +80,9 @@ Removing someone keeps the trusted site’s ID blocked. An admin can list remova
 
 ## Ending access
 
-Send POST /api/v1/auth/link/end with Content-Type application/json and body `{"t":"P.S"}`. Sign a new token with act end and the same aud and sub, plus iat, exp and a fresh jti. Success returns 200 and `{"ended":true}` even for an unknown person. Invalid tokens return 403. After a server error retry with a fresh jti.
+Send POST /api/v1/auth/link/end with Content-Type application/json and body `{"t":"P.S"}`. Sign a new token with act end and the same aud and sub, plus iat, exp and a fresh jti. Success returns 200 and `{"ended":true}` even for an unknown person. Invalid tokens return 403. End ignores state and needs no browser cookie. A server failure returns 500 with “Something went wrong. Try again.” Check the log and retry with a fresh jti.
 
-End closes the account to sign-in and use of personal API keys. It revokes browser sessions, authorization codes, access and refresh tokens, push subscriptions and private downloads. It preserves the password, personal key definitions, account, admin status, local roles and data. Standalone command-line keys keep working. End does not sign anyone out of the trusted site or revoke an external provider's credentials.
+End closes the account to sign-in and use of personal API keys. It revokes browser sessions, authorization codes, access and refresh tokens, push subscriptions and private downloads. It preserves the password, personal key definitions, account, admin status, local roles and data. End, suspension and removal revoke unused upload links created in the app, through an assistant or with a personal key, even if the key has since been deleted. Standalone command-line keys keep working. End does not sign anyone out of the trusted site or revoke an external provider's credentials.
 
 A fresh enter must have an iat strictly later than the greatest end iat for that person. Wait for the next second if necessary. A delayed end closes access again and the time barrier never moves backwards. Keep the trusted site's clocks synchronized. After re-entry the existing password and personal keys work again. Sessions and grants must be created afresh. Suspension and administrative removal have their own recovery rules.
 

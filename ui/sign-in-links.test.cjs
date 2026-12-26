@@ -3,10 +3,10 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const {recordDom,section}=require('./record-test-support.cjs');
 
-const link={title:'Site "<name>&',url:'https://example.com/open?first=1&tag="<tag>"#open'};
+const link={title:'Site "<name>&'};
 function render(screen,setting){
  const {document,main,$}=recordDom();
- const location={pathname:'/tasks',search:'?mine=1&sort=a%2Bb',hash:'#today',assign(url){this.dest=url}};
+ const location={origin:'https://app.example.com',pathname:'/tasks',search:'?mine=1&sort=a%2Bb',hash:'#today',assign(url){this.dest=url}};
  const ctx=vm.createContext({uiId:0,document,main,$,location,URL,side:$('aside'),meta:null,language:'en',catalogs:{},
   screenTiming:{session(){}},languagePicker:()=>$('select'),syncOpenAppBanner(){},
   approved:false,setting,dirty:false});
@@ -41,10 +41,10 @@ for(const screen of ['setup','login']){
   assert.equal(initialFocus.textContent,'Continue with '+link.title);
   assert.equal(initialFocus.querySelector('name'),null);
   const url=new URL(initialFocus.href);
-  assert.equal(url.searchParams.get('tag'),'"<tag>"');
-  assert.equal(url.searchParams.get('first'),'1');
+  assert.equal(url.origin+url.pathname,'https://app.example.com/auth/start');
   assert.equal(url.searchParams.get('next'),'/tasks?mine=1&sort=a%2Bb#today');
-  assert.equal(url.hash,'#open');
+  assert.deepEqual([...url.searchParams.keys()],['next']);
+  assert.equal(url.hash,'');
   ctx.dirty=true;
   await initialFocus.onclick({preventDefault(){}});
   assert.equal(ctx.location.dest,undefined);

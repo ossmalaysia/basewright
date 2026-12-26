@@ -75,9 +75,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod templates;
+pub use crate::set_logger as set_template_logger;
+pub(crate) use crate::log_diagnostic as log_template_diagnostic;
 pub(crate) use templates::{before_write as templates_before_write, check_contract_change, check_pending_write as check_pending_template_write, check_write as check_template_write, lock_writes as lock_template_writes};
-pub(crate) use templates::{case_diagnostics, check_live_templates, log_diagnostic as log_template_diagnostic, scope_write_access as scope_template_write_access, TEMPLATE_ERROR_CODE, WRITE_ERROR};
-pub use templates::{check_restore as check_restored_templates, enabled as has_record_templates, set_logger as set_template_logger, TemplateRef};
+pub(crate) use templates::{case_diagnostics, check_live_templates, scope_write_access as scope_template_write_access, TEMPLATE_ERROR_CODE, WRITE_ERROR};
+pub use templates::{check_restore as check_restored_templates, enabled as has_record_templates, TemplateRef};
 use templates::{combine_write_errors, resolve_definition, Disclosure, Resolved};
 
 pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _documents (id TEXT PRIMARY KEY, entity TEXT NOT NULL, record_id TEXT NOT NULL, doc TEXT NOT NULL, version INTEGER NOT NULL, \

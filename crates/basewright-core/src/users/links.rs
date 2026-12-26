@@ -1,26 +1,20 @@
 //! One-use assertions from the trusted site.
-use super::*;
-use crate::db::{DbErr, OptionalExtension};
+use super::{
+    account_for_update, check_name, clear_name, epoch, hex, insert_session, random_hex, same, session_cookies,
+    set_cookie, suspension, trim_secret,
+};
+use crate::db::{Db as Connection, DbErr, OptionalExtension};
 use crate::http::{Request, Response, Server};
+use crate::params;
 use crate::push::{b64url, b64url_decode};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 mod tests;
 
 pub(super) fn ensure(db: &Connection) -> Result<(), String> {
-    if db.is_postgres() {
-        db.execute("ALTER TABLE _users ADD COLUMN IF NOT EXISTS link_subject TEXT", []).map_err(|e| e.to_string())?;
-    } else {
-        // The Worker supports PRAGMA table_info but limits other PRAGMAs.
-        let columns = db
-            .prepare("PRAGMA table_info(_users)")
-            .and_then(|mut q| q.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<Vec<_>, _>>())
-            .map_err(|e| e.to_string())?;
-        if !columns.iter().any(|name| name == "link_subject") {
-            db.execute("ALTER TABLE _users ADD COLUMN link_subject TEXT", []).map_err(|e| e.to_string())?;
-        }
-    }
+    crate::db::add_text_column(db, "_users", "link_subject")?;
     db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS user_link ON _users(link_subject);
         CREATE TABLE IF NOT EXISTS _link_used (digest TEXT PRIMARY KEY, expires BIGINT NOT NULL);
         CREATE INDEX IF NOT EXISTS link_expiry ON _link_used(expires);
@@ -32,7 +26,7 @@ pub(super) fn ensure(db: &Connection) -> Result<(), String> {
 pub struct Settings {
     key: String,
     origin: String,
-    pub(crate) url: String,
+    url: url::Url,
     pub(crate) title: String,
     pub(crate) home: Option<String>,
 }
@@ -77,14 +71,55 @@ impl Settings {
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| url.host_str().unwrap_or_default().into());
         let home = address("BASEWRIGHT_LINK_HOME", "invalid home").ok().map(String::from);
-        Ok(Some(Self { home, key: key.into(), origin: public.origin().ascii_serialization(), url: url.into(), title }))
+        Ok(Some(Self { home, key: key.into(), origin: public.origin().ascii_serialization(), url, title }))
     }
 
     pub fn home_configured(&self) -> bool {
         self.home.is_some()
     }
 
-    fn verify(&self, token: &str, act: &str, now: i64) -> Option<Value> {
+    fn destination<'a>(&self, path: &'a str) -> Option<&'a str> {
+        if path.len() > 4000 || !path.starts_with('/') || path.starts_with("//")
+            || path.contains('\\') || !path.bytes().all(|b| b.is_ascii_graphic())
+            || matches!(url::Url::parse(&self.origin).ok()?.join(path).ok()?.path(), "/auth/link" | "/auth/start")
+        {
+            return None;
+        }
+        Some(path)
+    }
+
+    fn browser_cookie<'a>(&self, req: &'a Request) -> (&'static str, Option<&'a str>) {
+        let name = if self.origin.starts_with("https://") { "__Host-basewright-link" } else { "basewright-link" };
+        let mut values = req.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("Cookie"))
+            .flat_map(|(_, value)| value.split(';'))
+            .map(str::trim)
+            .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
+            .filter_map(|(key, value)| (key == name).then_some(value));
+        let value = values.next().filter(|v| {
+            values.next().is_none() && v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        });
+        (name, value)
+    }
+
+    fn start(&self, req: &Request, headers: &mut Vec<(String, String)>) -> Result<(), Refusal> {
+        let (name, cookie) = self.browser_cookie(req);
+        let value = match cookie {
+            Some(v) => v.to_owned(),
+            None => random_hex(32).map_err(Refusal::Failed)?,
+        };
+        let secure = if self.origin.starts_with("https://") { "; Secure" } else { "" };
+        headers.push(("Set-Cookie".into(), format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600{secure}")));
+        let query = crate::oauth::parse_form(&req.query);
+        let next = query.get("next").and_then(|path| self.destination(path)).unwrap_or("/");
+        let mut url = self.url.clone();
+        url.query_pairs_mut().clear()
+            .extend_pairs(self.url.query_pairs().filter(|(key, _)| key != "next" && key != "state"))
+            .append_pair("next", next).append_pair("state", &state(&value));
+        headers.push(("Location".into(), url.into()));
+        Ok(())
+    }
+
+    fn verify(&self, token: &str, act: &str, now: i64, retry_url: &mut String) -> Option<Value> {
         if token.len() > 8192 {
             return None;
         }
@@ -98,6 +133,9 @@ impl Settings {
             return None;
         }
         let v: Value = serde_json::from_slice(&data).ok()?;
+        if let Some(next) = v["next"].as_str().and_then(|path| self.destination(path)) {
+            *retry_url = retry(next);
+        }
         let sub = v["sub"].as_str()?;
         let id = v["jti"].as_str()?;
         let iat = v["iat"].as_i64()?;
@@ -121,36 +159,43 @@ impl Settings {
                 return None;
             }
             if let Some(next) = v.get("next") {
-                let path = next.as_str()?;
-                if path.len() > 4000
-                    || !path.starts_with('/')
-                    || path.starts_with("//")
-                    || path.contains('\\')
-                    || !path.bytes().all(|b| b.is_ascii_graphic())
-                    || url::Url::parse(&self.origin).ok()?.join(path).ok()?.path() == "/auth/link"
-                {
-                    return None;
-                }
+                self.destination(next.as_str()?)?;
             }
         }
         Some(v)
     }
 }
 
+fn state(cookie: &str) -> String {
+    b64url(&Sha256::digest(format!("basewright link state v1.{cookie}").as_bytes()))
+}
+
+pub(crate) fn retry(next: &str) -> String {
+    format!("/auth/start?next={}", crate::oauth::pct_encode(next))
+}
+
 enum Refusal {
     Invalid,
     Removed,
-    Failed,
+    Taken(String),
+    Failed(String),
 }
 impl From<DbErr> for Refusal {
-    fn from(_: DbErr) -> Self {
-        Self::Failed
+    fn from(e: DbErr) -> Self {
+        Self::Failed(e.message)
     }
 }
 
-fn consume(db: &Connection, settings: &Settings, t: &str, act: &str) -> Result<(Value, bool), Refusal> {
+fn consume(
+    db: &Connection,
+    settings: &Settings,
+    t: &str,
+    act: &str,
+    cookie: Option<&str>,
+    retry_url: &mut String,
+) -> Result<(Value, bool), Refusal> {
     let now = epoch();
-    let v = settings.verify(t, act, now).ok_or(Refusal::Invalid)?;
+    let v = settings.verify(t, act, now, retry_url).ok_or(Refusal::Invalid)?;
     // Only a new account needs a usable local name. Reject malformed
     // proposals for new accounts before recording the one-use ID.
     if act == "enter" && check_name(v["name"].as_str().ok_or(Refusal::Invalid)?).is_err()
@@ -158,19 +203,25 @@ fn consume(db: &Connection, settings: &Settings, t: &str, act: &str) -> Result<(
     {
         return Err(Refusal::Invalid);
     }
+    if act == "enter" {
+        let expected = state(cookie.ok_or(Refusal::Invalid)?);
+        if !same(&expected, v["state"].as_str().ok_or(Refusal::Invalid)?) {
+            return Err(Refusal::Invalid);
+        }
+    }
     // Observe the first-claim condition before competing for a write lock.
     // Recheck it inside the guarded insert.
     let first = act == "enter" && db.query_row("SELECT COUNT(*) FROM _users", [], |r| r.get::<_, i64>(0))? == 0;
     let digest = hex(&Sha256::digest(v["jti"].as_str().ok_or(Refusal::Invalid)?.as_bytes()));
     // Autocommit before any account transaction, including on a refused entry.
     let used = db.execute("INSERT INTO _link_used (digest,expires) VALUES (?1,?2)", params![digest, v["exp"].as_i64()]);
-    if used.is_err() {
+    if let Err(error) = used {
         // The primary key arbitrates concurrent attempts. The Worker counts
         // secondary index updates too. Never infer uniqueness from that count.
         return if db.query_row("SELECT 1 FROM _link_used WHERE digest=?1", params![digest], |_| Ok(())).is_ok() {
             Err(Refusal::Invalid)
         } else {
-            Err(Refusal::Failed)
+            Err(error.into())
         };
     }
     if act == "enter" {
@@ -209,7 +260,7 @@ fn end(db: &Connection, v: &Value) -> Result<(), Refusal> {
         // A concurrent, newer enter may have already completed the revocation.
         if closed != 0 {
             if let Some(name) = linked(db, &sub)? {
-                suspension::revoke(db, &name).map_err(|_| Refusal::Failed)?;
+                suspension::revoke(db, &name).map_err(|e| Refusal::Failed(e.2))?;
             }
         }
         expire(db, epoch())?;
@@ -225,102 +276,141 @@ fn enter(db: &Connection, v: &Value, first: bool, cookies: [Option<&str>; 2]) ->
         if first && db.is_postgres() {
             db.execute_batch("LOCK TABLE _users IN SHARE ROW EXCLUSIVE MODE")?;
         }
-        // Serialize end and enter even before the first account exists.
-        db.execute(
-            "INSERT INTO _link_state(subject) VALUES (?1) ON CONFLICT(subject) DO UPDATE SET subject=excluded.subject",
-            params![sub],
-        )?;
-        let (closed, removed, stale): (i64, i64, i64) = db.query_row(
-            "SELECT closed, CASE WHEN removal IS NULL THEN 0 ELSE 1 END,
-            CASE WHEN ended>=?2 THEN 1 ELSE 0 END FROM _link_state WHERE subject=?1",
-            params![sub, v["iat"].as_i64()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-        if stale != 0 {
-            return Err(Refusal::Invalid);
-        }
-        let existing = linked(db, &sub)?;
-        if first && existing.is_some() {
-            return Err(Refusal::Invalid);
-        }
-        if existing.is_none()
-            && db.query_row("SELECT COUNT(*) FROM _users WHERE name=?1", params![requested], |r| r.get::<_, i64>(0))?
-                != 0
-        {
-            return Err(Refusal::Invalid);
-        }
+        let state = check_entry(db, &sub, v, first, requested, owner)?;
         // The trusted site's immutable ID selects the account even if its
         // proposed name has changed. Never take over someone else's name.
-        let name = existing.as_deref().unwrap_or(requested);
-        if removed != 0 && !owner {
-            return Err(Refusal::Removed);
-        }
+        let name = state.existing.as_deref().unwrap_or(requested);
         crate::set_ctx(name, "ui");
-        if existing.is_none() {
-            // The old account may have been removed since validation.
-            check_name(name).map_err(|_| Refusal::Invalid)?;
-            clear_name(db, name, false).map_err(|_| Refusal::Failed)?;
-            let role = v["role"].as_str().ok_or(Refusal::Invalid)?;
-            let guard = if first {
-                if !owner {
-                    return Err(Refusal::Invalid);
-                }
-                "NOT EXISTS"
-            } else {
-                "EXISTS"
-            };
-            let n = db.execute(
-                &format!(
-                    "INSERT INTO _users(name,role,salt,hash,rounds,created_at,link_subject)
-                SELECT CAST(?1 AS TEXT), CAST(?2 AS TEXT),'','!',1,CAST(?3 AS TEXT),CAST(?4 AS TEXT)
-                WHERE {guard} (SELECT 1 FROM _users) AND EXISTS
-                (SELECT 1 FROM _link_state WHERE subject=?4 AND (ended IS NULL OR ended<?5))"
-                ),
-                params![name, role, crate::now(), sub, v["iat"].as_i64()],
-            )?;
-            if n == 0 {
-                return Err(Refusal::Invalid);
-            }
-            audit(db, name, "create account by link")?;
+        if state.existing.is_none() {
+            create_account(db, name, &sub, v, first, owner)?;
         } else {
-            if db.is_postgres() {
-                account_for_update(db, name).map_err(|_| Refusal::Invalid)?;
-            }
-            if db.query_row("SELECT COUNT(*) FROM _suspended_users WHERE name=?1", params![name], |r| {
-                r.get::<_, i64>(0)
-            })? != 0
-            {
-                return Err(Refusal::Invalid);
-            }
-            // Finish a partially applied end before making any credential usable.
-            if closed != 0 || removed != 0 {
-                suspension::revoke(db, name).map_err(|_| Refusal::Failed)?;
-            }
-            if owner
-                && db.execute("UPDATE _users SET role='owner' WHERE link_subject=?1 AND role<>'owner'", params![sub])?
-                    != 0
-            {
-                audit(db, name, "promote to owner by link")?;
-            }
+            prepare_account(db, name, &sub, owner, &state)?;
         }
-        if db.execute(
-            "UPDATE _link_state SET closed=0, removal=NULL, removed_at=NULL, removed_by=NULL, old_name=NULL
-            WHERE subject=?1 AND (ended IS NULL OR ended<?2) AND (removal IS NULL OR CAST(?3 AS BIGINT)=1)",
-            params![sub, v["iat"].as_i64(), owner as i32],
-        )? == 0
-        {
-            return Err(Refusal::Invalid);
-        }
-        for cookie in cookies.into_iter().flatten() {
-            db.execute("DELETE FROM _sessions WHERE hash=?1", params![hex(&Sha256::digest(cookie.as_bytes()))])?;
-        }
-        audit(db, name, "sign in by link")?;
-        insert_session(db, name).map_err(|_| Refusal::Failed)
+        open_account(db, name, &sub, v, owner, cookies)
     })?
 }
 
+struct EntryState {
+    existing: Option<String>,
+    closed: i64,
+    removed: i64,
+}
+
+fn check_entry(
+    db: &Connection,
+    sub: &str,
+    v: &Value,
+    first: bool,
+    requested: &str,
+    owner: bool,
+) -> Result<EntryState, Refusal> {
+    // Serialize end and enter even before the first account exists.
+    db.execute(
+        "INSERT INTO _link_state(subject) VALUES (?1) ON CONFLICT(subject) DO UPDATE SET subject=excluded.subject",
+        params![sub],
+    )?;
+    let (closed, removed, stale): (i64, i64, i64) = db.query_row(
+        "SELECT closed, CASE WHEN removal IS NULL THEN 0 ELSE 1 END,
+        CASE WHEN ended>=?2 THEN 1 ELSE 0 END FROM _link_state WHERE subject=?1",
+        params![sub, v["iat"].as_i64()],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if stale != 0 {
+        return Err(Refusal::Invalid);
+    }
+    let existing = linked(db, sub)?;
+    if first && existing.is_some() {
+        return Err(Refusal::Invalid);
+    }
+    if existing.is_none()
+        && db.query_row("SELECT COUNT(*) FROM _users WHERE name=?1", params![requested], |r| r.get::<_, i64>(0))?
+            != 0
+    {
+        return Err(Refusal::Taken(requested.into()));
+    }
+    if removed != 0 && !owner {
+        return Err(Refusal::Removed);
+    }
+    Ok(EntryState { existing, closed, removed })
+}
+
+fn create_account(db: &Connection, name: &str, sub: &str, v: &Value, first: bool, owner: bool) -> Result<(), Refusal> {
+    // The old account may have been removed since validation.
+    check_name(name).map_err(|_| Refusal::Invalid)?;
+    clear_name(db, name, false).map_err(Refusal::Failed)?;
+    let role = v["role"].as_str().ok_or(Refusal::Invalid)?;
+    let guard = if first {
+        if !owner {
+            return Err(Refusal::Invalid);
+        }
+        "NOT EXISTS"
+    } else {
+        "EXISTS"
+    };
+    let n = db.execute(
+        &format!(
+            "INSERT INTO _users(name,role,salt,hash,rounds,created_at,link_subject)
+        SELECT CAST(?1 AS TEXT), CAST(?2 AS TEXT),'','!',1,CAST(?3 AS TEXT),CAST(?4 AS TEXT)
+        WHERE {guard} (SELECT 1 FROM _users) AND EXISTS
+        (SELECT 1 FROM _link_state WHERE subject=?4 AND (ended IS NULL OR ended<?5))"
+        ),
+        params![name, role, crate::now(), sub, v["iat"].as_i64()],
+    )?;
+    if n == 0 {
+        return Err(Refusal::Invalid);
+    }
+    audit(db, name, "create account by link")?;
+    Ok(())
+}
+
+fn prepare_account(db: &Connection, name: &str, sub: &str, owner: bool, state: &EntryState) -> Result<(), Refusal> {
+    if db.is_postgres() {
+        account_for_update(db, name).map_err(Refusal::Failed)?;
+    }
+    if db.query_row("SELECT COUNT(*) FROM _suspended_users WHERE name=?1", params![name], |r| {
+        r.get::<_, i64>(0)
+    })? != 0
+    {
+        return Err(Refusal::Invalid);
+    }
+    // Finish a partially applied end before making any credential usable.
+    if state.closed != 0 || state.removed != 0 {
+        suspension::revoke(db, name).map_err(|e| Refusal::Failed(e.2))?;
+    }
+    if owner
+        && db.execute("UPDATE _users SET role='owner' WHERE link_subject=?1 AND role<>'owner'", params![sub])?
+            != 0
+    {
+        audit(db, name, "promote to owner by link")?;
+    }
+    Ok(())
+}
+
+fn open_account(
+    db: &Connection,
+    name: &str,
+    sub: &str,
+    v: &Value,
+    owner: bool,
+    cookies: [Option<&str>; 2],
+) -> Result<String, Refusal> {
+    if db.execute(
+        "UPDATE _link_state SET closed=0, removal=NULL, removed_at=NULL, removed_by=NULL, old_name=NULL
+        WHERE subject=?1 AND (ended IS NULL OR ended<?2) AND (removal IS NULL OR CAST(?3 AS BIGINT)=1)",
+        params![sub, v["iat"].as_i64(), owner as i32],
+    )? == 0
+    {
+        return Err(Refusal::Invalid);
+    }
+    for cookie in cookies.into_iter().flatten() {
+        db.execute("DELETE FROM _sessions WHERE hash=?1", params![hex(&Sha256::digest(cookie.as_bytes()))])?;
+    }
+    audit(db, name, "sign in by link")?;
+    insert_session(db, name).map_err(Refusal::Failed)
+}
+
 fn audit(db: &Connection, name: &str, action: &str) -> Result<(), Refusal> {
-    crate::audit_checked(db, "_user", name, action).map_err(|_| Refusal::Failed)?;
+    crate::audit_checked(db, "_user", name, action).map_err(|e| Refusal::Failed(e.2))?;
     Ok(())
 }
 
@@ -368,10 +458,16 @@ pub(crate) fn answer(server: &Server, settings: &Settings, req: &Request) -> Res
     let db = &server.app.db;
     let mut headers =
         vec![("Cache-Control".into(), "no-store".into()), ("Referrer-Policy".into(), "no-referrer".into())];
-    let (status, kind, body) = if req.path == "/auth/link" {
+    let mut retry_url = "/auth/start".to_string();
+    let (status, kind, body) = if req.path == "/auth/start" {
+        match settings.start(req, &mut headers) {
+            Ok(()) => (303, "text/plain", String::new()),
+            Err(e) => refusal(e, &retry_url),
+        }
+    } else if req.path == "/auth/link" {
         let t = req.query.strip_prefix("t=").unwrap_or("");
         let cookie = req.header("Cookie").unwrap_or_default();
-        let result = consume(db, settings, t, "enter").and_then(|(v, first)| {
+        let result = consume(db, settings, t, "enter", settings.browser_cookie(req).1, &mut retry_url).and_then(|(v, first)| {
             let token = enter(db, &v, first, session_cookies(&cookie))?;
             Ok((token, v, first))
         });
@@ -386,22 +482,16 @@ pub(crate) fn answer(server: &Server, settings: &Settings, req: &Request) -> Res
                 headers.push(("Location".into(), v["next"].as_str().unwrap_or("/").into()));
                 (303, "text/plain", String::new())
             }
-            Err(e) => {
-                let message = if matches!(e, Refusal::Removed) {
-                    "Your access was removed. Ask an admin of this app."
-                } else {
-                    "This link did not work or was used already."
-                };
-                (403, "text/html; charset=utf-8", crate::oauth::link_refusal(message, settings))
-            }
+            Err(e) => refusal(e, &retry_url),
         }
     } else {
         let b = serde_json::from_slice::<Value>(&req.body).unwrap_or_default();
         let t = b["t"].as_str().unwrap_or("");
-        let (status, value) = match consume(db, settings, t, "end").and_then(|(v, _)| end(db, &v)) {
+        let (status, value) = match consume(db, settings, t, "end", None, &mut retry_url).and_then(|(v, _)| end(db, &v)) {
             Ok(()) => (200, json!({"ended":true})),
-            Err(Refusal::Failed) => {
-                (500, json!({"error":{"code":"internal_error","message":"Could not end access","field":null}}))
+            Err(Refusal::Failed(reason)) => {
+                log_failure(&reason);
+                (500, json!({"error":{"code":"internal_error","message":"Something went wrong. Try again.","field":null}}))
             }
             _ => (403, json!({"error":{"code":"forbidden","message":"Link refused","field":null}})),
         };
@@ -415,4 +505,21 @@ pub(crate) fn answer(server: &Server, settings: &Settings, req: &Request) -> Res
         serve_file: None,
         serve_width: None,
     }
+}
+
+fn log_failure(reason: &str) {
+    crate::log_diagnostic(&format!("sign-in link: {}", reason.lines().next().unwrap_or("database error")));
+}
+
+fn refusal(error: Refusal, url: &str) -> (u16, &'static str, String) {
+    let (status, message): (u16, String) = match error {
+        Refusal::Removed => (403, "Your access was removed. Ask an admin of this app.".into()),
+        Refusal::Taken(name) => (403, format!("This app already has an account named {name}. Ask an admin of this app to remove it, then try again.")),
+        Refusal::Invalid => (403, "This link did not work or was used already.".into()),
+        Refusal::Failed(reason) => {
+            log_failure(&reason);
+            (500, "Something went wrong. Try again.".into())
+        }
+    };
+    (status, "text/html; charset=utf-8", crate::oauth::link_refusal(&message, url))
 }

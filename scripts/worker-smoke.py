@@ -63,7 +63,7 @@ cookie = hd["set-cookie"].split(";")[0]
 if basewright_env("LINK_KEY"):
     check_links(raw, check, BASE, basewright_env("LINK_KEY"))
 else:
-    check("links off by default", raw("GET", "/auth/link?t=bad")[0] == 404 and raw("POST", "/api/v1/auth/link/end", "{}", J)[0] == 404)
+    check("links off by default", raw("GET", "/auth/start")[0] == 404 and raw("GET", "/auth/link?t=bad")[0] == 404 and raw("POST", "/api/v1/auth/link/end", "{}", J)[0] == 404)
 c, r = http("GET", "/assets/icon.png", anon=True); check("portal assets served", c == 200)
 c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"crm", "empty"})
 c, r = http("POST", "/api/v1/workspace", {"template": "crm"}); check("workspace created from the CRM template", c == 201, str(r)[:200])

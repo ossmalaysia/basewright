@@ -401,7 +401,7 @@ impl Server {
             self.follow_contract_with_write_gate(write_gate);
         }
         let secure = base.starts_with("https://");
-        if (req.method == "GET" && req.path == "/auth/link")
+        if (req.method == "GET" && matches!(req.path.as_str(), "/auth/start" | "/auth/link"))
             || (req.method == "POST" && req.path == "/api/v1/auth/link/end") {
             if let Some(settings) = &self.links {
                 return users::links::answer(self, settings, req);
@@ -530,7 +530,7 @@ impl Server {
         } else if req.method == "GET" && req.path == "/api/v1/auth/state" {
             let mut state = json!({"claimed": users::count(&self.app.db) > 0, "setup_code_required": !trusted_local, "signed_in": session_actor.is_some(), "dev": self.dev && trusted_local});
             if let Some(s) = &self.links {
-                state["link"] = json!({"title":s.title,"url":s.url});
+                state["link"] = json!({"title":s.title});
                 if let Some(home) = &s.home {
                     state["link"]["home"] = json!(home);
                 }

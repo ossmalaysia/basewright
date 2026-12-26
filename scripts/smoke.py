@@ -1538,6 +1538,9 @@ with tempfile.TemporaryDirectory(prefix="basewright-core-") as scratch:
     c, notices = http("GET", "/api/v1/notifications", session=operator)
     check("completion notice links to the job exactly once", c == 200 and
           sum(n.get("entity") == "_download" and n.get("record_id") == queued["id"] for n in notices["items"]) == 1, str(notices))
+    c, upload = http("POST", "/api/v1/uploads", {"name": "guest.txt"}, session=guest)
+    check("member requests an upload link", c == 201, str(upload))
+    upload_path = "/api/v1/uploads/" + upload["url"].rsplit("/", 1)[1]
     c, membership = http("POST", "/api/v1/records/Membership", {"account": "guest"})
     check("admin links an account", c == 201, str(membership))
     c, r = http("PATCH", "/api/v1/records/Membership/" + membership["id"], {"status": "Inactive"}, session=operator)
@@ -1547,6 +1550,7 @@ with tempfile.TemporaryDirectory(prefix="basewright-core-") as scratch:
     check("fresh login denied until reactivation", http("POST", "/api/v1/auth/login", creds, anon=True)[0] in (401, 403))
     check("operator cannot reactivate", http("POST", "/api/v1/users/guest/reactivate", {}, session=operator)[0] == 403)
     check("admin can reactivate", http("POST", "/api/v1/users/guest/reactivate", {})[0] == 200)
+    check("reactivation leaves the old upload link revoked", raw("PUT", upload_path, b"hello")[0] == 404)
     check("reactivation requires a new sign-in", http("GET", "/api/v1/whoami", session=guest)[0] == 401 and
           http("POST", "/api/v1/auth/login", creds, anon=True)[0] == 200)
     srv.terminate()

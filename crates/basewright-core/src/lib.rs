@@ -93,6 +93,19 @@ pub struct App {
 }
 
 thread_local! {
+    static LOGGER: std::cell::Cell<fn(&str)> = std::cell::Cell::new(|message| eprintln!("basewright: {message}"));
+}
+
+/// Install the host's log sink on this thread (the Worker uses console.error).
+pub fn set_logger(log: fn(&str)) {
+    LOGGER.with(|logger| logger.set(log));
+}
+
+pub(crate) fn log_diagnostic(message: &str) {
+    LOGGER.with(|logger| logger.get()(message));
+}
+
+thread_local! {
     /// Who is acting and through which surface, for the audit log.
     static CTX: RefCell<(String, String)> = RefCell::new(("local".to_string(), "cli".to_string()));
 }

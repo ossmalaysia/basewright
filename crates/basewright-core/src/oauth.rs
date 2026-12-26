@@ -84,7 +84,7 @@ fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn pct_encode(s: &str) -> String {
+pub(crate) fn pct_encode(s: &str) -> String {
     s.bytes()
         .map(|c| if c.is_ascii_alphanumeric() || b"-._~".contains(&c) { (c as char).to_string() } else { format!("%{:02X}", c) })
         .collect()
@@ -268,8 +268,8 @@ fn link_button(url: &str, label: &str) -> String {
     format!(r#"<p><a rel="noreferrer" style="display:block;text-align:center;background:var(--acc);color:white;padding:10px;border-radius:6px;text-decoration:none;overflow-wrap:anywhere" href="{}">{}</a></p>"#, esc(url), esc(label))
 }
 
-pub(crate) fn link_refusal(message: &str, link: &crate::users::links::Settings) -> String {
-    let back = link_button(&link.url, &format!("Back to {}", link.title));
+pub(crate) fn link_refusal(message: &str, url: &str) -> String {
+    let back = link_button(url, "Try again");
     page("Cannot sign in", &format!("<h1>Cannot sign in</h1><p>{}</p>{back}", esc(message)))
 }
 
@@ -300,10 +300,8 @@ pub(crate) fn page_with_link(db: &Connection, app_title: &str, f: &Form, error: 
     };
     let (key_field, after_allow) = match (signed_in, link) {
         (None, Some((settings, query))) => {
-            let mut url = url::Url::parse(&settings.url).expect("validated link URL");
             let next = if query.is_empty() { "/oauth/authorize".into() } else { format!("/oauth/authorize?{query}") };
-            url.query_pairs_mut().append_pair("next", &next);
-            let button = link_button(url.as_str(), &format!("Continue with {}", settings.title));
+            let button = link_button(&crate::users::links::retry(&next), &format!("Continue with {}", settings.title));
             let fields = key_field.replace(" autofocus", "");
             let open = if error.is_some() { " open" } else { "" };
             (format!(r#"{button}<details{open}><summary style="cursor:pointer">Use a password</summary>{fields}"#), "</div></details><div class=\"row\">")

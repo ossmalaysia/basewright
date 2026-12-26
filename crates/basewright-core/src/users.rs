@@ -22,6 +22,7 @@ pub fn ensure(db: &Connection) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     links::ensure(db)?;
+    crate::db::add_text_column(db, "_upload_links", "account")?;
     db.execute_batch(suspension::DDL).map_err(|e| e.to_string())?;
     let _ = db.execute("ALTER TABLE _users ADD COLUMN roles TEXT", params![]); // databases from before roles
     // The preference belongs to this account and disappears with it. Existing
@@ -212,7 +213,7 @@ fn account_for_update(db: &Connection, name: &str) -> Result<(Scope, Vec<String>
     let lock = if db.is_postgres() { " FOR UPDATE" } else { "" };
     let (role, roles) = db.query_row(&format!("SELECT role, roles FROM _users WHERE name = ?1{lock}"),
         params![name], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
-        .map_err(|_| format!("no user named `{}`", name))?;
+        .map_err(|e| if e.no_rows { format!("no user named `{}`", name) } else { e.to_string() })?;
     let scope = Scope::parse(&role).ok_or_else(|| "unknown account scope".to_string())?;
     Ok((scope, crate::auth::parse_roles(roles)))
 }
@@ -262,6 +263,17 @@ fn actor(db: &Connection, name: &str, scope: Scope) -> Actor {
     Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.to_string(), scope, roles: roles_of(db, name), all_data: scope == Scope::Owner }
 }
 
+fn account_tables(db: &Connection) -> Result<std::collections::HashSet<String>, String> {
+    let catalog = if db.is_postgres() {
+        "SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema()"
+    } else {
+        "SELECT name FROM sqlite_master WHERE type='table'"
+    };
+    db.prepare(catalog).and_then(|mut q| {
+        q.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<std::collections::HashSet<_>, _>>()
+    }).map_err(|e| e.to_string())
+}
+
 // CLI databases can contain just the account tables. Inspect the catalog once
 // so a missing optional table is harmless and a failed deletion is fatal.
 fn clear_name(db: &Connection, name: &str, removing: bool) -> Result<(), String> {
@@ -271,14 +283,7 @@ fn clear_name(db: &Connection, name: &str, removing: bool) -> Result<(), String>
         return Err(format!("a user named `{name}` already exists"));
     }
     forget_downloads(db, name)?;
-    let catalog = if db.is_postgres() {
-        "SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema()"
-    } else {
-        "SELECT name FROM sqlite_master WHERE type='table'"
-    };
-    let tables = db.prepare(catalog).and_then(|mut q| {
-        q.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<std::collections::HashSet<_>, _>>()
-    }).map_err(|e| e.to_string())?;
+    let tables = account_tables(db)?;
     for (table, column) in [
         ("_push_outbox", "notification_id IN (SELECT id FROM _notifications WHERE \"user\"=?1)"),
         ("_push_outbox", "subscription_id IN (SELECT id FROM _push_subscriptions WHERE \"user\"=?1)"),
@@ -289,7 +294,7 @@ fn clear_name(db: &Connection, name: &str, removing: bool) -> Result<(), String>
         ("_push_subscriptions", "\"user\"=?1"),
         ("_notifications", "\"user\"=?1"),
         ("_preview_links", "created_by=?1"),
-        ("_upload_links", "uploaded_by=?1"),
+        ("_upload_links", "account=?1 AND used_at IS NULL"),
         ("_merge_tokens", "actor=?1"),
         ("_suspension_links", "account=?1"),
         ("_suspended_users", "name=?1"),
@@ -580,7 +585,8 @@ pub fn normalize_setup_code(code: &str) -> String {
 }
 
 fn trim_secret(code: &str) -> &str {
-    code.trim().trim_start_matches(['\u{feff}', '\u{ef}', '\u{bb}', '\u{bf}']).trim()}
+    code.trim().trim_start_matches(['\u{feff}', '\u{ef}', '\u{bb}', '\u{bf}']).trim()
+}
 
 #[cfg(test)]
 mod setup_code_tests {

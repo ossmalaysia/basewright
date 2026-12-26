@@ -124,7 +124,8 @@ fn trusted_site_returns_to_the_exact_consent_request() {
     assert!(html.contains("Continue with Site &quot;&lt;x&gt;&amp;"));
     assert!(!html.contains("<x>"));
     assert!(html.contains("<details><summary") && html.contains("Use a password"));
-    assert!(html.contains("a=1&amp;b=%22%3Cx%3E%22&amp;next="), "{html}");
+    assert!(!html.contains("https://example.com/open"));
+    assert!(html.contains("/auth/start?next="), "{html}");
     let next = html.split_once("next=").unwrap().1.split('"').next().unwrap();
     let target = format!("/oauth/authorize?{query}");
     assert_eq!(next, enc(&target));
@@ -140,8 +141,8 @@ fn trusted_site_returns_to_the_exact_consent_request() {
     assert_eq!(get(&mut s, &[("Cookie", &cookie)]), signed);
     let refusal = send(&mut s, "GET", "/auth/link", "t=bad", "", &[]);
     let page = String::from_utf8(refusal.body).unwrap();
-    assert!(page.contains("Back to Site &quot;&lt;x&gt;&amp;") && !page.contains("<script"));
-    assert!(page.contains("prefers-color-scheme:dark") && page.contains("a=1&amp;b="));
+    assert!(page.contains("Try again") && !page.contains("<script"));
+    assert!(page.contains("prefers-color-scheme:dark") && page.contains("href=\"/auth/start\""));
 }
 
 #[test]

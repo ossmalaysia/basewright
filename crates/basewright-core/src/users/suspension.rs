@@ -137,6 +137,10 @@ pub(crate) fn on_write(db: &Connection, ent: &str, id: &str, contract: &Value, a
 // again before reactivation to discard any in-flight grant or session.
 pub(super) fn revoke(db: &Connection, name: &str) -> Result<(), ApiErr> {
     super::forget_downloads(db, name).map_err(|e| (500, "download_cleanup_failed", e, None))?;
+    if super::account_tables(db).map_err(|e| (500, "upload_cleanup_failed", e, None))?.contains("_upload_links") {
+        db.execute("DELETE FROM _upload_links WHERE account=?1 AND used_at IS NULL",
+            params![name]).map_err(dberr)?;
+    }
     for sql in [
         "DELETE FROM _sessions WHERE \"user\" = ?1",
         "DELETE FROM _oauth_tokens WHERE actor = ?1",

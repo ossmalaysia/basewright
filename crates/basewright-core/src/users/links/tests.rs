@@ -1,9 +1,18 @@
-use super::*;
+use super::{allow, end, enter, linked, mark_removed, removed, retry, state, subject, Settings};
+use crate::http::{Request, Response, Server};
+use crate::params;
+use crate::push::{b64url, b64url_decode};
+use crate::users::{
+    actor_for, create, create_bot, epoch, exists, has_password, hex, list, random_hex, remove, remove_by, role_of,
+    session, session_hash, set_password, set_role, start_session, suspension, verify, Login, Throttle, COOKIE,
+};
 use crate::{
-    auth,
-    db::{test_sqlite::Sqlite, Backend, Dialect, Param, Row},
+    auth::{self, Scope},
+    db::{test_sqlite::Sqlite, Backend, Db as Connection, DbErr, Dialect, Param, Row},
     oauth,
 };
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -52,10 +61,12 @@ fn token(v: &Value) -> String {
     sign(&b64url(v.to_string().as_bytes()), KEY)
 }
 
+const BROWSER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
 fn claims(name: &str, role: &str) -> Value {
     let now = epoch();
     json!({"aud":ORIGIN,"act":"enter","sub":format!("person-{name}"),"name":name,"role":role,
-        "iat":now,"exp":now+45,"jti":random_hex(16).unwrap()})
+        "state":state(BROWSER),"iat":now,"exp":now+45,"jti":random_hex(16).unwrap()})
 }
 
 fn ending(name: &str, at: i64) -> Value {
@@ -63,6 +74,11 @@ fn ending(name: &str, at: i64) -> Value {
 }
 
 fn send(s: &mut Server, t: &str, end: bool, cookie: &str) -> Response {
+    let cookie = format!("__Host-basewright-link={BROWSER}; {cookie}");
+    request_link(s, t, end, &cookie)
+}
+
+fn request_link(s: &mut Server, t: &str, end: bool, cookie: &str) -> Response {
     let mut req = Request {
         method: "GET".into(),
         path: "/auth/link".into(),
@@ -91,6 +107,107 @@ fn send(s: &mut Server, t: &str, end: bool, cookie: &str) -> Response {
 
 fn open(s: &mut Server, name: &str, role: &str) -> u16 {
     send(s, &token(&claims(name, role)), false, "").status
+}
+
+#[test]
+fn cleanup_handles_missing_and_older_upload_tables() {
+    let s = fresh();
+    let db = &s.app.db;
+    db.execute("DROP TABLE _upload_links", []).unwrap();
+    suspension::revoke(db, "member").unwrap();
+    super::super::ensure(db).unwrap();
+    db.execute_batch("CREATE TABLE _upload_links(hash TEXT, uploaded_by TEXT, name TEXT, mime TEXT, expires BIGINT, used_at TEXT)").unwrap();
+    db.execute("INSERT INTO _upload_links VALUES (?1,'member','file','text/plain',?2,NULL)",
+        params![hex(&Sha256::digest(b"old")),epoch()+600]).unwrap();
+    super::super::ensure(db).unwrap();
+    assert_eq!(db.query_row("SELECT account FROM _upload_links", [], |r| r.get::<_, Option<String>>(0)).unwrap(), None);
+    assert_eq!(crate::uploadlink::take(&s.app, "old", "text/plain", b"hello").unwrap_err().0, 404);
+}
+
+#[test]
+fn upload_links_follow_the_account() {
+    use crate::uploadlink::{create, set_base, take};
+
+    #[derive(Default)]
+    struct Store(Cell<usize>);
+    impl crate::files::FileStore for Store {
+        fn put(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+        fn get(&self, _: &str) -> Result<Option<Vec<u8>>, String> { Ok(None) }
+        fn delete(&self, _: &str) -> Result<(), String> { Ok(()) }
+    }
+
+    let mut s = fresh();
+    let store = Rc::new(Store::default());
+    s.app.files = Some(store.clone());
+    set_base(ORIGIN);
+    assert_eq!(open(&mut s, "admin", "owner"), 303);
+    assert_eq!(open(&mut s, "member", "use"), 303);
+    let app = &s.app;
+    let db = &app.db;
+    let admin = actor_for(db, "admin").unwrap();
+    let member = actor_for(db, "member").unwrap();
+    let key = auth::create(db, "member", Scope::Owner, &[]).unwrap();
+    let personal = auth::create_for(db, "personal", Scope::Use, &[], Some("member")).unwrap();
+    let link = |actor: &crate::auth::Actor| {
+        let v = create(app, actor, &json!({"name":"a.txt"})).unwrap();
+        v["url"].as_str().unwrap().rsplit('/').next().unwrap().to_string()
+    };
+    let put = |t: &str| take(app, t, "text/plain", b"hello");
+    let unknown = put("unknown").unwrap_err();
+    assert_eq!(unknown.0, 404);
+    let other = link(&admin);
+    let standalone = link(&auth::authenticate(db, Some(&key)).unwrap());
+    let used = link(&member);
+    put(&used).unwrap();
+    let links = || {
+        db.execute("INSERT INTO _oauth_tokens(hash,actor,kind,scope,expires) VALUES ('test','member','access','use',?1)", params![epoch()+60]).unwrap();
+        let assistant = oauth::lookup_hash(db, "test").unwrap();
+        [link(&member), link(&assistant), link(&auth::authenticate(db, Some(&personal)).unwrap())]
+    };
+    let refused = |tokens: &[String]| {
+        for t in tokens {
+            assert_eq!(put(t).unwrap_err(), unknown);
+        }
+    };
+    let open = links();
+    let at = epoch();
+    // Stop end between its durable write and cleanup.
+    db.execute("UPDATE _link_state SET closed=1 WHERE subject=(SELECT link_subject FROM _users WHERE name='member')", []).unwrap();
+    refused(&open);
+    let unused = || db.query_row("SELECT COUNT(*) FROM _upload_links WHERE account='member' AND used_at IS NULL", [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(unused(), 3);
+    end(db, &ending("member", at)).unwrap_or_else(|_| panic!("end failed"));
+    assert_eq!(unused(), 0);
+    refused(&open);
+    put(&standalone).unwrap();
+    put(&other).unwrap();
+    let mut v = claims("member", "use");
+    v["iat"] = json!(at + 1);
+    enter(db, &v, false, [None, None]).unwrap_or_else(|_| panic!("enter failed"));
+    refused(&open);
+    assert_eq!(put(&used).unwrap_err().0, 409);
+
+    let suspended = links();
+    db.execute("INSERT INTO _suspended_users VALUES ('member')", []).unwrap();
+    refused(&suspended);
+    assert_eq!(unused(), 3);
+    suspension::revoke(db, "member").unwrap();
+    assert_eq!(unused(), 0);
+    suspension::reactivate(db, &admin, "member").unwrap();
+    refused(&suspended);
+
+    let removed = links();
+    mark_removed(db, "member", "admin").unwrap();
+    refused(&removed);
+    assert_eq!(unused(), 3);
+    remove(db, "member").unwrap();
+    refused(&removed);
+    super::super::create(db, "member", "another long password", Scope::Use).unwrap();
+    refused(&removed);
+    assert_eq!(store.0.get(), 3);
 }
 
 #[test]
@@ -162,7 +279,7 @@ fn settings_and_contracts() {
     };
     let r = s.handle(&state);
     let info: Value = serde_json::from_slice(&r.body).unwrap();
-    assert_eq!(info["link"], json!({"title":"example.com","url":"https://example.com/open"}));
+    assert_eq!(info["link"], json!({"title":"example.com"}));
     for (home, valid) in [
         ("https://example.com/apps?x=1&tag=2", true),
         ("http://127.0.0.1/apps", true),
@@ -180,6 +297,7 @@ fn settings_and_contracts() {
             }.to_owned())
         }).unwrap();
         let state_json: Value = serde_json::from_slice(&s.handle(&state).body).unwrap();
+        assert!(state_json["link"].get("url").is_none());
         assert_eq!(state_json["link"]["title"], "example.com");
         assert_eq!(state_json["link"]["home"].as_str(), valid.then_some(home));
     }
@@ -219,6 +337,10 @@ fn validation_and_replay() {
         bad[k] = value;
         invalid.push(token(&bad));
     }
+    let mut expired = v.clone();
+    expired["iat"] = json!(now - 60);
+    expired["exp"] = json!(now - 11);
+    invalid.push(token(&expired));
     for k in v.as_object().unwrap().keys() {
         let mut bad = v.clone();
         bad.as_object_mut().unwrap().remove(k);
@@ -234,6 +356,7 @@ fn validation_and_replay() {
         "/a b",
         "/x\\y",
         "/é",
+        "/auth/start?x",
         "/auth/link?x",
         "/auth/link",
         "",
@@ -250,9 +373,9 @@ fn validation_and_replay() {
     }
     assert_eq!(send(&mut s, &t, true, "").status, 403);
     assert_eq!(send(&mut s, &token(&ending("a", now)), false, "").status, 403);
-    assert!(settings().verify(&t, "enter", now - 10).is_some());
-    assert!(settings().verify(&t, "enter", now + 55).is_some());
-    assert!(settings().verify(&t, "enter", now + 56).is_none());
+    assert!(settings().verify(&t, "enter", now - 10, &mut String::new()).is_some());
+    assert!(settings().verify(&t, "enter", now + 55, &mut String::new()).is_some());
+    assert!(settings().verify(&t, "enter", now + 56, &mut String::new()).is_none());
     assert_eq!(send(&mut s, &t, false, "").status, 303);
     assert_eq!(send(&mut s, &t, false, "").status, 403);
 }
@@ -278,26 +401,31 @@ fn accounts_roles_removals_and_sessions() {
     s.app.db.execute("INSERT INTO _suspended_users(name) VALUES ('b')", []).unwrap();
     assert_eq!(open(&mut s, "b", "owner"), 403);
     s.app.db.execute("DELETE FROM _suspended_users", []).unwrap();
-    let session = start_session(&s.app.db, "a").unwrap();
+    check_owner_promotion_and_removal(&mut s);
+}
+
+fn check_owner_promotion_and_removal(s: &mut Server) {
+    let previous = start_session(&s.app.db, "a").unwrap();
     let mut v = claims("b", "owner");
     v["next"] = json!("/x?q=1#part");
-    let r = send(&mut s, &token(&v), false, &format!("{COOKIE}={session}"));
+    let r = send(s, &token(&v), false, &format!("{COOKIE}={previous}"));
     assert_eq!(r.status, 303);
     assert!(r.headers.iter().any(|(k, v)| k == "Location" && v == "/x?q=1#part"));
-    assert!(super::session(&s.app.db, &session).is_none());
+    assert!(session(&s.app.db, &previous).is_none());
     assert_eq!(role_of(&s.app.db, "b"), Some(Scope::Owner));
     remove_by(&s.app.db, "b", "a").unwrap();
     for role in ["use", "build"] {
-        let r = send(&mut s, &token(&claims("b", role)), false, "");
+        let r = send(s, &token(&claims("b", role)), false, "");
         assert!(String::from_utf8_lossy(&r.body).contains("Your access was removed"));
+        assert!(String::from_utf8_lossy(&r.body).contains("Try again"));
         assert!(!exists(&s.app.db, "b"));
     }
     let rows = removed(&s.app.db).unwrap();
     allow(&s.app.db, rows["items"][0]["id"].as_str().unwrap()).unwrap();
-    assert_eq!(open(&mut s, "b", "build"), 303);
+    assert_eq!(open(s, "b", "build"), 303);
     assert_eq!(role_of(&s.app.db, "b"), Some(Scope::Build));
     remove(&s.app.db, "b").unwrap();
-    assert_eq!(open(&mut s, "b", "owner"), 303);
+    assert_eq!(open(s, "b", "owner"), 303);
     assert_eq!(removed(&s.app.db).unwrap()["items"], json!([]));
 }
 
@@ -314,6 +442,10 @@ fn end_is_a_clock_barrier_and_revokes_access() {
         v["iat"] = json!(now + delta);
         assert_eq!(send(&mut s, &token(&v), false, "").status, if delta > 0 { 303 } else { 403 });
     }
+    check_credentials_after_end_and_reentry(&mut s);
+}
+
+fn check_credentials_after_end_and_reentry(s: &mut Server) {
     let db = &s.app.db;
     let key = auth::create_for(db, "personal", Scope::Use, &[], Some("a")).unwrap();
     let service = auth::create_for(db, "cli", Scope::Use, &[], None).unwrap();
@@ -324,14 +456,14 @@ fn end_is_a_clock_barrier_and_revokes_access() {
     let browser = start_session(db, "a").unwrap();
     let earlier = token(&claims("a", "owner"));
     let at = epoch() + 1;
-    assert_eq!(send(&mut s, &token(&ending("a", at)), true, "").status, 200);
-    assert_eq!(send(&mut s, &earlier, false, "").status, 403);
+    assert_eq!(send(s, &token(&ending("a", at)), true, "").status, 200);
+    assert_eq!(send(s, &earlier, false, "").status, 403);
     assert!(auth::authenticate(&s.app.db, Some(&key)).is_err());
     assert!(auth::authenticate(&s.app.db, Some(&service)).is_ok());
     assert!(matches!(verify(&s.app.db, &mut s.app.throttle, "a", "correct horse battery", None), Login::Wrong));
     let mut v = claims("a", "use");
     v["iat"] = json!(at + 1);
-    assert_eq!(send(&mut s, &token(&v), false, "").status, 303);
+    assert_eq!(send(s, &token(&v), false, "").status, 303);
     assert!(matches!(verify(&s.app.db, &mut s.app.throttle, "a", "correct horse battery", None), Login::Ok(_)));
     assert!(auth::authenticate(&s.app.db, Some(&key)).is_ok());
     assert!(session(&s.app.db, &browser).is_none() && session(&s.app.db, &old).is_none());
@@ -401,69 +533,78 @@ impl Backend for Fault {
 fn interrupted_writes_and_name_reuse() {
     for transactions in [false, true] {
         for action in ["enter", "end", "remove"] {
-            let mut finished = false;
-            for nth in 1..60 {
-                let remaining = Rc::new(Cell::new(0));
-                let mut s = server(Connection::new(Box::new(Fault {
-                    race: None,
-                    sqlite: Sqlite(rusqlite::Connection::open_in_memory().unwrap()),
-                    transactions,
-                    remaining: remaining.clone(),
-                })));
-                assert_eq!(open(&mut s, "admin", "owner"), 303);
-                let mut old = String::new();
-                if action != "enter" {
-                    assert_eq!(open(&mut s, "member", "use"), 303);
-                    old = start_session(&s.app.db, "member").unwrap();
-                }
-                let t = if action == "end" {
-                    token(&ending("member", epoch() - 1))
-                } else {
-                    token(&claims("member", "use"))
-                };
-                remaining.set(nth);
-                let success = if action == "remove" {
-                    remove(&s.app.db, "member").is_ok()
-                } else {
-                    let r = send(&mut s, &t, action == "end", "");
-                    if action == "end" {
-                        assert!(matches!(r.status, 200 | 500));
-                    }
-                    r.status == if action == "end" { 200 } else { 303 }
-                };
-                let missed = remaining.replace(0) > 0;
-                if missed {
-                    assert!(success);
-                    finished = true;
-                    break;
-                }
-                assert!(!success, "{action} write {nth}");
-                let db = &s.app.db;
-                if exists(db, "member") {
-                    assert_eq!(linked(db, &subject(&claims("member", "use"))).unwrap().as_deref(), Some("member"));
-                }
-                if action == "remove" {
-                    remove(db, "member").unwrap();
-                    create_bot(db, "member").unwrap();
-                    assert!(session(db, &old).is_none());
-                    continue;
-                }
-                if nth > 1 {
-                    assert_eq!(send(&mut s, &t, action == "end", "").status, 403);
-                }
-                if action == "end" {
-                    if nth >= 3 {
-                        assert!(session(&s.app.db, &old).is_none());
-                    }
-                    assert_eq!(send(&mut s, &token(&ending("member", epoch() - 1)), true, "").status, 200);
-                    assert!(session(&s.app.db, &old).is_none());
-                }
-                assert_eq!(open(&mut s, "member", "use"), 303);
-                assert!(session(&s.app.db, &old).is_none());
-            }
-            assert!(finished);
+            check_interrupted_writes(transactions, action);
         }
     }
+}
+
+fn check_interrupted_writes(transactions: bool, action: &str) {
+    let mut finished = false;
+    for nth in 1..60 {
+        let remaining = Rc::new(Cell::new(0));
+        let mut s = server(Connection::new(Box::new(Fault {
+            race: None,
+            sqlite: Sqlite(rusqlite::Connection::open_in_memory().unwrap()),
+            transactions,
+            remaining: remaining.clone(),
+        })));
+        assert_eq!(open(&mut s, "admin", "owner"), 303);
+        let mut old = String::new();
+        if action != "enter" {
+            assert_eq!(open(&mut s, "member", "use"), 303);
+            old = start_session(&s.app.db, "member").unwrap();
+        }
+        let t = if action == "end" {
+            token(&ending("member", epoch() - 1))
+        } else {
+            token(&claims("member", "use"))
+        };
+        remaining.set(nth);
+        let success = if action == "remove" {
+            remove(&s.app.db, "member").is_ok()
+        } else {
+            let r = send(&mut s, &t, action == "end", "");
+            if r.status != 200 && r.status != 303 {
+                assert_eq!(r.status, 500);
+                assert!(String::from_utf8_lossy(&r.body).contains("Something went wrong. Try again."));
+            }
+            r.status == if action == "end" { 200 } else { 303 }
+        };
+        let missed = remaining.replace(0) > 0;
+        if missed {
+            assert!(success);
+            finished = true;
+            break;
+        }
+        assert!(!success, "{action} write {nth}");
+        check_recovery_and_name_reuse(&mut s, action, nth, &t, &old);
+    }
+    assert!(finished);
+}
+
+fn check_recovery_and_name_reuse(s: &mut Server, action: &str, nth: usize, t: &str, old: &str) {
+    let db = &s.app.db;
+    if exists(db, "member") {
+        assert_eq!(linked(db, &subject(&claims("member", "use"))).unwrap().as_deref(), Some("member"));
+    }
+    if action == "remove" {
+        remove(db, "member").unwrap();
+        create_bot(db, "member").unwrap();
+        assert!(session(db, old).is_none());
+        return;
+    }
+    if nth > 1 {
+        assert_eq!(send(s, t, action == "end", "").status, 403);
+    }
+    if action == "end" {
+        if nth >= 3 {
+            assert!(session(&s.app.db, old).is_none());
+        }
+        assert_eq!(send(s, &token(&ending("member", epoch() - 1)), true, "").status, 200);
+        assert!(session(&s.app.db, old).is_none());
+    }
+    assert_eq!(open(s, "member", "use"), 303);
+    assert!(session(&s.app.db, old).is_none());
 }
 
 #[test]
@@ -501,7 +642,9 @@ fn two_connections_race_on_one_ticket_and_on_first_claim() {
 fn worked_example() {
     let doc = include_str!("../../../../../docs/sign-in-links.md");
     let t = doc.lines().find(|line| line.starts_with("eyJ")).unwrap();
-    let v = settings().verify(t, "enter", 1700000000).unwrap();
+    let v = settings().verify(t, "enter", 1700000000, &mut String::new()).unwrap();
+    assert_eq!(v["state"], state(BROWSER));
+    assert!(doc.contains(BROWSER));
     assert_eq!(v["name"], "lee+work");
     assert_eq!(v["next"], "/tasks?mine=1#today");
     assert!(doc.contains(KEY));
@@ -521,7 +664,7 @@ fn old_private_rows_are_not_inherited_by_any_account_kind() {
             INSERT INTO _oauth_tokens(hash,actor) VALUES ('grant','reused');
             INSERT INTO _preview_links VALUES ('preview','Task','1','reused',123);
             INSERT INTO _merge_tokens VALUES ('merge','reused','','Task','1','2','digest',123);
-            INSERT INTO _upload_links(hash,uploaded_by,name,mime,created_at,expires) VALUES ('upload','reused','a','text/plain','then',123);
+            INSERT INTO _upload_links(hash,uploaded_by,name,mime,created_at,expires,account) VALUES ('upload','key','a','text/plain','then',123,'reused');
             INSERT INTO _push_subscriptions(id,"user",endpoint,p256dh,auth,created_at) VALUES ('sub','reused','https://example.com','pk','auth','then');
             INSERT INTO _notifications(id,"user",title,created_at) VALUES ('notice','reused','mine','then');
             INSERT INTO _push_outbox(id,notification_id,subscription_id,due_at,status) VALUES ('push','notice','sub',0,'queued');
@@ -692,12 +835,17 @@ fn sign_in_by_link_returns_to_the_original_consent_request() {
         peer_ip: None,
     };
     let page = String::from_utf8(s.handle(&req).body).unwrap();
-    let href = page.split_once("href=\"https://example.com/open?").unwrap().1.split('"').next().unwrap();
+    let href = page.split_once("href=\"/auth/start?").unwrap().1.split('"').next().unwrap();
     let next = oauth::parse_form(&href.replace("&amp;", "&"))["next"].clone();
     assert_eq!(next, format!("/oauth/authorize?{query}"));
+    let opening = start(&mut s, "", &next);
+    let url = url::Url::parse(header(&opening, "Location")).unwrap();
+    let fields = oauth::parse_form(url.query().unwrap());
     let mut v = claims("lee+work", "owner");
-    v["next"] = json!(next);
-    let r = send(&mut s, &token(&v), false, "");
+    v["next"] = json!(fields["next"]);
+    v["state"] = json!(fields["state"]);
+    let browser = header(&opening, "Set-Cookie").split(';').next().unwrap();
+    let r = request_link(&mut s, &token(&v), false, browser);
     assert_eq!(r.status, 303);
     let dest = &r.headers.iter().find(|(k, _)| k == "Location").unwrap().1;
     assert_eq!(dest, &next);
@@ -708,4 +856,149 @@ fn sign_in_by_link_returns_to_the_original_consent_request() {
     let html = String::from_utf8(consent.body).unwrap();
     assert!(html.contains("lee+work") && !html.contains("Continue with"));
     assert!(html.contains("value=\"a+b&amp;c\"") && html.contains(&"z".repeat(43)));
+}
+
+fn start(s: &mut Server, cookie: &str, next: &str) -> Response {
+    let req = Request {
+        method: "GET".into(),
+        path: "/auth/start".into(),
+        query: format!("next={}", oauth::pct_encode(next)),
+        body: vec![],
+        headers: vec![("Cookie".into(), cookie.into())],
+        peer_loopback: false,
+        peer_ip: None,
+    };
+    s.handle(&req)
+}
+
+fn header<'a>(r: &'a Response, key: &str) -> &'a str {
+    &r.headers.iter().find(|(k, _)| k == key).unwrap().1
+}
+
+#[test]
+fn start_renews_the_browser_cookie_and_replaces_reserved_parameters() {
+    let mut s = fresh();
+    s.links = None;
+    assert_eq!(start(&mut s, "", "/").status, 404);
+    let mut config = settings();
+    config.url = url::Url::parse("https://example.com/open?tag=1&next=old&tag=2&st%61te=x&next=y#open").unwrap();
+    s.links = Some(config);
+    let next = "/tasks?mine=1&sort=a%2Bb#today";
+    let before = s.app.db.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0)).unwrap();
+    let first = start(&mut s, "basewright-link=bad", next);
+    assert_eq!(s.app.db.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0)).unwrap(), before);
+    assert_eq!(first.status, 303);
+    assert_eq!(header(&first, "Cache-Control"), "no-store");
+    assert_eq!(header(&first, "Referrer-Policy"), "no-referrer");
+    let set = header(&first, "Set-Cookie");
+    for attr in ["__Host-basewright-link=", "HttpOnly", "Secure", "SameSite=Lax", "Max-Age=3600", "Path=/"] {
+        assert!(set.contains(attr));
+    }
+    assert!(!set.contains("Domain"));
+    let cookie = set.split(';').next().unwrap();
+    let value = cookie.split_once('=').unwrap().1;
+    assert_eq!(value.len(), 64);
+    let location = url::Url::parse(header(&first, "Location")).unwrap();
+    assert!(!location.as_str().contains(value));
+    assert_eq!(location.fragment(), Some("open"));
+    assert_eq!(location.query_pairs().into_owned().collect::<Vec<_>>(),
+        [("tag".into(),"1".into()),("tag".into(),"2".into()),("next".into(),next.into()),("state".into(),state(value))]);
+    for bad in ["//elsewhere", "https://example.com", "/\\evil", "/auth/link?t=x", "/a/../auth/start"] {
+        let r = start(&mut s, cookie, bad);
+        assert_eq!(header(&r, "Set-Cookie"), set);
+        assert_eq!(oauth::parse_form(url::Url::parse(header(&r, "Location")).unwrap().query().unwrap())["next"], "/");
+    }
+    for bad in [format!("{cookie}; {cookie}"), format!("{cookie}0"), format!("basewright-link={value}")] {
+        assert_ne!(header(&start(&mut s, &bad, "/"), "Set-Cookie"), set);
+    }
+    s.links.as_mut().unwrap().origin = "http://localhost:8080".into();
+    let local = start(&mut s, "", "/");
+    assert!(header(&local, "Set-Cookie").starts_with("basewright-link="));
+    assert!(!header(&local, "Set-Cookie").contains("Secure"));
+}
+
+#[test]
+fn only_the_starting_browser_can_spend_an_entry() {
+    let mut s = fresh();
+    let first = start(&mut s, "", "/a");
+    let cookie = header(&first, "Set-Cookie").split(';').next().unwrap();
+    let second = start(&mut s, cookie, "/b");
+    assert_eq!(header(&first, "Set-Cookie"), header(&second, "Set-Cookie"));
+    let other = start(&mut s, "", "/");
+    let wrong = header(&other, "Set-Cookie").split(';').next().unwrap();
+    for tab in [&first, &second] {
+        let url = url::Url::parse(header(tab, "Location")).unwrap();
+        let query = oauth::parse_form(url.query().unwrap());
+        let mut v = claims("admin", "owner");
+        v["next"] = json!(query["next"]);
+        v["state"] = json!(query["state"]);
+        let t = token(&v);
+        for bad in ["", wrong, &format!("{cookie}; {cookie}"), &format!("basewright-link={BROWSER}")] {
+            let r = request_link(&mut s, &t, false, bad);
+            assert_eq!(r.status, 403);
+            assert!(String::from_utf8_lossy(&r.body).contains(&retry(&query["next"])));
+        }
+        for bad in [Value::Null, json!(1), json!("wrong")] {
+            let mut altered = v.clone();
+            if bad.is_null() {
+                altered.as_object_mut().unwrap().remove("state");
+            } else {
+                altered["state"] = bad;
+            }
+            assert_eq!(request_link(&mut s, &token(&altered), false, cookie).status, 403);
+        }
+        let r = request_link(&mut s, &t, false, cookie);
+        assert_eq!(r.status, 303);
+        assert_eq!(header(&r, "Location"), query["next"]);
+        assert_eq!(request_link(&mut s, &t, false, cookie).status, 403);
+    }
+    let mut v = ending("admin", epoch());
+    v["state"] = json!({"ignored":true});
+    assert_eq!(request_link(&mut s, &token(&v), true, "").status, 200);
+}
+
+#[test]
+fn a_taken_name_is_only_shown_once_to_the_right_browser() {
+    let mut s = fresh();
+    assert_eq!(open(&mut s, "admin", "owner"), 303);
+    let mut v = claims("admin", "use");
+    v["sub"] = json!("other");
+    v["next"] = json!("/tasks?x=1#today");
+    let t = token(&v);
+    let bad = sign(t.split_once('.').unwrap().0,"wrong");
+    let page = |r: Response| {
+        assert_eq!(r.status, 403);
+        String::from_utf8(r.body).unwrap()
+    };
+    assert!(page(send(&mut s, &bad, false, "")).contains("href=\"/auth/start\""));
+    let refused = page(request_link(&mut s, &t, false, ""));
+    assert!(refused.contains("Try again") && refused.contains(&retry("/tasks?x=1#today")));
+    assert!(!refused.contains("named admin"));
+    assert!(page(send(&mut s, &t, false, "")).contains("This app already has an account named admin. Ask an admin of this app to remove it, then try again."));
+    assert!(!page(send(&mut s, &t, false, "")).contains("named admin"));
+}
+
+#[test]
+fn storage_errors_are_logged_once_and_kept_out_of_both_answers() {
+    thread_local! {
+        static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut s = fresh();
+    s.app.db.execute("DROP TABLE _link_used", []).unwrap();
+    crate::set_logger(|message| LOG.with(|lines| lines.borrow_mut().push(message.into())));
+    for v in [claims("private-person", "owner"), ending("private-person", epoch())] {
+        let r = send(&mut s, &token(&v), v["act"] == "end", "");
+        assert_eq!(r.status, 500);
+        let body = String::from_utf8(r.body).unwrap();
+        assert!(body.contains("Something went wrong. Try again.") && !body.contains("_link_used"));
+        LOG.with(|lines| {
+            let lines = lines.take();
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].contains("_link_used"));
+            for secret in [KEY, BROWSER, "private-person", &state(BROWSER), &token(&v)] {
+                assert!(!lines[0].contains(secret));
+            }
+        });
+    }
+    crate::set_logger(|message| eprintln!("basewright: {message}"));
 }

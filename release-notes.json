@@ -3,6 +3,8 @@
   "next": {
     "summary": "Catch contract mistakes before approval.",
     "changes": [
+      "You can let people sign in through a site you already trust. Once you set up [sign-in links](docs/sign-in-links.md), each link works once, in the browser that asked for it.",
+      "Suspending or removing someone, or ending their access from a trusted site, also cancels upload links they have not used yet.",
       "`basewright validate` and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.",
       "The warehouse template shows the last movement again. It used to be blank every time."
     ]

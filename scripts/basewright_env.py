@@ -25,24 +25,41 @@ def check_links(raw, check, origin, key):
     import json
     import secrets
     import time
+    from urllib.parse import urlsplit, parse_qs
 
     def encode(data):
         return base64.urlsafe_b64encode(data).rstrip(b"=")
 
-    def issue(act, at):
-        claims = dict(act=act, aud=origin, sub="smoke-person", iat=at, exp=at + 60, jti=secrets.token_urlsafe(18))
+    def issue(act, at, state=None):
+        claims = {"act": act, "aud": origin, "sub": "smoke-person", "iat": at, "exp": at + 60, "jti": secrets.token_urlsafe(18)}
         if act == "enter":
-            claims.update(name="links+test", role="use", next="/?opened=1")
+            claims.update(name="links+test", role="use", next=query["next"][0], state=state)
         first = encode(json.dumps(claims).encode())
         mac = hmac.digest(key.encode(), b"basewright link v1." + first, "sha256")
         return (first + b"." + encode(mac)).decode()
 
+    status, _, body = raw("GET", "/api/v1/auth/state")
+    check("sign-in settings omit the trusted address", status == 200 and "url" not in json.loads(body)["link"])
+    status, headers, _ = raw("GET", "/auth/start?next=%2F%3Fopened%3D1")
+    check("start redirects to the trusted site", status == 303)
+    query = parse_qs(urlsplit(headers["location"]).query)
+    browser = headers["set-cookie"].split(";")[0]
+    expected = encode(hashlib.sha256(b"basewright link state v1." + browser.split("=")[1].encode()).digest()).decode()
+    check("start binds state to the browser", query["state"] == [expected] and query["next"] == ["/?opened=1"])
+    _, renewed, _ = raw("GET", "/auth/start?next=%2F%2Felsewhere", headers={"Cookie": browser})
+    second = parse_qs(urlsplit(renewed["location"]).query)
+    check("another tab keeps state and refuses an external destination", second["state"] == [expected] and second["next"] == ["/"])
+    _, other, _ = raw("GET", "/auth/start")
     at = int(time.time())
-    url = "/auth/link?t=" + issue("enter", at)
-    status, headers, _ = raw("GET", url)
+    url = "/auth/link?t=" + issue("enter", at, query["state"][0])
+    changed = "/auth/link?t=" + issue("enter", at, "wrong")
+    check("a signed link with changed state is refused", raw("GET", changed, headers={"Cookie": browser})[0] == 403)
+    check("enter needs a cookie", raw("GET", url)[0] == 403)
+    check("another browser cannot use the link", raw("GET", url, headers={"Cookie": other["set-cookie"].split(";")[0]})[0] == 403)
+    status, headers, _ = raw("GET", url, headers={"Cookie": browser})
     check("enter from the trusted site", status == 303 and headers.get("location") == "/?opened=1")
     cookie = headers["set-cookie"].split(";")[0]
-    check("link is single use", raw("GET", url)[0] == 403)
+    check("link is single use", raw("GET", url, headers={"Cookie": browser})[0] == 403)
     check("link session works", raw("GET", "/api/v1/whoami", headers={"Cookie": cookie})[0] == 200)
     status, _, body = raw("POST", "/api/v1/auth/link/end", json.dumps({"t": issue("end", at)}), {"Content-Type": "application/json"})
     check("trusted site ends access", status == 200 and json.loads(body) == {"ended": True})
