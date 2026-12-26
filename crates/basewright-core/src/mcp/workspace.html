@@ -52,6 +52,7 @@ td { border-top:1px solid var(--rule); max-width:245px; text-overflow:ellipsis; 
 td button { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .num { font-variant-numeric:tabular-nums; text-align:right }
 .open { cursor:pointer }
+.tile { padding-inline:13px }
 .row { padding:13px; border-bottom:1px solid var(--rule); display:flex; align-items:center; gap:14px }
 .row:last-child { border-bottom:none }
 .row small { display:block; margin-top:4px }
@@ -76,6 +77,7 @@ textarea { resize:vertical; min-height:70px }
 @media(max-width:490px) {
   main { padding:13px }
   h1 { font-size:19px }
+  .tile { padding-inline:12px }
   .row { padding:12px; gap:7px; flex-wrap:wrap }
   .row > .space { flex-basis:63% }
   .details { gap:13px; padding:12px }
@@ -535,12 +537,18 @@ function items() {
 function report() {
   const {name,data,args,meta} = screen;
   const area = el('div','scroller');
+  const next = screen;
+  async function charts() {
+    try {
+      if (canCall && name === 'run_view') await workspace().charts(next,area,()=>screen===next && area.isConnected);
+    } catch {}
+  }
   if (data.layout === 'dashboard') {
-    heading(data.label,'');
+    heading(data.label);
     for (const tile of data.tiles) {
-      area.append(el('h3','',tile.label));
+      area.append(el('h3','tile',tile.label));
       if (tile.error) {
-        area.append(el('p','note',tile.error.message));
+        area.append(el('p','tile note',tile.error.message));
         continue;
       }
       const result = tile.result;
@@ -550,11 +558,11 @@ function report() {
         const metrics = measures.map(m=>human(m.name)+' '+format(item[m.name],m,item));
         row(area,label || 'Total',metrics.join(' · '));
       }
-      if (!result.rows.length) area.append(el('p','note','Nothing to show.'));
+      if (!result.rows.length) area.append(el('p','tile note','Nothing to show.'));
     }
     view.append(area);
     footer('Dashboard');
-    return;
+    return charts();
   }
   if (Array.isArray(data.records)) {
     heading('Matching records',data.records.length);
@@ -569,8 +577,12 @@ function report() {
     const filters = Array.isArray(data.filters_applied)
       ? data.filters_applied.map(f=>[human(f.field),f.op,format(f.value)].join(' '))
       : Object.entries(data.filters_applied || {}).map(([k,v])=>human(k)+' = '+format(v));
-    const notes = [data.description,date,...filters].filter(Boolean).join(' · ');
-    if (notes) view.append(el('p','note',notes));
+    const notes = [date,...filters].filter(Boolean).join(' · ');
+    if (data.description || notes) {
+      const description = el('span','report-description',data.description || '');
+      if (data.description && notes) description.append(' · ');
+      view.append(el('p','note',description,notes));
+    }
     if (data.where) view.append(el('details','note',el('summary','','View condition'),el('code','',data.where)));
     for (const r of data.rows) {
       if (data.layout === 'calendar') {
@@ -595,12 +607,14 @@ function report() {
   if (!area.childElementCount) area.append(el('div','empty','No matching records'));
   view.append(area);
   footer(data.layout === 'calendar'?'Agenda':data.groups_total != null?data.rows.length+' of '+data.groups_total+' groups':'Records');
+  if (!Array.isArray(data.records) && ['number','bar','line','donut','pivot'].includes(data.layout)) charts();
 }
 function workspace() {
   return full ??= mountWorkspace(rpc,()=>hostCaps,unpack,hostContext);
 }
 function expand(next) { return workspace().open(next); }
 function render(next) {
+  full?.plain();
   screen = next;
   notice();
   view.replaceChildren();

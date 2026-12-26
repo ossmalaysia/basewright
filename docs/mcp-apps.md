@@ -47,7 +47,7 @@ kept the old tool list still opens a card for every read.
 | `search_records` | Matches across readable entities. |
 | `get_record` | Record details and eligible single-field edits. |
 | `my_pending_approvals` | Pending decisions and review with supported decision inputs. |
-| `run_view` | Summary table with group drill-down, dashboard tile results or a calendar agenda. Open the workspace for interactive charts in Summaries and individual dashboard pages. |
+| `run_view` | Interactive charts and dashboards with record drill-down, summary tables or a calendar agenda. Read-only hosts show a list. |
 | `summarize` | Group by dates or a linked field and calculate totals, averages, ranges and ratios. |
 
 `open_workspace` is a separate tool. It opens the shared Thin UI screens inside

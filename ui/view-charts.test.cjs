@@ -7,6 +7,19 @@ const helpers = section('// chart-helpers:start', '// chart-helpers:end');
 const pure = vm.createContext({URLSearchParams, uiText:(key,v)=>key.replace('{name}',v)});
 vm.runInContext(helpers,pure);
 
+test('answer drills use the tile view, typed groups, dates and exact filters',()=>{
+  const adapter=require('node:fs').readFileSync(__dirname+'/../crates/basewright-core/src/mcp/embedded.js','utf8');
+  const args=vm.runInNewContext('('+adapter.slice(adapter.indexOf('function viewArgs('),adapter.indexOf('// The host'))+')');
+  const p=pure.chartDrill({group_by:['paid','customer','month(date)','n'],date:{from:'2026-01-01',to:'2026-01-31'},
+    filters_applied:{owner:'a+b',open:false}},{paid:false,customer:null,'month(date)':'2026-01',n:0});
+  assert.deepEqual(JSON.parse(JSON.stringify(args('sales',p))),{
+    name:'sales',group:{paid:false,customer:null,'month(date)':'2026-01',n:0},
+    from:'2026-01-01',to:'2026-01-31',filters:{owner:'a+b',open:'false'}
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(args('sales',new URLSearchParams({'group.id':'"a"','period':'all'})))),
+    {name:'sales',group:{id:'a'},period:'all'});
+});
+
 test('record sheets request only readable currency fields',()=>{
   const fields={amount:{type:'money',currency:'code'},code:{type:'text'}};
   const requested=()=>pure.summaryRecordFields(['amount'],k=>fields[k]);

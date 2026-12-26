@@ -4281,11 +4281,12 @@ async function summariesPage(){
 }
 
 // Summaries load each card. A dashboard supplies the result and keeps the chart state.
-function summaryCards({livePage,active,params,colours,own,period}){
+function summaryCards({livePage,active,params,colours,own,period,onDrill}){
  const endpoint=(v,p)=>'/views/'+encodeURIComponent(v.name)+(p.size?'?'+p:'');
  const say=e=>ui.banner({tone:'danger',text:e.message});
  const drill=async(v,r,errors,bounds)=>{
   if(r._other||r._records===0)return;
+  if(onDrill)return onDrill(v,r,bounds);
   errors.replaceChildren();const p=bounds||params(v);
   if(!bounds)for(const g of v.group_by||[])p.set('group.'+g,JSON.stringify(r[g]??null));
   try{const data=await api('GET',endpoint(v,p));if(!active())return;
@@ -4335,7 +4336,7 @@ function summaryCards({livePage,active,params,colours,own,period}){
    snapshot=shownData;
    const header=actions=>{
     card.querySelector('.card-header').replaceChildren(card.querySelector('.card-title'),...actions);
-    if(typeof embedded!=='undefined'&&embedded)chat.report(livePage,v,chartReport(data),card);
+    if(typeof embedded!=='undefined'&&embedded&&livePage)chat.report(livePage,v,chartReport(data),card);
    };
    describe(data.date);
    const groups=data.group_by||[],measures=(data.measures||[]).filter(m=>!m.hidden),rows=data.rows||[],first=measures[0];

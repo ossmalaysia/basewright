@@ -502,6 +502,10 @@ mod tests {
         assert!(HTML.contains("data.layout === 'dashboard'"));
         assert!(HTML.contains("for (const tile of data.tiles)"));
         assert!(HTML.contains("tile.error.message"));
+        assert!(HTML.contains("heading(data.label);"));
+        assert!(HTML.contains("canCall && name === 'run_view'"));
+        assert!(HTML.contains("workspace().charts(next"));
+        assert!(HTML.contains("screen===next && area.isConnected"));
     }
 
     #[test]
