@@ -128,6 +128,14 @@ test("Invalid change ids stop setup before approval", async () => {
   }
 });
 
+test("The request guard rejects a malformed path after segment validation", async t => {
+  const encode = t.mock.method(globalThis, "encodeURIComponent", () => "a//b");
+  const { calls, request } = server({ "/changes": { id: "valid" } });
+  await assert.rejects(run("setup", env, request), { message: "Invalid request address" });
+  assert.equal(encode.mock.calls.at(-1).arguments[0], "valid");
+  assert.equal(calls.at(-1).path, "/changes");
+});
+
 test("Invalid record ids stop reset before deletion or movement", async () => {
   const list = server({ "/records/Task": { items: [{ id: ".." }] } });
   await assert.rejects(run("reset", env, list.request), /Invalid path segment/);

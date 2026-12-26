@@ -36,7 +36,7 @@ async function load(call) {
     const { id } = await call("Create deal", "/records/Deal", { ...fields, ...companies.get(company) });
     deals.set(fields.title, id);
     for (const next of stages.slice(1, stages.indexOf(stage) + 1)) {
-      await call("Move deal", "/records/Deal/" + segment(id), { stage: next }, "PATCH");
+      await call("Move deal", "/records/Deal/" + segment(id), { stage: next }, { method: "PATCH" });
     }
   }
 
@@ -52,9 +52,9 @@ async function clear(call) {
     const path = "/records/" + entity;
     // Each deletion brings the next page forward.
     while (true) {
-      const { items } = await call("List " + entity, path, undefined, "GET", { limit: "100" });
+      const { items } = await call("List " + entity, path, undefined, { query: { limit: "100" } });
       if (!items.length) break;
-      for (const { id } of items) await call("Delete " + entity, path + "/" + segment(id), undefined, "DELETE");
+      for (const { id } of items) await call("Delete " + entity, path + "/" + segment(id), undefined, { method: "DELETE" });
     }
   }
 }
@@ -81,7 +81,7 @@ export async function run(command, env = process.env, request = fetch) {
   }
   let cookie;
 
-  async function call(step, path, body, method = body ? "POST" : "GET", query) {
+  async function call(step, path, body, { method = body ? "POST" : "GET", query } = {}) {
     const register = path === "/oauth/register";
     const url = new URL(register ? path : "/api/v1" + path, origin);
     if (url.origin !== origin || !(url.pathname.startsWith("/api/v1/") || url.pathname === "/oauth/register")) {
@@ -90,6 +90,9 @@ export async function run(command, env = process.env, request = fetch) {
     for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, value);
     const headers = { "Content-Type": "application/json" };
     if (cookie && !register) headers.Cookie = cookie;
+    if (!/^(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9_.-]+)+$/.test(path)) {
+      throw new Error("Invalid request address");
+    }
     let response;
     try {
       response = await request(url.href, {
@@ -149,13 +152,13 @@ export async function run(command, env = process.env, request = fetch) {
 }
 
 function oneLine(text) {
-  return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, " ").slice(0, 300);
+  return text.replace(/[\p{Cc}\u2028\u2029]/gu, " ").slice(0, 300);
 }
 
 export async function main(command, env, request) {
   try {
     const id = await run(command, env, request);
-    if (id) console.log(id);
+    if (id) console.log(oneLine(id));
   } catch (error) {
     console.error(oneLine(error.message));
     return 1;
