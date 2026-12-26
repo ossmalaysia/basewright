@@ -50,7 +50,7 @@ Use a lowercase name matching `[a-z][a-z0-9_]*` up to 100 characters. Each defin
 - `title` defaults to the export name. `filename` defaults to that name and the format extension, with `.txt` for fixed width. Use at most 128 ASCII letters, digits, hyphens, underscores and dots. Start with a letter or digit and include the correct extension.
 - `roles` optionally restricts access to members of any named role, including inherited roles. Without it, anyone with sufficient read access can use the export. The usual all-data administrator privilege applies.
 - `where` is a boolean expression over the source record's own scalar fields. It runs after exact filters. A failed or non-boolean evaluation stops the export.
-- `filters` lists optional exact-match fields. Use scalar fields on the source. The reserved list controls `fields`, `limit`, `offset`, `sort`, `q` and `labels` are unavailable as filters. Omit a filter to include every otherwise visible record. An empty string is an explicit value.
+- `filters` lists optional exact-match fields. Use scalar fields on the source. The reserved list controls `fields`, `limit`, `offset`, `sort`, `q`, `labels` and `quick_total` are unavailable as filters. Omit a filter to include every otherwise visible record. An empty string is an explicit value.
 - `sort` names a source field, with an optional leading minus for descending order. The default is `id`.
 
 ## Delivery settings

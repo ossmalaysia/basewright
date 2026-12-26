@@ -220,6 +220,8 @@ impl Workspace {
         if server.links.as_ref().is_some_and(|s| !s.home_configured()) && setting("BASEWRIGHT_LINK_HOME").is_some() {
             console_error!("BASEWRIGHT_LINK_HOME needs an HTTPS address (HTTP only on loopback)");
         }
+        let pace = basewright_core::env::get_with("BASEWRIGHT_LIVE_POLL_SECONDS", |name| self.env.var(name).ok());
+        server.poll_seconds = basewright_core::live::poll_seconds(pace.map(|v| v.to_string()).as_deref(), |message| console_error!("{}", message));
         // The first admin must present a setup code, because a Worker is public
         // from the moment it is deployed. Set it yourself as the secret
         // BASEWRIGHT_SETUP_CODE, or read the generated one from the Worker's logs.

@@ -1731,12 +1731,16 @@ pub(crate) fn query_page_at(edef: &Value, query: &str, items: Vec<Value>, offset
 /// `limit` and `offset` it is a word of the API, never a filter on a field
 /// (an entity with a field called `labels` cannot be filtered on it).
 pub fn labels_flag(_edef: &Value, query: &str) -> (String, bool) {
+    list_flag(query, "labels")
+}
+
+fn list_flag(query: &str, word: &str) -> (String, bool) {
     let mut on = false;
     let rest: Vec<&str> = query
         .split('&')
         .filter(|p| {
             let (k, v) = p.split_once('=').unwrap_or((p, "1"));
-            if pct(k) == "labels" {
+            if pct(k) == word {
                 on = matches!(pct(v).as_str(), "1" | "true" | "yes" | "");
                 false
             } else {
