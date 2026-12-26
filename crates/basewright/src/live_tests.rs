@@ -237,6 +237,10 @@ struct SocketServer {
 
 impl SocketServer {
     fn start(dev: bool) -> Self {
+        Self::paced(dev, None)
+    }
+
+    fn paced(dev: bool, seconds: Option<u8>) -> Self {
         let dir = Dir::new("live-socket");
         let app = test_app(&dir);
         let streams = Streams::start(&dir.s("data.db"), Timing { poll: Duration::from_millis(40), heartbeat: Duration::from_millis(180) }).unwrap();
@@ -250,6 +254,7 @@ impl SocketServer {
             let contract = basewright_core::changes::parse_and_check(CONTRACT).unwrap();
             let app = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
             let mut core = http::Server::new(app, "", dev, false);
+            core.poll_seconds = seconds;
             core.trust_proxy = true;
             while !stop_worker.load(Ordering::Relaxed) {
                 if let Some(req) = server.recv_timeout(Duration::from_millis(40)).unwrap() {
@@ -469,7 +474,7 @@ fn live_streams_leave_a_single_worker_free_and_release_slots() {
     for i in 0..200 {
         let mut actor = root();
         actor.owner = Some(format!("person-{i}"));
-        let sub = live::Subscription { actor, credentials: live::Credentials::Dev, since: None };
+        let sub = live::Subscription { actor, credentials: live::Credentials::Dev, since: None, poll_seconds: None };
         match s.streams.admit(sub, Some(socket.try_clone().unwrap())) {
             Ok(slot) => reservations.push(slot),
             Err((429, "too_many_streams", _, _)) => break,
@@ -480,4 +485,16 @@ fn live_streams_leave_a_single_worker_free_and_release_slots() {
     let denied = s.open(&limit_probe);
     assert_eq!(denied.status, 429);
     assert_eq!(denied.body()["error"]["code"], "too_many_streams");
+}
+
+#[test]
+fn live_interval_on_both_routes() {
+    for seconds in [None, Some(15)] {
+        let server = SocketServer::paced(true, seconds);
+        let answer = Wire::open(server.addr, "GET", "/api/v1/live", "1.1", &[]).body();
+        let event = Wire::open(server.addr, "GET", live::STREAM_PATH, "1.1", &[]).next_live();
+        for data in [answer, event] {
+            assert_eq!(data.get("poll_seconds").cloned(), seconds.map(|n| json!(n)));
+        }
+    }
 }

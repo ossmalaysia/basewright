@@ -429,7 +429,7 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
         a.get("filter").and_then(Value::as_object).into_iter().flatten().all(|(k, v)| {
             let Some(v) = v.as_str().filter(|v| !v.is_empty()) else { return false };
             crate::declared(e, k) && !hidden.contains(k) && !crate::is_file_field(e, k)
-                && !matches!(k.as_str(), "version" | "fields" | "labels" | "q" | "sort" | "limit" | "offset")
+                && !matches!(k.as_str(), "version" | "fields" | "labels" | "quick_total" | "q" | "sort" | "limit" | "offset")
                 && crate::listing::classify_filter(v) == crate::listing::FilterClass::Plain
                 && (e["fields"][k]["type"] != "datetime" || basewright_expr::normalize_datetime(v).is_none_or(|n| n == v))
         })

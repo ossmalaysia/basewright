@@ -11,6 +11,8 @@
       "Summaries now hide the formula for any total you cannot see, so it cannot reveal a private field name.",
       "You can let people sign in through a site you already trust. Each sign-in link works once, in the browser that asked for it. The guide is docs/sign-in-links.md.",
       "Suspending or removing someone, or ending their access from a trusted site, also cancels upload links they have not used yet.",
+      "The person who runs the server can choose how often open screens check for changes when the live stream is unavailable.",
+      "Open lists and the overview reuse recent counts. Large lists can refresh without counting every record again.",
       "`basewright validate` and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.",
       "The warehouse template shows the last movement again. It used to be blank every time."
     ]

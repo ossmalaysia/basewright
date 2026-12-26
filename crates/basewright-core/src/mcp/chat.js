@@ -194,7 +194,7 @@ const chat = (() => {
     if(a.q)params.set('q',a.q);
     for(const [key,value] of Object.entries(a.filters||{})){
       const f=Object.hasOwn(meta.entities[e].fields,key)&&meta.entities[e].fields[key];
-      if(!safe(f)||!scalar(value)||String(value).length>500||['q','offset','limit','sort','fields','labels','__proto__','constructor','prototype'].includes(key)
+      if(!safe(f)||!scalar(value)||String(value).length>500||['q','offset','limit','sort','fields','labels','quick_total','__proto__','constructor','prototype'].includes(key)
         ||!['enum','ref','bool','user'].includes(f.type)||f.type==='enum'&&!f.values.includes(value)
         ||f.type==='bool'&&!['true','false'].includes(String(value)))fail('Unsupported filter. Use a list choice.');
       params.set(key,value);

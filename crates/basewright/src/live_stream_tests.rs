@@ -48,7 +48,7 @@ fn subscribe(commands: &mpsc::Sender<Command>, id: u64, db: &Db, credentials: li
     let aborted_flag = aborted.clone();
     let abort = Box::new(move || aborted_flag.store(true, Ordering::Relaxed));
     let now = Instant::now();
-    let subscription = live::Subscription { actor, credentials, since: None };
+    let subscription = live::Subscription { actor, credentials, since: None, poll_seconds: None };
     commands.send(Command::Open(Box::new(Subscriber { id, abort, subscription, frames,
         expires: now + Duration::from_secs(60), heartbeat: now, last: None, agent_runs: Value::Null }))).unwrap();
     (receiver, aborted)

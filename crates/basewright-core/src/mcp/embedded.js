@@ -40,6 +40,10 @@ function mountWorkspace(request, capabilities, decode, hostContext) {
   }
   function api(method,path,body={}){
     if(method==='GET')return toolData('workspace_read',{path});
+    listCounts.clear();
+    return write(method,path,body).finally(()=>listCounts.clear());
+  }
+  function write(method,path,body){
     if(path==='/batch')return toolData('batch_records',body);
     if(path.startsWith('/records/')){
       const [,,entity,id,op]=path.split('/').map(decodeURIComponent);

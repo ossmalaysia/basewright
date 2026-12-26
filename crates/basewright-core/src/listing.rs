@@ -24,18 +24,25 @@ pub struct ListQuery {
     pub offset: usize,
     pub fields: Option<BTreeSet<String>>,
     pub labels: bool,
+    pub quick_total: bool,
     pub seek: Option<Seek>,
 }
 
+fn list_flags(edef: &Value, query: &str) -> (String, bool, bool) {
+    let (query, quick) = list_flag(query, "quick_total");
+    let (query, labels) = labels_flag(edef, &query);
+    (query, labels, quick)
+}
+
 pub fn parse(contract: &Value, edef: &Value, actor: &Actor, query: &str) -> Result<ListQuery, ApiErr> {
-    let (query, labels) = labels_flag(edef, query);
+    let (query, labels, quick_total) = list_flags(edef, query);
     let (query, fields) = fields_param(&query);
     let hide = access::discovery_hidden(contract, edef, actor);
     if let Some(k) = query.split('&').filter_map(|p| p.split('=').next()).map(pct).find(|k| hide.contains(filter_key(k).0)) {
         return Err((400, "unknown_filter", format!("cannot filter on `{}`: it is not a field", k), Some(k)));
     }
     query_page_at(edef, &query, vec![], timezone_offset(contract).unwrap_or(0), None)?;
-    let mut out = ListQuery { filters: vec![], needles: vec![], sort: None, limit: None, offset: 0, fields: None, labels, seek: None };
+    let mut out = ListQuery { filters: vec![], needles: vec![], sort: None, limit: None, offset: 0, fields: None, labels, quick_total, seek: None };
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         let (k, v) = (pct(k), pct(v));
@@ -110,7 +117,8 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
     exact &= q.sort.as_ref().is_none_or(|(f, _)| !conditional.contains(f));
     exact &= push_filters(db, edef, &q, &conditional, &mut wheres, &mut binds);
     let hide = list_hidden(contract, edef, actor);
-    exact &= !needs_computed_for(edef, &fields_param(&labels_flag(edef, query).0).0, &hide);
+    let (filters, _, _) = list_flags(edef, query);
+    exact &= !needs_computed_for(edef, &fields_param(&filters).0, &hide);
     let sort_kind = q.sort.as_ref().and_then(|(f, _)| crate::db::sortable_fields(edef).into_iter().find(|(n, _)| n == f).map(|(_, k)| k));
     if let Some((f, _)) = &q.sort { exact &= matches!(f.as_str(), "id" | "created_at" | "updated_at" | "version") || sort_kind.is_some(); }
     // keyset pages in SQL only on an indexed sort field; otherwise the rows are paged here
@@ -369,7 +377,7 @@ pub(crate) fn ref_name(names: &Value, value: &Value) -> Option<String> {
 
 enum Page {
     Candidates,
-    Exact(usize, Option<usize>, usize),
+    Exact(Option<usize>, Option<usize>, usize),
     Scan,
 }
 
@@ -381,7 +389,7 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
         Page::Scan => (None, true),
     };
     let hide = list_hidden(contract, edef, actor);
-    let (query, want_labels) = labels_flag(edef, query);
+    let (query, want_labels, _) = list_flags(edef, query);
     let (query, _) = fields_param(&query);
     let query = query.as_str();
     // Computed values and rollups are worked out only for the page
@@ -522,7 +530,13 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
         }
         None => (items, query),
     };
-    let (mut items, next_offset, total, missing) = match exact { Some((total, next, missing)) => (items, next, total, missing), None => query_page_at(edef, query, items, timezone_offset(contract).unwrap_or(0), parsed.seek.as_ref())? };
+    let (mut items, next_offset, total, missing) = match exact {
+        Some((total, next, missing)) => (items, next, total, missing),
+        None => {
+            let (items, next, total, missing) = query_page_at(edef, query, items, timezone_offset(contract).unwrap_or(0), parsed.seek.as_ref())?;
+            (items, next, Some(total), missing)
+        }
+    };
     if !all_first { prefetch(&mut items)?; }
     let links = access::Links::with_loader(&loader);
     if !all_first {
@@ -531,18 +545,17 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
     let items: Vec<Value> = if all_first { items } else { items.into_iter().filter_map(|r| finish(&loader, &links, r)).collect() };
     #[cfg(feature = "test-hooks")]
     LAST_CACHE.with(|n| n.set(loader.stored_len()));
-    let mut out = json!({ "items": items, "total": total });
+    let mut out = json!({ "items": items });
+    if !parsed.seek.as_ref().is_some_and(|s| s.uncounted) {
+        if let Some(n) = total { out["total"] = json!(n); }
+        if parsed.seek.is_some() { out["missing"] = json!(missing); }
+    }
     match (&parsed.seek, &parsed.sort, next_offset) {
         // keyset: where the next page starts, before any `fields` leave the sort field out
         (Some(_), Some((f, _)), Some(_)) => if let Some(last) = out["items"].as_array().and_then(|a| a.last()) { out["next_after"] = json!([last[f.as_str()], last["id"]]); },
         (Some(_), _, _) => {}
         (None, _, Some(n)) => out["next_offset"] = json!(n),
         (None, _, None) => {}
-    }
-    match &parsed.seek {
-        Some(s) if s.uncounted => { out.as_object_mut().unwrap().remove("total"); }
-        Some(_) => out["missing"] = json!(missing),
-        None => {}
     }
     if want_labels {
         out["_labels"] = labels::for_items(db, contract, actor, ent, edef, out["items"].as_array().map(|a| a.as_slice()).unwrap_or(&[]), parsed.fields.as_ref());
@@ -555,7 +568,7 @@ pub fn get_one_shown(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: 
     let (_, names) = fields_param(query);
     let fields = check_fields(contract, edef, actor, names)?;
     let labels = labels_flag(edef, query).1;
-    let q = ListQuery { filters: vec![], needles: vec![], sort: None, limit: None, offset: 0, fields, labels, seek: None };
+    let q = ListQuery { filters: vec![], needles: vec![], sort: None, limit: None, offset: 0, fields, labels, quick_total: false, seek: None };
     let hide = list_hidden(contract, edef, actor);
     let (only, reads_links) = closure_for(edef, &q);
     let loader = lookups::Loader::new(db, contract);
@@ -838,20 +851,14 @@ fn exact_page(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value,
     let count_in = |cond: &str| -> Result<usize, ApiErr> { db.query_row(&format!("SELECT COUNT(*) FROM \"{ent}\" WHERE {cond}"), binds.to_vec(), |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(dberr) };
     let count = |extra: &str| -> Result<usize, ApiErr> { count_in(&format!("{base} {extra}")) };
     let uncounted = q.seek.as_ref().is_some_and(|s| s.uncounted);
-    let total = if uncounted { 0 } else { count("")? };
-    let missing = match &empty { Some(cond) if !uncounted => count_in(cond)?, _ => 0 };
-    if verify_total && !uncounted {
-        // S6: SQL is an optimization, never the authority for visibility.
-        // The reference count also detects under-inclusive translations.
-        let count_query = format!("{query}&limit=0&offset=0");
-        let checked = reference_with(db, contract, actor, ent, edef, &count_query, q.seek.as_ref())?;
-        if checked["total"].as_u64() != Some(total as u64) || (q.seek.is_some() && checked["missing"].as_u64() != Some(missing as u64)) {
-            eprintln!("basewright: list access count disagreed; using reference");
-            note_disagreement();
-            note_path(2);
-            return reference_with(db, contract, actor, ent, edef, query, q.seek.as_ref()).map(Some);
-        }
-    }
+    // Seek already decides whether to count. An empty window needs the normal count.
+    let quick = q.quick_total && q.seek.is_none() && q.limit != Some(0);
+    let limit = if quick { q.limit.map(|n| n.saturating_add(1)) } else { q.limit };
+    let mut total = if uncounted || quick { None } else { Some(count("")?) };
+    let count_if_needed = |known: Option<usize>| match known {
+        Some(n) => Ok(n),
+        None => count(""),
+    };
     let fetch = |extra: &str, order: &str, limit: Option<usize>, offset: usize| -> Result<Vec<Value>, ApiErr> {
         let mut params = binds.to_vec();
         let mut sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {base} {extra} ORDER BY {order}");
@@ -864,7 +871,7 @@ fn exact_page(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value,
         read_rows(db, &sql, params)
     };
     let mut more = false;
-    let items = if let (Some((key, k)), Some((_, desc)), Some(seek)) = (&seek_key, &q.sort, &q.seek) {
+    let mut items = if let (Some((key, k)), Some((_, desc)), Some(seek)) = (&seek_key, &q.sort, &q.seek) {
         // keyset: (value, id) in the sort's direction; one row past the page says whether more follow
         let (direction, op) = if *desc { ("DESC", "<") } else { ("ASC", ">") };
         let id = if db.is_postgres() { "\"id\" COLLATE \"C\"" } else { "\"id\"" };
@@ -889,10 +896,14 @@ fn exact_page(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value,
         let direction = if *desc { "DESC" } else { "ASC" };
         if let Some(k) = kind {
             let key = db.sort_key(f, k);
-            let mut rows = fetch(&format!("AND {key} IS NOT NULL"), &format!("{key} {direction}, {}", db.order_tail()), q.limit, q.offset)?;
-            if q.limit.is_none_or(|n| rows.len() < n) {
-                let nn = if !rows.is_empty() { q.offset.saturating_add(rows.len()) } else { total - count(&format!("AND {key} IS NULL"))? };
-                let rest = fetch(&format!("AND {key} IS NULL"), db.order_tail(), q.limit.map(|n| n - rows.len()), q.offset.saturating_sub(nn))?;
+            let mut rows = fetch(&format!("AND {key} IS NOT NULL"), &format!("{key} {direction}, {}", db.order_tail()), limit, q.offset)?;
+            if limit.is_none_or(|n| rows.len() < n) {
+                let nn = if !rows.is_empty() { q.offset.saturating_add(rows.len()) } else {
+                    let n = count_if_needed(total)?;
+                    total = Some(n);
+                    n - count(&format!("AND {key} IS NULL"))?
+                };
+                let rest = fetch(&format!("AND {key} IS NULL"), db.order_tail(), limit.map(|n| n - rows.len()), q.offset.saturating_sub(nn))?;
                 rows.extend(rest);
             }
             rows
@@ -902,9 +913,36 @@ fn exact_page(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value,
             let key = if f == "version" {
                 if db.is_postgres() { "version::float8".into() } else { "CAST(version AS REAL)".into() }
             } else if db.is_postgres() { format!("\"{f}\" COLLATE \"C\"") } else { format!("\"{f}\"") };
-            fetch("", &format!("{key} {direction}, {}", db.order_tail()), q.limit, q.offset)?
+            fetch("", &format!("{key} {direction}, {}", db.order_tail()), limit, q.offset)?
         }
-    } else { fetch("", db.order_tail(), q.limit, q.offset)? };
+    } else { fetch("", db.order_tail(), limit, q.offset)? };
+    if quick {
+        if let Some(n) = q.limit {
+            more = items.len() > n;
+        }
+        // With a row rule the shape of the answer must depend only on visible rows.
+        // Even a bounded probe of the whole table would reveal its size.
+        if !more && items.is_empty() && q.offset > 0 {
+            total = Some(count_if_needed(total)?);
+        } else if more && total.is_none() && !verify_total {
+            let sql = format!("SELECT COUNT(*) FROM (SELECT 1 FROM \"{ent}\" LIMIT 2001) AS few");
+            let size: i64 = db.query_row(&sql, [], |r| r.get(0)).map_err(dberr)?;
+            if size <= 2000 { total = Some(count("")?); }
+        }
+    }
+    let missing = match &empty { Some(cond) if !uncounted => count_in(cond)?, _ => 0 };
+    if let Some(total) = total.filter(|_| verify_total) {
+        // S6: SQL is an optimization, never the authority for visibility.
+        // The reference count also detects under-inclusive translations.
+        let count_query = format!("{query}&limit=0&offset=0");
+        let checked = reference_with(db, contract, actor, ent, edef, &count_query, q.seek.as_ref())?;
+        if checked["total"].as_u64() != Some(total as u64) || (q.seek.is_some() && checked["missing"].as_u64() != Some(missing as u64)) {
+            eprintln!("basewright: list access count disagreed; using reference");
+            note_disagreement();
+            note_path(2);
+            return reference_with(db, contract, actor, ent, edef, query, q.seek.as_ref()).map(Some);
+        }
+    }
     let readable = access::readable(&access::Links::new(db, contract), edef, actor, items.clone());
     if readable.len() != items.len() {
         eprintln!("basewright: list of {ent}: SQL and access rules disagreed; answered from the full check");
@@ -912,9 +950,12 @@ fn exact_page(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value,
         note_path(2);
         return reference(db, contract, actor, ent, edef, query).map(Some);
     }
+    // The extra row must also be readable before we report another page.
+    if let (true, Some(n)) = (quick, q.limit) { items.truncate(n); }
     note_path(0);
     let next = q.offset.saturating_add(items.len());
-    let next = if q.seek.is_some() { more.then_some(next) } else { (q.limit.is_some() && next < total).then_some(next) };
+    if quick && !more && total.is_none() { total = Some(next); }
+    let next = if q.seek.is_some() || quick { more.then_some(next) } else { (q.limit.is_some() && total.is_some_and(|n| next < n)).then_some(next) };
     render(db, contract, actor, ent, edef, query, q, items, Page::Exact(total, next, missing)).map(Some)
 }
 

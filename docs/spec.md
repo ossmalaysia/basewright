@@ -1331,7 +1331,7 @@ Customer:
 | name | the map key | `[a-z][a-z0-9_]*`, unique on the entity (a YAML key written twice is refused) |
 | `title` | heading; default the name | text |
 | `entity` | the entity listed | must exist |
-| `via` | its `ref` field that points at this entity | a `ref` to this entity; direct links only; not named `q`, `sort`, `limit`, `offset`, `fields` or `labels` (words of the list's query) |
+| `via` | its `ref` field that points at this entity | a `ref` to this entity; direct links only; not named `q`, `sort`, `limit`, `offset`, `fields`, `labels` or `quick_total` (words of the list's query) |
 | `where` | expression over the listed entity's own fields and computed values | parses, own fields only, known functions; a warning when it cannot run as list filters or uses a computed value |
 | `sort` | one own field, `-` for descending; default `-created_at` | own, not a file |
 | `limit` | rows shown on the record's page; default 5 | 1–100 |
@@ -2046,6 +2046,12 @@ Signed-in people and credentials with Build scope or above may read the declared
 states, moves, conditions, approval rules, and automation effects and links.
 The call takes no inputs, reads no record data, and makes no changes or moves.
 
+On record lists, `quick_total=1` asks the server to return `total` only when
+it is cheap to count. It also accepts `true`, `yes` or an empty value.
+Follow `next_offset` while it is present. The last page gives the exact total.
+A page with more records can give the count when the caller can read the
+whole type and it holds at most 2,000 records. A normal list always counts.
+
 Filtering syntax: `?filter=` with the SQL-translatable CEL subset (validated, parameterised; never string-concatenated). Pagination: opaque cursor on `(sort keys, id)`. Response header `Basewright-Contract-Hash`.
 
 Documents are served with `Cache-Control: no-transform`, which tells proxies such as Cloudflare to skip rewrites such as email obfuscation and minification.
@@ -2054,7 +2060,10 @@ Barcode and QR rectangles in layout blocks and table cells count toward the
 in both PDF and HTML with `422 render_failed` and the "too large to draw" message.
 
 Both live routes accept a session cookie or bearer credential with Use scope.
-`GET /live` returns `{cursor, reset, types, unread, contract_version, build, agent_runs?}`.
+`GET /live` returns `{cursor, reset, types, unread, contract_version, build, agent_runs?, poll_seconds?}`.
+When the person who runs the server sets `BASEWRIGHT_LIVE_POLL_SECONDS`,
+both this answer and each `live` event include `poll_seconds` (3 to 60).
+It sets the interval between checks when the stream is unavailable.
 Keep the opaque cursor for the next call. A missing or invalid cursor resets
 to the log head. A check reads up to 4,096 new audit rows. PostgreSQL also
 checks the previous 64 sequence slots for late commits. A transaction that

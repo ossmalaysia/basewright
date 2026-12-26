@@ -272,6 +272,8 @@ bucket bound as `FILES` ([how](docs/deploy-cloudflare-worker.md#attachments)),
 and answers 501 without one. Uploads are limited to 10 MB unless you set
 `BASEWRIGHT_MAX_UPLOAD_MB`.
 
+The person who runs the server can set `BASEWRIGHT_LIVE_POLL_SECONDS` to a whole number from 3 to 60. This sets how often open screens check for updates when the stream is unavailable.
+
 ### Documents and assets
 
 An entity can declare documents, such as a quotation or an invoice, as a

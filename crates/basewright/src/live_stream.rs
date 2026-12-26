@@ -287,7 +287,7 @@ fn poll(db: &Db, contract: &mut live::Contract, clients: &mut HashMap<u64, Subsc
                     let runs = if same_access { runs } else { live::agent_runs(db, contract, &actor)? };
                     if changed || delta.reset || !types.is_empty() || runs != client.agent_runs {
                         let build = build.get_or_insert_with(http::ui_build);
-                        let mut data = delta.answer(types, unread, version, build);
+                        let mut data = delta.answer(types, unread, version, build, sub.poll_seconds);
                         if runs.as_array().is_some_and(|runs| !runs.is_empty()) {
                             data["agent_runs"] = runs.clone();
                         }

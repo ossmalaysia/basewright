@@ -391,6 +391,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             return 1;
         }
     };
+    let poll_seconds = basewright_core::live::poll_seconds(basewright_core::env::get("BASEWRIGHT_LIVE_POLL_SECONDS").as_deref(), |message| eprintln!("{message}"));
     let streams = match live_stream::Streams::start(db_path, Default::default()) {
         Ok(streams) => streams,
         Err(e) => {
@@ -420,6 +421,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     if core.links.as_ref().is_some_and(|s| !s.home_configured()) && basewright_core::env::get("BASEWRIGHT_LINK_HOME").is_some() {
         eprintln!("BASEWRIGHT_LINK_HOME needs an HTTPS address (HTTP only on loopback)");
     }
+    core.poll_seconds = poll_seconds;
     core.defer_attachments = true;
     let downloads = filestore::LocalDir::new(db_path);
     core.performance = Some(timings.clone());
@@ -529,6 +531,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             };
             let _ = opened_tx.send(());
             let mut worker = basewright_core::http::Server::new(app, &public_url, false, true);
+            worker.poll_seconds = poll_seconds;
             worker.defer_attachments = true;
             let downloads = filestore::LocalDir::new(&db_path);
             worker.links = links;

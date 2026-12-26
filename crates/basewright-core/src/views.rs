@@ -761,7 +761,7 @@ pub fn summarize(db: &Connection, c: &Value, actor: &Actor, spec: &Value) -> Res
             return Err(unknown(f));
         }
         // These names control listing rather than selecting a field.
-        if ["q", "fields", "labels", "sort", "limit", "offset"].contains(&f) {
+        if ["q", "fields", "labels", "quick_total", "sort", "limit", "offset"].contains(&f) {
             return Err(bad("this field cannot be used as a list filter"));
         }
         let value = filter
