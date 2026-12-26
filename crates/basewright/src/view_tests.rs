@@ -133,6 +133,18 @@ fn view_validation_errors() {
     }
 }
 #[test]
+fn field_errors_precede_view_errors() {
+    let c = json!({
+        "entities": {"Deal": {"fields": {"amount": {"type": "banana"}}}},
+        "views": {"pipeline": {"on": "Deal", "measures": {"total": "sum(amount)"}}}
+    });
+    let errors = check_contract(&c);
+    assert!(errors[0].contains("Deal.amount") && errors[0].contains("banana"), "{errors:?}");
+    let first_view = errors.iter().position(|e| e.starts_with("views.")).unwrap();
+    let last_field = errors.iter().rposition(|e| e.starts_with("Deal.")).unwrap();
+    assert!(last_field < first_view, "{errors:?}");
+}
+#[test]
 fn view_currency_validation() {
     let mut c: Value = serde_yaml::from_str(CONTRACT).unwrap();
     c["views"]["pipeline"]["group_by"] = json!(["status"]);

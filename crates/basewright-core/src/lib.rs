@@ -633,11 +633,7 @@ fn check_app_labels(c: &Value) -> Vec<String> {
 }
 
 pub fn check_contract(c: &Value) -> Vec<String> {
-    let mut errs = views::check(c);
-    errs.extend(exports::check(c));
-    errs.extend(related::check(c));
-    errs.extend(create_from::check(c));
-    errs.extend(check_app_labels(c));
+    let mut errs = check_app_labels(c);
     if let Err(e) = timezone_offset(c) {
         errs.push(e);
     }
@@ -745,6 +741,10 @@ pub fn check_contract(c: &Value) -> Vec<String> {
             }
         }
     }
+    errs.extend(views::check(c));
+    errs.extend(exports::check(c));
+    errs.extend(related::check(c));
+    errs.extend(create_from::check(c));
     errs.extend(parts::check(c));
     errs.extend(check_locks(c));
     errs.extend(users::suspension::check(c));
