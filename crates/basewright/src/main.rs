@@ -939,7 +939,7 @@ fn answer_in_core(request: &basewright_core::http::Request, core: &mut basewrigh
     let db_time = core.app.db.time();
     let queries = core.app.db.reads().queries;
     let core_start = std::time::Instant::now();
-    let mut response = if request.path == basewright_core::live::STREAM_PATH {
+    let mut response = if request.path == "/api/v1/live" || request.path == basewright_core::live::STREAM_PATH {
         core.handle_with_live(request, &mut accept)
     } else if let Some(queue) = queue.filter(|_| prepares_change(request, message.as_ref())) {
         queued_label = label(&request.method, &request.path, message.as_ref(), &core.app.contract);

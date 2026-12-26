@@ -299,8 +299,12 @@ entities:
 #[test]
 fn sort_indexes_follow_the_contract() {
     let (db, mut c) = open(CONTRACT);
+    let schema = || db.query_row("PRAGMA schema_version", [], |r| r.get::<_,i64>(0)).unwrap();
+    let before = schema();
+    basewright_core::ensure_indexes(&db,&c);
+    assert_eq!(schema(), before, "a second start must not drop or recreate indexes");
     let names = |db: &basewright_core::db::Db| db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='Deal'").unwrap().query_map([], |r| r.get::<_,String>(0)).unwrap().flatten().collect::<Vec<_>>();
-    for n in ["kx_Deal_~base","kx_Deal_title~a","kx_Deal_amount~a","kx_Deal_amount~d","kx_Deal_amount~k"] { assert!(names(&db).contains(&n.into()),"{n}"); }
+    for n in ["kx_Deal_~base","kx_Deal_~changed","kx_Deal_title~a","kx_Deal_amount~a","kx_Deal_amount~d","kx_Deal_amount~k"] { assert!(names(&db).contains(&n.into()),"{n}"); }
     assert!(!names(&db).contains(&"kx_Deal_file~a".into()));
     c["entities"]["Deal"]["fields"]["amount"]["index"] = json!(false);
     basewright_core::ensure_tables(&db,&c).unwrap();
@@ -510,10 +514,20 @@ fn plans(db: basewright_core::db::Db, c: Value) {
         let plan=explain(&format!("SELECT 1 FROM \"Deal\" WHERE {} = 1 LIMIT 1",db.offkind(f,kind)));
         assert!(plan.contains(&db.sort_index_name("Deal",f,"k")),"{plan}");
     }
+    let changed=if db.is_postgres(){r#""updated_at" COLLATE "C""#}else{r#""updated_at""#};
+    let plan=explain(&format!("SELECT id,version,created_at,updated_at,data FROM \"Deal\" WHERE created_at IS NOT NULL AND updated_at IS NOT NULL AND (1=1) ORDER BY {changed} DESC, {} LIMIT 20",db.order_tail()));
+    assert!(plan.contains(&db.sort_index_name("Deal","","changed")),"{plan}");
+    assert!(!plan.contains("USE TEMP B-TREE"),"{plan}");
     let plan=explain(&format!("SELECT id,version,created_at,updated_at,data FROM \"Deal\" WHERE created_at IS NOT NULL AND updated_at IS NOT NULL ORDER BY {} LIMIT 20",db.order_tail()));
     assert!(!plan.contains("USE TEMP B-TREE"),"{plan}");
     if !db.is_postgres() {assert!(explain("SELECT COUNT(*) FROM \"Deal\" WHERE created_at IS NOT NULL AND updated_at IS NOT NULL").contains("kx_Deal_~base"));}
-    let _=e;
+    // Insert out of id order, with ties on both timestamps across the page boundary.
+    for (id,created,updated) in [("z","b","z"),("a","b","z"),("b","a","z"),("c","y","a"),("d","y","a")] {
+        crate::test_support::insert_raw(&db,"Deal",id,Some(created),Some(updated),"{}");
+    }
+    for q in ["sort=-updated_at&limit=2","sort=updated_at&limit=2","sort=-updated_at&offset=1&limit=3","sort=updated_at&offset=1&limit=3"] {
+        assert_eq!(listing::list(&db,&c,&root(),"Deal",e,q),listing::reference(&db,&c,&root(),"Deal",e,q),"{q}");
+    }
     if db.is_postgres() {
         let names:Vec<_>=["a","d","k"].iter().map(|suffix|db.sort_index_name(&"E".repeat(40),&"f".repeat(40),suffix)).collect();
         assert!(names.iter().all(|n|n.len()<=63));assert_ne!(names[0],names[1]);assert_ne!(names[1],names[2]);

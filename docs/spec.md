@@ -2061,8 +2061,11 @@ in both PDF and HTML with `422 render_failed` and the "too large to draw" messag
 
 Admins can read `GET /api/v1/usage`. The trusted site can sign `POST /api/v1/auth/link/usage` and `POST /api/v1/auth/link/limits` (422 `invalid_limits` for an invalid setting). Adding past a limit returns 403 `limit_reached` with a null field. See [Usage and limits](limits.md).
 
+`GET /meta` includes `background_jobs: false` only when there is no connector host to run background jobs.
+
 Both live routes accept a session cookie or bearer credential with Use scope.
-`GET /live` returns `{cursor, reset, types, unread, contract_version, build, agent_runs?, poll_seconds?}`.
+`GET /live` returns `{cursor, reset, types, unread, contract_version, build, agent_runs?, poll_seconds?, stream?}`.
+Only checks on servers without an event stream include `stream: false`.
 When the person who runs the server sets `BASEWRIGHT_LIVE_POLL_SECONDS`,
 both this answer and each `live` event include `poll_seconds` (3 to 60).
 It sets the interval between checks when the stream is unavailable.
@@ -2971,4 +2974,5 @@ Two independent reviews were run on v0: one for extensibility/architecture, one 
 
 Open items still marked [VERIFY]: IdP support for Client ID Metadata Documents with Claude/ChatGPT connectors; MCP client tool-count limits; LISTEN behaviour per pooler/provider; WASM compile of `cel` and the compiler crate; final binary size with zen-engine; CEL↔SQL null/decimal semantics.
 
+Each entity has an index for `sort=-updated_at`, with ties in creation order.
 Mark stored list columns people sort on with `index: true`. Text, email, phone, URL, enum, date, datetime, number and money fields then get both sort directions and a JSON-kind guard index; mixed imported kinds keep the in-memory comparator.
