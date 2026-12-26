@@ -47,6 +47,23 @@ fn templates() {
 }
 
 #[test]
+fn docs_view_contracts() {
+    for doc in [
+        include_str!("../../../../docs/spec.md"),
+        include_str!("../../../../docs/plans/view-layouts.md"),
+        include_str!("../../../../skills/basewright/SKILL.md"),
+    ] {
+        let example = doc
+            .split("```yaml\n")
+            .filter_map(|block| block.split_once("```"))
+            .map(|(yaml, _)| yaml)
+            .find(|yaml| yaml.contains("layout: dashboard") && yaml.contains("entities:"))
+            .unwrap();
+        validate(example).unwrap();
+    }
+}
+
+#[test]
 fn repository_contracts() {
     corpus(false)
 }

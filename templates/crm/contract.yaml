@@ -11,6 +11,41 @@ guarantees:
   - id: weighted_deal_amount_is_calculated
     says: The app calculates the weighted deal amount and nobody else can set it.
     never: { who: [any], write: [Deal.weighted_amount] }
+views:
+  open_pipeline:
+    label: Open deal value
+    on: Deal
+    where: "stage in ['Lead', 'Qualified', 'Proposal']"
+    filters: [company]
+    measures: { amount: "sum(amount)", deals: "count()" }
+    layout: number
+    chart: { show: amount, better: up }
+  weighted_pipeline:
+    label: Weighted open value
+    on: Deal
+    where: "stage in ['Lead', 'Qualified', 'Proposal']"
+    filters: [company]
+    measures: { weighted_amount: "sum(weighted_amount)" }
+    layout: number
+    chart: { better: up }
+  pipeline_by_stage:
+    label: Open deals by stage
+    on: Deal
+    where: "stage in ['Lead', 'Qualified', 'Proposal']"
+    filters: [company]
+    group_by: [stage]
+    measures: { amount: "sum(amount)", deals: "count()" }
+    layout: bar
+    chart: { show: amount }
+  sales_pipeline:
+    label: Sales pipeline
+    layout: dashboard
+    filters: [company]
+    tiles:
+      - {view: open_pipeline, width: 2}
+      - {view: weighted_pipeline, width: 2}
+      - {view: pipeline_by_stage, width: 4}
+
 entities:
   Company:
     description: An organisation we sell to.
@@ -44,7 +79,7 @@ entities:
       close_date: { type: date, label: Expected close date }
       lost_reason: { type: text, label: Lost reason }
     computed:
-      weighted_amount: { type: money, expr: "amount * probability / 100" }
+      weighted_amount: { type: money, currency: MYR, expr: "amount * probability / 100" }
     invariants:
       - id: amount_non_negative
         expr: "amount >= 0"

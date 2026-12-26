@@ -84,3 +84,130 @@ fn the_accounting_template_is_offered_and_its_ledger_balances() {
     post(&db, &c, &adam, "JournalLine", json!({"entry": jv, "account": sales, "credit": 10}));
     assert_eq!(patch(&db, &c, &adam, "JournalEntry", &jv, json!({"status": "POSTED"})).unwrap_err().1, "guard_failed");
 }
+
+#[test]
+fn accounting_template_owner_dashboard_reconciles_to_the_reports() {
+    let (db, c) = test_support::open(&template_text("accounting").unwrap());
+    users::ensure(&db).unwrap();
+    users::create(&db, "reviewer", "a long password 1", Scope::Use).unwrap();
+    let actor = who("reviewer", &["finance_manager"]);
+    let create = |entity, data| post(&db, &c, &actor, entity, data);
+    // The dashboard sets its own snapshot clock. Use the same day for stand-alone ageing.
+    struct Restore(Option<u64>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            basewright_core::set_time(self.0);
+        }
+    }
+    let _restore = Restore(basewright_core::fixed_time());
+    basewright_core::set_time(Some(1_795_982_400_000));
+    // A case checks the exact catalogue order as the accounts clerk.
+    basewright_core::cases::set_scratch(crate::scratch_db);
+    let fixture = json!({
+        "name":"Owner dashboard for a clerk", "given":{},
+        "when":{"view":{"name":"owner_dashboard","as":"clerk","period":"this_month"}},
+        "expect":{"view":{"tiles":["net_profit","sales","money_owed","monthly_sales","spending","top_customers","receivables_ageing"]}}
+    });
+    let result = basewright_core::cases::run(&c, &fixture);
+    assert_eq!(result["passed"], true, "{result}");
+    let year = create("FiscalYear", json!({"code":"FY2026","starts":"2026-01-01"}));
+    patch(&db, &c, &actor, "FiscalYear", &year, json!({"status":"OPEN"})).unwrap();
+    let read = |path: &str| call(&db, &c, &actor, "GET", path, Value::Null).unwrap();
+    let period = &read("records/FiscalPeriod?code=2026-11")["items"][0]["id"];
+    let account = |code, category| create("Account", json!({"code":code,"name":category,"category":category}));
+    let ar = account("1100", "RECEIVABLE");
+    let sales = account("4010", "SALES");
+    let bank = account("1010", "BANK");
+    let cost = account("6010", "EXPENSE");
+    let customer = create("Customer", json!({"name":"Sample Trading","ar_account":ar}));
+    let invoice = |kind, price, due, status| {
+        let id = create("SalesInvoice", json!({"kind":kind,"customer":customer,"period":period,"date":"2026-11-01","due_date":due}));
+        create("SalesInvoiceLine", json!({"invoice":id,"description":"Service","qty":1,"unit_price":price,"account":sales}));
+        if status != "DRAFT" {
+            patch(&db, &c, &actor, "SalesInvoice", &id, json!({"status":"ISSUED"})).unwrap();
+        }
+        if status == "VOID" {
+            patch(&db, &c, &actor, "SalesInvoice", &id, json!({"status":"VOID","void_reason":"Duplicate"})).unwrap();
+        }
+    };
+    invoice("INVOICE", 100, "2026-12-31", "ISSUED");
+    invoice("INVOICE", 700, "2026-11-02", "ISSUED");
+    invoice("CREDIT_NOTE", 50, "2026-11-30", "ISSUED");
+    invoice("INVOICE", 200, "2026-11-01", "VOID");
+    invoice("INVOICE", 300, "2026-11-01", "DRAFT");
+    let entry = create("JournalEntry", json!({"date":"2026-11-01","description":"Expense","period":period}));
+    create("JournalLine", json!({"entry":entry,"account":cost,"debit":90}));
+    create("JournalLine", json!({"entry":entry,"account":bank,"credit":90}));
+    patch(&db, &c, &actor, "JournalEntry", &entry, json!({"status":"POSTED"})).unwrap();
+
+    // 800 issued less 50 credited, 90 spent. The unattached credit leaves both invoices open.
+    let board = read("views/owner_dashboard?from=2026-11-01&to=2026-11-30");
+    let tiles = board["tiles"].as_array().unwrap();
+    assert_eq!(tiles.len(), 7);
+    for (tile, (name, measure, expected)) in tiles.iter().zip([
+        ("net_profit", "profit", 660.), ("sales", "sales", 750.),
+        ("money_owed", "outstanding", 800.), ("monthly_sales", "sales", 750.),
+        ("spending", "spending", 90.), ("top_customers", "sales", 750.),
+        ("receivables_ageing", "outstanding", 800.),
+    ]) {
+        assert_eq!(tile["view"], name);
+        let result = &tile["result"];
+        assert_eq!(result["totals"][0][measure].as_f64(), Some(expected), "{tile}");
+        let query = match name {
+            "money_owed" | "receivables_ageing" => "",
+            "monthly_sales" => "?period=last_12_months",
+            _ => "?from=2026-11-01&to=2026-11-30",
+        };
+        let report = read(&format!("views/{name}{query}"));
+        for key in ["date", "rows", "totals", "column_totals"] {
+            assert_eq!(result[key], report[key], "{name} {key}");
+        }
+    }
+    assert_eq!(tiles[2]["result"]["totals"][0]["outstanding"], tiles[6]["result"]["totals"][0]["outstanding"]);
+    assert_eq!(tiles[4]["result"]["rows"][0]["account"], cost);
+    assert_eq!(tiles[4]["result"]["rows"][0]["spending"], 90.);
+    assert_eq!(tiles[1]["result"]["totals"][0]["sales"], read("views/sales_by_month?from=2026-11-01&to=2026-11-30")["totals"][0]["sales"]);
+    assert_eq!(tiles[6]["result"]["records"], 2);
+    let columns = &tiles[6]["result"]["column_totals"];
+    assert_eq!(columns[0]["age"], "0 CURRENT");
+    assert_eq!(columns[1]["age"], "1 1-30 DAYS");
+    assert_eq!(columns[0]["outstanding"], 100.);
+    assert_eq!(columns[1]["outstanding"], 700.);
+    assert_eq!(tiles[5]["result"]["rows"][0]["sales_invoice.customer"], customer);
+    for role in ["clerk", "accountant", "finance_manager", "auditor", "acct_bot"] {
+        let reader = who("reviewer", &[role]);
+        let answer = call(&db, &c, &reader, "GET", "views/owner_dashboard", Value::Null).unwrap();
+        assert_eq!(answer["tiles"].as_array().unwrap().len(), 7, "{role}");
+    }
+    // The stock roles can all read both sources. Restrict a copy to invoice access only.
+    let mut limited = c.clone();
+    limited["entities"]["Posting"]["access"] = json!([{"roles":["accountant"],"allow":["read"]}]);
+    let reader = who("reviewer", &["auditor"]);
+    let partial = call(&db, &limited, &reader, "GET", "views/owner_dashboard", Value::Null).unwrap();
+    let names: Vec<_> = partial["tiles"].as_array().unwrap().iter().map(|t| &t["view"]).collect();
+    assert_eq!(names, vec!["money_owed", "receivables_ageing"]);
+    assert!(!partial.to_string().contains("net_profit"));
+    let unassigned = who("reviewer", &[]);
+    assert_eq!(call(&db, &c, &unassigned, "GET", "views/owner_dashboard", Value::Null).unwrap_err().0, 404);
+}
+
+#[test]
+fn crm_template_pipeline_excludes_closed_deals() {
+    basewright_core::cases::set_scratch(crate::scratch_db);
+    let (_, c) = test_support::open(&template_text("crm").unwrap());
+    let mut fixture = json!({
+        "name":"Pipeline",
+        "given":{"Company":[{"id":"sample","name":"Sample Trading"}],"Deal":[
+            {"id":"offer","title":"Deal","company":"sample","amount":800,"stage":"Proposal","probability":25},
+            {"id":"closed","title":"Closed deal","company":"sample","amount":500,"stage":"Won","probability":100}
+        ]},
+        "when":{"view":{"name":"weighted_pipeline"}},
+        "expect":{"view":{"records":1,"rows":[{"weighted_amount":200}]}}
+    });
+    let result = basewright_core::cases::run(&c, &fixture);
+    assert_eq!(result["passed"], true, "{result}");
+    fixture["when"]["view"]["name"] = json!("sales_pipeline");
+    fixture["expect"]["view"] = json!({"tiles":["open_pipeline","weighted_pipeline","pipeline_by_stage"]});
+    let board = basewright_core::cases::run(&c, &fixture);
+    assert_eq!(board["passed"], true, "{board}");
+}

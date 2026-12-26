@@ -15,6 +15,7 @@ the ledger cannot be typed into, edited or left unbalanced.
 
 Taken on this template with sample data (clerk, accountant, finance manager
 and auditor users). Retake them when the template or the screens change.
+Run `python3 scripts/dashboards-smoke.py --screenshots templates/accounting/screenshots` for the Owner dashboard.
 
 | | |
 |---|---|
@@ -27,6 +28,7 @@ and auditor users). Retake them when the template or the screens change.
 | ![Journal](screenshots/24-journal.png) A posted opening-balance journal | ![General ledger](screenshots/25-general-ledger.png) The general ledger |
 | ![Periods](screenshots/28-periods.png) Monthly periods, debits and credits per month | ![Chart of accounts](screenshots/30-chart-of-accounts.png) The chart of accounts with balances |
 | ![Reports](screenshots/36-reports.png) Reports: trial balance, P&L, balance sheet, SST, ageing | ![Phone](screenshots/38-phone-invoices.png) Invoices on a phone |
+| ![Owner dashboard](screenshots/40-owner-dashboard.png) Sales, spending and receivables | ![Owner dashboard on a phone](screenshots/41-owner-dashboard-phone.png) Owner dashboard on a phone |
 
 ## What is in it
 
@@ -89,11 +91,30 @@ everything, changes nothing) and `acct_bot` for automations.
 
 ## Reports (Summaries)
 
+Open **Dashboards → Owner dashboard** for this month’s net profit, sales,
+spending by account and top customers. Pick another period or enter dates.
+Sales by month keeps the latest twelve months and compares them with the
+previous year. Money owed to us and receivables ageing show open invoices
+today. The customer filter applies to those two tiles. The other tiles keep
+the whole ledger.
+
+Sales uses the same sales postings as Sales by month, before tax. Credit notes
+and voids reduce sales. Top customers follows each posting’s sales invoice to
+its customer. Sales without an invoice share an unassigned group. Spending
+shows expense debits less credits, including costs of sales and tax expenses.
+Select a group to see the records, or switch a chart to its table.
+
+The clerk, accountant, finance manager, auditor and accounting automations
+roles can all read the seven tiles under the existing invoice and posting
+rules. Anyone who can read only invoices sees the two receivables tiles.
+An account without access to either source has no dashboard.
+
 Trial balance, profit and loss (by category and account), net profit,
 profit by month, balance sheet (with current year earnings until the year is
 closed to retained earnings), balance sheet totals, receivables and payables
 ageing, SST summary, sales by month, and cash in and out by bank account.
-Each takes a date range; drill down from any row to the postings behind it.
+Dated reports accept a date range. Open a group for its records. The two
+ageing reports show current balances grouped by days overdue.
 
 ## Starting a company
 
@@ -118,7 +139,9 @@ Each takes a date range; drill down from any row to the postings behind it.
 - LHDN e-invoicing (MyInvois): customers and suppliers carry TIN, registration
   and SST numbers, but submitting needs an outbound connector (see below).
 - Year-end close is a journal the accountant posts (P&L accounts to retained
-  earnings); it is not generated.
+  earnings); it is not generated. Read the year's reports and Owner dashboard
+  before posting the closing journal. It clears the income and expense accounts,
+  so sales and profit for the year can show zero and the closing month can show a loss.
 - Stock, purchase orders, quotations and delivery orders: pair with the
   Warehouse template or add them.
 - Recurring invoices, statements of account as a PDF with a running balance,
@@ -159,4 +182,6 @@ separately:
 
 `crates/basewright/src/accounting_template_tests.rs` checks that the template
 loads, is offered, posts a balanced invoice, refuses a direct posting and an
-over-payment, and that a closed period takes no more postings.
+over-payment, and that a closed period takes no more postings. A second test
+checks all seven dashboard answers against hand-calculated totals and the
+same reports, including a credit note, a void and different access rights.

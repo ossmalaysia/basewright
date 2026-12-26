@@ -316,6 +316,12 @@ impl Backend for Postgres {
     fn execute_batch(&self, sql: &str) -> Result<(), DbErr> {
         self.with(|c| c.batch_execute(&to_postgres(sql)))
     }
+    fn rollback_scan(&self) -> Result<(), DbErr> {
+        // The failed read was isolated by a savepoint in this snapshot.
+        self.execute_batch("ROLLBACK TO SAVEPOINT view_scan")?;
+        self.tx_failed.set(false);
+        Ok(())
+    }
     fn begin_read(&self) -> Result<(), DbErr> {
         self.with(|c| c.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY"))?;
         self.in_tx.set(true);

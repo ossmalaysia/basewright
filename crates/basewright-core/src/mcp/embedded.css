@@ -1,6 +1,29 @@
 html[data-embedded],html[data-embedded] body{margin:0;padding:0;min-height:0;height:auto;overflow:hidden}
+html[data-embedded] #app-shell[hidden]{display:none}
 html[data-embedded] #app-shell{display:flex;flex:none;flex-direction:column;height:var(--app-height,640px);min-height:0;width:100%;max-width:100%;margin:0;padding:0}
 html[data-embedded] #main{position:relative;inset:auto;margin:0;min-height:0;min-width:0;padding:var(--space-4);overflow:auto;flex:1;width:auto;max-width:none}
+html[data-embedded] #answer{flex:none;width:100%;margin:auto;padding:var(--space-3);overflow-wrap:anywhere}
+#answer>header,#answer .line,#answer footer{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2)}
+#answer>header,#answer .note,#answer footer{font-size:var(--text-xs);color:var(--color-text-muted)}
+#answer>header{margin-bottom:var(--space-3)}
+#answer .mark{display:grid;place-items:center;background:var(--color-accent);color:var(--color-on-accent);width:var(--space-6);height:var(--space-6);border-radius:var(--radius-md)}
+#answer .mark svg,#answer #tools svg{width:var(--space-4);height:var(--space-4);stroke:currentColor;stroke-width:var(--border-w);fill:none}
+#answer .space{flex:1}
+#answer #tools{max-width:100%}
+#answer #tools button{display:inline-flex;align-items:center;gap:var(--space-1);font:inherit;font-weight:var(--weight-medium);color:var(--color-text);background:var(--color-surface);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);padding:var(--space-2);cursor:pointer}
+#answer #tools button.icon{width:auto;height:auto;justify-content:center;aspect-ratio:1}
+#answer #tools button.icon svg{flex:none}
+#answer #tools button:hover{background:var(--color-surface-sunken)}
+#answer h1{margin:0;font-size:var(--text-xl);line-height:var(--leading-tight)}
+#answer .count{font-size:var(--text-xs);background:var(--color-surface-sunken);color:var(--color-text-muted);padding:var(--space-1) var(--space-2);border-radius:var(--radius-full)}
+#answer .note:empty{display:none}
+#answer .note{margin:var(--space-2) 0}
+#answer .card-header:not(:has(> :not([hidden]))){display:none}
+#answer .dashboard-grid{margin-top:var(--space-3);max-height:max(var(--space-8),calc(var(--app-height) - 3 * var(--space-7) - var(--space-8)));overflow:auto}
+#answer footer,#answer #status:not(:empty){margin-top:var(--space-3)}
+#answer #status{font-size:var(--text-sm);color:var(--color-success-text)}
+#answer #status.error{color:var(--color-danger-text)}
+#answer #status.busy{color:var(--color-accent)}
 #bar,.commands{display:flex;align-items:center;gap:var(--space-1)}
 #bar{padding:var(--space-2) var(--space-3);border-bottom:var(--border-w) solid var(--color-border);flex-wrap:wrap}
 #bar select{width:auto;min-width:0;max-width:140px;appearance:auto;padding-right:var(--space-1)}
@@ -36,7 +59,16 @@ html[data-embedded] #main{position:relative;inset:auto;margin:0;min-height:0;min
 .ai-choices [aria-pressed=true]{background:var(--color-accent-subtle);border-color:var(--color-accent);color:var(--color-accent-subtle-text)}
 .ai-panel textarea.input{resize:vertical;min-height:5em;max-height:10em}
 .ai-panel textarea.ai-data{background:var(--color-surface-sunken);font-size:var(--text-sm);height:8em}
-.ask-report{float:right}
+.card-header .ask-report[data-ui]{color:var(--color-link);border:none;margin-inline-start:auto}
+.card-header:has(.ask-report) .card-title{flex-basis:var(--measure-chart-title);max-width:100%;overflow-wrap:anywhere}
+.dashboard-grid .card-header:has(.ask-report){column-gap:calc(var(--space-2) + var(--space-1))}
+.dashboard-grid .ask-report[data-ui]{margin-inline-start:calc(-1 * var(--space-1));margin-block:calc((var(--text-md) * var(--leading-tight) - var(--switch-size)) / 2);padding-inline:var(--space-1);max-width:100%;white-space:normal}
+@media(max-width:768px){
+ #answer #tools button.icon{min-width:var(--tap)}
+ .dashboard-grid .ask-report[data-ui]{--switch-size:var(--tap)}
+ .card-header:has(.ask-report):not(.dashboard-grid *){column-gap:var(--space-2)}
+ .card-header:has(.ask-report):not(.dashboard-grid *) :is(.chart-switch,.ask-report)[data-ui]{padding-inline:var(--space-1)}
+}
 @media(max-width:999px){html[data-embedded] #side{display:none}}
 @media(min-width:1000px){
  html[data-embedded] #app-shell{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}

@@ -1,8 +1,14 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "next": {
-    "summary": "Catch contract mistakes before approval.",
+    "summary": "Charts and dashboards, sign-in from a site you trust, and contract mistakes caught before approval.",
     "changes": [
+      "**Dashboards**: put up to 20 summaries on one page with shared dates and filters. Each person sees only the tiles whose records they may read, and selecting a bar, slice or point opens the records behind it. The accounting template has an Owner dashboard and the CRM template has a Sales pipeline.",
+      "**Charts**: a view can be a number, bars, a line, a donut or a pivot table (`layout:`). Bars, lines and donuts can also be shown as a table. AI assistants and REST get the same figures.",
+      "Views can compare a period with the one before or with last year, group by week, quarter, year or a field of a linked record, and work out averages, ratios and percentages.",
+      "Summaries read up to 1,000,000 records. The limit was 20,000.",
+      "You can open the records behind a summary in apps that use a fixed currency. It used to fail.",
+      "Summaries now hide the formula for any total you cannot see, so it cannot reveal a private field name.",
       "The Approvals list no longer leaves out a request when a record rule needs the comment or file you give with your decision.",
       "The Approvals list no longer offers a decision that its rule would refuse, such as sending back a request that waits for someone else. If the rule uses details you can't see, the request is listed and says so.",
       "Admins can check how many records and files an app holds. The person running the app can limit new records and uploads. At the limit, people can still open, edit, delete and export existing records.",
