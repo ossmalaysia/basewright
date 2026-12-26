@@ -17,7 +17,10 @@
       "Open lists and the overview reuse recent counts. Large lists can refresh without counting every record again.",
       "Lists sorted by last change open faster on large types.",
       "`basewright validate` and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.",
-      "The warehouse template shows the last movement again. It used to be blank every time."
+      "The warehouse template shows the last movement again. It used to be blank every time.",
+      "Before an upgrade, the Cloudflare Worker saves an exact database recovery point when available. You can use it for 30 days.",
+      "Set `BASEWRIGHT_LOCATION_HINT` before the first request to suggest where Cloudflare creates a new workspace database.",
+      "Basewright never logs a setup code you supply through `BASEWRIGHT_SETUP_CODE`."
     ]
   },
   "releases": [

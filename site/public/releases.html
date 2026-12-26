@@ -108,6 +108,9 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>Lists sorted by last change open faster on large types.</li>
         <li><code>basewright validate</code> and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.</li>
         <li>The warehouse template shows the last movement again. It used to be blank every time.</li>
+        <li>Before an upgrade, the Cloudflare Worker saves an exact database recovery point when available. You can use it for 30 days.</li>
+        <li>Set <code>BASEWRIGHT_LOCATION_HINT</code> before the first request to suggest where Cloudflare creates a new workspace database.</li>
+        <li>Basewright never logs a setup code you supply through <code>BASEWRIGHT_SETUP_CODE</code>.</li>
       </ul>
     </section>
 
