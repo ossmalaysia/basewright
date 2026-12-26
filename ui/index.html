@@ -88,7 +88,7 @@ try {
  /* component sizes (section 3 names these; never write the number) */
  --size-card-image:84px;--size-dot:6px;--size-check:18px;--size-counter:18px;--size-chip-h:22px;--size-avatar-sm:20px;--size-avatar-md:28px;--size-rail-tile:28px;
  --size-toggle-w:36px;--size-toggle-h:20px;--size-spinner:16px;--size-handle-w:36px;--size-handle-h:4px;--size-list-item:60px;
- --share:0%;--swipe-x:0px;--email-height:var(--space-8);--pdf-w:auto;--pdf-h:auto;--related-height:0px;--bar-w:3px;--bar-w-lg:4px;--banner-stack-h:0px;--inline-editor-h:auto;--record-viewport-top:0px;--record-viewport-height:100dvh;
+ --share:0%;--swipe-x:0px;--email-height:var(--space-8);--pdf-w:auto;--pdf-h:auto;--related-height:0px;--bar-w:3px;--bar-w-lg:4px;--banner-stack-h:0px;--save-bar-h:0px;--inline-editor-h:auto;--record-viewport-top:0px;--record-viewport-height:100dvh;
  --space-compact:6px;--space-row:10px;--radius-control:7px;--radius-panel:12px;
  --size-top-desktop:60px;--size-sidebar-wide:232px;--size-heading:28px;--size-metric:36px;
  --size-swatch:72px;--measure-choice:190px;--measure-filter:144px;
@@ -367,7 +367,11 @@ try {
 @media (hover:hover){.cal-chip[data-ui]:hover{text-decoration:underline}}
 @media (max-width:768px){.cal-period{order:-1;flex-basis:100%;margin:0}.cal-filters>.field{flex:1 1 calc(var(--measure-picker) / 2)}.cal-tools .btn,.cal-filters .btn{min-height:var(--tap);min-width:var(--tap)}}
 /* PageHeader, Toolbar and ActionBar */
-.page-header{display:flex;flex-direction:column;gap:var(--space-2);margin-bottom:var(--space-4)}.page-header-row,.toolbar,.action-bar,.action-bar-group,.breadcrumbs{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}.page-header-row h2{flex:1;margin:0;font-size:var(--text-xl);font-weight:var(--weight-bold);overflow-wrap:anywhere}.toolbar{margin-bottom:var(--space-4)}.card-body>.toolbar:last-child{margin-bottom:0}.toolbar>.field:first-child{width:var(--measure-search);max-width:100%}.toolbar{align-items:flex-end}.toolbar .chip:has(.btn-icon){height:auto;min-height:var(--size-chip-h);max-width:100%;white-space:normal;overflow-wrap:anywhere}.toolbar .chip>.btn-icon{flex-shrink:0}.toolbar>.input{width:var(--measure-search);max-width:100%}.toolbar-actions{margin-left:auto;display:flex;gap:var(--space-2)}.action-bar{margin-top:var(--space-4)}.action-bar-group:last-child{margin-left:auto}.action-bar-more{display:none}.breadcrumbs{font-size:var(--text-sm)}.breadcrumbs a{position:relative}.breadcrumbs-current{display:inline}
+.page-header{display:flex;flex-direction:column;gap:var(--space-2);margin-bottom:var(--space-4)}.page-header-row,.toolbar,.action-bar,.action-bar-group,.breadcrumbs{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}.page-header-row h2{flex:1;max-width:100%;margin:0;font-size:var(--text-xl);font-weight:var(--weight-bold);overflow-wrap:break-word}.toolbar{margin-bottom:var(--space-4)}.card-body>.toolbar:last-child{margin-bottom:0}.toolbar>.field:first-child{width:var(--measure-search);max-width:100%}.toolbar{align-items:flex-end}.toolbar .chip:has(.btn-icon){height:auto;min-height:var(--size-chip-h);max-width:100%;white-space:normal;overflow-wrap:anywhere}.toolbar .chip>.btn-icon{flex-shrink:0}.toolbar>.input{width:var(--measure-search);max-width:100%}.toolbar-actions{margin-left:auto;display:flex;gap:var(--space-2)}.toolbar-actions:empty{display:none}.action-bar{margin-top:var(--space-4)}.action-bar-group:last-child{margin-left:auto}.action-bar-more{display:none}.breadcrumbs{font-size:var(--text-sm)}.breadcrumbs a{position:relative}.breadcrumbs-current{display:inline}
+/* A record's name can be one long word, such as an email address: that one may break anywhere. */
+form.page .page-header-title{overflow-wrap:anywhere}
+/* Phones: a page title with two or more controls gets its own line, so the controls stay together and no word is cut. */
+@media (max-width:768px){.page-header:not(.record-header)>.page-header-row:has(>.page-header-title+*+*)>.page-header-title{flex-basis:100%}.page-header-row>.select-wrap{flex:1}}
 /* Sidebar / Drawer component layout. */
 #side>.user .avatar{flex-shrink:0}#side>.user{flex-wrap:wrap;flex-shrink:0;margin:0 var(--space-4) var(--space-2);font-size:var(--text-sm);min-width:0;overflow-wrap:anywhere}#side>.user>small{flex-basis:100%;color:var(--color-text-muted);font-size:var(--text-xs)}.nav-footer{margin-top:auto;padding:var(--space-3) var(--space-4) 0;display:flex;flex-direction:column;gap:var(--space-2)}.nav-footer .segmented .btn{flex:1;padding-inline:var(--space-2)}.nav-footer>.link{font-size:var(--text-xs)}.nav-search{margin:0 var(--space-3) var(--space-2);flex-shrink:0}.nav-search .btn-label{flex:1;text-align:left}.nav-item{flex-shrink:0}.nav-item-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nav-tile{flex-shrink:0;font-size:var(--text-xs);font-weight:var(--weight-semibold)}.nav-tile.nav-tile-icon{background:transparent}.nav-item:focus-visible{outline-offset:calc(-1*var(--focus-offset))}.nav-group-label{width:calc(100% - 2*var(--space-2));margin-inline:var(--space-2);text-align:left}.nav-group-label .icon{flex-shrink:0}
 @media (min-width:769px){
@@ -801,7 +805,10 @@ summary.property-heading{cursor:pointer}.property-row{position:relative;display:
 .header-actions .menu{top:100%;bottom:auto}.header-menu-phone,.menu-item.header-item-phone{display:none}
 .save-bar{position:fixed;inset-inline-start:50%;transform:translateX(-50%);bottom:calc(max(var(--banner-stack-h), env(safe-area-inset-bottom)) + var(--space-3));z-index:var(--z-sticky);display:flex;align-items:center;gap:var(--space-2);width:max-content;max-width:calc(100% - 2 * var(--space-3));padding:var(--space-2) var(--space-3);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);box-shadow:var(--shadow-2);background:var(--color-surface-raised)}
 .save-bar-summary{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.save-bar-actions{display:flex;gap:var(--space-2);margin-inline-start:auto}
-.page:has(.save-bar:not([hidden])){padding-bottom:calc(var(--tap) + var(--space-7) + env(safe-area-inset-bottom))}
+.page:has(.save-bar:not([hidden])){padding-bottom:calc(var(--save-bar-h) + var(--space-6) + env(safe-area-inset-bottom))}
+/* What scrolls into view (an error, a focused field) stops above the save bar, not under it. */
+#main:has(.save-bar:not([hidden])){scroll-padding-bottom:calc(var(--save-bar-h) + max(var(--banner-stack-h), env(safe-area-inset-bottom)) + var(--space-6))}
+body:has(.save-bar:not([hidden])) .toast-stack{bottom:calc(var(--save-bar-h) + max(var(--banner-stack-h), env(safe-area-inset-bottom)) + var(--space-6))}
 @media (max-width:768px){
  .btn.header-action-secondary{display:none}.header-menu-phone{display:inline-block}.menu-item.header-item-phone{display:flex}
  .property-row,summary.property-heading{min-height:var(--tap)}summary.property-heading{align-content:center}
@@ -822,7 +829,9 @@ summary.property-heading{cursor:pointer}.property-row{position:relative;display:
  .inline-clear .select,.ref-picker-inline:has(.ref-clear) .select{padding-inline-end:calc(var(--tap) + var(--icon-md) + var(--space-1))}
  .inline-clear .select-wrap>.icon,.ref-picker-inline:has(.ref-clear) .select-wrap>.icon{inset-inline-end:var(--tap)}.ref-picker-inline:has(.ref-browse)>.ref-clear{inset-inline-end:calc(var(--tap) + var(--space-2) + var(--border-w))}
  .save-bar{inset-inline:var(--space-3);transform:none;width:auto}
- .save-bar-summary{white-space:normal;overflow-wrap:anywhere}
+ .save-bar-summary{white-space:normal}
+ /* Phones show the number of changes; screen readers still hear the names. */
+ .save-bar-names{position:absolute;width:var(--border-w);height:var(--border-w);overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 }
 .template-preview .card-body{min-width:0;overflow-wrap:anywhere}
 .template-preview .card-body>div:empty,.template-preview-actions>[aria-live]:empty{display:none}
@@ -984,8 +993,8 @@ pre{font:var(--text-xs)/1.5 var(--mono);background:var(--color-surface-sunken);b
  #app-shell{flex-direction:column}
  #top{display:flex;align-items:center;gap:var(--space-3);flex:none;height:var(--topbar-h);padding:0 var(--space-3);background:var(--color-surface);border-bottom:var(--border-w) solid var(--color-border);font-weight:var(--weight-semibold)}
  #top button{width:var(--tap);padding:0;font-size:var(--text-xl);line-height:1}
- #side{position:fixed;top:0;bottom:0;left:0;width:var(--drawer-w);z-index:var(--z-drawer);transform:translateX(-100%);transition:transform var(--dur-base);box-shadow:var(--shadow-3)}
- body.open #side{transform:none}
+ #side{position:fixed;top:0;bottom:0;left:0;width:var(--drawer-w);z-index:var(--z-drawer);transform:translateX(-100%);visibility:hidden;transition:transform var(--dur-base),visibility var(--dur-base);box-shadow:var(--shadow-3)}
+ body.open #side{transform:none;visibility:visible}
  body.open #bk{display:block;position:fixed;inset:0;background:var(--color-overlay);z-index:var(--z-drawer-backdrop)}
  #main{flex:1;min-height:0;padding:var(--space-3);padding-bottom:calc(var(--space-3) + var(--banner-stack-h))}
  .table-wrap.tall{max-height:calc(100vh - calc(var(--size-table-offset) + var(--space-8) + var(--focus-w)));max-height:calc(100dvh - calc(var(--size-table-offset) + var(--space-8) + var(--focus-w)))}
@@ -1426,9 +1435,10 @@ const ui={
  saveBar({save,onDiscard,always=false}){
   const summary=ui.el('span','save-bar-summary',[],{role:'status'}),discard=ui.button({label:'Discard',kind:'ghost',onClick:onDiscard});
   const el=ui.el('div','save-bar',[summary,ui.el('div','save-bar-actions',[discard,save])],{role:'region','aria-label':'Save changes'});
+  new ResizeObserver(()=>document.documentElement.style.setProperty('--save-bar-h',el.offsetHeight+'px')).observe(el);
   const update=names=>{const n=names.length;el.hidden=!always&&!n;summary.hidden=!n;
-   const message=n?n+' unsaved '+(n===1?'change':'changes')+' · '+names.join(', '):'';
-   if(summary.textContent!==message)summary.textContent=summary.title=message;
+   const count=n?n+' unsaved '+(n===1?'change':'changes'):'',list=n?' · '+names.join(', '):'',message=count+list;
+   if(summary.textContent!==message){summary.replaceChildren(count,ui.el('span','save-bar-names',list));summary.title=message}
   };update([]);return{el,update};
  },
  banner({tone='info',title,text='',action,icon,id,onClose}={}){return ui.el('div','banner banner-'+tone,[ui.icon(icon||(tone==='danger'||tone==='warning'?'alert':'info')),ui.el('div','banner-content',[title?ui.el('div','banner-title',title):null,ui.el('p','banner-text',text)]),onClose?ui.el('div','banner-actions',[action,ui.iconButton({icon:'close',label:'Dismiss banner',onClick:onClose})]):action],{id,role:tone==='danger'?'alert':'status'})},
@@ -2994,7 +3004,8 @@ function contractRead(yaml){
  jump.control.onchange=()=>{const key=jump.control.value;if(!key)return;search.value='';draw();
   for(const d of host.querySelectorAll('details'))if(key===d.dataset.key||key.startsWith(d.dataset.key+'/')){d.open=true;if(d.dataset.key===key)d.scrollIntoView({block:'start'})}jump.control.value=''};
  const all=open=>()=>{for(const d of host.querySelectorAll('details'))d.open=open};
- draw();return ui.el('div','',[ui.toolbar({search:ui.field({label:'Search the contract',control:search}).el,filters:[ui.field({label:'Jump to',control:jump}).el],actions:[ui.button({label:'Open all',onClick:all(true)}),ui.button({label:'Close all',onClick:all(false)})]}),info,host])}
+ draw();const tools=ui.toolbar({search:ui.field({label:'Search the contract',control:search}).el,filters:[ui.field({label:'Jump to',control:jump}).el],actions:[ui.button({label:'Open all',onClick:all(true)}),ui.button({label:'Close all',onClick:all(false)})]});tools.classList.add('test-tools');
+ return ui.el('div','',[tools,info,host])}
 // The contract text and its editor stay mounted when browsing history.
 function contractHistory(){
  const size=10,host=ui.el('section','version-history'),search=ui.input({type:'search',placeholder:uiText('Search notes, author or v123…')});
@@ -7744,7 +7755,9 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
  const setFieldError=(k,message)=>{
   if(live)return !!message&&liveFields.open(k,message);
   if(!errs[k]||wrap[k].hidden)return false;
-  const section=wrap[k].closest('.edit-section');if(message&&section)section.open=true;errs[k].setError(message);return true;
+  const section=wrap[k].closest('.edit-section');if(message&&section)section.open=true;errs[k].setError(message);
+  if(message)wrap[k].scrollIntoView({block:'nearest'});
+  return true;
  };
  const moveButtons=[],tools=[],destructive=[],xb=$('div');
  const sv=ui.button({label:rec?'Save':'Create',kind:'primary',type:'submit'}),canSave=rec?canEdit:cando.create;

@@ -15,6 +15,7 @@ function fixture(items, declarations = {quote: {pdf: true}}) {
   ]}};
   const context = vm.createContext({
     $, document: Object.assign(document, {getElementById: () => null}), main, ttl: {}, window: {}, ICONS: {},
+    ResizeObserver: class { observe() {} disconnect() {} },
     A: '/api/v1', cur: 'Quote', meta: {entities: {Quote: entity}}, labs: {}, listState: {}, NEG: /^cancel/i,
     screen: {active: () => true}, livePageReady() {}, templateSources: () => new Set(), relatedCards: () => null,
     etitle: x => x, humanEnum: x => x, when: x => x, isPhone: () => true,

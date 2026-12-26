@@ -20,6 +20,7 @@ function fixture({rec = null, phone = false, filterBy = {company: 'company'}} = 
   const context = vm.createContext({
     $, document: Object.assign(document, {getElementById: () => null}), main,
     window: {getSelection: () => ''}, ICONS: {}, ttl: {}, cur: 'Order', labs: {},
+    ResizeObserver: class { observe() {} disconnect() {} },
     meta: {entities: {Order: {fields}, Person: {fields: {}}, Company: {fields: {}}}},
     screenTiming: {cancel() {}}, listState: {}, NEG: /^cancel/i, isPhone: () => phone,
     refs, refMore: {}, Event, URLSearchParams, queueMicrotask, setTimeout, clearTimeout,
