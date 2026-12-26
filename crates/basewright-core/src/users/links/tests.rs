@@ -1002,3 +1002,135 @@ fn storage_errors_are_logged_once_and_kept_out_of_both_answers() {
     }
     crate::set_logger(|message| eprintln!("basewright: {message}"));
 }
+
+fn site(s: &mut Server, act: &str, t: &str) -> (u16, Value) {
+    let req = Request {
+        method: "POST".into(),
+        path: format!("/api/v1/auth/link/{act}"),
+        query: String::new(),
+        body: json!({"t":t}).to_string().into_bytes(),
+        headers: vec![],
+        peer_loopback: false,
+        peer_ip: None,
+    };
+    let r = s.handle(&req);
+    assert!(!r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie")));
+    if r.status != 404 {
+        assert!(r.headers.iter().any(|(_, v)| v == "no-store"));
+    }
+    (r.status, serde_json::from_slice(&r.body).unwrap())
+}
+
+#[test]
+fn site_reports_and_replaces_limits_in_issue_order() {
+    let mut s = fresh();
+    let at = epoch();
+    let original = crate::ctx();
+    crate::set_ctx("previous", "screen");
+    let signed = |act: &str, stamp: i64, limits: Value| {
+        let mut v = ending("ignored", stamp);
+        v.as_object_mut().unwrap().remove("sub");
+        v["act"] = json!(act);
+        v["limits"] = limits;
+        token(&v)
+    };
+    let set = |s: &mut Server, i: i64, l: Value| site(s, "limits", &signed("limits", i, l));
+    let both = json!({"records":{"max":5,"message":"  Hello  "},"files":{"max":12}});
+    let t = signed("limits", at, both.clone());
+    assert_eq!(site(&mut s, "end", &t).0, 403);
+    assert_eq!(site(&mut s, "limits", &token(&ending("u", at))).0, 403);
+    assert_eq!(site(&mut s, "usage", &t).0, 403);
+    let payload = t.split_once('.').unwrap().0;
+    assert_eq!(site(&mut s, "limits", &sign(payload, "wrong")).0, 403);
+    assert_eq!(set(&mut s, at - 100, both.clone()).0, 403);
+    let (status, v) = site(&mut s, "limits", &t);
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["applied"], true);
+    assert_eq!(v["limits_set"]["site"]["records"], 5);
+    assert_eq!(crate::ctx(), ("previous".to_string(), "screen".to_string()));
+    crate::set_ctx(&original.0, &original.1);
+    let log: (String, String) = s
+        .app
+        .db
+        .query_row("SELECT actor,surface FROM _audit WHERE entity='_limits'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(log, ("site".to_string(), "link".to_string()));
+    assert_eq!(site(&mut s, "limits", &t).0, 403);
+    assert_eq!(set(&mut s, at - 1, json!({})).1["applied"], false);
+    for bad in [
+        json!(true),
+        json!({"other":null}),
+        json!({"records":{}}),
+        json!({"records":{"max":-1}}),
+        json!({"files":{"max":1.5}}),
+        json!({"files":{"max":9007199254740992_i64}}),
+        json!({"files":{"max":0,"message":"line\nbreak"}}),
+        json!({"records":{"max":1,"message":"a".repeat(301)}}),
+    ] {
+        let (status, v) = set(&mut s, at, bad);
+        assert_eq!(status, 422, "{v}");
+        assert_eq!(v["error"]["code"], "invalid_limits");
+    }
+    let t = signed("usage", at, Value::Null);
+    assert_eq!(site(&mut s, "limits", &t).0, 403);
+    let (status, v) = site(&mut s, "usage", &t);
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["limits"]["records"]["max"], 5);
+    assert_eq!(site(&mut s, "usage", &t).0, 403);
+    let (_, v) = set(&mut s, at, json!({}));
+    assert_eq!(v["applied"], true);
+    assert_eq!(v["limits"], json!({"records":null,"files":null}));
+    assert_eq!(v["limits_set"]["site"], json!({"records":null,"files":null}));
+    assert_eq!(set(&mut s, at - 1, both).1["applied"], false);
+    assert_eq!(
+        s.app
+            .db
+            .query_row("SELECT COUNT(*) FROM _audit WHERE entity='_limits'", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    s.links = None;
+    for act in ["usage", "limits"] {
+        assert_eq!(site(&mut s, act, "bad").0, 404);
+    }
+}
+
+#[test]
+fn limits_example() {
+    let doc = include_str!("../../../../../docs/limits.md");
+    let tokens: Vec<_> = doc.lines().filter(|line| line.starts_with("eyJ")).collect();
+    assert_eq!(tokens.len(), 2);
+    assert!(doc.contains(KEY));
+    for (t, act) in tokens.into_iter().zip(["limits", "usage"]) {
+        let v = settings().verify(t, act, 1700000000, &mut String::new()).unwrap();
+        if act == "limits" {
+            assert_eq!(v["limits"]["records"]["max"], 5000);
+        }
+        let bytes = b64url_decode(t.split_once('.').unwrap().0).unwrap();
+        assert!(doc.contains(std::str::from_utf8(&bytes).unwrap()));
+    }
+}
+
+#[test]
+fn only_an_admin_session_can_read_the_report() {
+    let mut s = fresh();
+    assert_eq!(open(&mut s, "owner1", "owner"), 303);
+    assert_eq!(open(&mut s, "member1", "use"), 303);
+    for (name, code) in [("owner1", 200), ("member1", 403)] {
+        let cookie = start_session(&s.app.db, name).unwrap();
+        let req = Request {
+            method: "GET".into(),
+            path: "/api/v1/usage".into(),
+            query: String::new(),
+            body: vec![],
+            headers: vec![("Cookie".into(), format!("{COOKIE}={cookie}"))],
+            peer_loopback: false,
+            peer_ip: None,
+        };
+        let out = s.handle(&req);
+        assert_eq!(out.status, code);
+    }
+}

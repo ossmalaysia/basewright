@@ -1069,3 +1069,27 @@ fn documents_when_validation_and_issue_access_are_independent_of_hidden_values()
         assert_eq!(t.json(&sales, "GET", &format!("/api/v1/documents/Note/{id}"), Value::Null).1["items"], json!([]));
     }
 }
+
+#[test]
+fn issuing_at_the_file_limit_keeps_and_counts_the_document() {
+    let mut t = workspace(SAMPLE);
+    let admin = t.admin.clone();
+    t.upload_asset(&admin, "logo", png("logo-1"));
+    t.upload_asset(&admin, "stamp", png("stamp-1"));
+    let id = t.quotation();
+    let (status, before) = t.json(&admin, "GET", "/api/v1/usage", Value::Null);
+    assert_eq!(status, 200, "{before}");
+    basewright_core::limits::configure(
+        &t.s.app.db,
+        true,
+        |k| (k == "BASEWRIGHT_MAX_FILES_MB").then(|| "0".into()),
+        |_| panic!(),
+    )
+    .unwrap();
+    let q = format!("/api/v1/records/Quotation/{}", id);
+    let (c, r) = t.json(&admin, "PATCH", &q, json!({"status": "Issued"}));
+    assert_eq!(c, 200, "{}", r);
+    let (_, after) = t.json(&admin, "GET", "/api/v1/usage", Value::Null);
+    assert!(after["files"]["bytes"].as_i64().unwrap() > before["files"]["bytes"].as_i64().unwrap());
+    assert_eq!(after["limits"]["files"]["reached"], true);
+}

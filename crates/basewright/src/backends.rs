@@ -185,6 +185,11 @@ pub fn open_without_transactions(target: &str) -> Result<Db, DbErr> {
 }
 
 impl Backend for Sqlite {
+    fn size(&self) -> Option<i64> {
+        let pages: i64 = self.0.query_row("PRAGMA page_count", [], |r| r.get(0)).ok()?;
+        let bytes: i64 = self.0.query_row("PRAGMA page_size", [], |r| r.get(0)).ok()?;
+        pages.checked_mul(bytes)
+    }
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
     }
@@ -297,6 +302,9 @@ impl postgres::types::ToSql for AnyNull {
 }
 
 impl Backend for Postgres {
+    fn size(&self) -> Option<i64> {
+        self.with(|c| c.query_one("SELECT pg_database_size(current_database())", &[])).ok()?.try_get(0).ok()
+    }
     fn dialect(&self) -> Dialect {
         Dialect::Postgres
     }

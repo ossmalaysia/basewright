@@ -129,3 +129,74 @@ fn a_write_prefetches_only_the_assets_its_documents_may_embed() {
     assert_eq!(b.len(), 2, "{:?}", b);
     assert!(!b.contains(&cjk));
 }
+
+#[test]
+fn the_first_usage_request_counts_existing_records_over_http() {
+    let mut t = workspace(SAMPLE);
+    let key = t.admin.clone();
+    for name in ["A", "B"] {
+        let (code, record) = t.json(&key, "POST", "/api/v1/records/Customer", json!({"name": name}));
+        assert_eq!(code, 201, "{record}");
+    }
+    let counters: i64 = t.s.app.db.query_row("SELECT COUNT(*) FROM _record_counts", [], |r| r.get(0)).unwrap();
+    assert_eq!(counters, 0);
+
+    let (code, report) = t.json(&key, "GET", "/api/v1/usage", Value::Null);
+    assert_eq!(code, 200, "{report}");
+    let records = &report["records"];
+    assert_eq!(records["total"], 2);
+    assert_eq!(records["by_type"]["Customer"], 2);
+    assert!(records["counted_at"].is_string(), "{records}");
+}
+
+#[test]
+fn usage_is_private_and_counts_waiting_removed_and_versioned_files() {
+    let mut t = workspace(SAMPLE);
+    let key = t.admin.clone();
+    let member = t.sales.clone();
+    assert_eq!(t.json(&member, "GET", "/api/v1/usage", Value::Null).0, 403);
+    assert_eq!(t.json("", "GET", "/api/v1/usage", Value::Null).0, 401);
+    let app = &t.s.app;
+    let upload = || basewright_core::files::upload(app, &crate::test_support::root(), "a.txt", "text/plain", b"abc");
+    let f = upload().unwrap();
+    let usage = || {
+        basewright_core::handle(
+            &app.db,
+            &app.contract,
+            &crate::test_support::root(),
+            "GET",
+            "/api/v1/usage",
+            "",
+        )
+        .unwrap()
+        .1
+    };
+    assert_eq!(usage()["files"]["bytes"], 3);
+    basewright_core::limits::configure(
+        &app.db,
+        true,
+        |k| (k == "BASEWRIGHT_MAX_FILES_MB").then(|| "0.000003".into()),
+        |_| panic!(),
+    )
+    .unwrap();
+    assert_eq!(upload().unwrap_err().1, "limit_reached");
+    app.db
+        .execute(
+            "UPDATE _files SET detached_at=?1 WHERE id=?2",
+            basewright_core::params![basewright_core::now(), f["id"].as_str()],
+        )
+        .unwrap();
+    assert_eq!(usage()["files"]["removed_bytes"], 3);
+    assert_eq!(usage()["files"]["bytes"], 0);
+    upload().unwrap();
+    let (status, r) = t.upload_asset(&key, "logo", png("one"));
+    assert_eq!(status, 403, "{r}");
+    assert_eq!(r["error"]["code"], "limit_reached");
+    basewright_core::limits::configure(&t.s.app.db, true, |_| None, |_| panic!()).unwrap();
+    assert_eq!(t.upload_asset(&key, "logo", png("one")).0, 201);
+    assert_eq!(t.upload_asset(&key, "logo", png("two")).0, 201);
+    let (code, report) = t.json(&key, "GET", "/api/v1/usage", Value::Null);
+    assert_eq!(code, 200);
+    assert_eq!(report["files"]["count"], 3);
+    assert_eq!(report["files"]["bytes"], 3 + png("one").len() + png("two").len());
+}

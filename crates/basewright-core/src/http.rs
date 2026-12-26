@@ -404,7 +404,7 @@ impl Server {
         }
         let secure = base.starts_with("https://");
         if (req.method == "GET" && matches!(req.path.as_str(), "/auth/start" | "/auth/link"))
-            || (req.method == "POST" && req.path == "/api/v1/auth/link/end") {
+            || (req.method == "POST" && matches!(req.path.as_str(), "/api/v1/auth/link/end" | "/api/v1/auth/link/usage" | "/api/v1/auth/link/limits")) {
             if let Some(settings) = &self.links {
                 return users::links::answer(self, settings, req);
             }

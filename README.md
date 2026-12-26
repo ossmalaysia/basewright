@@ -272,6 +272,8 @@ bucket bound as `FILES` ([how](docs/deploy-cloudflare-worker.md#attachments)),
 and answers 501 without one. Uploads are limited to 10 MB unless you set
 `BASEWRIGHT_MAX_UPLOAD_MB`.
 
+Set `BASEWRIGHT_MAX_RECORDS`, `BASEWRIGHT_MAX_FILES_MB` and `BASEWRIGHT_LIMIT_MESSAGE` to [limit additions](docs/limits.md).
+
 The person who runs the server can set `BASEWRIGHT_LIVE_POLL_SECONDS` to a whole number from 3 to 60. This sets how often open screens check for updates when the stream is unavailable.
 
 ### Documents and assets

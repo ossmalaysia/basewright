@@ -240,6 +240,8 @@ struct Freeze {
 
 struct BatchState {
     op: usize,
+    last_create: Option<usize>,
+    added: i64,
     checks: Vec<Deferred>,
     freezes: Vec<Freeze>,
 }
@@ -255,6 +257,16 @@ thread_local! {
 /// invariants, as the batch has the records at this operation.
 pub fn note_own(held: bool) {
     HELD.with(|h| h.set(Some(held)));
+}
+
+/// Called on the actual insert, so the operation may also be a move.
+pub(crate) fn created() {
+    BATCH.with(|s| {
+        if let Some(state) = s.borrow_mut().as_mut() {
+            state.last_create = Some(state.op);
+            state.added += 1;
+        }
+    });
 }
 
 /// Is a batch running, so invariants wait for its end?
@@ -414,7 +426,23 @@ pub fn batch(db: &Connection, contract: &Value, actor: &Actor, body: &str) -> Re
             names.push(name);
         }
     }
-    BATCH.with(|s| *s.borrow_mut() = Some(BatchState { op: 0, checks: vec![], freezes: vec![] }));
+    // A PATCH can make several rows through a move. Allow for each
+    // declared creation before opening the transaction that may roll back.
+    let mut adding = 0;
+    let mut deleting = 0;
+    for op in ops {
+        match op["method"].as_str() {
+            Some("POST") => adding += 1,
+            Some("DELETE") => deleting += 1,
+            Some("PATCH") => {
+                let ent = op["path"].as_str().unwrap_or("").trim_matches('/').split('/').nth(3).unwrap_or("");
+                adding += crate::limits::possible_creates(contract, ent);
+            }
+            _ => (),
+        }
+    }
+    if adding > deleting { crate::limits::settle(db, contract, adding)?; }
+    BATCH.with(|s| *s.borrow_mut() = Some(BatchState { op: 0, last_create: None, added: 0, checks: vec![], freezes: vec![] }));
     crate::automations::discard_batch();
     let _guard = BatchGuard;
     // files of the documents kept, deleted again if the batch does not commit
@@ -453,6 +481,11 @@ pub fn batch(db: &Connection, contract: &Value, actor: &Actor, body: &str) -> Re
         deferred_checks(db, contract, actor, checks)?;
         let freezes = BATCH.with(|s| s.borrow_mut().as_mut().map(|s| std::mem::take(&mut s.freezes)).unwrap_or_default());
         deferred_freezes(db, contract, actor, freezes, &mut kept)?;
+        // Check net growth and attribute a refusal to the last insert.
+        if let Some((i, added)) = BATCH.with(|s| s.borrow().as_ref().and_then(|s| s.last_create.map(|i| (i,s.added)))) {
+            let net = added - deleting as i64;
+            crate::limits::records(db, contract, net, false).map_err(|e| (i,e))?;
+        }
         // last: the automations the batch fires, from each record as it leaves it
         crate::automations::flush_batch(db, contract).map_err(|e| (ops.len() - 1, e))?;
         Ok(out)

@@ -17,7 +17,7 @@ def clean_engine_environment():
     }
 
 
-def check_links(raw, check, origin, key):
+def check_links(raw, check, origin, key, http):
     """Exercise the trusted site protocol over real HTTP without following the redirect."""
     import base64
     import hashlib
@@ -30,10 +30,13 @@ def check_links(raw, check, origin, key):
     def encode(data):
         return base64.urlsafe_b64encode(data).rstrip(b"=")
 
-    def issue(act, at, state=None):
+    def issue(act, at, state=None, **extra):
         claims = {"act": act, "aud": origin, "sub": "smoke-person", "iat": at, "exp": at + 60, "jti": secrets.token_urlsafe(18)}
         if act == "enter":
             claims.update(name="links+test", role="use", next=query["next"][0], state=state)
+        if act in ("usage", "limits"):
+            claims.pop("sub")
+            claims.update(extra)
         first = encode(json.dumps(claims).encode())
         mac = hmac.digest(key.encode(), b"basewright link v1." + first, "sha256")
         return (first + b"." + encode(mac)).decode()
@@ -64,3 +67,26 @@ def check_links(raw, check, origin, key):
     status, _, body = raw("POST", "/api/v1/auth/link/end", json.dumps({"t": issue("end", at)}), {"Content-Type": "application/json"})
     check("trusted site ends access", status == 200 and json.loads(body) == {"ended": True})
     check("old session ended", raw("GET", "/api/v1/whoami", headers={"Cookie": cookie})[0] == 401)
+
+    def signed(act, at=None, **extra):
+        t = issue(act, int(time.time()) if at is None else at, **extra)
+        status, _, raw_body = raw("POST", "/api/v1/auth/link/" + act, json.dumps({"t": t}), {"Content-Type": "application/json"})
+        check("signed " + act, status == 200, raw_body)
+        return json.loads(raw_body)
+
+    report = signed("usage")
+    total = report["records"]["total"]
+    try:
+        limited = signed("limits", limits={"records": {"max": total, "message": "Make space"}})
+        check("records at limit", limited["applied"] and limited["limits"]["records"]["reached"])
+        code, refusal = http("POST", "/api/v1/records/Company", {"name": "Limit test"})
+        check("adding refused", code == 403 and refusal["error"]["code"] == "limit_reached" and refusal["error"]["message"] == "Make space")
+    finally:
+        lifted_at = int(time.time())
+        free = signed("limits", at=lifted_at, limits={})
+        check("records limit lifted", free["applied"] and free["limits_set"]["site"]["records"] is None)
+    old = signed("limits", at=lifted_at - 5, limits={"records": {"max": 0}})
+    check("older limit ignored after lifting", old["applied"] is False and old["limits"] == {"records": None, "files": None})
+    status, report = http("GET", "/api/v1/usage")
+    check("admin reads unchanged total", status == 200 and report["records"]["total"] == total)
+    check("signed-out usage refused", http("GET", "/api/v1/usage", anon=True)[0] == 401)
