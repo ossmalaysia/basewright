@@ -19,7 +19,7 @@ Nothing is live before step 4, and only an admin can turn it on. A ready-made ap
 
 Connecting takes a computer once. The other steps also work on a phone. The plans are Anthropic's and OpenAI's and can change; the names on the page are in `ASSISTANTS` in `ui/index.html`.
 
-The page compares the app's address with the ones the internet can't reach (`http`, `localhost`, private networks, names without a dot) and then shows the command for Claude Code instead. Set the address with `--public-url` or `BASEWRIGHT_PUBLIC_URL`.
+The page compares the app's address with the ones the internet can't reach (`http`, `localhost`, private networks, names without a dot) and then shows only the command for Claude Code. Set the address with `--public-url` or `BASEWRIGHT_PUBLIC_URL`.
 
 ## What the assistant gets
 
@@ -32,6 +32,7 @@ The assistant sends the version with `propose_change`, like any change. A versio
 - A version can be proposed before the app exists. Nothing is created until it is approved or a ready-made app is chosen.
 - An assistant can never approve. It works under the name of the person who connected it.
 - When the first version is approved, or a ready-made app is chosen, other first versions still waiting are closed with a note. They stay in the list of changes.
+- The page never swaps the version being read. A newer one waits behind a button.
 - A first version never replaces an app. Approving it is refused if the app was started in the meantime.
 
 ## For hosts
@@ -51,4 +52,4 @@ The assistant sends the version with `propose_change`, like any change. A versio
 }
 ```
 
-`connections` are the assistants connected by the person asking; `started` turns true when one has read the guide. `version` is the newest first version that waits, with its contents in plain facts. An app with something in it answers `{ "empty": false }`.
+`connections` are the assistants connected by the person asking; `started` turns true when one has read the guide. `version` is the newest first version that waits: `created_by` sent it, `mine` says whether that was the person asking, `removes` lists what the app has now and this version takes away, and `contents` holds it in plain facts: records, who may do what, rules, and under `other` every part that isn't spelled out. An app with something in it answers `{ "empty": false }`.

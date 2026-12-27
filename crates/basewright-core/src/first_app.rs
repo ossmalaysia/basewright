@@ -3,7 +3,7 @@
 //! first version. The screen's start page asks `GET /api/v1/first-app` how far that is, and the
 //! assistant reads its short guide with the MCP tool `first_app_guide`.
 use crate::auth::{Actor, Scope};
-use crate::db::{Db as Connection, OptionalExtension};
+use crate::db::Db as Connection;
 use crate::{changes, params, ApiErr, App};
 use serde_json::{json, Value};
 
@@ -56,7 +56,14 @@ pub fn guide(app: &App, actor: &Actor) -> String {
     }
     let base = crate::uploadlink::base();
     let place = if base.is_empty() { String::new() } else { format!("Give them the address: {base}") };
-    GUIDE.replace("{app}", title(&app.contract).as_deref().unwrap_or("the app")).replace(" {where}", &if place.is_empty() { place } else { format!(" {place}") })
+    let name = title(&app.contract);
+    let name = name.as_deref().unwrap_or("the app");
+    let mut text = GUIDE.replace("{app}", name).replace(" {where}", &if place.is_empty() { place } else { format!(" {place}") });
+    // an app started empty can already have roles, colours or labels of its owner's
+    if let Some(now) = changes::current_yaml(&app.db).filter(|_| !app.contract.is_null()) {
+        text += &format!("\n## What the app already has\n\nPut all of this in your text too. What you leave out is taken away. Only `app.name` and `app.title` are yours to replace: call it {name} unless the person wants another name.\n\n```yaml\n{}\n```\n", now.trim_end());
+    }
+    text
 }
 
 /// Said to an assistant that asks about an app with nothing in it.
@@ -99,7 +106,7 @@ pub fn state(app: &App, actor: &Actor) -> Result<Value, ApiErr> {
         "address": format!("{base}/mcp"),
         "public": public(&base),
         "connections": connections,
-        "version": waiting(&app.db)?,
+        "version": waiting(&app.db, actor)?,
     }))
 }
 
@@ -115,21 +122,29 @@ fn public(base: &str) -> bool {
     }
 }
 
-/// The newest version waiting for the owner, in plain facts.
-fn waiting(db: &Connection) -> Result<Value, ApiErr> {
-    let id: Option<String> = db
-        .query_row("SELECT id FROM _changes WHERE status = 'proposed' ORDER BY created_at DESC, id DESC LIMIT 1", [], |r| r.get(0))
-        .optional()
+/// The newest version waiting for the owner, in plain facts. A change to an empty app's settings is
+/// not a first version: it stays on the Changes page.
+fn waiting(db: &Connection, actor: &Actor) -> Result<Value, ApiErr> {
+    let sent: Vec<(String, String)> = db
+        .prepare("SELECT id, yaml FROM _changes WHERE status = 'proposed' ORDER BY created_at DESC, id DESC")
+        .and_then(|mut s| s.query_map(params![], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
         .map_err(crate::dberr)?;
-    let Some(id) = id else { return Ok(Value::Null) };
+    let Some((id, contract)) = sent.into_iter().find_map(|(id, yaml)| Some((id, serde_yaml::from_str::<Value>(&yaml).ok().filter(|c| !empty(c))?))) else {
+        return Ok(Value::Null);
+    };
     let change = changes::get(db, &id)?;
-    let contract = change["contract"].as_str().and_then(|y| changes::parse_and_check(y).ok()).unwrap_or_default();
+    let contract = change["contract"].as_str().and_then(|y| changes::parse_and_check(y).ok()).unwrap_or(contract);
+    // only an app started empty has something to lose
+    let gone: Vec<&str> = change["report"]["changes"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).filter(|t| t.starts_with("Remove ")).collect();
     Ok(json!({
         "id": id,
         "summary": change["summary"],
         "created_at": change["created_at"],
+        "created_by": change["created_by"],
+        "mine": change["created_by"] == actor.name.as_str(),
         "base_version": change["base_version"],
         "contents": contents(&contract),
+        "removes": gone,
     }))
 }
 
@@ -150,54 +165,88 @@ pub(crate) fn close_others(db: &Connection, chosen: Option<&str>) -> Result<(), 
     Ok(())
 }
 
+/// The parts of a record this summary tells about. Any other part is named, not explained.
+const TOLD: &[&str] = &[
+    "title", "label", "description", "menu", "fields", "computed", "invariants", "unique", "no_overlap", "lifecycle", "access",
+    "card", "history", "index", "list", "order", "page_size", "preview", "related", "search", "sections", "sort", "create_from",
+];
+
 /// What a contract holds, for someone who has never seen one: the records with their fields and
 /// steps, what each kind of person may do, and the rules with the words they refuse in.
+/// The owner decides on this, so what it can't tell in plain words it names (`other`).
 fn contents(contract: &Value) -> Value {
     let mut named = json!({"entities": contract["entities"]});
     crate::display::annotate(contract, &mut named);
     let entities = named["entities"].as_object().cloned().unwrap_or_default();
     let title_of = |v: &Value, name: &str| v["title"].as_str().unwrap_or(name).to_string();
+    let field_of = |e: &Value, f: &str| title_of(if e["fields"][f].is_object() { &e["fields"][f] } else { &e["computed"][f] }, f);
+    let role_of = |role: &str| contract["roles"][role]["title"].as_str().map(String::from).unwrap_or_else(|| crate::display::humanise(role));
+    let list = |v: &Value| -> Vec<Value> { v.as_array().cloned().unwrap_or_default() };
+    let texts = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect() };
     // as the menu lists them, then those opened from another record
     let known: Vec<String> = entities.keys().cloned().collect();
     let mut order = crate::display::menu_sequence(contract, &known);
     order.extend(known.into_iter().filter(|k| !order.contains(k)).collect::<Vec<_>>());
 
-    let (mut records, mut rules) = (vec![], vec![]);
+    let told = ["basewright", "keelson", "app", "settings", "roles", "menu_groups", "entities"];
+    let mut other: Vec<Value> = contract.as_object().into_iter().flatten().filter(|(k, _)| !told.contains(&k.as_str())).map(|(k, _)| json!({"part": k})).collect();
+    let (mut records, mut rules, mut public) = (vec![], vec![], vec![]);
     for name in &order {
         let e = &entities[name];
         let record = title_of(e, name);
-        let field = |f: &str| title_of(if e["fields"][f].is_object() { &e["fields"][f] } else { &e["computed"][f] }, f);
         let declared = |part: &str| e[part].as_object().into_iter().flatten().map(|(k, d)| (k.clone(), d.clone())).collect::<Vec<_>>();
         let step = e["lifecycle"]["field"].as_str();
-        let fields: Vec<String> = ["fields", "computed"].iter().flat_map(|p| declared(p)).filter(|(k, _)| step != Some(k)).map(|(k, _)| field(&k)).collect();
-        records.push(json!({"title": record, "fields": fields, "steps": e["lifecycle"]["states"].as_array().cloned().unwrap_or_default()}));
-        rules.extend(e["invariants"].as_array().into_iter().flatten().filter_map(|r| r["message"].as_str()).map(|says| json!({"record": record, "says": says})));
+        let fields: Vec<String> = ["fields", "computed"].iter().flat_map(|p| declared(p)).filter(|(k, _)| step != Some(k)).map(|(k, _)| field_of(e, &k)).collect();
+        records.push(json!({"title": record, "fields": fields, "steps": list(&e["lifecycle"]["states"])}));
+
+        rules.extend(list(&e["invariants"]).iter().filter_map(|r| r["message"].as_str().or(r["expr"].as_str())).map(|says| json!({"record": record, "says": says})));
         let alone = declared("fields").into_iter().filter(|(_, d)| d["unique"] == true).map(|(k, _)| vec![k]);
-        rules.extend(alone.chain(crate::unique_keys(e)).map(|key| json!({"record": record, "once": key.iter().map(|f| field(f)).collect::<Vec<_>>()})));
+        rules.extend(alone.chain(crate::unique_keys(e)).map(|key| json!({"record": record, "once": key.iter().map(|f| field_of(e, f)).collect::<Vec<_>>()})));
+        rules.extend(list(&contract["entities"][name]["no_overlap"]).iter().map(|r| match r["message"].as_str() {
+            Some(says) => json!({"record": record, "says": says}),
+            None => json!({"record": record, "apart": texts(&r["group_by"]).iter().map(|f| field_of(e, f)).collect::<Vec<_>>()}),
+        }));
+        for t in list(&e["lifecycle"]["transitions"]) {
+            let step = t["title"].as_str().map(String::from).unwrap_or_else(|| crate::display::humanise(t["name"].as_str().or(t["to"].as_str()).unwrap_or_default()));
+            if t["roles"].is_array() {
+                rules.push(json!({"record": record, "step": step, "only": texts(&t["roles"]).iter().map(|r| role_of(r)).collect::<Vec<_>>()}));
+            }
+            if let Some(says) = t["message"].as_str().or(t["guard"].as_str()) {
+                rules.push(json!({"record": record, "step": step, "says": says}));
+            }
+            other.extend(["approval", "creates", "suspend_user"].iter().filter(|k| !t[**k].is_null()).map(|k| json!({"record": record, "part": k})));
+        }
+        public.extend(declared("fields").iter().filter(|(_, d)| !d["public"].is_null() && d["public"] != false).map(|(k, _)| json!({"record": record, "field": field_of(e, k)})));
+        other.extend(contract["entities"][name].as_object().into_iter().flatten().filter(|(k, _)| !TOLD.contains(&k.as_str())).map(|(k, _)| json!({"record": record, "part": k})));
     }
 
+    // a record without access rules is open to everyone who signs in, whatever their role
+    let open: Vec<&String> = order.iter().filter(|name| contract["entities"][name.as_str()]["access"].is_null()).collect();
     let access = crate::access::summary(contract);
     let people: Vec<Value> = access["roles"].as_object().into_iter().flatten().map(|(role, d)| {
-        let (mut changes, mut sees, mut hidden) = (vec![], vec![], vec![]);
-        for name in &order {
+        let may = |action: &str| -> Vec<Value> {
+            order.iter().filter(|name| !open.contains(name)).filter_map(|name| {
+                let mine = &d["entities"][name];
+                let grant = mine[action].as_str().filter(|a| *a != "no" && !a.starts_with("no ("))?;
+                let mut one = json!({"record": title_of(&entities[name], name), "some": !grant.starts_with("yes")});
+                let fixed: Vec<String> = texts(&mine["read_only_fields"]).iter().map(|f| field_of(&entities[name], f)).collect();
+                if ["create", "update"].contains(&action) && !fixed.is_empty() {
+                    one["except"] = json!(fixed);
+                }
+                Some(one)
+            }).collect()
+        };
+        let hidden: Vec<Value> = order.iter().filter_map(|name| {
             let mine = &d["entities"][name];
-            let grant = |action: &str| mine[action].as_str().filter(|a| *a != "no" && !a.starts_with("no ("));
             let record = title_of(&entities[name], name);
-            match (grant("create").or(grant("update")), grant("read")) {
-                (None, None) => hidden.push(json!({"record": record})),
-                (Some(g), _) => changes.push(json!({"record": record, "some": g.starts_with("only")})),
-                (None, Some(g)) => sees.push(json!({"record": record, "some": g.starts_with("only")})),
+            if mine["read"].as_str().is_none_or(|a| a == "no") {
+                return Some(json!({"record": record}));
             }
-            let fields: Vec<String> = mine["hidden_fields"].as_array().into_iter().flatten().filter_map(Value::as_str)
-                .map(|f| title_of(if entities[name]["fields"][f].is_object() { &entities[name]["fields"][f] } else { &entities[name]["computed"][f] }, f)).collect();
-            if grant("read").is_some() && !fields.is_empty() {
-                hidden.push(json!({"record": record, "fields": fields}));
-            }
-        }
-        json!({"title": d["title"].as_str().map(String::from).unwrap_or_else(|| crate::display::humanise(role)), "changes": changes, "sees": sees, "hidden": hidden})
+            let fields: Vec<String> = texts(&mine["hidden_fields"]).iter().map(|f| field_of(&entities[name], f)).collect();
+            (!fields.is_empty()).then(|| json!({"record": record, "fields": fields}))
+        }).collect();
+        json!({"title": role_of(role), "sees": may("read"), "adds": may("create"), "changes": may("update"), "deletes": may("delete"), "hidden": hidden})
     }).collect();
-    // the rest is named, so nobody turns on an automation or a sending address without knowing it is there
-    let told = ["basewright", "app", "settings", "roles", "menu_groups", "entities"];
-    let other: Vec<&String> = contract.as_object().into_iter().flatten().map(|(k, _)| k).filter(|k| !told.contains(&k.as_str())).collect();
-    json!({"title": contract["app"]["title"], "records": records, "people": people, "rules": rules, "other": other})
+    let open: Vec<String> = open.iter().map(|name| title_of(&entities[name.as_str()], name)).collect();
+    json!({"title": contract["app"]["title"], "records": records, "people": people, "open": open, "public": public, "rules": rules, "other": other})
 }

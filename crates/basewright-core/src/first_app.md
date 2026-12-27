@@ -100,7 +100,7 @@ entities:
     label: number
     fields:
       number: { type: text, label: Receipt number, numbering: { pattern: "REC-{yyyy}-{seq:4}" } }
-      job: { type: ref, entity: Job, required: true }
+      job: { type: ref, entity: Job, required: true, part_of: true }
       amount: { type: money, currency: MYR, required: true }
       method: { type: enum, values: [Cash, Card, Bank transfer], default: Cash, required: true }
       paid_on: { type: date, default: today, required: true }
@@ -132,14 +132,15 @@ Rules for writing it:
 - Lines inside a record, such as the items of an order, are their own entity with `order: { type: ref, entity: Order, required: true, part_of: true }` and `menu: false`.
 - A value worked out from others goes under `computed` with an `expr` or a `rollup` (`op`: sum, count, min, max). Never ask people to type it.
 - Every rule from the interview becomes one `invariants` entry with an `id`, an `expr` that is true when all is well, and a `message` in plain words. The person reads that message when they check the app.
-- "Never two at the same time": `unique: [dentist, starts_at]` on the entity.
+- A rule about the total of other records, such as "a payment can't be more than what is owed", is only checked when those records are saved if their link has `part_of: true`, as `Payment.job` above.
+- "Never two at the same time" on the entity, for two `date` or two `datetime` fields: `no_overlap: [{ group_by: [dentist], start: starts_at, end: ends_at, message: "This dentist is already booked then" }]`. "Never two with the same" is `unique: true` on a field, or `unique: [closed_on, name]` on the entity.
 - `transitions` need `from` as a list. `roles` on a transition says who may do it. A `guard` must be exactly true.
 - An entity with `access` is closed to everyone it doesn't name. Give every entity `access` once there are roles. Actions are `read`, `create`, `update`, `delete` and `all`. `where: "mechanic == user.name"` limits a rule to a person's own records. Admins always see and do everything, so don't add a role for the owner. A field with `read: [counter]` is hidden from other roles.
 - Expressions: `+ - * / %`, `== != < <= > >=`, `&& || !`, `in [..]`, text in single quotes, `null`, and `abs round min max len coalesce trim lower upper contains starts_with if today now days_between hours_between add_days add_hours`. A link's value is read as `customer.phone`. An empty text is `''`, any other empty value is `null`.
 
 ## 4. Send it
 
-- Call `propose_change` with the whole text as `contract` and a one-line `summary` in the person's words. There is no version to read first, so don't send `edits` or `base_version`.
+- Call `propose_change` with the whole text as `contract` and a one-line `summary` in the person's words. Don't send `edits` or `base_version`.
 - If it is refused, the answer says what is wrong. Fix it and send again. Don't show the person the error.
 - When it is accepted, say: "I've sent the first version. Go back to {app} to check it and turn it on." {where}
 - If they want something changed before turning it on, change your text and call `propose_change` again with the whole of it. The app shows the newest version.

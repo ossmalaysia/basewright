@@ -317,7 +317,7 @@ pub(crate) fn page_with_link(db: &Connection, app_title: &str, empty: bool, f: &
         )
     };
     let records = option("s1", "use", !want_build, "Only work with records", "Look things up, add, change and delete records.");
-    let build = option("s2", "build", want_build, "Build the app with me", "Work with records and suggest changes to the app. Nothing changes until an admin approves it.");
+    let build = option("s2", "build", want_build, "Build the app with me", "Look things up, add, change and delete records, and suggest changes to the app itself. An admin approves those first.");
     let options = if empty { build + &records } else { records + &build };
     let body = format!(
         "<h1>Allow {client} to use {app}?</h1>\

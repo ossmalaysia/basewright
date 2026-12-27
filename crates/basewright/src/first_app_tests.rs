@@ -159,11 +159,17 @@ fn an_owner_goes_from_nothing_to_a_live_app() {
     assert!(c["rules"].as_array().unwrap().contains(&json!({"record": "Repair job", "says": "A payment can't be more than what is owed"})));
     assert!(c["rules"].as_array().unwrap().contains(&json!({"record": "Customer", "once": ["Phone"]})));
     assert!(c["rules"].as_array().unwrap().contains(&json!({"record": "Closed day", "once": ["Date", "Name"]})));
-    assert_eq!(c["people"][1], json!({"title": "Counter staff", "changes": [{"record": "Repair job", "some": false}, {"record": "Customer", "some": false}, {"record": "Payment", "some": false}, {"record": "Closed day", "some": false}], "sees": [], "hidden": []}));
-    assert_eq!(c["other"], json!([]));
-    let mechanic = &c["people"][0];
-    assert_eq!((&mechanic["changes"], &mechanic["sees"]), (&json!([{"record": "Repair job", "some": false}]), &json!([{"record": "Customer", "some": false}, {"record": "Closed day", "some": false}])));
-    assert_eq!(mechanic["hidden"], json!([{"record": "Repair job", "fields": ["Paid", "Still owed"]}, {"record": "Payment"}]));
+    assert!(c["rules"].as_array().unwrap().contains(&json!({"record": "Repair job", "step": "Hand over", "only": ["Counter staff"]})));
+    assert!(c["rules"].as_array().unwrap().contains(&json!({"record": "Repair job", "step": "Mark ready", "says": "Fill in the price first"})));
+    let all = |names: &[&str]| json!(names.iter().map(|n| json!({"record": n, "some": false})).collect::<Vec<_>>());
+    assert_eq!(c["people"], json!([
+        {"title": "Mechanic", "sees": all(&["Repair job", "Customer", "Closed day"]), "adds": all(&["Repair job"]), "changes": all(&["Repair job"]), "deletes": [],
+            "hidden": [{"record": "Repair job", "fields": ["Paid", "Still owed"]}, {"record": "Payment"}]},
+        {"title": "Counter staff", "sees": all(&["Repair job", "Customer", "Payment", "Closed day"]), "adds": all(&["Repair job", "Customer", "Payment", "Closed day"]),
+            "changes": all(&["Repair job", "Customer", "Closed day"]), "deletes": all(&["Closed day"]), "hidden": []},
+    ]));
+    assert_eq!((&c["open"], &c["public"], &c["other"], &version["removes"]), (&json!([]), &json!([]), &json!([]), &json!([])));
+    assert_eq!((&version["created_by"], &version["mine"]), (&json!("aisha"), &json!(true)));
 
     // the assistant can't turn it on, a builder can't either, the owner can
     let id = second["id"].as_str().unwrap().to_string();
@@ -179,6 +185,12 @@ fn an_owner_goes_from_nothing_to_a_live_app() {
     assert_eq!((&meta["app"]["title"], &meta["contract_version"]), (&json!("Bike workshop"), &json!(1)));
     let (status, saved) = h.screen("aisha", "POST", "/records/Customer", json!({"name": "Mei", "phone": "+60123456789"}));
     assert_eq!(status, 201, "{saved}");
+    // the example keeps the rules the page showed: no payment above what is owed
+    let (_, job) = h.screen("aisha", "POST", "/records/Job", json!({"customer": saved["id"], "bike": "Red city bike", "due_on": "2027-01-05", "price": 100}));
+    let mut pay = |amount: i64| h.screen("aisha", "POST", "/records/Payment", json!({"job": job["id"], "amount": amount}));
+    let (status, answer) = pay(150);
+    assert!(status == 422 && answer.to_string().contains("A payment can't be more than what is owed"), "{answer}");
+    assert_eq!(pay(100).0, 201);
 
     // the version it replaced is closed, not left to be asked about; nothing is deleted
     let (_, old) = h.screen("aisha", "GET", &format!("/changes/{}", first["id"].as_str().unwrap()), Value::Null);
@@ -220,6 +232,93 @@ fn an_app_started_empty_gets_its_first_version_the_same_way() {
     assert_eq!(status, 200, "{done}");
     assert_eq!(h.screen("aisha", "GET", &format!("/changes/{}", one["id"].as_str().unwrap()), Value::Null).1["status"], "rejected");
     assert_eq!(h.screen("aisha", "GET", "/meta", Value::Null).1["app"]["title"], "Bikes");
+}
+
+#[test]
+fn settings_an_empty_app_already_has_are_not_lost_unseen() {
+    let mut h = empty_app("settings");
+    assert_eq!(h.screen("aisha", "POST", "/workspace", json!({"template": "empty"})).0, 201);
+    let settings = "basewright: 1\napp: { name: workspace, title: New workspace, theme_color: \"#0f766e\" }\nroles:\n  partner: { title: Partner }\nentities: {}\n";
+    let (status, sent) = h.screen("aisha", "POST", "/changes", json!({"contract": settings, "summary": "A role and a colour"}));
+    assert_eq!(status, 201, "{sent}");
+    assert_eq!(h.state()["version"], Value::Null, "a change to the settings is not a first version");
+    assert_eq!(h.screen("aisha", "POST", &format!("/changes/{}/approve", sent["id"].as_str().unwrap()), Value::Null).0, 200);
+
+    let token = h.connect("aisha", "Claude", "build");
+    let (guide, _) = h.tool(&token, "first_app_guide", json!({}));
+    let has = guide.split("## What the app already has").nth(1).expect("the guide says what is there");
+    assert!(has.contains("call it Smile Dental") && has.contains("theme_color: \"#0f766e\"") && has.contains("partner: { title: Partner }"), "{has}");
+    h.propose(&token, &example(&guide), "Without them");
+    assert_eq!(h.state()["version"]["removes"], json!(["Remove role partner"]));
+}
+
+#[test]
+fn a_version_somebody_else_sent_says_who() {
+    let mut h = empty_app("sender");
+    let token = h.connect("bala", "Claude", "build");
+    let (guide, _) = h.tool(&token, "first_app_guide", json!({}));
+    h.propose(&token, &example(&guide), "From Bala");
+    let version = h.state()["version"].clone();
+    assert_eq!((&version["created_by"], &version["mine"]), (&json!("bala"), &json!(false)));
+}
+
+/// The owner decides on this summary, so it says exactly what each kind of person may do.
+#[test]
+fn the_summary_tells_every_limit_or_names_what_it_cannot_tell() {
+    let mut h = empty_app("summary");
+    let contract = r#"
+basewright: 1
+app: { name: rooms, title: Rooms }
+roles:
+  desk: { title: Front desk }
+  cleaner: {}
+entities:
+  Booking:
+    label: guest
+    fields:
+      guest: { type: text, required: true }
+      room: { type: text, required: true }
+      begins: { type: datetime, required: true }
+      ends: { type: datetime, required: true }
+      price: { type: money, write: [desk] }
+      photo: { type: file, accept: [image/png], public: true }
+      status: { type: enum, values: [Held, Booked], default: Held }
+    invariants:
+      - { id: priced, expr: "price == null || price >= 0" }
+    no_overlap:
+      - { group_by: [room], start: begins, end: ends }
+    lifecycle:
+      field: status
+      initial: Held
+      states: [Held, Booked]
+      transitions:
+        - { name: confirm_stay, from: [Held], to: Booked, roles: [desk], guard: "price != null" }
+    access:
+      - { roles: [desk], allow: [read, create, delete] }
+      - { roles: [cleaner], allow: [read] }
+      - { roles: [cleaner], allow: [update], where: "guest == user.name" }
+  Note:
+    label: text
+    fields:
+      text: { type: text, required: true }
+views:
+  bookings: { on: Booking, group_by: [room], measures: { stays: count() } }
+"#;
+    let (status, sent) = h.screen("aisha", "POST", "/changes", json!({"contract": contract, "summary": "Rooms"}));
+    assert_eq!(status, 201, "{sent}");
+    let c = h.state()["version"]["contents"].clone();
+    assert_eq!(c["people"], json!([
+        {"title": "Front desk", "sees": [{"record": "Booking", "some": false}], "adds": [{"record": "Booking", "some": false}], "changes": [], "deletes": [{"record": "Booking", "some": false}], "hidden": []},
+        {"title": "Cleaner", "sees": [{"record": "Booking", "some": false}], "adds": [], "changes": [{"record": "Booking", "some": true, "except": ["Price"]}], "deletes": [], "hidden": []},
+    ]), "{c}");
+    assert_eq!((&c["open"], &c["public"]), (&json!(["Note"]), &json!([{"record": "Booking", "field": "Photo"}])));
+    assert_eq!(c["rules"], json!([
+        {"record": "Booking", "says": "price == null || price >= 0"},
+        {"record": "Booking", "apart": ["Room"]},
+        {"record": "Booking", "step": "Confirm stay", "only": ["Front desk"]},
+        {"record": "Booking", "step": "Confirm stay", "says": "price != null"},
+    ]));
+    assert_eq!(c["other"], json!([{"part": "views"}]));
 }
 
 #[test]

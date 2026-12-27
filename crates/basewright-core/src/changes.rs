@@ -1750,7 +1750,13 @@ pub(crate) fn approve_with_report(db: &Connection, contract_path: &str, id: &str
     write_contract(contract_path, &yaml)?;
     let cases = chg.get("cases").filter(|c| c.is_array()).map(Value::to_string);
     let v = insert_version(db, &yaml, actor, Some(id), chg["summary"].as_str().unwrap_or(""), cases.as_deref(), cases.is_none())
-        .map_err(|e| (500, "db_error", e, None))?;
+        .map_err(|e| {
+            // a first version made the file: without its version a next try would find it in the way
+            if base == Some(0) && !cfg!(target_arch = "wasm32") {
+                let _ = std::fs::remove_file(contract_path);
+            }
+            (500, "db_error", e, None)
+        })?;
     db.execute("UPDATE _changes SET status = 'applied', decided_by = ?2, decided_at = ?3 WHERE id = ?1", params![id, actor, now()])
         .map_err(crate::dberr)?;
     crate::audit(db, "_change", id, &format!("approve -> contract v{}", v));

@@ -8,13 +8,17 @@ const source = html.slice(html.indexOf('// first-app:start'), html.indexOf('// f
 
 const empty = {empty: true, title: 'Orchard Dental', address: 'https://orchard.example.com/mcp', public: true, connections: [], version: null};
 const claude = (more = {}) => ({name: 'Claude', can_build: true, started: false, ...more});
-const version = (id = 'chg_1') => ({id, summary: 'First', base_version: 0, contents: {
+const version = (id = 'chg_1', more = {}) => ({id, summary: 'First', base_version: 0, created_by: 'mei', mine: true, removes: [], contents: {
   title: 'Orchard Dental',
-  records: [{title: 'Repair job', fields: ['Bike', 'Price'], steps: ['booked', 'in_repair']}, {title: 'Payment', fields: ['Amount'], steps: []}],
-  people: [{title: 'Mechanic', changes: [{record: 'Repair job', some: true}], sees: [], hidden: [{record: 'Payment'}, {record: 'Repair job', fields: ['Price']}]}],
-  rules: [{record: 'Payment', says: 'The amount must be more than zero'}, {record: 'Customer', once: ['Phone', 'Name']}],
-  other: ['automations'],
-}});
+  records: [{title: 'Repair job', fields: ['Bike', 'Price'], steps: ['booked', 'in_repair']}, {title: 'Payment', fields: ['Amount'], steps: []}, {title: 'Note', fields: ['Text'], steps: []}],
+  people: [
+    {title: 'Mechanic', sees: [{record: 'Repair job', some: true}], adds: [{record: 'Repair job', some: false}], changes: [{record: 'Repair job', some: true, except: ['Price']}], deletes: [], hidden: [{record: 'Payment'}, {record: 'Repair job', fields: ['Price']}]},
+    {title: 'Counter', sees: [{record: 'Payment', some: false}], adds: [{record: 'Payment', some: false}], changes: [{record: 'Payment', some: false}], deletes: [{record: 'Payment', some: false}], hidden: []},
+  ],
+  open: ['Note'], public: [{record: 'Repair job', field: 'Photo'}],
+  rules: [{record: 'Payment', says: 'The amount must be more than zero'}, {record: 'Customer', once: ['Phone', 'Name']}, {record: 'Visit', apart: ['Dentist']}, {record: 'Repair job', step: 'Hand over', only: ['Counter']}, {record: 'Repair job', step: 'Mark ready', says: 'Fill in the price first'}],
+  other: [{part: 'automations'}, {record: 'Payment', part: 'send'}],
+}, ...more});
 
 class Node {
   constructor(tag, cls = '', children = [], attrs = {}) {
@@ -36,8 +40,8 @@ class Node {
 }
 
 /** Opens the page with `answers`, one for each time it asks how far things are; the last one stays. */
-async function open(answers, {setup = true, phone = false, refuse, saved = {}} = {}) {
-  const asked = [], sent = [], copied = [], timers = [], store = {...saved}, seen = {started: 0, refreshed: 0};
+async function open(answers, {setup = true, phone = false, refuse, saved = {}, entities = {}} = {}) {
+  const asked = [], sent = [], copied = [], timers = [], store = {...saved}, seen = {started: 0, refreshed: 0, routed: 0};
   let turn = 0;
   const el = (tag, cls, children, attrs) => new Node(tag, cls, children, attrs);
   const text = (t, name) => t?.replaceAll('{name}', () => name ?? '{name}');
@@ -45,15 +49,15 @@ async function open(answers, {setup = true, phone = false, refuse, saved = {}} =
   const h = vm.createContext({
     ui: {
       el, icon: name => el('svg', name), toast() {}, pageHeader: ({title}) => el('header', '', title), link: ({href, label}) => Object.assign(el('a', '', label), {href}),
-      banner: ({title, text, tone}) => el('div', 'banner ' + tone, [title, ' ', text]), card: ({title, body, footer}) => el('div', 'card', [title, body, footer]),
+      banner: ({title, text, tone, action}) => el('div', 'banner ' + tone, [title, ' ', text, action]), card: ({title, body, footer}) => el('div', 'card', [title, body, footer]),
       button: ({label, labelName, href, onClick}) => { const b = el(href ? 'a' : 'button', '', text(label, labelName)); b.href = href; b.onclick = onClick; return b },
       busy: (_, work) => work(), formError: box => ({set(e) { box.textContent = e }, clear() { box.children = [] }}),
     },
-    uiText: text, humanEnum: x => x.replaceAll('_', ' '), $: tag => el(tag), main, document, meta: {setup, app: {title: 'Orchard Dental'}}, ttl: el('h1'),
+    uiText: text, humanEnum: x => x.replaceAll('_', ' '), $: tag => el(tag), main, document, meta: {setup, app: {title: 'Orchard Dental'}, entities}, ttl: el('h1'),
     ls: {get: k => store[k], set: (k, v) => { store[k] = v }}, history: {replaceState: (a, b, to) => { seen.at = to }}, location: {origin: 'https://orchard.example.com'},
     navigator: {userAgent: phone ? 'Android' : 'X11', clipboard: {writeText: async t => { copied.push(t) }}},
     setTimeout: (f, ms) => timers.push({f, ms}), clearTimeout() {}, Date, JSON, Object, String,
-    start: async () => { seen.started++ }, refresh: async () => { seen.refreshed++ },
+    start: async () => { seen.started++ }, refresh: async () => { seen.refreshed++ }, route: async () => { seen.routed++ },
     api: async (method, path, data) => {
       if (path === '/templates') return {items: []};
       if (method === 'POST') { sent.push([path, JSON.parse(JSON.stringify(data))]); if (refuse) throw Error(refuse); return {} }
@@ -98,8 +102,10 @@ test('an address the internet cannot reach leads to Claude Code instead', async 
   const p = await open([{...empty, public: false, address: 'http://localhost:8080/mcp'}]);
   assert.match(p.says(), /claude mcp add --transport http basewright http:\/\/localhost:8080\/mcp/);
   assert.equal(p.find('Connect Claude'), undefined);
-  p.choose('chatgpt');
-  assert.match(p.says(), /ChatGPT can’t reach this app/);
+  assert.equal(p.main.all(n => n.tag === 'input').length, 0, 'there is nothing to choose between');
+  const code = await open([{...empty, public: false, connections: [claude({name: 'Claude Code (basewright)'})]}], {saved: {'basewright.assistant': 'chatgpt'}});
+  assert.equal(code.step(), 2, 'also after ChatGPT was chosen before');
+  assert.equal(code.find('Use ChatGPT instead'), undefined);
 });
 
 test('on a phone the first step moves to a computer', async () => {
@@ -176,7 +182,7 @@ test('a connection for records only stays on step 1 and says how to put it right
 test('a connection that may build wins over one that may not', () => {
   const h = vm.createContext({document: {addEventListener() {}}});
   vm.runInContext(source, h);
-  const at = (connections, more = {}, pick = null, asked = null) => h.firstAppStep({connections, version: null, ...more}, pick, asked).step;
+  const at = (connections, more = {}, pick = null, asked = null) => h.firstAppStep({connections, public: true, version: null, ...more}, pick, asked).step;
   assert.equal(at([claude({can_build: false}), claude({name: 'Claude Code'})]), 2);
   assert.equal(at([claude()], {}, 'chatgpt'), 1, 'the owner chose the other assistant');
   assert.equal(at([], {version: version()}), 4, 'a version waits although its connection is gone');
@@ -186,7 +192,11 @@ test('a connection that may build wins over one that may not', () => {
 
 test('step 4 tells in plain words what the version holds', async () => {
   const says = (await open([{...empty, connections: [claude({started: true})], version: version()}])).says();
-  for (const part of ['Repair jobBike, PriceSteps: booked, in repair', 'Admins, like youSee and change everything', 'Adds and changes: Repair job (only some)', 'Doesn’t see: Payment, Repair job (Price)', 'The amount must be more than zero Payment', 'Never two with the same Phone + Name Customer', 'This version also has: automations.'])
+  for (const part of ['Repair jobBike, PriceSteps: booked, in repair', 'Admins, like youSee and change everything',
+    'Sees: Repair job (only some)Adds: Repair jobChanges: Repair job (only some, not Price)Doesn’t see: Payment, Repair job (Price)',
+    'CounterSees: PaymentAdds and changes: PaymentDeletes: Payment', 'Everyone who signs inSees, adds, changes and deletes: Note', 'Anyone, without signing inCan open: Photo (Repair job)',
+    'The amount must be more than zero Payment', 'Never two with the same Phone + Name Customer', 'Never two at the same time for the same Dentist Visit', 'Hand over: only Counter Repair job', 'Mark ready: Fill in the price first Repair job',
+    'This version also has: automations, send (Payment).'])
     assert.ok(says.includes(part), part);
 });
 
@@ -223,11 +233,74 @@ test('asking for a change waits for the next version, with a way back', async ()
   assert.equal(p.step(), 4);
 });
 
+test('without roles everyone may do everything, and that is said', async () => {
+  const bare = version();
+  Object.assign(bare.contents, {people: [], public: [], open: ['Repair job', 'Payment', 'Note']});
+  assert.ok((await open([{...empty, connections: [claude({started: true})], version: bare}])).says().includes('Everyone elseSee and change everything'));
+});
+
+test('a version from someone else says who sent it, and ticks only what happened', async () => {
+  const p = await open([{...empty, connections: [], version: version('chg_1', {created_by: 'bala', mine: false, removes: ['Remove role partner']})}]);
+  assert.ok(p.says().includes('bala sent this version. It isn’t live yet.'));
+  assert.ok(p.says().includes('This version takes away something the app has now. Remove role partner'));
+  assert.doesNotMatch(p.says(), /is connected|Message sent|Questions answered/);
+  assert.equal(p.find('Ask Claude to change it'), undefined);
+  assert.ok(p.find('Approve and turn it on'));
+});
+
+test('a newer version never replaces the one being read by itself', async () => {
+  const one = {...empty, connections: [claude({started: true})], version: version()}, two = {...one, version: version('chg_2')};
+  const p = await open([one, two]);
+  await p.later();
+  assert.match(p.says(), /A newer version has arrived\./);
+  assert.equal(p.find('Approve and turn it on'), undefined, 'the old one can’t be turned on by mistake');
+  p.find('Show it').onclick();
+  await p.later();
+  await p.find('Approve and turn it on').onclick();
+  assert.equal(p.sent[0][0], '/changes/chg_2/approve');
+});
+
+test('it also waits when the one being read is itself a changed version', async () => {
+  const one = {...empty, connections: [claude({started: true})], version: version()};
+  const p = await open([one, {...one, version: version('chg_2')}, {...one, version: version('chg_3')}]);
+  p.find('Ask Claude to change it').onclick();
+  await p.later();
+  assert.equal(p.step(), 4);
+  await p.later();
+  assert.ok(p.find('Show it'));
+  assert.equal(p.find('Approve and turn it on'), undefined);
+});
+
+test('a version brought up to date in the meantime is shown again before it is approved', async () => {
+  const one = {...empty, connections: [claude({started: true})], version: version('chg_1', {base_version: 1})};
+  const p = await open([one, {...one, version: version('chg_1', {base_version: 2})}]);
+  await p.later();
+  p.find('Show it').onclick();
+  await p.find('Approve and turn it on').onclick();
+  assert.deepEqual(p.sent[0][1], {base_version: 2});
+});
+
+test('showing the message again keeps the keyboard where it was', async () => {
+  const p = await open([{...empty, connections: [claude({started: true})]}]);
+  let asked;
+  p.main.all(n => n.tag === 'ol')[0].querySelector = what => { asked = what; return {focus() {}} };
+  p.find('Show the message again').onclick();
+  assert.equal(asked, '[aria-expanded]');
+  assert.ok(p.find('Copy and open Claude'));
+});
+
 test('when someone else started the app, the page gives way to it', async () => {
   const p = await open([empty, {empty: false}]);
   await p.later();
-  assert.equal(p.seen.started, 1);
-  assert.equal(p.timers.length, 1);
+  assert.deepEqual([p.seen.at, p.seen.started, p.timers.length], ['#/', 1, 1]);
+});
+
+test('an app that is live already never comes back here, so it can’t reload for ever', async () => {
+  const old = await open([{empty: false}], {setup: false, entities: {Job: {}}});
+  assert.deepEqual([old.seen.at, old.seen.routed, old.seen.refreshed], ['#/', 1, 0], 'an old bookmark');
+  const meanwhile = await open([empty, {empty: false}], {setup: false});
+  await meanwhile.later();
+  assert.deepEqual([meanwhile.seen.at, meanwhile.seen.refreshed], ['#/', 1], 'approved in another tab');
 });
 
 test('a lost connection to the server keeps the page as it is', async () => {
@@ -239,7 +312,7 @@ test('a lost connection to the server keeps the page as it is', async () => {
 });
 
 test('the page after the start leads to people, a list and a change', async () => {
-  const p = await open([empty], {saved: {'basewright.assistant': 'chatgpt'}});
+  const p = await open([empty], {saved: {'basewright.assistant': 'chatgpt'}, entities: {Job: {}}});
   p.h.firstAppReady();
   assert.match(p.says(), /Orchard Dental is live/);
   assert.equal(p.find('Invite people').href, '#/Settings/people');

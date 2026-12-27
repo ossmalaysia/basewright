@@ -8112,10 +8112,11 @@ const addToClaude=(page,s)=>'https://claude.ai/'+page+'?modal=add-custom-connect
 const handheld=()=>!!navigator.userAgentData?.mobile||/Android|iPhone|iPad/i.test(navigator.userAgent);
 // Which step is next. `pick` is the assistant the owner chose here; one we don't know by name counts for either.
 function firstAppStep(s,pick,asked){
- const mine=s.connections.filter(c=>!pick||ASSISTANTS[pick].is.test(c.name)||!assistantOf(c.name).is);
- const conn=mine.find(c=>c.can_build)||mine[0],who=conn?assistantOf(conn.name):ASSISTANTS[pick||'claude'];
+ const mine=s.connections.filter(c=>!pick||!s.public||ASSISTANTS[pick].is.test(c.name)||!assistantOf(c.name).is);
+ const conn=mine.find(c=>c.can_build)||mine[0],who=conn?assistantOf(conn.name):ASSISTANTS[s.public?pick||'claude':'code'],sent=!!s.version?.mine;
  const step=s.version&&s.version.id!==asked?4:!conn?.can_build?1:conn.started||s.version?3:2;
- return{step,conn,who};
+ // a tick only for what this owner's assistant really did: a version can also come from someone else
+ return{step,conn,who,past:[!!conn?.can_build,!!conn?.started||sent,sent]};
 }
 async function copyText(text){
  try{await navigator.clipboard.writeText(text);ui.toast(uiText('Copied.'))}
@@ -8132,23 +8133,27 @@ function firstAppFacts(rows){return ui.el('dl','first-facts',rows.map(([name,...
 // What the version holds, in the owner's words: the server reads it from the contract itself.
 function firstAppVersion(v){
  const c=v.contents,part=(title,body)=>ui.el('section','',[ui.el('h4','',uiText(title)),body]);
- const names=list=>list.map(x=>x.some?uiText('{name} (only some)',x.record):x.fields?x.record+' ('+x.fields.join(', ')+')':x.record).join(', ');
- const people=[[uiText('Admins, like you'),uiText('See and change everything')],...c.people.map(p=>[p.title,
-  p.changes.length?uiText('Adds and changes: {name}',names(p.changes)):'',p.sees.length?uiText('Only looks at: {name}',names(p.sees)):'',p.hidden.length?uiText('Doesn’t see: {name}',names(p.hidden)):''])];
- if(!c.people.length)people.push([uiText('Everyone else'),uiText('See and change everything')]);
- const rules=c.rules.map(r=>ui.el('li','',[ui.icon('check','sm'),ui.el('span','',[r.says||uiText('Never two with the same {name}',r.once.join(' + ')),' ',ui.el('span','field-hint',r.record)])]));
+ const names=list=>list.map(x=>{const but=[x.some&&uiText('only some'),x.except&&uiText('not {name}',x.except.join(', ')),x.fields?.join(', ')].filter(Boolean);return x.record+(but.length?' ('+but.join(', ')+')':'')}).join(', ');
+ const line=(label,list)=>list.length?uiText(label,names(list)):'',both=p=>JSON.stringify(p.adds)===JSON.stringify(p.changes);
+ const people=[[uiText('Admins, like you'),uiText('See and change everything')],...c.people.map(p=>[p.title,line('Sees: {name}',p.sees),
+  ...(both(p)?[line('Adds and changes: {name}',p.adds)]:[line('Adds: {name}',p.adds),line('Changes: {name}',p.changes)]),line('Deletes: {name}',p.deletes),line('Doesn’t see: {name}',p.hidden)])];
+ if(c.open.length)people.push([uiText(c.people.length?'Everyone who signs in':'Everyone else'),c.open.length===c.records.length?uiText('See and change everything'):uiText('Sees, adds, changes and deletes: {name}',c.open.join(', '))]);
+ if(c.public.length)people.push([uiText('Anyone, without signing in'),uiText('Can open: {name}',c.public.map(x=>x.field+' ('+x.record+')').join(', '))]);
+ const rule=r=>r.once?uiText('Never two with the same {name}',r.once.join(' + ')):r.apart?r.apart.length?uiText('Never two at the same time for the same {name}',r.apart.join(' + ')):uiText('Never two at the same time'):r.only?r.step+': '+uiText('only {name}',r.only.join(', ')||uiText('admins')):(r.step?r.step+': ':'')+r.says;
+ const rules=c.rules.map(r=>ui.el('li','',[ui.icon('check','sm'),ui.el('span','',[rule(r),' ',ui.el('span','field-hint',r.record)])]));
  const text=ui.el('pre'),full=ui.el('details','first-help',[ui.el('summary','',uiText('See the full text of this version')),text]);
  full.ontoggle=async()=>{if(!full.open||text.textContent)return;try{text.textContent=(await api('GET','/changes/'+encodeURIComponent(v.id))).contract}catch(e){text.textContent=e.message}};
- return[part('What you’ll keep track of',firstAppFacts(c.records.map(r=>[r.title,r.fields.join(', '),r.steps.length?uiText('Steps: {name}',r.steps.map(humanEnum).join(', ')):'']))),
+ return[v.removes.length?ui.banner({tone:'warning',title:uiText('This version takes away something the app has now.'),text:v.removes.join(', ')}):null,part('What you’ll keep track of',firstAppFacts(c.records.map(r=>[r.title,r.fields.join(', '),r.steps.length?uiText('Steps: {name}',r.steps.map(humanEnum).join(', ')):'']))),
   part('Who can do what',firstAppFacts(people)),
   rules.length?part('Rules it always keeps',ui.el('ul','first-rules',rules)):null,
-  c.other.length?ui.el('p','field-hint',uiText('This version also has: {name}. Read the full text to see what they do.',c.other.map(o=>humanEnum(o)).join(', '))):null,full];
+  c.other.length?ui.el('p','field-hint',uiText('This version also has: {name}. Read the full text to see what they do.',c.other.map(o=>humanEnum(o.part)+(o.record?' ('+o.record+')':'')).join(', '))):null,full];
 }
+const sameVersion=v=>v?v.id+'/'+v.base_version:'';
 let firstAppVisit=null;
 async function firstApp(){
  const visit=firstAppVisit={},guide=ui.el('ol','first-steps'),more=$('div'),said=ui.el('p','field-label is-sr',[],{role:'status'}),errors=$('div'),error=ui.formError(errors),lead=ui.el('p','first-lead');
  const chosen=ls.get('basewright.assistant');
- let s,at=0,drawn='',moved=Date.now(),timer,asking=false,pick=Object.hasOwn(ASSISTANTS,chosen||'')&&chosen!=='code'?chosen:null,asked=null,again=false;
+ let s,at=0,drawn='',moved=Date.now(),timer,asking=false,pick=Object.hasOwn(ASSISTANTS,chosen||'')&&chosen!=='code'?chosen:null,asked=null,again=false,newer=null;
  const active=()=>firstAppVisit===visit&&guide.isConnected;
  ttl.textContent=uiText('Let’s build your app');document.title=ttl.textContent+' · Basewright';
  main.replaceChildren(ui.el('div','first-app',[ui.pageHeader({title:uiText('Let’s build your app')}),lead,errors,guide,more,said]));
@@ -8158,7 +8163,7 @@ async function firstApp(){
  const value=(label,text,copy=true)=>ui.el('div','first-value',[ui.el('span','field-hint',uiText(label)),ui.el('b','',text),copy?copyButton('Copy',text,{size:'sm'}):null]);
  const message=()=>uiText('Use {name} to build my app. Start with its guide for a first app, then interview me about my business, one question at a time. When we agree, send the first version to the app so I can check it.',s.title||'Basewright');
  const choose=id=>{pick=id;ls.set('basewright.assistant',id);again=false;paint()};
- const other=who=>{const id=who===ASSISTANTS.chatgpt?'claude':'chatgpt';return ui.button({label:'Use {name} instead',labelName:ASSISTANTS[id].name,kind:'ghost',onClick:()=>choose(id)})};
+ const other=who=>{if(!s.public)return null;const id=who===ASSISTANTS.chatgpt?'claude':'chatgpt';return ui.button({label:'Use {name} instead',labelName:ASSISTANTS[id].name,kind:'ghost',onClick:()=>choose(id)})};
  const choices=()=>ui.el('fieldset','first-choices',[ui.el('legend','field-label is-sr',uiText('Which assistant do you use?')),...['claude','chatgpt'].map(id=>{
   const radio=ui.el('input','',[],{type:'radio',name:'first-assistant',value:id});radio.checked=id===(pick||'claude');
   radio.onchange=()=>{choose(id);guide.querySelector('[name=first-assistant]:checked')?.focus()};
@@ -8167,8 +8172,7 @@ async function firstApp(){
   const waiting=wait(conn?'Waiting for {name} to connect again':'Not connected yet',who.name,'This page goes to step 2 by itself when it is connected.'),gpt=who===ASSISTANTS.chatgpt,phone=handheld();
   if(conn)return[ui.banner({tone:'warning',title:uiText('{name} is connected, but only to work with records.',who.name),text:uiText('To build your app it also needs to suggest changes. Disconnect this app in {name}, connect it again and choose “Build the app with me”.',who.name)}),
    row(who.chat?openOutside('Open {name}',who.name,gpt?'https://chatgpt.com/plugins':'https://claude.ai/customize/connectors'):null),waiting];
-  if(!s.public)return[choices(),...(gpt?[p('ChatGPT can’t reach this app, because its address works only on your own network. Give the app a public https address first, or use Claude Code.')]:
-   [p('Claude on the web can’t reach this app, because its address works only on your own network. Claude Code on this computer can. Run this in a terminal, then type /mcp in Claude Code to sign in:'),value('Command','claude mcp add --transport http basewright '+s.address)]),waiting];
+  if(!s.public)return[p('Claude and ChatGPT on the web can’t reach this app, because its address works only on your own network. Claude Code on this computer can. Run this in a terminal, then type /mcp in Claude Code to sign in:'),value('Command','claude mcp add --transport http basewright '+s.address),waiting];
   const later=phone?[p('You do this once, and it works on a computer only. Everything after it also works on this phone.'),row(copyButton('Copy the link for my computer',location.origin+'/',{kind:'primary'}))]:null;
   if(gpt)return[choices(),...(later||[p('ChatGPT can’t fill this in for you, so there is a little copying. An admin of your ChatGPT plan does it once, on a computer: press the plus, then “Add custom MCP server”, copy these in and press “Create as a plugin”.'),
    ui.el('div','',[value('Name',s.title||'Basewright'),value('Address',s.address),value('Sign-in',uiText('Choose OAuth'),false)]),row(openOutside('Open {name}','ChatGPT','https://chatgpt.com/plugins'))]),waiting];
@@ -8179,7 +8183,7 @@ async function firstApp(){
  }
  const send=who=>[ui.el('blockquote','first-message',message()),row(who.chat?openOutside('Copy and open {name}',who.name,who.chat+encodeURIComponent(message()),{copy:message()}):null,copyButton(who.chat?'Only copy':'Copy the message',message(),{kind:who.chat?'secondary':'primary'}))];
  function answer(who){
-  const show=ui.button({label:'Show the message again',kind:'ghost',onClick:()=>{again=!again;paint()}});show.setAttribute('aria-expanded',String(again));
+  const show=ui.button({label:'Show the message again',kind:'ghost',onClick:()=>{again=!again;paint();guide.querySelector('[aria-expanded]')?.focus()}});show.setAttribute('aria-expanded',String(again));
   if(asked)return[p('Go back to the chat and tell {name} what to change. The new version opens here by itself.',who.name),wait('Waiting for the changed version'),row(ui.button({label:'Back to the version I have',onClick:()=>{asked=null;paint()}}))];
   return[p('{name} asks about 10 short questions in the chat, then sends the first version of your app here.',who.name),wait('Waiting for the first version',undefined,'It opens here by itself. You can close this page and come back, your place is kept.'),
    row(show,other(who)),...(again?send(who):[])];
@@ -8189,32 +8193,41 @@ async function firstApp(){
   on.onclick=()=>ui.busy(on,async()=>{error.clear();
    try{await api('POST','/changes/'+encodeURIComponent(v.id)+'/approve',{base_version:v.base_version})}catch(e){error.set(e.message);ask();return}
    firstAppVisit=null;ls.set('basewright.assistant',Object.keys(ASSISTANTS).find(id=>ASSISTANTS[id]===who)||'');history.replaceState(null,'','#/_ready');await (meta.setup?start():refresh())});
-  return[conn?p('{name} made this from your answers. It isn’t live yet.',who.name):p('This version isn’t live yet.'),...firstAppVersion(v),errors,
-   row(on,ui.button({label:'Ask {name} to change it',labelName:who.name,onClick:()=>{asked=v.id;paint()}}))];
+  return[v.mine?conn?.started?p('{name} made this from your answers. It isn’t live yet.',who.name):p('This version isn’t live yet.'):p('{name} sent this version. It isn’t live yet.',v.created_by),...firstAppVersion(v),errors,
+   newer?ui.banner({tone:'info',text:uiText('A newer version has arrived.'),action:ui.button({label:'Show it',onClick:()=>{s.version=newer;newer=null;paint();guide.querySelector('.is-now .first-title')?.focus()}})}):
+    row(on,conn?.can_build?ui.button({label:'Ask {name} to change it',labelName:who.name,onClick:()=>{asked=v.id;paint()}}):null)];
  }
  function paint(){
-  const {step,conn,who}=firstAppStep(s,pick,asked),key=JSON.stringify([step,conn,s.version?.id,pick,asked,again]);
+  const {step,conn,who,past}=firstAppStep(s,pick,asked),key=JSON.stringify([step,conn,sameVersion(s.version),sameVersion(newer),pick,asked,again]);
   if(key===drawn)return;
   const kept=!guide.childElementCount||guide.contains(document.activeElement)||document.activeElement===document.body;
   const todo=['Connect {name}','Send {name} the message','Answer {name}’s questions','Check the first version and turn it on'],done=['{name} is connected','Message sent','Questions answered'];
   const body={1:()=>connect(conn,who),2:()=>[p('A new chat opens in {name}. Paste this message if it isn’t there yet, and press send.',who.name),...send(who),wait('Waiting for {name} to start',who.name),row(other(who))],3:()=>answer(who),4:()=>check(conn,who)}[step]();
   const now=ui.el('h3','first-title',uiText(todo[step-1],who.name),{tabindex:-1});
-  guide.replaceChildren(...todo.map((title,i)=>{const n=i+1,past=n<step;
-   return ui.el('li','first-step'+(past?' is-done':n===step?' is-now':''),[ui.el('span','first-mark',past?ui.icon('check','sm'):String(n),{'aria-hidden':true}),
-    n===step?now:ui.el('span','first-title',uiText(past?done[i]:title,who.name)),n===step?ui.el('div','first-body',body):null],n===step?{'aria-current':'step'}:{})}));
+  guide.replaceChildren(...todo.map((title,i)=>{const n=i+1,over=n<step;if(over&&!past[i])return null;
+   return ui.el('li','first-step'+(over?' is-done':n===step?' is-now':''),[ui.el('span','first-mark',over?ui.icon('check','sm'):String(n),{'aria-hidden':true}),
+    n===step?now:ui.el('span','first-title',uiText(over?done[i]:title,who.name)),n===step?ui.el('div','first-body',body):null],n===step?{'aria-current':'step'}:{})}).filter(Boolean));
   lead.textContent=uiText(step===4?'Almost there. Check it, then turn it on.':'Four steps. This page leads you through them, and nothing goes live until you’ve checked it.');
   more.hidden=step!==1||!!conn;
   if(at&&at!==step){said.textContent=uiText('Step {name} of 4',step)+': '+now.textContent;if(kept){now.focus({preventScroll:true});now.scrollIntoView({block:'nearest'})}}
+  else if(newer)said.textContent=uiText('A newer version has arrived.');
   at=step;drawn=key;moved=Date.now();
  }
  async function ask(){
   if(asking||!active())return;
   asking=true;clearTimeout(timer);
   try{const got=await api('GET','/first-app');
-   if(active()){error.clear();if(!got.empty){firstAppVisit=null;await (meta.setup?start():refresh());return}s=got;paint()}
+   if(active()){error.clear();
+    if(!got.empty){await leave();return}
+    // what the owner is reading doesn't change under their finger: a newer version waits behind a button
+    newer=at===4&&s.version&&got.version&&sameVersion(got.version)!==sameVersion(s.version)?got.version:null;
+    if(newer)got.version=s.version;
+    s=got;paint()}
   }catch(e){if(active()&&!s)error.set(e.message)}
   finally{asking=false;if(active()&&!document.hidden)timer=setTimeout(ask,Date.now()-moved<600000?3000:15000)}
  }
+ // started meanwhile, or an old bookmark: on to the app, never back here
+ async function leave(){firstAppVisit=null;history.replaceState(null,'','#/');await (meta.setup?start():Object.keys(meta.entities).length?route():refresh())}
  visit.ask=ask;
  await ask();
  if(!active()||firstAppVisit!==visit)return;
@@ -8240,6 +8253,7 @@ async function readyMade(){
 }
 // Shown once after the first version went live: what most people do next.
 function firstAppReady(){
+ if(!Object.keys(meta.entities||{}).length){history.replaceState(null,'','#/_start');return firstApp()}
  const name=meta.app?.title||meta.app?.name||'Basewright',id=ls.get('basewright.assistant'),who=(Object.hasOwn(ASSISTANTS,id||'')?ASSISTANTS[id]:null)||{name:uiText('your assistant')};
  const list=uiText('I want to bring a list into {name}. Ask me for the file, show me what you will add, and add it only when I agree.',name),change=uiText('I want to change something in {name}. Ask me what, then send the change to the app so I can check it.',name);
  const chat=(label,text)=>who.chat?openOutside(label,'',who.chat+encodeURIComponent(text),{copy:text,kind:'secondary'}):copyButton('Copy the message',text);
