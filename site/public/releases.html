@@ -95,6 +95,12 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
       <ul>
         <li>An error in an app always says something. When Cloudflare or a proxy answered instead of the app, the message under a form could be empty.</li>
         <li><b>Errors can be traced.</b> Every answer of 500 or more leaves one line in the log: the kind of request, the status and the error's code, never a record or a name. When a proxy in front sends <code>X-Request-Id</code>, the same id is in that line, and the message on screen ends with its first eight characters as a reference.</li>
+        <li>On phones, a notice at the bottom, such as &quot;This record was changed by someone else&quot;, no longer lies over Cancel and Done while you edit a field. It comes back when you close the field.</li>
+        <li>The sign-in page starts in User name again, not in the language list.</li>
+        <li>The message under a field calls the field what the form calls it: &quot;Balance is required&quot;, not &quot;<code>balance</code> is required&quot;.</li>
+        <li>On phones, search says &quot;Nothing found&quot; right under the box, not at the bottom behind the keyboard. The words go away when you clear the box.</li>
+        <li>A record that others refer to can still not be deleted, and the message now says so in plain words: &quot;This Company can't be deleted. 1 Contact record still refers to it in the field Company.&quot;</li>
+        <li>In the CRM template, Lose asks for the lost reason straight away. It used to refuse until you had added the reason yourself.</li>
       </ul>
     </section>
 

@@ -84,7 +84,7 @@ pub fn check(contract: &Value) -> Vec<String> {
     errs
 }
 
-fn entity_title(edef: &Value, ent: &str) -> String {
+pub(crate) fn entity_title(edef: &Value, ent: &str) -> String {
     edef.get("title").and_then(|t| t.as_str()).unwrap_or(ent).to_string()
 }
 

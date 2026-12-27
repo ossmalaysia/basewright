@@ -41,6 +41,15 @@ test('a message from a proxy in front is used, and the reference is said once', 
   assert.equal(fail(answer(404, id), {error:{message:'Not found.'}}), 'Not found.');
 });
 
+test('a field without a label is called what the form calls it', () => {
+  const ctx = vm.createContext({ftitle:(ent, field) => ent === 'LeaveRequest' && field === 'starts_on' ? 'Starts on' : field});
+  vm.runInContext(section('function fieldFailText(', '// fail-text:end'), ctx);
+  const text = message => ctx.fieldFailText('LeaveRequest', {field:'starts_on', message});
+  assert.equal(text('`starts_on` is required'), 'Starts on is required');
+  assert.equal(text('Give a reason'), 'Give a reason');
+  assert.equal(text('`ends_on` must be after `starts_on`'), '`ends_on` must be after Starts on');
+});
+
 test('no failed answer falls back to the empty status text', () => {
   assert.doesNotMatch(html, /\|\|\s*r\.statusText/);
 });

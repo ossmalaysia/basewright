@@ -4,7 +4,13 @@
     "summary": "Merged and tested; included in the next release.",
     "changes": [
       "An error in an app always says something. When Cloudflare or a proxy answered instead of the app, the message under a form could be empty.",
-      "**Errors can be traced.** Every answer of 500 or more leaves one line in the log: the kind of request, the status and the error's code, never a record or a name. When a proxy in front sends `X-Request-Id`, the same id is in that line, and the message on screen ends with its first eight characters as a reference."
+      "**Errors can be traced.** Every answer of 500 or more leaves one line in the log: the kind of request, the status and the error's code, never a record or a name. When a proxy in front sends `X-Request-Id`, the same id is in that line, and the message on screen ends with its first eight characters as a reference.",
+      "On phones, a notice at the bottom, such as \"This record was changed by someone else\", no longer lies over Cancel and Done while you edit a field. It comes back when you close the field.",
+      "The sign-in page starts in User name again, not in the language list.",
+      "The message under a field calls the field what the form calls it: \"Balance is required\", not \"`balance` is required\".",
+      "On phones, search says \"Nothing found\" right under the box, not at the bottom behind the keyboard. The words go away when you clear the box.",
+      "A record that others refer to can still not be deleted, and the message now says so in plain words: \"This Company can't be deleted. 1 Contact record still refers to it in the field Company.\"",
+      "In the CRM template, Lose asks for the lost reason straight away. It used to refuse until you had added the reason yourself."
     ]
   },
   "releases": [
