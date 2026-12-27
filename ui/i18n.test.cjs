@@ -67,3 +67,25 @@ test('configured employee labels keep their wording and case inside translated c
   assert.equal(ctx.uiText('No {name} yet',ctx.empLabel(true,true)), 'No Workspace assistants yet');
   assert.equal(ctx.uiText('Your access does not include {name}.',ctx.empLabel(true,true)), 'Your access does not include Workspace assistants.');
 });
+
+test('a site can pass its language, and the one picked in the workspace wins', () => {
+  const open = (address, stored = {}) => {
+    const url = new URL(address, 'https://app.example.com'), saved = {...stored};
+    const ctx = vm.createContext({URLSearchParams, location: url,
+      ls: {get: key => saved[key] ?? null, set: (key, value) => {saved[key] = value}},
+      history: {replaceState: (state, title, next) => {ctx.address = next}}});
+    vm.runInContext([section('// site-language:start', '// site-language:end'),
+      section('const languages=[', 'let locale='), 'globalThis.shown=language;'].join('\n'), ctx);
+    return {shown: ctx.shown, address: ctx.address, saved};
+  };
+  const site = 'basewright.language.site', own = 'basewright.language';
+  assert.deepEqual(open('/?lang=ms#/Tasks?q=a%2Bb'), {shown: 'ms', address: '/#/Tasks?q=a%2Bb', saved: {[site]: 'ms'}});
+  assert.equal(open('/?a=1&lang=zh-CN&b=2').address, '/?a=1&b=2');
+  assert.deepEqual(open('/#/Tasks', {[site]: 'zh-CN'}), {shown: 'zh-CN', address: undefined, saved: {[site]: 'zh-CN'}});
+  assert.equal(open('/?lang=ms', {[site]: 'zh-CN'}).shown, 'ms');
+  for (const picked of ['en', 'zh-CN']) assert.equal(open('/?lang=ms', {[own]: picked}).shown, picked);
+  assert.deepEqual(open('/?lang=th', {[site]: 'ms'}), {shown: 'en', address: '/', saved: {[site]: 'th'}});
+  for (const lang of ['', '%3Cb%3E', 'm', 'x'.repeat(5000)])
+    assert.deepEqual(open('/?lang=' + lang, {[site]: 'ms'}), {shown: 'ms', address: '/', saved: {[site]: 'ms'}});
+  assert.equal(open('/').shown, 'en');
+});

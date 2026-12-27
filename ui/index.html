@@ -1631,12 +1631,20 @@ function componentGallery(){
 // component-gallery:end
 // Preferences live in localStorage; it can be blocked, so every access is guarded.
 const ls={get:k=>{try{return storedPreference(localStorage,k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}},remove:k=>{try{clearPreference(localStorage,k)}catch(e){}}};
+// site-language:start
+// A site that opens this workspace can pass its own language, `/?lang=ms`. It goes out of the address
+// and stays the default here until the site passes another. A language picked in this workspace wins.
+if(/[?&]lang=/.test(location.search)){
+ const query=new URLSearchParams(location.search),lang=query.get('lang');query.delete('lang');const rest=query.toString();
+ if(/^[a-z]{2,3}(-[a-z\d]{2,8})*$/i.test(lang))ls.set('basewright.language.site',lang);
+ history.replaceState(null,'',location.pathname+(rest?'?'+rest:'')+location.hash)}
+// site-language:end
 // mcp-shared:start
 const root=document.documentElement;let fold={};try{fold=JSON.parse(ls.get('basewright.fold')||'{}')||{}}catch(e){}
 // Text owned by the UI. Never scan rendered DOM or translate record values.
 const languages=[['en','English'],['ms','Bahasa Melayu'],['zh-CN','简体中文']];
 const catalogs=/*__BASEWRIGHT_I18N__*/{};
-let language=languages.find(([id])=>id===ls.get('basewright.language'))?.[0]||'en';
+let language=['basewright.language','basewright.language.site'].map(key=>ls.get(key)).find(id=>languages.some(([known])=>known===id))||'en';
 let locale=language==='ms'?'ms-MY':language==='en'?undefined:language;
 root.lang=language;
 function uiText(key,name){
