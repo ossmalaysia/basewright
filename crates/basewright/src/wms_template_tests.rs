@@ -191,6 +191,112 @@ fn picks_take_the_earliest_expiry_or_the_oldest_lot_first() {
     assert!(e.2.contains("same lot"), "{:?}", e);
 }
 
+/// A lot past its expiry date is not picked, whatever the product's pick rule,
+/// and does not count as the lot to pick first: the good lot needs no reason.
+/// It can still be moved, and an adjustment takes it out.
+#[test]
+fn an_expired_lot_is_not_picked_and_does_not_hold_up_the_good_one() {
+    struct Restore(Option<u64>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            basewright_core::set_time(self.0);
+            basewright_core::set_clock(&Value::Null);
+        }
+    }
+    let _restore = Restore(basewright_core::fixed_time());
+    // 2026-11-30 at 07:00 in the app's time zone (+08:00), still 2026-11-29 in UTC
+    let now = 1_795_993_200_000;
+    let (db, c) = test_support::open(&template_text("wms").unwrap());
+    let days = |n: u64| {
+        basewright_core::set_time(Some(now + n * 86_400_000));
+        // as at the start of each request
+        basewright_core::set_clock(&c);
+    };
+    days(0);
+    users::ensure(&db).unwrap();
+    for n in ["admin", "rina", "sam"] {
+        users::create(&db, n, "a long password 1", Scope::Use).unwrap();
+    }
+    let admin = who("admin", &["manager"]);
+    let rina = who("rina", &["receiver"]);
+    let sam = who("sam", &["supervisor"]);
+    let wh = post(&db, &c, &admin, "Warehouse", json!({"code": "BRI", "name": "Brindle Depot"}));
+    let zone = post(&db, &c, &admin, "Zone", json!({"warehouse": wh, "code": "P", "kind": "PICKING"}));
+    let bins: Vec<String> = (1..=3).map(|n| post(&db, &c, &admin, "Bin", json!({"zone": zone, "code": format!("P-0{n}")}))).collect();
+    let sup = post(&db, &c, &admin, "Supplier", json!({"name": "S"}));
+    let cu = post(&db, &c, &admin, "Customer", json!({"name": "Fallow Workshop"}));
+    let order = post(&db, &c, &sam, "OutboundOrder", json!({"customer": cu, "warehouse": wh}));
+    let read = |entity: &str, id: &str| call(&db, &c, &sam, "GET", &format!("records/{entity}/{id}"), Value::Null).unwrap();
+    let pick = |stock: &str, line: &str, qty: u32, reason: Option<&str>| {
+        call(&db, &c, &sam, "POST", "records/PickTask", json!({"order": order, "order_line": line, "bin_stock": stock, "qty": qty, "skip_reason": reason}))
+    };
+    let confirm = |pick: &Value, bin: &str, sku: &str| {
+        call(&db, &c, &sam, "PATCH", &format!("records/PickTask/{}", pick["id"].as_str().unwrap()),
+            json!({"status": "PICKED", "scanned_bin": bin, "scanned_item": sku, "picked_qty": pick["qty"]}))
+    };
+    let expired = |r: Res| assert!(r.as_ref().unwrap_err().2.contains("This lot has expired"), "{r:?}");
+
+    for rule in ["FEFO", "FIFO", "ANY"] {
+        days(0);
+        let sku = format!("MLK-{rule}");
+        let product = post(&db, &c, &admin, "Product", json!({"sku": sku, "name": "Milk", "pick_rule": rule}));
+        let lot = |bin: usize, lot: &str, expiry: &str, received: &str, qty: u32| {
+            let stock = post(&db, &c, &rina, "BinStock", json!({"product": product, "bin": bins[bin], "lot": lot, "expiry": expiry, "received_on": received}));
+            let receipt = post(&db, &c, &rina, "Receipt", json!({"supplier": sup, "warehouse": wh}));
+            let line = post(&db, &c, &rina, "ReceiptLine", json!({"receipt": receipt, "product": product, "expected_qty": qty}));
+            call(&db, &c, &rina, "PATCH", &format!("records/Receipt/{receipt}"), json!({"status": "RECEIVING"})).unwrap();
+            post(&db, &c, &rina, "StockMovement", json!({"bin_stock": stock, "qty": qty, "kind": "RECEIPT", "receipt_line": line}));
+            stock
+        };
+        let old = lot(0, "L-OLD", "2026-11-20", "2026-10-01", 10);
+        let last_day = lot(1, "L-TODAY", "2026-11-30", "2026-10-02", 5);
+        let good = lot(2, "L-GOOD", "2027-06-18", "2026-10-03", 10);
+        let line = post(&db, &c, &sam, "OrderLine", json!({"order": order, "product": product, "qty": 20}));
+
+        // free stock leaves the expired lot out, what is on the shelf does not
+        for (stock, is_expired, available) in [(&old, true, 0.0), (&last_day, false, 5.0), (&good, false, 10.0)] {
+            let s = read("BinStock", stock);
+            assert_eq!((s["expired"].as_bool(), s["available"].as_f64()), (Some(is_expired), Some(available)), "{rule} {s}");
+        }
+        let p = read("Product", &product);
+        assert_eq!((p["on_hand"].as_f64(), p["available"].as_f64()), (Some(25.0), Some(15.0)), "{rule}");
+
+        // the expired lot is refused, with a reason too; its last day still counts
+        expired(pick(&old, &line, 2, None));
+        expired(pick(&old, &line, 2, Some("Customer asked for this lot")));
+        let today = pick(&last_day, &line, 3, None).unwrap();
+        let rest = pick(&last_day, &line, 2, None).unwrap();
+        // then the good lot is the next one, without a reason to skip the expired lot
+        let next = pick(&good, &line, 4, None).unwrap();
+        assert_eq!(next["oldest_first"], json!(true), "{rule}");
+        assert_eq!(confirm(&today, "P-02", &sku).unwrap()["expired"], json!(false));
+
+        // a lot that expires while its pick is open is not picked either; the pick can be cancelled
+        days(1);
+        assert_eq!(read("PickTask", rest["id"].as_str().unwrap())["expired"], json!(true));
+        expired(confirm(&rest, "P-02", &sku));
+        assert_eq!(on_hand(&db, &c, &sam, &last_day), 2.0);
+        call(&db, &c, &sam, "PATCH", &format!("records/PickTask/{}", rest["id"].as_str().unwrap()), json!({"status": "CANCELLED"})).unwrap();
+        confirm(&next, "P-03", &sku).unwrap();
+        // what was picked in time stays so, however long ago
+        days(400);
+        for id in [&today["id"], &next["id"]] {
+            assert_eq!(read("PickTask", id.as_str().unwrap())["expired"], json!(false), "{rule}");
+        }
+
+        // expired stock can be moved out of the way and taken out
+        days(1);
+        let aside = post(&db, &c, &rina, "BinStock", json!({"product": product, "bin": bins[2], "lot": "L-OLD", "expiry": "2026-11-20", "received_on": "2026-10-01"}));
+        let transfer = post(&db, &c, &sam, "StockTransfer", json!({"kind": "RELOCATE", "from_stock": old, "to_stock": aside, "qty": 10}));
+        call(&db, &c, &sam, "PATCH", &format!("records/StockTransfer/{transfer}"), json!({"status": "DONE", "scanned_bin": "P-03"})).unwrap();
+        let out = post(&db, &c, &rina, "Adjustment", json!({"bin_stock": aside, "qty": -10, "reason": "EXPIRED", "requested_by": "rina"}));
+        let out = format!("records/Adjustment/{out}");
+        call(&db, &c, &rina, "PATCH", &out, json!({"status": "SUBMITTED"})).unwrap();
+        call(&db, &c, &sam, "PATCH", &out, json!({"status": "POSTED"})).unwrap();
+        assert_eq!(on_hand(&db, &c, &sam, &aside), 0.0);
+    }
+}
+
 #[test]
 fn creates_review_warehouse_approval_postings_are_owned_by_the_moves() {
     let c = basewright_core::changes::parse_and_check(&template_text("wms").unwrap()).unwrap();

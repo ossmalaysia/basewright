@@ -10,7 +10,8 @@
       "The message under a field calls the field what the form calls it: \"Balance is required\", not \"`balance` is required\".",
       "On phones, search says \"Nothing found\" right under the box, not at the bottom behind the keyboard. The words go away when you clear the box.",
       "A record that others refer to can still not be deleted, and the message now says so in plain words: \"This Company can't be deleted. 1 Contact record still refers to it in the field Company.\"",
-      "In the CRM template, Lose asks for the lost reason straight away. It used to refuse until you had added the reason yourself."
+      "In the CRM template, Lose asks for the lost reason straight away. It used to refuse until you had added the reason yourself.",
+      "**The Warehouse template no longer lets staff pick an expired lot.** From the day after its expiry date a lot can't be picked, and the next good lot no longer needs a reason. Expired units don't count as available, and an adjustment takes them out. A workspace that already uses the template keeps its own rules: the template's README says what to copy."
     ]
   },
   "releases": [
