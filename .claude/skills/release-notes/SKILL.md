@@ -28,6 +28,10 @@ page's version note, or a GitHub release's text by hand: they are generated.
 }
 ```
 
+A version that never went out by itself (no tag, no downloads) gets
+`"published_in": "0.0.24"`, the later release its changes came with: the page
+then points there instead of to a missing download page.
+
 Newest release first. `next` holds what is merged on `main` but not released;
 leave it out when there is nothing. Text may use `` `code` ``, `**bold**` and
 `[text](https://…)`, nothing else.

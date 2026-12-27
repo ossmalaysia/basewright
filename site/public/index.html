@@ -80,7 +80,7 @@ nav.links a:hover { color: var(--fg); }
 h1 { font: 600 clamp(32px, 4.6vw, 50px)/1.08 var(--display); margin: 14px 0 18px; text-wrap: balance; letter-spacing: -.01em; }
 .lede { font-size: 18px; color: var(--muted); max-width: 34em; margin: 0 0 26px; }
 .cta { display: flex; gap: 12px; flex-wrap: wrap; }
-.hero-cmd { max-width: 34em; margin: 0 0 18px; }
+.hero .hero-cmd { max-width: 34em; margin: 20px 0 18px; }
 .proof { list-style: none; padding: 0; margin: 18px 0 0; display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; color: var(--muted); }
 .proof li::before { content: "✓"; color: var(--accent); font-weight: 600; margin-right: 6px; }
 .steps3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 22px 0 0; padding: 0; counter-reset: s; }
@@ -172,6 +172,9 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
 }
 @media (prefers-reduced-motion: no-preference) { .btn { transition: transform .12s ease; } .btn:hover { transform: translateY(-1px); } }
 .hero { position: relative; isolation: isolate; }
+/* The glow behind the headline is wider than the page: cut it at the window's edge, or a phone scrolls sideways.
+   Set on html too, because a browser hands the body's own setting to the window when html has none. */
+html, body { overflow-x: clip; }
 .hero::before { content: ""; position: absolute; inset: -8% -10%; z-index: -1; pointer-events: none; background: radial-gradient(ellipse at 75% 45%, rgba(69, 113, 255, .20), transparent 58%); }
 .hero .shot { transform: perspective(1200px) rotateY(-6deg) rotateX(3deg); transform-origin: center; box-shadow: 12px 12px 0 -4px #26385e, 24px 24px 0 -8px #1e2a48, 0 30px 70px rgba(0, 0, 0, .4); }
 .feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 28px; }

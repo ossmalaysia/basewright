@@ -60,7 +60,7 @@ h1 { font: 600 clamp(30px, 4.4vw, 44px)/1.1 var(--display); margin: 28px 0 12px;
 .meta { font: 500 13px var(--mono); color: var(--muted); }
 .tag { font: 500 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; padding: 5px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
 .summary { margin: 8px 0 12px; color: var(--muted); }
-.release ul { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.release ul { margin: 0; padding-left: 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; overflow-wrap: anywhere; }
 .release h3 { font: 600 14px var(--display); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 6px; }
 .links-row { margin: 14px 0 0; font-size: 14px; }
 footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
@@ -89,6 +89,15 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
+    <section class="release" id="next">
+      <h2>Next release <span class="tag">Not released yet</span></h2>
+      <p class="summary">The Warehouse template keeps closed bins closed and doesn't count expired stock when it is time to reorder.</p>
+      <ul>
+        <li><b>The Warehouse template no longer lets staff pick from a bin with Pickable off.</b> Until now the switch changed nothing. Stock in such a bin stays on hand but doesn't count as available, and it no longer holds up the pick rule for other bins. A bin with open picks can be closed once they are confirmed or cancelled.</li>
+        <li>The Warehouse template's reorder alert leaves expired units out, so it comes in time. A workspace that already uses the template keeps its own rules: the template's README says what to copy.</li>
+      </ul>
+    </section>
+
     <section class="release" id="v0.0.30">
       <h2><a href="#v0.0.30">0.0.30</a> <span class="meta">27 Dec 2026</span> <span class="tag">Latest</span></h2>
       <p class="summary">Start an empty app by answering Claude's or ChatGPT's questions, and errors that always say what went wrong.</p>
@@ -220,7 +229,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li><b>Webhooks</b>: declare receivers under top-level <code>webhooks:</code> and add a <code>webhook:</code> step to an automation to post the record as JSON after a run, for example to rebuild a website. Each post is signed with HMAC-SHA256, failed posts are retried, and <code>GET /api/v1/webhooks/deliveries</code> lists them. Works on the server and on Cloudflare.</li>
         <li><b>AI-assisted editing in the MCP app</b>: the AI can fill in long Markdown fields, you review its changes as a diff and keep or undo them, and new Ask AI actions improve, shorten, plain-language check or write SEO fields for content.</li>
       </ul>
-      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.23">Downloads and checksums</a></p>
+      <p class="links-row">Published with <a href="#v0.0.24">0.0.24</a></p>
     </section>
 
     <section class="release" id="v0.0.22">
@@ -229,7 +238,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
       <ul>
         <li>Declare rules about who can see or change records, and review what each role gains or loses before approving a change.</li>
       </ul>
-      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.22">Downloads and checksums</a></p>
+      <p class="links-row">Published with <a href="#v0.0.24">0.0.24</a></p>
     </section>
 
     <section class="release" id="v0.0.21">
