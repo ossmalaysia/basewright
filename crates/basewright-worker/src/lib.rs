@@ -443,7 +443,7 @@ impl Workspace {
         // Only generated codes are kept in the database across restarts.
         let supplied = basewright_core::env::get_with("BASEWRIGHT_SETUP_CODE", |name| self.env.secret(name).ok()).map(|s| s.to_string());
         let stored = server.app.db.query_row("SELECT value FROM _worker_meta WHERE key = 'setup_code'", params![], |r| r.get::<_, String>(0)).ok();
-        let choice = users::choose_setup_code(supplied.as_deref(), stored, server.setup_code, users::count(&server.app.db) > 0);
+        let choice = users::choose_setup_code(supplied.as_deref(), stored, server.setup_code, users::claimed(&server.app.db).unwrap_or(true));
         server.setup_code = choice.code;
         if choice.store {
             let _ = server.app.db.execute("INSERT INTO _worker_meta (key, value) VALUES ('setup_code', ?1)", params![server.setup_code]);

@@ -125,6 +125,26 @@ fn a_header_less_local_proxy_is_not_this_machine_when_a_public_address_is_set() 
     assert_eq!(json(&send(&mut l, "GET", "/api/v1/auth/state", "", "127.0.0.1", &[host]))["setup_code_required"], false);
 }
 
+/// "Nobody has an account" is a fact read from the database, never a guess when it can't be read.
+#[test]
+fn an_unreadable_database_never_asks_for_a_first_admin() {
+    let host = ("Host", "127.0.0.1:8080");
+    let new_admin = r#"{"name":"eve","password":"eve long password 1"}"#;
+    for with_admin in [true, false] {
+        let mut s = server("", false, with_admin);
+        s.app.db.execute_batch("ALTER TABLE _users RENAME TO _users_away").unwrap();
+        for (method, path, body) in [("GET", "/api/v1/auth/state", ""), ("POST", "/api/v1/auth/setup", new_admin)] {
+            let r = send(&mut s, method, path, body, "127.0.0.1", &[host]);
+            assert_eq!(r.status, 503, "{path}");
+            assert_eq!(json(&r)["error"]["code"], "unavailable");
+            assert!(json(&r).get("claimed").is_none());
+        }
+        s.app.db.execute_batch("ALTER TABLE _users_away RENAME TO _users").unwrap();
+        assert_eq!(json(&send(&mut s, "GET", "/api/v1/auth/state", "", "127.0.0.1", &[host]))["claimed"], with_admin);
+        assert_eq!(send(&mut s, "POST", "/api/v1/auth/setup", new_admin, "127.0.0.1", &[host]).status, if with_admin { 409 } else { 201 });
+    }
+}
+
 #[test]
 fn a_stranger_cannot_lock_out_a_user_name() {
     let t = Throttle::default();
