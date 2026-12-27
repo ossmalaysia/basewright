@@ -163,11 +163,13 @@ pub struct Manager(Arc<Inner>);
 pub struct RunGuard {
     inner: Arc<Inner>,
     entity: String,
-    _file: Option<std::fs::File>,
+    _file: Option<basewright_core::file_lock::FileLock>,
 }
 
 impl Drop for RunGuard {
     fn drop(&mut self) {
+        // The file first: a sync that starts as soon as the entity is free must find it unlocked.
+        self._file = None;
         self.inner.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.entity);
     }
 }

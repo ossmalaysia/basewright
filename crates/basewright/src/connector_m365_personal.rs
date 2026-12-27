@@ -2,11 +2,11 @@
 use super::{refresh_words, unreachable_words, GErr, MailPuller, Poll, Target};
 use crate::remote_access;
 use basewright_core::connectors::sending::{self, SendOutcome};
-use basewright_core::{iso, new_id, path_encode, unix_millis, users, ApiErr, App, Connection};
+use basewright_core::{file_lock::FileLock, iso, new_id, path_encode, unix_millis, users, ApiErr, App, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -158,7 +158,7 @@ impl PersonalSending {
         self.dir.join(format!("send-account-{id}.token.json"))
     }
 
-    fn lock_file(&self, name: &str) -> Result<File, Refusal> {
+    fn lock_file(&self, name: &str) -> Result<FileLock, Refusal> {
         remote_access::ensure_dir(&self.dir).map_err(storage_error)?;
         let file = remote_access::file_lock(&self.dir.join(name), false).map_err(storage_error)?;
         #[cfg(not(unix))]
@@ -166,7 +166,7 @@ impl PersonalSending {
         Ok(file)
     }
 
-    fn lock(&self, id: &str) -> Result<File, Refusal> {
+    fn lock(&self, id: &str) -> Result<FileLock, Refusal> {
         if !valid_id(id) {
             return Err((
                 404,

@@ -60,8 +60,10 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-pub fn count(db: &Connection) -> i64 {
-    db.query_row("SELECT COUNT(*) FROM _users", params![], |r| r.get(0)).unwrap_or(0)
+/// Whether anyone has an account. An error is not "nobody": the caller must not
+/// offer the first admin's form because the database could not be read.
+pub fn claimed(db: &Connection) -> Result<bool, crate::db::DbErr> {
+    db.query_row("SELECT COUNT(*) FROM _users", params![], |r| r.get::<_, i64>(0)).map(|n| n > 0)
 }
 
 pub fn created_at(db: &Connection, name: &str) -> Result<Option<String>, crate::db::DbErr> {

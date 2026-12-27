@@ -52,7 +52,7 @@ globalThis.captureSummaries = async (page) => {
   await page.route('**/api/v1/**', async route => {
     const u = new URL(route.request().url()), p = u.pathname.replace('/api/v1','');
     calls.push(u);
-    if (p === '/auth/state') return json(route,{dev:true});
+    if (p === '/auth/state') return json(route,{claimed:true,dev:true});
     if (p === '/whoami') return json(route,{actor:'Reader',scope:'use',roles:[]});
     if (p === '/meta') return json(route,meta);
     if (p === '/views') return json(route,{items:[...views,{name:'board',layout:'dashboard',tiles:[{view:'pipeline'}]}]});
