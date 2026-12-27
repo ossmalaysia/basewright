@@ -63,11 +63,14 @@ entities:
     fields:
       zone: { type: ref, entity: Zone, required: true }
       code: { type: text, required: true, unique: true, searchable: true, label: Bin code }
-      pickable: { type: bool, default: true }
+      pickable: { type: bool, default: true, hint: "Off: stock in this bin is not picked, for example at the receiving dock or in quarantine" }
       active: { type: bool, default: true }
     computed:
       zone_kind: { type: text, expr: "zone.kind" }
       on_hand: { type: number, label: Units in bin, rollup: { entity: BinStock, via: bin, op: sum, field: on_hand } }
+      reserved: { type: number, label: Reserved for picks, rollup: { entity: BinStock, via: bin, op: sum, field: reserved } }
+    invariants:
+      - { id: no_open_picks, expr: "pickable != false || coalesce(reserved, 0) == 0", message: "This bin has open picks. Confirm or cancel them first, then turn Pickable off" }
     list: [code, zone, zone_kind, pickable, active, on_hand]
     access:
       - { roles: [receiver, picker, ops_bot], allow: [read] }
@@ -90,16 +93,18 @@ entities:
     computed:
       on_hand: { type: number, label: On hand, rollup: { entity: BinStock, via: product, op: sum, field: on_hand } }
       reserved: { type: number, rollup: { entity: BinStock, via: product, op: sum, field: reserved } }
-      # what can still be picked: not reserved, and not in an expired lot
+      # what can still be picked: not reserved, not in an expired lot, and in a bin for picking
       available: { type: number, rollup: { entity: BinStock, via: product, op: sum, field: available } }
-      below_reorder: { type: bool, label: Below reorder point, expr: "active && reorder_point > 0 && coalesce(on_hand, 0) <= reorder_point" }
+      # expired units are still on the shelf, but nobody can sell them
+      unexpired: { type: number, label: "On hand, not expired", rollup: { entity: BinStock, via: product, op: sum, field: on_hand, where: "!expired" } }
+      below_reorder: { type: bool, label: Below reorder point, expr: "active && reorder_point > 0 && coalesce(unexpired, 0) <= reorder_point" }
       stock_value: { type: money, currency: MYR, expr: "coalesce(on_hand, 0) * unit_cost" }
       # the lot to pick next: the earliest expiry (FEFO) or received date (FIFO) with stock that can be picked
       next_pick_date: { type: date, label: Next lot to pick, rollup: { entity: BinStock, via: product, op: earliest, field: pick_date, by: pick_date, where: "available > 0" } }
     list: [sku, name, barcode, uom, on_hand, reserved, available, below_reorder]
     card: { title: name, subtitle: [sku, barcode], amount: available }
     sections:
-      - { title: Replenishment, fields: [reorder_point, reorder_qty, below_reorder] }
+      - { title: Replenishment, fields: [reorder_point, reorder_qty, unexpired, below_reorder] }
       - { title: Costing, fields: [unit_cost, stock_value], folded: true }
     related:
       stock: { title: Stock by bin and lot, entity: BinStock, via: product, sort: -on_hand, limit: 20 }
@@ -170,7 +175,7 @@ entities:
       reserved: { type: number, label: Reserved for picks, rollup: { entity: PickTask, via: bin_stock, op: sum, field: qty, where: "status == 'OPEN'" } }
       # the expiry date itself is the last day a lot can be picked
       expired: { type: bool, label: Expired, expr: "expiry != null && expiry < today()" }
-      available: { type: number, expr: "if(expired, 0, coalesce(on_hand, 0) - coalesce(reserved, 0))" }
+      available: { type: number, expr: "if(expired || bin.pickable == false, 0, coalesce(on_hand, 0) - coalesce(reserved, 0))" }
       last_movement: { type: datetime, rollup: { entity: StockMovement, via: bin_stock, op: latest, by: posted_at, field: posted_at } }
       pick_date: { type: date, label: Pick by date, expr: "if(product.pick_rule == 'FEFO', expiry, if(product.pick_rule == 'FIFO', received_on, null))" }
       sku: { type: text, expr: "product.sku" }
@@ -574,6 +579,7 @@ entities:
       - { id: product_matches_line, expr: "bin_stock.product == order_line.product", message: "The bin holds a different product from the order line" }
       - { id: posting_limit, expr: "posted >= -if(status == 'PICKED', picked_qty, qty)", message: "This pick already has all its stock posted" }
       - { id: lot_not_expired, expr: "status == 'CANCELLED' || !expired", message: "This lot has expired, so it cannot be picked. Pick another lot, and take the expired stock out with an adjustment (reason: Expired)" }
+      - { id: bin_pickable, expr: "status != 'OPEN' || bin_stock.bin.pickable != false", message: "This bin is not for picking. Pick from another bin, or move the stock to a bin for picking first" }
       - { id: pick_oldest_first, expr: "status != 'OPEN' || oldest_first || trim(coalesce(skip_reason, '')) != ''", message: "An older lot of this product is free in another bin (earliest expiry first for FEFO, oldest received first for FIFO): pick from it, or give a reason to skip it" }
     lifecycle:
       field: status
@@ -775,7 +781,7 @@ automations:
     every: daily at 07:00
     for: { entity: Product, where: "below_reorder" }
     do:
-      - notify: { to: manager, title: "Reorder {sku}: {on_hand} on hand", body: "{name} is at or below its reorder point of {reorder_point}; suggested order {reorder_qty} {uom}", url: "#/Product/{id}" }
+      - notify: { to: manager, title: "Reorder {sku}: {unexpired} on hand", body: "{name} is at or below its reorder point of {reorder_point}; suggested order {reorder_qty} {uom}", url: "#/Product/{id}" }
   plan_cycle_counts:
     title: Plan a cycle count for each zone that is due
     run_as: ops_bot

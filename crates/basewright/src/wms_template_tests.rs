@@ -239,7 +239,7 @@ fn an_expired_lot_is_not_picked_and_does_not_hold_up_the_good_one() {
     for rule in ["FEFO", "FIFO", "ANY"] {
         days(0);
         let sku = format!("MLK-{rule}");
-        let product = post(&db, &c, &admin, "Product", json!({"sku": sku, "name": "Milk", "pick_rule": rule}));
+        let product = post(&db, &c, &admin, "Product", json!({"sku": sku, "name": "Milk", "pick_rule": rule, "reorder_point": 15}));
         let lot = |bin: usize, lot: &str, expiry: &str, received: &str, qty: u32| {
             let stock = post(&db, &c, &rina, "BinStock", json!({"product": product, "bin": bins[bin], "lot": lot, "expiry": expiry, "received_on": received}));
             let receipt = post(&db, &c, &rina, "Receipt", json!({"supplier": sup, "warehouse": wh}));
@@ -260,6 +260,8 @@ fn an_expired_lot_is_not_picked_and_does_not_hold_up_the_good_one() {
         }
         let p = read("Product", &product);
         assert_eq!((p["on_hand"].as_f64(), p["available"].as_f64()), (Some(25.0), Some(15.0)), "{rule}");
+        // nor do expired units keep a product off the reorder list
+        assert_eq!((p["unexpired"].as_f64(), p["below_reorder"].as_bool()), (Some(15.0), Some(true)), "{rule}");
 
         // the expired lot is refused, with a reason too; its last day still counts
         expired(pick(&old, &line, 2, None));
@@ -295,6 +297,119 @@ fn an_expired_lot_is_not_picked_and_does_not_hold_up_the_good_one() {
         call(&db, &c, &sam, "PATCH", &out, json!({"status": "POSTED"})).unwrap();
         assert_eq!(on_hand(&db, &c, &sam, &aside), 0.0);
     }
+}
+
+/// Stock in a bin that is not pickable stays on hand, but nobody picks it, it
+/// does not hold up the other bins, and it can be moved to a bin for picking.
+#[test]
+fn a_bin_that_is_not_pickable_is_not_picked_from() {
+    let (db, c) = test_support::open(&template_text("wms").unwrap());
+    users::ensure(&db).unwrap();
+    for n in ["admin", "rina", "sam"] {
+        users::create(&db, n, "a long password 1", Scope::Use).unwrap();
+    }
+    let admin = who("admin", &["manager"]);
+    let rina = who("rina", &["receiver"]);
+    let sam = who("sam", &["supervisor"]);
+    let wh = post(&db, &c, &admin, "Warehouse", json!({"code": "BRI", "name": "Brindle Depot"}));
+    let zone = post(&db, &c, &admin, "Zone", json!({"warehouse": wh, "code": "Q", "kind": "QUARANTINE"}));
+    let held = post(&db, &c, &admin, "Bin", json!({"zone": zone, "code": "Q-01", "pickable": false}));
+    let shelf = post(&db, &c, &admin, "Bin", json!({"zone": zone, "code": "P-01"}));
+    let sup = post(&db, &c, &admin, "Supplier", json!({"name": "S"}));
+    let cu = post(&db, &c, &admin, "Customer", json!({"name": "Fallow Workshop"}));
+    let order = post(&db, &c, &sam, "OutboundOrder", json!({"customer": cu, "warehouse": wh}));
+    let read = |entity: &str, id: &str| call(&db, &c, &sam, "GET", &format!("records/{entity}/{id}"), Value::Null).unwrap();
+    let patch = |who: &Actor, path: String, body: Value| call(&db, &c, who, "PATCH", &format!("records/{path}"), body);
+
+    for rule in ["FEFO", "FIFO", "ANY"] {
+        let sku = format!("LMP-{rule}");
+        let product = post(&db, &c, &admin, "Product", json!({"sku": sku, "name": "Lamp", "pick_rule": rule}));
+        let lot = |bin: &str, lot: &str, expiry: &str, received: &str, qty: u32| {
+            let stock = post(&db, &c, &rina, "BinStock", json!({"product": product, "bin": bin, "lot": lot, "expiry": expiry, "received_on": received}));
+            if qty > 0 {
+                let receipt = post(&db, &c, &rina, "Receipt", json!({"supplier": sup, "warehouse": wh}));
+                let line = post(&db, &c, &rina, "ReceiptLine", json!({"receipt": receipt, "product": product, "expected_qty": qty}));
+                patch(&rina, format!("Receipt/{receipt}"), json!({"status": "RECEIVING"})).unwrap();
+                post(&db, &c, &rina, "StockMovement", json!({"bin_stock": stock, "qty": qty, "kind": "RECEIPT", "receipt_line": line}));
+            }
+            stock
+        };
+        let older = lot(&held, "L-1", "2090-01-31", "2026-10-01", 10);
+        let newer = lot(&shelf, "L-2", "2090-06-30", "2026-10-02", 5);
+        let line = post(&db, &c, &sam, "OrderLine", json!({"order": order, "product": product, "qty": 15}));
+        let pick = |stock: &str, qty: u32| {
+            call(&db, &c, &sam, "POST", "records/PickTask", json!({"order": order, "order_line": line, "bin_stock": stock, "qty": qty, "skip_reason": "Customer asked for this lot"}))
+        };
+        let refused = |r: Res, text: &str| assert!(r.as_ref().unwrap_err().2.contains(text), "{rule} {r:?}");
+
+        assert_eq!(read("BinStock", &older)["available"].as_f64(), Some(0.0), "{rule}");
+        let p = read("Product", &product);
+        assert_eq!((p["on_hand"].as_f64(), p["available"].as_f64()), (Some(15.0), Some(5.0)), "{rule}");
+        refused(pick(&older, 2), "not for picking");
+
+        // the older lot in it does not make the pick from the shelf ask for a reason
+        let open = call(&db, &c, &sam, "POST", "records/PickTask", json!({"order": order, "order_line": line, "bin_stock": newer, "qty": 3})).unwrap();
+        assert_eq!(open["oldest_first"], json!(true), "{rule}");
+
+        // a bin is closed for picking only once nobody is on the way to it
+        let open = format!("PickTask/{}", open["id"].as_str().unwrap());
+        refused(patch(&admin, format!("Bin/{shelf}"), json!({"pickable": false})), "open picks");
+        patch(&sam, open, json!({"status": "CANCELLED"})).unwrap();
+        patch(&admin, format!("Bin/{shelf}"), json!({"pickable": false})).unwrap();
+        refused(pick(&newer, 2), "not for picking");
+        patch(&admin, format!("Bin/{shelf}"), json!({"pickable": true})).unwrap();
+
+        // moved to a bin for picking, the older lot is the one to pick
+        let moved = lot(&shelf, "L-1", "2090-01-31", "2026-10-01", 0);
+        let transfer = post(&db, &c, &sam, "StockTransfer", json!({"kind": "RELOCATE", "from_stock": older, "to_stock": moved, "qty": 10}));
+        patch(&sam, format!("StockTransfer/{transfer}"), json!({"status": "DONE", "scanned_bin": "P-01"})).unwrap();
+        let task = pick(&moved, 4).unwrap();
+        patch(&sam, format!("PickTask/{}", task["id"].as_str().unwrap()), json!({"status": "PICKED", "scanned_bin": "P-01", "scanned_item": sku, "picked_qty": 4})).unwrap();
+        // what was picked stays so when the bin is closed later
+        patch(&admin, format!("Bin/{shelf}"), json!({"pickable": false})).unwrap();
+        assert_eq!(read("PickTask", task["id"].as_str().unwrap())["status"], json!("PICKED"));
+        patch(&admin, format!("Bin/{shelf}"), json!({"pickable": true})).unwrap();
+    }
+}
+
+/// A workspace that takes these rules over may have open picks from a closed bin.
+#[test]
+fn open_picks_from_a_closed_bin_can_be_cancelled_one_by_one() {
+    let (db, c) = test_support::open(&template_text("wms").unwrap());
+    users::ensure(&db).unwrap();
+    for n in ["admin", "rina", "sam"] {
+        users::create(&db, n, "a long password 1", Scope::Use).unwrap();
+    }
+    let mut before = c.clone();
+    for (entity, rule) in [("Bin", "no_open_picks"), ("PickTask", "bin_pickable")] {
+        let rules = before["entities"][entity]["invariants"].as_array_mut().unwrap();
+        let count = rules.len();
+        rules.retain(|r| r["id"] != rule);
+        assert_eq!(rules.len(), count - 1);
+    }
+    let admin = who("admin", &["manager"]);
+    let rina = who("rina", &["receiver"]);
+    let sam = who("sam", &["supervisor"]);
+    let wh = post(&db, &c, &admin, "Warehouse", json!({"code": "BRI", "name": "Brindle Depot"}));
+    let zone = post(&db, &c, &admin, "Zone", json!({"warehouse": wh, "code": "P"}));
+    let bin = post(&db, &c, &admin, "Bin", json!({"zone": zone, "code": "P-01"}));
+    let product = post(&db, &c, &admin, "Product", json!({"sku": "LMP", "name": "Lamp"}));
+    let stock = post(&db, &c, &rina, "BinStock", json!({"product": product, "bin": bin}));
+    let sup = post(&db, &c, &admin, "Supplier", json!({"name": "S"}));
+    let receipt = post(&db, &c, &rina, "Receipt", json!({"supplier": sup, "warehouse": wh}));
+    let line = post(&db, &c, &rina, "ReceiptLine", json!({"receipt": receipt, "product": product, "expected_qty": 9}));
+    call(&db, &c, &rina, "PATCH", &format!("records/Receipt/{receipt}"), json!({"status": "RECEIVING"})).unwrap();
+    post(&db, &c, &rina, "StockMovement", json!({"bin_stock": stock, "qty": 9, "kind": "RECEIPT", "receipt_line": line}));
+    let cu = post(&db, &c, &admin, "Customer", json!({"name": "Fallow Workshop"}));
+    let order = post(&db, &c, &sam, "OutboundOrder", json!({"customer": cu, "warehouse": wh}));
+    let line = post(&db, &c, &sam, "OrderLine", json!({"order": order, "product": product, "qty": 9}));
+    let picks: Vec<String> = (0..3).map(|_| post(&db, &c, &sam, "PickTask", json!({"order": order, "order_line": line, "bin_stock": stock, "qty": 2}))).collect();
+    call(&db, &before, &admin, "PATCH", &format!("records/Bin/{bin}"), json!({"pickable": false})).unwrap();
+
+    for pick in &picks {
+        call(&db, &c, &sam, "PATCH", &format!("records/PickTask/{pick}"), json!({"status": "CANCELLED"})).unwrap();
+    }
+    call(&db, &c, &admin, "PATCH", &format!("records/Bin/{bin}"), json!({"active": false})).unwrap();
 }
 
 #[test]
