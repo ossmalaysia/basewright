@@ -124,6 +124,7 @@
     {
       "version": "0.0.23",
       "date": "2026-12-21",
+      "published_in": "0.0.24",
       "summary": "A new website and wiki template shows Basewright as a headless CMS behind a Next.js site, with record history, slugs, public images, signed webhooks and AI-assisted editing in the MCP app.",
       "changes": [
         "**Website template**: `basewright init --template cms` starts a company website and wiki with articles, pages, sections, authors, redirects and a review-and-publish flow. `examples/cms-site` is a Next.js site that reads it.",
@@ -137,6 +138,7 @@
     {
       "version": "0.0.22",
       "date": "2026-12-21",
+      "published_in": "0.0.24",
       "summary": "You can declare rules about who may see or change records that no contract change is allowed to break, and see what each role gains or loses before you approve a change.",
       "changes": [
         "Declare rules about who can see or change records, and review what each role gains or loses before approving a change."

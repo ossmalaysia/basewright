@@ -51,6 +51,9 @@ function checkReleases(releases, problems) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date || '')) problems.push(where + '.date must be YYYY-MM-DD');
     checkEntry(r, where, problems);
     if (seen.has(r.version)) problems.push('version ' + r.version + ' is listed twice');
+    // A version that never went out by itself has no tag and no downloads: `published_in`
+    // names the later release its changes came with.
+    if (r.published_in !== undefined && !seen.has(r.published_in)) problems.push(where + '.published_in must be a later version in this list');
     seen.add(r.version);
     const prev = releases[i - 1];
     if (prev && compare(r.version, prev.version) >= 0) problems.push('releases must be newest first: ' + r.version + ' comes after ' + prev.version);
@@ -117,7 +120,9 @@ function sections(data) {
       '      <h2><a href="#' + id + '">' + r.version + '</a> <span class="meta">' + nice(r.date) + '</span>' + (i === 0 ? ' <span class="tag">Latest</span>' : '') + '</h2>',
       '      <p class="summary">' + inline(r.summary) + '</p>',
       '      <ul>', ...r.changes.map(li), '      </ul>',
-      '      <p class="links-row"><a href="' + REPO + '/releases/tag/' + id + '">Downloads and checksums</a></p>',
+      '      <p class="links-row">' + (r.published_in
+        ? 'Published with <a href="#v' + r.published_in + '">' + r.published_in + '</a>'
+        : '<a href="' + REPO + '/releases/tag/' + id + '">Downloads and checksums</a>') + '</p>',
       '    </section>'].join('\n'));
   });
   return parts.join('\n\n');
