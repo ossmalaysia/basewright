@@ -18,9 +18,9 @@ function setup(write) {
     section('function humanEnum(', '\n'),
     section('const EMP_EFFORT=', 'const empUsd='),
     section('function empChecks(', 'function providerDialog('),
-    section('function employeeMailboxField(', 'function employeeJobDialog('),
+    section('const empAddressKey=', 'function employeeJobDialog('),
     section('function employeeSkillsCard(', 'async function employeesPage('),
-    'ui.dialog=({form,body,actions})=>{form.append(...body,...actions);document.body.append(form);return{close(){}}};',
+    'ui.dialog=({form,body,actions})=>{form.append(...body,...actions);document.body.append(form);return{close(){},result:Promise.resolve(null)}};',
   ].join('\n'), context);
   return context;
 }
@@ -235,19 +235,43 @@ test('the employee form offers connected mailboxes and can clear the assignment'
   const old = {name:'review-lead',title:'Review Lead',manager:'manager',provider:'model',mailbox:'support@example.test'};
 
   employeeDialog(overview, old);
-  const hiddenForm = document.body.querySelector('form');
-  assert.ok(!hiddenForm.querySelectorAll('label').some(label=>label.textContent==='Reads from'));
-  await hiddenForm.dispatch('submit');
+  const unconfiguredForm = document.body.querySelector('form');
+  const missing = unconfiguredForm.querySelector('fieldset');
+  assert.match(missing.textContent,/support@example.test · not set up for reading/);
+  assert.equal(missing.querySelector('input').checked,true);
+  await unconfiguredForm.dispatch('submit');
   assert.ok(!Object.hasOwn(writes[0][2],'mailbox'));
+  assert.ok(!Object.hasOwn(writes[0][2],'mailboxes'));
 
   employeeDialog({...overview,mailboxes:['billing@example.test','support@example.test']}, old);
   const form = document.body.querySelectorAll('form')[1];
-  const field = form.querySelectorAll('label').find(label=>label.textContent==='Reads from').parentElement;
-  const select = field.querySelector('select');
-  assert.deepEqual(select.querySelectorAll('option').map(option=>option.textContent), ['None','billing@example.test','support@example.test']);
-  assert.equal(select.value, old.mailbox);
-  assert.equal(field.querySelector('.field-hint').textContent, 'It reads only mail that reached this mailbox. With None, its roles decide which mail it sees.');
-  select.value = '';
+  const field = form.querySelector('fieldset');
+  const boxes = field.querySelectorAll('input');
+  assert.deepEqual(boxes.map(box=>box.value), ['billing@example.test','support@example.test']);
+  assert.deepEqual(boxes.map(box=>box.checked), [false,true]);
+  assert.equal(field.querySelector('.field-hint').textContent, 'It reads only mail that reached the ticked mailboxes. With none ticked, its roles decide which mail it sees.');
+  boxes[1].checked = false;
   await form.dispatch('submit');
-  assert.equal(writes[1][2].mailbox, null);
+  assert.deepEqual(Array.from(writes[1][2].mailboxes), []);
+  assert.ok(!Object.hasOwn(writes[1][2],'mailbox'));
+
+  employeeDialog(overview);
+  const add = document.body.querySelectorAll('form')[2];
+  assert.ok(!add.querySelectorAll('legend').some(el=>el.textContent==='Reads from'));
+  assert.ok(!add.querySelectorAll('button').some(el=>el.textContent==='Email settings'));
+});
+
+test('limits open on browser invalid events and server errors', async () => {
+  const {employeeDialog,document} = setup(()=>{throw Object.assign(new Error('Too many steps'),{err:{field:'max_steps'}})});
+  employeeDialog({people:['manager'],employees:[],roles:[],providers:[],skills:[]},{name:'sam',manager:'manager'});
+  const form = document.body.querySelector('form');
+  const fold = form.querySelector('details');
+  assert.ok(!fold.open);
+  const steps = fold.querySelector('input');
+  steps.dispatch('invalid');
+  assert.equal(fold.open,true);
+  fold.open = false;
+  await form.dispatch('submit');
+  assert.equal(fold.open,true);
+  assert.match(fold.textContent,/Too many steps/);
 });

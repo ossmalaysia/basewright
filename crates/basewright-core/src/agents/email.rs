@@ -81,7 +81,7 @@ fn default_cap() -> i64 {
 }
 
 pub(crate) struct Account {
-    pub mailbox: Option<String>,
+    pub mailbox: Option<crate::auth::Mailboxes>,
     pub send_from: Option<String>,
     pub settings: Option<Settings>,
     pub manager: String,
@@ -92,9 +92,9 @@ pub(crate) fn account(db: &Connection, name: &str, lock: bool) -> Result<Option<
     let lock = if lock && db.is_postgres() { " FOR UPDATE" } else { "" };
     let row = db
         .query_row(
-            &format!("SELECT mailbox, send_from, email, manager, enabled FROM _agents WHERE name = ?1{lock}"),
+            &format!("SELECT mailbox, send_from, email, manager, enabled, mailboxes FROM _agents WHERE name = ?1{lock}"),
             params![name],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?, r.get(3)?, r.get::<_, i64>(4)?)),
+            |r| Ok((super::read_mailboxes(r.get(0)?, r.get(5)?), r.get(1)?, r.get::<_, Option<String>>(2)?, r.get(3)?, r.get::<_, i64>(4)?)),
         )
         .optional()
         .map_err(dberr)?;
@@ -218,7 +218,7 @@ pub(super) fn detail(app: &App, employee: &str) -> Result<Value, ApiErr> {
         return Ok(Value::Null);
     };
     let mut detail = json!(settings);
-    detail["mailbox"] = json!(mailbox);
+    detail["mailbox"] = json!(mailbox.as_ref().map(|m| m.first()));
     detail["sent_today"] = json!(sent_today(app, employee, crate::unix_millis() as i64)?);
     Ok(detail)
 }
@@ -566,11 +566,24 @@ pub(crate) fn filed(
         return Ok(());
     }
     let db = &app.db;
-    if db.query_row(
-        "SELECT 1 FROM _agents WHERE LOWER(mailbox) = ?1 OR LOWER(send_from) = ?1 LIMIT 1", params![from], |_| Ok(()),
-    ).optional().map_err(dberr)?.is_some() {
-        return Ok(());
+    let mut stmt = db.prepare("SELECT name, mailbox, mailboxes, send_from, enabled, CASE WHEN email IS NULL THEN 0 ELSE 1 END FROM _agents
+        WHERE mailbox IS NOT NULL OR send_from IS NOT NULL ORDER BY name").map_err(dberr)?;
+    let employees = stmt.query_map([], |r| {
+        let read = super::read_mailboxes(r.get(1)?, r.get(2)?);
+        let active = r.get::<_, i64>(4)? != 0 && r.get::<_, i64>(5)? != 0;
+        Ok((r.get::<_, String>(0)?, read, r.get::<_, Option<String>>(3)?, active))
+    }).map_err(dberr)?;
+    let mut names = vec![];
+    for employee in employees {
+        let (name, read, send, active) = employee.map_err(dberr)?;
+        if send.is_some_and(|a| a.eq_ignore_ascii_case(&from)) || read.as_ref().is_some_and(|m| m.contains(&from)) {
+            return Ok(());
+        }
+        if active && read.is_some_and(|m| m.iter().any(|a| addressed_to(facts, a))) {
+            names.push(name);
+        }
     }
+    if names.is_empty() { return Ok(()); }
     let id = record["id"].as_str().unwrap_or_default();
     let def = &app.contract["entities"][entity];
     let internet_id = fact(facts, "internet_message_id")
@@ -582,14 +595,6 @@ pub(crate) fn filed(
     } else {
         format!("internet:{internet_id}")
     };
-    let mut stmt = db
-        .prepare("SELECT name FROM _agents WHERE email IS NOT NULL AND mailbox IS NOT NULL AND enabled = 1 ORDER BY name")
-        .map_err(dberr)?;
-    let names = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(dberr)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(dberr)?;
     for name in names {
         let Some(Account {
             mailbox: Some(mailbox),
@@ -601,8 +606,8 @@ pub(crate) fn filed(
         else {
             continue;
         };
-        if settings.connector != connector || mailbox.eq_ignore_ascii_case(&from)
-            || send_from.as_deref().is_some_and(|address| address.eq_ignore_ascii_case(&from)) || !addressed_to(facts, &mailbox)
+        if settings.connector != connector || mailbox.contains(&from)
+            || send_from.as_deref().is_some_and(|address| address.eq_ignore_ascii_case(&from)) || !mailbox.iter().any(|a| addressed_to(facts, a))
         {
             continue;
         }
@@ -657,7 +662,9 @@ pub(crate) fn filed(
         let saved = db
             .execute(
                 "INSERT INTO _employee_mail_received (employee, connector, message_id, job, entity, record, brief, sender)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (employee, connector, message_id) DO NOTHING",
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (
+                SELECT 1 FROM _employee_mail_received WHERE employee = ?1 AND entity = ?5 AND record = ?6
+            ) ON CONFLICT DO NOTHING",
                 params![name, connector, message_id, job, entity, id, brief, from],
             )
             .map_err(dberr)?;

@@ -24,6 +24,12 @@ struct ReadOnly;
 impl Connector for TestMail {
     fn name(&self) -> &'static str { "test.mail" }
     fn facts(&self) -> &'static [Fact] { connectors::microsoft365_mail::DESCRIPTION.facts() }
+    fn same_item_key(&self, facts: &Map<String, Value>) -> Option<String> {
+        connectors::microsoft365_mail::DESCRIPTION.same_item_key(facts)
+    }
+    fn place_of(&self, facts: &Map<String, Value>) -> Option<String> {
+        connectors::microsoft365_mail::DESCRIPTION.place_of(facts)
+    }
     fn can_send(&self) -> bool { true }
     fn check_options(&self, _: &Map<String, Value>) -> Vec<String> { vec![] }
 }

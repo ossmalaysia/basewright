@@ -19,6 +19,7 @@ function dialogs(api) {
   let id = 0;
   const ui = {
     el,
+    button: ({label}) => el('button', '', label),
     icon: name => el('svg', '', [], {name}),
     input: ({type = 'text', value = ''}) => el('input', '', [], {type, value}),
     textarea: ({value}) => el('textarea', '', [], {value}),
@@ -33,12 +34,17 @@ function dialogs(api) {
   vm.runInContext([
     section('function empLabel(', '// mcp-shared:end'),
     section('const EMP_MODE=', 'function employeeJobDialog('),
-    'empForm = form => form;',
+    'empForm = form => (globalThis.form = form, Promise.resolve(form));',
   ].join('\n'), ctx);
+  const providerDialog = ctx.providerDialog;
+  ctx.providerDialog = (...args) => {
+    providerDialog(...args);
+    return ctx.form;
+  };
   return ctx;
 }
 
-const field = (dialog, label) => dialog.fields.find(f => f?.label === label);
+const field = (dialog, label) => dialog.fields.flatMap(f => f?.fields || [f]).find(f => f?.label === label);
 const listOf = model => model.el.children.find(el => el.tag === 'datalist');
 const statusOf = model => model.hint.find(el => el?.role === 'status');
 const providers = [{name: 'first', mode: 'api'}, {name: 'second', mode: 'api'}, {name: 'third', mode: 'codex'}];
@@ -54,7 +60,8 @@ test('employee suggestions follow the provider and a typed model is saved', asyn
     if (path.endsWith('/second/models')) return Promise.resolve({models: [{id: 'second-model', label: 'Second Model'}]});
     return Promise.resolve({models: [], error: 'The provider has no model list endpoint.'});
   });
-  const dialog = ctx.employeeDialog(overview, {name: 'worker', provider: 'first', model: 'saved'});
+  ctx.employeeDialog(overview, {name: 'worker', provider: 'first', model: 'saved'});
+  const dialog = ctx.form;
   const model = field(dialog, 'Model');
   const provider = field(dialog, 'Model provider').control;
   const list = listOf(model);
@@ -94,7 +101,8 @@ test('the empty employee model shows the selected provider’s default', async (
     models: [],
     default: path.endsWith('/first/models') ? 'x' : path.endsWith('/second/models') ? 'y' : null,
   }));
-  const dialog = ctx.employeeDialog(overview);
+  ctx.employeeDialog(overview);
+  const dialog = ctx.form;
   const model = field(dialog, 'Model');
   const provider = field(dialog, 'Model provider').control;
   const hint = model.hint[1];
