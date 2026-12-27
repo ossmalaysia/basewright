@@ -24,3 +24,13 @@ docs now enforce. Hooks in `.claude/settings.json` prompt for entries.
 - postgres: a NULL parameter was sent as a text null, refused for a BIGINT column (`pdf_size` of a document kept without a PDF) -> `backends::AnyNull` accepts every type; test kept documents on PostgreSQL too (kept_import_tests)
 - automations: a `move:` action sent as PATCH {state: to} let `find_move` make another transition to that state -> check the named move is in its `from` states and is the one `find_move` picks (`run::named_move`)
 - access: a `where` on the linked entity made every lookup, total, `{link.code}` number and document across the link hidden or refused for scoped roles -> accept the link when the linked rule is the same condition seen through it (`access::reaches`/`implied`, compared by structure, whole conditions only); a `can` without the database would silently deny link rules, so `can` takes it and lists prefetch (`Links`)
+- ui tests: `ui/*.test.cjs` are not in CI, and one case of `markdown.test.cjs` ("read and edit switches...") fails on main -> run `node --test ui/*.test.cjs` by hand and compare with main (a broken one merged unseen)
+- ui checks: the app's service worker answered with the old page -> open the browser context with `serviceWorkers: 'block'`; to try an edited `ui/index.html` without a build, answer `/` with it and fill in `__BUILD__`
+- ui texts: every change appended to the end of `ui/i18n/*.json`, so parallel pull requests clashed -> add new texts somewhere in the middle
+- strict checker: a new contract setting was reported as unknown -> add it to `strict/settings.rs` in the same change
+- limits: records written by new code were missing from the usage count -> code that inserts or deletes records directly calls `limits::change` in the same transaction
+- approvals: a guard that reads the move's inputs can't be decided beforehand, so the request showed on too many people's lists -> put that rule in an invariant; to say nobody misses a request, compare the list with the waiting records
+- guarantees: `never: { who: [role] }` breaks through accounts that also hold a stronger role -> use `only:` with the roles that may
+- rollups: a total over records with many worked-out fields computes each one in full and made pages 4 to 5 times slower -> total over a light record that automations keep
+- worker: crate `worker` stays at 0.9.0 -> 0.10.0's build changes the files in the release bundle that installers expect
+- ci: "build (aarch64-apple-darwin)" cancelled with "not acquired by Runner" means GitHub had no Mac free -> re-run the failed job once
