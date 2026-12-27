@@ -8085,13 +8085,60 @@ async function gallery(){side.replaceChildren(head('Basewright'),foot());if(!can
  main.replaceChildren(ui.pageHeader({title:'Start a workspace'}),ui.el('p','field-hint','Choose a template, or start from an empty workspace.'),g,er)}
 // The app can't start: say why, and offer another try.
 function cannotStart(title,text,retry){const b=$('button',{className:'p'},'Try again');b.onclick=retry;main.replaceChildren($('h2',0,title),$('p',{className:'mut'},text),b)}
-async function start(){try{const sr=await fetch(A+'/auth/state',{redirect:'manual'});if(sr.type==='opaqueredirect'&&gateSignIn())return;const st=await sr.json().catch(()=>null);screenTiming.session(st?.signed_in===true);
+// Signs the person in. False when the app didn't answer and something else shows instead.
+async function openSession(){
+ const response=await fetch(A+'/auth/state',{redirect:'manual'});
+ if(response.type==='opaqueredirect'&&gateSignIn())return false;
+ const state=await response.json().catch(()=>null);
+ screenTiming.session(state?.signed_in===true);
  // The kept page can open where the app no longer answers: a host stopped or removed it, or a proxy can't reach it.
  // Only the app itself says `claimed`, so no other answer may lead to the first admin's form.
- if(typeof st?.claimed!=='boolean')return cannotStart('This app isn\u2019t available',st?.error?.message||st?.message||'It didn\u2019t answer as expected. Try again in a minute.',()=>location.replace('/?signin='+Date.now()+location.hash));
- signInLink=st.link;if(st.dev){}else if(!st.claimed)await setupAdmin(st.setup_code_required);else if(!st.signed_in)await signIn();me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner();applyDesign(meta.appearance?.design);if(meta.setup)return gallery();summaryViews=[];dashboardViews=[];calendarViews=[];calZones.clear();try{const views=(await api('GET','/views')).items||[];if(language!=='en')for(const v of views)v.label=meta.views?.[v.name]?.label||v.label;summaryViews=views.filter(isSummaryView);dashboardViews=views.filter(v=>v.layout==='dashboard');calendarViews=views.filter(v=>v.layout==='calendar')}catch(e){/* Views are optional for startup. */}if(can('build'))try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){/* The automation indicator is optional. */}await startLive();if(!liveSignedOut)poll();if(meta.app&&meta.app.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>el.content=meta.app.theme_color);const n=Object.keys(meta.entities);
- if(!n.length){cur=null;nav();main.replaceChildren($('h2',0,'Empty workspace'),$('p',{className:'mut'},'No entities yet. Open Contract to add them yourself, or connect an AI client (see Connect) and ask it to propose your app. Changes go live when you approve them.'));return}
- if(!liveSignedOut)route();seedInbox();inboxRefresh.wake()}catch(e){if(!navigator.onLine||e instanceof TypeError||/offline/.test(e.message)){ui.appBanner('off',offlineBanner);return cannotStart('You\u2019re offline','This app shows only what the server sends; nothing is kept on this device. Connect, then try again.',()=>location.reload())}main.textContent='Failed to load: '+e.message}}
+ if(typeof state?.claimed!=='boolean'){
+  cannotStart('This app isn\u2019t available',state?.error?.message||state?.message||'It didn\u2019t answer as expected. Try again in a minute.',()=>location.replace('/?signin='+Date.now()+location.hash));
+  return false;
+ }
+ signInLink=state.link;
+ if(state.dev)return true;
+ if(!state.claimed)await setupAdmin(state.setup_code_required);
+ else if(!state.signed_in)await signIn();
+ return true;
+}
+async function loadViews(){
+ summaryViews=[];dashboardViews=[];calendarViews=[];calZones.clear();
+ try{
+  const views=(await api('GET','/views')).items||[];
+  if(language!=='en')for(const v of views)v.label=meta.views?.[v.name]?.label||v.label;
+  summaryViews=views.filter(isSummaryView);
+  dashboardViews=views.filter(v=>v.layout==='dashboard');
+  calendarViews=views.filter(v=>v.layout==='calendar');
+ }catch(e){/* Views are optional for startup. */}
+ if(can('build'))try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){/* The automation indicator is optional. */}
+}
+function startFailed(e){
+ if(navigator.onLine&&!(e instanceof TypeError)&&!/offline/.test(e.message)){main.textContent='Failed to load: '+e.message;return}
+ ui.appBanner('off',offlineBanner);
+ cannotStart('You\u2019re offline','This app shows only what the server sends; nothing is kept on this device. Connect, then try again.',()=>location.reload());
+}
+async function start(){
+ try{
+  if(!await openSession())return;
+  me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner();
+  applyDesign(meta.appearance?.design);
+  if(meta.setup)return gallery();
+  await loadViews();
+  await startLive();
+  if(!liveSignedOut)poll();
+  if(meta.app?.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>{el.content=meta.app.theme_color});
+  if(!Object.keys(meta.entities).length){
+   cur=null;nav();
+   main.replaceChildren($('h2',0,'Empty workspace'),$('p',{className:'mut'},'No entities yet. Open Contract to add them yourself, or connect an AI client (see Connect) and ask it to propose your app. Changes go live when you approve them.'));
+   return;
+  }
+  if(!liveSignedOut)route();
+  seedInbox();
+  inboxRefresh.wake();
+ }catch(e){startFailed(e)}
+}
 // Installable: the service worker keeps the shell, so the app opens and can say it is offline.
 // Notifications (GET /notifications): a count on the bell and the menu, the list on its own page,
 // and Web Push on this device when the person turns it on (only on their click).
