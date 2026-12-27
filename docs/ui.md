@@ -28,6 +28,8 @@ Modern Workspace uses the same permissions, workflow and record editor as Classi
 
 Choose English, Bahasa Melayu or Simplified Chinese at sign-in, in the sidebar or under **Settings → Language**. Switching languages reloads the same address after the normal unsaved-change check. The initial language is English. The browser stores the selection in `basewright.language`. Users on a shared browser inherit its last selection.
 
+A site that opens a workspace can pass the language its visitor uses, as `lang` in the address: `https://app.example.com/?lang=ms#/Tasks`. The screen takes it out of the address and stores it in `basewright.language.site`. It replaces English as the default until the site passes another one. A language picked in the workspace always wins, and one the workspace doesn't have shows English.
+
 Interface strings use the original English wording as keys in `ui/i18n/ms.json` and `ui/i18n/zh-CN.json`. The server embeds these files in the page. Their contents contribute to the installed app's cache version. Use `uiText` for UI copy and retain named placeholders. Record contents, input values, IDs and expressions must stay untouched.
 
 Template labels live under `templates/<app.name>/i18n/`. For a native deployment, add an `i18n` directory beside `contract.yaml` to supply workspace-specific overrides. For example, a custom workspace can provide `i18n/ms.json` containing the following labels.
@@ -129,7 +131,8 @@ Saved in the browser's `localStorage`. Every access is wrapped in `try/catch`, s
 
 | Key | Values | Meaning |
 |---|---|---|
-| `basewright.language` | `en`, `ms`, `zh-CN` | Browser display language |
+| `basewright.language` | `en`, `ms`, `zh-CN` | Browser display language, picked in the workspace |
+| `basewright.language.site` | a language code | The language that the site which opened the workspace passed as `?lang=`. Used while nothing is picked |
 | `basewright.theme` | `system`, `light`, `dark` | Theme. `system` (or nothing) follows the operating system |
 | `basewright.menu` | `rail`, `full` | Desktop menu collapsed to a narrow rail, or full |
 | `basewright.fold` | JSON, for example `{"build":1}` | Which menu groups are folded |

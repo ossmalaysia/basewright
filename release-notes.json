@@ -1,5 +1,11 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+  "next": {
+    "summary": "Merged and tested; included in the next release.",
+    "changes": [
+      "A site that opens an app can pass the language its visitor uses, with `?lang=ms` in the address. The app then opens in that language, if it has it, until someone picks another one in the app."
+    ]
+  },
   "releases": [
     {
       "version": "0.0.29",
