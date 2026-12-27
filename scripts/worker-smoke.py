@@ -66,8 +66,15 @@ if not basewright_env("LINK_KEY"):
     check("links off by default", raw("GET", "/auth/start")[0] == 404 and raw("GET", "/auth/link?t=bad")[0] == 404 and raw("POST", "/api/v1/auth/link/end", "{}", J)[0] == 404)
 c, r = http("GET", "/assets/icon.png", anon=True); check("portal assets served", c == 200)
 c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"crm", "empty"})
+# an assistant can send a first version while the app is empty; a ready-made app chosen instead closes it
+c, r = http("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "first_app_guide", "arguments": {}}})
+guide = r["result"]["content"][0]["text"]; check("the guide to a first app", c == 200 and "```yaml" in guide, guide[:200])
+c, r = http("POST", "/api/v1/changes", {"contract": guide.split("```yaml\n")[1].split("```")[0], "summary": "A first version"}); check("first version proposed", c == 201, str(r)[:200])
+first = r.get("id")
+c, r = http("GET", "/api/v1/first-app"); check("the first version waits", c == 200 and r["version"]["id"] == first, str(r)[:200])
 c, r = http("POST", "/api/v1/workspace", {"template": "crm"}); check("workspace created from the CRM template", c == 201, str(r)[:200])
 c, r = http("POST", "/api/v1/workspace", {"template": "empty"}); check("workspace not overwritten", c == 409)
+c, r = http("GET", f"/api/v1/changes/{first}"); check("the waiting first version is closed", r["status"] == "rejected", str(r)[:200])
 
 c, r = http("GET", "/api/v1/meta")
 check("first admin session reads the workspace with background exports off", c == 200 and r.get("background_exports") is False)

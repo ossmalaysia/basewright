@@ -235,6 +235,8 @@ pub struct Server {
     loaded_version: i64,
     /// How often screens check for changes without a stream, in seconds.
     pub poll_seconds: Option<u8>,
+    /// What the host calls this app until it has a title of its own (`BASEWRIGHT_APP_TITLE`).
+    pub app_title: Option<String>,
     live_contract: live::Contract,
 }
 
@@ -256,7 +258,7 @@ impl Server {
 
     pub fn new(app: App, public_url: &str, dev: bool, follow_database: bool) -> Server {
         let loaded_version = changes::current_version(&app.db);
-        Server { app, links: None, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, agents: None, loaded_version, poll_seconds: None, live_contract: Default::default() }
+        Server { app, links: None, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, agents: None, loaded_version, poll_seconds: None, app_title: None, live_contract: Default::default() }
     }
 
     /// The server's public base URL: explicit --public-url, else what the proxy/tunnel reports.
@@ -396,6 +398,7 @@ impl Server {
         let trusted_local = local && !self.exposed();
         let base = self.base_url(req);
         crate::uploadlink::set_base(&base);
+        crate::first_app::set_host_title(self.app_title.as_deref());
         let screen_report = req.method == "POST" && req.path == crate::performance::SCREENS_PATH;
         // PostgreSQL may be shared by several instances, or changed by another
         // process: follow the contract the database says is live.
@@ -418,7 +421,7 @@ impl Server {
         let session_actor = cookie.and_then(|c| users::session(&self.app.db, c));
         // before any refusal, so every request through the tunnel counts (presence of headers only)
         self.gate.note(&req.path, &req.headers, req.is_forwarded(), session_actor.is_some());
-        let app_title = self.app.contract["app"]["title"].as_str().unwrap_or("Basewright").to_string();
+        let app_title = crate::first_app::title(&self.app.contract).unwrap_or_else(|| "Basewright".into());
 
         let mut headers: Vec<(String, String)> = vec![];
         let json_out = |c: u16, v: Value| (c, "application/json", v.to_string().into_bytes());
@@ -608,12 +611,12 @@ impl Server {
             // sends nothing to other sites, including the client the code goes to.
             headers.push(("Referrer-Policy".into(), "same-origin".into()));
             if req.method == "GET" {
-                let (c, html) = oauth::page_with_link(&self.app.db, &app_title, &oauth::parse_form(&req.query), None, session_actor.as_ref(), self.links.as_ref().map(|s| (s, req.query.as_str())));
+                let (c, html) = oauth::page_with_link(&self.app.db, &app_title, crate::first_app::empty(&self.app.contract), &oauth::parse_form(&req.query), None, session_actor.as_ref(), self.links.as_ref().map(|s| (s, req.query.as_str())));
                 (c, "text/html; charset=utf-8", html.into_bytes())
             } else if cross_site {
                 (403, "text/html; charset=utf-8", b"cross-site request refused".to_vec())
             } else {
-                match oauth::submit_with_link(&self.app.db, &mut self.app.throttle, &app_title, &oauth::parse_form(text), session_actor.as_ref(), self.links.as_ref().map(|s| (s, req.query.as_str()))) {
+                match oauth::submit_with_link(&self.app.db, &mut self.app.throttle, &app_title, crate::first_app::empty(&self.app.contract), &oauth::parse_form(text), session_actor.as_ref(), self.links.as_ref().map(|s| (s, req.query.as_str()))) {
                     Ok(location) => {
                         headers.push(("Location".into(), location));
                         (302, "text/html; charset=utf-8", Vec::new())

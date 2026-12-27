@@ -1670,6 +1670,10 @@ fn write_contract(path: &str, yaml: &str) -> Result<(), ApiErr> {
         return Ok(());
     }
     let tmp = format!("{}.tmp", path);
+    // an app's first version makes the folder, as choosing a template does
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     std::fs::write(&tmp, yaml)
         .and_then(|_| std::fs::rename(&tmp, path))
         .map_err(|e| (500, "io_error", format!("cannot write {}: {}", path, e), None))
@@ -1689,9 +1693,10 @@ pub(crate) fn approve_with_report(db: &Connection, contract_path: &str, id: &str
         return Err((409, "not_pending", format!("change is already {}", snapshot["status"].as_str().unwrap_or("?")), None));
     }
     let checked_version = current_version(db);
+    let live = read_current_yaml(db).map_err(crate::dberr)?.and_then(|s| parse_and_check(&s).ok().or_else(||serde_yaml::from_str::<Value>(&s).ok()));
+    let first = crate::first_app::empty(live.as_ref().unwrap_or(&Value::Null));
     let added = if let Some(yaml) = snapshot["contract"].as_str() {
         let proposed = parse_and_check(yaml).map_err(invalid)?;
-        let live = read_current_yaml(db).map_err(crate::dberr)?.and_then(|s| parse_and_check(&s).ok().or_else(||serde_yaml::from_str::<Value>(&s).ok()));
         crate::strict::compare(live.as_ref().unwrap_or(&Value::Null), &proposed).0
     } else {
         vec![]
@@ -1738,6 +1743,9 @@ pub(crate) fn approve_with_report(db: &Connection, contract_path: &str, id: &str
     let live = live_for_apply_checks(db, &new);
     guarantees::review(live.as_ref().unwrap_or(&Value::Null), &new).enforce()?;
     check_templates(db, live.as_ref(), &new)?;
+    if base == Some(0) && !cfg!(target_arch = "wasm32") && std::path::Path::new(contract_path).exists() {
+        return Err((409, "workspace_exists", format!("{contract_path} already exists"), None));
+    }
     crate::ensure_tables(db, &new).map_err(|e| (500, "db_error", e, None))?;
     write_contract(contract_path, &yaml)?;
     let cases = chg.get("cases").filter(|c| c.is_array()).map(Value::to_string);
@@ -1746,6 +1754,10 @@ pub(crate) fn approve_with_report(db: &Connection, contract_path: &str, id: &str
     db.execute("UPDATE _changes SET status = 'applied', decided_by = ?2, decided_at = ?3 WHERE id = ?1", params![id, actor, now()])
         .map_err(crate::dberr)?;
     crate::audit(db, "_change", id, &format!("approve -> contract v{}", v));
+    if first && !crate::first_app::empty(&new) {
+        // the version is live by now: a leftover proposal is no reason to answer that it is not
+        let _ = crate::first_app::close_others(db, Some(id));
+    }
     Ok((get(db, id)?, new))
 }
 

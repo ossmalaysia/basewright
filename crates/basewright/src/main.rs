@@ -91,6 +91,8 @@ mod unique_tests;
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]
+mod first_app_tests;
+#[cfg(test)]
 mod locked_tests;
 #[cfg(test)]
 mod label_links_tests;
@@ -405,7 +407,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     };
     streams.install_shutdown();
     if app.contract.is_null() {
-        println!("basewright: no contract at {} - open http://localhost:{} to choose a template or start empty", contract_path, port);
+        println!("basewright: no contract at {} - open http://localhost:{} to build your app", contract_path, port);
     } else {
         println!("basewright serving {} on http://localhost:{}  (MCP: http://localhost:{}/mcp)", contract_path, port, port);
     }
@@ -430,6 +432,8 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         return 1;
     }
     core.poll_seconds = poll_seconds;
+    let app_title = basewright_core::first_app::host_title(basewright_core::env::get("BASEWRIGHT_APP_TITLE").as_deref());
+    core.app_title = app_title.clone();
     core.defer_attachments = true;
     let downloads = filestore::LocalDir::new(db_path);
     core.performance = Some(timings.clone());
@@ -527,6 +531,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         let backup_mgr = backup_mgr.clone();
         let connector_mgr = connector_mgr.clone();
         let agent_mgr = agent_mgr.clone();
+        let app_title = app_title.clone();
         let (opened_tx, opened_rx) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             let app = match open_app(&contract_path, &db_path) {
@@ -540,6 +545,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             let _ = opened_tx.send(());
             let mut worker = basewright_core::http::Server::new(app, &public_url, false, true);
             worker.poll_seconds = poll_seconds;
+            worker.app_title = app_title;
             worker.defer_attachments = true;
             let downloads = filestore::LocalDir::new(&db_path);
             worker.links = links;

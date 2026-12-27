@@ -25,6 +25,7 @@ pub mod export_schedule;
 pub mod jobs;
 pub mod files;
 mod fill_from;
+pub mod first_app;
 mod filter_by;
 pub mod filelist;
 pub mod guides;
@@ -625,6 +626,7 @@ fn make_workspace(db: &Connection, contract_path: &str, id: &str, text: &str, st
             records.load(db, &c)?;
         }
         audit(db, "_workspace", id, "create_from_template");
+        first_app::close_others(db, None)?;
         // Last, because a running server opens the file as soon as it is there.
         let Some(path) = path else { return Ok(()) };
         if let Some(dir) = path.parent() {
@@ -2881,6 +2883,11 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             m["contract_version"] = json!(changes::current_version(&app.db));
             Ok((200, m))
         }
+        // how far an empty app's first version is (first_app.rs)
+        ("GET", ["first-app"]) => {
+            need(actor, Scope::Owner)?;
+            Ok((200, first_app::state(app, actor)?))
+        }
         ("POST", ["workspace"]) => {
             need(actor, Scope::Owner)?;
             if !setup {
@@ -2938,9 +2945,6 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         }
         ("POST", ["changes"]) => {
             need(actor, Scope::Build)?;
-            if setup {
-                return Err((409, "no_workspace", "choose a template or an empty workspace first".to_string(), None));
-            }
             let b = parse_body(body)?;
             let surface = CTX.with(|c| c.borrow().1.clone());
             let chg = changes::propose_request(&app.db, &app.contract, &b, actor, &surface, write_gate)?;

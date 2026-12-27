@@ -43,6 +43,11 @@ pub fn set_base(base: &str) {
     BASE.with(|b| *b.borrow_mut() = base.trim_end_matches('/').to_string());
 }
 
+/// The server's public address for this request, empty when nothing set it (stdio).
+pub(crate) fn base() -> String {
+    BASE.with(|b| b.borrow().clone())
+}
+
 fn epoch() -> i64 {
     (crate::unix_millis() / 1000) as i64
 }
