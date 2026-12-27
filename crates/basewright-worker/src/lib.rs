@@ -431,6 +431,7 @@ impl Workspace {
         let mut server = Server::new(app, &public_url, false, true);
         server.links = users::links::Settings::load(setting)
             .unwrap_or_else(|why| { console_error!("Sign-in links disabled: {}", why); None });
+        server.app_title = basewright_core::first_app::host_title(setting("BASEWRIGHT_APP_TITLE").as_deref());
         basewright_core::limits::configure(&server.app.db, server.links.is_some(), setting, |msg| console_error!("{}", msg))?;
         if server.links.as_ref().is_some_and(|s| !s.home_configured()) && setting("BASEWRIGHT_LINK_HOME").is_some() {
             console_error!("BASEWRIGHT_LINK_HOME needs an HTTPS address (HTTP only on loopback)");

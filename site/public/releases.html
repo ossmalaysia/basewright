@@ -91,9 +91,12 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
     <section class="release" id="next">
       <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Merged and tested; included in the next release.</p>
+      <p class="summary">Start an empty app by answering Claude's or ChatGPT's questions.</p>
       <ul>
         <li>When an app is stopped, removed or can't be reached, a device that kept its page now says so. It used to show &quot;Welcome to Basewright&quot; and ask for the first admin, a form the server refused.</li>
+        <li><b>An empty app now leads you to your first version.</b> The page helps you connect Claude or ChatGPT, gives you the message to send, waits while the assistant asks about your business, and opens the first version by itself. You see in plain words what the app keeps track of, who can do what and which rules it always keeps, and nothing goes live until you turn it on. The ready-made apps are still there. See <a href="https://github.com/ossmalaysia/basewright/blob/main/docs/first-app.md">Start an app with Claude or ChatGPT</a>.</li>
+        <li>The page that asks what an assistant may do is shorter, and says &quot;Build the app with me&quot; or &quot;Only work with records&quot;.</li>
+        <li>Hosts can name an app before it has a title of its own, with <code>BASEWRIGHT_APP_TITLE</code>.</li>
       </ul>
     </section>
 

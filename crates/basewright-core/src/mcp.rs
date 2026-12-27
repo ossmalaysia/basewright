@@ -23,6 +23,9 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "remote_access_status", "list_people", "preview_email", "show_card",
 ];
 
+/// The guide to an empty app's first version (first_app.rs). Listed only while the app is empty.
+const FIRST_APP: &str = "first_app_guide";
+
 /// Whether an MCP message only reads: discovery (initialize, tools/list,
 /// resources, prompts, ping, notifications) or a call of a read-only tool.
 pub fn reads_only(message: &Value) -> bool {
@@ -198,6 +201,10 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         html["name"] = json!("workspace_html_document");
         html["description"] = json!("Preview the HTML version of a document in the workspace.");
         t.push(html);
+    }
+    if scope >= Scope::Build && crate::first_app::empty(contract) {
+        // it notes that the assistant began, so it waits for the write queue like a tool that writes
+        t.insert(0, tool(FIRST_APP, "Start here: this app is empty. Read how to interview the person about their business and send the first version of their app for them to check.", json!({}), &[], true, false));
     }
     t.extend(apps::tools());
     t.iter_mut().for_each(apps::link);
@@ -736,6 +743,13 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
     if name == "list_records" && !pushed {
         for r in out["items"].as_array_mut().unwrap() { crate::listing::project(r, fields.as_ref()); }
     }
+    if crate::first_app::empty(&app.contract) {
+        if name == "describe_app" {
+            out["next"] = json!(crate::first_app::next_step(actor));
+        } else if name == "propose_change" {
+            out["next"] = json!(crate::first_app::sent());
+        }
+    }
     if let Some(f) = summary {
         out["summary"] = json!({"fields": f, "note": "A compact summary: only these fields (and id, version, created_at, updated_at) are returned. A field not listed here is left out, not empty. Pass all_fields=true, or fields, for more."});
     }
@@ -784,12 +798,16 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
         "initialize" => {
             let want = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
             let version = if PROTOCOLS.contains(&want) { want } else { PROTOCOLS[0] };
-            let title = app.contract["app"]["title"].as_str().unwrap_or("Basewright");
+            let title = crate::first_app::title(&app.contract).unwrap_or_else(|| "Basewright".into());
+            let mut instructions = guides::instructions(actor);
+            if crate::first_app::empty(&app.contract) {
+                instructions = format!("{} {instructions}", crate::first_app::next_step(actor));
+            }
             ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false, "subscribe": false }, "prompts": { "listChanged": false } },
                 "serverInfo": { "name": "basewright", "title": format!("Basewright - {}", title), "version": env!("CARGO_PKG_VERSION") },
-                "instructions": guides::instructions(actor),
+                "instructions": instructions,
             }))
         }
         "ping" => ok(json!({})),
@@ -823,6 +841,10 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
                         Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
                     };
                 }
+            }
+            // answered in words also when it is no longer listed: a client keeps the list it got when it connected
+            if name == FIRST_APP && employee.is_none() {
+                return ok(json!({ "content": [{ "type": "text", "text": crate::first_app::guide(app, actor) }], "isError": false }));
             }
             if !available_tools(actor, &app.contract).iter().any(|t| t["name"] == name) {
                 return err(-32602, &format!("unknown tool `{}`", name));

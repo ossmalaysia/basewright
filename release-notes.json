@@ -1,9 +1,12 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
   "next": {
-    "summary": "Merged and tested; included in the next release.",
+    "summary": "Start an empty app by answering Claude's or ChatGPT's questions.",
     "changes": [
-      "When an app is stopped, removed or can't be reached, a device that kept its page now says so. It used to show \"Welcome to Basewright\" and ask for the first admin, a form the server refused."
+      "When an app is stopped, removed or can't be reached, a device that kept its page now says so. It used to show \"Welcome to Basewright\" and ask for the first admin, a form the server refused.",
+      "**An empty app now leads you to your first version.** The page helps you connect Claude or ChatGPT, gives you the message to send, waits while the assistant asks about your business, and opens the first version by itself. You see in plain words what the app keeps track of, who can do what and which rules it always keeps, and nothing goes live until you turn it on. The ready-made apps are still there. See [Start an app with Claude or ChatGPT](https://github.com/ossmalaysia/basewright/blob/main/docs/first-app.md).",
+      "The page that asks what an assistant may do is shorter, and says \"Build the app with me\" or \"Only work with records\".",
+      "Hosts can name an app before it has a title of its own, with `BASEWRIGHT_APP_TITLE`."
     ]
   },
   "releases": [
