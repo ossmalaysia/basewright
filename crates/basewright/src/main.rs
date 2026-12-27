@@ -476,7 +476,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     let code_file = if backends::is_postgres_url(db_path) { std::path::Path::new(contract_path).parent() } else { std::path::Path::new(db_path).parent() }
         .map(|d| d.join("basewright-setup-code.txt"))
         .unwrap_or_else(|| "basewright-setup-code.txt".into());
-    if users::count(&core.app.db) == 0 && !dev {
+    if !users::claimed(&core.app.db).unwrap_or(true) && !dev {
         let _ = std::fs::write(&code_file, format!("{}\n", core.setup_code));
         core.setup_code_file = Some(code_file.to_string_lossy().to_string());
         println!("basewright: no admin account yet. Create one with  basewright user add --name <you> --role owner");
@@ -597,7 +597,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         println!("basewright: remote access: {} tunnel from the saved settings ({}); change it in Settings > Remote access on this machine, or with `basewright remote-access`",
             ra["mode"].as_str().unwrap_or("off"), remote_mgr.paths.settings().display());
     }
-    if ra["mode"] != "off" && !dev && users::count(&core.app.db) == 0 {
+    if ra["mode"] != "off" && !dev && !users::claimed(&core.app.db).unwrap_or(true) {
         println!("basewright: tunnel on and no admin account yet: create it on this machine before sharing the address");
     }
     // dev mode has no runner thread: it works through due runs (retries, runs

@@ -15,7 +15,7 @@
 //! certificate) are kept only in files readable by their owner, are never
 //! returned, and are taken out of every line this module logs.
 use crate::tunnel::{self, Mode, Remote, Tunnel};
-use basewright_core::remote_access::{Host, Refusal};
+use basewright_core::{file_lock::FileLock, remote_access::{Host, Refusal}};
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -225,7 +225,7 @@ pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// The inode is never replaced: all processes flock the same file.
-pub(crate) fn file_lock(path: &Path, nonblocking: bool) -> Result<std::fs::File, String> {
+pub(crate) fn file_lock(path: &Path, nonblocking: bool) -> Result<FileLock, String> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true).write(true).create(true);
     #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600).custom_flags(libc::O_NOFOLLOW); }
@@ -233,7 +233,7 @@ pub(crate) fn file_lock(path: &Path, nonblocking: bool) -> Result<std::fs::File,
     lock_file(f, nonblocking)
 }
 
-fn lock_file(f: std::fs::File, nonblocking: bool) -> Result<std::fs::File, String> {
+fn lock_file(f: std::fs::File, nonblocking: bool) -> Result<FileLock, String> {
     let m = f.metadata().map_err(|e| e.to_string())?;
     if !m.is_file() { return Err("lock must be a regular file".into()); }
     #[cfg(unix)] {
@@ -243,7 +243,7 @@ fn lock_file(f: std::fs::File, nonblocking: bool) -> Result<std::fs::File, Strin
             return Err(std::io::Error::last_os_error().to_string());
         }
     }
-    Ok(f)
+    Ok(FileLock::new(f))
 }
 
 /// Network work holds a revision, not the lock. Any later mutation invalidates it.

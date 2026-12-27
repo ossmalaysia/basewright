@@ -425,6 +425,7 @@ impl Server {
 
         let mut headers: Vec<(String, String)> = vec![];
         let json_out = |c: u16, v: Value| (c, "application/json", v.to_string().into_bytes());
+        let accounts_unreadable = || json_out(503, json!({"error": {"code": "unavailable", "message": "The app can't read its database right now. Try again in a minute.", "field": null}}));
         let protected = req.path == "/mcp" || req.path.starts_with("/api/") || req.path.starts_with("/oauth/");
         // A browser on another site must not drive this server (CSRF / DNS rebinding).
         // `Origin: null` is what a sandboxed iframe or a data: page on any site
@@ -533,20 +534,27 @@ impl Server {
         } else if protected && cross_site && req.method != "GET" {
             json_out(403, json!({"error": {"code": "cross_site", "message": "requests from other web origins are refused", "field": null}}))
         } else if req.method == "GET" && req.path == "/api/v1/auth/state" {
-            let mut state = json!({"claimed": users::count(&self.app.db) > 0, "setup_code_required": !trusted_local, "signed_in": session_actor.is_some(), "dev": self.dev && trusted_local});
-            if let Some(s) = &self.links {
-                state["link"] = json!({"title":s.title});
-                if let Some(home) = &s.home {
-                    state["link"]["home"] = json!(home);
+            if let Ok(claimed) = users::claimed(&self.app.db) {
+                let mut state = json!({"claimed": claimed, "setup_code_required": !trusted_local, "signed_in": session_actor.is_some(), "dev": self.dev && trusted_local});
+                if let Some(s) = &self.links {
+                    state["link"] = json!({"title":s.title});
+                    if let Some(home) = &s.home {
+                        state["link"]["home"] = json!(home);
+                    }
                 }
+                json_out(200, state)
+            } else {
+                accounts_unreadable()
             }
-            json_out(200, state)
         } else if req.method == "GET" && req.path == "/api/v1/dev/status" {
             json_out(200, json!({"dev": self.dev, "contract_version": changes::current_version(&self.app.db), "contract_ok": self.dev_errors.is_empty(), "contract_errors": self.dev_errors}))
         } else if req.method == "POST" && req.path == "/api/v1/auth/setup" {
             let b = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
             let name = b["name"].as_str().unwrap_or("").trim().to_string();
-            if users::count(&self.app.db) > 0 {
+            let claimed = users::claimed(&self.app.db);
+            if claimed.is_err() {
+                accounts_unreadable()
+            } else if matches!(claimed, Ok(true)) {
                 json_out(409, json!({"error": {"code": "already_claimed", "message": "this server already has an admin; sign in instead", "field": null}}))
             } else if let Some(refused) = (!trusted_local).then(|| users::check_setup_code(&self.app.throttle, &self.setup_code, b["setup_code"].as_str(), crate::throttle_ip().as_deref()).err()).flatten() {
                 match refused {

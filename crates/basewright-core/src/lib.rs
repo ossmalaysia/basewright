@@ -27,6 +27,7 @@ pub mod files;
 mod fill_from;
 pub mod first_app;
 mod filter_by;
+pub mod file_lock;
 pub mod filelist;
 pub mod guides;
 pub mod forms;
