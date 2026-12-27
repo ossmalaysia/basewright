@@ -48,7 +48,7 @@ upgrade: stop the service, replace the program file, start the service.
 Every answer of 500 or more leaves one line in the log, on every kind of host:
 
 ```
-basewright: request failed: PATCH /api/v1/customers answered 500 (db), request 3f2b8c1a-0d4e-4f6a-9b7c-1a2b3c4d5e6f
+basewright: request failed: PATCH /api/v1/customers answered 500 (db_error), request 3f2b8c1a-0d4e-4f6a-9b7c-1a2b3c4d5e6f
 ```
 
 It names the kind of request, the status and the error's code, never a record,
