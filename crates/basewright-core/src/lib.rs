@@ -26,6 +26,7 @@ pub mod jobs;
 pub mod files;
 mod fill_from;
 mod filter_by;
+pub mod file_lock;
 pub mod filelist;
 pub mod guides;
 pub mod forms;
