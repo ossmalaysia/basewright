@@ -37,7 +37,7 @@ The assistant sends the version with `propose_change`, like any change. A versio
 
 ## For hosts
 
-`BASEWRIGHT_APP_TITLE` names the app until its first version gives it a title: on the page, on the permission page, in the message and as the name of the connector.
+`BASEWRIGHT_APP_TITLE` names the app until its first version gives it a title: in the menu, on the page, on the permission page, in the message and as the name of the connector.
 
 `GET /api/v1/first-app` (admins) says how far the start is:
 

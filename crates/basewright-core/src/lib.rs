@@ -2815,7 +2815,11 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             }).map_err(dberr)??;
             Ok((200, json!({"design":design})))
         }
-        ("GET", ["meta"]) if setup => Ok((200, json!({"setup": true, "entities": {}}))),
+        ("GET", ["meta"]) if setup => {
+            let mut m = json!({"setup": true, "entities": {}});
+            if let Some(title) = first_app::title(&app.contract) { m["app"] = json!({"title": title}); }
+            Ok((200, m))
+        }
         ("GET", ["records", ent, id, "email"]) => Ok((200, connectors::sending::preview::get(app, actor, ent, id)?)),
         // ---- merging two records into one: preview, then confirm (merge.rs)
         // ---- moving a record in a hand-set order (order.rs)
@@ -2834,6 +2838,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("GET", ["documents", rest @ ..]) => Ok((200, documents::route(app, actor, rest, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
         ("GET", ["meta"]) => {
             let mut m = access::contract_for(&app.contract, actor);
+            // until it holds something, an app goes by the name its host knows
+            if let Some(title) = first_app::title(&app.contract).filter(|_| first_app::empty(&app.contract)) { m["app"]["title"] = json!(title); }
             // This workspace preference is independent of contract versions and personal colour mode.
             let design: String = app.db.query_row(
                 "SELECT COALESCE((SELECT design FROM _workspace_appearance WHERE singleton=1),'classic')",

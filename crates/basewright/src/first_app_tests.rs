@@ -405,6 +405,19 @@ fn an_address_the_internet_cannot_reach_is_marked() {
 }
 
 #[test]
+fn an_empty_app_shows_the_name_its_host_gave_it() {
+    let mut h = empty_app("name");
+    assert_eq!(h.screen("aisha", "GET", "/meta", Value::Null).1["app"], json!({"title": "Smile Dental"}));
+    // the same after "Start with an empty app", until the first version brings a name
+    assert_eq!(h.screen("aisha", "POST", "/workspace", json!({"template": "empty"})).0, 201);
+    assert_eq!(h.screen("aisha", "GET", "/meta", Value::Null).1["app"]["title"], "Smile Dental");
+
+    let mut h = empty_app("no-name");
+    h.server.app_title = None;
+    assert_eq!(h.screen("aisha", "GET", "/meta", Value::Null).1.get("app"), None);
+}
+
+#[test]
 fn the_hosts_name_is_one_short_line_and_gives_way_to_the_apps_own() {
     assert_eq!(first_app::host_title(Some("  Ali\r\nTrading ")).as_deref(), Some("Ali  Trading"));
     assert_eq!(first_app::host_title(Some(" \n ")), None);

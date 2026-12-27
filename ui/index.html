@@ -8155,7 +8155,7 @@ async function firstApp(){
  const chosen=ls.get('basewright.assistant');
  let s,at=0,drawn='',moved=Date.now(),timer,asking=false,pick=Object.hasOwn(ASSISTANTS,chosen||'')&&chosen!=='code'?chosen:null,asked=null,again=false,newer=null;
  const active=()=>firstAppVisit===visit&&guide.isConnected;
- ttl.textContent=uiText('Let’s build your app');document.title=ttl.textContent+' · Basewright';
+ ttl.textContent=uiText('Let’s build your app');document.title=ttl.textContent+' · '+(meta.app?.title||'Basewright');
  main.replaceChildren(ui.el('div','first-app',[ui.pageHeader({title:uiText('Let’s build your app')}),lead,errors,guide,more,said]));
  const p=(text,name)=>ui.el('p','',uiText(text,name)),row=(...b)=>ui.el('div','form-row',b.filter(Boolean));
  const wait=(title,name,text)=>ui.el('div','first-wait',[ui.el('span','first-dot',[],{'aria-hidden':true}),ui.el('div','',[p(title,name),text?ui.el('p','field-hint',uiText(text)):null])]);
@@ -8266,7 +8266,7 @@ function firstAppReady(){
 }
 // first-app:end
 async function gallery(){
- side.replaceChildren(head('Basewright'),foot());
+ side.replaceChildren(head(meta.app?.title||'Basewright'),foot());
  if(can('owner'))return firstApp();
  main.replaceChildren(ui.pageHeader({title:uiText('Not set up yet')}),ui.el('p','field-hint',uiText('An admin needs to build this app first.')));
 }
