@@ -364,7 +364,7 @@ fn validation_and_replay() {
         ("jti", json!("tiny")),
         ("jti", json!("!".repeat(16))),
         ("exp", json!(now + 61)),
-        ("iat", json!(now + 11)),
+        ("iat", json!(now + 40)), // well past the ten seconds allowed, so a slow run still refuses it
         ("exp", json!(now)),
         ("exp", json!(1.5)),
         ("role", json!("other")),
@@ -411,6 +411,7 @@ fn validation_and_replay() {
     }
     assert_eq!(send(&mut s, &t, true, "").status, 403);
     assert_eq!(send(&mut s, &token(&ending("a", now)), false, "").status, 403);
+    assert!(settings().verify(&t, "enter", now - 11, &mut String::new()).is_none());
     assert!(settings().verify(&t, "enter", now - 10, &mut String::new()).is_some());
     assert!(settings().verify(&t, "enter", now + 55, &mut String::new()).is_some());
     assert!(settings().verify(&t, "enter", now + 56, &mut String::new()).is_none());
