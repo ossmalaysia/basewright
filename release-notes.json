@@ -1,5 +1,11 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+  "next": {
+    "summary": "Merged and tested; included in the next release.",
+    "changes": [
+      "When an app is stopped, removed or can't be reached, a device that kept its page now says so. It used to show \"Welcome to Basewright\" and ask for the first admin, a form the server refused."
+    ]
+  },
   "releases": [
     {
       "version": "0.0.29",
