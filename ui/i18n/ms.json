@@ -788,5 +788,8 @@
   "They will stay out until you let them back in.": "Mereka tidak boleh masuk sehingga anda membenarkannya semula.",
   "Use a password": "Gunakan kata laluan",
   "Your account has no password. An admin can set one for you.": "Akaun anda tiada kata laluan. Pentadbir boleh menetapkannya untuk anda.",
-  "Your apps": "Aplikasi anda"
+  "Your apps": "Aplikasi anda",
+  "Something went wrong on the server. Try again later.": "Ada masalah pada pelayan. Cuba lagi nanti.",
+  "The server did not accept this. Reload the page and try again.": "Pelayan tidak menerima permintaan ini. Muat semula halaman dan cuba lagi.",
+  "Reference: {name}": "Rujukan: {name}"
 }

@@ -28,6 +28,8 @@ for(const screen of ['setup','login']){
   assert.equal(opts.body.querySelector('details'),null);
   assert.ok(opts.body.querySelector('input'));
   assert.equal(opts.actions.at(-1).type,'submit');
+  // The language picker comes first on the page, but people start with their name.
+  assert.equal(opts.initialFocus.autocomplete,'username');
  });
  test(screen+' leads with an escaped link and a closed password disclosure',async()=>{
   const ctx=render(screen,link);

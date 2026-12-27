@@ -90,10 +90,11 @@ entities:
     computed:
       on_hand: { type: number, label: On hand, rollup: { entity: BinStock, via: product, op: sum, field: on_hand } }
       reserved: { type: number, rollup: { entity: BinStock, via: product, op: sum, field: reserved } }
-      available: { type: number, expr: "coalesce(on_hand, 0) - coalesce(reserved, 0)" }
+      # what can still be picked: not reserved, and not in an expired lot
+      available: { type: number, rollup: { entity: BinStock, via: product, op: sum, field: available } }
       below_reorder: { type: bool, label: Below reorder point, expr: "active && reorder_point > 0 && coalesce(on_hand, 0) <= reorder_point" }
       stock_value: { type: money, currency: MYR, expr: "coalesce(on_hand, 0) * unit_cost" }
-      # the lot to pick next: the earliest expiry (FEFO) or received date (FIFO) with unreserved stock
+      # the lot to pick next: the earliest expiry (FEFO) or received date (FIFO) with stock that can be picked
       next_pick_date: { type: date, label: Next lot to pick, rollup: { entity: BinStock, via: product, op: earliest, field: pick_date, by: pick_date, where: "available > 0" } }
     list: [sku, name, barcode, uom, on_hand, reserved, available, below_reorder]
     card: { title: name, subtitle: [sku, barcode], amount: available }
@@ -167,7 +168,9 @@ entities:
     computed:
       on_hand: { type: number, label: On hand, rollup: { entity: StockMovement, via: bin_stock, op: sum, field: qty, store: true, min: 0, message: "Not enough stock in this bin" } }
       reserved: { type: number, label: Reserved for picks, rollup: { entity: PickTask, via: bin_stock, op: sum, field: qty, where: "status == 'OPEN'" } }
-      available: { type: number, expr: "coalesce(on_hand, 0) - coalesce(reserved, 0)" }
+      # the expiry date itself is the last day a lot can be picked
+      expired: { type: bool, label: Expired, expr: "expiry != null && expiry < today()" }
+      available: { type: number, expr: "if(expired, 0, coalesce(on_hand, 0) - coalesce(reserved, 0))" }
       last_movement: { type: datetime, rollup: { entity: StockMovement, via: bin_stock, op: latest, by: posted_at, field: posted_at } }
       pick_date: { type: date, label: Pick by date, expr: "if(product.pick_rule == 'FEFO', expiry, if(product.pick_rule == 'FIFO', received_on, null))" }
       sku: { type: text, expr: "product.sku" }
@@ -560,6 +563,8 @@ entities:
       product_name: { type: text, expr: "bin_stock.product.name" }
       lot: { type: text, expr: "bin_stock.lot" }
       expiry: { type: date, expr: "bin_stock.expiry" }
+      # today for an open pick, the day it was picked for a finished one
+      expired: { type: bool, label: Lot expired, expr: "bin_stock.expiry != null && bin_stock.expiry < if(status == 'PICKED', date(coalesce(picked_at, now()), 'YYYY-MM-DD'), today())" }
       posted: { type: number, rollup: { entity: StockMovement, via: pick_task, op: sum, field: qty } }
       # true when this bin's lot is the one to pick first (always, for a product picked from any bin)
       oldest_first: { type: bool, label: Oldest lot first, expr: "bin_stock.product.pick_rule == 'ANY' || bin_stock.product.next_pick_date == null || bin_stock.pick_date <= bin_stock.product.next_pick_date" }
@@ -568,6 +573,7 @@ entities:
       - { id: order_matches_line, expr: "order == order_line.order" }
       - { id: product_matches_line, expr: "bin_stock.product == order_line.product", message: "The bin holds a different product from the order line" }
       - { id: posting_limit, expr: "posted >= -if(status == 'PICKED', picked_qty, qty)", message: "This pick already has all its stock posted" }
+      - { id: lot_not_expired, expr: "status == 'CANCELLED' || !expired", message: "This lot has expired, so it cannot be picked. Pick another lot, and take the expired stock out with an adjustment (reason: Expired)" }
       - { id: pick_oldest_first, expr: "status != 'OPEN' || oldest_first || trim(coalesce(skip_reason, '')) != ''", message: "An older lot of this product is free in another bin (earliest expiry first for FEFO, oldest received first for FIFO): pick from it, or give a reason to skip it" }
     lifecycle:
       field: status

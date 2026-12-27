@@ -212,7 +212,7 @@ try {
 .card[data-ui]{display:block;cursor:default;text-align:left;background:var(--color-surface);color:var(--color-text);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);box-shadow:var(--shadow-1);padding:var(--space-4);margin-bottom:var(--space-4);max-width:var(--measure-text)}.card.card-full{max-width:none}.card.card-flush{padding:0}.card.card-action{cursor:pointer}.card-header,.card-footer{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}.card-header{margin-bottom:var(--space-3)}.card-header h3{flex:1;margin:0;font-size:var(--text-lg);font-weight:var(--weight-semibold)}.card-footer{margin-top:var(--space-3)}.card-body{min-width:0}.file-control{display:block}
 .banner{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-2);border-left:var(--bar-w-lg) solid currentColor;border-radius:var(--radius-md);padding:var(--space-3);margin:0 0 var(--space-4);overflow-wrap:anywhere}.banner-stack .banner,.banner:last-child{margin-bottom:0}.banner-title{font-weight:var(--weight-semibold)}.banner-text{margin:0;min-width:0}.banner-content{flex:1 1 var(--measure-menu);min-width:0}.banner-neutral-inverse{background:var(--color-toast-bg);color:var(--color-toast-text)}
 .banner-actions{display:flex;align-items:center;gap:var(--space-2);margin-inline-start:auto}
-.banner-stack,.toast-stack{position:fixed;display:flex;flex-direction:column;gap:var(--space-2);left:50%;transform:translateX(-50%);width:min(var(--measure-toast),calc(100% - 2*var(--space-4)))}.banner-stack{bottom:0;z-index:var(--z-banner)}.banner-stack:not(:empty){padding-bottom:env(safe-area-inset-bottom)}.toast-stack{bottom:calc(var(--banner-stack-h) + var(--space-4));z-index:var(--z-toast)}.toast,.toast-info,.toast-danger{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-4);background:var(--color-toast-bg);color:var(--color-toast-text);border-radius:var(--radius-md);box-shadow:var(--shadow-2);max-width:min(var(--measure-toast),calc(100vw - 2*var(--space-4)))}.toast .btn{color:inherit}
+.banner-stack,.toast-stack{position:fixed;display:flex;flex-direction:column;gap:var(--space-2);left:50%;transform:translateX(-50%);width:min(var(--measure-toast),calc(100% - 2*var(--space-4)))}.banner-stack{bottom:0;z-index:var(--z-banner)}.banner-stack:not(:empty){padding-bottom:env(safe-area-inset-bottom)}.banner-stack[inert]{display:none}.toast-stack{bottom:calc(var(--banner-stack-h) + var(--space-4));z-index:var(--z-toast)}.toast,.toast-info,.toast-danger{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-4);background:var(--color-toast-bg);color:var(--color-toast-text);border-radius:var(--radius-md);box-shadow:var(--shadow-2);max-width:min(var(--measure-toast),calc(100vw - 2*var(--space-4)))}.toast .btn{color:inherit}
 .toast-text{min-width:0;overflow-wrap:anywhere}
 .empty[data-ui]{text-align:center;padding:var(--space-8) var(--space-4);white-space:normal}.empty[data-ui]>.icon,.empty-text{color:var(--color-text-muted)}.empty-title{font-size:var(--text-lg);font-weight:var(--weight-semibold)}
 .skeleton-group,.skeleton-rows{display:grid;gap:var(--space-3)}.skeleton{height:var(--text-xs);border-radius:var(--radius-sm);background:var(--color-surface-sunken);animation:ui-shimmer calc(var(--dur-base)*6) linear infinite}.skeleton-cards .skeleton{height:var(--size-list-item)}.skeleton-record .skeleton:nth-child(even){width:60%}@keyframes ui-shimmer{50%{opacity:.4}}
@@ -452,6 +452,7 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 }
 @media (max-width:768px){
  .dialog-backdrop[data-layer=palette] [role=option]{min-height:var(--tap)}
+ .dialog-backdrop[data-layer=palette] .dialog-body{flex:0 1 auto}.dialog-backdrop[data-layer=palette] .dialog-footer{margin-top:0}
 }
 .dialog{animation:ui-dialog var(--dur-base) var(--ease-out)}.sheet{animation:ui-sheet var(--dur-base) var(--ease-out)}.toast{animation:ui-dialog var(--dur-base) var(--ease-out)}
 @keyframes ui-dialog{from{opacity:0;transform:scale(.98)}to{opacity:1;transform:scale(1)}}@keyframes ui-sheet{from{transform:translateY(100%)}to{transform:translateY(0)}}
@@ -1743,8 +1744,18 @@ const screenTiming=(()=>{
 const can=s=>({use:1,build:2,owner:3}[me.scope]||0)>=({use:1,build:2,owner:3}[s]);
 // mcp-shared:end
 const ROLE={use:uiText('Staff'),build:uiText('Builder'),owner:uiText('Admin')};
+// fail-text:start
+// Something in front of the server may answer without our error format, and HTTP/2 has no status text: never show an empty error.
+function failText(r,j){
+ const said=j&&((j.error&&j.error.message)||j.message);
+ const text=typeof said==='string'&&said?said:uiText(r.status>=500?'Something went wrong on the server. Try again later.':'The server did not accept this. Reload the page and try again.');
+ const id=r.status>=500?(r.headers.get('X-Request-Id')||'').slice(0,8):'';
+ return id&&!text.includes(id)?text+' '+uiText('Reference: {name}',id):text}
+// The server calls a field without a label by its name in the contract. People know it by the name on the form.
+function fieldFailText(ent,x){return String(x.message).replaceAll('`'+x.field+'`',()=>ftitle(ent,x.field))}
+// fail-text:end
 async function post(u,b){const r=await fetch(A+u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});let j=null;try{j=await r.json()}catch(e){}
- if(!r.ok)throw new Error((j&&j.error&&j.error.message)||r.statusText);return j}
+ if(!r.ok)throw new Error(failText(r,j));return j}
 function field(fm,label,props){label=uiText(label);const i=ui.input(props);fm.append(ui.field({label,control:i,required:props.required}).el);return i}
 let signInLink=null;
 async function visitTrustedSite(address){
@@ -1765,7 +1776,7 @@ function signIn(msg){screenTiming.session(false);return new Promise(res=>{const 
  fm.append(languagePicker());const u=field(fm,'User name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password',{type:'password',autocomplete:'current-password',required:true});
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Sign in',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
  fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();try{const w=await post('/auth/login',{name:u.value.trim(),password:p.value});screenTiming.session(true);dialog.close();locked=false;res(w&&w.name)}catch(x){ui.formError(er).set(x.message)}})};
- locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove();const dialog=ui.dialog({id:'si',title:uiText('Sign in to Basewright'),...signInOptions([...fm.children],a),form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),meta?.app?.name||'Basewright']))})}
+ locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove();const dialog=ui.dialog({id:'si',title:uiText('Sign in to Basewright'),initialFocus:u,...signInOptions([...fm.children],a),form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),meta?.app?.name||'Basewright']))})}
 function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hidden;side.hidden=true;const fm=$('form');
  fm.append(languagePicker());const u=field(fm,'Your user name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password (at least 10 characters)',{type:'password',autocomplete:'new-password',required:true,minLength:10}),
   p2=field(fm,'Password again',{type:'password',autocomplete:'new-password',required:true});
@@ -1773,7 +1784,7 @@ function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hid
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Create admin account',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
  fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();if(p.value!==p2.value){ui.formError(er).set('The two passwords do not match.');return}
   try{await post('/auth/setup',{name:u.value.trim(),password:p.value,setup_code:c?c.value:undefined});screenTiming.session(true);dialog.close();side.hidden=sideHidden;res()}catch(x){ui.formError(er).set(x.message)}})};
- main.replaceChildren();a.remove();const dialog=ui.dialog({id:'si',title:uiText('Welcome to Basewright'),...signInOptions([ui.el('p','field-hint','This server has no accounts yet. The first account is the admin: it can add people, approve changes to the app and manage access.'),...fm.children],a),form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),'Basewright']))})}
+ main.replaceChildren();a.remove();const dialog=ui.dialog({id:'si',title:uiText('Welcome to Basewright'),initialFocus:u,...signInOptions([ui.el('p','field-hint','This server has no accounts yet. The first account is the admin: it can add people, approve changes to the app and manage access.'),...fm.children],a),form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),'Basewright']))})}
 let locked=false,signing=null;
 // No connection: say so, rather than show what may be out of date (nothing is kept offline).
 const offlineBanner={tone:'neutral-inverse',text:'You’re offline. Nothing shown here is saved or up to date until the connection is back.'};
@@ -1796,7 +1807,7 @@ async function api(m,u,b){if(m!=='GET')listCounts.clear();try{
   // someone else signed in here: start again as them, rather than show what the last person had open
   if(me&&me.actor&&who&&who!==me.actor){location.reload();return new Promise(()=>{})}liveSignedOut=false;ui.appBanner('live-signin',null);liveVisibility();syncOpenAppBanner();return api(m,u,b)}
  let j=null;try{j=await r.json()}catch(e){}screenTiming.end(timing,r);
- if(!r.ok){const e=new Error((j&&j.error&&j.error.message)||r.statusText);e.err=j&&j.error;e.status=r.status;throw e}return j
+ if(!r.ok){const e=new Error(failText(r,j));e.err=j&&j.error;e.status=r.status;throw e}return j
  }finally{if(m!=='GET')listCounts.clear()}}
 const main=document.getElementById('main'),side=document.getElementById('side'),ttl=document.getElementById('ttl');
 for(const[id,icon,label]of[['burger','menu','Menu'],['find','search','Search'],['bell','bell','Notifications']]){const b=ui.iconButton({icon,label});b.id=id;if(id==='burger'){b.setAttribute('aria-controls','side');b.setAttribute('aria-expanded','false');ttl.before(b)}else ttl.parentNode.append(b);if(id==='bell')b.append(ui.counter(0))}
@@ -6993,7 +7004,7 @@ async function assetsPage(){const j=await api('GET','/assets');const er=$('div')
  const assetRows=[];
  const run=async f=>{er.replaceChildren();try{await f();show('Assets')}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}};
  const put=async(name,file)=>{const r=await fetch(A+'/assets/'+encodeURIComponent(name),{method:'PUT',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});let x=null;try{x=await r.json()}catch(e){}
-  if(!r.ok)throw new Error((x&&x.error&&x.error.message)||r.statusText)};
+  if(!r.ok)throw new Error(failText(r,x))};
  for(const a of j.items){const tr=$('tr'),pic=$('td');
   if(a.kind==='font')pic.append(ui.chip({label:'font'}));
   else if(a.current_version&&a.use!=='documents'){const i=$('img',{src:A+'/assets/'+encodeURIComponent(a.name)+'?v='+a.current_version,alt:''});i.className='file-preview';pic.append(i)}
@@ -7010,7 +7021,7 @@ async function assetsPage(){const j=await api('GET','/assets');const er=$('div')
 let people=null;
 // mcp-shared:end
 async function upload(file){const r=await fetch(A+'/files',{method:'POST',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});let j=null;try{j=await r.json()}catch(e){}
- if(!r.ok)throw new Error((j&&j.error&&j.error.message)||r.statusText);return j}
+ if(!r.ok)throw new Error(failText(r,j));return j}
 // A typed control and its native input; ref pickers also expose the selected record ID.
 // mcp-shared:start
 function stageValues(f,k,v,rec,lc){const vs=f.values||[];
@@ -7877,10 +7888,10 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   }
   return ok?b:null;
  }
- const fail=er=>{const x=er.err;if(x?.field&&setFieldError(x.field,x.message||er.message)){
+ const fail=er=>{const x=er.err,text=x?.field&&x.message?fieldFailText(ent,x):er.message;if(x?.field&&setFieldError(x.field,text)){
   if(!live){const i=inp[x.field][2]?.control||inp[x.field][0];
    if(i.hidden)i.closest('.md-editor')?.querySelector('[data-value="edit"]').click();i.focus()}
- }else formError.set(er.message)};
+ }else formError.set(text)};
  fm.onsubmit=async e=>{e.preventDefault();if(!canSave||view||writing||live&&(liveFields.sheetOpen()||!liveFields.changedValues().size))return;
   formError.clear();await ui.busy(sv,()=>write(async()=>{const b=await collect();if(!b)return;
   try{if(rec){if(rec.version!=null)b.version=rec.version;await api('PATCH',recordPath(ent,rec.id),b);dirty=false;if(modal)done();else{await openRecord(ent,rec.id,true);ui.toast('Saved')}}
@@ -8079,7 +8090,7 @@ function askInputs(ent,t,ins,msg,prev,rec,{onOpen,recordLabel,readSource=k=>rec?
  const firstScan=Object.values(ii).map(([i])=>i).find(i=>i.dataset&&'scan' in i.dataset);
  const title=t.title||t.name;
  const ok=ui.button({label:t.title||'Move',type:'submit',kind:NEG.test(t.name||t.title)?'danger':'primary'}),no=ui.button({label:'Cancel',kind:'ghost',onClick:()=>dialog.close(null)}),dialog=ui.dialog({id:'dl',title:recordLabel?title+': '+recordLabel:title,body,actions:[no,ok],form:fm,layer:'nested',initialFocus:firstScan});
- if(msg){if(msg.field&&fieldViews[msg.field])fieldViews[msg.field].setError(msg.message);else error.set(msg.message||msg)}
+ if(msg){if(msg.field&&fieldViews[msg.field])fieldViews[msg.field].setError(fieldFailText(ent,msg));else error.set(msg.message||msg)}
  if(onOpen){dialog.edited=Object.keys(prev).length>0;fm.addEventListener('input',()=>{dialog.edited=true});fm.addEventListener('change',()=>{dialog.edited=true});onOpen(dialog)}
  fm.onsubmit=e=>{e.preventDefault();const o={};for(const[k,[i,f]]of Object.entries(ii))o[k]=readValue(f,i,rec);dialog.close(o)};return dialog.result}
 // The lines of a header on its page: one page of them (GET /records/{Line}?{via}={id}&labels=1), each
@@ -10833,7 +10844,7 @@ async function approvalsPage(again,quiet,cursor=''){
 // searchable fields (GET /search: only what this person may read).
 // mcp-shared:start
 function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
- const inp=ui.input({type:'text',placeholder:uiText('Search records or go to…'),autocomplete:'off'}),ul=$('ul',{role:'listbox',id:'palres'}),hint=$('div',{className:'field-hint'},uiText('Type to search. ↑↓ to choose, Enter to open, Esc to close.'));
+ const inp=ui.input({type:'text',placeholder:uiText('Search records or go to…'),autocomplete:'off'}),ul=$('ul',{role:'listbox',id:'palres'}),help=uiText('Type to search. ↑↓ to choose, Enter to open, Esc to close.'),hint=$('div',{className:'field-hint'},help);
  inp.setAttribute('role','combobox');inp.setAttribute('aria-controls','palres');inp.setAttribute('aria-label',uiText('Search records or go to'));
  const dialog=ui.dialog({id:'pal',title:uiText('Search records or go to'),body:ul,actions:[hint],size:'md',layer:'palette',initialFocus:inp});
  dialog.pane.querySelector('.dialog-header').append(ui.field({label:uiText('Search records or go to'),control:inp,hideLabel:true}).el);
@@ -10850,7 +10861,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
  if(!embedded&&summaryViews.length)menu.push({t:uiText('Summaries'),k:uiText('Page'),h:'#/Summaries'});
  for(const v of calendarViews)menu.push({t:v.label||v.name,k:'Calendar',h:calHref(v)});
  async function find(){const q=inp.value.trim().toLowerCase(),my=++seq;items=menu.filter(m=>!q||m.t.toLowerCase().includes(q)).slice(0,q?8:12);sel=0;draw();
-  if(q.length<2)return;clearTimeout(tm);tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;
+  clearTimeout(tm);if(q.length<2){hint.textContent=help;return}tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;
    for(const r of j.items){const v=r.match&&r.match.value;items.push({t:r.label||v||r.id,k:etitle(r.entity)+(r.label&&v&&!r.label.includes(v)?' · '+ftitle(r.entity,r.match.field)+': '+v:''),h:'#/'+r.entity+'/'+encodeURIComponent(r.id)})}
    if(!j.items.length&&!items.length)hint.textContent='Nothing found for “'+inp.value.trim()+'”.';else hint.textContent=j.truncated?'Showing the first matches; type more to narrow down.':'↑↓ to choose, Enter to open, Esc to close.';draw()}catch(e){hint.textContent=e.message}},200)}
  inp.oninput=find;inp.onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();sel=Math.min(items.length-1,sel+1);draw()}else if(e.key==='ArrowUp'){e.preventDefault();sel=Math.max(0,sel-1);draw()}

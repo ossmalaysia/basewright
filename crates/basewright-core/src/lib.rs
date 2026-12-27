@@ -2414,8 +2414,8 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
                                     let limited = access::field_rules(contract, odef, actor, "read").is_some()
                                         && (access::conditional_fields(contract, odef, actor).contains(fname)
                                             || access::hidden(contract, odef, actor).contains(fname));
-                                    let message = if limited { format!("cannot delete this {ent}: other records still refer to it") }
-                                        else { format!("cannot delete this {}: {} {} record(s) still refer to it through `{}`", ent, n, other, fname) };
+                                    let message = if limited { format!("This {} can't be deleted. Other records still refer to it.", filelist::entity_title(edef, ent)) }
+                                        else { merge::in_use(contract, ent, other, fname, n) };
                                     return Err((409, "in_use", message, None));
                                 }
                             }
