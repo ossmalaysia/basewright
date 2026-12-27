@@ -590,6 +590,10 @@ test('a refused new record brings its message into view, beside the field or at 
   assert.deepEqual(seen, [[field, 'nearest']]);
   assert.match(field.querySelector('.field-error').textContent, /Name already in use/);
   assert.equal(f.document.activeElement, f.find('#f_name'));
+  // the server names a field without a label as the contract does; the form says it as its own label
+  error = {field: 'name', message: '`name` is required'};
+  await create();
+  assert.match(field.querySelector('.field-error').textContent, /Name is required/);
   error = {message: 'Choose a different person as line manager'};
   await create();
   assert.deepEqual(seen.at(-1), [banner, 'nearest']);

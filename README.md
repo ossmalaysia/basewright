@@ -74,9 +74,13 @@ Basewright reads `BASEWRIGHT_*` environment variables first and uses the corresp
 
    ![Create the admin account](docs/images/01-create-admin.png)
 
-4. **Pick a starting point**: CRM, [Distribution ERP](templates/distribution/README.md), [Human Resources](templates/hr/README.md), Accounting, Warehouse or an empty workspace.
+4. **Build your app.** Connect Claude or ChatGPT and answer its questions. It
+   sends you a first version, and nothing goes live until you've checked it.
+   The page leads you [step by step](docs/first-app.md).
 
-   ![Template gallery](docs/images/02-template-gallery.png)
+   Or start from a ready-made app: CRM, [Distribution ERP](templates/distribution/README.md), [Human Resources](templates/hr/README.md), Accounting, Company website, Warehouse or an empty one.
+
+   ![Build your app, step by step](docs/images/02-build-your-app.png)
 
 5. **Use it.** Add companies and deals. The rules are enforced for everyone,
    on every screen and for every AI client. Press **Explain** on a record to
@@ -163,6 +167,9 @@ Add `https://<your-address>/mcp` as a custom connector in Claude (or
 its sign-in page; the person signs in with their own account and chooses what
 the client may do. Every action is recorded under that person's name. The
 **Connect** page inside Basewright shows the exact steps for your server.
+
+An app with nothing in it leads you through connecting and
+[building the first version](docs/first-app.md) with Claude or ChatGPT.
 
 Clients that support [MCP Apps](docs/mcp-apps.md) can show quick answers
 and open a workspace inside the conversation. Use Basewright's shared forms

@@ -1039,10 +1039,12 @@ fn storage_errors_are_logged_once_and_kept_out_of_both_answers() {
         assert!(body.contains("Something went wrong. Try again.") && !body.contains("_link_used"));
         LOG.with(|lines| {
             let lines = lines.take();
-            assert_eq!(lines.len(), 1);
-            assert!(lines[0].contains("_link_used"));
+            assert_eq!(lines.iter().filter(|line| line.contains("_link_used")).count(), 1);
+            // and the line every answer of 500 or more leaves
+            assert_eq!(lines.iter().filter(|line| line.starts_with("request failed: ")).count(), 1);
+            assert_eq!(lines.len(), 2);
             for secret in [KEY, BROWSER, "private-person", &state(BROWSER), &token(&v)] {
-                assert!(!lines[0].contains(secret));
+                assert!(!lines.iter().any(|line| line.contains(secret)));
             }
         });
     }

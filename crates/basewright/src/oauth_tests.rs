@@ -133,7 +133,7 @@ fn trusted_site_returns_to_the_exact_consent_request() {
     assert!(signed.contains("value=\"build\" checked"));
     assert!(!html.contains("<script"));
     let mut rest = html.as_str();
-    for part in ["wants to work", "Continue with", "<details><summary", "Use a password",
+    for part in ["under your name", "Continue with", "<details><summary", "Use a password",
                  "name=\"username\"", "name=\"password\"", "What may it do?", "id=\"s1\"", "id=\"s2\"",
                  ">Allow</button>", "</details>", "value=\"deny\" formnovalidate>Cancel", "</form>"] {
         rest = rest.split_once(part).unwrap_or_else(|| panic!("missing or out of order: {part}")).1;

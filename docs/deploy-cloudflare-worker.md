@@ -81,6 +81,8 @@ remain accessible.
 If you do not set `BASEWRIGHT_SETUP_CODE`, Basewright generates a code and writes it
 to the Worker's log (`npx wrangler tail`). Basewright never logs a code you supply.
 
+Errors are in the same log: see [Finding an error someone reports](operations.md#finding-an-error-someone-reports).
+
 ## Where the database is created
 
 By default, Cloudflare creates the workspace near its first request. To suggest
@@ -170,6 +172,8 @@ Each file is one object, named by its Basewright file id. Downloads are checked 
 Basewright (the caller must be able to read the record and the field) and served
 through the Worker; the bucket itself stays private. Uploads are capped at
 10 MB; set `BASEWRIGHT_MAX_UPLOAD_MB` under `[vars]` to change it.
+
+Set `BASEWRIGHT_APP_TITLE` under `[vars]` to name the app until its first version gives it a title ([start with Claude or ChatGPT](first-app.md)).
 
 Set `BASEWRIGHT_MAX_RECORDS`, `BASEWRIGHT_MAX_FILES_MB` and `BASEWRIGHT_LIMIT_MESSAGE` under `[vars]` to [limit additions](limits.md).
 

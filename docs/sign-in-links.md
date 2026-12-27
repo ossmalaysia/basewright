@@ -45,6 +45,8 @@ Encode a UTF-8 JSON object as unpadded base64url. Call that text P. Compute HMAC
 
 Unknown fields are ignored. Send a browser to `GET /auth/link?t=P.S`. A destination must start with a single slash. No backslash, whitespace, control characters or non-ASCII bytes are allowed. Use at most 4,000 characters. A query and fragment are fine. The destination cannot lead back to `/auth/link` or `/auth/start`.
 
+To open the workspace in the language the person uses on the trusted site, add `lang` to the query of `next`, for example `/?lang=ms#/Tasks`. [Language and translation files](ui.md#language-and-translation-files) says how it is used.
+
 Success ends the previous browser session and returns 303 with a fresh session cookie and the destination. The browser keeps the start cookie. The app checks the signature, fields and browser state before spending the one-use ID. A refusal for the wrong browser leaves the link usable in the original one.
 
 **Try again** starts another trip through `/auth/start`. It carries the local destination only if the signature verified and the path is safe. Issue a fresh token for each attempt.

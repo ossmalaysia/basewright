@@ -6,6 +6,7 @@ const recordSource = [
   section('function uiText(', 'function languagePicker('),
   section('const ui={', '// Optional records/searchRecords'),
   section('const empName=', 'function rememberEmployeeLabel('),
+  section('function fieldFailText(', '// fail-text:end'),
   section('function fieldInput(', '// Saved records open'),
   section('function sameFormValue(', '// The fields a move asks for'),
 ].join('\n');

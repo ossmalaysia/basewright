@@ -137,6 +137,35 @@ fn revalidate(req: &Request, out: &mut Response) {
     }
 }
 
+/// The id a proxy in front gave this request (`X-Request-Id`), when it is safe to log and send back.
+fn request_id(req: &Request) -> Option<String> {
+    req.header("X-Request-Id").filter(|id| (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+/// Leaves one line in the log for an answer of 500 or more, so an error someone reports can be found again.
+/// The line holds no record, name, search or message: only the kind of request, the status, the error's code and the proxy's request id.
+fn trace_failure(req: &Request, out: &mut Response) {
+    if out.status < 500 { return; }
+    let code = serde_json::from_slice::<Value>(&out.body).ok().and_then(|v| v["error"]["code"].as_str().map(str::to_string)).unwrap_or_default();
+    // Not a failure: the host fetches the file it lacks and runs the request again.
+    if code == "fetch_needed" { return; }
+    let part = match req.path.strip_prefix("/api/v1/") {
+        Some(rest) => format!("/api/v1/{}", rest.split('/').next().unwrap_or_default()),
+        None => format!("/{}", req.path.trim_start_matches('/').split('/').next().unwrap_or_default()),
+    };
+    let id = request_id(req);
+    let safe = |text: &str| text.chars().filter(|c| c.is_ascii_alphanumeric() || "/_-.".contains(*c)).take(40).collect::<String>();
+    crate::log_diagnostic(&format!(
+        "request failed: {} {} answered {}{}{}",
+        safe(&req.method), safe(&part), out.status,
+        if code.is_empty() { String::new() } else { format!(" ({})", safe(&code)) },
+        id.as_ref().map(|id| format!(", request {}", id)).unwrap_or_default(),
+    ));
+    if let Some(id) = id {
+        out.headers.push(("X-Request-Id".into(), id));
+    }
+}
+
 impl Server {
     /// `/api/v1/remote-access[/<action>]`: full status for admins, limited for other signed-in people;
     /// the sign-in and every change only when `can_change`.
@@ -235,6 +264,8 @@ pub struct Server {
     loaded_version: i64,
     /// How often screens check for changes without a stream, in seconds.
     pub poll_seconds: Option<u8>,
+    /// What the host calls this app until it has a title of its own (`BASEWRIGHT_APP_TITLE`).
+    pub app_title: Option<String>,
     live_contract: live::Contract,
 }
 
@@ -256,7 +287,7 @@ impl Server {
 
     pub fn new(app: App, public_url: &str, dev: bool, follow_database: bool) -> Server {
         let loaded_version = changes::current_version(&app.db);
-        Server { app, links: None, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, agents: None, loaded_version, poll_seconds: None, live_contract: Default::default() }
+        Server { app, links: None, public_url: public_url.to_string(), dev, dev_errors: vec![], setup_code: users::setup_code(), setup_code_file: None, follow_database, defer_attachments: false, trust_proxy: false, remote_access: None, gate: Default::default(), backups: None, calendars: None, performance: None, connectors: None, agents: None, loaded_version, poll_seconds: None, app_title: None, live_contract: Default::default() }
     }
 
     /// The server's public base URL: explicit --public-url, else what the proxy/tunnel reports.
@@ -335,6 +366,7 @@ impl Server {
         crate::agents::set_host(None);
         crate::calendars::service::set_host(None);
         add_security_headers(&mut out.headers, self.base_url(req).starts_with("https://"));
+        trace_failure(req, &mut out);
         out
     }
 
@@ -396,6 +428,7 @@ impl Server {
         let trusted_local = local && !self.exposed();
         let base = self.base_url(req);
         crate::uploadlink::set_base(&base);
+        crate::first_app::set_host_title(self.app_title.as_deref());
         let screen_report = req.method == "POST" && req.path == crate::performance::SCREENS_PATH;
         // PostgreSQL may be shared by several instances, or changed by another
         // process: follow the contract the database says is live.
@@ -418,7 +451,7 @@ impl Server {
         let session_actor = cookie.and_then(|c| users::session(&self.app.db, c));
         // before any refusal, so every request through the tunnel counts (presence of headers only)
         self.gate.note(&req.path, &req.headers, req.is_forwarded(), session_actor.is_some());
-        let app_title = self.app.contract["app"]["title"].as_str().unwrap_or("Basewright").to_string();
+        let app_title = crate::first_app::title(&self.app.contract).unwrap_or_else(|| "Basewright".into());
 
         let mut headers: Vec<(String, String)> = vec![];
         let json_out = |c: u16, v: Value| (c, "application/json", v.to_string().into_bytes());
@@ -616,12 +649,12 @@ impl Server {
             // sends nothing to other sites, including the client the code goes to.
             headers.push(("Referrer-Policy".into(), "same-origin".into()));
             if req.method == "GET" {
-                let (c, html) = oauth::page_with_link(&self.app.db, &app_title, &oauth::parse_form(&req.query), None, session_actor.as_ref(), self.links.as_ref().map(|s| (s, req.query.as_str())));
+                let (c, html) = oauth::page_with_link(&self.app.db, &app_title, crate::first_app::empty(&self.app.contract), &oauth::parse_form(&req.query), None, session_actor.as_ref(), self.links.as_ref().map(|s| (s, req.query.as_str())));
                 (c, "text/html; charset=utf-8", html.into_bytes())
             } else if cross_site {
                 (403, "text/html; charset=utf-8", b"cross-site request refused".to_vec())
             } else {
-                match oauth::submit_with_link(&self.app.db, &mut self.app.throttle, &app_title, &oauth::parse_form(text), session_actor.as_ref(), self.links.as_ref().map(|s| (s, req.query.as_str()))) {
+                match oauth::submit_with_link(&self.app.db, &mut self.app.throttle, &app_title, crate::first_app::empty(&self.app.contract), &oauth::parse_form(text), session_actor.as_ref(), self.links.as_ref().map(|s| (s, req.query.as_str()))) {
                     Ok(location) => {
                         headers.push(("Location".into(), location));
                         (302, "text/html; charset=utf-8", Vec::new())
@@ -891,5 +924,56 @@ impl Server {
             (404, "application/json", err_json("not_found", "no such route").into_bytes())
         };
         Response { status: code, content_type: dyn_ctype.unwrap_or_else(|| ctype.to_string()), headers, body: out, serve_file, serve_width }
+    }
+}
+
+#[cfg(test)]
+mod failure_log_tests {
+    use super::*;
+
+    thread_local! {
+        static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The lines left in the log and the id sent back, for one answer.
+    fn trace(status: u16, body: Value, path: &str, id: Option<&str>) -> (Vec<String>, Option<String>) {
+        let req = Request {
+            method: "PATCH".into(), path: path.into(), query: "q=private-search".into(), body: b"private-body".to_vec(),
+            headers: id.map(|id| ("x-request-id".to_string(), id.to_string())).into_iter().collect(),
+            peer_loopback: false, peer_ip: Some("203.0.113.9".into()),
+        };
+        let mut out = Response { status, content_type: "application/json".into(), headers: vec![], body: body.to_string().into_bytes(), serve_file: None, serve_width: None };
+        crate::set_logger(|message| LOG.with(|lines| lines.borrow_mut().push(message.into())));
+        trace_failure(&req, &mut out);
+        crate::set_logger(|message| eprintln!("basewright: {message}"));
+        (LOG.with(|lines| lines.take()), out.headers.into_iter().find(|(k, _)| k == "X-Request-Id").map(|(_, v)| v))
+    }
+
+    #[test]
+    fn a_failed_answer_leaves_one_line_without_record_content() {
+        let failed = json!({"error": {"code": "db", "message": "private-value is not unique", "field": null}});
+        let id = "3f2b8c1a-0d4e-4f6a-9b7c-1a2b3c4d5e6f";
+        let (lines, back) = trace(500, failed.clone(), "/api/v1/customers/private-id", Some(id));
+        assert_eq!(lines, [format!("request failed: PATCH /api/v1/customers answered 500 (db), request {id}")]);
+        assert_eq!(back.as_deref(), Some(id));
+        // without a proxy's id, and for a page or an answer that is not ours
+        assert_eq!(trace(502, failed, "/api/v1/customers", None), (vec!["request failed: PATCH /api/v1/customers answered 502 (db)".to_string()], None));
+        assert_eq!(trace(503, json!("private text"), "/auth/link", None).0, ["request failed: PATCH /auth answered 503"]);
+    }
+
+    #[test]
+    fn an_id_that_is_not_plain_is_neither_logged_nor_sent_back() {
+        for id in ["short", "with space 123", "line\nbreak-1234", "someone@example.com", &"a".repeat(65)] {
+            let (lines, back) = trace(500, json!({}), "/api/v1/customers", Some(id));
+            assert_eq!(lines, ["request failed: PATCH /api/v1/customers answered 500"], "{id}");
+            assert_eq!(back, None, "{id}");
+        }
+    }
+
+    #[test]
+    fn refusals_and_a_request_the_host_repeats_leave_no_line() {
+        for (status, code) in [(200, ""), (404, "not_found"), (409, "conflict"), (422, "invalid"), (503, "fetch_needed")] {
+            assert_eq!(trace(status, json!({"error": {"code": code}}), "/api/v1/customers", Some("12345678")), (vec![], None), "{status}");
+        }
     }
 }

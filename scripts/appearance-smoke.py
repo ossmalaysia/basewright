@@ -36,6 +36,7 @@ def check_screen(browser, url):
     page.goto("/#/Settings")
     with page.expect_navigation():
         page.locator("#si select").select_option("ms")
+    expect(page.locator("#si [autocomplete=username]")).to_be_focused()
     page.locator("#si [autocomplete=username]").fill("admin")
     page.locator("#si [autocomplete=current-password]").fill(password)
     page.get_by_role("button", name="Log masuk", exact=True).click()
@@ -74,6 +75,30 @@ def check_screen(browser, url):
     page.locator("#main a.list-item").first.click()
     expect(page.locator(".phone-profile .profile-name h2")).to_have_text("Save")
     assert page.locator("#main").evaluate("e => e.scrollWidth <= e.clientWidth")
+    # The search answer stays under the box, above a phone's keyboard, and goes away with the text it is about.
+    page.keyboard.press("Control+k")
+    search, answer = page.locator("#pal input"), page.locator("#pal .dialog-footer")
+    search.fill("zzzz")
+    expect(answer).to_contain_text("Nothing found for “zzzz”.")
+    box, below = search.bounding_box(), answer.bounding_box()
+    assert below["y"] - box["y"] - box["height"] < 100, (box, below)
+    search.fill("")
+    expect(answer).not_to_contain_text("Nothing found")
+    search.press("Escape")
+    expect(search).to_have_count(0)
+    # A notice waits while a sheet is open, because it would lie over the sheet's buttons.
+    page.locator(".phone-profile .profile-actions a").first.click()
+    page.locator(".property-edit").first.click()
+    sheet = page.locator(".record-field-sheet")
+    expect(sheet).to_be_visible()
+    row = ctx.request.get("/api/v1/records/Company").json()["items"][0]
+    assert ctx.request.patch(f"/api/v1/records/Company/{row['id']}", data={"version": row["version"], "employees": 12}).ok
+    notice = page.locator("#record-update")
+    expect(notice).to_be_attached(timeout=15000)
+    expect(notice).to_be_hidden()
+    sheet.locator(".btn-primary").click()
+    expect(sheet).to_have_count(0)
+    expect(notice).to_be_visible()
     assert not errors, errors
     ctx.close()
 

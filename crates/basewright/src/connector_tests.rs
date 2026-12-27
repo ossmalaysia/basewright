@@ -643,7 +643,7 @@ fn fold_moves_provider_items_and_marks_them_to_be_read_again() {
     std::mem::drop(guard);
 
     let log = handle(&app.db, &app.contract, &root(), "POST", "/api/v1/records/Log", &json!({"item": drop}).to_string()).unwrap().1;
-    assert!(crate::connector_cli::run(&args).unwrap_err().contains("still refer to it"));
+    assert!(crate::connector_cli::run(&args).unwrap_err().contains("1 Log record still refers to it"));
     assert_eq!(record_of(&app, "m-2"), dropped);
     assert!(!connectors::item(&app.db, "Item", "m-2").unwrap().unwrap().alias);
     assert_eq!(connectors::rereading(&app.db, "Item").unwrap(), 0);

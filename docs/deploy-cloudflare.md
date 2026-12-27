@@ -25,7 +25,7 @@ Open `http://localhost:8080/` on that machine and create the admin account, then
 - REST: `http://localhost:8080/api/v1/...`
 - MCP (Streamable HTTP, JSON responses, stateless): `POST http://localhost:8080/mcp`
 - People sign in with user name and password (browser session cookie). MCP clients sign in through OAuth. Scripts send `Authorization: Bearer <key>` with an API key from Settings.
-- With no contract file yet, the UI opens a template gallery (CRM or an empty workspace).
+- With no contract file yet, the UI leads the admin through [building the first version with Claude or ChatGPT](first-app.md), or starts from a ready-made app.
 - AI clients are capped at Builder whatever the person's role: approving a change is a human step in the UI.
 
 ## 2. Quick test: quick tunnel

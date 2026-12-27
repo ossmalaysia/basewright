@@ -1,30 +1,29 @@
-// Choosing a template, with or without its starter records.
+// Choosing a ready-made app, with or without its starter records.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
-const source = html.slice(html.indexOf('async function gallery()'), html.indexOf('async function start()'));
+const source = 'let firstAppVisit=null;' + html.slice(html.indexOf('async function readyMade()'), html.indexOf('// Shown once after the first version went live'));
 
 async function gallery(items) {
-  const posted = [], boxes = [], cards = [];
-  let grid, started = 0;
+  const posted = [], boxes = [], cards = [], plain = [];
+  let started = 0;
   const node = (tag, cls, content) => ({tag, children: [content ?? []].flat(), classList: {add(){}}, attrs: {}, setAttribute(k, v){this.attrs[k] = v}, removeAttribute(k){delete this.attrs[k]}, append(...x){this.children.push(...x)}, replaceChildren(...x){this.children = x}});
   const ui = {
-    el: (tag, cls, content) => node(tag, cls, content), chip: () => node('chip'), pageHeader: () => node('header'),
-    card: () => { const c = node('card'), body = node('body'); c.querySelector = () => body; c.click = () => c.onclick(); cards.push(c); return c },
+    el: (tag, cls, content) => { const e = node(tag, cls, content); if (tag === 'button') cards.push(e); return e },
+    button: ({label, onClick}) => { const b = {...node('button'), textContent: label, onclick: onClick}; plain.push(b); return b },
     checkbox: ({label, checked}) => { const box = {...node('label'), textContent: label, control: {...node('input'), checked}}; boxes.push(box); return box },
-    busy: (_, work) => work(), formError: () => ({set: e => { throw Error(e) }}),
+    busy: (_, work) => work(), formError: () => ({set: e => { throw Error(e) }, clear() {}}),
   };
   const h = vm.createContext({
-    ui, TEMPLATE_IMAGES: [], side: node('side'), main: node('main'), head: () => 0, foot: () => 0, can: () => true, $: tag => node(tag),
+    ui, TEMPLATE_IMAGES: [], $: tag => node(tag), uiText: (text, name) => text.replace('{name}', name),
     api: async (method, path, body) => method === 'GET' ? {items} : posted.push([path, JSON.parse(JSON.stringify(body))]),
     start: async () => { started++ },
   });
   vm.runInContext(source, h);
-  await h.gallery();
-  grid = h.main.children[2];
-  return {posted, boxes, cards, grid, started: () => started};
+  const [, , grid] = await h.readyMade();
+  return {posted, boxes, cards, plain, grid, started: () => started};
 }
 
 const accounting = {id: 'accounting', title: 'Accounting', entities: ['Account'], starter: {title: 'Chart of accounts and tax codes', records: 58}};
@@ -48,7 +47,7 @@ test('a template with starter records loads them unless the box is cleared', asy
 test('the box is beside the card, so ticking it does not choose the template', async () => {
   const g = await gallery([accounting, crm]);
   assert.deepEqual(g.grid.children[0].children, [g.cards[0], g.boxes[0]]);
-  assert.ok(!g.cards[0].querySelector().children.includes(g.boxes[0]));
+  assert.ok(!g.cards[0].children.includes(g.boxes[0]));
   assert.equal(g.grid.children[1], g.cards[1]);
 });
 
@@ -59,4 +58,12 @@ test('a screen reader hears which template the box is for, and what choosing the
   box.control.checked = false;
   box.control.onchange();
   assert.equal(card.attrs['aria-describedby'], undefined);
+});
+
+test('an empty app is offered below the ready-made ones, not among them', async () => {
+  const g = await gallery([accounting, {id: 'empty', title: 'Empty', empty: true, entities: []}]);
+  assert.equal(g.cards.length, 1);
+  assert.equal(g.plain[0].textContent, 'Start with an empty app');
+  await g.plain[0].onclick();
+  assert.deepEqual(g.posted, [['/workspace', {template: 'empty'}]]);
 });

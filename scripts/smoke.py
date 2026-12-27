@@ -132,7 +132,18 @@ c, picture = http("GET", "/assets/template-hr.jpg"); check("HR gallery image ser
 check("the warehouse template is offered", any(t["id"] == "wms" and t["title"] == "Warehouse" and len(t["entities"]) == 18 for t in r["items"]), str(r))
 check("the accounting template is offered", any(t["id"] == "accounting" and t["title"] == "Accounting" and len(t["entities"]) == 22 for t in r["items"]), str(r))
 c, r = http("GET", "/assets/icon.png"); check("icon served", c == 200 and r[1:4] == b"PNG")
+
+# --- an empty app: an assistant reads its guide and sends a first version; choosing a ready-made app instead closes it
+c, r = http("GET", "/api/v1/first-app"); check("an empty app says how far its start is", c == 200 and r["empty"] is True and r["connections"] == [] and r["version"] is None, str(r))
+c, r = http("GET", "/api/v1/first-app", anon=True); check("only for someone signed in", c == 401)
+c, r = mcp("tools/list"); check("the guide to a first app is offered", r["result"]["tools"][0]["name"] == "first_app_guide", str(r)[:200])
+err, guide = tool("first_app_guide"); check("the guide holds a complete example", not err and "```yaml" in guide, str(guide)[:200])
+err, first = tool("propose_change", {"contract": guide.split("```yaml\n")[1].split("```")[0], "summary": "Repair jobs, customers and payments"})
+check("the example is accepted as a first version", not err and first["status"] == "proposed", str(first))
+c, r = http("GET", "/api/v1/first-app"); check("the first version waits, in plain facts", r["version"]["id"] == first["id"] and [x["title"] for x in r["version"]["contents"]["records"]][:2] == ["Repair job", "Customer"], str(r))
+c, r = http("GET", "/api/v1/meta"); check("nothing is live before approval", r.get("setup") is True)
 c, r = http("POST", "/api/v1/workspace", {"template": "empty"}); check("empty workspace created", c == 201)
+c, r = http("GET", f"/api/v1/changes/{first['id']}"); check("the waiting first version is closed, not deleted", r["status"] == "rejected" and "contract" in r, str(r)[:200])
 c, r = http("POST", "/api/v1/workspace", {"template": "crm"}); check("workspace not overwritten", c == 409)
 
 # --- MCP handshake
@@ -162,6 +173,7 @@ check("propose via mcp", not err and chg["status"] == "proposed")
 err, r = tool("create_record", {"entity": "Company", "data": {"name": "Acme"}}); check("not live before approval", err)
 c, r = http("POST", f"/api/v1/changes/{chg['id']}/approve", {}); check("owner approves", c == 200 and r["status"] == "applied")
 check_links(raw, check, BASE, link_env["BASEWRIGHT_LINK_KEY"], http)
+c, r = http("GET", "/api/v1/first-app"); check("a started app has no first version to make", c == 200 and r == {"empty": False}, str(r))
 err, co = tool("create_record", {"entity": "Company", "data": {"name": "Acme Sdn Bhd"}}); check("live after approval, no restart", not err and co["id"])
 check("contract file written", "Deal" in open(CONTRACT).read())
 

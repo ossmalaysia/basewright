@@ -431,6 +431,7 @@ impl Workspace {
         let mut server = Server::new(app, &public_url, false, true);
         server.links = users::links::Settings::load(setting)
             .unwrap_or_else(|why| { console_error!("Sign-in links disabled: {}", why); None });
+        server.app_title = basewright_core::first_app::host_title(setting("BASEWRIGHT_APP_TITLE").as_deref());
         basewright_core::limits::configure(&server.app.db, server.links.is_some(), setting, |msg| console_error!("{}", msg))?;
         if server.links.as_ref().is_some_and(|s| !s.home_configured()) && setting("BASEWRIGHT_LINK_HOME").is_some() {
             console_error!("BASEWRIGHT_LINK_HOME needs an HTTPS address (HTTP only on loopback)");
@@ -614,7 +615,7 @@ impl DurableObject for Workspace {
     /// needs file bytes (a document it issues) waits while they are fetched.
     async fn alarm(&self) -> Result<Response> {
         if let Err(e) = self.ensure_open().await {
-            return Response::error(format!("Basewright could not open its workspace: {}", e), 500);
+            return not_open(&e);
         }
         // The file changes a slice asks for are taken at once, before anything
         // is awaited: while this waits, a request may run and clear the
@@ -642,7 +643,7 @@ impl DurableObject for Workspace {
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
         if let Err(e) = self.ensure_open().await {
-            return Response::error(format!("Basewright could not open its workspace: {}", e), 500);
+            return not_open(&e);
         }
         // the same cap on request bodies, uploads included, as the native
         // program; a font asset may be larger (`assets::body_limit`). The
@@ -788,6 +789,12 @@ impl DurableObject for Workspace {
         }
         Ok(resp)
     }
+}
+
+/// The workspace did not open: said in the log too, where only the owner looks.
+fn not_open(why: &str) -> Result<Response> {
+    console_error!("basewright: could not open the workspace: {}", why);
+    Response::error(format!("Basewright could not open its workspace: {}", why), 500)
 }
 
 /// Every request goes to the one Durable Object that is this workspace.

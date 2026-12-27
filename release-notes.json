@@ -1,12 +1,27 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
-  "next": {
-    "summary": "Merged and tested; included in the next release.",
-    "changes": [
-      "When an app is stopped, removed or can't be reached, a device that kept its page now says so. It used to show \"Welcome to Basewright\" and ask for the first admin, a form the server refused."
-    ]
-  },
   "releases": [
+    {
+      "version": "0.0.30",
+      "date": "2026-12-27",
+      "summary": "Start an empty app by answering Claude's or ChatGPT's questions, and errors that always say what went wrong.",
+      "changes": [
+        "When an app is stopped, removed or can't be reached, a device that kept its page now says so. It used to show \"Welcome to Basewright\" and ask for the first admin, a form the server refused.",
+        "**An empty app now leads you to your first version.** The page helps you connect Claude or ChatGPT, gives you the message to send, waits while the assistant asks about your business, and opens the first version by itself. You see in plain words what the app keeps track of, who can do what and which rules it always keeps, and nothing goes live until you turn it on. The ready-made apps are still there. See [Start an app with Claude or ChatGPT](https://github.com/ossmalaysia/basewright/blob/main/docs/first-app.md).",
+        "The page that asks what an assistant may do is shorter, and says \"Build the app with me\" or \"Only work with records\".",
+        "Hosts can name an app before it has a title of its own, with `BASEWRIGHT_APP_TITLE`.",
+        "An error in an app always says something. When Cloudflare or a proxy answered instead of the app, the message under a form could be empty.",
+        "**Errors can be traced.** Every answer of 500 or more leaves one line in the log: the kind of request, the status and the error's code, never a record or a name. When a proxy in front sends `X-Request-Id`, the same id is in that line, and the message on screen ends with its first eight characters as a reference.",
+        "On phones, a notice at the bottom, such as \"This record was changed by someone else\", no longer lies over Cancel and Done while you edit a field. It comes back when you close the field.",
+        "The sign-in page starts in User name again, not in the language list.",
+        "The message under a field calls the field what the form calls it: \"Balance is required\", not \"`balance` is required\".",
+        "On phones, search says \"Nothing found\" right under the box, not at the bottom behind the keyboard. The words go away when you clear the box.",
+        "A record that others refer to can still not be deleted, and the message now says so in plain words: \"This Company can't be deleted. 1 Contact record still refers to it in the field Company.\"",
+        "In the CRM template, Lose asks for the lost reason straight away. It used to refuse until you had added the reason yourself.",
+        "**The Warehouse template no longer lets staff pick an expired lot.** From the day after its expiry date a lot can't be picked, and the next good lot no longer needs a reason. Expired units don't count as available, and an adjustment takes them out. A workspace that already uses the template keeps its own rules: the template's README says what to copy.",
+        "A site that opens an app can pass the language its visitor uses, with `?lang=ms` in the address. The app then opens in that language, if it has it, until someone picks another one in the app."
+      ]
+    },
     {
       "version": "0.0.29",
       "date": "2026-12-27",

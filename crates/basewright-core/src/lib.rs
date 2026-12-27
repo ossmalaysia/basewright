@@ -25,6 +25,7 @@ pub mod export_schedule;
 pub mod jobs;
 pub mod files;
 mod fill_from;
+pub mod first_app;
 mod filter_by;
 pub mod file_lock;
 pub mod filelist;
@@ -626,6 +627,7 @@ fn make_workspace(db: &Connection, contract_path: &str, id: &str, text: &str, st
             records.load(db, &c)?;
         }
         audit(db, "_workspace", id, "create_from_template");
+        first_app::close_others(db, None)?;
         // Last, because a running server opens the file as soon as it is there.
         let Some(path) = path else { return Ok(()) };
         if let Some(dir) = path.parent() {
@@ -2412,8 +2414,8 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
                                     let limited = access::field_rules(contract, odef, actor, "read").is_some()
                                         && (access::conditional_fields(contract, odef, actor).contains(fname)
                                             || access::hidden(contract, odef, actor).contains(fname));
-                                    let message = if limited { format!("cannot delete this {ent}: other records still refer to it") }
-                                        else { format!("cannot delete this {}: {} {} record(s) still refer to it through `{}`", ent, n, other, fname) };
+                                    let message = if limited { format!("This {} can't be deleted. Other records still refer to it.", filelist::entity_title(edef, ent)) }
+                                        else { merge::in_use(contract, ent, other, fname, n) };
                                     return Err((409, "in_use", message, None));
                                 }
                             }
@@ -2814,7 +2816,11 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             }).map_err(dberr)??;
             Ok((200, json!({"design":design})))
         }
-        ("GET", ["meta"]) if setup => Ok((200, json!({"setup": true, "entities": {}}))),
+        ("GET", ["meta"]) if setup => {
+            let mut m = json!({"setup": true, "entities": {}});
+            if let Some(title) = first_app::title(&app.contract) { m["app"] = json!({"title": title}); }
+            Ok((200, m))
+        }
         ("GET", ["records", ent, id, "email"]) => Ok((200, connectors::sending::preview::get(app, actor, ent, id)?)),
         // ---- merging two records into one: preview, then confirm (merge.rs)
         // ---- moving a record in a hand-set order (order.rs)
@@ -2833,6 +2839,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("GET", ["documents", rest @ ..]) => Ok((200, documents::route(app, actor, rest, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
         ("GET", ["meta"]) => {
             let mut m = access::contract_for(&app.contract, actor);
+            // until it holds something, an app goes by the name its host knows
+            if let Some(title) = first_app::title(&app.contract).filter(|_| first_app::empty(&app.contract)) { m["app"]["title"] = json!(title); }
             // This workspace preference is independent of contract versions and personal colour mode.
             let design: String = app.db.query_row(
                 "SELECT COALESCE((SELECT design FROM _workspace_appearance WHERE singleton=1),'classic')",
@@ -2881,6 +2889,11 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             if let Some((_, lang)) = full.split_once("?lang=") { i18n::localize(&mut m, &app.contract_path, lang); }
             m["contract_version"] = json!(changes::current_version(&app.db));
             Ok((200, m))
+        }
+        // how far an empty app's first version is (first_app.rs)
+        ("GET", ["first-app"]) => {
+            need(actor, Scope::Owner)?;
+            Ok((200, first_app::state(app, actor)?))
         }
         ("POST", ["workspace"]) => {
             need(actor, Scope::Owner)?;
@@ -2939,9 +2952,6 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         }
         ("POST", ["changes"]) => {
             need(actor, Scope::Build)?;
-            if setup {
-                return Err((409, "no_workspace", "choose a template or an empty workspace first".to_string(), None));
-            }
             let b = parse_body(body)?;
             let surface = CTX.with(|c| c.borrow().1.clone());
             let chg = changes::propose_request(&app.db, &app.contract, &b, actor, &surface, write_gate)?;

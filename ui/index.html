@@ -212,7 +212,7 @@ try {
 .card[data-ui]{display:block;cursor:default;text-align:left;background:var(--color-surface);color:var(--color-text);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);box-shadow:var(--shadow-1);padding:var(--space-4);margin-bottom:var(--space-4);max-width:var(--measure-text)}.card.card-full{max-width:none}.card.card-flush{padding:0}.card.card-action{cursor:pointer}.card-header,.card-footer{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}.card-header{margin-bottom:var(--space-3)}.card-header h3{flex:1;margin:0;font-size:var(--text-lg);font-weight:var(--weight-semibold)}.card-footer{margin-top:var(--space-3)}.card-body{min-width:0}.file-control{display:block}
 .banner{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-2);border-left:var(--bar-w-lg) solid currentColor;border-radius:var(--radius-md);padding:var(--space-3);margin:0 0 var(--space-4);overflow-wrap:anywhere}.banner-stack .banner,.banner:last-child{margin-bottom:0}.banner-title{font-weight:var(--weight-semibold)}.banner-text{margin:0;min-width:0}.banner-content{flex:1 1 var(--measure-menu);min-width:0}.banner-neutral-inverse{background:var(--color-toast-bg);color:var(--color-toast-text)}
 .banner-actions{display:flex;align-items:center;gap:var(--space-2);margin-inline-start:auto}
-.banner-stack,.toast-stack{position:fixed;display:flex;flex-direction:column;gap:var(--space-2);left:50%;transform:translateX(-50%);width:min(var(--measure-toast),calc(100% - 2*var(--space-4)))}.banner-stack{bottom:0;z-index:var(--z-banner)}.banner-stack:not(:empty){padding-bottom:env(safe-area-inset-bottom)}.toast-stack{bottom:calc(var(--banner-stack-h) + var(--space-4));z-index:var(--z-toast)}.toast,.toast-info,.toast-danger{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-4);background:var(--color-toast-bg);color:var(--color-toast-text);border-radius:var(--radius-md);box-shadow:var(--shadow-2);max-width:min(var(--measure-toast),calc(100vw - 2*var(--space-4)))}.toast .btn{color:inherit}
+.banner-stack,.toast-stack{position:fixed;display:flex;flex-direction:column;gap:var(--space-2);left:50%;transform:translateX(-50%);width:min(var(--measure-toast),calc(100% - 2*var(--space-4)))}.banner-stack{bottom:0;z-index:var(--z-banner)}.banner-stack:not(:empty){padding-bottom:env(safe-area-inset-bottom)}.banner-stack[inert]{display:none}.toast-stack{bottom:calc(var(--banner-stack-h) + var(--space-4));z-index:var(--z-toast)}.toast,.toast-info,.toast-danger{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-4);background:var(--color-toast-bg);color:var(--color-toast-text);border-radius:var(--radius-md);box-shadow:var(--shadow-2);max-width:min(var(--measure-toast),calc(100vw - 2*var(--space-4)))}.toast .btn{color:inherit}
 .toast-text{min-width:0;overflow-wrap:anywhere}
 .empty[data-ui]{text-align:center;padding:var(--space-8) var(--space-4);white-space:normal}.empty[data-ui]>.icon,.empty-text{color:var(--color-text-muted)}.empty-title{font-size:var(--text-lg);font-weight:var(--weight-semibold)}
 .skeleton-group,.skeleton-rows{display:grid;gap:var(--space-3)}.skeleton{height:var(--text-xs);border-radius:var(--radius-sm);background:var(--color-surface-sunken);animation:ui-shimmer calc(var(--dur-base)*6) linear infinite}.skeleton-cards .skeleton{height:var(--size-list-item)}.skeleton-record .skeleton:nth-child(even){width:60%}@keyframes ui-shimmer{50%{opacity:.4}}
@@ -452,6 +452,7 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 }
 @media (max-width:768px){
  .dialog-backdrop[data-layer=palette] [role=option]{min-height:var(--tap)}
+ .dialog-backdrop[data-layer=palette] .dialog-body{flex:0 1 auto}.dialog-backdrop[data-layer=palette] .dialog-footer{margin-top:0}
 }
 .dialog{animation:ui-dialog var(--dur-base) var(--ease-out)}.sheet{animation:ui-sheet var(--dur-base) var(--ease-out)}.toast{animation:ui-dialog var(--dur-base) var(--ease-out)}
 @keyframes ui-dialog{from{opacity:0;transform:scale(.98)}to{opacity:1;transform:scale(1)}}@keyframes ui-sheet{from{transform:translateY(100%)}to{transform:translateY(0)}}
@@ -865,6 +866,31 @@ body:has(.save-bar:not([hidden])) .toast-stack{bottom:calc(var(--save-bar-h) + m
 .table td .read-section,.table td .read-section *,.table td .field-hint{white-space:normal}.read-section{margin-bottom:var(--space-3)}.read-section summary{cursor:pointer;font-weight:var(--weight-semibold);margin-bottom:var(--space-3)}
 .emp-cli-sign-in{display:block;white-space:normal;overflow-wrap:anywhere;max-width:28rem}
 #calendars-preview .table :is(th,td),#calendars-events .table :is(th,td){white-space:normal;overflow-wrap:anywhere}
+/* the start of an app with nothing in it (first-app) */
+.first-app{max-width:var(--measure-text);display:flex;flex-direction:column;gap:var(--space-4)}.first-app>.page-header{margin:0}.first-app p,.first-app h3,.first-app h4{margin:0}.first-app p{line-height:var(--leading-relaxed)}
+.first-lead{font-size:var(--text-lg);color:var(--color-text-muted)}.first-app>div:not(:has(>:not([hidden]))){display:none}
+.first-steps{list-style:none;margin:0;padding:var(--space-1) var(--space-5);background:var(--color-surface);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-1)}
+.first-step{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-3);align-items:center;padding:var(--space-3) 0;color:var(--color-text-muted)}.first-step+.first-step{border-top:var(--border-w) solid var(--color-border)}
+.first-step.is-now{color:var(--color-text);padding:var(--space-4) 0 var(--space-5)}.first-step.is-done .first-title{color:var(--color-success-text);font-weight:var(--weight-semibold)}
+.first-title{font-size:var(--text-lg);min-width:0;overflow-wrap:anywhere}h3.first-title{font-size:var(--text-xl)}.first-title:focus{outline:none}
+.first-mark{display:grid;place-items:center;width:var(--space-7);height:var(--space-7);border-radius:var(--radius-full);border:var(--border-w) solid var(--color-border-input);font-weight:var(--weight-semibold)}
+.is-now>.first-mark{background:var(--color-accent);border-color:transparent;color:var(--color-on-accent)}.is-done>.first-mark{background:var(--color-success-subtle);border-color:transparent;color:var(--color-success-text)}
+.first-body{grid-column:2;display:flex;flex-direction:column;gap:var(--space-4);min-width:0;overflow-wrap:anywhere}.first-body .form-row{margin:0}.first-body .banner{margin:0}
+.first-choices{display:flex;flex-wrap:wrap;gap:var(--space-3);border:0;margin:0;padding:0;min-width:0}
+.first-choice{flex:1 1 var(--measure-menu);display:flex;gap:var(--space-3);align-items:flex-start;padding:var(--space-3);border:var(--border-w) solid var(--color-border-input);border-radius:var(--radius-md);cursor:pointer;color:var(--color-text)}
+.first-choice input{width:var(--size-check);height:var(--size-check);margin:var(--space-0);accent-color:var(--color-accent);flex:none}.first-choice b,.first-choice .field-hint{display:block}
+.first-choice:has(:checked){background:var(--color-accent-subtle);border-color:var(--color-accent)}.first-choice:has(:focus-visible){outline:var(--focus-w) solid var(--color-focus);outline-offset:var(--focus-offset)}
+.first-wait{display:flex;gap:var(--space-3);align-items:baseline;padding:var(--space-3);background:var(--color-surface-sunken);border-radius:var(--radius-md)}
+.first-dot{flex:none;width:var(--space-2);height:var(--space-2);border-radius:var(--radius-full);background:var(--color-accent);animation:first-dot calc(var(--dur-base)*4) ease-in-out infinite alternate}@keyframes first-dot{to{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.first-dot{animation:none}}
+.first-message{margin:0;padding:var(--space-3) var(--space-4);background:var(--color-surface-sunken);border-radius:var(--radius-md);font-size:var(--text-lg);line-height:var(--leading-relaxed)}
+.first-help{border-top:var(--border-w) solid var(--color-border)}.first-help summary{cursor:pointer;padding:var(--space-3) 0;font-weight:var(--weight-semibold)}.first-help[open]{padding-bottom:var(--space-3)}.first-help>*+*{margin-top:var(--space-2)}.first-help pre{max-height:var(--size-markdown-editor);overflow:auto}
+.first-value{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);padding:var(--space-2) 0;border-top:var(--border-w) solid var(--color-border)}.first-value>span{flex:0 0 var(--measure-training-trend)}.first-value>b{flex:1 1 var(--measure-read);min-width:0}.first-help>.first-value{margin-top:0}
+.first-body section>h4{font-size:var(--text-lg);margin-bottom:var(--space-2)}.first-facts{margin:0}.first-facts>div{display:grid;grid-template-columns:var(--measure-property-label) minmax(0,1fr);gap:var(--space-1) var(--space-4);padding:var(--space-2) 0;border-top:var(--border-w) solid var(--color-border)}
+.first-facts dt{font-weight:var(--weight-semibold)}.first-facts dd{margin:0;color:var(--color-neutral-text)}
+.first-rules{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-2)}.first-rules li{display:flex;gap:var(--space-2);align-items:baseline}.first-rules .icon{flex:none;color:var(--color-accent)}
+.first-ready{margin:var(--space-3) 0}.first-ready .card{display:flex;flex-direction:row;gap:var(--space-3);align-items:flex-start;width:100%;height:100%;margin:0;font:inherit}.first-ready>div{display:flex;flex-direction:column;gap:var(--space-1)}.first-ready>div>.card{flex:1}.first-ready .card-image{width:var(--size-card-image);margin:0;flex:none}.first-ready b,.first-ready .card .field-hint{display:block}
+@media (max-width:768px){.first-steps{padding-inline:var(--space-3)}.first-body{grid-column:1/-1}.first-facts>div{grid-template-columns:minmax(0,1fr)}.first-body .form-row>.btn{flex:1 1 100%}}
 .signin-code{margin:0;font:var(--weight-bold) var(--text-2xl)/var(--leading-normal) var(--mono);letter-spacing:.15em;overflow-wrap:anywhere}.read-heading{margin:var(--space-3) 0 var(--space-2);font-size:var(--text-sm);text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-muted)}.field-grid>.read-heading{grid-column:1/-1}
 .card-body>.table-wrap,.card-body>div>.table-wrap{border:0;box-shadow:none}.dialog-footer>.action-bar{width:100%;margin:0}.action-bar-group:nth-child(3){margin-left:auto}
 /* primitives:end */
@@ -1605,12 +1631,20 @@ function componentGallery(){
 // component-gallery:end
 // Preferences live in localStorage; it can be blocked, so every access is guarded.
 const ls={get:k=>{try{return storedPreference(localStorage,k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}},remove:k=>{try{clearPreference(localStorage,k)}catch(e){}}};
+// site-language:start
+// A site that opens this workspace can pass its own language, `/?lang=ms`. It goes out of the address
+// and stays the default here until the site passes another. A language picked in this workspace wins.
+if(/[?&]lang=/.test(location.search)){
+ const query=new URLSearchParams(location.search),lang=query.get('lang');query.delete('lang');const rest=query.toString();
+ if(/^[a-z]{2,3}(-[a-z\d]{2,8})*$/i.test(lang))ls.set('basewright.language.site',lang);
+ history.replaceState(null,'',location.pathname+(rest?'?'+rest:'')+location.hash)}
+// site-language:end
 // mcp-shared:start
 const root=document.documentElement;let fold={};try{fold=JSON.parse(ls.get('basewright.fold')||'{}')||{}}catch(e){}
 // Text owned by the UI. Never scan rendered DOM or translate record values.
 const languages=[['en','English'],['ms','Bahasa Melayu'],['zh-CN','简体中文']];
 const catalogs=/*__BASEWRIGHT_I18N__*/{};
-let language=languages.find(([id])=>id===ls.get('basewright.language'))?.[0]||'en';
+let language=['basewright.language','basewright.language.site'].map(key=>ls.get(key)).find(id=>languages.some(([known])=>known===id))||'en';
 let locale=language==='ms'?'ms-MY':language==='en'?undefined:language;
 root.lang=language;
 function uiText(key,name){
@@ -1718,8 +1752,18 @@ const screenTiming=(()=>{
 const can=s=>({use:1,build:2,owner:3}[me.scope]||0)>=({use:1,build:2,owner:3}[s]);
 // mcp-shared:end
 const ROLE={use:uiText('Staff'),build:uiText('Builder'),owner:uiText('Admin')};
+// fail-text:start
+// Something in front of the server may answer without our error format, and HTTP/2 has no status text: never show an empty error.
+function failText(r,j){
+ const said=j&&((j.error&&j.error.message)||j.message);
+ const text=typeof said==='string'&&said?said:uiText(r.status>=500?'Something went wrong on the server. Try again later.':'The server did not accept this. Reload the page and try again.');
+ const id=r.status>=500?(r.headers.get('X-Request-Id')||'').slice(0,8):'';
+ return id&&!text.includes(id)?text+' '+uiText('Reference: {name}',id):text}
+// The server calls a field without a label by its name in the contract. People know it by the name on the form.
+function fieldFailText(ent,x){return String(x.message).replaceAll('`'+x.field+'`',()=>ftitle(ent,x.field))}
+// fail-text:end
 async function post(u,b){const r=await fetch(A+u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});let j=null;try{j=await r.json()}catch(e){}
- if(!r.ok)throw new Error((j&&j.error&&j.error.message)||r.statusText);return j}
+ if(!r.ok)throw new Error(failText(r,j));return j}
 function field(fm,label,props){label=uiText(label);const i=ui.input(props);fm.append(ui.field({label,control:i,required:props.required}).el);return i}
 let signInLink=null;
 async function visitTrustedSite(address){
@@ -1740,7 +1784,7 @@ function signIn(msg){screenTiming.session(false);return new Promise(res=>{const 
  fm.append(languagePicker());const u=field(fm,'User name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password',{type:'password',autocomplete:'current-password',required:true});
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Sign in',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
  fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();try{const w=await post('/auth/login',{name:u.value.trim(),password:p.value});screenTiming.session(true);dialog.close();locked=false;res(w&&w.name)}catch(x){ui.formError(er).set(x.message)}})};
- locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove();const dialog=ui.dialog({id:'si',title:uiText('Sign in to Basewright'),...signInOptions([...fm.children],a),form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),meta?.app?.name||'Basewright']))})}
+ locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove();const dialog=ui.dialog({id:'si',title:uiText('Sign in to Basewright'),initialFocus:u,...signInOptions([...fm.children],a),form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),meta?.app?.name||'Basewright']))})}
 function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hidden;side.hidden=true;const fm=$('form');
  fm.append(languagePicker());const u=field(fm,'Your user name',{type:'text',autocomplete:'username',required:true}),p=field(fm,'Password (at least 10 characters)',{type:'password',autocomplete:'new-password',required:true,minLength:10}),
   p2=field(fm,'Password again',{type:'password',autocomplete:'new-password',required:true});
@@ -1748,7 +1792,7 @@ function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hid
  const er=$('div'),a=ui.toolbar(),submit=ui.button({label:'Create admin account',kind:'primary',type:'submit'});a.append(submit);fm.append(er,a);
  fm.onsubmit=async e=>{e.preventDefault();return ui.busy(submit,async()=>{er.replaceChildren();if(p.value!==p2.value){ui.formError(er).set('The two passwords do not match.');return}
   try{await post('/auth/setup',{name:u.value.trim(),password:p.value,setup_code:c?c.value:undefined});screenTiming.session(true);dialog.close();side.hidden=sideHidden;res()}catch(x){ui.formError(er).set(x.message)}})};
- main.replaceChildren();a.remove();const dialog=ui.dialog({id:'si',title:uiText('Welcome to Basewright'),...signInOptions([ui.el('p','field-hint','This server has no accounts yet. The first account is the admin: it can add people, approve changes to the app and manage access.'),...fm.children],a),form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),'Basewright']))})}
+ main.replaceChildren();a.remove();const dialog=ui.dialog({id:'si',title:uiText('Welcome to Basewright'),initialFocus:u,...signInOptions([ui.el('p','field-hint','This server has no accounts yet. The first account is the admin: it can add people, approve changes to the app and manage access.'),...fm.children],a),form:fm,dismissible:false,layer:'signin'});dialog.pane.querySelector('.dialog-header').prepend(ui.el('div','user',[$('img',{className:'avatar',src:'/assets/icon.png?v=5',alt:''}),'Basewright']))})}
 let locked=false,signing=null;
 // No connection: say so, rather than show what may be out of date (nothing is kept offline).
 const offlineBanner={tone:'neutral-inverse',text:'You’re offline. Nothing shown here is saved or up to date until the connection is back.'};
@@ -1771,7 +1815,7 @@ async function api(m,u,b){if(m!=='GET')listCounts.clear();try{
   // someone else signed in here: start again as them, rather than show what the last person had open
   if(me&&me.actor&&who&&who!==me.actor){location.reload();return new Promise(()=>{})}liveSignedOut=false;ui.appBanner('live-signin',null);liveVisibility();syncOpenAppBanner();return api(m,u,b)}
  let j=null;try{j=await r.json()}catch(e){}screenTiming.end(timing,r);
- if(!r.ok){const e=new Error((j&&j.error&&j.error.message)||r.statusText);e.err=j&&j.error;e.status=r.status;throw e}return j
+ if(!r.ok){const e=new Error(failText(r,j));e.err=j&&j.error;e.status=r.status;throw e}return j
  }finally{if(m!=='GET')listCounts.clear()}}
 const main=document.getElementById('main'),side=document.getElementById('side'),ttl=document.getElementById('ttl');
 for(const[id,icon,label]of[['burger','menu','Menu'],['find','search','Search'],['bell','bell','Notifications']]){const b=ui.iconButton({icon,label});b.id=id;if(id==='burger'){b.setAttribute('aria-controls','side');b.setAttribute('aria-expanded','false');ttl.before(b)}else ttl.parentNode.append(b);if(id==='bell')b.append(ui.counter(0))}
@@ -1780,7 +1824,7 @@ document.getElementById('burger').onclick=()=>{const open=document.body.classLis
 {const top=document.getElementById('top');let seen=null;const io=new IntersectionObserver(es=>{for(const e of es)top.classList.toggle('big',e.isIntersecting)});
  new MutationObserver(()=>{const h=main.querySelector('h2');if(h===seen)return;if(seen)io.unobserve(seen);seen=h;top.classList.remove('big');if(h)io.observe(h)}).observe(main,{childList:true,subtree:true})}document.getElementById('bk').onclick=closeMenu;
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});matchMedia('(min-width:769px)').addEventListener('change',e=>{if(e.matches)closeMenu()});
-const PAGES={Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Workflows:id=>workflowsPage(id),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:id=>id?.split('/')[0]?.toLowerCase()==='ai-models'?employeeModelsPage(id):settingsPage(),Backups:()=>backupsPage(),Performance:()=>performancePage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Employees:id=>employeesPage(id),Files:()=>filesPage(),Downloads:id=>downloadsPage(id)};
+const PAGES={_start:()=>firstApp(),_ready:()=>firstAppReady(),Summaries:()=>summariesPage(),Changes:()=>changesPage(),Contract:()=>contractPage(),Workflows:id=>workflowsPage(id),Tests:()=>testsPage(),Automations:()=>automationsPage(),Assets:()=>assetsPage(),Connect:()=>connectPage(),Settings:id=>id?.split('/')[0]?.toLowerCase()==='ai-models'?employeeModelsPage(id):settingsPage(),Backups:()=>backupsPage(),Performance:()=>performancePage(),Connectors:()=>connectorsPage(),Calendars:()=>calendarsPage(),Remote:()=>remotePage(),Notifications:()=>notificationsPage(),Approvals:()=>approvalsPage(),Employees:id=>employeesPage(id),Files:()=>filesPage(),Downloads:id=>downloadsPage(id)};
 function head(t){const h=$('h1'),b=ui.iconButton({icon:'collapse',label:'Collapse menu'});b.classList.add('nav-collapse','cbtn');
  const lab=()=>{const rail=root.classList.contains('rail'),label=rail?'Expand menu':'Collapse menu';b.title=uiText(label);b.setAttribute('aria-label',uiText(label));b.replaceChildren(ui.icon(rail?'expand':'collapse'))};lab();
  b.onclick=()=>{const r=root.classList.toggle('rail');ls.set('basewright.menu',r?'rail':'full');lab()};
@@ -1807,7 +1851,7 @@ function workspaceHeader(){
 // mcp-shared:start
 function workspaceNavigation(side){
  // Every item remains a link to its address, including in the rail.
- const icons={'Your apps':'external',Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Downloads:'download',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Employees:'user',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
+ const icons={_start:'plus','Your apps':'external',Summaries:'info',Approvals:'check',Notifications:'bell',Files:'file',Downloads:'download',Settings:'user',Backups:'file',Performance:'info',Connectors:'external',Calendars:'calendar',Employees:'user',Remote:'external',Changes:'arrow-right',Contract:'file',Workflows:'workflows',Assets:'file',Connect:'external',Audit:'info','Sign out':'arrow-right','Install app':'plus'};
  if(modernDesign())Object.assign(icons,{Approvals:'erp-approvals',Notifications:'erp-bell',Files:'erp-files',Downloads:'erp-download',Summaries:'erp-chart',Settings:'erp-gear',Calendars:'erp-date',Performance:'erp-chart'});
  const item=(n,p,fn,t)=>{t=n==='Employees'&&!t?empLabel(true):meta.entities[n]?(t||n):uiText(t||n);const a=ui.navItem({label:t,href:fn?'#':'#/'+n,icon:icons[n],current:n===cur&&!fn&&location.hash!=='#/Summaries/overview',count:['Approvals','Notifications'].includes(n)?0:undefined,onClick:e=>{closeMenu();if(fn){e.preventDefault();fn()}}});
   // Retain the initials as unique targets when the sidebar collapses.
@@ -1824,6 +1868,7 @@ function workspaceNavigation(side){
  const calItem=(v,p)=>p.append(ui.navItem({label:v.label||v.name,href:calHref(v),icon:modernDesign()?'erp-date':'calendar',current:v===currentCal,onClick:closeMenu}));
  const sb=ui.button({label:'Search…',icon:'search',title:'Search and go to (/ or Ctrl+K)',onClick:()=>{closeMenu();palette()}});sb.classList.add('nav-search');sb.append($('kbd',0,'/'));side.append(sb);
  if(embedded||modernDesign())side.append(ui.navItem({label:uiText('Overview'),href:'#/Summaries/overview',icon:'erp-grid',current:location.hash==='#/Summaries/overview',onClick:closeMenu}));
+ if(can('owner')&&!Object.keys(meta.entities).length)item('_start',side,null,'Build your app');
  const ab=item('Approvals',side,null,'Approvals');ab.id='nva';ab.hidden=!inbox.can;paintInbox();
  const nb=item('Notifications',side,null,'Notifications');nb.id='nvn';paintCount();item('Files',side);if(canSeeDownloads())item('Downloads',side);if(summaryViews.length)item('Summaries',side);
  // the menu as /meta gives it (`menu`: a tree, already in order); an older server: entities by `order`
@@ -1909,7 +1954,7 @@ async function route(continueOpening=false){
  if(oldModels){history.replaceState(null,'',employeeModelsHref+'/'+oldModels);lastHash=location.hash}
  const m=/^#\/([^/?]+)(?:\/([^?]+))?(?:\?(.*))?$/.exec(location.hash)||[];
  let n=m[1]&&decodeURIComponent(m[1]);const id=m[2]&&decodeURIComponent(m[2]),q=new URLSearchParams(m[3]||'');
- if(!n){n=firstEntity();if(n){history.replaceState(null,'','#/'+n);lastHash=location.hash}}
+ if(!n){n=firstEntity()||(can('owner')?'_start':undefined);if(n){history.replaceState(null,'','#/'+n);lastHash=location.hash}}
  if(n==='_gallery'&&!embedded&&ls.get('basewright.dev')==='1'){screenTiming.open();componentGallery();return}
  const view=n==='Calendar'&&id&&calendarViews.find(v=>v.name===id);
  const board=n==='Dashboard'&&id&&dashboardViews.find(v=>v.name===id);
@@ -6547,7 +6592,7 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
   tr.append($('td',0,k.name),$('td',0,(ROLE[k.scope]||k.scope)+((k.roles||[]).length?' · '+k.roles.join(', '):'')),td);keyRows.push([...tr.children])}
  const r2=ui.el('div','form-row'),kn=ui.input({placeholder:'Key name, e.g. erp-sync'}),ksc=sel(roles.slice(0,2),'use'),kr=ui.input({placeholder:croles.length?'Contract roles, e.g. '+croles[0]:'',hidden:!croles.length}),ka=ui.button({label:'Create key'}),shown=$('div');
  ka.onclick=()=>ui.busy(ka,async()=>{er.replaceChildren();try{const k=await api('POST','/keys',{name:kn.value.trim(),scope:ksc.control.value,roles:kr.value.split(',').map(x=>x.trim()).filter(Boolean)});kn.value='';const banner=ui.banner({tone:'warning',title:'Copy this key now',text:'It is not shown again.'}),copy=ui.button({label:'Copy',onClick:()=>ui.busy(copy,async()=>{try{await navigator.clipboard.writeText(k.key)}catch(e){ui.formError(er).set(e.message)}})});banner.querySelector('.banner-content').append($('pre',0,k.key),copy);shown.replaceChildren(banner)}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}});
- r2.append(ui.field({label:'Key name',control:kn}).el,ui.field({label:'Access',control:ksc}).el);if(croles.length)r2.append(ui.field({label:'Contract roles',control:kr}).el);r2.append(ka);kb.append(ui.table({columns:['Name','Access','Actions'].map((title,key)=>({title,key})),rows:keyRows,cell:(r,c)=>r[c.key],cardsOnPhone:true,empty:ui.empty({title:'No API keys'})}).el,r2,shown);main.append(kbCard)}
+ r2.append(ui.field({label:'Key name',control:kn}).el,ui.field({label:'Access',control:ksc}).el);if(croles.length)r2.append(ui.field({label:'Contract roles',control:kr}).el);r2.append(ka);kb.append(ui.table({columns:['Name','Access','Actions'].map((title,key)=>({title,key})),rows:keyRows,cell:(r,c)=>r[c.key],cardsOnPhone:true,empty:ui.empty({title:'No API keys'})}).el,r2,shown);main.append(kbCard);if(location.hash==='#/Settings/people')ubCard.scrollIntoView({block:'start'})}
 function connectPage(){const u=location.origin+'/mcp';const bar=ui.pageHeader({title:'Connect an AI client'});
  main.replaceChildren(bar,ui.el('p','field-hint','Basewright speaks MCP. An AI client connected here works with your data through the same rules, permissions and audit log as this screen, and acts as the person who connected it.'),
   ui.card({title:'MCP endpoint',body:$('pre',0,u)}),
@@ -6967,7 +7012,7 @@ async function assetsPage(){const j=await api('GET','/assets');const er=$('div')
  const assetRows=[];
  const run=async f=>{er.replaceChildren();try{await f();show('Assets')}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}};
  const put=async(name,file)=>{const r=await fetch(A+'/assets/'+encodeURIComponent(name),{method:'PUT',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});let x=null;try{x=await r.json()}catch(e){}
-  if(!r.ok)throw new Error((x&&x.error&&x.error.message)||r.statusText)};
+  if(!r.ok)throw new Error(failText(r,x))};
  for(const a of j.items){const tr=$('tr'),pic=$('td');
   if(a.kind==='font')pic.append(ui.chip({label:'font'}));
   else if(a.current_version&&a.use!=='documents'){const i=$('img',{src:A+'/assets/'+encodeURIComponent(a.name)+'?v='+a.current_version,alt:''});i.className='file-preview';pic.append(i)}
@@ -6984,7 +7029,7 @@ async function assetsPage(){const j=await api('GET','/assets');const er=$('div')
 let people=null;
 // mcp-shared:end
 async function upload(file){const r=await fetch(A+'/files',{method:'POST',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});let j=null;try{j=await r.json()}catch(e){}
- if(!r.ok)throw new Error((j&&j.error&&j.error.message)||r.statusText);return j}
+ if(!r.ok)throw new Error(failText(r,j));return j}
 // A typed control and its native input; ref pickers also expose the selected record ID.
 // mcp-shared:start
 function stageValues(f,k,v,rec,lc){const vs=f.values||[];
@@ -7851,10 +7896,10 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   }
   return ok?b:null;
  }
- const fail=er=>{const x=er.err;if(x?.field&&setFieldError(x.field,x.message||er.message)){
+ const fail=er=>{const x=er.err,text=x?.field&&x.message?fieldFailText(ent,x):er.message;if(x?.field&&setFieldError(x.field,text)){
   if(!live){const i=inp[x.field][2]?.control||inp[x.field][0];
    if(i.hidden)i.closest('.md-editor')?.querySelector('[data-value="edit"]').click();i.focus()}
- }else formError.set(er.message)};
+ }else formError.set(text)};
  fm.onsubmit=async e=>{e.preventDefault();if(!canSave||view||writing||live&&(liveFields.sheetOpen()||!liveFields.changedValues().size))return;
   formError.clear();await ui.busy(sv,()=>write(async()=>{const b=await collect();if(!b)return;
   try{if(rec){if(rec.version!=null)b.version=rec.version;await api('PATCH',recordPath(ent,rec.id),b);dirty=false;if(modal)done();else{await openRecord(ent,rec.id,true);ui.toast('Saved')}}
@@ -8053,7 +8098,7 @@ function askInputs(ent,t,ins,msg,prev,rec,{onOpen,recordLabel,readSource=k=>rec?
  const firstScan=Object.values(ii).map(([i])=>i).find(i=>i.dataset&&'scan' in i.dataset);
  const title=t.title||t.name;
  const ok=ui.button({label:t.title||'Move',type:'submit',kind:NEG.test(t.name||t.title)?'danger':'primary'}),no=ui.button({label:'Cancel',kind:'ghost',onClick:()=>dialog.close(null)}),dialog=ui.dialog({id:'dl',title:recordLabel?title+': '+recordLabel:title,body,actions:[no,ok],form:fm,layer:'nested',initialFocus:firstScan});
- if(msg){if(msg.field&&fieldViews[msg.field])fieldViews[msg.field].setError(msg.message);else error.set(msg.message||msg)}
+ if(msg){if(msg.field&&fieldViews[msg.field])fieldViews[msg.field].setError(fieldFailText(ent,msg));else error.set(msg.message||msg)}
  if(onOpen){dialog.edited=Object.keys(prev).length>0;fm.addEventListener('input',()=>{dialog.edited=true});fm.addEventListener('change',()=>{dialog.edited=true});onOpen(dialog)}
  fm.onsubmit=e=>{e.preventDefault();const o={};for(const[k,[i,f]]of Object.entries(ii))o[k]=readValue(f,i,rec);dialog.close(o)};return dialog.result}
 // The lines of a header on its page: one page of them (GET /records/{Line}?{via}={id}&labels=1), each
@@ -8073,16 +8118,177 @@ async function linesBox(ent,rec,pt,locked,probes){const L=pt.entity,d=meta.entit
  const actions=[];if(!locked&&(!d.can||d.can.create))actions.push(ui.button({label:'Add '+etitle(L).toLowerCase(),onClick:async()=>{if(await leaveOk()){dirty=false;form(null,L,{[pt.via]:rec.id},reopen)}}}));
  body.append(er);return ui.card({title:etitle(L),body,full:true,footer:actions.length?ui.toolbar({actions}):null})}
 // mcp-shared:end
-async function gallery(){side.replaceChildren(head('Basewright'),foot());if(!can('owner')){main.replaceChildren(ui.pageHeader({title:'Not set up yet'}),ui.el('p','field-hint','An admin needs to choose a template for this workspace first.'));return}
- const er=$('div');let t=[];try{t=(await api('GET','/templates')).items||[]}catch(e){ui.formError(er).set(e.message)}
- const g=ui.el('div','field-grid');
- for(const x of t){const c=ui.card(),body=c.querySelector('.card-body');c.classList.add('card-action');c.tabIndex=0;c.setAttribute('role','button');c.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();c.click()}};if(x.empty||TEMPLATE_IMAGES.includes(x.id))body.append($('img',{className:'card-image',src:'/assets/template-'+(x.empty?'empty':x.id)+'.jpg',alt:''}));body.append($('b',0,x.empty?'Empty workspace':x.title),ui.el('p','field-hint',x.description||''));if(x.version&&!x.empty)body.append(ui.el('p','field-hint','Version '+x.version));
-  if(!x.empty){const d=$('div');for(const n of x.entities)d.append(ui.chip({label:n}));body.append(d)}
+// first-app:start
+// An app with nothing in it: one page leads its owner from connecting an assistant to turning on the first
+// version it made (docs/first-app.md). The server says how far that is; this page asks while it is looked at.
+const ASSISTANTS={
+ code:{name:'Claude Code',is:/claude code/i},
+ claude:{name:'Claude',is:/claude/i,plans:'Every plan, also the free one',chat:'https://claude.ai/new?q='},
+ chatgpt:{name:'ChatGPT',is:/chatgpt|openai/i,plans:'Business, Enterprise or Edu',chat:'https://chatgpt.com/?q='}};
+const assistantOf=name=>Object.values(ASSISTANTS).find(a=>a.is.test(name))||{name};
+// Claude's own address for adding a connector, with the name and address filled in; `page`: a person's or their company's
+const addToClaude=(page,s)=>'https://claude.ai/'+page+'?modal=add-custom-connector&connectorName='+encodeURIComponent(s.title||'Basewright')+'&connectorUrl='+encodeURIComponent(s.address);
+const handheld=()=>!!navigator.userAgentData?.mobile||/Android|iPhone|iPad/i.test(navigator.userAgent);
+// Which step is next. `pick` is the assistant the owner chose here; one we don't know by name counts for either.
+function firstAppStep(s,pick,asked){
+ const mine=s.connections.filter(c=>!pick||!s.public||ASSISTANTS[pick].is.test(c.name)||!assistantOf(c.name).is);
+ const conn=mine.find(c=>c.can_build)||mine[0],who=conn?assistantOf(conn.name):ASSISTANTS[s.public?pick||'claude':'code'],sent=!!s.version?.mine;
+ const step=s.version&&s.version.id!==asked?4:!conn?.can_build?1:conn.started||s.version?3:2;
+ // a tick only for what this owner's assistant really did: a version can also come from someone else
+ return{step,conn,who,past:[!!conn?.can_build,!!conn?.started||sent,sent]};
+}
+async function copyText(text){
+ try{await navigator.clipboard.writeText(text);ui.toast(uiText('Copied.'))}
+ catch(e){ui.toast(uiText('This browser doesn’t allow copying here. Select the text and copy it.'),{tone:'danger'})}
+}
+const copyButton=(label,text,opts={})=>ui.button({label,...opts,onClick:()=>copyText(text)});
+// Opens in its own tab, so this page stays and moves on by itself.
+function openOutside(label,name,href,{copy,kind='primary'}={}){
+ const b=ui.button({label,labelName:name,kind,icon:'external',href});b.target='_blank';b.rel='noopener';
+ if(copy)b.addEventListener('click',()=>copyText(copy));
+ return b;
+}
+function firstAppFacts(rows){return ui.el('dl','first-facts',rows.map(([name,...lines])=>ui.el('div','',[ui.el('dt','',name),ui.el('dd','',lines.filter(Boolean).map(line=>ui.el('div','',line)))])))}
+// What the version holds, in the owner's words: the server reads it from the contract itself.
+function firstAppVersion(v){
+ const c=v.contents,part=(title,body)=>ui.el('section','',[ui.el('h4','',uiText(title)),body]);
+ const names=list=>list.map(x=>{const but=[x.some&&uiText('only some'),x.except&&uiText('not {name}',x.except.join(', ')),x.fields?.join(', ')].filter(Boolean);return x.record+(but.length?' ('+but.join(', ')+')':'')}).join(', ');
+ const line=(label,list)=>list.length?uiText(label,names(list)):'',both=p=>JSON.stringify(p.adds)===JSON.stringify(p.changes);
+ const people=[[uiText('Admins, like you'),uiText('See and change everything')],...c.people.map(p=>[p.title,line('Sees: {name}',p.sees),
+  ...(both(p)?[line('Adds and changes: {name}',p.adds)]:[line('Adds: {name}',p.adds),line('Changes: {name}',p.changes)]),line('Deletes: {name}',p.deletes),line('Doesn’t see: {name}',p.hidden)])];
+ if(c.open.length)people.push([uiText(c.people.length?'Everyone who signs in':'Everyone else'),c.open.length===c.records.length?uiText('See and change everything'):uiText('Sees, adds, changes and deletes: {name}',c.open.join(', '))]);
+ if(c.public.length)people.push([uiText('Anyone, without signing in'),uiText('Can open: {name}',c.public.map(x=>x.field+' ('+x.record+')').join(', '))]);
+ const rule=r=>r.once?uiText('Never two with the same {name}',r.once.join(' + ')):r.apart?r.apart.length?uiText('Never two at the same time for the same {name}',r.apart.join(' + ')):uiText('Never two at the same time'):r.only?r.step+': '+uiText('only {name}',r.only.join(', ')||uiText('admins')):(r.step?r.step+': ':'')+r.says;
+ const rules=c.rules.map(r=>ui.el('li','',[ui.icon('check','sm'),ui.el('span','',[rule(r),' ',ui.el('span','field-hint',r.record)])]));
+ const text=ui.el('pre'),full=ui.el('details','first-help',[ui.el('summary','',uiText('See the full text of this version')),text]);
+ full.ontoggle=async()=>{if(!full.open||text.textContent)return;try{text.textContent=(await api('GET','/changes/'+encodeURIComponent(v.id))).contract}catch(e){text.textContent=e.message}};
+ return[v.removes.length?ui.banner({tone:'warning',title:uiText('This version takes away something the app has now.'),text:v.removes.join(', ')}):null,part('What you’ll keep track of',firstAppFacts(c.records.map(r=>[r.title,r.fields.join(', '),r.steps.length?uiText('Steps: {name}',r.steps.map(humanEnum).join(', ')):'']))),
+  part('Who can do what',firstAppFacts(people)),
+  rules.length?part('Rules it always keeps',ui.el('ul','first-rules',rules)):null,
+  c.other.length?ui.el('p','field-hint',uiText('This version also has: {name}. Read the full text to see what they do.',c.other.map(o=>humanEnum(o.part)+(o.record?' ('+o.record+')':'')).join(', '))):null,full];
+}
+const sameVersion=v=>v?v.id+'/'+v.base_version:'';
+let firstAppVisit=null;
+async function firstApp(){
+ const visit=firstAppVisit={},guide=ui.el('ol','first-steps'),more=$('div'),said=ui.el('p','field-label is-sr',[],{role:'status'}),errors=$('div'),error=ui.formError(errors),lead=ui.el('p','first-lead');
+ const chosen=ls.get('basewright.assistant');
+ let s,at=0,drawn='',moved=Date.now(),timer,asking=false,pick=Object.hasOwn(ASSISTANTS,chosen||'')&&chosen!=='code'?chosen:null,asked=null,again=false,newer=null;
+ const active=()=>firstAppVisit===visit&&guide.isConnected;
+ ttl.textContent=uiText('Let’s build your app');document.title=ttl.textContent+' · '+(meta.app?.title||'Basewright');
+ main.replaceChildren(ui.el('div','first-app',[ui.pageHeader({title:uiText('Let’s build your app')}),lead,errors,guide,more,said]));
+ const p=(text,name)=>ui.el('p','',uiText(text,name)),row=(...b)=>ui.el('div','form-row',b.filter(Boolean));
+ const wait=(title,name,text)=>ui.el('div','first-wait',[ui.el('span','first-dot',[],{'aria-hidden':true}),ui.el('div','',[p(title,name),text?ui.el('p','field-hint',uiText(text)):null])]);
+ const help=(title,...body)=>ui.el('details','first-help',[ui.el('summary','',uiText(title)),...body]);
+ const value=(label,text,copy=true)=>ui.el('div','first-value',[ui.el('span','field-hint',uiText(label)),ui.el('b','',text),copy?copyButton('Copy',text,{size:'sm'}):null]);
+ const message=()=>uiText('Use {name} to build my app. Start with its guide for a first app, then interview me about my business, one question at a time. When we agree, send the first version to the app so I can check it.',s.title||'Basewright');
+ const choose=id=>{pick=id;ls.set('basewright.assistant',id);again=false;paint()};
+ const other=who=>{if(!s.public)return null;const id=who===ASSISTANTS.chatgpt?'claude':'chatgpt';return ui.button({label:'Use {name} instead',labelName:ASSISTANTS[id].name,kind:'ghost',onClick:()=>choose(id)})};
+ const choices=()=>ui.el('fieldset','first-choices',[ui.el('legend','field-label is-sr',uiText('Which assistant do you use?')),...['claude','chatgpt'].map(id=>{
+  const radio=ui.el('input','',[],{type:'radio',name:'first-assistant',value:id});radio.checked=id===(pick||'claude');
+  radio.onchange=()=>{choose(id);guide.querySelector('[name=first-assistant]:checked')?.focus()};
+  return ui.el('label','first-choice',[radio,ui.el('span','',[ui.el('b','',ASSISTANTS[id].name),ui.el('span','field-hint',uiText(ASSISTANTS[id].plans))])])})]);
+ function connect(conn,who){
+  const waiting=wait(conn?'Waiting for {name} to connect again':'Not connected yet',who.name,'This page goes to step 2 by itself when it is connected.'),gpt=who===ASSISTANTS.chatgpt,phone=handheld();
+  if(conn)return[ui.banner({tone:'warning',title:uiText('{name} is connected, but only to work with records.',who.name),text:uiText('To build your app it also needs to suggest changes. Disconnect this app in {name}, connect it again and choose “Build the app with me”.',who.name)}),
+   row(who.chat?openOutside('Open {name}',who.name,gpt?'https://chatgpt.com/plugins':'https://claude.ai/customize/connectors'):null),waiting];
+  if(!s.public)return[p('Claude and ChatGPT on the web can’t reach this app, because its address works only on your own network. Claude Code on this computer can. Run this in a terminal, then type /mcp in Claude Code to sign in:'),value('Command','claude mcp add --transport http basewright '+s.address),waiting];
+  const later=phone?[p('You do this once, and it works on a computer only. Everything after it also works on this phone.'),row(copyButton('Copy the link for my computer',location.origin+'/',{kind:'primary'}))]:null;
+  if(gpt)return[choices(),...(later||[p('ChatGPT can’t fill this in for you, so there is a little copying. An admin of your ChatGPT plan does it once, on a computer: press the plus, then “Add custom MCP server”, copy these in and press “Create as a plugin”.'),
+   ui.el('div','',[value('Name',s.title||'Basewright'),value('Address',s.address),value('Sign-in',uiText('Choose OAuth'),false)]),row(openOutside('Open {name}','ChatGPT','https://chatgpt.com/plugins'))]),waiting];
+  const company=openOutside('Open this for your company','',addToClaude('admin-settings/connectors',s),{kind:'secondary'});
+  return[choices(),...(later||[p('Claude opens with your app’s name and address filled in. Press Add, then Connect, then Allow. You do this once, on a computer.'),row(openOutside('Connect {name}','Claude',addToClaude('customize/connectors',s)))]),waiting,
+   phone?null:ui.el('div','',[help('Claude didn’t open, or nothing is filled in',p('In Claude, go to Customize, then Connectors. Press the plus, then “Add custom connector”, and copy these in.'),value('Name',s.title||'Basewright'),value('Address',s.address)),
+    help('Your company uses Claude Team or Enterprise',p('An owner of your Claude plan adds the app once for everyone, with the button below. After that you only press Connect.'),row(company,copyButton('Copy the link for them',company.href)))])];
+ }
+ const send=who=>[ui.el('blockquote','first-message',message()),row(who.chat?openOutside('Copy and open {name}',who.name,who.chat+encodeURIComponent(message()),{copy:message()}):null,copyButton(who.chat?'Only copy':'Copy the message',message(),{kind:who.chat?'secondary':'primary'}))];
+ function answer(who){
+  const show=ui.button({label:'Show the message again',kind:'ghost',onClick:()=>{again=!again;paint();guide.querySelector('[aria-expanded]')?.focus()}});show.setAttribute('aria-expanded',String(again));
+  if(asked)return[p('Go back to the chat and tell {name} what to change. The new version opens here by itself.',who.name),wait('Waiting for the changed version'),row(ui.button({label:'Back to the version I have',onClick:()=>{asked=null;paint()}}))];
+  return[p('{name} asks about 10 short questions in the chat, then sends the first version of your app here.',who.name),wait('Waiting for the first version',undefined,'It opens here by itself. You can close this page and come back, your place is kept.'),
+   row(show,other(who)),...(again?send(who):[])];
+ }
+ function check(conn,who){
+  const v=s.version,errors=$('div'),error=ui.formError(errors),on=ui.button({label:'Approve and turn it on',kind:'primary'});
+  on.onclick=()=>ui.busy(on,async()=>{error.clear();
+   try{await api('POST','/changes/'+encodeURIComponent(v.id)+'/approve',{base_version:v.base_version})}catch(e){error.set(e.message);ask();return}
+   firstAppVisit=null;ls.set('basewright.assistant',Object.keys(ASSISTANTS).find(id=>ASSISTANTS[id]===who)||'');history.replaceState(null,'','#/_ready');await (meta.setup?start():refresh())});
+  return[v.mine?conn?.started?p('{name} made this from your answers. It isn’t live yet.',who.name):p('This version isn’t live yet.'):p('{name} sent this version. It isn’t live yet.',v.created_by),...firstAppVersion(v),errors,
+   newer?ui.banner({tone:'info',text:uiText('A newer version has arrived.'),action:ui.button({label:'Show it',onClick:()=>{s.version=newer;newer=null;paint();guide.querySelector('.is-now .first-title')?.focus()}})}):
+    row(on,conn?.can_build?ui.button({label:'Ask {name} to change it',labelName:who.name,onClick:()=>{asked=v.id;paint()}}):null)];
+ }
+ function paint(){
+  const {step,conn,who,past}=firstAppStep(s,pick,asked),key=JSON.stringify([step,conn,sameVersion(s.version),sameVersion(newer),pick,asked,again]);
+  if(key===drawn)return;
+  const kept=!guide.childElementCount||guide.contains(document.activeElement)||document.activeElement===document.body;
+  const todo=['Connect {name}','Send {name} the message','Answer {name}’s questions','Check the first version and turn it on'],done=['{name} is connected','Message sent','Questions answered'];
+  const body={1:()=>connect(conn,who),2:()=>[p('A new chat opens in {name}. Paste this message if it isn’t there yet, and press send.',who.name),...send(who),wait('Waiting for {name} to start',who.name),row(other(who))],3:()=>answer(who),4:()=>check(conn,who)}[step]();
+  const now=ui.el('h3','first-title',uiText(todo[step-1],who.name),{tabindex:-1});
+  guide.replaceChildren(...todo.map((title,i)=>{const n=i+1,over=n<step;if(over&&!past[i])return null;
+   return ui.el('li','first-step'+(over?' is-done':n===step?' is-now':''),[ui.el('span','first-mark',over?ui.icon('check','sm'):String(n),{'aria-hidden':true}),
+    n===step?now:ui.el('span','first-title',uiText(over?done[i]:title,who.name)),n===step?ui.el('div','first-body',body):null],n===step?{'aria-current':'step'}:{})}).filter(Boolean));
+  lead.textContent=uiText(step===4?'Almost there. Check it, then turn it on.':'Four steps. This page leads you through them, and nothing goes live until you’ve checked it.');
+  more.hidden=step!==1||!!conn;
+  if(at&&at!==step){said.textContent=uiText('Step {name} of 4',step)+': '+now.textContent;if(kept){now.focus({preventScroll:true});now.scrollIntoView({block:'nearest'})}}
+  else if(newer)said.textContent=uiText('A newer version has arrived.');
+  at=step;drawn=key;moved=Date.now();
+ }
+ async function ask(){
+  if(asking||!active())return;
+  asking=true;clearTimeout(timer);
+  try{const got=await api('GET','/first-app');
+   if(active()){error.clear();
+    if(!got.empty){await leave();return}
+    // what the owner is reading doesn't change under their finger: a newer version waits behind a button
+    newer=at===4&&s.version&&got.version&&sameVersion(got.version)!==sameVersion(s.version)?got.version:null;
+    if(newer)got.version=s.version;
+    s=got;paint()}
+  }catch(e){if(active()&&!s)error.set(e.message)}
+  finally{asking=false;if(active()&&!document.hidden)timer=setTimeout(ask,Date.now()-moved<600000?3000:15000)}
+ }
+ // started meanwhile, or an old bookmark: on to the app, never back here
+ async function leave(){firstAppVisit=null;history.replaceState(null,'','#/');await (meta.setup?start():Object.keys(meta.entities).length?route():refresh())}
+ visit.ask=ask;
+ await ask();
+ if(!active()||firstAppVisit!==visit)return;
+ if(meta.setup)more.append(...await readyMade());
+ else more.append(ui.el('p','field-hint',[uiText('Would you rather write it yourself?')+' ',ui.link({href:'#/Contract',label:uiText('Open the contract')})]));
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)firstAppVisit?.ask?.()});
+// The ready-made apps, each with a box for its starter records.
+async function readyMade(){
+ const er=$('div'),error=ui.formError(er),grid=ui.el('div','field-grid first-ready');let list=[];
+ try{list=(await api('GET','/templates')).items||[]}catch(e){error.set(e.message)}
+ const take=(b,body)=>ui.busy(b,async()=>{error.clear();try{await api('POST','/workspace',body);firstAppVisit=null;await start()}catch(e){error.set(e.message)}});
+ for(const x of list.filter(x=>!x.empty)){
+  const c=ui.el('button','card card-action',[TEMPLATE_IMAGES.includes(x.id)?$('img',{className:'card-image',src:'/assets/template-'+x.id+'.jpg',alt:''}):null,ui.el('span','',[ui.el('b','',x.title),ui.el('span','field-hint',x.description||'')])],{type:'button'});
   // beside the card, not in it: ticking the box never chooses the template
-  const starter=x.starter?ui.checkbox({label:'Start with: '+x.starter.title+' ('+x.starter.records+' records)',checked:true}):null;
+  const starter=x.starter?ui.checkbox({label:uiText('Start with: {name}',x.starter.title+' ('+uiText('{name} records',x.starter.records)+')'),checked:true}):null;
   if(starter){const box=starter.control,say=()=>box.checked?c.setAttribute('aria-describedby',starter.id):c.removeAttribute('aria-describedby');starter.id='starter-'+x.id;box.setAttribute('aria-label',starter.textContent+', '+x.title);box.onchange=say;say()}
-  c.onclick=()=>ui.busy(c,async()=>{er.replaceChildren();try{await api('POST','/workspace',{template:x.id,...(starter?.control.checked?{starter:true}:{})});await start()}catch(e){ui.formError(er).set(e.message)}});g.append(starter?ui.el('div','',[c,starter]):c)}
- main.replaceChildren(ui.pageHeader({title:'Start a workspace'}),ui.el('p','field-hint','Choose a template, or start from an empty workspace.'),g,er)}
+  c.onclick=()=>take(c,{template:x.id,...(starter?.control.checked?{starter:true}:{})});
+  grid.append(starter?ui.el('div','',[c,starter]):c);
+ }
+ const none=list.find(x=>x.empty),bare=none&&ui.button({label:'Start with an empty app',kind:'ghost',onClick:()=>take(bare,{template:none.id})});
+ return[ui.el('h3','',uiText('Or start from a ready-made app')),ui.el('p','field-hint',uiText('Your assistant can change any of these later.')),grid,bare,er];
+}
+// Shown once after the first version went live: what most people do next.
+function firstAppReady(){
+ if(!Object.keys(meta.entities||{}).length){history.replaceState(null,'','#/_start');return firstApp()}
+ const name=meta.app?.title||meta.app?.name||'Basewright',id=ls.get('basewright.assistant'),who=(Object.hasOwn(ASSISTANTS,id||'')?ASSISTANTS[id]:null)||{name:uiText('your assistant')};
+ const list=uiText('I want to bring a list into {name}. Ask me for the file, show me what you will add, and add it only when I agree.',name),change=uiText('I want to change something in {name}. Ask me what, then send the change to the app so I can check it.',name);
+ const chat=(label,text)=>who.chat?openOutside(label,'',who.chat+encodeURIComponent(text),{copy:text,kind:'secondary'}):copyButton('Copy the message',text);
+ const next=(title,text,action)=>ui.card({title:uiText(title),body:ui.el('p','',uiText(text,who.name)),footer:action});
+ ttl.textContent=name;document.title=name+' · Basewright';
+ main.replaceChildren(ui.el('div','first-app',[ui.banner({tone:'success',title:uiText('{name} is live',name),text:uiText('The menu shows what you can keep track of. Here is what most people do next.')}),
+  ui.el('div','field-grid',[next('Invite your people','Everyone gets their own sign-in, and sees only what their role allows.',ui.button({label:'Invite people',kind:'primary',href:'#/Settings/people'})),
+   next('Bring in a list you have','Give {name} your list, for example an Excel file. It adds the records for you.',chat('Bring in a list',list)),
+   next('Change something','Tell {name} what is missing. You check every change before it goes live.',chat('Open the chat',change))])]));
+}
+// first-app:end
+async function gallery(){
+ side.replaceChildren(head(meta.app?.title||'Basewright'),foot());
+ if(can('owner'))return firstApp();
+ main.replaceChildren(ui.pageHeader({title:uiText('Not set up yet')}),ui.el('p','field-hint',uiText('An admin needs to build this app first.')));
+}
 // The app can't start: say why, and offer another try.
 function cannotStart(title,text,retry){const b=$('button',{className:'p'},'Try again');b.onclick=retry;main.replaceChildren($('h2',0,title),$('p',{className:'mut'},text),b)}
 // Signs the person in. False when the app didn't answer and something else shows instead.
@@ -8129,9 +8335,10 @@ async function start(){
   await startLive();
   if(!liveSignedOut)poll();
   if(meta.app?.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>{el.content=meta.app.theme_color});
-  if(!Object.keys(meta.entities).length){
+  // an admin goes on to the start page (route)
+  if(!Object.keys(meta.entities).length&&!can('owner')){
    cur=null;nav();
-   main.replaceChildren($('h2',0,'Empty workspace'),$('p',{className:'mut'},'No entities yet. Open Contract to add them yourself, or connect an AI client (see Connect) and ask it to propose your app. Changes go live when you approve them.'));
+   main.replaceChildren($('h2',0,uiText('Not set up yet')),$('p',{className:'mut'},uiText('An admin needs to build this app first.')));
    return;
   }
   if(!liveSignedOut)route();
@@ -10645,7 +10852,7 @@ async function approvalsPage(again,quiet,cursor=''){
 // searchable fields (GET /search: only what this person may read).
 // mcp-shared:start
 function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
- const inp=ui.input({type:'text',placeholder:uiText('Search records or go to…'),autocomplete:'off'}),ul=$('ul',{role:'listbox',id:'palres'}),hint=$('div',{className:'field-hint'},uiText('Type to search. ↑↓ to choose, Enter to open, Esc to close.'));
+ const inp=ui.input({type:'text',placeholder:uiText('Search records or go to…'),autocomplete:'off'}),ul=$('ul',{role:'listbox',id:'palres'}),help=uiText('Type to search. ↑↓ to choose, Enter to open, Esc to close.'),hint=$('div',{className:'field-hint'},help);
  inp.setAttribute('role','combobox');inp.setAttribute('aria-controls','palres');inp.setAttribute('aria-label',uiText('Search records or go to'));
  const dialog=ui.dialog({id:'pal',title:uiText('Search records or go to'),body:ul,actions:[hint],size:'md',layer:'palette',initialFocus:inp});
  dialog.pane.querySelector('.dialog-header').append(ui.field({label:uiText('Search records or go to'),control:inp,hideLabel:true}).el);
@@ -10662,7 +10869,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
  if(!embedded&&summaryViews.length)menu.push({t:uiText('Summaries'),k:uiText('Page'),h:'#/Summaries'});
  for(const v of calendarViews)menu.push({t:v.label||v.name,k:'Calendar',h:calHref(v)});
  async function find(){const q=inp.value.trim().toLowerCase(),my=++seq;items=menu.filter(m=>!q||m.t.toLowerCase().includes(q)).slice(0,q?8:12);sel=0;draw();
-  if(q.length<2)return;clearTimeout(tm);tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;
+  clearTimeout(tm);if(q.length<2){hint.textContent=help;return}tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;
    for(const r of j.items){const v=r.match&&r.match.value;items.push({t:r.label||v||r.id,k:etitle(r.entity)+(r.label&&v&&!r.label.includes(v)?' · '+ftitle(r.entity,r.match.field)+': '+v:''),h:'#/'+r.entity+'/'+encodeURIComponent(r.id)})}
    if(!j.items.length&&!items.length)hint.textContent='Nothing found for “'+inp.value.trim()+'”.';else hint.textContent=j.truncated?'Showing the first matches; type more to narrow down.':'↑↓ to choose, Enter to open, Esc to close.';draw()}catch(e){hint.textContent=e.message}},200)}
  inp.oninput=find;inp.onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();sel=Math.min(items.length-1,sel+1);draw()}else if(e.key==='ArrowUp'){e.preventDefault();sel=Math.max(0,sel-1);draw()}

@@ -78,6 +78,7 @@ flowchart TB
 | `…core/src/mcp.rs` | MCP JSON-RPC. Each tool maps to a REST route. |
 | `…core/src/parts.rs` | Header and lines: `part_of` links, the parent's locks and rules re-checked when a part changes, and `POST /api/v1/batch` (one transaction, rules checked at the end). |
 | `…core/src/changes.rs` | Change requests: validation, plain-language diff, data-impact dry run, approval, contract versions, rollback. |
+| `…core/src/first_app.rs` | The start of an empty app: the assistant's guide, how far the owner is, and what a waiting first version holds in plain facts ([first-app.md](first-app.md)). |
 | `…core/src/live.rs` | Read-only audit cursors and access-filtered entity invalidation for the JSON live check and native stream. |
 | `…core/src/openapi.rs` | OpenAPI 3.1 generated from the live contract. |
 | `…core/src/assets.rs` | The asset library: named, versioned images (logo, stamp) and fonts uploaded by an admin, bytes in the file store. |

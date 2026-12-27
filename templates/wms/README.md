@@ -37,7 +37,8 @@ Roles: `receiver`, `picker`, `supervisor`, `manager`, and `ops_bot` for automati
 
 - **The ledger is the truth.** Floor roles can read movements. `BinStock.on_hand`
   is the kept sum of its movements, `reserved` counts units on open picks,
-  and `available` is the difference. The kept balance has a floor of zero,
+  and `available` is the difference, or nothing once the lot has expired. The
+  kept balance has a floor of zero,
   and BinStock checks that enough stock remains for open picks.
 - **Transfers and picks post on confirmation.** Confirm a transfer with a
   single status change to `DONE` and the destination scan. That save posts
@@ -66,6 +67,13 @@ Roles: `receiver`, `picker`, `supervisor`, `manager`, and `ops_bot` for automati
   *reason to skip an older lot*, kept on the pick. Pick lists show the lot
   and expiry, transfers keep lots apart, and lot numbers are searchable for
   recalls.
+- **Expired lots are not picked.** From the day after its expiry date a lot
+  cannot be picked, whatever the pick rule and with or without a reason, and
+  it no longer counts as the lot to pick first. A pick that is still open when
+  its lot expires cannot be confirmed: cancel it and pick another lot. The
+  units stay in `on_hand` until an adjustment with the reason `EXPIRED` takes
+  them out. Transfers and counts of an expired lot still work, for example to
+  move it to a bin of its own.
 - **Approvals.** The submit move records who submitted the count or adjustment.
   Someone else approves. More than 10 units of count variance or an adjustment
   worth more than RM 500 needs a manager. Count each stock location once per
@@ -99,6 +107,15 @@ column are available for further customization.
 - The kept `BinStock.on_hand` balance is initialized from the existing ledger
   when the contract is loaded. Existing final documents and ledger entries
   retain their history.
+
+- Workspaces made with Basewright 0.0.29 or earlier let staff pick a lot past
+  its expiry date, and ask for a reason to skip it. A workspace keeps its own
+  contract, so a newer Basewright does not change this. To add the rule, copy
+  these from [contract.yaml](contract.yaml) and approve the change: `available`
+  on `Product`, `expired` and `available` on `BinStock` (`expired` first), and
+  `expired` with the invariant `lot_not_expired` on `PickTask`. The review
+  counts the earlier picks of lots that had already expired. They stay as they
+  are. Cancel the open ones.
 
 ### Optional customizations
 
