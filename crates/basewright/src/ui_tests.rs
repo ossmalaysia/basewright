@@ -99,6 +99,12 @@ fn ui_colours_only_in_tokens() {
 
 #[test]
 fn ui_dark_blocks_identical() {
+    for selector in [":root{", ":root[data-theme=dark]{", ":root[data-design=modern]{", ":root[data-design=modern][data-theme=dark]{"] {
+        let palette = block(selector);
+        for series in ["1", "2", "3", "4", "5", "6", "7", "8", "other"] {
+            assert!(palette.contains_key(format!("--color-series-{series}").as_str()), "{selector} series {series}");
+        }
+    }
     assert_eq!(block(":root[data-design=modern][data-theme=dark]{"), block("@media (prefers-color-scheme:dark){:root[data-design=modern]:not([data-theme=light]){"));
     assert_eq!(block(":root[data-theme=dark]{"), block("@media (prefers-color-scheme:dark){:root:not([data-theme=light]){"));
 }
@@ -359,6 +365,24 @@ fn ui_record_preserves_read_layout_and_contract_sections() {
     assert!(record.contains("fm.append(g,xb,liveFields.el)"));
     assert!(record.contains("ui.headerActions({primary:primaryButton,visible:[pdfButton],secondary:[...moveButtons,...tools],overflow:destructive})"));
     assert!(record.contains("ui.saveBar({save:sv,") && record.contains("fm.append(bar.el)"));
+}
+
+#[test]
+fn ui_phones_keep_errors_titles_and_the_closed_menu_clear() {
+    // an error or focused field stops above the save bar, whose height is measured, and so do toasts
+    assert!(UI.contains("setProperty('--save-bar-h',el.offsetHeight+'px')"));
+    assert!(UI.contains("#main:has(.save-bar:not([hidden])){scroll-padding-bottom:calc(var(--save-bar-h)"));
+    assert!(UI.contains(".page:has(.save-bar:not([hidden])){padding-bottom:calc(var(--save-bar-h)"));
+    assert!(UI.contains("body:has(.save-bar:not([hidden])) .toast-stack{bottom:calc(var(--save-bar-h)"));
+    // the page title never breaks inside a word to make room for its controls
+    let title = UI.split_once(".page-header-row h2{").unwrap().1.split_once('}').unwrap().0;
+    assert!(title.contains("overflow-wrap:break-word") && !title.contains("anywhere"));
+    assert!(UI.contains(".page-header:not(.record-header)>.page-header-row:has(>.page-header-title+*+*)>.page-header-title{flex-basis:100%}"));
+    // a record's name may be one long word (an email address): it still wraps inside the page
+    assert!(UI.contains("form.page .page-header-title{overflow-wrap:anywhere}"));
+    // the closed drawer is hidden, so its shadow does not darken the edge of the page
+    assert!(UI.contains("transform:translateX(-100%);visibility:hidden;"));
+    assert!(UI.contains("body.open #side{transform:none;visibility:visible}"));
 }
 
 #[test]
@@ -1238,7 +1262,9 @@ fn ui_honours_a_connector_entitys_marks() {
 
 #[test]
 fn ui_calendar_views_have_their_own_route_and_use_the_view_endpoint() {
-    assert!(UI.contains("summaryViews=views.filter(v=>!v.layout)"));
+    assert!(UI.contains("summaryViews=views.filter(isSummaryView)"));
+    assert!(UI.contains("v.layout!=='calendar'&&v.layout!=='dashboard'"));
+    assert!(UI.contains("onRowHref:r=>r._other?null:location.hash"));
     assert!(UI.contains("calendarViews=views.filter(v=>v.layout==='calendar')"));
     let route = UI.split_once("async function route(").unwrap().1.split_once("function firstEntity()").unwrap().0;
     let calendar = route.find("n==='Calendar'&&id&&calendarViews.find(v=>v.name===id)").unwrap();
@@ -1299,6 +1325,32 @@ fn ui_calendar_docs_cover_restore_single_writer_and_separate_registration() {
 }
 
 #[test]
+fn ui_dashboards_use_the_catalogue_and_share_summary_cards() {
+    for part in [
+        "dashboardViews=views.filter(v=>v.layout==='dashboard')",
+        "dashboardViews.length)grp('dashboards'", "href:dashboardHref(v)",
+        "board?dashboardPage(board,q)", "history.replaceState(null,'',address)",
+        "dashboardFields(board,tiles,views)", "dashboardCaption(t,data.filters_applied",
+        "cardFor(v,t,state)", "ui.viewChart({", "livePageReady(livePage,()=>load(true)",
+        "seq!==request", "keepView(grid,()=>paint(data))", "grid.setAttribute('aria-busy','true')",
+        "chat.report(livePage,v,chartReport(data),card)",
+    ] {
+        assert!(UI.contains(part), "missing dashboard behaviour: {part}");
+    }
+    // Changing the number of columns must keep the current screen and its controls.
+    for listener in ["narrowWorkspace.addEventListener('change'", "mq.addEventListener('change'"] {
+        let resize = UI.split_once(listener).unwrap().1.lines().next().unwrap();
+        assert!(resize.contains("!onDashboard()") && resize.contains("route()"));
+    }
+    assert!(UI.contains("const onDashboard=()=>dashboardViews.some(v=>dashboardHref(v)===cur)"));
+    let page = UI.split_once("async function dashboardPage(").unwrap().1
+        .split_once("async function summariesPage(").unwrap().0;
+    assert_eq!(page.matches("api('GET',url)").count(), 1);
+    assert!(page.contains("'/views/'+encodeURIComponent(board.name)"));
+    assert!(!page.contains("innerHTML"));
+}
+
+#[test]
 fn ui_summaries_use_views_and_record_lists_only() {
     assert!(UI.contains("Summaries:()=>summariesPage()"));
     assert!(UI.contains("if(summaryViews.length)item('Summaries',side)"));
@@ -1309,7 +1361,7 @@ fn ui_summaries_use_views_and_record_lists_only() {
         assert!(page.contains(&format!("ui.{helper}(")), "{helper}");
     }
     let period = UI.split_once("const periodField=").unwrap().1.split_once("function periodQuery(").unwrap().0;
-    assert!(period.contains("ui.field({label:'Period',control:ui.select("));
+    assert!(period.contains("ui.field({label:uiText('Period'),control:ui.select("));
     assert_eq!(period.matches("ui.input({type:'date'").count(), 2);
     assert!(page.contains("cardsOnPhone:true"));
     assert!(page.contains("filter(m=>!m.hidden)"));
@@ -1332,13 +1384,13 @@ fn ui_summaries_use_views_and_record_lists_only() {
     assert!(page.contains("Math.round((Number(r[k])||0)*100)"));
     assert!(page.contains("data.truncated?null:"));
     // a null group is named after its field, never "None"
-    assert!(page.contains("none=k=>'No '+colName(k).toLowerCase()"));
+    assert!(page.contains("none=k=>uiText('No {name}',colName(k).toLowerCase())"));
     assert!(!page.contains("'None'"));
     // the period bar shows only when a view has a date, and says which ones it bounds
     assert!(page.contains("summaryViews.filter(v=>v.date)"));
     assert!(page.contains("periodField(summaryPeriods,period)"));
     assert!(page.contains("sumRange(name,calToday(meta.app?.timezone||'UTC',Date.now()))"));
-    assert!(UI.contains("label:'From',control:start") && UI.contains("label:'To',control:end"));
+    assert!(UI.contains("label:uiText('From'),control:start") && UI.contains("label:uiText('To'),control:end"));
     assert!(page.contains("go('#/Summaries'"));
     assert!(page.contains("if(v.date)"));
     assert!(page.contains("liveScreen(summaryViews.map(v=>v.on),30000,true)"));

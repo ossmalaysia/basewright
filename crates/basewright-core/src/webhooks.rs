@@ -85,6 +85,11 @@ pub fn check(c: &Value) -> Vec<String> {
         for k in o.keys().filter(|k| !KEYS.contains(&k.as_str())) {
             errs.push(format!("{}: `{}` is not part of a webhook (use url or url_env, secret_env, title)", at, k));
         }
+        for field in ["url_env", "secret_env"] {
+            if o.get(field).and_then(Value::as_str).is_some_and(crate::env::reserved) {
+                errs.push(format!("{at}.{field}: this server setting is reserved"));
+            }
+        }
         match (o.get("url"), o.get("url_env")) {
             (Some(Value::String(u)), None) => {
                 if let Err(e) = url_ok(u) {
@@ -235,6 +240,11 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
 /// the delivery fails with it (no retry), so the owner sees what to fix.
 pub fn prepare(contract: &Value, d: &Due, env: &dyn Fn(&str) -> Option<String>, now_secs: u64) -> Result<Post, String> {
     let def = contract.pointer(&format!("/webhooks/{}", d.webhook)).ok_or_else(|| format!("the webhook `{}` is no longer in the contract", d.webhook))?;
+    for field in ["url_env", "secret_env"] {
+        if def.get(field).and_then(Value::as_str).is_some_and(crate::env::reserved) {
+            return Err("this server setting is reserved".into());
+        }
+    }
     let url = match (def.get("url").and_then(|u| u.as_str()), def.get("url_env").and_then(|u| u.as_str())) {
         (Some(u), _) => u.to_string(),
         (None, Some(name)) => env(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).ok_or_else(|| format!("the server setting {} (the webhook's address) is not set", name))?,

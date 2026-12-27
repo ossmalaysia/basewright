@@ -284,7 +284,7 @@ impl Manager {
         // The same checked private directory and atomic writes as remote access.
         remote_access::ensure_dir(&self.root).map_err(|_| error("cannot prepare private backups directory"))
     }
-    fn run_lock(&self) -> io::Result<fs::File> {
+    fn run_lock(&self) -> io::Result<basewright_core::file_lock::FileLock> {
         let file = remote_access::file_lock(&self.root.join("run.lock"), true).map_err(|_| error("a backup is running"))?;
         #[cfg(not(unix))]
         file.try_lock().map_err(|_| error("a backup is running"))?;

@@ -164,10 +164,14 @@ pub enum Dialect {
 
 /// What a database must be able to do for Basewright.
 pub trait Backend {
+    fn size(&self) -> Option<i64> { None }
     fn dialect(&self) -> Dialect;
     fn execute(&self, sql: &str, params: &[Param]) -> Result<usize, DbErr>;
     fn execute_batch(&self, sql: &str) -> Result<(), DbErr>;
     fn query(&self, sql: &str, params: &[Param]) -> Result<Vec<Row>, DbErr>;
+    fn rollback_scan(&self) -> Result<(), DbErr> {
+        self.execute_batch("ROLLBACK TO SAVEPOINT view_scan")
+    }
     fn begin_read(&self) -> Result<(), DbErr> { Ok(()) }
     /// Start a transaction. Backends that cannot run one through this
     /// interface leave the default, which does nothing: the statements then
@@ -181,10 +185,22 @@ pub trait Backend {
     fn rollback(&self) -> Result<(), DbErr> {
         Ok(())
     }
-    /// Does `rollback` really undo what was written since `begin`? Backends
-    /// that leave the defaults above cannot, so all-or-nothing batches are
-    /// refused on them.
+    /// Run `work` as one transaction, for a database that offers one only as a
+    /// call around the work (Cloudflare's `transactionSync`) and not as the
+    /// three steps above. `work` answers whether to keep what it wrote, and
+    /// must run at most once. `None`, without running it: use the steps above.
+    fn scoped(&self, _work: &mut dyn FnMut() -> bool) -> Option<Result<(), DbErr>> {
+        None
+    }
+    /// Can a failed group of writes be undone, by `rollback` or by `scoped`?
+    /// Backends that leave the defaults above cannot, so all-or-nothing
+    /// batches are refused on them.
     fn transactional(&self) -> bool {
+        false
+    }
+    /// Does this host also run work outside a request: the job queue,
+    /// schedules, connectors, calendars and AI staff?
+    fn background(&self) -> bool {
         false
     }
     /// A consistent copy of the whole database, where the backend can make one.
@@ -309,6 +325,10 @@ impl Db {
         self.timed(|db| db.execute(sql, &params.into().0))
     }
 
+    pub(crate) fn rollback_scan(&self) -> Result<(), DbErr> {
+        self.timed(|db| db.rollback_scan())
+    }
+
     pub fn execute_batch(&self, sql: &str) -> Result<(), DbErr> {
         self.timed(|db| db.execute_batch(sql))
     }
@@ -328,21 +348,27 @@ impl Db {
         self.in_tx.get()
     }
 
-    /// Can this database undo a failed transaction? (Not on the Cloudflare Worker.)
+    /// Database allocation in bytes, if the backend exposes it.
+    pub fn size(&self) -> Option<i64> { self.backend.size() }
+
+    /// Can this database undo a failed transaction? True on every host shipped.
     pub fn transactional(&self) -> bool {
         self.backend.transactional()
+    }
+
+    /// Can this host run work outside a request (jobs, schedules, connectors,
+    /// calendars, AI staff)? That work needs transactions too. Not on the
+    /// Cloudflare Worker.
+    pub fn background(&self) -> bool {
+        self.transactional() && self.backend.background()
     }
 
     pub fn backup_to(&self, dest: &str) -> Result<(), DbErr> {
         self.backend.backup_to(dest)
     }
 
-    /// Run `f` in one transaction: everything it writes is kept if it returns
-    /// `Ok`, and undone if it returns `Err` (the `Err` is handed back). The
-    /// outer `Result` is the database failing to begin or commit. A call
-    /// inside a running transaction joins it. On the Cloudflare Worker backend
-    /// this is a no-op: a Durable Object's SQLite does not accept `BEGIN` and
-    /// `COMMIT` as SQL, so there `f` simply runs.
+    /// Run `f`, which only reads, on one consistent view of the data. A call
+    /// inside a running transaction joins it.
     pub fn read_snapshot<T, E>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<Result<T, E>, DbErr> {
         if self.in_tx.get() {
             return Ok(f());
@@ -362,23 +388,65 @@ impl Db {
         Ok(r)
     }
 
+    /// Run `f` in one transaction: everything it writes is kept if it returns
+    /// `Ok`, and undone if it returns `Err` (the `Err` is handed back). The
+    /// outer `Result` is the database failing to begin or commit. A call
+    /// inside a running transaction joins it.
     pub fn transaction<T, E>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<Result<T, E>, DbErr> {
+        // After a refusal, a failed undo is the database's to clean up.
+        self.transact(f).map(|(r, _)| r)
+    }
+
+    /// `transaction`, with how the undo went when `f` returned `Err`.
+    fn transact<T, E>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<(Result<T, E>, Result<(), DbErr>), DbErr> {
         if self.in_tx.get() {
-            return Ok(f());
+            return Ok((f(), Ok(())));
         }
+        let mut f = Some(f);
+        let mut done = None;
+        let scoped = self.backend.scoped(&mut || {
+            let Some(f) = f.take() else { return false };
+            self.in_tx.set(true);
+            let r = f();
+            self.in_tx.set(false);
+            let keep = r.is_ok();
+            done = Some(r);
+            keep
+        });
+        if let Some(outcome) = scoped {
+            outcome?;
+            return done.map_or_else(|| fail("the database did not run the transaction"), |r| Ok((r, Ok(()))));
+        }
+        let Some(f) = f else { return fail("the database ran a transaction it does not offer") };
         self.timed(|db| db.begin())?;
         self.in_tx.set(true);
         let r = f();
         self.in_tx.set(false);
+        let mut undone = Ok(());
         if r.is_ok() {
             if let Err(e) = self.timed(|db| db.commit()) {
                 let _ = self.timed(|db| db.rollback());
                 return Err(e);
             }
         } else {
-            let _ = self.timed(|db| db.rollback());
+            undone = self.timed(|db| db.rollback());
         }
-        Ok(r)
+        Ok((r, undone))
+    }
+
+    /// Run `f` and undo everything it wrote, whatever it answers. Not inside a
+    /// running transaction: it would undo that one's writes too, or none.
+    pub fn rehearse<T>(&self, f: impl FnOnce() -> T) -> Result<T, DbErr> {
+        if self.in_tx.get() {
+            return fail("a rehearsal cannot start inside a transaction");
+        }
+        let mut answer = None;
+        let (_, undone): (Result<(), ()>, _) = self.transact(|| {
+            answer = Some(f());
+            Err(())
+        })?;
+        undone?;
+        answer.map_or_else(|| fail("the database did not run the rehearsal"), Ok)
     }
 }
 
@@ -438,7 +506,11 @@ impl Db {
     pub fn sort_index_name(&self, ent: &str, field: &str, suffix: &str) -> String {
         let mut name = format!("kx_{ent}_{field}~{suffix}");
         if self.is_postgres() && name.len() > 63 {
-            let hash = field.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+            // With an empty field a long entity name can swallow the suffix.
+            let changed = field.is_empty() && suffix == "changed";
+            let key = if changed { name.as_str() } else { field };
+            let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+            if changed { return format!("kx_{hash:016x}~changed"); }
             name = format!("kx_{ent}_{hash:016x}~{suffix}");
             name.truncate(63);
         }
@@ -446,7 +518,12 @@ impl Db {
     }
 
     pub fn list_indexes(&self, ent: &str, edef: &serde_json::Value) -> Vec<(String, String)> {
-        let mut out = vec![(self.sort_index_name(ent, "", "base"), if self.is_postgres() { "created_at, id" } else { "created_at, updated_at" }.into())];
+        // Keep the base count plan on fresh SQLite databases. On upgrades the
+        // changed index comes last and may serve the count at the same cost.
+        let mut out = vec![
+            (self.sort_index_name(ent, "", "changed"), if self.is_postgres() { "\"updated_at\" COLLATE \"C\" DESC, created_at, id" } else { "updated_at DESC, created_at" }.into()),
+            (self.sort_index_name(ent, "", "base"), if self.is_postgres() { "created_at, id" } else { "created_at, updated_at" }.into()),
+        ];
         // The count index has updated_at between created_at and rowid;
         // it cannot serve the reference tie order without a temporary sort.
         if !self.is_postgres() { out.push((self.sort_index_name(ent, "", "order"), "created_at".into())); }
@@ -461,8 +538,102 @@ impl Db {
     }
 }
 
+pub(crate) fn add_text_column(db: &Db, table: &str, column: &str) -> Result<(), String> {
+    if db.is_postgres() {
+        db.execute(&format!("ALTER TABLE IF EXISTS {table} ADD COLUMN IF NOT EXISTS {column} TEXT"), []).map_err(|e| e.to_string())?;
+    } else {
+        // The Worker supports PRAGMA table_info but limits other PRAGMAs.
+        let columns = db
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .and_then(|mut q| q.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<Vec<_>, _>>())
+            .map_err(|e| e.to_string())?;
+        // The account CLI can open a database without an upload table.
+        if !columns.is_empty() && !columns.iter().any(|name| name == column) {
+            db.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"), []).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod test_sqlite;
+
+#[cfg(test)]
+mod scoped_tests {
+    use super::{test_sqlite::Sqlite, *};
+    use std::{cell::Cell, rc::Rc};
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Host {
+        Works,
+        NeverRuns,
+        FailsBefore,
+        FailsAfter,
+    }
+    /// Transactions only as one call around the work, as on Cloudflare.
+    struct Scoped(Sqlite, Rc<Cell<Host>>);
+    impl Backend for Scoped {
+        fn dialect(&self) -> Dialect { Dialect::Sqlite }
+        fn execute(&self, sql: &str, p: &[Param]) -> Result<usize, DbErr> { self.0.execute(sql, p) }
+        fn execute_batch(&self, sql: &str) -> Result<(), DbErr> { self.0.execute_batch(sql) }
+        fn query(&self, sql: &str, p: &[Param]) -> Result<Vec<Row>, DbErr> { self.0.query(sql, p) }
+        fn begin(&self) -> Result<(), DbErr> { fail("not offered") }
+        fn transactional(&self) -> bool { true }
+        fn scoped(&self, work: &mut dyn FnMut() -> bool) -> Option<Result<(), DbErr>> {
+            Some(match self.1.get() {
+                Host::NeverRuns => Ok(()),
+                Host::FailsBefore => fail("no space"),
+                host => self.0.begin().and_then(|()| {
+                    let keep = work();
+                    if keep && host == Host::Works { return self.0.commit(); }
+                    self.0.rollback()?;
+                    if host == Host::FailsAfter { fail("no space") } else { Ok(()) }
+                }),
+            })
+        }
+    }
+
+    #[test]
+    fn the_work_is_kept_or_undone_whole() {
+        let host = Rc::new(Cell::new(Host::Works));
+        let db = Db::new(Box::new(Scoped(Sqlite(rusqlite::Connection::open_in_memory().unwrap()), host.clone())));
+        assert!(db.transactional() && !db.background());
+        db.execute_batch("CREATE TABLE t (n INTEGER)").unwrap();
+        let add = |n: i64| db.execute("INSERT INTO t VALUES (?1)", crate::params![n]).unwrap();
+        let sum = || db.query_row("SELECT COALESCE(SUM(n), 0) FROM t", [], |r| r.get::<_, i64>(0)).unwrap();
+
+        // kept, with a transaction inside that joins it
+        let kept = db.transaction(|| -> Result<&str, ()> {
+            add(1);
+            assert!(db.in_transaction());
+            db.transaction(|| { add(2); Ok::<_, ()>(()) }).unwrap()?;
+            Ok("done")
+        });
+        assert_eq!((kept.unwrap(), sum(), db.in_transaction()), (Ok("done"), 3, false));
+
+        // undone, what the inner one wrote included, and the refusal handed back
+        let refused = db.transaction(|| -> Result<(), &str> {
+            db.transaction(|| { add(10); Ok::<_, &str>(()) }).unwrap()?;
+            add(20);
+            Err("refused")
+        });
+        assert_eq!((refused.unwrap(), sum(), db.in_transaction()), (Err("refused"), 3, false));
+
+        // a rehearsal is always undone, and never joins
+        assert_eq!((db.rehearse(|| { add(5); sum() }).unwrap(), sum()), (8, 3));
+        let inside = db.transaction(|| { add(1); Ok::<_, ()>(db.rehearse(|| add(5)).is_err()) });
+        assert_eq!((inside.unwrap(), sum()), (Ok(true), 4));
+
+        // the database itself failing is the outer error, and nothing stays marked as running
+        for fault in [Host::NeverRuns, Host::FailsBefore, Host::FailsAfter] {
+            host.set(fault);
+            assert!(db.transaction(|| { add(100); Ok::<_, ()>(()) }).is_err());
+            assert!(!db.in_transaction());
+        }
+        host.set(Host::Works);
+        assert_eq!(sum(), 4);
+    }
+}
 
 #[cfg(test)]
 mod list_index_names_tests {
@@ -478,6 +649,10 @@ mod list_index_names_tests {
     #[test]
     fn long_index_names_fit_postgres() {
         let db = Db::new(Box::new(NamesOnly));
+        let long = "E".repeat(59);
+        let changed = db.sort_index_name(&long, "", "changed");
+        assert!(changed.len() <= 63);
+        assert_ne!(changed, db.sort_index_name(&long, "", "base"));
         let names: Vec<String> = ["a", "d", "k"].iter().map(|s| db.sort_index_name(&"E".repeat(40), &"f".repeat(40), s)).collect();
         assert!(names.iter().all(|n| n.len() <= 63));
         assert_ne!(names[0], names[1]);

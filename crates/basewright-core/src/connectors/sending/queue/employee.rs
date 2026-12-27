@@ -38,6 +38,7 @@ pub(super) fn send_submitted_employee_draft(
 ) -> Result<Option<Attempt>, ApiErr> {
     let db = &app.db;
     let def = &app.contract["entities"][entity];
+    crate::limits::settle(db, &app.contract, crate::limits::possible_creates(&app.contract, entity))?;
     db.transaction(|| {
         let on = contract::on_move(def);
         // Match the record write pipeline's lock order before taking the

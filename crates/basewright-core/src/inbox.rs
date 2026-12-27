@@ -29,12 +29,14 @@
 //! - A record is listed when the caller may read it and make at least one of
 //!   those moves on it right now, with every check the save itself makes:
 //!   update access, the move's `roles`, its guard, the record's invariants,
-//!   locks and fields the caller may not write. A guard that reads one of
-//!   the move's `inputs` cannot be known before the person fills them: that
-//!   move is listed with `needs_input: true` (its other checks still apply).
+//!   locks and fields the caller may not write. Treat inputs
+//!   and unreadable values as unknown. Omit a move if visible facts rule it
+//!   out. Set `guard_hidden` if unreadable details leave a rule open.
+//!   `needs_input` means a rule reads the decision's inputs, so the result
+//!   is known only once they are filled in.
 //! - Each item: `{ entity, id, version, label, state, waiting_since,
 //!   summary, decisions: [{ move, title, to, inputs: [{ field, title, type,
-//!   values }], needs_input }] }`. `summary` holds the entity's `list`
+//!   values }], needs_input, guard_hidden }] }`. `summary` holds the entity's `list`
 //!   columns the caller may read (not the stage, nor what the label shows); `waiting_since` is the record's last
 //!   change (`updated_at`), which is when it arrived when the waiting state
 //!   is one of `lock_states` (nothing but a move changes it there).
@@ -150,7 +152,7 @@ fn may_decide(contract: &Value, edef: &Value, actor: &Actor) -> bool {
 /// Access plans, rule lookups and rollups are shared for one read only.
 struct Scan<'a> {
     links: access::Links<'a>,
-    loader: crate::lookups::Loader<'a>,
+    loader: &'a crate::lookups::Loader<'a>,
     actor: &'a Actor,
 }
 
@@ -158,6 +160,70 @@ struct Columns {
     hide: BTreeSet<String>,
     no_write: BTreeSet<String>,
     summary: Vec<String>,
+}
+
+fn input_fields<'a>(edef: &'a Value, t: &'a Value, inputs: &[&'a str]) -> BTreeSet<&'a str> {
+    let mut fields: BTreeSet<_> = inputs.iter().copied().collect();
+    if fields.is_empty() { return fields; }
+    let computed: Vec<_> = edef["computed"].as_object().into_iter().flatten().filter_map(|(name, def)| {
+        let expr = basewright_expr::parse(def["expr"].as_str()?).ok()?;
+        Some((name.as_str(), basewright_expr::paths(&expr)))
+    }).collect();
+    loop {
+        let before = fields.len();
+        for (name, value) in t["set"].as_object().into_iter().flatten() {
+            if let Some(source) = value.as_str().and_then(|s| s.split('.').next()) {
+                if fields.contains(source) {
+                    fields.insert(name.as_str());
+                }
+            }
+        }
+        for &(name, ref paths) in &computed {
+            if paths.iter().any(|p| fields.contains(p[0].as_str())) {
+                fields.insert(name);
+            }
+        }
+        if fields.len() == before { break; }
+    }
+    fields
+}
+
+enum Guard {
+    Known(bool),
+    Error,
+    Open { hidden: bool },
+}
+
+/// Only && and || can settle a guard with unknown paths. A settled branch
+/// contributes no hidden dependency, even when another branch needs input.
+fn partial_guard(expr: &basewright_expr::Expr, unseen: &[Vec<String>], inputs: &BTreeSet<&str>, bindings: &Value, null_passes: bool) -> Guard {
+    let paths = basewright_expr::paths(expr);
+    if paths.iter().all(|path| !inputs.contains(path[0].as_str()) && !unseen.contains(path)) {
+        return match basewright_expr::eval(expr, bindings) {
+            Ok(Value::Bool(v)) => Guard::Known(v),
+            // In && and ||, null behaves like false for a guard and true for
+            // an invariant when all we need to know is whether the result passes.
+            Ok(Value::Null) => Guard::Known(null_passes),
+            _ => Guard::Error,
+        };
+    }
+    if let basewright_expr::Kind::Bin(op, left, right) = &expr.kind {
+        if op == "&&" || op == "||" {
+            let decisive = op == "||";
+            let mut open = None;
+            for side in [left, right] {
+                match partial_guard(side, unseen, inputs, bindings, null_passes) {
+                    Guard::Error if open.is_some() && !decisive => return Guard::Known(false),
+                    Guard::Error => return open.map_or(Guard::Error, |hidden| Guard::Open { hidden }),
+                    Guard::Known(value) if value == decisive => return Guard::Known(value),
+                    Guard::Open { hidden } => open = Some(open.unwrap_or(false) || hidden),
+                    _ => {}
+                }
+            }
+            return open.map_or(Guard::Known(!decisive), |hidden| Guard::Open { hidden });
+        }
+    }
+    Guard::Open { hidden: paths.iter().any(|p| unseen.contains(p)) }
 }
 
 /// The decisions `actor` may make on `cur` (a stored record of `ent`) right now.
@@ -180,7 +246,7 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
     let base: Map<String, Value> = cur.as_object().into_iter().flatten().filter(|(k, _)| fields.map(|f| f.contains_key(*k)).unwrap_or(false)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let old = Value::Object(base.clone());
     let mut out = vec![];
-    for t in transitions(edef) {
+    'moves: for t in transitions(edef) {
         let send = mail && crate::connectors::sending::is_on(edef, Some(t));
         let send_back = mail && t["to"] == edef["lifecycle"]["initial"];
         let from = match approval_from(t) {
@@ -198,27 +264,41 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
             || allowed.as_ref().is_some_and(|fields| !fields.contains(*k))) {
             continue;
         }
-        if t["guard"].as_str().is_some_and(|guard|
-            !access::expression_visible(&scan.links, edef, actor, cur, guard)) {
-            continue;
+        let Ok(guard) = t["guard"].as_str().map(basewright_expr::parse).transpose() else { continue };
+        let expr = guard.as_ref();
+        let paths = expr.map(basewright_expr::paths).unwrap_or_default();
+        let affected = input_fields(edef, t, &inputs);
+        let reads_input = |path: &Vec<String>| affected.contains(path[0].as_str());
+        let mut needs_input = paths.iter().any(reads_input);
+        let mut rules = vec![];
+        if !inputs.is_empty() {
+            for (i, rule) in edef["invariants"].as_array().into_iter().flatten().enumerate() {
+                let Some(expr) = rule["expr"].as_str().and_then(|src| basewright_expr::parse(src).ok()) else { continue };
+                if basewright_expr::paths(&expr).iter().any(reads_input) {
+                    rules.push((i, expr));
+                }
+            }
         }
-        // a guard that reads what the person types in is only known then
-        let needs_input = t
-            .get("guard")
-            .and_then(|g| g.as_str())
-            .and_then(|g| basewright_expr::parse(g).ok())
-            .map(|e| basewright_expr::references(&e).0.iter().any(|f| inputs.contains(&f.as_str())))
-            .unwrap_or(false);
+        let unseen_now = |path: &Vec<String>| !access::record_path_seen(&scan.links, edef, actor, cur, path);
+        // A move can redirect a visible path to a record the caller cannot read.
+        let computed = |key: &str| edef["computed"].get(key).is_some();
+        let deferred = needs_input || paths.iter().any(unseen_now) || paths.iter().any(|p| p[0] == field || t["set"].get(&p[0]).is_some()
+            || (t.get("set").is_some() && computed(&p[0])));
         let mut input = Map::new();
         input.insert(field.to_string(), json!(to));
         let Ok(validated) = crate::validate(edef, &input, Some(base.clone())) else { continue };
-        let ok = if needs_input {
-            // the guard waits for the inputs; everything else is checked without it
+        let proposed = if deferred || !rules.is_empty() {
+            // Check every other rule before inspecting the result of set:.
             let mut e2 = edef.clone();
-            if let Some(ts) = e2.pointer_mut("/lifecycle/transitions").and_then(|x| x.as_array_mut()) {
-                for x in ts.iter_mut().filter(|x| x.get("to") == t.get("to") && x.get("from") == t.get("from")) {
-                    if let Some(o) = x.as_object_mut() {
-                        o.remove("guard");
+            for (i, _) in rules.iter().rev() {
+                e2["invariants"].as_array_mut().unwrap().remove(*i);
+            }
+            if deferred {
+                if let Some(ts) = e2.pointer_mut("/lifecycle/transitions").and_then(|x| x.as_array_mut()) {
+                    for x in ts.iter_mut().filter(|x| x.get("to") == t.get("to") && x.get("from") == t.get("from")) {
+                        if let Some(o) = x.as_object_mut() {
+                            o.remove("guard");
+                        }
                     }
                 }
             }
@@ -226,8 +306,36 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
         } else {
             dry_run(scan, ent, edef, cur, &old, validated)
         };
-        if !ok {
-            continue;
+        let Some(mut proposed) = proposed else { continue };
+        let mut guard_hidden = false;
+        if deferred || !rules.is_empty() {
+            crate::work_out(scan.loader, ent, edef, cur["id"].as_str(), &mut proposed);
+            let mut bindings = basewright_engine::bindings(edef, &proposed);
+            let unseen_paths = |paths: Vec<Vec<String>>| paths.into_iter().filter(|path| {
+                let key = path[0].as_str();
+                unseen_now(path) || ((computed(key) || cur[key] != proposed[key])
+                    && !access::record_path_seen(&scan.links, edef, actor, &proposed, path))
+            }).collect::<Vec<_>>();
+            for (_, rule) in &rules {
+                let unseen = unseen_paths(basewright_expr::paths(rule));
+                match partial_guard(rule, &unseen, &affected, &bindings, true) {
+                    Guard::Error | Guard::Known(false) => continue 'moves,
+                    Guard::Known(true) => {}
+                    Guard::Open { hidden } => {
+                        needs_input = true;
+                        guard_hidden |= hidden;
+                    }
+                }
+            }
+            if let Some(expr) = expr.filter(|_| deferred) {
+                let unseen = unseen_paths(paths);
+                bindings["user"] = access::user_binding(contract, actor);
+                match partial_guard(expr, &unseen, &affected, &bindings, false) {
+                    Guard::Error | Guard::Known(false) => continue,
+                    Guard::Known(true) => {}
+                    Guard::Open { hidden } => guard_hidden |= hidden,
+                }
+            }
         }
         let ins: Vec<Value> = inputs
             .iter()
@@ -236,18 +344,18 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
                 Some(json!({"field": k, "title": crate::label(k, d), "type": d.get("type"), "values": d.get("values")}))
             })
             .collect();
-        out.push(json!({"move": t.get("name"), "title": move_title(t), "field": field, "to": to, "inputs": ins, "needs_input": needs_input}));
+        out.push(json!({"move": t.get("name"), "title": move_title(t), "field": field, "to": to, "inputs": ins, "needs_input": needs_input, "guard_hidden": guard_hidden}));
     }
     out
 }
 
-/// Would the save that makes this move pass the engine's rules? Nothing is written.
-fn dry_run(scan: &Scan, ent: &str, edef: &Value, cur: &Value, old: &Value, validated: Map<String, Value>) -> bool {
+/// Return the proposed record if the save passes the remaining checks. Nothing is written.
+fn dry_run(scan: &Scan, ent: &str, edef: &Value, cur: &Value, old: &Value, validated: Map<String, Value>) -> Option<Value> {
     let id = cur.get("id").and_then(|i| i.as_str());
     if crate::check_lock_moves(ent, edef, old, &validated).is_err() {
-        return false;
+        return None;
     }
-    match crate::rules_with_loader(&scan.loader, ent, id, edef, Some(old), validated, scan.actor) {
+    match crate::rules_with_loader(scan.loader, ent, id, edef, Some(old), validated, scan.actor) {
         Ok(data) => {
             // If a decision asks for inputs affecting a reservation, the
             // actual dates and group are known only at the final write.
@@ -259,12 +367,13 @@ fn dry_run(scan: &Scan, ent: &str, edef: &Value, cur: &Value, old: &Value, valid
                     inputs.iter().any(|k| group.contains(k) || rule["start"] == *k || rule["end"] == *k || rule["slot"]["field"] == *k)
                 });
                 if !deferred && crate::overlaps::preview(scan.loader.db, ent, edef, &data, id).is_err() {
-                    return false;
+                    return None;
                 }
             }
-            access::can_with(&scan.links, &scan.loader.contract["entities"][ent], scan.actor, "update", &Value::Object(data))
+            let proposed = Value::Object(data);
+            access::can_with(&scan.links, &scan.loader.contract["entities"][ent], scan.actor, "update", &proposed).then_some(proposed)
         }
-        Err(_) => false,
+        Err(_) => None,
     }
 }
 
@@ -348,7 +457,8 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         }
     }
     let started = crate::unix_millis();
-    let scan = Scan { links: access::Links::new(db, contract), loader: crate::lookups::Loader::new(db, contract), actor };
+    let loader = crate::lookups::Loader::new(db, contract);
+    let scan = Scan { links: access::Links::with_loader(&loader), loader: &loader, actor };
     let mut can_approve = false;
     let mut merged: Vec<(&str, Value)> = vec![];
     for (ent, edef) in ents {
@@ -427,7 +537,7 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         let allowed = access::field_rules(contract, edef, actor, "read")
             .and_then(|g| g.allowed(&scan.links, edef, actor, &cur));
         let hide = access::record_hidden(&scan.links, edef, actor, &cur);
-        let mut r = crate::fresh_with(&scan.loader, ent, edef, cur);
+        let mut r = crate::fresh_with(scan.loader, ent, edef, cur);
         if let Some(fields) = &allowed { access::retain_fields(&mut r, fields); }
         access::strip(&mut r, &hide);
         let summary: Map<String, Value> = cols.summary.iter().filter_map(|c| r.get(c).map(|v| (c.clone(), v.clone()))).collect();
@@ -489,10 +599,12 @@ pub(crate) fn mail_decision(app: &crate::App, actor: &Actor, ent: &str, id: &str
     let Some(state) = cur[field].as_str() else { return Ok(None) };
     // Failed and uncertain sends are handled on their record pages.
     if !mail_waiting(edef, state) { return Ok(None); }
-    let scan = Scan { links: access::Links::new(db, contract), loader: crate::lookups::Loader::new(db, contract), actor };
+    let loader = crate::lookups::Loader::new(db, contract);
+    let scan = Scan { links: access::Links::with_loader(&loader), loader: &loader, actor };
     let hide = access::hidden(contract, edef, actor);
     if hide.contains(field) || !access::can_with(&scan.links, edef, actor, "read", &cur) { return Ok(None); }
     let cols = Columns { hide, no_write: access::unwritable(contract, edef, actor), summary: vec![] };
+    loader.prefetch_links(ent, edef, std::slice::from_ref(&cur));
     let mut moves = decisions(&scan, ent, edef, &cur, &cols, true);
     for decision in &mut moves {
         decision["kind"] = json!(if decision["move"] == edef["send"]["on"] { "send" } else { "send_back" });

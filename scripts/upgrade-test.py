@@ -49,8 +49,9 @@ def check(name, cond, detail=""):
 
 def start(binary):
     global srv
+    # Run the old release outside this repo as it checks ./templates/ before built-in templates.
     srv = subprocess.Popen([binary, "serve", "--contract", CONTRACT, *DBARGS, "--port", str(PORT)],
-                           stdout=subprocess.DEVNULL, env=ENV)
+                           stdout=subprocess.DEVNULL, env=ENV, cwd=d)
     for _ in range(100):
         try:
             urllib.request.urlopen(f"http://127.0.0.1:{PORT}/", timeout=1)

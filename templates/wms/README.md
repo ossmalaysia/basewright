@@ -37,7 +37,8 @@ Roles: `receiver`, `picker`, `supervisor`, `manager`, and `ops_bot` for automati
 
 - **The ledger is the truth.** Floor roles can read movements. `BinStock.on_hand`
   is the kept sum of its movements, `reserved` counts units on open picks,
-  and `available` is the difference. The kept balance has a floor of zero,
+  and `available` is the difference, or nothing once the lot has expired or
+  while the bin is closed for picking. The kept balance has a floor of zero,
   and BinStock checks that enough stock remains for open picks.
 - **Transfers and picks post on confirmation.** Confirm a transfer with a
   single status change to `DONE` and the destination scan. That save posts
@@ -66,6 +67,20 @@ Roles: `receiver`, `picker`, `supervisor`, `manager`, and `ops_bot` for automati
   *reason to skip an older lot*, kept on the pick. Pick lists show the lot
   and expiry, transfers keep lots apart, and lot numbers are searchable for
   recalls.
+- **Expired lots are not picked.** From the day after its expiry date a lot
+  cannot be picked, whatever the pick rule and with or without a reason, and
+  it no longer counts as the lot to pick first. A pick that is still open when
+  its lot expires cannot be confirmed: cancel it and pick another lot. The
+  units stay in `on_hand` until an adjustment with the reason `EXPIRED` takes
+  them out. Transfers and counts of an expired lot still work, for example to
+  move it to a bin of its own.
+- **Bins closed for picking.** Turn *Pickable* off for bins nobody should pick
+  from, such as the receiving dock or quarantine. Their stock stays in
+  `on_hand`, doesn't count as available and doesn't hold up the pick rule for
+  other bins. Move it to a bin for picking first. A bin with open picks can't
+  be closed: confirm or cancel them first.
+- **Reorder alert.** Managers hear about a product once the units that have not
+  expired are at or below its reorder point, wherever they lie.
 - **Approvals.** The submit move records who submitted the count or adjustment.
   Someone else approves. More than 10 units of count variance or an adjustment
   worth more than RM 500 needs a manager. Count each stock location once per
@@ -81,7 +96,6 @@ column are available for further customization.
 | Limit | Effect | Engine feature |
 |---|---|---|
 | Receipt-line totals are calculated on read | Reading a line sums its receipt movements | `store: true` on a rollup (PR 78) |
-| Confirmation and approval require a native server | These moves need a database transaction to save the document and its movements together | `creates:` on a transition (PR 80) |
 | BinStock uses a numbered label and picks sort by number | The bin code appears separately | Sort by a computed value (PR 82), `{link.field}` in labels (PR 83) |
 | Count lines are added by hand or by an agent | Planning a count creates its header | Lines from a `for_each` (PR 84) |
 | Scan fields use ordinary text inputs | A scanner configured to send Enter can submit a dialog early | `input: barcode` fields (PR 85) |
@@ -100,6 +114,23 @@ column are available for further customization.
 - The kept `BinStock.on_hand` balance is initialized from the existing ledger
   when the contract is loaded. Existing final documents and ledger entries
   retain their history.
+
+- Workspaces made with Basewright 0.0.29 or earlier let staff pick a lot past
+  its expiry date, and ask for a reason to skip it. A workspace keeps its own
+  contract, so a newer Basewright does not change this. To add the rule, copy
+  these from [contract.yaml](contract.yaml) and approve the change: `available`
+  on `Product`, `expired` and `available` on `BinStock` (`expired` first), and
+  `expired` with the invariant `lot_not_expired` on `PickTask`. The review
+  counts the earlier picks of lots that had already expired. They stay as they
+  are. Cancel the open ones.
+- Workspaces made with Basewright 0.0.30 or earlier let staff pick from bins
+  with *Pickable* off, and count expired units before they send the reorder
+  alert. To change this, copy these and approve the change: `reserved` and the
+  invariant `no_open_picks` on `Bin`, `available` on `BinStock` (after
+  `expired`, see above), the invariant `bin_pickable` on `PickTask`, and
+  `unexpired`, `below_reorder` and the text of `reorder_alert` for `Product`.
+  Look at the bins with *Pickable* off first, because until now it changed
+  nothing. Cancel their open picks.
 
 ### Optional customizations
 

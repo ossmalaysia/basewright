@@ -1,13 +1,91 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
-  "next": {
-    "summary": "Catch contract mistakes before approval.",
-    "changes": [
-      "`basewright validate` and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.",
-      "The warehouse template shows the last movement again. It used to be blank every time."
-    ]
-  },
   "releases": [
+    {
+      "version": "0.0.31",
+      "date": "2026-12-28",
+      "summary": "The Warehouse template keeps closed bins closed and doesn't count expired stock when it is time to reorder.",
+      "changes": [
+        "**The Warehouse template no longer lets staff pick from a bin with Pickable off.** Until now the switch changed nothing. Stock in such a bin stays on hand but doesn't count as available, and it no longer holds up the pick rule for other bins. A bin with open picks can be closed once they are confirmed or cancelled.",
+        "The Warehouse template's reorder alert leaves expired units out, so it comes in time. A workspace that already uses the template keeps its own rules: the template's README says what to copy.",
+        "Updated `ammonia`, which cleans email signatures, to a version that fixes a security problem in how it checks links. The problem needs MathML tags, which Basewright already removes."
+      ]
+    },
+    {
+      "version": "0.0.30",
+      "date": "2026-12-27",
+      "summary": "Start an empty app by answering Claude's or ChatGPT's questions, and errors that always say what went wrong.",
+      "changes": [
+        "When an app is stopped, removed or can't be reached, a device that kept its page now says so. It used to show \"Welcome to Basewright\" and ask for the first admin, a form the server refused.",
+        "**An empty app now leads you to your first version.** The page helps you connect Claude or ChatGPT, gives you the message to send, waits while the assistant asks about your business, and opens the first version by itself. You see in plain words what the app keeps track of, who can do what and which rules it always keeps, and nothing goes live until you turn it on. The ready-made apps are still there. See [Start an app with Claude or ChatGPT](https://github.com/ossmalaysia/basewright/blob/main/docs/first-app.md).",
+        "The page that asks what an assistant may do is shorter, and says \"Build the app with me\" or \"Only work with records\".",
+        "Hosts can name an app before it has a title of its own, with `BASEWRIGHT_APP_TITLE`.",
+        "An error in an app always says something. When Cloudflare or a proxy answered instead of the app, the message under a form could be empty.",
+        "**Errors can be traced.** Every answer of 500 or more leaves one line in the log: the kind of request, the status and the error's code, never a record or a name. When a proxy in front sends `X-Request-Id`, the same id is in that line, and the message on screen ends with its first eight characters as a reference.",
+        "On phones, a notice at the bottom, such as \"This record was changed by someone else\", no longer lies over Cancel and Done while you edit a field. It comes back when you close the field.",
+        "The sign-in page starts in User name again, not in the language list.",
+        "The message under a field calls the field what the form calls it: \"Balance is required\", not \"`balance` is required\".",
+        "On phones, search says \"Nothing found\" right under the box, not at the bottom behind the keyboard. The words go away when you clear the box.",
+        "A record that others refer to can still not be deleted, and the message now says so in plain words: \"This Company can't be deleted. 1 Contact record still refers to it in the field Company.\"",
+        "In the CRM template, Lose asks for the lost reason straight away. It used to refuse until you had added the reason yourself.",
+        "**The Warehouse template no longer lets staff pick an expired lot.** From the day after its expiry date a lot can't be picked, and the next good lot no longer needs a reason. Expired units don't count as available, and an adjustment takes them out. A workspace that already uses the template keeps its own rules: the template's README says what to copy.",
+        "A site that opens an app can pass the language its visitor uses, with `?lang=ms` in the address. The app then opens in that language, if it has it, until someone picks another one in the app."
+      ]
+    },
+    {
+      "version": "0.0.29",
+      "date": "2026-12-27",
+      "summary": "Forms and lists are easier to read and use on phones.",
+      "changes": [
+        "On phones, the error message of a form is no longer hidden behind the bar with Create and Save. The bar is one line, and the page stops at the message or the field that needs attention.",
+        "On phones, the name of a list has its own line, so it is not cut inside a word, such as \"Emp / loye / e\".",
+        "On phones, the closed menu no longer leaves a dark shade along the left edge, short messages appear above Create and Save, and the search box on the Contract page has its full width."
+      ]
+    },
+    {
+      "version": "0.0.28",
+      "date": "2026-12-27",
+      "summary": "The HR, accounting, distribution and warehouse templates do their main job on Cloudflare, and the gallery can start a template with its own records.",
+      "changes": [
+        "**The HR, accounting, distribution and warehouse templates work on Cloudflare.** Steps that change several records together, such as posting an invoice, confirming a pick, merging duplicates or suspending a leaver's account, used to be refused there. They now run, and a step that fails keeps nothing.",
+        "The gallery can start the accounting, distribution and HR templates with their own records: a chart of accounts and tax codes, or sample departments. This used to need `basewright import`, which Cloudflare does not have.",
+        "On Cloudflare, exports set to `execution: background` download straight away. They used to be missing from the list.",
+        "On Cloudflare, balances and stock levels are right in long lists. With about 100 records or more they could show as 0."
+      ]
+    },
+    {
+      "version": "0.0.27",
+      "date": "2026-12-27",
+      "summary": "Charts and dashboards, sign-in from a site you trust, and contract mistakes caught before approval.",
+      "changes": [
+        "**Dashboards**: put up to 20 summaries on one page with shared dates and filters. Each person sees only the tiles whose records they may read, and selecting a bar, slice or point opens the records behind it. The accounting template has an Owner dashboard and the CRM template has a Sales pipeline.",
+        "**Charts**: a view can be a number, bars, a line, a donut or a pivot table (`layout:`). Bars, lines and donuts can also be shown as a table. AI assistants and REST get the same figures.",
+        "Views can compare a period with the one before or with last year, group by week, quarter, year or a field of a linked record, and work out averages, ratios and percentages.",
+        "Summaries read up to 1,000,000 records. The limit was 20,000.",
+        "You can open the records behind a summary in apps that use a fixed currency. It used to fail.",
+        "**Field limits bind staff roles too**: a `fields:` list on an access rule now applies to every role, not only outside users, in lists, search, exports, files, documents, history and AI tools. Check before upgrading: an app that already has `fields:` on a staff rule shows those people less than before.",
+        "Summaries now hide the formula for any total you cannot see, so it cannot reveal a private field name.",
+        "The Approvals list no longer leaves out a request when a record rule needs the comment or file you give with your decision.",
+        "The Approvals list no longer offers a decision that its rule would refuse, such as sending back a request that waits for someone else. If the rule uses details you can't see, the request is listed and says so.",
+        "Admins can check how many records and files an app holds. The person running the app can limit new records and uploads. At the limit, people can still open, edit, delete and export existing records.",
+        "You can let people sign in through a site you already trust. Each sign-in link works once, in the browser that asked for it. The guide is docs/sign-in-links.md.",
+        "Suspending or removing someone, or ending their access from a trusted site, also cancels upload links they have not used yet.",
+        "The person who runs the server can choose how often open screens check for changes when the live stream is unavailable.",
+        "Open lists and the overview reuse recent counts. Large lists can refresh without counting every record again.",
+        "Lists sorted by last change open faster on large types.",
+        "`basewright validate` and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.",
+        "On Cloudflare, an app's webhooks now reach their address. They used to stay on `sending`, and those still waiting go out after the update. Admins there now also get a notification when an automation fails.",
+        "The warehouse template shows the last movement again. It used to be blank every time.",
+        "Before an upgrade, the Cloudflare Worker saves an exact database recovery point when available. You can use it for 30 days.",
+        "Set `BASEWRIGHT_LOCATION_HINT` before the first request to suggest where Cloudflare creates a new workspace database.",
+        "Basewright never logs a setup code you supply through `BASEWRIGHT_SETUP_CODE`.",
+        "`fill_from` gains `share`: name the links whose values may be used in wording shown to people who cannot open the linked record.",
+        "Contract tests gain a `read` check for what a role can see on a record.",
+        "**Open PDF** button on a record opens its document in one click: the draft if it was never issued or is being revised, otherwise the newest issued version.",
+        "An AI staff member's email now has two settings: **Reads from**, the mailbox it can see, and **Sends as**, an address the mail connector can really send from. Existing AI staff keep their current address for sending. Access rules can use `user.send_from`.",
+        "The AI staff page fits phones: the chat runs edge to edge, the message box stays in view, and the menu stays on screen."
+      ]
+    },
     {
       "version": "0.0.26",
       "date": "2026-12-24",
@@ -49,6 +127,7 @@
     {
       "version": "0.0.23",
       "date": "2026-12-21",
+      "published_in": "0.0.24",
       "summary": "A new website and wiki template shows Basewright as a headless CMS behind a Next.js site, with record history, slugs, public images, signed webhooks and AI-assisted editing in the MCP app.",
       "changes": [
         "**Website template**: `basewright init --template cms` starts a company website and wiki with articles, pages, sections, authors, redirects and a review-and-publish flow. `examples/cms-site` is a Next.js site that reads it.",
@@ -62,6 +141,7 @@
     {
       "version": "0.0.22",
       "date": "2026-12-21",
+      "published_in": "0.0.24",
       "summary": "You can declare rules about who may see or change records that no contract change is allowed to break, and see what each role gains or loses before you approve a change.",
       "changes": [
         "Declare rules about who can see or change records, and review what each role gains or loses before approving a change."

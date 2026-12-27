@@ -259,6 +259,8 @@ fn related_contract_checks() {
     let labels = CONTRACT.replace("      backer: {type: ref, entity: Customer, read: [boss]}\n", "      backer: {type: ref, entity: Customer, read: [boss]}\n      labels: {type: ref, entity: Customer}\n");
     assert!(changes::parse_and_check(&labels).is_ok());
     let by_labels = labels.replace("      backed: {entity: Deal, via: backer}\n", "      backed: {entity: Deal, via: labels}\n");
+    let by_quick = by_labels.replace("labels", "quick_total");
+    assert!(refused(&by_quick).contains("a link named `quick_total` cannot be listed by"));
     assert!(refused(&by_labels).contains("Customer.related.backed.via: a link named `labels` cannot be listed by"), "{}", refused(&by_labels));
 }
 
@@ -594,6 +596,12 @@ fn seek_agrees(db: basewright_core::db::Db, c: Value, both_paths: bool) {
     }
     let paths = listing::path_counts();
     assert!(paths[0] > 0 && (paths[1] > 0 || !both_paths) && paths[2] == 0, "the SQL and the narrowed path ran, never the fallback: {paths:?}");
+    for uncounted in [true, false] {
+        let seek = listing::Seek { uncounted, ..Default::default() };
+        let normal = listing::list_with(&db, &c, &root(), "Mail", mail, "sort=-at&limit=1", Some(&seek)).unwrap();
+        let quick = listing::list_with(&db, &c, &root(), "Mail", mail, "sort=-at&limit=1&quick_total=1", Some(&seek)).unwrap();
+        assert_eq!(quick, normal);
+    }
     // keyset needs a readable sort, no offset, and a value that fits the field
     let seek = listing::Seek { after: Some((json!(5), "x".into())), ..Default::default() };
     assert_eq!(listing::list_with(&db, &c, &root(), "Mail", mail, "sort=-at", Some(&seek)).unwrap_err().0, 400);

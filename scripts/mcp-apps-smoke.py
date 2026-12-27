@@ -7,6 +7,7 @@ prefix and BASEWRIGHT_SCREENSHOTS for optional local chat preview captures.
 """
 
 from basewright_env import basewright_env, clean_engine_environment
+import importlib.util
 import json
 import os
 import secrets
@@ -95,7 +96,7 @@ def patch(api, entity, record, **data):
 
 
 @contextmanager
-def workspace(browser, template, contract=None):
+def workspace(browser, template, contract=None, seed=None):
     with tempfile.TemporaryDirectory() as wd, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -122,7 +123,10 @@ def workspace(browser, template, contract=None):
                     time.sleep(0.1)
             url = f"http://127.0.0.1:{port}"
             ctx = browser.new_context(base_url=url, viewport={"width": 800, "height": 780})
-            post(ctx.request, "auth/setup", {"name": "admin", "password": PASSWORD})
+            if seed:
+                seed(ctx.request, PASSWORD)
+            else:
+                post(ctx.request, "auth/setup", {"name": "admin", "password": PASSWORD})
             yield ctx, url
             ctx.close()
         finally:
@@ -494,6 +498,56 @@ def crm(ctx, bundle):
     print("CRM passed: sandbox, paging, filter, details, confirmed edit, summary, safe text, read-only host")
 
 
+def dashboard(ctx, bundle):
+    ui = Preview(ctx, bundle)
+    prompt = "Show the owner dashboard."
+    args = {"name": boards.BOARD}
+    data = ui.show(prompt, "run_view", args)
+    f = ui.frame
+    chart = f.locator("#answer .dashboard-grid .chart-ring svg").first
+    expect(chart).to_be_visible()
+    expect(f.locator("#answer .dashboard-grid > *")).to_have_count(len(data["tiles"]))
+    expect(f.locator("#answer .dashboard-grid > *").first.locator(":has(> .chart-number) ~ .chart-note")).to_have_count(1)
+    expect(f.locator("#answer .scroller")).to_have_count(0)
+    expect(f.locator("#answer .count")).to_have_count(0)
+    expect(f.locator("#answer .dashboard-grid .ask-report")).to_have_count(0)
+    ui.capture("dashboard-card")
+
+    f.locator("#answer .chart-ring path[data-mark]").first.press("Enter")
+    expect(f.locator("#answer h1")).to_have_text("Matching records")
+    expect(f.locator("#answer .row").first).to_be_visible()
+    ui.click("Back")
+    expect(chart).to_be_visible()
+    ui.click("Ask AI")
+    dialog = f.locator("#ai-request")
+    expect(dialog).to_be_visible()
+    expect(dialog).to_contain_text(data["label"])
+    shared = dialog.locator(".ai-data").input_value()
+    spending = next(t for t in data["tiles"] if t["view"] == "spending")
+    assert data["tiles"][0]["label"] in shared and spending["label"] in shared, shared
+    selection = ui.app_tool("get_selection")
+    assert selection["page"] == "dashboard" and selection["view"] == boards.BOARD, selection
+    ui.click("Cancel")
+
+    ui.show(prompt, "run_view", args, interactive=False)
+    expect(ui.frame.locator("#answer .scroller")).to_be_visible()
+    expect(ui.frame.locator("#answer .view-chart")).to_have_count(0)
+    for width, height in [(1350, 970), (390, 900)]:
+        ui.page.set_viewport_size({"width": width, "height": height})
+        ui.show(prompt, "open_workspace", {"page": "dashboard", "view": boards.BOARD})
+        f = ui.frame
+        expect(f.locator("#main .dashboard-grid .chart-ring svg").first).to_be_visible()
+        for tile in f.locator("#main .dashboard-grid > *").all():
+            expect(tile.locator(".ask-report")).to_have_count(1)
+            expect(tile.locator(".card-header .ask-report")).to_have_count(1)
+        for selector in ["html", "body", "#main"]:
+            assert f.locator(selector).evaluate("e=>e.scrollWidth<=e.clientWidth"), (width, selector)
+        ui.capture(f"dashboard-workspace-{width}")
+    ui.page.set_viewport_size({"width": 800, "height": 780})
+    assert not ui.errors, ui.errors
+    print("Dashboard passed: card, drill-down, Ask AI, read-only list and responsive workspace")
+
+
 def hr(browser, ctx, url, bundle):
     admin = ctx.request
     department = post(admin, "records/Department", {"name": "Operations"})
@@ -738,6 +792,11 @@ with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
     with workspace(browser, "crm") as (ctx, url):
         crm(ctx, bundle)
+    spec = importlib.util.spec_from_file_location("dashboards_smoke", Path(__file__).with_name("dashboards-smoke.py"))
+    boards = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(boards)
+    with workspace(browser, "accounting", boards.smoke_contract(), seed=boards.seed) as (ctx, url):
+        dashboard(ctx, bundle)
     with workspace(browser, "hr") as (ctx, url):
         hr(browser, ctx, url, bundle)
     with workspace(browser, "distribution") as (ctx, url):

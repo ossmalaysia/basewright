@@ -461,3 +461,55 @@ fn a_merge_line_raises_the_series_of_a_number_it_sets() {
     assert!(r.sequences.iter().any(|(_, _, s, n)| s == "ACME-2026-Q{seq}" && *n == 12), "{:?}", r.sequences);
     assert_eq!(w.count("SELECT last FROM _sequences WHERE series = 'ACME-2026-Q{seq}'"), 12);
 }
+
+#[test]
+fn import_limits_undo_the_rows_counters_and_stored_files() {
+    let w = workspace();
+    write_sources(&w);
+    let db = &w.app.db;
+    crate::limits_tests::set(db, 6);
+    for dry_run in [true, false] {
+        let errors = w
+            .import(
+                &sample(),
+                Options {
+                    dry_run,
+                    ..Default::default()
+                },
+            )
+            .err()
+            .unwrap();
+        assert!(errors.join(" ").contains("6 records"));
+        assert_eq!(crate::limits_tests::n(db), 0);
+        assert_eq!(w.stored_files(), 0);
+        assert_eq!(w.count("SELECT COUNT(*) FROM _files"), 0);
+    }
+    basewright_core::limits::configure(
+        db,
+        true,
+        |k| (k == "BASEWRIGHT_MAX_FILES_MB").then(|| "0".into()),
+        |_| panic!(),
+    )
+    .unwrap();
+    assert!(w.import(&sample(), Options::default()).is_err());
+    assert_eq!(w.stored_files(), 0);
+    crate::limits_tests::set(db, 7);
+    w.import(
+        &sample(),
+        Options {
+            dry_run: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(crate::limits_tests::n(db), 0);
+    w.import(&sample(), Options::default()).unwrap();
+    assert_eq!(crate::limits_tests::n(db), 7);
+    assert_eq!(w.stored_files(), 3);
+    // Export is still available after the ceiling is lowered.
+    crate::limits_tests::set(db, 0);
+    let out = w.dir.join("at-limit");
+    let report = crate::export_cli::run(&w.app, None, &out).unwrap();
+    assert_eq!(report["records"], 7);
+    assert!(out.join("records.jsonl").is_file());
+}

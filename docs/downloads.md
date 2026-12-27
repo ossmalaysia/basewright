@@ -17,8 +17,10 @@ and Cloudflare Workers cannot use the queue. Check `background_exports` in
 - `execution: auto` queues work above 500 readable source records after
   exact filters and before `where`. It runs immediately when the queue
   feature is unavailable to the caller.
-- `execution: background` requires the queue. An ineligible request receives
-  HTTP 409 with `background_unavailable`.
+- `execution: background` uses the queue. On a server that has one, a caller
+  who cannot use it receives HTTP 409 with `background_unavailable`. A host
+  with no queue (`export_queue: false` in `GET /api/v1/meta`, as on Cloudflare
+  Workers) returns the file in the response instead.
 
 The native server polls every second when idle and drains pending jobs
 on a dedicated database connection. Private in-memory SQLite runs inline.

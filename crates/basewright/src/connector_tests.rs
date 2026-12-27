@@ -643,7 +643,7 @@ fn fold_moves_provider_items_and_marks_them_to_be_read_again() {
     std::mem::drop(guard);
 
     let log = handle(&app.db, &app.contract, &root(), "POST", "/api/v1/records/Log", &json!({"item": drop}).to_string()).unwrap().1;
-    assert!(crate::connector_cli::run(&args).unwrap_err().contains("still refer to it"));
+    assert!(crate::connector_cli::run(&args).unwrap_err().contains("1 Log record still refers to it"));
     assert_eq!(record_of(&app, "m-2"), dropped);
     assert!(!connectors::item(&app.db, "Item", "m-2").unwrap().unwrap().alias);
     assert_eq!(connectors::rereading(&app.db, "Item").unwrap(), 0);
@@ -769,4 +769,61 @@ fn an_older_connector_database_gains_reread_and_matching_columns() {
     assert_eq!(connectors::rereading(&db, "Item").unwrap(), 0);
     assert_eq!(connectors::mark_reread(&db, "Item", None).unwrap(), 1);
     assert!(!connectors::is_filed(&db, "Item", "m-1"), "a marked item is read in full");
+}
+
+#[test]
+fn full_items_wait_together_for_an_hour() {
+    let app = app();
+    let example = || {
+        let mut data = first();
+        data["sender"] = json!("contact@example.com");
+        data
+    };
+    let start = 1_800_000_000_000;
+    basewright_core::set_time(Some(start));
+    crate::limits_tests::set(&app.db, 0);
+    let r = connectors::apply(&app, "Item", &[up("one", example()), up("two", example())]).unwrap();
+    assert_eq!(r.failed.len(), 2);
+    assert!(items(&app).is_empty());
+    let retry = || connectors::failed_ids(&app.db, "Item", 20).unwrap();
+    let other = Change::Failed {
+        id: "other".into(),
+        error: "attachment not readable".into(),
+    };
+    connectors::apply(&app, "Item", &[other]).unwrap();
+    basewright_core::set_time(Some(start + 3_599_000));
+    assert_eq!(retry(), ["other"], "only refusals for lack of space wait");
+    connectors::apply(&app, "Item", &[Change::Skip { id: "other".into() }]).unwrap();
+    basewright_core::set_time(Some(start + 3_600_000));
+    assert_eq!(retry().len(), 2);
+    connectors::apply(&app, "Item", &[up("one", example())]).unwrap();
+    assert!(retry().is_empty());
+    crate::limits_tests::set(&app.db, 2);
+    basewright_core::set_time(Some(start + 7_200_000));
+    assert_eq!(retry().len(), 2);
+    connectors::apply(&app, "Item", &[up("one", example())]).unwrap();
+    assert_eq!(retry(), vec!["two".to_string()]);
+
+    // Skip keeps a filed item but clears its error. Its old marker must
+    // no longer hold back the other item that was due for a retry.
+    basewright_core::limits::configure(
+        &app.db,
+        true,
+        |key| (key == "BASEWRIGHT_MAX_FILES_MB").then(|| "0".into()),
+        |_| panic!(),
+    )
+    .unwrap();
+    let mut changed = example();
+    changed["files"] = json!([{"name":"note.txt","mime":"text/plain","data":basewright_core::assets::base64(b"note")}]);
+    let r = connectors::apply(&app, "Item", &[up("one", changed)]).unwrap();
+    assert_eq!(r.failed.len(), 1);
+    assert!(retry().is_empty());
+    connectors::apply(&app, "Item", &[Change::Skip { id: "one".into() }]).unwrap();
+    let kept = connectors::item(&app.db, "Item", "one").unwrap().unwrap();
+    assert!(kept.record_id.is_some() && kept.error.is_none());
+    assert_eq!(retry(), ["two"]);
+    connectors::apply(&app, "Item", &[up("two", example())]).unwrap();
+    assert_eq!(items(&app).len(), 2);
+    assert!(retry().is_empty());
+    basewright_core::set_time(None);
 }

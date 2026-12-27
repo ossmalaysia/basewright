@@ -53,6 +53,12 @@ fn compare(db: Db, c: Value, seed: u64, normal: usize, queries: usize) {
         let q = q.join("&");
         for a in [root(), who("a", &["boss"]), who("a", &["own"]), who("a", &["linked"]), who("a", &["either"]), who("a", &["wide"]), who("a", &["folded"]), who("a", &["dated"])] {
             assert_eq!(listing::list(&db, &c, &a, "Deal", e, &q), listing::reference(&db, &c, &a, "Deal", e, &q), "seed={seed}, query={q}, actor={}", a.name);
+            let mut counted = listing::reference(&db, &c, &a, "Deal", e, &q);
+            let quick = listing::list(&db, &c, &a, "Deal", e, &format!("{q}&quick_total=1"));
+            if let (Ok(expected), Ok(actual)) = (&mut counted, &quick) {
+                if actual.get("total").is_none() { expected.as_object_mut().unwrap().remove("total"); }
+            }
+            assert_eq!(quick, counted, "seed={seed}, query={q}, person={}", a.name);
         }
     }
 }
@@ -131,6 +137,14 @@ fn compare_clean(db: Db, mut c: Value, seed: u64) {
         q.push_str(r.pick(&["&amount.from=3&amount.to=15", "&stage.in=Won,Lost", "&account.in=a1,a3", "&due.from=2026-01-10&due.to=2026-01-20", "&at.from=2026-11-29&at.to=2026-11-29"]));
         for a in [root(),who("chief",&["boss"]),who("a",&["own"]),who("b",&["deep"]),who("b",&["wide"])] {
             assert_eq!(listing::list(&db,&c,&a,"Plain",&c["entities"]["Plain"],&q),listing::reference(&db,&c,&a,"Plain",&c["entities"]["Plain"],&q),"seed={seed}, query={q}, actor={:?}",a.roles);
+            let query = format!("{q}&labels=1&quick_total=yes");
+            let quick = listing::list(&db, &c, &a, "Plain", &c["entities"]["Plain"], &query).unwrap();
+            let mut counted = listing::reference(&db, &c, &a, "Plain", &c["entities"]["Plain"], &query).unwrap();
+            if quick.get("total").is_none() {
+                assert!(quick.get("next_offset").is_some());
+                counted.as_object_mut().unwrap().remove("total");
+            }
+            assert_eq!(quick, counted, "seed={seed}, query={query}, actor={:?}", a.roles);
         }
     }
     assert_eq!(listing::disagreement_fallbacks(), 0, "translation disagreement, seed={seed}");

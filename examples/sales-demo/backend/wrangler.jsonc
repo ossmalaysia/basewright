@@ -1,0 +1,17 @@
+{
+  "name": "basewright-demo",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "demo-app.basewright.app", "custom_domain": true }],
+  "vars": {
+    "BASEWRIGHT_PUBLIC_URL": "https://demo-app.basewright.app"
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "WORKSPACE", "class_name": "Workspace" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Workspace"] }]
+
+  // No R2 bucket. The pages use no files and a public demo should not keep visitors' files.
+}

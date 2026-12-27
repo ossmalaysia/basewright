@@ -11,8 +11,8 @@
 //! in `_sequences` and is raised inside the write's transaction, after every
 //! rule has passed: a refused write uses no number, and because writes run one
 //! at a time two saves never get the same one. Once given, a number is fixed.
-//! Where a write cannot be undone (Cloudflare Worker), the checks that can
-//! refuse it run before the number is taken, and so does a dry render of the
+//! For a database where a write cannot be undone, the checks that can refuse
+//! it run before the number is taken, and so does a dry render of the
 //! documents the move keeps (see documents.rs, "Numbers").
 use crate::auth::Actor;
 use crate::db::Db as Connection;

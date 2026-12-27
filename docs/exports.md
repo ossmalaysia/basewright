@@ -50,14 +50,14 @@ Use a lowercase name matching `[a-z][a-z0-9_]*` up to 100 characters. Each defin
 - `title` defaults to the export name. `filename` defaults to that name and the format extension, with `.txt` for fixed width. Use at most 128 ASCII letters, digits, hyphens, underscores and dots. Start with a letter or digit and include the correct extension.
 - `roles` optionally restricts access to members of any named role, including inherited roles. Without it, anyone with sufficient read access can use the export. The usual all-data administrator privilege applies.
 - `where` is a boolean expression over the source record's own scalar fields. It runs after exact filters. A failed or non-boolean evaluation stops the export.
-- `filters` lists optional exact-match fields. Use scalar fields on the source. The reserved list controls `fields`, `limit`, `offset`, `sort`, `q` and `labels` are unavailable as filters. Omit a filter to include every otherwise visible record. An empty string is an explicit value.
+- `filters` lists optional exact-match fields. Use scalar fields on the source. The reserved list controls `fields`, `limit`, `offset`, `sort`, `q`, `labels` and `quick_total` are unavailable as filters. Omit a filter to include every otherwise visible record. An empty string is an explicit value.
 - `sort` names a source field, with an optional leading minus for descending order. The default is `id`.
 
 ## Delivery settings
 
 | Field | Default | Effect |
 |---|---|---|
-| `execution` | `auto` | `immediate` returns the file with the request. `background` requests a queued job. `auto` selects a background job when more than 500 source records are readable after exact filters, before applying `where`. |
+| `execution` | `auto` | `immediate` returns the file with the request. `background` requests a queued job, or returns the file with the request on a host with no queue (Cloudflare Workers). `auto` selects a background job when more than 500 source records are readable after exact filters, before applying `where`. |
 | `placement` | `[entity_list, downloads]` | List one or both locations, without duplicates. Placement controls discovery. Access still depends on the caller's role and record permissions. |
 | `retention` | `7d` | Keep a generated background file for the specified duration. Enter a whole number of hours or days, from `1h` through `720h` or `1d` through `30d`. |
 | `notify` | `true` | Request a notification about the background export. Set this to `false` to opt out. |

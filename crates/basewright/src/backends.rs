@@ -160,9 +160,9 @@ fn open_target(target: &str, read_only: bool) -> Result<Db, DbErr> {
 
 struct Sqlite(rusqlite::Connection);
 
-/// SQLite that, like the Cloudflare Worker's database, cannot undo a write:
-/// each statement stands as soon as it runs. For tests of what a refused
-/// write leaves behind there.
+/// SQLite that cannot undo a write: each statement stands as soon as it runs.
+/// No host shipped has such a database; for tests of what a refused write
+/// leaves behind on one.
 #[cfg(test)]
 pub fn open_without_transactions(target: &str) -> Result<Db, DbErr> {
     struct NoTx(Sqlite);
@@ -184,7 +184,54 @@ pub fn open_without_transactions(target: &str) -> Result<Db, DbErr> {
     Ok(Db::new(Box::new(NoTx(Sqlite(c)))))
 }
 
+/// SQLite as the Cloudflare Worker has it: a transaction only as one call
+/// around the work, none as SQL, and no work outside a request.
+#[cfg(test)]
+pub fn open_like_worker(target: &str) -> Result<Db, DbErr> {
+    struct Scoped(Sqlite);
+    impl Scoped {
+        fn check(&self, sql: &str) -> Result<(), DbErr> {
+            let words = ["BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"];
+            let refused = sql.split(';').filter_map(|s| s.split_whitespace().next()).find(|w| words.iter().any(|x| w.eq_ignore_ascii_case(x)));
+            refused.map_or(Ok(()), |w| fail(format!("a Durable Object refuses {w} as SQL")))
+        }
+    }
+    impl Backend for Scoped {
+        fn dialect(&self) -> Dialect {
+            self.0.dialect()
+        }
+        fn size(&self) -> Option<i64> {
+            self.0.size()
+        }
+        fn execute(&self, sql: &str, params: &[Param]) -> Result<usize, DbErr> {
+            self.check(sql)?;
+            self.0.execute(sql, params)
+        }
+        fn execute_batch(&self, sql: &str) -> Result<(), DbErr> {
+            self.check(sql)?;
+            self.0.execute_batch(sql)
+        }
+        fn query(&self, sql: &str, params: &[Param]) -> Result<Vec<Row>, DbErr> {
+            self.check(sql)?;
+            self.0.query(sql, params)
+        }
+        fn transactional(&self) -> bool {
+            true
+        }
+        fn scoped(&self, work: &mut dyn FnMut() -> bool) -> Option<Result<(), DbErr>> {
+            Some(self.0.begin().and_then(|()| if work() { self.0.commit() } else { self.0.rollback() }))
+        }
+    }
+    let c = rusqlite::Connection::open(target).or_else(fail)?;
+    Ok(Db::new(Box::new(Scoped(Sqlite(c)))))
+}
+
 impl Backend for Sqlite {
+    fn size(&self) -> Option<i64> {
+        let pages: i64 = self.0.query_row("PRAGMA page_count", [], |r| r.get(0)).ok()?;
+        let bytes: i64 = self.0.query_row("PRAGMA page_size", [], |r| r.get(0)).ok()?;
+        pages.checked_mul(bytes)
+    }
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
     }
@@ -229,6 +276,9 @@ impl Backend for Sqlite {
         self.0.execute_batch("ROLLBACK").or_else(fail)
     }
     fn transactional(&self) -> bool {
+        true
+    }
+    fn background(&self) -> bool {
         true
     }
     /// A consistent copy of the database file while it is in use.
@@ -297,6 +347,9 @@ impl postgres::types::ToSql for AnyNull {
 }
 
 impl Backend for Postgres {
+    fn size(&self) -> Option<i64> {
+        self.with(|c| c.query_one("SELECT pg_database_size(current_database())", &[])).ok()?.try_get(0).ok()
+    }
     fn dialect(&self) -> Dialect {
         Dialect::Postgres
     }
@@ -307,6 +360,12 @@ impl Backend for Postgres {
     }
     fn execute_batch(&self, sql: &str) -> Result<(), DbErr> {
         self.with(|c| c.batch_execute(&to_postgres(sql)))
+    }
+    fn rollback_scan(&self) -> Result<(), DbErr> {
+        // The failed read was isolated by a savepoint in this snapshot.
+        self.execute_batch("ROLLBACK TO SAVEPOINT view_scan")?;
+        self.tx_failed.set(false);
+        Ok(())
     }
     fn begin_read(&self) -> Result<(), DbErr> {
         self.with(|c| c.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY"))?;
@@ -334,6 +393,9 @@ impl Backend for Postgres {
         self.with(|c| c.batch_execute("ROLLBACK"))
     }
     fn transactional(&self) -> bool {
+        true
+    }
+    fn background(&self) -> bool {
         true
     }
     fn query(&self, sql: &str, params: &[Param]) -> Result<Vec<Row>, DbErr> {

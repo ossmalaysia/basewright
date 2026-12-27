@@ -74,9 +74,13 @@ Basewright reads `BASEWRIGHT_*` environment variables first and uses the corresp
 
    ![Create the admin account](docs/images/01-create-admin.png)
 
-4. **Pick a starting point**: CRM, [Distribution ERP](templates/distribution/README.md), [Human Resources](templates/hr/README.md), Accounting, Warehouse or an empty workspace.
+4. **Build your app.** Connect Claude or ChatGPT and answer its questions. It
+   sends you a first version, and nothing goes live until you've checked it.
+   The page leads you [step by step](docs/first-app.md).
 
-   ![Template gallery](docs/images/02-template-gallery.png)
+   Or start from a ready-made app: CRM, [Distribution ERP](templates/distribution/README.md), [Human Resources](templates/hr/README.md), Accounting, Company website, Warehouse or an empty one.
+
+   ![Build your app, step by step](docs/images/02-build-your-app.png)
 
 5. **Use it.** Add companies and deals. The rules are enforced for everyone,
    on every screen and for every AI client. Press **Explain** on a record to
@@ -164,6 +168,9 @@ its sign-in page; the person signs in with their own account and chooses what
 the client may do. Every action is recorded under that person's name. The
 **Connect** page inside Basewright shows the exact steps for your server.
 
+An app with nothing in it leads you through connecting and
+[building the first version](docs/first-app.md) with Claude or ChatGPT.
+
 Clients that support [MCP Apps](docs/mcp-apps.md) can show quick answers
 and open a workspace inside the conversation. Use Basewright's shared forms
 to create records and handle approvals, review changes in a grid, browse a
@@ -245,7 +252,7 @@ CRM is [`templates/crm/contract.yaml`](templates/crm/contract.yaml).
 - Declare [named file exports](docs/exports.md) with columns, filters and optional roles. Choose **Export** on a list or browse **Downloads → Available exports**. Native servers can [prepare files in the background](docs/downloads.md), send a private in-app notice and run scheduled exports. The server applies access checks and records the output digest.
 - Use [working days, threshold tables and integer ratios](docs/spec.md#5-expression-language) to calculate quantities from configurable schedules or date ranges. An entity's `no_overlap` rules can prevent conflicting reservations in each group.
 - Calendar views and [approval inboxes](docs/approvals.md) can continue to the next page. [Scheduled automations](docs/design-automations.md) support a day of the month or the last day.
-- On transactional servers an authorized transition can [suspend a linked account](docs/account-suspension.md). An administrator can reactivate it in **Settings → People**.
+- An authorized transition can [suspend a linked account](docs/account-suspension.md). An administrator can reactivate it in **Settings → People**.
 
 ### Attachments
 
@@ -271,6 +278,10 @@ use a `files/` folder next to the database; the Cloudflare Worker uses an R2
 bucket bound as `FILES` ([how](docs/deploy-cloudflare-worker.md#attachments)),
 and answers 501 without one. Uploads are limited to 10 MB unless you set
 `BASEWRIGHT_MAX_UPLOAD_MB`.
+
+Set `BASEWRIGHT_MAX_RECORDS`, `BASEWRIGHT_MAX_FILES_MB` and `BASEWRIGHT_LIMIT_MESSAGE` to [limit additions](docs/limits.md).
+
+The person who runs the server can set `BASEWRIGHT_LIVE_POLL_SECONDS` to a whole number from 3 to 60. This sets how often open screens check for updates when the stream is unavailable.
 
 ### Documents and assets
 
@@ -376,6 +387,7 @@ roles, a manager, jobs and a memory, running on a model API, Claude Code or Code
 
 Basewright listens only on the local machine by default.
 
+- [Sign-in links from a trusted site](docs/sign-in-links.md) let people open an app after signing in there.
 - **In the cloud:** choose the database (the built-in SQLite file, or
   PostgreSQL such as Supabase or Render) and where the program runs. See
   [docs/deploy-cloud.md](docs/deploy-cloud.md).
@@ -409,8 +421,7 @@ What we may build next is in the [roadmap](docs/roadmap.md).
 - Single sign-on, email password reset, two-factor sign-in.
 - Clean-up of files no longer attached to a record (they are kept).
 - A parent's rules are re-checked when one of its lines changes only when the
-  line's link says `part_of: true`; saving several records in one step
-  (`POST /api/v1/batch`) is not available on the Cloudflare Worker.
+  line's link says `part_of: true`.
 - Emailing documents, and making many at once. A free HTML template has no
   PDF from the server (the browser saves it as PDF); layouts do. PDFs do not
   shape scripts that join letters (Tamil, Arabic).

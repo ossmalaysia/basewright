@@ -5,7 +5,7 @@ use basewright_core::db::Db;
 use basewright_core::{changes, handle, numbering};
 use serde_json::{json, Value};
 
-const CONTRACT: &str = r#"
+pub(crate) const CONTRACT: &str = r#"
 app: { name: billing, timezone: "+08:00" }
 entities:
   Quotation:

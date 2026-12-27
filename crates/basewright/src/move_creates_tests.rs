@@ -107,6 +107,10 @@ impl Stock {
         let (db, c) = test_support::open(src);
         Stock { db, c }
     }
+    fn like_worker() -> Self {
+        let (db, c) = test_support::open_like_worker(CONTRACT);
+        Stock { db, c }
+    }
     fn send(&self, a: &Actor, method: &str, path: &str, body: Value) -> Result<Value, Refusal> {
         handle(&self.db, &self.c, a, method, &format!("/api/v1/{}", path), &body.to_string()).map(|(_, r)| r).map_err(|e| (e.0, e.1.to_string(), e.2))
     }
@@ -145,9 +149,20 @@ impl Stock {
     }
 }
 
+/// The three tests below, where a transaction is one call around the work.
+#[test]
+fn a_host_like_the_worker_keeps_or_undoes_the_whole_move() {
+    pick_posts_its_movement(Stock::like_worker());
+    refused_movement(Stock::like_worker());
+    move_in_a_batch(Stock::like_worker());
+}
+
 #[test]
 fn a_pick_confirmed_by_one_save_posts_its_movement() {
-    let s = Stock::new(CONTRACT);
+    pick_posts_its_movement(Stock::new(CONTRACT));
+}
+
+fn pick_posts_its_movement(s: Stock) {
     let pak = who("pak", &["picker"]);
     let b = s.bin("A-01", 10);
     // the pick reserves all ten; the movement only passes once the pick no longer does
@@ -165,7 +180,10 @@ fn a_pick_confirmed_by_one_save_posts_its_movement() {
 
 #[test]
 fn a_refused_movement_refuses_the_move() {
-    let s = Stock::new(CONTRACT);
+    refused_movement(Stock::new(CONTRACT));
+}
+
+fn refused_movement(s: Stock) {
     let b = s.bin("A-01", 5);
     // a pick for more than the bin holds (a pick is not a part of its bin, so making it passes)
     let p = s.make("Pick", json!({"bin": b, "qty": 8}));
@@ -174,6 +192,9 @@ fn a_refused_movement_refuses_the_move() {
     assert!(e.2.contains("the move confirm could not make its Movement") && e.2.contains("Not enough stock in this bin"), "{}", e.2);
     assert_eq!(s.movements().len(), 1, "nothing kept");
     assert_eq!(s.status("Pick", &p), "OPEN", "the move is not kept either");
+    // nor is the number the refused movement took
+    s.make("Movement", json!({"bin": b, "qty": 3, "kind": "IN"}));
+    assert_eq!(s.movements()[1]["number"], "MV-002");
 }
 
 #[test]
@@ -211,7 +232,10 @@ fn a_move_never_copies_a_value_its_maker_cannot_read() {
 
 #[test]
 fn a_move_that_makes_records_works_inside_a_batch() {
-    let s = Stock::new(CONTRACT);
+    move_in_a_batch(Stock::new(CONTRACT));
+}
+
+fn move_in_a_batch(s: Stock) {
     let b = s.bin("A-01", 6);
     let (status, r) = s.pick_in_a_batch(&b, 4.0).unwrap();
     assert_eq!(status, 200, "{}", r);
@@ -369,4 +393,30 @@ fn many_moves_that_make_records_are_checked_quickly() {
     let started = std::time::Instant::now();
     changes::parse_and_check(&src).unwrap_or_else(|e| panic!("{:?}", e));
     assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+}
+
+#[test]
+fn a_full_app_undoes_the_move_and_reports_the_patch() {
+    let s = Stock::new(CONTRACT);
+    let b = s.bin("A-01", 6);
+    crate::limits_tests::set(&s.db, 3);
+    let (code, r) = s.pick_in_a_batch(&b, 4.0).unwrap();
+    assert_eq!(code, 403, "{r}");
+    assert_eq!(r["error"]["operation"], 1);
+    let p = s.make("Pick", json!({"bin":b,"qty":4}));
+    let picker = who("picker1", &["picker"]);
+    let full = basewright_core::unix_millis() + 3_601_000;
+    let counted = || crate::limits_tests::counted(&s.db, "Movement");
+    assert!(counted() < (full / 1000) as i64 - 3600);
+    for at in [full, full + 10_000] {
+        basewright_core::set_time(Some(at));
+        assert_eq!(s.confirm(&picker, &p, 4.0).unwrap_err().1, "limit_reached");
+        assert_eq!(counted(), (full / 1000) as i64);
+        assert_eq!(s.movements().len(), 1);
+        assert_eq!(crate::limits_tests::n(&s.db), 3);
+    }
+    basewright_core::set_time(None);
+    crate::limits_tests::set(&s.db, 4);
+    s.confirm(&picker, &p, 4.0).unwrap();
+    assert_eq!(s.movements()[1]["number"], "MV-002");
 }

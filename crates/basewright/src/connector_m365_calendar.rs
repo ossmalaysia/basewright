@@ -4,14 +4,14 @@ use basewright_core::{
     calendars::{
         Account, Choice, Destination, Event, Guest, Outcome, Provider, RemoteEvent, ShowAs,
     },
-    path_encode,
+    file_lock::FileLock, path_encode,
 };
 use basewright_expr::time::{civil_from_days, days_from_civil};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
-    fs::{self, File},
+    fs,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant, SystemTime},
@@ -101,7 +101,7 @@ impl MicrosoftCalendar {
         self.dir.join(format!("calendar-account-{id}.token.json"))
     }
 
-    fn credentials_lock(&self, id: &str, nonblocking: bool) -> Result<File> {
+    fn credentials_lock(&self, id: &str, nonblocking: bool) -> Result<FileLock> {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Err(not_done(false));
         }

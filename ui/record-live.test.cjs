@@ -578,3 +578,37 @@ test('the new record keeps its full form and can create with unchanged defaults'
   assert.equal(f.find('.save-bar-summary').hidden, true);
   assert.equal(f.find('.save-bar').querySelector('.btn-primary').textContent, 'Create');
 });
+
+test('a refused new record brings its message into view, beside the field or at the end of the form', async () => {
+  let error = {field: 'name', message: 'Name already in use'};
+  const f = fixture({rec: null, patch: () => { throw Object.assign(new Error(error.message), {err: error}); }});
+  await f.open();
+  const seen = [], watch = el => { el.scrollIntoView = at => seen.push([el, at.block]); return el; };
+  const field = watch(f.find('#f_name').closest('.field')), banner = watch(f.main.querySelector('.banner-danger'));
+  const create = () => f.find('.save-bar').querySelector('.btn-primary').click();
+  await create();
+  assert.deepEqual(seen, [[field, 'nearest']]);
+  assert.match(field.querySelector('.field-error').textContent, /Name already in use/);
+  assert.equal(f.document.activeElement, f.find('#f_name'));
+  // the server names a field without a label as the contract does; the form says it as its own label
+  error = {field: 'name', message: '`name` is required'};
+  await create();
+  assert.match(field.querySelector('.field-error').textContent, /Name is required/);
+  error = {message: 'Choose a different person as line manager'};
+  await create();
+  assert.deepEqual(seen.at(-1), [banner, 'nearest']);
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /Choose a different person/);
+});
+
+test('phones keep the save bar short and errors above it', async () => {
+  const f = fixture();
+  await f.open();
+  f.edit('name', 'Gateway');
+  // the names stay in the text (title, screen readers); phones hide them so the bar is one line
+  assert.equal(f.find('.save-bar-names').textContent, ' · Name');
+  assert.equal(f.find('.save-bar-summary').title, '1 unsaved change · Name');
+  assert.match(section('.save-bar-names{', '}'), /position:absolute;.*clip:rect/);
+  assert.match(section('#main:has(.save-bar:not([hidden])){', '}'), /scroll-padding-bottom:calc\(var\(--save-bar-h\)/);
+  assert.match(section('.page:has(.save-bar:not([hidden])){', '}'), /padding-bottom:calc\(var\(--save-bar-h\)/);
+});

@@ -53,5 +53,17 @@
   "field.Task.done": "已完成",
   "field.Task.due_date": "到期日",
   "field.Task.priority": "优先级",
-  "field.Task.subject": "主题"
+  "field.Task.subject": "主题",
+  "view.open_pipeline": "进行中的商机金额",
+  "view.weighted_pipeline": "进行中的商机加权金额",
+  "view.pipeline_by_stage": "按阶段列出的进行中商机",
+  "view.sales_pipeline": "销售管道",
+  "view.open_pipeline.measure.amount": "金额",
+  "view.open_pipeline.measure.deals": "商机数",
+  "view.weighted_pipeline.measure.weighted_amount": "加权金额",
+  "view.pipeline_by_stage.measure.amount": "金额",
+  "view.pipeline_by_stage.measure.deals": "商机数",
+  "view.sales_pipeline.tile.open_pipeline": "进行中的商机金额",
+  "view.sales_pipeline.tile.weighted_pipeline": "进行中的商机加权金额",
+  "view.sales_pipeline.tile.pipeline_by_stage": "按阶段列出的进行中商机"
 }

@@ -78,6 +78,7 @@ flowchart TB
 | `…core/src/mcp.rs` | MCP JSON-RPC. Each tool maps to a REST route. |
 | `…core/src/parts.rs` | Header and lines: `part_of` links, the parent's locks and rules re-checked when a part changes, and `POST /api/v1/batch` (one transaction, rules checked at the end). |
 | `…core/src/changes.rs` | Change requests: validation, plain-language diff, data-impact dry run, approval, contract versions, rollback. |
+| `…core/src/first_app.rs` | The start of an empty app: the assistant's guide, how far the owner is, and what a waiting first version holds in plain facts ([first-app.md](first-app.md)). |
 | `…core/src/live.rs` | Read-only audit cursors and access-filtered entity invalidation for the JSON live check and native stream. |
 | `…core/src/openapi.rs` | OpenAPI 3.1 generated from the live contract. |
 | `…core/src/assets.rs` | The asset library: named, versioned images (logo, stamp) and fonts uploaded by an admin, bytes in the file store. |
@@ -232,6 +233,11 @@ are kept.
 - **People** sign in with user name and password and get an HttpOnly,
   SameSite=Lax session cookie. Roles map to scopes: Staff = `use`,
   Builder = `build`, Admin = `owner`.
+- **[Sign-in links](sign-in-links.md)** start at `/auth/start` on either host.
+  The trusted site signs the destination and a digest bound to an HttpOnly
+  cookie. After checking the signature, claims and cookie, `/auth/link`
+  records the one-use ID and issues an ordinary session. The first entry
+  requires an owner. End closes access and revokes grants and unused uploads.
 - **First admin.** A new database has no users. The first account created is
   the admin. A request that did not come directly over loopback (for example
   through a tunnel) must also present a setup code the server prints at start
@@ -283,7 +289,7 @@ request. See [the skill](../skills/basewright/SKILL.md).
 | Rust unit tests | Expression parsing and evaluation, engine rules, contract validation |
 | `scripts/smoke.py` | Starts real servers and drives ~115 checks: first admin, sessions, roles, records and rules, MCP, OAuth with PKCE, change approval and rollback, dev mode, `diff`/`propose`, a server claimed from a remote address |
 | `scripts/service-test.sh` | Installs, stops, starts and removes a real OS service; run in CI on Linux, macOS (both chips) and Windows |
-| `scripts/worker-smoke.py` | 56 HTTP-only checks against the Worker running in Cloudflare's local runtime (`wrangler dev`): first admin, rules, MCP, OAuth, roles, totals, change approval, rollback |
+| `scripts/worker-smoke.py` | 96 HTTP checks in CI, including first admin, rules, MCP, OAuth, roles, totals, change approval, rollback, automations and webhook delivery |
 | `scripts/install-test.sh` | Runs the installer and the npm launcher against a local copy of a release, including a tampered download; run in CI on all platforms |
 
 ## How this differs from the specification
@@ -318,11 +324,15 @@ request. See [the skill](../skills/basewright/SKILL.md).
   deep and are null beyond.
 - A parent's rules are re-checked when a child changes only through a
   `part_of` link (`parts.rs`), before the child is stored, against a loader
-  that sees the pending write; so this holds on the Cloudflare Worker too.
-- `POST /api/v1/batch` needs a database that can undo a transaction: the
-  Worker's Durable Object SQLite rejects `BEGIN`/`ROLLBACK` as SQL and the
-  `worker` crate does not expose `transactionSync`, so batches answer
-  `501 batch_not_supported` there.
+  that sees the pending write.
+- Transactions on the Cloudflare Worker go through the Durable Object's
+  `transactionSync`, because its SQLite rejects `BEGIN`, `SAVEPOINT` and
+  `ROLLBACK` as SQL. The backend runs the work itself (`Backend::scoped`) and
+  undoes it when the work fails. So `Backend` has two switches:
+  `transactional` (a failed step is undone; true on every host shipped) and
+  `background` (the host runs work outside a request; false on the Worker, so
+  the download queue, scheduled exports, calendars, connectors, sending and
+  AI staff stay off there).
 - PDFs are drawn for layout documents only (a free HTML template is printed by the browser), with no text shaping (scripts that join letters, such as Tamil or Arabic, show unjoined letters). A font asset is read whole for every PDF that uses it, so a large CJK font makes those renders slower. On the Cloudflare Worker, assets named by the resolved layouts of documents a write may keep are prefetched from R2. Other assets and images a document embeds are read into memory on demand (a request that needed them is run again once they are there), and a kept document whose R2 write fails after the move is left without its file.
 - No structured logging or metrics; Windows service mode has no log file.
 

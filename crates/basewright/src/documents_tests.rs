@@ -42,13 +42,21 @@ pub fn workspace_with(yaml: &str, store: impl FnOnce(&std::path::Path) -> Rc<dyn
     workspace_on(yaml, store, false)
 }
 
-/// `workspace_with`; `no_undo` gives it a database that cannot undo a write,
-/// as on the Cloudflare Worker.
+/// `workspace_with`; `no_undo` gives it a database that cannot undo a write.
 pub fn workspace_on(yaml: &str, store: impl FnOnce(&std::path::Path) -> Rc<dyn basewright_core::files::FileStore>, no_undo: bool) -> T {
+    workspace_in(yaml, store, if no_undo { backends::open_without_transactions } else { backends::open })
+}
+
+/// `workspace_with`, in the database `open` makes.
+pub fn workspace_in(
+    yaml: &str,
+    store: impl FnOnce(&std::path::Path) -> Rc<dyn basewright_core::files::FileStore>,
+    open: fn(&str) -> Result<basewright_core::db::Db, basewright_core::db::DbErr>,
+) -> T {
     let dir = std::env::temp_dir().join(format!("basewright-docs-{}-{}", std::process::id(), basewright_core::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("k.db");
-    let db = if no_undo { backends::open_without_transactions(path.to_str().unwrap()) } else { backends::open(path.to_str().unwrap()) }.unwrap();
+    let db = open(path.to_str().unwrap()).unwrap();
     auth::ensure(&db).unwrap();
     oauth::ensure(&db).unwrap();
     users::ensure(&db).unwrap();
@@ -1068,4 +1076,28 @@ fn documents_when_validation_and_issue_access_are_independent_of_hidden_values()
         assert!(!refused.to_string().contains("private_switch"));
         assert_eq!(t.json(&sales, "GET", &format!("/api/v1/documents/Note/{id}"), Value::Null).1["items"], json!([]));
     }
+}
+
+#[test]
+fn issuing_at_the_file_limit_keeps_and_counts_the_document() {
+    let mut t = workspace(SAMPLE);
+    let admin = t.admin.clone();
+    t.upload_asset(&admin, "logo", png("logo-1"));
+    t.upload_asset(&admin, "stamp", png("stamp-1"));
+    let id = t.quotation();
+    let (status, before) = t.json(&admin, "GET", "/api/v1/usage", Value::Null);
+    assert_eq!(status, 200, "{before}");
+    basewright_core::limits::configure(
+        &t.s.app.db,
+        true,
+        |k| (k == "BASEWRIGHT_MAX_FILES_MB").then(|| "0".into()),
+        |_| panic!(),
+    )
+    .unwrap();
+    let q = format!("/api/v1/records/Quotation/{}", id);
+    let (c, r) = t.json(&admin, "PATCH", &q, json!({"status": "Issued"}));
+    assert_eq!(c, 200, "{}", r);
+    let (_, after) = t.json(&admin, "GET", "/api/v1/usage", Value::Null);
+    assert!(after["files"]["bytes"].as_i64().unwrap() > before["files"]["bytes"].as_i64().unwrap());
+    assert_eq!(after["limits"]["files"]["reached"], true);
 }

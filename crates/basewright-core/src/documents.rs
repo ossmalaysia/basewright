@@ -55,11 +55,11 @@
 //!   contract), and an internal document's is made from the viewer's view.
 //! - **Numbers.** Everything a write could be refused for (who may issue,
 //!   bytes the host is still fetching) is checked before a number is taken
-//!   (`prepare`). Where a failed write cannot be undone (the Cloudflare
-//!   Worker), each document is also rendered first with the number the record
-//!   will most likely get, so one that cannot be made uses no number. Still
-//!   possible there: a template that fails only for the exact number given
-//!   (another record took the likely one), or the database failing mid-write.
+//!   (`prepare`), except what only the finished record can tell: a document
+//!   with a `when`, one made from a record template, and those of a batch. A
+//!   write refused later is undone, its number and documents included. On a
+//!   database that cannot undo, each document is also rendered first with the
+//!   number the record will most likely get.
 //! - **Deleted records.** Their kept documents stay in `_documents` and the
 //!   file store, as the record of what was sent, but no route reaches them
 //!   once the record is gone (404).
@@ -75,9 +75,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod templates;
+pub use crate::set_logger as set_template_logger;
+pub(crate) use crate::log_diagnostic as log_template_diagnostic;
 pub(crate) use templates::{before_write as templates_before_write, check_contract_change, check_pending_write as check_pending_template_write, check_write as check_template_write, lock_writes as lock_template_writes};
-pub(crate) use templates::{case_diagnostics, check_live_templates, log_diagnostic as log_template_diagnostic, scope_write_access as scope_template_write_access, TEMPLATE_ERROR_CODE, WRITE_ERROR};
-pub use templates::{check_restore as check_restored_templates, enabled as has_record_templates, set_logger as set_template_logger, TemplateRef};
+pub(crate) use templates::{case_diagnostics, check_live_templates, scope_write_access as scope_template_write_access, TEMPLATE_ERROR_CODE, WRITE_ERROR};
+pub use templates::{check_restore as check_restored_templates, enabled as has_record_templates, TemplateRef};
 use templates::{combine_write_errors, resolve_definition, Disclosure, Resolved};
 
 pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _documents (id TEXT PRIMARY KEY, entity TEXT NOT NULL, record_id TEXT NOT NULL, doc TEXT NOT NULL, version INTEGER NOT NULL, \
@@ -1193,9 +1195,9 @@ fn issue_record<'a>(db: &Connection, ent: &str, id: &str, due: &[(&String, &Valu
 /// in file fields of the record and its lines), so bytes the host is still
 /// fetching refuse the write with `fetch_needed` while it has written
 /// nothing. `data` is the record as it will be stored, with its `id`. With
-/// `dry_run` each document is also rendered from it, for a host whose failed
-/// write cannot be undone (the Cloudflare Worker): a document that cannot be
-/// made then refuses the move before its number is taken. `data` then holds
+/// `dry_run` each document is also rendered from it, for a database that
+/// cannot undo a failed write: a document that cannot be made then refuses the
+/// move before its number is taken. `data` then holds
 /// the number the record will most likely get (`numbering::preview`).
 #[allow(clippy::too_many_arguments)]
 pub fn prepare(db: &Connection, contract: &Value, ent: &str, edef: &Value, id: &str, mv: Option<&Value>, data: &Map<String, Value>, actor: &Actor, dry_run: bool, pending: Option<&Value>) -> Result<(), ApiErr> {

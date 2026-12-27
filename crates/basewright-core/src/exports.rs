@@ -139,7 +139,7 @@ fn validate(c: &Value, name: &str, v: &Value) -> Result<Definition, String> {
         }
     }
     for f in &d.filters {
-        if !scalar(e, f) || matches!(f.as_str(), "q" | "sort" | "fields" | "labels" | "limit" | "offset") {
+        if !scalar(e, f) || matches!(f.as_str(), "q" | "sort" | "fields" | "labels" | "quick_total" | "limit" | "offset") {
             return Err(format!("filters: {f} must name an own non-file field that isn't a query option"));
         }
     }

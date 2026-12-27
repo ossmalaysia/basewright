@@ -3,7 +3,7 @@
 //! `basewright service install|start|stop|status|uninstall`.
 #[allow(unused_imports)]
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
 
 pub struct Spec {
     pub name: String,
@@ -91,7 +91,7 @@ fn strip_verbatim(p: PathBuf) -> PathBuf {
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(cmd).args(args).output().map_err(|e| format!("cannot run {}: {}", cmd, e))?;
+    let out = basewright_core::env::child(cmd).args(args).output().map_err(|e| format!("cannot run {}: {}", cmd, e))?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     if out.status.success() {
         Ok(text)
@@ -198,7 +198,7 @@ mod os {
         if !unit(name).exists() {
             return Err(format!("no service named `{}` is installed", name));
         }
-        let active = Command::new("systemctl").args(["is-active", &format!("{}.service", name)]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        let active = basewright_core::env::child("systemctl").args(["is-active", &format!("{}.service", name)]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
         Ok(format!("{}: {}  (logs: journalctl -u {})", name, if active == "active" { "running" } else { &active }, name))
     }
 }
@@ -245,7 +245,7 @@ mod os {
         run("launchctl", &["bootstrap", "system", &plist(&s.name).to_string_lossy()]).map(|_| ())
     }
     fn loaded(name: &str) -> bool {
-        Command::new("launchctl").args(["print", &format!("system/{}", label(name))]).output().map(|o| o.status.success()).unwrap_or(false)
+        basewright_core::env::child("launchctl").args(["print", &format!("system/{}", label(name))]).output().map(|o| o.status.success()).unwrap_or(false)
     }
     pub fn uninstall(name: &str) -> Result<(), String> {
         if !plist(name).exists() {
@@ -284,7 +284,7 @@ mod os {
     use super::*;
 
     pub fn exists(name: &str) -> bool {
-        Command::new("sc.exe").args(["query", name]).output().is_ok_and(|o| o.status.success())
+        basewright_core::env::child("sc.exe").args(["query", name]).output().is_ok_and(|o| o.status.success())
     }
 
     pub fn install(s: &Spec) -> Result<(), String> {

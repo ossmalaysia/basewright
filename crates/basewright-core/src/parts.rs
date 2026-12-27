@@ -25,8 +25,7 @@
 //! every read, but its parent's rules are not re-checked when it changes.
 //!
 //! The check runs before the write is stored, against a `Loader` that sees the
-//! pending write, so it holds on every host, including the Cloudflare Worker
-//! where a transaction cannot be rolled back. In a batch (`batch`), a record's
+//! pending write, so it holds even where a transaction cannot be rolled back. In a batch (`batch`), a record's
 //! own invariants are checked at each operation that writes it, as the batch
 //! has the records then; one that held at the record's last write is not
 //! checked again, unless a part of it changed in the batch. Everything else
@@ -240,6 +239,8 @@ struct Freeze {
 
 struct BatchState {
     op: usize,
+    last_create: Option<usize>,
+    added: i64,
     checks: Vec<Deferred>,
     freezes: Vec<Freeze>,
 }
@@ -255,6 +256,16 @@ thread_local! {
 /// invariants, as the batch has the records at this operation.
 pub fn note_own(held: bool) {
     HELD.with(|h| h.set(Some(held)));
+}
+
+/// Called on the actual insert, so the operation may also be a move.
+pub(crate) fn created() {
+    BATCH.with(|s| {
+        if let Some(state) = s.borrow_mut().as_mut() {
+            state.last_create = Some(state.op);
+            state.added += 1;
+        }
+    });
 }
 
 /// Is a batch running, so invariants wait for its end?
@@ -376,7 +387,7 @@ pub fn batch(db: &Connection, contract: &Value, actor: &Actor, body: &str) -> Re
         return Err((413, "batch_too_large", format!("a batch holds at most {} operations; this one has {}", BATCH_MAX, ops.len()), Some("operations".to_string())));
     }
     if !db.transactional() {
-        return Err((501, "batch_not_supported", "this server's database cannot undo a half-finished batch (Cloudflare Worker), so batches are not available here; send the writes one by one".to_string(), None));
+        return Err((501, "batch_not_supported", "this server's database cannot undo a half-finished batch, so batches are not available here; send the writes one by one".to_string(), None));
     }
     if deferring() {
         return Err(bad("a batch cannot run inside another batch".to_string()));
@@ -414,7 +425,23 @@ pub fn batch(db: &Connection, contract: &Value, actor: &Actor, body: &str) -> Re
             names.push(name);
         }
     }
-    BATCH.with(|s| *s.borrow_mut() = Some(BatchState { op: 0, checks: vec![], freezes: vec![] }));
+    // A PATCH can make several rows through a move. Allow for each
+    // declared creation before opening the transaction that may roll back.
+    let mut adding = 0;
+    let mut deleting = 0;
+    for op in ops {
+        match op["method"].as_str() {
+            Some("POST") => adding += 1,
+            Some("DELETE") => deleting += 1,
+            Some("PATCH") => {
+                let ent = op["path"].as_str().unwrap_or("").trim_matches('/').split('/').nth(3).unwrap_or("");
+                adding += crate::limits::possible_creates(contract, ent);
+            }
+            _ => (),
+        }
+    }
+    if adding > deleting { crate::limits::settle(db, contract, adding)?; }
+    BATCH.with(|s| *s.borrow_mut() = Some(BatchState { op: 0, last_create: None, added: 0, checks: vec![], freezes: vec![] }));
     crate::automations::discard_batch();
     let _guard = BatchGuard;
     // files of the documents kept, deleted again if the batch does not commit
@@ -453,6 +480,11 @@ pub fn batch(db: &Connection, contract: &Value, actor: &Actor, body: &str) -> Re
         deferred_checks(db, contract, actor, checks)?;
         let freezes = BATCH.with(|s| s.borrow_mut().as_mut().map(|s| std::mem::take(&mut s.freezes)).unwrap_or_default());
         deferred_freezes(db, contract, actor, freezes, &mut kept)?;
+        // Check net growth and attribute a refusal to the last insert.
+        if let Some((i, added)) = BATCH.with(|s| s.borrow().as_ref().and_then(|s| s.last_create.map(|i| (i,s.added)))) {
+            let net = added - deleting as i64;
+            crate::limits::records(db, contract, net, false).map_err(|e| (i,e))?;
+        }
         // last: the automations the batch fires, from each record as it leaves it
         crate::automations::flush_batch(db, contract).map_err(|e| (ops.len() - 1, e))?;
         Ok(out)
@@ -486,16 +518,22 @@ fn deferred_freezes(db: &Connection, contract: &Value, actor: &Actor, freezes: V
         }
     }
     todo.sort_by_key(|f| f.op);
+    // One that needs bytes the host is still fetching does not stop the others, so
+    // the host learns of every file the batch needs before it runs the batch again.
+    let mut fetch = None;
     for f in todo {
         let Some(edef) = entity(contract, &f.entity) else { continue };
         let Ok(rec) = get_one(db, &f.entity, &f.id) else { continue };
         // its fields, as a single write hands them over (no version or timestamps)
         let fields = edef.get("fields").and_then(|f| f.as_object());
         let data: Map<String, Value> = rec.as_object().into_iter().flatten().filter(|(k, _)| fields.map(|f| f.contains_key(*k)).unwrap_or(false)).map(|(k, v)| (k.clone(), v.clone())).collect();
-        let files = crate::documents::freeze(db, contract, &f.entity, edef, &f.id, Some(&f.mv), &data, actor, None).map_err(|e| (f.op, e))?;
-        kept.extend(files);
+        match crate::documents::freeze(db, contract, &f.entity, edef, &f.id, Some(&f.mv), &data, actor, None) {
+            Ok(files) => kept.extend(files),
+            Err(e) if e.1 == "fetch_needed" => fetch = fetch.or(Some((f.op, e))),
+            Err(e) => return Err((f.op, e)),
+        }
     }
-    Ok(())
+    fetch.map_or(Ok(()), Err)
 }
 
 /// The checks left for the end of a batch, each record once (its latest

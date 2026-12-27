@@ -16,7 +16,7 @@ const PLAIN_KEYS: [&str; 6] = ["title", "entity", "via", "where", "sort", "limit
 /// Words of the list's query string: a field so named cannot be filtered on
 /// by name (`?labels=vip` asks for names), so a section cannot link or
 /// filter by one.
-const LIST_WORDS: [&str; 6] = ["q", "sort", "limit", "offset", "fields", "labels"];
+const LIST_WORDS: [&str; 7] = ["q", "sort", "limit", "offset", "fields", "labels", "quick_total"];
 const TIMELINE_KEYS: [&str; 3] = ["title", "timeline", "limit"];
 const SOURCE_KEYS: [&str; 7] = ["entity", "via", "at", "title", "text", "direction", "where"];
 /// Sources one timeline may merge.

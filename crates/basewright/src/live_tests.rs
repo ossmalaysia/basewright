@@ -83,6 +83,9 @@ fn live_routes_authentication_and_query() {
         let err = json_body(s.handle(&request("GET", &url, &[("Authorization", &key)], Value::Null)), 400);
         assert_eq!(err["error"]["code"], "unknown_filter");
     }
+    assert_eq!(check(&mut s, ("Authorization", &key), None)["stream"], false);
+    let meta = s.handle(&request("GET", "/api/v1/meta", &[("Authorization", &key)], Value::Null));
+    assert_eq!(json_body(meta, 200)["background_jobs"], false);
     let unsupported = s.handle(&request("GET", "/api/v1/live/stream", &[("Authorization", &key)], Value::Null));
     assert_eq!(json_body(unsupported, 501)["error"]["code"], "stream_not_supported");
 }
@@ -110,7 +113,8 @@ fn live_types_and_unread_are_scoped() {
     notify(&s.app.db, "other", "theirs");
     let changed = check(&mut s, limited, Some(&baseline));
     assert_eq!(changed["types"], json!(["Deal"]));
-    assert_eq!(changed.as_object().unwrap().len(), 6);
+    // This in-process server has no event stream, so the answer also includes stream: false.
+    assert_eq!(changed.as_object().unwrap().len(), 7);
     assert_eq!(changed["unread"], 1);
     assert_eq!(json_body(s.handle(&request("GET", "/api/v1/notifications", &[limited], Value::Null)), 200)["unread"], changed["unread"]);
     let ident = json_body(s.handle(&request("GET", "/api/v1/whoami", &[limited], Value::Null)), 200);
@@ -237,6 +241,10 @@ struct SocketServer {
 
 impl SocketServer {
     fn start(dev: bool) -> Self {
+        Self::paced(dev, None)
+    }
+
+    fn paced(dev: bool, seconds: Option<u8>) -> Self {
         let dir = Dir::new("live-socket");
         let app = test_app(&dir);
         let streams = Streams::start(&dir.s("data.db"), Timing { poll: Duration::from_millis(40), heartbeat: Duration::from_millis(180) }).unwrap();
@@ -250,6 +258,7 @@ impl SocketServer {
             let contract = basewright_core::changes::parse_and_check(CONTRACT).unwrap();
             let app = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
             let mut core = http::Server::new(app, "", dev, false);
+            core.poll_seconds = seconds;
             core.trust_proxy = true;
             while !stop_worker.load(Ordering::Relaxed) {
                 if let Some(req) = server.recv_timeout(Duration::from_millis(40)).unwrap() {
@@ -469,7 +478,7 @@ fn live_streams_leave_a_single_worker_free_and_release_slots() {
     for i in 0..200 {
         let mut actor = root();
         actor.owner = Some(format!("person-{i}"));
-        let sub = live::Subscription { actor, credentials: live::Credentials::Dev, since: None };
+        let sub = live::Subscription { actor, credentials: live::Credentials::Dev, since: None, poll_seconds: None };
         match s.streams.admit(sub, Some(socket.try_clone().unwrap())) {
             Ok(slot) => reservations.push(slot),
             Err((429, "too_many_streams", _, _)) => break,
@@ -480,4 +489,17 @@ fn live_streams_leave_a_single_worker_free_and_release_slots() {
     let denied = s.open(&limit_probe);
     assert_eq!(denied.status, 429);
     assert_eq!(denied.body()["error"]["code"], "too_many_streams");
+}
+
+#[test]
+fn live_interval_on_both_routes() {
+    for seconds in [None, Some(15)] {
+        let server = SocketServer::paced(true, seconds);
+        let answer = Wire::open(server.addr, "GET", "/api/v1/live", "1.1", &[]).body();
+        let event = Wire::open(server.addr, "GET", live::STREAM_PATH, "1.1", &[]).next_live();
+        for data in [answer, event] {
+            assert!(data.get("stream").is_none());
+            assert_eq!(data.get("poll_seconds").cloned(), seconds.map(|n| json!(n)));
+        }
+    }
 }

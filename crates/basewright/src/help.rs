@@ -92,12 +92,16 @@ settings (Settings > Remote access on this machine, or `basewright remote-access
 starting, stopping or replacing cloudflared without a restart. With either, those
 settings are not used. See docs/remote-access.md.
 
+Set BASEWRIGHT_MAX_RECORDS, BASEWRIGHT_MAX_FILES_MB and BASEWRIGHT_LIMIT_MESSAGE to limit additions. See docs/limits.md.
+
 The first admin account: create it with  basewright user add --name <you> --role owner
 (no browser needed), or open http://localhost:8080 on this machine.
 Environment instead of flags: BASEWRIGHT_DATA_DIR, BASEWRIGHT_HOST, BASEWRIGHT_PORT or PORT,
 BASEWRIGHT_PUBLIC_URL, BASEWRIGHT_DATABASE_URL, BASEWRIGHT_TRUST_PROXY=1, BASEWRIGHT_TUNNEL,
 BASEWRIGHT_CLOUDFLARED. Also BASEWRIGHT_WORKERS (request threads,
-default one per processor up to 8) and BASEWRIGHT_MAX_UPLOAD_MB (default 10).",
+default one per processor up to 8) and BASEWRIGHT_MAX_UPLOAD_MB (default 10).
+The person who runs the server can set BASEWRIGHT_LIVE_POLL_SECONDS to a whole
+number from 3 to 60. This sets the check interval when the stream is unavailable.",
         "remote-access" => "\
 basewright remote-access status [--json]
 basewright remote-access quick

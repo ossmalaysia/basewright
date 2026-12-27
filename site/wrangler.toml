@@ -14,6 +14,8 @@ routes = [
 [assets]
 directory = "./public"
 binding = "ASSETS"
+# An unknown address answers 404 with public/404.html instead of an empty page.
+not_found_handling = "404-page"
 # Every request reaches the Worker so the legacy hostname redirects even for assets.
 run_worker_first = true
 

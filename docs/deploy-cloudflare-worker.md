@@ -21,6 +21,9 @@ audit). It is still an early release; treat a production deployment as a trial.
 | `basewright dev`, service mode, `basewright backup` | Yes | No. Develop locally with the program, then propose to the Worker |
 | First admin | Free on the server itself; setup code from elsewhere | Always needs the setup code |
 | Attachments | `files/` folder next to the database | R2 bucket bound as `FILES` (optional) |
+| Steps that change several records | Yes | Yes. A step that fails keeps nothing |
+| Background and scheduled downloads | Yes | No. Every export downloads straight away |
+| Email and other connectors, calendars, AI employees | Yes | Not yet |
 | Idle cost | The server keeps running | Scales to zero |
 
 One Durable Object is one workspace: a single, always-consistent instance, the
@@ -50,7 +53,8 @@ You need a Cloudflare account and Node.js.
    (`"code" | npx wrangler ...`): PowerShell adds an invisible byte-order mark.
    Basewright 0.0.2 and later ignore it, earlier versions reject the code.
 
-4. Deploy:
+4. Optionally [suggest a region](#where-the-database-is-created) with
+   `BASEWRIGHT_LOCATION_HINT` in `wrangler.toml`, then deploy:
 
    ```bash
    npx wrangler deploy
@@ -64,14 +68,62 @@ You need a Cloudflare account and Node.js.
    BASEWRIGHT_PUBLIC_URL = "https://keelson.<your-subdomain>.workers.dev"
    ```
 
+For [sign-in links from the trusted site](sign-in-links.md), configure `BASEWRIGHT_PUBLIC_URL`, `BASEWRIGHT_LINK_KEY`, `BASEWRIGHT_LINK_URL`, `BASEWRIGHT_LINK_TITLE`, and `BASEWRIGHT_LINK_HOME`. The title and the URL for the trusted site’s list of apps are optional. Keep the key in a secret. Send browsers to `/auth/start` on the app. The trusted site receives `next` and `state` and signs both after authenticating the person.
+
 Open the address, create the admin with your setup code, and pick a template.
+Accounting, distribution and HR can start with their own records, such as a
+chart of accounts.
 
 For upgrades, keep the name of your deployed Worker in `wrangler.toml` and
 retain the existing `FILES` bucket binding so the workspace and attachments
 remain accessible.
 
 If you do not set `BASEWRIGHT_SETUP_CODE`, Basewright generates a code and writes it
-to the Worker's log (`npx wrangler tail`).
+to the Worker's log (`npx wrangler tail`). Basewright never logs a code you supply.
+
+Errors are in the same log: see [Finding an error someone reports](operations.md#finding-an-error-someone-reports).
+
+## Where the database is created
+
+By default, Cloudflare creates the workspace near its first request. To suggest
+a region, set `BASEWRIGHT_LOCATION_HINT` under `[vars]` before that request.
+Cloudflare makes a best effort to place the database near the region you choose.
+Changing the hint later cannot move the database.
+
+[Cloudflare lists these location hints](https://developers.cloudflare.com/durable-objects/reference/data-location/):
+
+- `wnam` (western North America), `enam` (eastern North America), `sam` (South America)
+- `weur` (western Europe), `eeur` (eastern Europe)
+- `apac` (Asia-Pacific), `apac-ne` (northeast Asia-Pacific), `apac-se` (southeast Asia-Pacific)
+- `oc` (Oceania), `afr` (Africa), `me` (Middle East)
+
+Cloudflare currently places `sam`, `afr` and `me` objects in nearby supported
+regions. If Cloudflare rejects a hint, the request fails with HTTP 500 and the
+Worker logs `BASEWRIGHT_LOCATION_HINT`. Correct the setting and redeploy.
+
+## Going back after an upgrade
+
+Before a different Basewright version opens an existing workspace, the Worker
+records the previous and incoming versions, the time in Unix milliseconds and,
+when available, an exact Cloudflare recovery bookmark. Read the newest row
+in the Durable Object’s SQLite console:
+
+```sql
+SELECT from_version, to_version, at, bookmark
+FROM _worker_versions ORDER BY id DESC LIMIT 1;
+```
+
+The Worker keeps 20 rows. A blank (NULL) bookmark means there is no saved
+recovery point for that opening. Cloudflare can restore the database to the
+bookmark for 30 days. **Restoring loses everything written to the database
+since that point**, including the row itself. Files in R2 are separate.
+The local runtime has no recovery points, so you can’t use a bookmark recorded
+there to restore the database.
+
+Only code inside the Durable Object can [restore the database](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api).
+Call `await ctx.storage.onNextSessionRestoreBookmark(bookmark)` and save the
+bookmark it returns so you can undo the restore. Then call `ctx.abort()` to
+restart the object and apply the restore, and redeploy the older version afterwards.
 
 ## Build it yourself
 
@@ -94,7 +146,7 @@ npx wrangler dev
 ```
 
 This runs the Worker in Cloudflare's own runtime on your machine, with a local
-Durable Object database under `.wrangler/`. The setup code appears in the
+Durable Object database under `.wrangler/`. A generated setup code appears in the
 terminal.
 
 ## Attachments
@@ -121,6 +173,12 @@ Basewright (the caller must be able to read the record and the field) and served
 through the Worker; the bucket itself stays private. Uploads are capped at
 10 MB; set `BASEWRIGHT_MAX_UPLOAD_MB` under `[vars]` to change it.
 
+Set `BASEWRIGHT_APP_TITLE` under `[vars]` to name the app until its first version gives it a title ([start with Claude or ChatGPT](first-app.md)).
+
+Set `BASEWRIGHT_MAX_RECORDS`, `BASEWRIGHT_MAX_FILES_MB` and `BASEWRIGHT_LIMIT_MESSAGE` under `[vars]` to [limit additions](limits.md).
+
+The person who runs the server can set `BASEWRIGHT_LIVE_POLL_SECONDS` under `[vars]` to a whole number from 3 to 60. This sets how often open screens check for updates when the stream is unavailable.
+
 Assets and issued documents live in the same bucket. R2 is written after the
 database has committed, so a write to R2 that fails cannot undo it; Basewright
 repairs the database instead and logs `could not store object` in the
@@ -140,8 +198,7 @@ runs a request again that was not refused that way.
   took 1.2 s including hashing and every sign-in worked. Whether the free
   Workers plan's processor-time limit allows this was not measured; if sign-in
   fails on the free plan, use the paid Workers plan.
-- **Region.** A Durable Object is created near its first request and stays
-  there. Cloudflare decides the location; you can hint a region but cannot pin
+- **Region.** A [location hint](#where-the-database-is-created) cannot pin
   the data to Malaysia. If residency is a requirement, use the program with a
   database in a region you choose.
 - **Backups.** Use Cloudflare's point-in-time recovery for Durable Objects.

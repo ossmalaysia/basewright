@@ -90,6 +90,29 @@ fn apply(meta: &mut Value, labels: &Labels) {
         .flatten()
     {
         set(view, &format!("view.{name}"), "label");
+        if view["description"].is_string() {
+            set(view, &format!("view.{name}.description"), "description");
+        }
+        // Only name measures left in the caller's copy of the contract.
+        if let Some(measures) = view["measures"].as_object() {
+            let mut captions = json!({});
+            for key in measures.keys() {
+                set(&mut captions, &format!("view.{name}.measure.{key}"), key);
+            }
+            if captions.as_object().is_some_and(|m| !m.is_empty()) {
+                view["measure_labels"] = captions;
+            }
+        }
+        for tile in view
+            .get_mut("tiles")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(target) = tile["view"].as_str() {
+                set(tile, &format!("view.{name}.tile.{target}"), "label");
+            }
+        }
     }
     let mut enums = json!({});
     for (entity, def) in meta["entities"].as_object_mut().into_iter().flatten() {
@@ -167,5 +190,28 @@ mod tests {
         assert_eq!(m["menu"][0]["items"][0]["title"], "员工");
         assert_eq!(m["enum_labels"], json!({"Active":"在职"}));
         assert!(!m.to_string().contains("hr_note"));
+    }
+
+    #[test]
+    fn i18n_dashboard_measures_use_only_visible_names() {
+        let mut meta = json!({"views":{
+            "net_profit":{"measures":{"profit":"sum(pl_amount)"}}
+        }});
+        for (lang, label) in [("ms", "Untung"), ("zh-CN", "利润")] {
+            let dictionary = serde_json::from_str(bundled("accounting", lang).unwrap()).unwrap();
+            apply(&mut meta, &dictionary);
+            // The template also has a translation for postings, hidden in this fixture.
+            assert_eq!(meta["views"]["net_profit"]["measure_labels"], json!({"profit":label}));
+        }
+    }
+
+    #[test]
+    fn i18n_dashboard_labels_follow_visible_tiles_by_view_name() {
+        let mut meta = json!({"views":{"board":{"layout":"dashboard","tiles":[{"view":"deals"}]}}});
+        apply(&mut meta, &serde_json::from_value(json!({"view.board":"Board","view.board.tile.deals":"Deals","view.board.tile.private":"Hidden"})).unwrap());
+        assert_eq!(
+            meta["views"]["board"]["tiles"],
+            json!([{"view":"deals","label":"Deals"}])
+        );
     }
 }

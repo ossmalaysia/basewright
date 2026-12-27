@@ -540,6 +540,13 @@ pub(crate) fn named_move(tdef: &Value, tent: &str, field: &str, cur: &Value, nam
 /// returned as {entity, id}.
 fn execute(app: &App, run: &Run, who: &Actor, step: i64, req: &Req, name: Option<&str>) -> Result<Option<Value>, ApiErr> {
     let db = &app.db;
+    let adding = if req.method == "POST" {
+        1
+    } else {
+        let ent = req.path.trim_matches('/').split('/').nth(3).unwrap_or_default();
+        crate::limits::possible_creates(&app.contract, ent)
+    };
+    crate::limits::settle(db, &app.contract, adding)?;
     set_chain(Some(Chain { run_id: run.id.clone(), root: run.root.clone(), depth: run.depth, fired_by: run.fired_by.clone() }));
     crate::set_ctx(&who.name, &format!("automation run {}", run.id));
     let done = db.transaction(|| -> Result<Option<Value>, ApiErr> {
@@ -714,9 +721,9 @@ fn child_conditions(source_conditions: &[String], via: &str, cond: Option<&str>)
 /// that record's actions only: it is recorded and the others go on; at the
 /// end the run fails, naming them, and "Run again" retries just those (a
 /// record no longer reached is marked `skipped`). A server or database error
-/// stops the run for a retry as any action's does. Where a write cannot be
-/// undone (the Cloudflare Worker), the row counts each action as it is made,
-/// so a retry finishes that record from the next one.
+/// stops the run for a retry as any action's does. On a database that cannot
+/// undo a write, the row counts each action as it is made, so a retry finishes
+/// that record from the next one.
 fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Value, action: &Value) -> Result<(), End> {
     let fe = &action["for_each"];
     let ent = fe.get("entity").and_then(|e| e.as_str()).unwrap_or("");
@@ -803,6 +810,11 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
     let mut refused: Vec<String> = vec![];
     let mut template_error = false;
     let mut hidden_templates = false;
+    let adding: usize = actions.iter().map(|a| {
+        if a.get("move").is_some() { crate::limits::possible_creates(&app.contract, ent) }
+        else { usize::from(a.get("create").is_some()) }
+    }).sum();
+    crate::limits::settle(&app.db, &app.contract, todo.len().saturating_mul(adding)).map_err(|e| fail(app, run, e))?;
     for (cid, made) in &todo {
         if writes(app, &run.root) + actions.len() as i64 - made > MAX_WRITES {
             let msg = format!("stopped: the automations started by one change may make at most {} writes", MAX_WRITES);
@@ -845,8 +857,8 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
                     }
                     handle(&app.db, &app.contract, who, req.method, &req.path, &req.body.to_string())?;
                 }
-                // with the action, as the run's step is: where a write cannot be undone (the
-                // Cloudflare Worker), a retry continues after the last action made, never repeats one
+                // with the action, as the run's step is: where a write cannot be undone,
+                // a retry continues after the last action made, never repeats one
                 let status = if k + 1 == actions.len() { "done" } else { "running" };
                 let n = app
                     .db
@@ -872,7 +884,7 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
             Ok(()) => {}
             Err(e) if e.1 == "run_moved_on" => return Err(End::Unchanged),
             Err(e) if e.1 == "fetch_needed" => return Err(End::Fetch),
-            Err(e) if transient(&e) => return Err(fail(app, run, e)),
+            Err(e) if transient(&e) || e.1 == "limit_reached" => return Err(fail(app, run, e)),
             Err(e) => {
                 // refused by the rules: this record's actions are undone; recorded, never forced
                 template_error |= e.1 == crate::documents::TEMPLATE_ERROR_CODE;
@@ -1042,7 +1054,7 @@ fn alert_owners(app: &App, run: &Run, msg: &str, code: &str) {
 /// (a proposed one) the tables it needs are made inside the same transaction.
 pub fn try_run(app: &mut App, name: &str, id: &str, contract: Option<Value>) -> Result<Value, ApiErr> {
     if !app.db.transactional() {
-        return Err((409, "not_here", "a dry run needs a database that can undo a write; this one cannot (Cloudflare Worker)".into(), None));
+        return Err((409, "not_here", "a dry run needs a database that can undo a write; this one cannot".into(), None));
     }
     let live = contract.map(|c| std::mem::replace(&mut app.contract, c));
     let out = try_inner(app, name, id, live.is_some());

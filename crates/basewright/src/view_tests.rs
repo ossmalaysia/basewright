@@ -13,7 +13,7 @@ struct Reset;
 impl Drop for Reset {
     fn drop(&mut self) {
         listing::set_strategy(listing::Strategy::Auto);
-        views::set_record_cap(views::RECORD_CAP);
+        views::set_candidate_cap(views::CANDIDATE_CAP);
         basewright_core::set_time(None);
     }
 }
@@ -99,7 +99,7 @@ fn view_validation_errors() {
         ("group_by", json!(["month(status)"]), "group_by"),
         ("group_by", json!(["day(customer.name)"]), "group_by"),
         ("measures", json!({}), "at least one"),
-        ("measures", json!({"x":"avg(value)"}), "count()"),
+        ("measures", json!({"x":"median(value)"}), "count()"),
         ("measures", json!({"x":"sum(status)"}), "count()"),
         ("measures", json!({"x":"sum(customer.value)"}), "own field"),
         ("measures", json!({"Bad":"count()"}), "measure `Bad`"),
@@ -131,6 +131,18 @@ fn view_validation_errors() {
             .iter()
             .any(|e| e.contains("name must match")));
     }
+}
+#[test]
+fn field_errors_precede_view_errors() {
+    let c = json!({
+        "entities": {"Deal": {"fields": {"amount": {"type": "banana"}}}},
+        "views": {"pipeline": {"on": "Deal", "measures": {"total": "sum(amount)"}}}
+    });
+    let errors = check_contract(&c);
+    assert!(errors[0].contains("Deal.amount") && errors[0].contains("banana"), "{errors:?}");
+    let first_view = errors.iter().position(|e| e.starts_with("views.")).unwrap();
+    let last_field = errors.iter().rposition(|e| e.starts_with("Deal.")).unwrap();
+    assert!(last_field < first_view, "{errors:?}");
 }
 #[test]
 fn view_currency_validation() {
@@ -382,13 +394,13 @@ fn view_cap_arguments_and_rest() {
             400
         );
     }
-    views::set_record_cap(2);
+    views::set_candidate_cap(2);
     let err = views::run(&db, &c, &root(), "pipeline", &json!({})).unwrap_err();
     assert_eq!(err.0, 422);
     assert_eq!(err.1, "too_many_records");
-    assert!(err.2.contains("reads 6 records"));
+    assert_eq!(err.2, "this view reads more than 2 records: narrow it with from/to");
     assert!(views::run(&db, &c, &root(), "pipeline", &json!({"to":"2026-10-31"})).is_ok());
-    views::set_record_cap(views::RECORD_CAP);
+    views::set_candidate_cap(views::CANDIDATE_CAP);
     let out = basewright_core::handle(
         &db,
         &c,
@@ -649,7 +661,7 @@ fn view_summarize_ops_validation_and_currency() {
         ("where", json!("true")),
         ("limit", json!(0)),
         ("sort", json!("unknown")),
-        ("measures", json!({"n":"avg(value)"})),
+        ("measures", json!({"n":"median(value)"})),
         ("group_by", json!(["month(status)"])),
     ] {
         let mut invalid = base.clone();
@@ -659,7 +671,7 @@ fn view_summarize_ops_validation_and_currency() {
             400
         );
     }
-    views::set_record_cap(2);
+    views::set_candidate_cap(2);
     assert_eq!(
         views::summarize(&db, &c, &root(), &base).unwrap_err().1,
         "too_many_records"
@@ -787,6 +799,11 @@ fn view_case_expectations_and_validation() {
     let mut case = json!({"name":"view totals", "given":{"Deal":[{"id":"d1","owner":"a","value":10},{"id":"d2","owner":"b","value":20}]},"when":{"view":{"name":"totals","as":{"user":"a","roles":["own"]}}},"expect":{"view":{"rows":[{"deals":1,"doubled":"20.0"}],"records":1}}});
     let r = basewright_core::cases::run(&c, &case);
     assert_eq!(r["passed"], true, "{r}");
+    let mut restricted = c.clone();
+    restricted["views"]["totals"]["measures"]["extra"] = json!("sum(secret)");
+    let result = basewright_core::cases::run(&restricted, &case);
+    assert!(!result.to_string().contains("secret"), "{result}");
+    assert_eq!(result["passed"], true, "{result}");
     case["expect"]["view"]["rows"][0]["deals"] = json!(2);
     let r = basewright_core::cases::run(&c, &case);
     assert_eq!(r["passed"], false, "{r}");

@@ -5,3 +5,6 @@ node_modules
 .env*.local
 next-env.d.ts
 *.log
+backend/basewright-worker/
+backend/.dev.vars
+backend/*.tar.gz

@@ -26,8 +26,8 @@
 //! out again. Every record touched is checked against its own rules and its
 //! `unique` fields once, at the end, as a batch is; any failure undoes the
 //! whole merge. A record of a sending entity that is being sent refuses the
-//! merge until the send is finished. Refused (`501`) where a write cannot be
-//! undone (Cloudflare Worker).
+//! merge until the send is finished. Refused (`501`) on a database that cannot
+//! undo a write.
 use crate::auth::Actor;
 use crate::{access, dberr, get_one, labels, now, params, stored_rollups, ApiErr, Connection};
 use serde_json::{json, Map, Value};
@@ -52,6 +52,14 @@ fn bad(m: String) -> ApiErr {
 
 fn entities(contract: &Value) -> Map<String, Value> {
     contract.get("entities").and_then(|e| e.as_object()).cloned().unwrap_or_default()
+}
+
+/// Why a record can't be deleted. People read this under the record, so it uses the names they see there.
+pub(crate) fn in_use(contract: &Value, ent: &str, other: &str, field: &str, count: i64) -> String {
+    let (edef, odef) = (&contract["entities"][ent], &contract["entities"][other]);
+    let refer = if count == 1 { "record still refers" } else { "records still refer" };
+    format!("This {} can't be deleted. {} {} {} to it in the field {}.", crate::filelist::entity_title(edef, ent),
+        count, crate::filelist::entity_title(odef, other), refer, crate::label(field, &odef["fields"][field]))
 }
 
 /// Every `ref` field in the contract that points at `ent`: (entity, field).
@@ -540,7 +548,7 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, ent: &str, keep_id:
         return Err(crate::denied(&format!("merge {} records", ent)));
     }
     if !db.transactional() {
-        return Err((501, "merge_not_supported", "this server's database cannot undo a half-finished merge (Cloudflare Worker), so merging is not available here".into(), None));
+        return Err((501, "merge_not_supported", "this server's database cannot undo a half-finished merge, so merging is not available here".into(), None));
     }
     let user = access::user_binding(contract, actor);
     let view = View { db, contract, actor };
@@ -555,12 +563,9 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, ent: &str, keep_id:
         let defs = stored_rollups::defs(contract);
         if affects_rollups(&p, &defs) {
             // The same recount as confirmation, with every write undone.
-            db.transaction(|| -> Result<(), ApiErr> {
-                db.execute_batch("SAVEPOINT merge_preview").map_err(dberr)?;
+            db.rehearse(|| {
                 let mut touched = BTreeMap::new();
-                let result = apply(&view, &p, &mut touched).and_then(|_| recount_rollups(&view, &defs, &touched));
-                db.execute_batch("ROLLBACK TO SAVEPOINT merge_preview; RELEASE SAVEPOINT merge_preview").map_err(dberr)?;
-                result
+                apply(&view, &p, &mut touched).and_then(|_| recount_rollups(&view, &defs, &touched))
             }).map_err(dberr).and_then(|r| r).map_err(|e| view.api_error(e))?;
         }
         let mut buf = [0u8; 32];
@@ -732,9 +737,9 @@ fn apply(view: &View<'_>, p: &Value, touched: &mut BTreeMap<(String, String), Ma
                 let n = ids_where(db, &other, &field, drop_id).into_iter().filter(|i| !(other == ent && i == drop_id)).count();
                 if n > 0 {
                     let message = if actor.all_data {
-                        format!("cannot delete this {}: {} {} record(s) still refer to it through `{}`", ent, n, other, field)
+                        in_use(contract, ent, &other, &field, n as i64)
                     } else {
-                        "cannot delete a record that another record still refers to".into()
+                        "This record can't be deleted. Another record still refers to it.".into()
                     };
                     return Err((409, "in_use", message, None));
                 }
@@ -743,6 +748,7 @@ fn apply(view: &View<'_>, p: &Value, touched: &mut BTreeMap<(String, String), Ma
                 remember(ent, drop_id, &data);
             }
             db.execute(&format!("DELETE FROM \"{}\" WHERE id = ?1", ent), params![drop_id]).map_err(dberr)?;
+            crate::limits::change(db, ent, -1)?;
             db.execute("DELETE FROM _rollup_values WHERE entity = ?1 AND id = ?2", params![ent, drop_id]).map_err(dberr)?;
             crate::after_delete(db, ent, edef, drop_id, &format!("merged into {} and deleted", keep_id))?;
         }

@@ -11,7 +11,11 @@ use basewright_core::{auth, changes, ensure_tables, oauth, params, users, App};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::future::{poll_fn, Future};
 use std::rc::Rc;
+use std::task::Poll;
+use worker::wasm_bindgen::{self, JsCast, JsValue};
+use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
 
 /// The R2 bucket binding that turns attachments on. Without it, file routes
@@ -21,9 +25,36 @@ const FILES_BINDING: &str = "FILES";
 /// A file change the core asked for during one request. R2 can only be
 /// reached asynchronously, so the Durable Object carries these out after the
 /// core has answered and before the reply is sent.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum FileOp {
     Put(String, Vec<u8>),
     Delete(String),
+}
+
+/// How often one request or slice of automations may ask for more bytes from
+/// R2 and be run again. One round is the rule; a document that only the
+/// finished record can tell may need the next.
+const FETCH_ROUNDS: usize = 5;
+
+/// Ends a transaction for the files asked for inside it: `queue` holds those,
+/// `before` the earlier ones. An undone one leaves no trace in R2 either.
+fn settle_files(queue: &mut Vec<FileOp>, mut before: Vec<FileOp>, kept: bool) {
+    if kept {
+        before.append(queue);
+    }
+    *queue = before;
+}
+
+#[test]
+fn files_of_an_undone_transaction_are_forgotten() {
+    let earlier = || vec![FileOp::Put("upload".into(), vec![1])];
+    let inside = || vec![FileOp::Put("invoice".into(), vec![2]), FileOp::Delete("old".into())];
+    let mut queue = inside();
+    settle_files(&mut queue, earlier(), false);
+    assert_eq!(queue, earlier());
+    let mut queue = inside();
+    settle_files(&mut queue, earlier(), true);
+    assert_eq!(queue, earlier().into_iter().chain(inside()).collect::<Vec<_>>());
 }
 
 /// Bytes read from R2 that the core needs inside a request (assets and
@@ -34,7 +65,7 @@ struct Fetched {
     bytes: HashMap<String, Vec<u8>>,
     total: usize,
     /// Ids the core asked for that were not here. If the core refused the
-    /// request for them (`fetch_needed`, before writing anything), they are
+    /// request for them (`fetch_needed`, keeping nothing it wrote), they are
     /// fetched and the request is run again.
     wanted: Vec<String>,
     /// Ids R2 did not have when fetched: read answers that they are missing
@@ -97,12 +128,56 @@ fn db_err(e: worker::Error) -> DbErr {
     DbErr { message: e.to_string(), no_rows: false }
 }
 
-/// The core writes `?1, ?2, ...`; Durable Object SQL binds plain `?` in order.
-/// Rewrite the statement and lay the values out in the order they are used.
-fn positional(sql: &str, params: &[Param]) -> (String, Vec<SqlStorageValue>) {
+/// The most values Durable Object SQLite binds in one statement.
+const MAX_BOUND: usize = 100;
+
+/// The statement and its values as Durable Object SQL takes them. More than it
+/// can bind (a page of linked records read at once) go in as one JSON list.
+fn bindings(sql: &str, params: &[Param]) -> (String, Vec<SqlStorageValue>) {
+    let mut values = vec![];
+    let plain = placeholders(sql, |n| {
+        values.push(match params.get(n.wrapping_sub(1)) {
+            Some(Param::Int(v)) => SqlStorageValue::Integer(*v),
+            Some(Param::Text(s)) => SqlStorageValue::String(s.clone()),
+            Some(Param::Null) | None => SqlStorageValue::Null,
+        });
+        "?".to_string()
+    });
+    if values.len() <= MAX_BOUND {
+        return (plain, values);
+    }
+    let list: Vec<Value> = params.iter().map(|p| match p {
+        Param::Int(v) => json!(v),
+        Param::Text(s) => json!(s),
+        Param::Null => Value::Null,
+    }).collect();
+    let packed = placeholders(sql, |n| format!("json_extract(?1, '$[{}]')", n.wrapping_sub(1)));
+    (packed, vec![SqlStorageValue::String(Value::Array(list).to_string())])
+}
+
+#[test]
+fn long_lists_are_bound_as_one_value() {
+    let sql = |n: usize| format!("SELECT '?1' FROM t WHERE a = ?2 AND id IN ({})", (1..=n).map(|i| format!("?{i}")).collect::<Vec<_>>().join(","));
+    let params: Vec<Param> = (0..100).map(|i| match i {
+        0 => Param::Text("it's".into()),
+        1 => Param::Null,
+        _ => Param::Int(i),
+    }).collect();
+    let (short, values) = bindings(&sql(99), &params);
+    assert!(short.starts_with("SELECT '?1' FROM t WHERE a = ? AND id IN (?,?,"), "{short}");
+    assert_eq!(values.len(), 100);
+    // one more use of a value is one more to bind
+    let (long, values) = bindings(&sql(100), &params);
+    assert!(long.starts_with("SELECT '?1' FROM t WHERE a = json_extract(?1, '$[1]') AND id IN (json_extract(?1, '$[0]'),"), "{long}");
+    assert!(long.ends_with("json_extract(?1, '$[99]'))"), "{long}");
+    let [SqlStorageValue::String(list)] = values.as_slice() else { panic!("one value") };
+    assert!(list.starts_with("[\"it's\",null,2,"), "{list}");
+}
+
+/// The core writes `?1, ?2, ...`. Rewrites each one outside quotes.
+fn placeholders(sql: &str, mut write: impl FnMut(usize) -> String) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
-    let mut values = vec![];
     let mut quote: Option<char> = None;
     let mut i = 0;
     while i < chars.len() {
@@ -124,42 +199,161 @@ fn positional(sql: &str, params: &[Param]) -> (String, Vec<SqlStorageValue>) {
                     n = n * 10 + d as usize;
                     i += 1;
                 }
-                out.push('?');
-                values.push(match params.get(n.wrapping_sub(1)) {
-                    Some(Param::Int(v)) => SqlStorageValue::Integer(*v),
-                    Some(Param::Text(s)) => SqlStorageValue::String(s.clone()),
-                    Some(Param::Null) | None => SqlStorageValue::Null,
-                });
+                out.push_str(&write(n));
             }
             None => out.push(c),
         }
         i += 1;
     }
-    (out, values)
+    out
 }
 
-struct DurableSqlite(SqlStorage);
+struct DurableSqlite {
+    sql: SqlStorage,
+    storage: Storage,
+    file_ops: Rc<RefCell<Vec<FileOp>>>,
+}
+
+fn open_db(state: &State, file_ops: &Rc<RefCell<Vec<FileOp>>>) -> Db {
+    let storage = state.storage();
+    Db::new(Box::new(DurableSqlite { sql: storage.sql(), storage, file_ops: file_ops.clone() }))
+}
+
+// worker 0.9 has no transactionSync method.
+#[wasm_bindgen::prelude::wasm_bindgen(wasm_bindgen = worker::wasm_bindgen)]
+extern "C" {
+    type SyncTransactions;
+    #[wasm_bindgen(method, catch, js_name = transactionSync)]
+    fn transaction_sync(
+        this: &SyncTransactions,
+        work: &mut dyn FnMut() -> std::result::Result<(), JsValue>,
+    ) -> std::result::Result<(), JsValue>;
+}
+
+// Index writes inflate the cursor count. Schema statements can report writes
+// while changes() still holds the count from an earlier statement.
+fn changed_rows(
+    sql: &str,
+    written: usize,
+    changes: impl FnOnce() -> std::result::Result<usize, DbErr>,
+) -> std::result::Result<usize, DbErr> {
+    let verb = sql.split_whitespace().next().unwrap_or_default();
+    if written == 0
+        || ["CREATE", "ALTER", "DROP"]
+            .iter()
+            .any(|op| verb.eq_ignore_ascii_case(op))
+    {
+        return Ok(0);
+    }
+    changes()
+}
+
+#[test]
+fn direct_changes_only() {
+    for (sql, written) in [
+        ("", 0),
+        ("SELECT 1", 0),
+        ("PRAGMA table_info(t)", 0),
+        ("DELETE FROM t WHERE id='missing'", 0),
+        ("CREATE TABLE t (id TEXT)", 2),
+        ("  \n\taLtEr TABLE t ADD v", 2),
+        ("drop table t", 2),
+    ] {
+        let count = changed_rows(sql, written, || panic!("unexpected query for {sql}"));
+        assert_eq!(count.unwrap(), 0);
+    }
+    let delete = "WITH c AS (SELECT 1) DELETE FROM t WHERE id IN (SELECT * FROM c)";
+    assert_eq!(changed_rows(delete, 4, || Ok(1)).unwrap(), 1);
+    assert_eq!(
+        changed_rows("insert into t values (1)", 3, || Ok(1)).unwrap(),
+        1
+    );
+    assert_eq!(changed_rows("Update t set v=1", 6, || Ok(2)).unwrap(), 2);
+    assert_eq!(
+        changed_rows("REPLACE INTO t VALUES (1)", 1, || Ok(0)).unwrap(),
+        0
+    );
+    let failed = changed_rows("DELETE FROM t", 2, || {
+        basewright_core::db::fail("query failed")
+    });
+    assert!(failed.is_err());
+}
 
 impl DurableSqlite {
     fn run(&self, sql: &str, params: &[Param]) -> std::result::Result<SqlCursor, DbErr> {
-        let (sql, values) = positional(sql, params);
-        self.0.exec(&sql, values).map_err(db_err)
+        let (sql, values) = bindings(sql, params);
+        self.sql.exec(&sql, values).map_err(db_err)
+    }
+
+    fn drain(&self, sql: &str, params: &[Param]) -> std::result::Result<usize, DbErr> {
+        if sql.trim().is_empty() {
+            return Ok(0);
+        }
+        let cursor = self.run(sql, params)?;
+        for row in cursor.raw() {
+            row.map_err(db_err)?;
+        }
+        Ok(cursor.rows_written())
     }
 }
 
 impl Backend for DurableSqlite {
+    fn size(&self) -> Option<i64> {
+        Some(self.sql.database_size() as i64)
+    }
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
     }
-    fn execute(&self, sql: &str, params: &[Param]) -> std::result::Result<usize, DbErr> {
-        let cursor = self.run(sql, params)?;
-        for row in cursor.raw() {
-            row.map_err(db_err)?; // the statement runs as the cursor is read
+    fn transactional(&self) -> bool {
+        true
+    }
+    /// A Durable Object refuses `BEGIN` and `ROLLBACK` as SQL. Its own call
+    /// keeps what the work wrote unless the work throws.
+    fn scoped(&self, work: &mut dyn FnMut() -> bool) -> Option<std::result::Result<(), DbErr>> {
+        #[derive(PartialEq)]
+        enum Work {
+            NotRun,
+            Started,
+            Kept,
+            Undone,
         }
-        Ok(cursor.rows_written())
+        const UNDO: &str = "basewright: undo";
+        let mut state = Work::NotRun;
+        let before = std::mem::take(&mut *self.file_ops.borrow_mut());
+        // A panic is thrown on below, so nothing it left half done is seen again.
+        let mut run = std::panic::AssertUnwindSafe((work, &mut state));
+        let storage: &SyncTransactions = self.storage.as_raw().unchecked_ref();
+        let result = storage.transaction_sync(&mut move || {
+            let (work, state) = &mut *run;
+            **state = Work::Started;
+            let keep = work();
+            **state = if keep { Work::Kept } else { Work::Undone };
+            if keep { Ok(()) } else { Err(UNDO.into()) }
+        });
+        settle_files(&mut self.file_ops.borrow_mut(), before, result.is_ok());
+        Some(match result {
+            Ok(()) => Ok(()),
+            // Not an error of the database: the work itself broke off.
+            Err(e) if state == Work::Started => wasm_bindgen::throw_val(e),
+            Err(e) if state == Work::Undone && e.as_string().as_deref() == Some(UNDO) => Ok(()),
+            Err(e) => Err(db_err(e.into())),
+        })
+    }
+    fn execute(&self, sql: &str, params: &[Param]) -> std::result::Result<usize, DbErr> {
+        let written = self.drain(sql, params)?;
+        changed_rows(sql, written, || {
+            let rows = self.query("SELECT changes()", &[])?;
+            if let [row] = rows.as_slice() {
+                let n: i64 = row.get(0)?;
+                if let Ok(count) = usize::try_from(n) {
+                    return Ok(count);
+                }
+            }
+            basewright_core::db::fail("invalid changes() result")
+        })
     }
     fn execute_batch(&self, sql: &str) -> std::result::Result<(), DbErr> {
-        self.execute(sql, &[]).map(|_| ())
+        self.drain(sql, &[]).map(|_| ())
     }
     fn query(&self, sql: &str, params: &[Param]) -> std::result::Result<Vec<Row>, DbErr> {
         let mut out = vec![];
@@ -182,11 +376,31 @@ impl Backend for DurableSqlite {
     }
 }
 
+// worker 0.9 exposes the underlying storage but has no bookmark method.
+async fn current_bookmark(storage: &Storage) -> Option<String> {
+    let raw = storage.as_raw();
+    let method = js_sys::Reflect::get(raw, &"getCurrentBookmark".into())
+        .ok()?
+        .dyn_into::<js_sys::Function>().ok()?;
+    let promise = method.call0(raw).ok()?.dyn_into::<js_sys::Promise>().ok()?;
+    let mut bookmark = JsFuture::from(promise);
+    // Leave ample room before blockConcurrencyWhile's 30-second reset.
+    let mut timeout = Delay::from(std::time::Duration::from_secs(5));
+    poll_fn(|cx| {
+        if let Poll::Ready(value) = std::pin::Pin::new(&mut bookmark).poll(cx) {
+            return Poll::Ready(value.ok().and_then(|v| v.as_string()));
+        }
+        std::pin::Pin::new(&mut timeout).poll(cx).map(|_| None)
+    })
+    .await
+}
+
 #[durable_object]
 pub struct Workspace {
     state: State,
     env: Env,
     server: RefCell<Option<Server>>,
+    version_checked: Rc<std::cell::Cell<bool>>,
     file_ops: Rc<RefCell<Vec<FileOp>>>,
     fetched: Rc<RefCell<Fetched>>,
 }
@@ -194,8 +408,8 @@ pub struct Workspace {
 impl Workspace {
     /// Open the workspace the first time this object is asked for anything.
     fn open(&self) -> std::result::Result<Server, String> {
-        basewright_core::documents::set_template_logger(|message| console_error!("basewright: {}", message));
-        let db = Db::new(Box::new(DurableSqlite(self.state.storage().sql())));
+        basewright_core::set_logger(|message| console_error!("basewright: {}", message));
+        let db = open_db(&self.state, &self.file_ops);
         auth::ensure(&db)?;
         oauth::ensure(&db)?;
         users::ensure(&db)?;
@@ -207,28 +421,36 @@ impl Workspace {
             None => Value::Null,
         };
         ensure_tables(&db, &contract)?;
-        let public_url = basewright_core::env::get_with("BASEWRIGHT_PUBLIC_URL", |name| self.env.var(name).ok()).map(|v| v.to_string()).unwrap_or_default();
+        let setting = |key: &str| basewright_core::env::get_with(key, |name| {
+            self.env.secret(name).ok().map(|v| v.to_string()).or_else(|| self.env.var(name).ok().map(|v| v.to_string()))
+        });
+        let public_url = setting("BASEWRIGHT_PUBLIC_URL").unwrap_or_default();
         // attachments are on when the Worker has an R2 bucket bound as FILES
         let files: Option<Rc<dyn FileStore>> = self.env.bucket(FILES_BINDING).ok().map(|_| Rc::new(R2Store(self.file_ops.clone(), self.fetched.clone())) as Rc<dyn FileStore>);
         let app = App { db, contract, contract_path: "contract.yaml".to_string(), throttle: users::Throttle::default(), files };
         let mut server = Server::new(app, &public_url, false, true);
+        server.links = users::links::Settings::load(setting)
+            .unwrap_or_else(|why| { console_error!("Sign-in links disabled: {}", why); None });
+        server.app_title = basewright_core::first_app::host_title(setting("BASEWRIGHT_APP_TITLE").as_deref());
+        basewright_core::limits::configure(&server.app.db, server.links.is_some(), setting, |msg| console_error!("{}", msg))?;
+        if server.links.as_ref().is_some_and(|s| !s.home_configured()) && setting("BASEWRIGHT_LINK_HOME").is_some() {
+            console_error!("BASEWRIGHT_LINK_HOME needs an HTTPS address (HTTP only on loopback)");
+        }
+        let pace = basewright_core::env::get_with("BASEWRIGHT_LIVE_POLL_SECONDS", |name| self.env.var(name).ok());
+        server.poll_seconds = basewright_core::live::poll_seconds(pace.map(|v| v.to_string()).as_deref(), |message| console_error!("{}", message));
         // The first admin must present a setup code, because a Worker is public
         // from the moment it is deployed. Set it yourself as the secret
         // BASEWRIGHT_SETUP_CODE, or read the generated one from the Worker's logs.
-        // It is kept in the database so it survives this object being restarted.
-        let fixed = basewright_core::env::get_with("BASEWRIGHT_SETUP_CODE", |name| self.env.secret(name).ok()).map(|s| s.to_string()).filter(|s| !s.trim().is_empty());
+        // Only generated codes are kept in the database across restarts.
+        let supplied = basewright_core::env::get_with("BASEWRIGHT_SETUP_CODE", |name| self.env.secret(name).ok()).map(|s| s.to_string());
         let stored = server.app.db.query_row("SELECT value FROM _worker_meta WHERE key = 'setup_code'", params![], |r| r.get::<_, String>(0)).ok();
-        server.setup_code = match (fixed, stored) {
-            (Some(code), _) => users::normalize_setup_code(&code),
-            (None, Some(code)) => code,
-            (None, None) => {
-                let code = server.setup_code.clone();
-                let _ = server.app.db.execute("INSERT INTO _worker_meta (key, value) VALUES ('setup_code', ?1)", params![code]);
-                code
-            }
-        };
-        if users::count(&server.app.db) == 0 {
-            console_log!("basewright: no admin account yet. Setup code: {}", server.setup_code);
+        let choice = users::choose_setup_code(supplied.as_deref(), stored, server.setup_code, users::claimed(&server.app.db).unwrap_or(true));
+        server.setup_code = choice.code;
+        if choice.store {
+            let _ = server.app.db.execute("INSERT INTO _worker_meta (key, value) VALUES ('setup_code', ?1)", params![server.setup_code]);
+        }
+        if let Some(line) = choice.line {
+            console_log!("{}", line);
         }
         Ok(server)
     }
@@ -267,8 +489,45 @@ impl Workspace {
 }
 
 impl Workspace {
+    // Both entry points pass here before any workspace write. Keep the
+    // bookmark and synchronous SQL in the same gate. Always resolve it, even
+    // on storage errors, since rejecting the callback resets the object.
+    async fn note_version(&self) {
+        if self.version_checked.get() {
+            return;
+        }
+        let checked = self.version_checked.clone();
+        let db = open_db(&self.state, &self.file_ops);
+        let storage = self.state.storage();
+        let result = self.state.block_concurrency_while(async move {
+            if checked.get() {
+                return Ok(true);
+            }
+            let version = env!("CARGO_PKG_VERSION");
+            let change = match basewright_core::worker_versions::pending(&db, version) {
+                Ok(Some(change)) => change,
+                other => {
+                    checked.set(true);
+                    return Ok(other.is_ok());
+                }
+            };
+            let bookmark = if change.needs_bookmark() {
+                current_bookmark(&storage).await
+            } else {
+                None
+            };
+            let recorded = change.record(&db, version, bookmark).unwrap_or(false);
+            checked.set(true);
+            Ok(recorded)
+        }).await;
+        if !matches!(result, Ok(true)) {
+            console_error!("basewright: could not save the upgrade recovery point");
+        }
+    }
+
     /// Opens the workspace if this object has not yet.
-    fn ensure_open(&self) -> std::result::Result<(), String> {
+    async fn ensure_open(&self) -> std::result::Result<(), String> {
+        self.note_version().await;
         let mut slot = self.server.borrow_mut();
         if slot.is_none() {
             *slot = Some(self.open()?);
@@ -348,21 +607,21 @@ impl Workspace {
 
 impl DurableObject for Workspace {
     fn new(state: State, env: Env) -> Self {
-        Workspace { state, env, server: RefCell::new(None), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())) }
+        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())) }
     }
 
     /// Automations: one slice of the queued runs that are due (about 200 ms or
     /// 100 runs), then the alarm is set again for the next one due. A run that
     /// needs file bytes (a document it issues) waits while they are fetched.
     async fn alarm(&self) -> Result<Response> {
-        if let Err(e) = self.ensure_open() {
-            return Response::error(format!("Basewright could not open its workspace: {}", e), 500);
+        if let Err(e) = self.ensure_open().await {
+            return not_open(&e);
         }
         // The file changes a slice asks for are taken at once, before anything
         // is awaited: while this waits, a request may run and clear the
         // shared list.
         let mut ops: Vec<FileOp> = vec![];
-        for _ in 0..2 {
+        for _ in 0..FETCH_ROUNDS {
             let _ = basewright_core::files::take_fetch_refused();
             let slice = self.server.borrow_mut().as_mut().map(|s| s.run_automations(100, 200)).unwrap_or_default();
             ops.append(&mut self.file_ops.borrow_mut());
@@ -383,8 +642,8 @@ impl DurableObject for Workspace {
     }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
-        if let Err(e) = self.ensure_open() {
-            return Response::error(format!("Basewright could not open its workspace: {}", e), 500);
+        if let Err(e) = self.ensure_open().await {
+            return not_open(&e);
         }
         // the same cap on request bodies, uploads included, as the native
         // program; a font asset may be larger (`assets::body_limit`). The
@@ -442,17 +701,20 @@ impl DurableObject for Workspace {
         let _ = basewright_core::files::take_fetch_refused();
         let mut out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
         // The core needed bytes it did not have (a document's images) and
-        // refused the request with `fetch_needed` before writing anything, a
-        // document number included (`documents::prepare` runs first): fetch
-        // them and run it once more. A request that was not refused that way is
-        // never run again (it may have written), whatever it asked for.
-        let wanted = std::mem::take(&mut self.fetched.borrow_mut().wanted);
-        if basewright_core::files::take_fetch_refused() && !wanted.is_empty() {
+        // refused the request with `fetch_needed`, keeping nothing it wrote, a
+        // document number included: fetch them and run it again. A request that
+        // was not refused that way is never run again (it may have written),
+        // whatever it asked for.
+        for _ in 0..FETCH_ROUNDS {
+            let wanted = std::mem::take(&mut self.fetched.borrow_mut().wanted);
+            if !basewright_core::files::take_fetch_refused() || wanted.is_empty() {
+                break;
+            }
             self.file_ops.borrow_mut().clear();
             self.fetch_into_memory(wanted).await;
             out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
-            let _ = basewright_core::files::take_fetch_refused();
         }
+        let _ = basewright_core::files::take_fetch_refused();
         self.fetched.borrow_mut().wanted.clear();
         // No borrow of the server is held from here on: other requests may run
         // while R2 is awaited.
@@ -529,11 +791,33 @@ impl DurableObject for Workspace {
     }
 }
 
+/// The workspace did not open: said in the log too, where only the owner looks.
+fn not_open(why: &str) -> Result<Response> {
+    console_error!("basewright: could not open the workspace: {}", why);
+    Response::error(format!("Basewright could not open its workspace: {}", why), 500)
+}
+
 /// Every request goes to the one Durable Object that is this workspace.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let workspace = env.durable_object("WORKSPACE")?.id_from_name("workspace")?.get_stub()?;
-    workspace.fetch_with_request(req).await
+    let namespace = env.durable_object("WORKSPACE")?;
+    let id = namespace.id_from_name("workspace")?;
+    let setting = env
+        .var("BASEWRIGHT_LOCATION_HINT")
+        .ok()
+        .map(|v| v.to_string());
+    let Some(hint) = basewright_core::env::worker_location_hint(setting.as_deref()) else {
+        return id.get_stub()?.fetch_with_request(req).await;
+    };
+    let Ok(workspace) = id.get_stub_with_location_hint(hint) else {
+        console_error!("basewright: Cloudflare rejected BASEWRIGHT_LOCATION_HINT");
+        return Response::error("Could not reach the workspace", 500);
+    };
+    let response = workspace.fetch_with_request(req).await;
+    if response.is_err() {
+        console_error!("basewright: workspace did not answer. If this app has never been opened, check BASEWRIGHT_LOCATION_HINT");
+    }
+    response
 }
 
 /// One webhook POST from the Worker; answers the status code, or why there was none.

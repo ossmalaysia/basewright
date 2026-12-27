@@ -43,6 +43,20 @@ Uninstalling leaves the data folder untouched.
 The program must stay where it was when you installed the service. To
 upgrade: stop the service, replace the program file, start the service.
 
+### Finding an error someone reports
+
+Every answer of 500 or more leaves one line in the log, on every kind of host:
+
+```
+basewright: request failed: PATCH /api/v1/customers answered 500 (db_error), request 3f2b8c1a-0d4e-4f6a-9b7c-1a2b3c4d5e6f
+```
+
+It names the kind of request, the status and the error's code, never a record,
+a search or a person. The request id is there when a proxy in front sends
+`X-Request-Id` (8 to 64 letters, digits and hyphens). Basewright sends the same
+id back, and the message on screen ends with its first eight characters:
+"Reference: 3f2b8c1a".
+
 ### First admin on a service
 
 Open `http://localhost:<port>` on the server itself and create the admin. From

@@ -1,5 +1,5 @@
 use super::{event::Desired, Event};
-use crate::{db::{DbErr, OptionalExtension, Row}, dberr, params, ApiErr, Connection};
+use crate::{db::{DbErr, OptionalExtension, Row}, dberr, file_lock::FileLock, params, ApiErr, Connection};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{self, Write}, path::{Path, PathBuf}};
@@ -106,7 +106,7 @@ impl SettingsStore {
         {
             // Only the read, edit and publication hold this lock. The work
             // claim can be held across provider calls while switching off.
-            let file = self.lock_file("publish.lock")?;
+            let file = FileLock::new(self.lock_file("publish.lock")?);
             file.lock().map_err(|_| settings_error())?;
             let mut settings = self.load()?;
             let result = change(&mut settings)?;
@@ -118,21 +118,21 @@ impl SettingsStore {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn claim(&self) -> Result<Option<File>, ApiErr> {
+    pub(super) fn claim(&self) -> Result<Option<FileLock>, ApiErr> {
         let file = self.lock_file("lock")?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(FileLock::new(file))),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(_) => Err(settings_error()),
         }
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn claim(&self) -> Result<Option<File>, ApiErr> {
+    pub(super) fn claim(&self) -> Result<Option<FileLock>, ApiErr> {
         Err(super::service::unavailable())
     }
 
-    pub(super) fn claim_request(&self) -> Result<File, ApiErr> {
+    pub(super) fn claim_request(&self) -> Result<FileLock, ApiErr> {
         self.claim()?.ok_or((409, "busy", "Calendar work is in progress. Try again shortly.".into(), None))
     }
 }
@@ -295,4 +295,4 @@ fn rows(db: &Connection, sql: &str, args: Vec<crate::db::Param>) -> Result<Vec<T
     db.prepare(sql).map_err(dberr)?.query_map(args, Tracked::from_row).map_err(dberr)?.map(|row| row.map_err(dberr)).collect()
 }
 
-pub(super) fn backend_ok(db: &Connection) -> bool { db.transactional() && !db.is_postgres() }
+pub(super) fn backend_ok(db: &Connection) -> bool { db.background() && !db.is_postgres() }

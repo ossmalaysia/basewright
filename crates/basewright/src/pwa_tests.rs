@@ -60,7 +60,7 @@ fn the_manifest_and_service_worker_are_public_and_say_nothing_else() {
     assert_eq!(header(&sw, "Service-Worker-Allowed"), Some("/"));
     assert_eq!(header(&sw, "Cache-Control"), Some("no-store"), "a new version is picked up at once");
     let js = String::from_utf8(sw.body).unwrap();
-    assert!(js.contains("NETWORK_ONLY") && js.contains("'/api/'") && js.contains("'/mcp'") && js.contains("'/oauth/'"));
+    assert!(js.contains("NETWORK_ONLY") && js.contains("'/api/'") && js.contains("'/mcp'") && js.contains("'/oauth/'") && js.contains("'/auth/'"));
     // the HTTP cache must revalidate the page, and data still needs sign-in
     let page = anon(&mut t, "/");
     assert_eq!(header(&page, "Cache-Control"), Some("no-cache"));

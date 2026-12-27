@@ -1149,7 +1149,7 @@ fn job_proposals(db: &Connection, actor: &Actor, run: &str) -> Result<Vec<Value>
 fn decide_job_proposal(app: &App, actor: &Actor, id: &str, apply: bool, b: &Map<String, Value>) -> Result<Value, ApiErr> {
     crate::need(actor, Scope::Owner)?;
     let db = &app.db;
-    if !db.transactional() {
+    if !db.background() {
         return Err(err(409, "workers_unavailable", "Job proposals require a native Basewright server"));
     }
     let lock = if db.is_postgres() { " FOR UPDATE" } else { "" };

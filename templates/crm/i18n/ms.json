@@ -53,5 +53,17 @@
   "field.Task.done": "Selesai",
   "field.Task.due_date": "Tarikh akhir",
   "field.Task.priority": "Keutamaan",
-  "field.Task.subject": "Perkara"
+  "field.Task.subject": "Perkara",
+  "view.open_pipeline": "Nilai urus niaga terbuka",
+  "view.weighted_pipeline": "Nilai terbuka berwajaran",
+  "view.pipeline_by_stage": "Urus niaga terbuka mengikut peringkat",
+  "view.sales_pipeline": "Saluran jualan",
+  "view.open_pipeline.measure.amount": "Amaun",
+  "view.open_pipeline.measure.deals": "Urus niaga",
+  "view.weighted_pipeline.measure.weighted_amount": "Amaun berwajaran",
+  "view.pipeline_by_stage.measure.amount": "Amaun",
+  "view.pipeline_by_stage.measure.deals": "Urus niaga",
+  "view.sales_pipeline.tile.open_pipeline": "Nilai urus niaga terbuka",
+  "view.sales_pipeline.tile.weighted_pipeline": "Nilai terbuka berwajaran",
+  "view.sales_pipeline.tile.pipeline_by_stage": "Urus niaga terbuka mengikut peringkat"
 }

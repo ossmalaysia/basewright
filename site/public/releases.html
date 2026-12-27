@@ -60,7 +60,7 @@ h1 { font: 600 clamp(30px, 4.4vw, 44px)/1.1 var(--display); margin: 28px 0 12px;
 .meta { font: 500 13px var(--mono); color: var(--muted); }
 .tag { font: 500 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; padding: 5px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
 .summary { margin: 8px 0 12px; color: var(--muted); }
-.release ul { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.release ul { margin: 0; padding-left: 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; overflow-wrap: anywhere; }
 .release h3 { font: 600 14px var(--display); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 6px; }
 .links-row { margin: 14px 0 0; font-size: 14px; }
 footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
@@ -89,17 +89,98 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
-    <section class="release" id="next">
-      <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Catch contract mistakes before approval.</p>
+    <section class="release" id="v0.0.31">
+      <h2><a href="#v0.0.31">0.0.31</a> <span class="meta">28 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">The Warehouse template keeps closed bins closed and doesn't count expired stock when it is time to reorder.</p>
       <ul>
-        <li><code>basewright validate</code> and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.</li>
-        <li>The warehouse template shows the last movement again. It used to be blank every time.</li>
+        <li><b>The Warehouse template no longer lets staff pick from a bin with Pickable off.</b> Until now the switch changed nothing. Stock in such a bin stays on hand but doesn't count as available, and it no longer holds up the pick rule for other bins. A bin with open picks can be closed once they are confirmed or cancelled.</li>
+        <li>The Warehouse template's reorder alert leaves expired units out, so it comes in time. A workspace that already uses the template keeps its own rules: the template's README says what to copy.</li>
+        <li>Updated <code>ammonia</code>, which cleans email signatures, to a version that fixes a security problem in how it checks links. The problem needs MathML tags, which Basewright already removes.</li>
       </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.31">Downloads and checksums</a></p>
+    </section>
+
+    <section class="release" id="v0.0.30">
+      <h2><a href="#v0.0.30">0.0.30</a> <span class="meta">27 Dec 2026</span></h2>
+      <p class="summary">Start an empty app by answering Claude's or ChatGPT's questions, and errors that always say what went wrong.</p>
+      <ul>
+        <li>When an app is stopped, removed or can't be reached, a device that kept its page now says so. It used to show &quot;Welcome to Basewright&quot; and ask for the first admin, a form the server refused.</li>
+        <li><b>An empty app now leads you to your first version.</b> The page helps you connect Claude or ChatGPT, gives you the message to send, waits while the assistant asks about your business, and opens the first version by itself. You see in plain words what the app keeps track of, who can do what and which rules it always keeps, and nothing goes live until you turn it on. The ready-made apps are still there. See <a href="https://github.com/ossmalaysia/basewright/blob/main/docs/first-app.md">Start an app with Claude or ChatGPT</a>.</li>
+        <li>The page that asks what an assistant may do is shorter, and says &quot;Build the app with me&quot; or &quot;Only work with records&quot;.</li>
+        <li>Hosts can name an app before it has a title of its own, with <code>BASEWRIGHT_APP_TITLE</code>.</li>
+        <li>An error in an app always says something. When Cloudflare or a proxy answered instead of the app, the message under a form could be empty.</li>
+        <li><b>Errors can be traced.</b> Every answer of 500 or more leaves one line in the log: the kind of request, the status and the error's code, never a record or a name. When a proxy in front sends <code>X-Request-Id</code>, the same id is in that line, and the message on screen ends with its first eight characters as a reference.</li>
+        <li>On phones, a notice at the bottom, such as &quot;This record was changed by someone else&quot;, no longer lies over Cancel and Done while you edit a field. It comes back when you close the field.</li>
+        <li>The sign-in page starts in User name again, not in the language list.</li>
+        <li>The message under a field calls the field what the form calls it: &quot;Balance is required&quot;, not &quot;<code>balance</code> is required&quot;.</li>
+        <li>On phones, search says &quot;Nothing found&quot; right under the box, not at the bottom behind the keyboard. The words go away when you clear the box.</li>
+        <li>A record that others refer to can still not be deleted, and the message now says so in plain words: &quot;This Company can't be deleted. 1 Contact record still refers to it in the field Company.&quot;</li>
+        <li>In the CRM template, Lose asks for the lost reason straight away. It used to refuse until you had added the reason yourself.</li>
+        <li><b>The Warehouse template no longer lets staff pick an expired lot.</b> From the day after its expiry date a lot can't be picked, and the next good lot no longer needs a reason. Expired units don't count as available, and an adjustment takes them out. A workspace that already uses the template keeps its own rules: the template's README says what to copy.</li>
+        <li>A site that opens an app can pass the language its visitor uses, with <code>?lang=ms</code> in the address. The app then opens in that language, if it has it, until someone picks another one in the app.</li>
+      </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.30">Downloads and checksums</a></p>
+    </section>
+
+    <section class="release" id="v0.0.29">
+      <h2><a href="#v0.0.29">0.0.29</a> <span class="meta">27 Dec 2026</span></h2>
+      <p class="summary">Forms and lists are easier to read and use on phones.</p>
+      <ul>
+        <li>On phones, the error message of a form is no longer hidden behind the bar with Create and Save. The bar is one line, and the page stops at the message or the field that needs attention.</li>
+        <li>On phones, the name of a list has its own line, so it is not cut inside a word, such as &quot;Emp / loye / e&quot;.</li>
+        <li>On phones, the closed menu no longer leaves a dark shade along the left edge, short messages appear above Create and Save, and the search box on the Contract page has its full width.</li>
+      </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.29">Downloads and checksums</a></p>
+    </section>
+
+    <section class="release" id="v0.0.28">
+      <h2><a href="#v0.0.28">0.0.28</a> <span class="meta">27 Dec 2026</span></h2>
+      <p class="summary">The HR, accounting, distribution and warehouse templates do their main job on Cloudflare, and the gallery can start a template with its own records.</p>
+      <ul>
+        <li><b>The HR, accounting, distribution and warehouse templates work on Cloudflare.</b> Steps that change several records together, such as posting an invoice, confirming a pick, merging duplicates or suspending a leaver's account, used to be refused there. They now run, and a step that fails keeps nothing.</li>
+        <li>The gallery can start the accounting, distribution and HR templates with their own records: a chart of accounts and tax codes, or sample departments. This used to need <code>basewright import</code>, which Cloudflare does not have.</li>
+        <li>On Cloudflare, exports set to <code>execution: background</code> download straight away. They used to be missing from the list.</li>
+        <li>On Cloudflare, balances and stock levels are right in long lists. With about 100 records or more they could show as 0.</li>
+      </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.28">Downloads and checksums</a></p>
+    </section>
+
+    <section class="release" id="v0.0.27">
+      <h2><a href="#v0.0.27">0.0.27</a> <span class="meta">27 Dec 2026</span></h2>
+      <p class="summary">Charts and dashboards, sign-in from a site you trust, and contract mistakes caught before approval.</p>
+      <ul>
+        <li><b>Dashboards</b>: put up to 20 summaries on one page with shared dates and filters. Each person sees only the tiles whose records they may read, and selecting a bar, slice or point opens the records behind it. The accounting template has an Owner dashboard and the CRM template has a Sales pipeline.</li>
+        <li><b>Charts</b>: a view can be a number, bars, a line, a donut or a pivot table (<code>layout:</code>). Bars, lines and donuts can also be shown as a table. AI assistants and REST get the same figures.</li>
+        <li>Views can compare a period with the one before or with last year, group by week, quarter, year or a field of a linked record, and work out averages, ratios and percentages.</li>
+        <li>Summaries read up to 1,000,000 records. The limit was 20,000.</li>
+        <li>You can open the records behind a summary in apps that use a fixed currency. It used to fail.</li>
+        <li><b>Field limits bind staff roles too</b>: a <code>fields:</code> list on an access rule now applies to every role, not only outside users, in lists, search, exports, files, documents, history and AI tools. Check before upgrading: an app that already has <code>fields:</code> on a staff rule shows those people less than before.</li>
+        <li>Summaries now hide the formula for any total you cannot see, so it cannot reveal a private field name.</li>
+        <li>The Approvals list no longer leaves out a request when a record rule needs the comment or file you give with your decision.</li>
+        <li>The Approvals list no longer offers a decision that its rule would refuse, such as sending back a request that waits for someone else. If the rule uses details you can't see, the request is listed and says so.</li>
+        <li>Admins can check how many records and files an app holds. The person running the app can limit new records and uploads. At the limit, people can still open, edit, delete and export existing records.</li>
+        <li>You can let people sign in through a site you already trust. Each sign-in link works once, in the browser that asked for it. The guide is docs/sign-in-links.md.</li>
+        <li>Suspending or removing someone, or ending their access from a trusted site, also cancels upload links they have not used yet.</li>
+        <li>The person who runs the server can choose how often open screens check for changes when the live stream is unavailable.</li>
+        <li>Open lists and the overview reuse recent counts. Large lists can refresh without counting every record again.</li>
+        <li>Lists sorted by last change open faster on large types.</li>
+        <li><code>basewright validate</code> and change requests point out misspelt settings, unavailable options, mixed-up types and steps an automation cannot run. Each message suggests a fix. Existing apps keep running, and you can fix old mistakes one at a time.</li>
+        <li>On Cloudflare, an app's webhooks now reach their address. They used to stay on <code>sending</code>, and those still waiting go out after the update. Admins there now also get a notification when an automation fails.</li>
+        <li>The warehouse template shows the last movement again. It used to be blank every time.</li>
+        <li>Before an upgrade, the Cloudflare Worker saves an exact database recovery point when available. You can use it for 30 days.</li>
+        <li>Set <code>BASEWRIGHT_LOCATION_HINT</code> before the first request to suggest where Cloudflare creates a new workspace database.</li>
+        <li>Basewright never logs a setup code you supply through <code>BASEWRIGHT_SETUP_CODE</code>.</li>
+        <li><code>fill_from</code> gains <code>share</code>: name the links whose values may be used in wording shown to people who cannot open the linked record.</li>
+        <li>Contract tests gain a <code>read</code> check for what a role can see on a record.</li>
+        <li><b>Open PDF</b> button on a record opens its document in one click: the draft if it was never issued or is being revised, otherwise the newest issued version.</li>
+        <li>An AI staff member's email now has two settings: <b>Reads from</b>, the mailbox it can see, and <b>Sends as</b>, an address the mail connector can really send from. Existing AI staff keep their current address for sending. Access rules can use <code>user.send_from</code>.</li>
+        <li>The AI staff page fits phones: the chat runs edge to edge, the message box stays in view, and the menu stays on screen.</li>
+      </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.27">Downloads and checksums</a></p>
     </section>
 
     <section class="release" id="v0.0.26">
-      <h2><a href="#v0.0.26">0.0.26</a> <span class="meta">24 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.26">0.0.26</a> <span class="meta">24 Dec 2026</span></h2>
       <p class="summary">AI assistants answer in text and show a card in chat only when a table, summary, record or approval list helps.</p>
       <ul>
         <li><b>Cards in chat only when they help</b>: in Claude and other chat apps, reading records no longer opens a card every time. The AI answers in text, or calls the new MCP tool <code>show_card</code> when a table, summary, record or approval list is worth showing. Refresh the connector's tools after upgrading.</li>
@@ -150,7 +231,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li><b>Webhooks</b>: declare receivers under top-level <code>webhooks:</code> and add a <code>webhook:</code> step to an automation to post the record as JSON after a run, for example to rebuild a website. Each post is signed with HMAC-SHA256, failed posts are retried, and <code>GET /api/v1/webhooks/deliveries</code> lists them. Works on the server and on Cloudflare.</li>
         <li><b>AI-assisted editing in the MCP app</b>: the AI can fill in long Markdown fields, you review its changes as a diff and keep or undo them, and new Ask AI actions improve, shorten, plain-language check or write SEO fields for content.</li>
       </ul>
-      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.23">Downloads and checksums</a></p>
+      <p class="links-row">Published with <a href="#v0.0.24">0.0.24</a></p>
     </section>
 
     <section class="release" id="v0.0.22">
@@ -159,7 +240,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
       <ul>
         <li>Declare rules about who can see or change records, and review what each role gains or loses before approving a change.</li>
       </ul>
-      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.22">Downloads and checksums</a></p>
+      <p class="links-row">Published with <a href="#v0.0.24">0.0.24</a></p>
     </section>
 
     <section class="release" id="v0.0.21">

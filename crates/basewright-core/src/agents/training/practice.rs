@@ -582,7 +582,7 @@ fn snapshot(app: &App, id: &str, agent: &str, by: String, mut case: Value) -> Re
         db,
         "_users",
         "name,role,created_at,roles",
-        "WHERE NOT EXISTS (SELECT 1 FROM _suspended_users s WHERE s.name=_users.name)",
+        &format!("WHERE {}", crate::users::AVAILABLE),
         params![],
     )?);
     let (versions, copied) = starting_records(app, &employee, &case)?;

@@ -16,6 +16,29 @@ const OVERLAP: i64 = 64;
 
 pub const STREAM_PATH: &str = "/api/v1/live/stream";
 
+pub fn poll_seconds(value: Option<&str>, warn: impl FnOnce(&str)) -> Option<u8> {
+    let text = value?.trim();
+    if text.is_empty() { return None; }
+    let seconds = text.parse::<u8>().ok().filter(|n| (3..=60).contains(n));
+    if seconds.is_none() {
+        warn("warning: BASEWRIGHT_LIVE_POLL_SECONDS is ignored. Use a whole number from 3 to 60.");
+    }
+    seconds
+}
+
+#[test]
+fn poll_interval_in_seconds() {
+    for (text, expected) in [("3", Some(3)), ("60", Some(60)), (" 15 ", Some(15)), ("2", None), ("61", None), ("x", None), ("", None)] {
+        let mut warnings = vec![];
+        assert_eq!(poll_seconds(Some(text), |line| warnings.push(line.to_string())), expected);
+        assert_eq!(warnings.len(), usize::from(expected.is_none() && !text.is_empty()));
+        for line in warnings {
+            assert!(line.contains("BASEWRIGHT_LIVE_POLL_SECONDS") && line.contains("3 to 60"));
+        }
+    }
+    assert_eq!(poll_seconds(None, |_| {}), None);
+}
+
 pub enum Credentials {
     Bearer { digest: String, oauth: bool },
     SessionHash(String),
@@ -49,6 +72,7 @@ pub struct Subscription {
     pub credentials: Credentials,
     pub actor: Actor,
     pub since: Option<String>,
+    pub poll_seconds: Option<u8>,
 }
 
 struct Cursor {
@@ -146,9 +170,11 @@ impl Delta {
         }).collect()
     }
 
-    pub fn answer(&self, types: Vec<&str>, unread: i64, contract_version: i64, build: &str) -> Value {
-        json!({"cursor": self.cursor, "reset": self.reset, "types": types, "unread": unread,
-            "contract_version": contract_version, "build": build})
+    pub fn answer(&self, types: Vec<&str>, unread: i64, contract_version: i64, build: &str, poll_seconds: Option<u8>) -> Value {
+        let mut data = json!({"cursor": self.cursor, "reset": self.reset, "types": types, "unread": unread,
+            "contract_version": contract_version, "build": build});
+        if let Some(seconds) = poll_seconds { data["poll_seconds"] = json!(seconds); }
+        data
     }
 }
 

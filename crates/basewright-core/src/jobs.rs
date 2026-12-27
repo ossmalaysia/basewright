@@ -51,7 +51,7 @@ fn quota() -> ApiErr {
 }
 
 pub(crate) fn forget_user(db: &Db, name: &str) -> Result<(), String> {
-    if !db.transactional() {
+    if !db.background() {
         return Ok(());
     }
     let sql = if db.is_postgres() {
@@ -68,7 +68,7 @@ pub(crate) fn forget_user(db: &Db, name: &str) -> Result<(), String> {
 }
 
 pub(crate) fn supported(db: &Db, actor: &Actor) -> bool {
-    db.transactional()
+    db.background()
         && !actor.key
         && actor.owner.as_deref() == Some(&actor.name)
         && users::active(db, &actor.name)
@@ -158,7 +158,7 @@ pub fn schedule(
     args: &Map<String, Value>,
     version: i64,
 ) -> Result<Value, ApiErr> {
-    if !db.transactional() || !db.in_transaction() {
+    if !db.background() || !db.in_transaction() {
         return Err(unavailable());
     }
     let plan = exports::plan(db, c, actor, name, args)?;
@@ -181,7 +181,8 @@ pub(crate) fn request(
                 .map_err(dberr)??;
             return Ok((202, job));
         }
-        if plan.execution == "background" {
+        // A host with no queue at all has only the request to make it in.
+        if plan.execution == "background" && db.background() {
             return Err(err(
                 409,
                 "background_unavailable",
@@ -366,7 +367,7 @@ fn cleanup(db: &Db, at: i64, version: i64) -> Result<(), ApiErr> {
 
 pub fn tick(db: &Db, c: &Value, version: i64) -> Result<bool, ApiErr> {
     let at = now();
-    if !db.transactional() || version <= 0 || changes::current_version(db) != version {
+    if !db.background() || version <= 0 || changes::current_version(db) != version {
         return Ok(false);
     }
     cleanup(db, at, version)?;

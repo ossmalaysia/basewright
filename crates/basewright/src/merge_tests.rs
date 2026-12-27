@@ -281,8 +281,11 @@ fn a_merge_that_deletes_moves_links_first() {
     let q2 = id(&call(&db, &c, "POST", "records/Quotation", json!({"customer": w.drop, "deal": w.deal, "attention": same})));
     let p = merge_as(&db, &c, &manager(), "Contact", &w.other_contact, json!({"drop": same})).unwrap();
     assert_eq!(p["drop_action"], "delete");
+    let total = handle(&db,&c,&crate::test_support::root(),"GET","/api/v1/usage","").unwrap().1["records"]["total"].as_i64().unwrap();
+    crate::limits_tests::set(&db,total);
     merge_as(&db, &c, &manager(), "Contact", &w.other_contact, json!({"drop": same, "confirm_token": p["confirm_token"]})).unwrap();
     assert!(!exists(&db, "Contact", &same));
+    assert_eq!(crate::limits_tests::n(&db),total-1);
     assert_eq!(get(&db, &c, "Quotation", &q2)["attention"], json!(w.other_contact));
 }
 
@@ -578,6 +581,25 @@ fn a_locked_collapse_does_not_name_the_child_of_a_hidden_link() {
 }
 
 #[test]
+fn a_record_in_use_says_what_still_refers_to_it() {
+    let (db, mut c) = test_support::open(CONTRACT);
+    let w = world(&db, &c);
+    let refusal = |c: &Value, actor: &Actor| {
+        let (status, code, message, _) = handle(&db, c, actor, "DELETE", &format!("/api/v1/records/Customer/{}", w.drop), "").unwrap_err();
+        assert_eq!((status, code), (409, "in_use"));
+        message
+    };
+    let first = refusal(&c, &root());
+    assert!(first.starts_with("This Customer can't be deleted. ") && first.ends_with(" to it in the field `customer`."), "{first}");
+    c["entities"]["Customer"]["title"] = json!("Client");
+    for (_, e) in c["entities"].as_object_mut().unwrap() {
+        if e["fields"]["customer"].is_object() { e["fields"]["customer"]["label"] = json!("Bill to"); }
+    }
+    let named = refusal(&c, &root());
+    assert!(named.starts_with("This Client can't be deleted. ") && named.ends_with(" to it in the field Bill to."), "{named}");
+}
+
+#[test]
 fn in_use_does_not_name_a_hidden_link_created_during_the_merge() {
     let (db, mut c) = test_support::open(CONTRACT);
     let w = world(&db, &c);
@@ -586,7 +608,7 @@ fn in_use_does_not_name_a_hidden_link_created_during_the_merge() {
     c["entities"]["Customer"]["fields"]["merged_into"]["read"] = json!(["sales"]);
     let p = merge_as(&db, &c, &manager(), "Customer", &w.keep, json!({"drop": w.drop})).unwrap();
     let e = merge_as(&db, &c, &manager(), "Customer", &w.keep, json!({"drop": w.drop, "confirm_token": p["confirm_token"]})).unwrap_err();
-    assert_eq!(e, (409, "in_use".into(), "cannot delete a record that another record still refers to".into()));
+    assert_eq!(e, (409, "in_use".into(), "This record can't be deleted. Another record still refers to it.".into()));
     assert!(exists(&db, "Customer", &w.drop));
     assert!(get(&db, &c, "Customer", &w.keep)["merged_into"].is_null());
 }

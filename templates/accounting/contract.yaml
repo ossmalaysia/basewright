@@ -1243,6 +1243,9 @@ views:
     limit: 1000
   net_profit:
     label: Net profit
+    layout: number
+    chart: {show: profit, better: up}
+    compare: previous_period
     description: Income less costs for the dates chosen.
     on: Posting
     where: "statement == 'PROFIT_AND_LOSS'"
@@ -1250,6 +1253,8 @@ views:
     measures: { profit: "sum(pl_amount)", postings: "count()" }
   profit_by_month:
     label: Profit by month
+    layout: line
+    period: last_12_months
     on: Posting
     where: "statement == 'PROFIT_AND_LOSS'"
     date: date
@@ -1268,6 +1273,7 @@ views:
     limit: 1000
   balance_sheet_totals:
     label: Balance sheet totals
+    layout: bar
     description: The two sides of the balance sheet as at the "to" date; they agree when the books balance.
     on: Posting
     date: date
@@ -1275,6 +1281,8 @@ views:
     measures: { amount: "sum(bs_amount)" }
   receivables_ageing:
     label: Receivables ageing
+    layout: pivot
+    chart: {columns: age, show: outstanding, order: {age: ['0 CURRENT', '1 1-30 DAYS', '2 31-60 DAYS', '3 61-90 DAYS', '4 OVER 90 DAYS']}}
     description: What customers still owe, by how long it is overdue.
     on: SalesInvoice
     where: "outstanding > 0"
@@ -1284,6 +1292,8 @@ views:
     limit: 1000
   payables_ageing:
     label: Payables ageing
+    layout: pivot
+    chart: {columns: age, show: outstanding, order: {age: ['0 CURRENT', '1 1-30 DAYS', '2 31-60 DAYS', '3 61-90 DAYS', '4 OVER 90 DAYS']}}
     description: What we still owe suppliers, by how long it is overdue.
     on: PurchaseBill
     where: "outstanding > 0"
@@ -1303,6 +1313,8 @@ views:
     measures: { taxable: "sum(tax_base)", tax: "sum(tax_amount)" }
   sales_by_month:
     label: Sales by month
+    layout: line
+    period: last_12_months
     on: Posting
     where: "category == 'SALES'"
     date: date
@@ -1310,12 +1322,73 @@ views:
     measures: { sales: "sum(pl_amount)" }
   cash_movement:
     label: Cash in and out
+    layout: bar
+    chart: {show: net}
+    period: last_12_months
     description: Money in (debits) and out (credits) of each bank and cash account by month.
     on: Posting
     where: "category == 'BANK'"
     date: date
     group_by: ["month(date)", account]
     measures: { money_in: "sum(debit)", money_out: "sum(credit)", net: "sum(net)" }
+
+  sales:
+    label: Sales
+    on: Posting
+    where: "category == 'SALES'"
+    date: date
+    measures: { sales: "sum(pl_amount)" }
+    layout: number
+    chart: { better: up }
+    compare: previous_period
+  money_owed:
+    label: Money owed to us
+    on: SalesInvoice
+    where: "outstanding > 0"
+    filters: [customer]
+    measures: { outstanding: "sum(outstanding)" }
+    layout: number
+    chart: { better: down }
+  monthly_sales:
+    label: Monthly sales
+    on: Posting
+    where: "category == 'SALES'"
+    date: date
+    group_by: ["month(date)"]
+    measures: { sales: "sum(pl_amount)" }
+    layout: line
+    period: last_12_months
+    compare: previous_year
+  spending:
+    label: Spending by account
+    on: Posting
+    where: "type == 'EXPENSE'"
+    date: date
+    group_by: [account]
+    measures: { spending: "sum(net)" }
+    layout: donut
+  top_customers:
+    label: Top customers
+    on: Posting
+    where: "category == 'SALES'"
+    date: date
+    group_by: [sales_invoice.customer]
+    measures: { sales: "sum(pl_amount)" }
+    layout: bar
+    limit: 5
+  owner_dashboard:
+    label: Owner dashboard
+    layout: dashboard
+    period: this_month
+    filters: [customer]
+    tiles:
+      - {view: net_profit, width: 2}
+      - {view: sales}
+      - {view: money_owed}
+      - {view: monthly_sales, label: Sales by month, width: 3, period: last_12_months}
+      - {view: spending, width: 1}
+      - {view: top_customers, width: 4}
+      - {view: receivables_ageing}
 
 automations:
   # ---- documents take the period of their date, and the company profile

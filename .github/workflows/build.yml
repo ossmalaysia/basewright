@@ -89,7 +89,7 @@ jobs:
           # musl: one static Linux program that runs on any distribution
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
-          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: aarch64-apple-darwin, os: macos-15 }
           - { target: x86_64-apple-darwin, os: macos-15-intel }
     steps:
       - name: Checkout
@@ -189,13 +189,38 @@ jobs:
           CI: "1"
           WRANGLER_SEND_METRICS: "false"
         run: |
+          NODE_PATH="$RUNNER_TEMP/wrangler/node_modules" node ../../scripts/changed-rows.cjs
           # attachments on: a local R2 bucket (simulated by wrangler dev), and a 1 MB upload cap to test
-          { cat wrangler.toml; printf '\n[[r2_buckets]]\nbinding = "FILES"\nbucket_name = "basewright-files-ci"\n\n[vars]\nBASEWRIGHT_MAX_UPLOAD_MB = "1"\n'; } > wrangler.ci.toml
+          export BASEWRIGHT_LINK_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          { cat wrangler.toml; printf '\n[[r2_buckets]]\nbinding = "FILES"\nbucket_name = "basewright-files-ci"\n\n[vars]\nBASEWRIGHT_MAX_UPLOAD_MB = "1"\nBASEWRIGHT_LINK_KEY = "%s"\nBASEWRIGHT_PUBLIC_URL = "http://127.0.0.1:8787"\nBASEWRIGHT_LINK_URL = "https://example.com/open"\n' "$BASEWRIGHT_LINK_KEY"; } > wrangler.ci.toml
           "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler" dev -c wrangler.ci.toml --port 8787 --ip 127.0.0.1 > "$RUNNER_TEMP/wrangler.log" 2>&1 &
           for _ in $(seq 1 90); do curl -fsS -m 2 http://127.0.0.1:8787/healthz >/dev/null 2>&1 && break; sleep 2; done
           CODE=$(grep -ao 'Setup code: [A-Z0-9-]*' "$RUNNER_TEMP/wrangler.log" | head -1 | awk '{print $3}')
           [ -n "$CODE" ] || { cat "$RUNNER_TEMP/wrangler.log"; exit 1; }
           python3 ../../scripts/worker-smoke.py http://127.0.0.1:8787 "$CODE"
+      - name: Templates that save several records in one step, in the same runtime
+        working-directory: crates/basewright-worker
+        env:
+          CI: "1"
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          # each on a fresh workspace, from the bundle built above
+          sed '/^\[build\]/,/^$/d' wrangler.ci.toml > wrangler.templates.toml
+          PORT=8790
+          for TEMPLATE in hr accounting wms distribution; do
+            PORT=$((PORT + 1)); URL="http://127.0.0.1:$PORT"; LOG="$RUNNER_TEMP/wrangler-$TEMPLATE.log"
+            "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler" dev -c wrangler.templates.toml --port "$PORT" --inspector-port "$((PORT + 1000))" --ip 127.0.0.1 --persist-to "$RUNNER_TEMP/state-$TEMPLATE" > "$LOG" 2>&1 &
+            for _ in $(seq 1 60); do curl -fsS -m 2 "$URL/healthz" >/dev/null 2>&1 && break; sleep 1; done
+            CODE=$(grep -ao 'Setup code: [A-Z0-9-]*' "$LOG" | head -1 | awk '{print $3}')
+            [ -n "$CODE" ] || { cat "$LOG"; exit 1; }
+            if [ "$TEMPLATE" = distribution ]; then
+              python3 ../../scripts/distribution-smoke.py --url "$URL" --setup-code "$CODE"
+            else
+              python3 ../../scripts/worker-templates.py "$URL" "$CODE" "$TEMPLATE"
+            fi
+            kill %%
+            wait %% 2>/dev/null || true
+          done
       - name: Package for deployment without Rust
         working-directory: crates/basewright-worker
         run: |

@@ -14,6 +14,7 @@ function harness(globals={}){
   const ctx = vm.createContext({
     uiText:key=>key,
     AbortController,
+    ResizeObserver: class { observe() {} disconnect() {} },
     Date: {now: () => now},
     Math: Object.assign(Object.create(Math), {random: () => .5}),
     setTimeout(fn, delay){timers.set(++id, {at: now+delay, fn}); return id},
@@ -88,7 +89,7 @@ function transport(h){
 }
 const delta=(cursor,props={})=>({cursor,reset:false,types:[],unread:0,contract_version:1,build:'screen',...props});
 
-function appHarness(record={id:'mail-1',stage:'SENDING',version:1}){
+function appHarness(record={id:'mail-1',stage:'SENDING',version:1},jitter=()=>0){
   const {$,main,document}=recordDom();
   const banners=new Map(),overlays=[],reads=[],reopens=[];
   let workerUpdates=0,heldRead;
@@ -102,7 +103,7 @@ function appHarness(record={id:'mail-1',stage:'SENDING',version:1}){
     else banners.set(id,{...opts,el:{querySelector:()=>({textContent:opts.text}),closest:()=>null}});
   };
   const h=harness({
-    document,main,overlays,window:{scrollX:0,scrollY:0,getSelection:()=>''},location:{hash:'#/Mail/mail-1'},
+    jitter,document,main,overlays,window:{scrollX:0,scrollY:0,getSelection:()=>''},location:{hash:'#/Mail/mail-1'},
     navigator:{serviceWorker:{async getRegistration(){return {async update(){workerUpdates++}}}}},
     meta:{entities:{Mail:{sends:true,send:{on:'approve'},fields:{subject:{type:'text',title:'Subject'}},
       lifecycle:{field:'stage',transitions:[{name:'approve',to:'SENDING'}]}}}},
@@ -113,17 +114,19 @@ function appHarness(record={id:'mail-1',stage:'SENDING',version:1}){
     async api(){return {...record}},
     async quietGet(url){reads.push(url);await heldRead;return {...record}},
     trackReopen:(...args)=>reopens.push(args),
-    paintCount(){},pollJobs(){},seedInbox(){},liveDay(){},updateBanner:()=>({text:'Update available'}),
+    paintCount(){},seedInbox(){},liveDay(){},updateBanner:()=>({text:'Update available'}),
     inboxRefresh:{request(){},wake(){}},
   });
   h.run([
     'let screen, ftimer, dayTimer, unread=0, locked=false, liveSignedOut=false, dirty=false, uiId=0;',
     'const live={pause(){},resume(){}}; const liveVisible=()=>!document.hidden;',
-    'function setInterval(fn,ms){const tick=()=>{fn();setTimeout(tick,ms)};setTimeout(tick,ms)}',
+    'function setInterval(fn,ms){const tick=()=>{fn();setTimeout(tick,ms+jitter())};setTimeout(tick,ms+jitter())}',
     section('function recordPath(', 'function crumbs('),
     section('function queuedEmailNotice(', 'function sameFormValue('),
     recordSource,
     'ui.appBanner=paintBanner;',
+    section('let lastJobsRead=', 'function backgroundJobsCard('),
+    'let jobsFetch; function paintJobs(){}',
     section('function poll(){', "document.getElementById('bell').onclick"),
     section('function liveScreen(', 'function liveInteraction('),
     section('function keepView(', 'function liveDay('),
@@ -256,6 +259,14 @@ test('an approval input dialog names the record',async()=>{
   assert.equal(h.dialogs[0].title,'Approve: Deal A');
 });
 
+test('an approval shows one note for all decisions with unreadable rules',async()=>{
+  const h=listPageHarness('Approvals');
+  const item=deal('A');
+  item.decisions.push(...['Reject','Return'].map(title=>({title,inputs:[],guard_hidden:true})));
+  await h.open([item,deal('B')]);
+  assert.equal(h.document.body.textContent.split("This approval has a rule that uses details you can't see. It is checked when you decide.").length,2);
+});
+
 test('the localized decision keeps the original record label and transition ID',async()=>{
   const h=listPageHarness('Approvals','zh-CN',[{name:'approve',to:'Accepted',title:'批准'}]);
   const item=deal('Save',[{field:'reason'}]);
@@ -269,6 +280,7 @@ test('the localized decision keeps the original record label and transition ID',
 
 test('the minute check reopens a queued email in place when its stage changes',async()=>{
   const h=appHarness();
+  h.run('meta.background_jobs=false;livePollSeconds=15');
   await h.open();
   h.main.scrollTop=120;
   h.setRecord({stage:'SENT'});
@@ -554,4 +566,299 @@ test('end checks immediately, recovers a reset once, and stops quietly on 401',a
   assert.equal(b.revoked(),1);
   await a.conn.resume();await h.advance(60000);
   assert.equal(streams.length,2);
+});
+
+test('paced fallback checks only when due and notices input and employee pages',async()=>{
+  const h=harness(),{client}=transport(h);
+  let idle=0,busy=false;
+  const a=client({Source:undefined,idle:()=>idle,busy:()=>busy});
+  for(let i=0;i<12;i++)a.responses.push(delta(String(i),{poll_seconds:15}));
+  await a.conn.resume();
+  await h.advance(3000);
+  assert.equal(a.checks.length,1);
+  await h.advance(12000);
+  assert.equal(a.checks.length,2);
+  await h.advance(15000);
+  assert.equal(a.checks.length,3);
+  idle=300000;
+  await h.advance(59999);
+  assert.equal(a.checks.length,3);
+  await h.advance(1);
+  assert.equal(a.checks.length,4);
+  await h.advance(20000);
+  idle=0;
+  a.conn.activity();
+  await h.advance(3000);
+  assert.equal(a.checks.length,5);
+  busy=true;
+  await h.advance(3000);
+  assert.equal(a.checks.length,6);
+  a.conn.pause();
+});
+
+test('overview work waits five minutes only with a server pace',async()=>{
+  for(const seconds of [undefined,15]){
+    const h=harness({screen:null,ftimer:null,document:{getElementById:()=>null},listSequence:{invalidate(){}},meta:{},location:{hash:''},lastHash:'',liveVisible:()=>true});
+    h.run(section('function liveScreen(', 'function liveInteraction('));
+    let calls=0;
+    const page=h.run('liveScreen([],30000,true)');
+    page.refresh=()=>{calls++};
+    h.run('livePollSeconds='+seconds);
+    page.work.request();await flush();
+    page.work.request();await h.advance(30000);
+    assert.equal(calls,seconds?1:2);
+    await h.advance(270000);assert.equal(calls,2);
+  }
+});
+
+test('remembered counts share filters across pages and expire once per screen',async()=>{
+  const h=harness({URLSearchParams}),cache=h.listTotals();
+  let calls=0;
+  const page={active:()=>true,work:{request(){calls++}}};
+  function read(query,quiet,expected,data){
+    const params=new URLSearchParams(query);
+    const finish=cache.read('/records/Deal',params,quiet,page);
+    assert.equal(params.has('quick_total'),expected);
+    return finish(data);
+  }
+  read('q=a&stage=Won&limit=1',false,false,{total:20});
+  assert.equal(read('stage=Won&q=a&offset=20&sort=x&fields=id&labels=1',true,true,{items:[{}],next_offset:21}),22);
+  assert.equal(read('stage=Won&q=a',true,true,{items:[{}]}),20);
+  read('q=b',true,false,{total:3000});
+  await h.advance(60000);assert.equal(calls,1);
+  read('stage=Won&q=a',true,false,{total:19});
+  read('q=b',true,true,{items:[{}]});
+  cache.clear();
+  read('q=b',true,false,{total:2999});
+  for(let i=0;i<50;i++)read('q='+i,false,false,{total:i});
+  read('q=b',true,false,{total:1});
+});
+
+test('writes through api clear remembered counts and invalidate reads in flight',async()=>{
+  const h=harness({URLSearchParams,A:'/api',screenTiming:{start(){},end(){}},ui:{appBanner(){}},
+    fetch:async()=>({ok:true,json:async()=>({})})});
+  h.run(section('async function api(', 'const main=document'));
+  const read=h.run('listCounts.read'),query=new URLSearchParams();
+  read('/records/Deal',query,false)({total:3000});
+  await h.run("api('GET','/records/Deal')");
+  const finish=read('/records/Deal',query,true);
+  assert.equal(query.get('quick_total'),'1');
+  await h.run("api('PATCH','/records/Deal/d1',{})");
+  finish({total:3000});
+  read('/records/Deal',query,true);
+  assert.equal(query.has('quick_total'),false);
+});
+
+test('a quiet count completed during a write expires when the write ends',async()=>{
+  for(const outcome of ['saved','refused','offline']){
+    let complete;
+    const h=harness({URLSearchParams,A:'/api',screenTiming:{start(){},end(){}},ui:{appBanner(){}},offlineBanner:'',
+      fetch:(_,o)=>o.method==='GET'?{ok:true,json:async()=>({total:3000})}:new Promise((resolve,reject)=>{
+        complete=()=>outcome==='offline'?reject(new Error('offline')):resolve({ok:outcome==='saved',status:403,json:async()=>({})});
+      })});
+    h.run(section('async function api(', 'const main=document'));
+    const write=h.run("api('PATCH','/records/Deal/d1',{})");
+    const read=h.run('listCounts.read'),params=new URLSearchParams();
+    const finish=read('/records/Deal',params,true);
+    finish(await h.run("api('GET','/records/Deal')"));
+    read('/records/Deal',params,true);
+    assert.equal(params.get('quick_total'),'1');
+    complete();
+    if(outcome==='saved')await write;else await assert.rejects(write);
+    read('/records/Deal',params,true);
+    assert.equal(params.has('quick_total'),false,outcome);
+  }
+});
+
+test('chat clears remembered totals at both ends of a write and keeps them on reads',async()=>{
+  const embedded=fs.readFileSync(`${__dirname}/../crates/basewright-core/src/mcp/embedded.js`,'utf8');
+  let clears=0,complete;
+  const result={id:'d1'},failure=Error('refused');
+  const api=vm.runInNewContext(embedded.slice(embedded.indexOf('function api('),embedded.indexOf('function preference('))+';api',{
+    listCounts:{clear(){clears++}},
+    toolData:name=>name==='workspace_read'?Promise.resolve(result):new Promise((resolve,reject)=>{
+      complete=ok=>ok?resolve(result):reject(failure);
+    })
+  });
+  for(const ok of [true,false]){
+    clears=0;
+    const pending=api('PATCH','/records/Deal/d1');
+    assert.equal(clears,1);
+    assert.equal(await api('GET','/records/Deal'),result);
+    assert.equal(clears,1);
+    complete(ok);
+    if(ok)assert.equal(await pending,result);
+    else await assert.rejects(pending,e=>e===failure);
+    assert.equal(clears,2);
+  }
+  assert.throws(()=>api('PUT','/unknown'),/unavailable in chat/);
+});
+
+test('quiet list loads keep the number stable and recount even without a second hint',async()=>{
+  const requests=[];
+  const h=harness({URLSearchParams,DateClass:Date,ps:()=>1,listFields:()=>['id'],cols:()=>[],liveVisible:()=>true,liveInteraction:()=>false,
+    api:async(m,path)=>get(path),quietGet:get});
+  function get(path){
+    requests.push(path);
+    return {items:[{id:'a'}],next_offset:1,...(path.includes('quick_total')?{}:{total:3000})};
+  }
+  h.run(`const now=Date.now;Date=class extends DateClass{static now(){return now()}};let screen={active:()=>true,work:{request:()=>load(false,true)}},cur='Deal',off=0,rows=[],filt='',filters={},sort=null,labs={},total=0;
+    `+section('let listShown=', '// The address says'));
+  await h.run('load(false)');
+  assert.equal(await h.run('load(false,true)'),false);
+  assert.match(requests[1],/quick_total=1/);
+  assert.equal(h.run('total'),3000);
+  await h.advance(299999);assert.equal(requests.length,2);
+  await h.advance(1);assert.equal(requests.length,3);
+  assert.doesNotMatch(requests[2],/quick_total/);
+});
+
+test('overview remembers separate counts and its Refresh button counts immediately',async()=>{
+  const calls=[],numbers=[];
+  let refresh,button,stale=false,requested=0,paints=0;
+  const metrics={replaceChildren(){numbers.length=0;paints++},append(n){numbers.push(n)}};
+  function el(tag,cls,children){
+    if(cls==='overview-metrics')return metrics;
+    if(cls==='overview-metric')return children[1].children[1];
+    if(tag==='strong')return children;
+    return {children,append(){},replaceChildren(){}};
+  }
+  const page={active:()=>true,work:{request(){requested++}}};
+  function get(path){
+    if(path.startsWith('/inbox')){
+      if(stale)h.run('inboxRevision++;inbox.n=2');
+      return {items:[],count:stale?1:2,can_approve:true};
+    }
+    calls.push(path);
+    return path.includes('quick_total')?{items:[{}],next_offset:1}:{total:path.includes('stage=')?4:3000};
+  }
+  const h=harness({URLSearchParams,meta:{entities:{Deal:{lifecycle:{initial:'New',field:'stage'}}}},firstEntity:()=> 'Deal',
+    fdef:()=>({type:'enum'}),calendarViews:[],liveScreen:()=>page,calToday:()=>'',calFmt:()=>'',main:el(),
+    ui:{el,icon:el,pageHeader:el,button:o=>{button=o.onClick},busy:(_,run)=>run(),link:el},
+    livePageReady:(_,run)=>{refresh=run},liveInteraction:()=>false,inboxRevision:0,inbox:{n:0},setInbox(){},
+    api:async(m,path)=>get(path),quietGet:get,etitle:x=>x,humanEnum:x=>x});
+  h.run(section('async function workspaceOverview(', 'async function calendarPage('));
+  await h.run('workspaceOverview()');
+  await refresh();
+  assert.deepEqual(calls.map(s=>s.includes('quick_total')), [false,false,true,true]);
+  await button({});
+  assert.ok(calls.slice(-2).every(s=>!s.includes('quick_total')));
+  await h.advance(60000);await refresh();
+  assert.deepEqual(calls.slice(-2).map(s=>s.includes('quick_total')),[true,false]);
+  const previousRequests=requested;
+  stale=true;
+  await button({});
+  assert.deepEqual(numbers,['3000','4']);
+  assert.equal(requested,previousRequests+1);
+  stale=false;
+  await refresh();
+  assert.deepEqual(numbers,['3000','4','2']);
+  const before=paints;
+  await refresh();
+  assert.equal(paints,before);
+});
+
+test('a failed first check waits for a stream decision, then polling can restore streaming',async()=>{
+  for(const seconds of [undefined,15]){
+    const h=harness(),{client,streams}=transport(h),a=client();
+    a.responses.push(new Error('offline'),delta('two',{stream:false,poll_seconds:seconds}),delta('three'));
+    await a.conn.resume();
+    await h.advance(3000);
+    assert.equal(a.checks.length,2);
+    assert.equal(streams.length,0);
+    await h.advance((seconds||3)*1000);
+    assert.equal(streams.length,1);
+    assert.match(streams[0].url,/since=three$/);
+  }
+});
+
+test('an error followed by stream false cancels retries and keeps checking',async()=>{
+  const h=harness(),{client,streams}=transport(h),a=client();
+  await a.conn.resume();
+  assert.equal(streams.length,1);
+  streams[0].onopen();
+  for(let i=0;i<6;i++)a.responses.push(delta(String(i),{stream:false}));
+  streams[0].onerror();await flush();
+  await h.advance(15000);
+  assert.equal(streams[0].closed,true);
+  assert.equal(streams.length,1);
+  assert.equal(a.checks.length,7);
+});
+
+test('only the new leader opens a stream when support returns',async()=>{
+  const h=harness(),{client,streams}=transport(h),a=client(),b=client();
+  for(const tab of [a,b]){
+    tab.responses.push(delta('one',{stream:false}));
+    await tab.conn.resume();
+  }
+  await flush();
+  assert.equal(streams.length,0);
+  a.conn.pause();await flush();
+  assert.equal(streams.length,0);
+  await h.advance(3000);
+  assert.equal(streams.length,1);
+});
+
+test('an overtaken check can withdraw streaming without any new hints',async()=>{
+  const h=harness(),{client,streams}=transport(h),a=client({locks:undefined});
+  await a.conn.resume();
+  streams[0].onopen();
+  a.responses.push(delta('one',{stream:false}));
+  a.conn.checkNow();
+  streams[0].emit('live',delta('two'));
+  await flush();
+  assert.equal(streams[0].closed,true);
+  a.conn.pause();
+  a.responses.push(new Error('offline'));
+  await a.conn.resume();
+  assert.equal(streams.length,1);
+});
+
+test('returning to a known stream survives a failed resume check',async()=>{
+  const h=harness(),{client,streams}=transport(h),a=client();
+  a.responses.push(delta('known',{poll_seconds:60}),new Error('offline'));
+  await a.conn.resume();
+  a.conn.pause();await flush();
+  await a.conn.resume();await flush();
+  assert.equal(streams.length,2);
+  assert.match(streams[1].url,/since=known$/);
+});
+
+test('a successful check after a stream error still waits for the retry',async()=>{
+  const h=harness(),{client,streams}=transport(h),a=client();
+  await a.conn.resume();
+  streams[0].onerror();await flush();
+  assert.equal(a.checks.length,2);
+  await h.advance(1999);assert.equal(streams.length,1);
+  await h.advance(1);assert.equal(streams.length,2);
+});
+
+test('jobs reads stay on pace across 600 uneven minute ticks',async()=>{
+  for(const seconds of [undefined,15]){
+    let tick=0;
+    const jitter=()=>++tick%2?-4:6;
+    const h=appHarness(undefined,jitter);
+    await h.advance(12345);
+    h.run("can=()=>true;livePollSeconds="+seconds+";poll()");
+    await flush();
+    const count=()=>h.reads.filter(path=>path==='/connectors/jobs').length;
+    assert.equal(count(),1);
+    for(let i=1;i<=600;i++){
+      await h.advance(i===1?60000-12345-4:60000+(i%2?-4:6));
+      assert.equal(count(),1+Math.floor(i/(seconds?5:1)),'tick '+i);
+    }
+    h.run('poll()');await flush();
+    assert.equal(count(),seconds?121:602);
+  }
+});
+
+test('automatic jobs reads skip a missing host while explicit reads stay immediate',async()=>{
+  for(const seconds of [undefined,15]){
+    const h=appHarness();
+    h.run("can=()=>true;meta.background_jobs=false;livePollSeconds="+seconds+";poll()");
+    await h.advance(300000);
+    assert.deepEqual(h.reads,[]);
+    h.run('pollJobs()');await flush();
+    assert.deepEqual(h.reads,['/connectors/jobs']);
+  }
 });

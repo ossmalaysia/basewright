@@ -84,7 +84,7 @@ fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn pct_encode(s: &str) -> String {
+pub(crate) fn pct_encode(s: &str) -> String {
     s.bytes()
         .map(|c| if c.is_ascii_alphanumeric() || b"-._~".contains(&c) { (c as char).to_string() } else { format!("%{:02X}", c) })
         .collect()
@@ -248,7 +248,7 @@ fn page(title: &str, body: &str) -> String {
 *{{box-sizing:border-box}}body{{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg);display:flex;min-height:100vh;align-items:center;justify-content:center;padding:16px}}
 main{{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:26px;width:min(440px,100%)}}
 h1{{font-size:19px;margin:10px 0 6px}}p{{margin:8px 0}}.mut{{color:var(--mut);font-size:13px}}.err{{color:var(--err)}}
-img{{width:40px;height:40px;border-radius:9px}}code{{background:var(--bg);padding:1px 5px;border-radius:4px;word-break:break-all}}
+img{{width:40px;height:40px;border-radius:9px}}code{{background:var(--bg);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}}
 label{{display:block;margin:14px 0 4px;font-size:13px;color:var(--mut)}}
 input[type=password],input[type=text]{{width:100%;font:inherit;padding:8px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--fg)}}
 .opt{{display:flex;gap:8px;align-items:flex-start;margin:6px 0}}.opt input{{margin-top:5px}}
@@ -264,8 +264,22 @@ fn error_page(msg: &str) -> String {
     page("Cannot connect", &format!("<h1>Cannot connect</h1><p class=\"err\">{}</p><p class=\"mut\">Nothing was shared. You can close this window.</p>", esc(msg)))
 }
 
+fn link_button(url: &str, label: &str) -> String {
+    format!(r#"<p><a rel="noreferrer" style="display:block;text-align:center;background:var(--acc);color:white;padding:10px;border-radius:6px;text-decoration:none;overflow-wrap:anywhere" href="{}">{}</a></p>"#, esc(url), esc(label))
+}
+
+pub(crate) fn link_refusal(message: &str, url: &str) -> String {
+    let back = link_button(url, "Try again");
+    page("Cannot sign in", &format!("<h1>Cannot sign in</h1><p>{}</p>{back}", esc(message)))
+}
+
 /// GET /oauth/authorize: the sign-in and consent page.
 pub fn authorize_page(db: &Connection, app_title: &str, f: &Form, error: Option<&str>, signed_in: Option<&Actor>) -> (u16, String) {
+    page_with_link(db, app_title, false, f, error, signed_in, None)
+}
+
+/// `empty`: the app has nothing in it yet, so building it is offered first.
+pub(crate) fn page_with_link(db: &Connection, app_title: &str, empty: bool, f: &Form, error: Option<&str>, signed_in: Option<&Actor>, link: Option<(&crate::users::links::Settings, &str)>) -> (u16, String) {
     let req = match check_request(db, f) {
         Ok(r) => r,
         Err(e) => return (400, error_page(&e)),
@@ -277,7 +291,8 @@ pub fn authorize_page(db: &Connection, app_title: &str, f: &Form, error: Option<
             hidden.push_str(&format!("<input type=\"hidden\" name=\"{}\" value=\"{}\">", k, esc(v)));
         }
     }
-    let want_build = f.get("grant_scope").map(|s| s == "build").unwrap_or(false);
+    let may_build = signed_in.is_none_or(|a| a.scope >= Scope::Build);
+    let want_build = f.get("grant_scope").map_or(empty && may_build, |s| s == "build");
     let key_field = match signed_in {
         Some(a) => format!("<p class=\"mut\">Signed in to Basewright as <b>{}</b>.</p>", esc(&a.name)),
         None => "<label for=\"u\">Basewright user name</label><input id=\"u\" name=\"username\" type=\"text\" autocomplete=\"username\" required autofocus>\
@@ -285,22 +300,42 @@ pub fn authorize_page(db: &Connection, app_title: &str, f: &Form, error: Option<
                  <p class=\"mut\">Your password stays with Basewright. The client receives its own access, which stops working if your account is removed.</p>"
             .to_string(),
     };
+    let (key_field, after_allow) = match (signed_in, link) {
+        (None, Some((settings, query))) => {
+            let next = if query.is_empty() { "/oauth/authorize".into() } else { format!("/oauth/authorize?{query}") };
+            let button = link_button(&crate::users::links::retry(&next), &format!("Continue with {}", settings.title));
+            let fields = key_field.replace(" autofocus", "");
+            let open = if error.is_some() { " open" } else { "" };
+            (format!(r#"{button}<details{open}><summary style="cursor:pointer">Use a password</summary>{fields}"#), "</div></details><div class=\"row\">")
+        }
+        _ => (key_field, ""),
+    };
+    let option = |id: &str, value: &str, checked: bool, name: &str, what: &str| {
+        format!(
+            "<div class=\"opt\"><input type=\"radio\" id=\"{id}\" name=\"grant_scope\" value=\"{value}\" {}><label for=\"{id}\" style=\"margin:0;color:inherit;font-size:15px\">{name}<br><span class=\"mut\">{what}</span></label></div>",
+            if checked { "checked" } else { "" }
+        )
+    };
+    let records = option("s1", "use", !want_build, "Only work with records", "Look things up, add, change and delete records.");
+    let build = option("s2", "build", want_build, "Build the app with me", "Look things up, add, change and delete records, and suggest changes to the app itself. An admin approves those first.");
+    let options = if empty { build + &records } else { records + &build };
     let body = format!(
-        "<h1>Connect {client} to {app}</h1>\
-         <p><b>{client}</b> wants to work with the data in <b>{app}</b> on your behalf. After you allow it, you return to <code>{host}</code>.</p>\
-         {err}<form method=\"post\" action=\"/oauth/authorize\">{hidden}{key_field}\
+        "<h1>Allow {client} to use {app}?</h1>\
+         <p>It works under your name and follows the same rules as you. After you allow it, you go back to <code>{host}</code>.</p>\
+         {err}<form method=\"post\" action=\"{action}\">{hidden}{key_field}\
          <label>What may it do?</label>\
-         <div class=\"opt\"><input type=\"radio\" id=\"s1\" name=\"grant_scope\" value=\"use\" {c1}><label for=\"s1\" style=\"margin:0;color:inherit;font-size:15px\">Work with records<br><span class=\"mut\">Read, create, update and delete records, and explain values.</span></label></div>\
-         <div class=\"opt\"><input type=\"radio\" id=\"s2\" name=\"grant_scope\" value=\"build\" {c2}><label for=\"s2\" style=\"margin:0;color:inherit;font-size:15px\">Also propose changes to the app<br><span class=\"mut\">Proposals still need an owner's approval in Basewright. Needs a builder or admin account.</span></label></div>\
-         <div class=\"row\"><button class=\"p\" name=\"action\" value=\"allow\">Allow</button><button name=\"action\" value=\"deny\" formnovalidate>Cancel</button></div></form>",
+         {options}\
+         <div class=\"row\"><button class=\"p\" name=\"action\" value=\"allow\">Allow</button>{after_allow}<button name=\"action\" value=\"deny\" formnovalidate>Cancel</button></div></form>",
         client = esc(&req.client_name),
         app = esc(app_title),
         host = esc(host),
         err = error.map(|e| format!("<p class=\"err\">{}</p>", esc(e))).unwrap_or_default(),
         hidden = hidden,
+        action = match (signed_in, link) {
+            (None, Some((_, query))) => format!("/oauth/authorize?{}", esc(query)),
+            _ => "/oauth/authorize".into(),
+        },
         key_field = key_field,
-        c1 = if want_build { "" } else { "checked" },
-        c2 = if want_build { "checked" } else { "" },
     );
     (if error.is_some() { 400 } else { 200 }, page("Connect", &body))
 }
@@ -320,6 +355,10 @@ fn with_params(uri: &str, params: &[(&str, &str)]) -> String {
 /// POST /oauth/authorize. `Ok(location)` = redirect back to the client;
 /// `Err((status, html))` = show the page again.
 pub fn authorize_submit(db: &Connection, throttle: &mut Throttle, app_title: &str, f: &Form, signed_in: Option<&Actor>) -> Result<String, (u16, String)> {
+    submit_with_link(db, throttle, app_title, false, f, signed_in, None)
+}
+
+pub(crate) fn submit_with_link(db: &Connection, throttle: &mut Throttle, app_title: &str, empty: bool, f: &Form, signed_in: Option<&Actor>, link: Option<(&crate::users::links::Settings, &str)>) -> Result<String, (u16, String)> {
     let req = check_request(db, f).map_err(|e| (400, error_page(&e)))?;
     if f.get("action").map(|a| a.as_str()) != Some("allow") {
         return Ok(with_params(&req.redirect_uri, &[("error", "access_denied"), ("state", &req.state)]));
@@ -328,13 +367,13 @@ pub fn authorize_submit(db: &Connection, throttle: &mut Throttle, app_title: &st
         Some(a) => a.clone(),
         None => match users::verify(db, throttle, f.get("username").map(|s| s.trim()).unwrap_or(""), f.get("password").map(|s| s.as_str()).unwrap_or(""), crate::throttle_ip().as_deref()) {
             Login::Ok(a) => a,
-            Login::Wrong => return Err(authorize_page(db, app_title, f, Some("That user name and password were not accepted."), None)),
-            Login::Locked(secs) => return Err(authorize_page(db, app_title, f, Some(&format!("Too many wrong attempts. Try again in {} seconds.", secs)), None)),
+            Login::Wrong => return Err(page_with_link(db, app_title, empty, f, Some("That user name and password were not accepted."), None, link)),
+            Login::Locked(secs) => return Err(page_with_link(db, app_title, empty, f, Some(&format!("Too many wrong attempts. Try again in {} seconds.", secs)), None, link)),
         },
     };
     let wanted = if f.get("grant_scope").map(|s| s.as_str()) == Some("build") { Scope::Build } else { Scope::Use };
     if wanted > person.scope {
-        return Err(authorize_page(db, app_title, f, Some("Your account only allows working with records. Choose that option, or ask an admin for a builder role."), signed_in));
+        return Err(page_with_link(db, app_title, empty, f, Some("Your account can only work with records. Choose that option, or ask an admin to let you build."), signed_in, link));
     }
     let code = secret("kcode_").map_err(|e| (500, error_page(&e)))?;
     let _ = db.execute("DELETE FROM _oauth_codes WHERE expires < ?1", params![epoch()]);
@@ -420,6 +459,24 @@ pub fn token(db: &Connection, f: &Form) -> (u16, Value) {
         }
         _ => oauth_err(400, "unsupported_grant_type", "use authorization_code or refresh_token"),
     }
+}
+
+/// The clients this person has connected and not let expire, the last used first, each with what it may do.
+pub(crate) fn connections(db: &Connection, person: &str) -> Result<Vec<(String, Scope)>, crate::db::DbErr> {
+    let rows: Vec<(String, String)> = db
+        .prepare(
+            "SELECT c.name, t.scope FROM _oauth_tokens t JOIN _oauth_clients c ON c.client_id = t.client_id
+             WHERE t.kind = 'refresh' AND t.actor = ?1 AND t.expires > ?2 ORDER BY t.expires DESC",
+        )?
+        .query_map(params![person, epoch()], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut out: Vec<(String, Scope)> = vec![];
+    for (name, scope) in rows {
+        if !out.iter().any(|(n, _)| *n == name) {
+            out.push((name, Scope::parse(&scope).unwrap_or(Scope::Use)));
+        }
+    }
+    Ok(out)
 }
 
 /// Resolve an OAuth access token to the person it acts for.

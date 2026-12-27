@@ -28,6 +28,8 @@ Modern Workspace uses the same permissions, workflow and record editor as Classi
 
 Choose English, Bahasa Melayu or Simplified Chinese at sign-in, in the sidebar or under **Settings → Language**. Switching languages reloads the same address after the normal unsaved-change check. The initial language is English. The browser stores the selection in `basewright.language`. Users on a shared browser inherit its last selection.
 
+A site that opens a workspace can pass the language its visitor uses, as `lang` in the address: `https://app.example.com/?lang=ms#/Tasks`. The screen takes it out of the address and stores it in `basewright.language.site`. It replaces English as the default until the site passes another one. A language picked in the workspace always wins, and one the workspace doesn't have shows English.
+
 Interface strings use the original English wording as keys in `ui/i18n/ms.json` and `ui/i18n/zh-CN.json`. The server embeds these files in the page. Their contents contribute to the installed app's cache version. Use `uiText` for UI copy and retain named placeholders. Record contents, input values, IDs and expressions must stay untouched.
 
 Template labels live under `templates/<app.name>/i18n/`. For a native deployment, add an `i18n` directory beside `contract.yaml` to supply workspace-specific overrides. For example, a custom workspace can provide `i18n/ms.json` containing the following labels.
@@ -48,6 +50,14 @@ Template labels live under `templates/<app.name>/i18n/`. For a native deployment
 The screen requests `GET /api/v1/meta?lang=ms` or `?lang=zh-CN`. The server applies labels after access filtering and display defaults. Only matching keys are used. Enum captions are supplied as `enum_labels`, while the stored values, URLs and transition identifiers remain stable. A missing translation keeps the source label. The default metadata response and the contract file keep their original language. Include the optional override files when moving a workspace.
 
 Run `node --test ui/*.test.cjs` for UI tests and dictionary checks. After building the native binary, run `python3 scripts/appearance-smoke.py` with Python Playwright and Chromium to exercise sign-in, all three languages and responsive layouts on a disposable CRM database. The embedded outline icons use Tabler Icons under the [MIT licence](../ui/tabler-icons-LICENSE).
+
+Run `python3 scripts/dashboards-smoke.py target/debug/basewright` with the same
+browser tools. It creates a temporary accounting workspace, issues invoices and
+posts journals through REST. It checks the charts, record sheets and dashboard
+at 390, 820 and 1280 px in both designs, themes and all three languages. Pass
+`--screenshots templates/accounting/screenshots` to capture the owner dashboard
+on desktop and phone. The temporary contract adds a daily chart and a restricted
+reader for the checks.
 
 ## Design tokens
 
@@ -71,6 +81,11 @@ Every colour, size and gap comes from a CSS custom property declared at the top 
 | `--z-*` | Sticky, popover, drawer, dialog, palette, sign-in, banner and toast layers |
 | `--side-w`, `--rail-w`, `--topbar-h`, `--drawer-w`, `--measure-*` | Shell dimensions and content widths |
 | `--size-*`, `--bar-w`, `--bar-w-lg` | Component dimensions, including table limits and the retained 84 px card image height (`--size-card-image`) |
+
+Charts use `--color-series-1` through `--color-series-8` in order and
+`--color-series-other` for folded groups and previous periods. Each design
+defines the series in light, explicit dark and system dark. The `--chart-*`
+tokens size the bars, gaps, strokes, dots, plot, ring, targets and tooltip.
 
 Raw palette tokens stay inside the single `tokens:start` / `tokens:end` block.
 Components use semantic tokens. The old compatibility aliases have been removed.
@@ -98,7 +113,7 @@ Screen renderers compose the shared `ui.*` helpers:
 - Overlays: `ui.dialog`, `ui.sheet`, `ui.menu`, and promise-based `ui.confirm`, `ui.prompt`, `ui.notice`, with focus trapping/return and explicit layer tokens.
 - Lists: `ui.table`, `ui.listItem`, `ui.pager`, `ui.loadMore`; tables retain numeric alignment, sortable headers, one record-link Tab stop per row, truncation titles, optional phone cards and scrolling inside `.table-wrap`.
 - Related records: `relatedSections` shows one loading card, then a card for each section with records or an error. A list uses a `ui.table` with phone cards, and a timeline uses a list with Load more. A table row whose entity has its own sections ends with a chevron IconButton ("Show related for …", `aria-expanded`, `aria-controls`) that opens a `tr.related-nested` under the row with that record's cards, one level deep, kept between toggles. If no cards are left, the nested row says "Nothing related to show."
-- Layout: `ui.pageHeader`, `ui.toolbar`, `ui.actionBar`. Moves, tools and destructive/dismiss actions remain separate; phones show one action plus More at equal widths.
+- Layout: `ui.pageHeader`, `ui.toolbar`, `ui.actionBar`. Moves, tools and destructive/dismiss actions remain separate; phones show one action plus More at equal widths. On phones a page title with two or more controls takes its own line, so a word is never cut. `ui.saveBar` publishes its height as `--save-bar-h`: the page's end space, its scroll padding and the toasts use it, so errors and focused fields stop above the bar. Phones show only the number of changes; the names stay for screen readers.
 - Navigation: `ui.navItem`, `ui.navGroup`, `ui.segmented`, `ui.user`, and IconButtons for the top bar and collapse control. The expanded sidebar and phone drawer remain words-only; rail tiles and counters remain available. The top title hides while the page heading is visible.
 
 The lower-priority `base` layer keeps shell layout, native element defaults and
@@ -116,7 +131,8 @@ Saved in the browser's `localStorage`. Every access is wrapped in `try/catch`, s
 
 | Key | Values | Meaning |
 |---|---|---|
-| `basewright.language` | `en`, `ms`, `zh-CN` | Browser display language |
+| `basewright.language` | `en`, `ms`, `zh-CN` | Browser display language, picked in the workspace |
+| `basewright.language.site` | a language code | The language that the site which opened the workspace passed as `?lang=`. Used while nothing is picked |
 | `basewright.theme` | `system`, `light`, `dark` | Theme. `system` (or nothing) follows the operating system |
 | `basewright.menu` | `rail`, `full` | Desktop menu collapsed to a narrow rail, or full |
 | `basewright.fold` | JSON, for example `{"build":1}` | Which menu groups are folded |
@@ -168,9 +184,15 @@ Events tables stack into labelled rows on phones and omit empty cells.
 
 ## Live updates
 
-The screen takes a live cursor before its first data load. Visible tabs for the same signed-in person share one event stream using a Web Lock and BroadcastChannel when both are available. The screen checks on returning to view and on push. If streaming is unavailable, it checks every three seconds, or every fifteen seconds after five minutes without input, and retries the stream with jitter. After forty seconds of stream silence it checks the cursor, at most once a minute. If the session ends or a sign-in gate answers, a banner offers **Sign in**.
+The screen takes a live cursor before its first data load. Visible tabs for the same signed-in person share one event stream using a Web Lock and BroadcastChannel when both are available. The screen checks on returning to view and on push. If streaming is unavailable, it checks every three seconds, or every fifteen seconds after five minutes without input, and retries the stream with jitter if the server supports it. With `stream: false` the screen keeps polling and skips stream attempts until a check omits the flag. After forty seconds of stream silence it checks the cursor, at most once a minute. If the session ends or a sign-in gate answers, a banner offers **Sign in**.
 
-The open list, including an admin's Audit log, checks changed record types from its links, lines, related sections and worked-out fields. It compares the returned rows and labels, keeps the search, filters, sort, focus, scroll and pages loaded with **Load more**, and catches up when an open control or selection is finished. The bell follows the live unread count. Notifications and the current Calendar period refresh quietly. Approvals and its count refresh at most every fifteen seconds and wait for an open decision. Summaries refresh at most every thirty seconds and keep the selected **Period**. Date-based pages check again when the local day changes. Screens such as Settings, Changes, Files and Backups keep their own loading behavior.
+The person who runs the server can set `BASEWRIGHT_LIVE_POLL_SECONDS` from 3 to 60. The server then sends `poll_seconds`. Without a stream, the screen checks at that interval. After five idle minutes it waits four times as long, between 15 and 60 seconds. Local timers check for input every three seconds at most. Employee chat and task screens keep the usual pace. With the setting, Overview and Summaries wait five minutes between automatic refreshes. Opening a page or choosing Refresh reads it at once.
+
+Admins’ screens check background jobs at startup, every minute and on returning to view. With `poll_seconds` they check about every five minutes, allowing half a minute for timer drift. With `background_jobs: false` they skip automatic checks. Opening a jobs page reads the status immediately.
+
+A quiet list refresh can reuse the last count for a minute, or five minutes above 2,000 records. If the server leaves out the count, the page asks again when that time runs out. Saving a change clears the remembered counts. Overview follows the same rules.
+
+The open list, including an admin's Audit log, checks changed record types from its links, lines, related sections and worked-out fields. It compares the returned rows and labels, keeps the search, filters, sort, focus, scroll and pages loaded with **Load more**, and catches up when an open control or selection is finished. The bell follows the live unread count. Notifications and the current Calendar period refresh quietly. Approvals and its count refresh at most every fifteen seconds and wait for an open decision. By default, Summaries refresh at most every thirty seconds and keep the selected **Period**. Date-based pages check again when the local day changes. Screens such as Settings, Changes, Files and Backups keep their own loading behavior.
 
 An open record shows **This record has new information** when a newer version or changed details are available. An edit or move shows **This record was changed by someone else** when that record's version advances. **Load latest** keeps the page's scroll position and asks before discarding edits. A record that is no longer readable is shown as unavailable.
 
@@ -202,7 +224,9 @@ cargo test -p basewright ui_ -j 4
 cargo test -p basewright remote_ -j 4
 node --test ui/case-text.test.cjs   # the Tests page's own text reader and writer
 node --test ui/live.test.cjs        # live feed and refresh scheduling
+node --test ui/fail-text.test.cjs   # the message of a failed answer is never empty
 node --test ui/sw-push.test.cjs     # push pop-ups and unread checks
+node --test ui/start.test.cjs       # what the page shows when the app can't start
 node -e "const s=require('fs').readFileSync('ui/index.html','utf8');new Function([...s.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).join('\n'));console.log('ok')"
 ```
 
@@ -256,16 +280,69 @@ The SVG flows down below 700 px and across on wider screens. It scales to the
 card with a 70% floor and scrolls inside the diagram region when wider. The
 layout is tested with `node --test ui/workflows.test.cjs`.
 
+## Dashboards
+
+Each visible dashboard has a link in **Dashboards** above the entity groups.
+The sidebar, search and page heading use its label. The collapsed sidebar
+shows the Summaries icon for each dashboard. A shared address such as
+`#/Dashboard/sales?period=this_quarter&paid=false` reopens the same selection.
+Changes replace the current history entry. Back returns to the preceding page.
+When an entity is called Dashboard, its records still open unless the name
+matches a dashboard in the signed-in person's catalogue.
+
+The period picker sends the selected name to the server. Custom dates use
+`from` and `to`. Leaving the period out uses the dashboard's default or each
+summary's own period. **All time** clears the range for tiles that follow it.
+The remaining controls use the list's choice, yes/no, person and linked-record
+filters. **All** clears that filter. A shared link looks up the selected
+record's label with the same access checks as a list.
+
+Click inside the linked-record picker to browse, or type to search. Its arrow
+and clear button sit inside the input.
+
+The filters show one comparison for tiles that compare and follow the page
+period. If those comparisons differ, each comparing tile that follows the
+page shows its own dates. With no such comparison the controls show the page
+range. A tile with its own period shows its description followed by the
+period name or **Any period** if undated. A tile also names selected filters it skips. Number tiles put
+these notes and any description below the amount and its change. Numbers
+following the page omit the repeated period. Other charts show the currency
+and named period when available. Custom dates stay beside the controls.
+
+One `GET /api/v1/views/<name>` supplies the tiles and the time beside **Refresh**.
+On a phone the heading and **Refresh** icon share the first row. The timestamp
+sits below the heading. The `.dashboard-controls` row wraps above the `.dashboard-grid`. The grid keeps
+the returned order and widths in four columns above 1100 px and two on tablets.
+A tile alone in a two-column row takes the full width. At 768 px and below
+only adjacent numbers share a row. The grid resizes in place, keeping table
+mode, currency, scroll position and unfinished dates. Plots fill the space
+below their legends. Tables and pivots report missing groups when an **Other**
+entry does not cover them. Cards share the Summaries chart, table and record sheet.
+Opening a group passes the tile's own dates and applied filters to its view.
+An empty number tile shows “Nothing to show yet.” in a single muted line.
+The grid uses `--dashboard-columns` and each card uses `--dashboard-span`.
+The pure helpers between the dashboard markers cover widths, addresses, filter
+availability and comparison ranges. The calendar and chart helpers share
+`calDateSpan` for Chinese ranges, with the year first.
+
+Live updates watch the tiles' record types at the same interval as Summaries.
+Figures dim during a refresh. A failed request leaves the last figures and
+their timestamp in place with **Try again**. A tile error has its own retry
+button that reloads the dashboard. In the chat workspace, **Ask AI** on a
+tile shares the same report as its Summaries card.
+
 ## Summaries
 
 `#/Summaries` is available to every signed-in person beside Notifications when one
 startup `GET /api/v1/views` returns summary views. The cached catalogue supplies
-cards in API order. Calendar views are listed separately and are excluded from
+cards in API order. Calendar views and dashboards have their own links and stay out of
 the Summaries period controls and cards. Each card runs `GET /api/v1/views/<name>`.
-The heading is
-“Summaries” and the hint is “Worked out now from the records you can see. Ask your
-AI client for charts.” The period bar (`.sum-period`) shows only when some view has
-a date. The “Period” select defaults to “All time” and offers the last 7 or 30
+The heading is “Summaries” and the hint is “Worked out now from the records you can see.”
+The period bar (`.sum-period`) appears when a view has a date. If any view
+declares a period, the select starts with **Each summary's own period**.
+The request omits bounds and each card shows the period and dates returned
+by the engine. **All time** (`?period=all`) clears dated views’ own periods.
+Otherwise the first option stays **All time**. Presets include the last 7 or 30
 days, this month, last month, this quarter, this year, and custom dates. Presets
 use the app's time zone and keep their names in the hash so links stay relative.
 Rolling ranges include today, and month, quarter, and year presets cover the
@@ -275,16 +352,33 @@ and older links with a bound open as Custom dates. The hint shows resolved
 preset dates and names the views the period applies to. Cards for views without
 a date say “All time”.
 
-On a desktop each card shows the label, muted description, and a `cardsOnPhone`
+Cards with a layout use `ui.viewChart({view,result,onOpen,state})`. The
+`.view-chart` component owns the `.chart-*` controls, marks, legends, tooltip
+and tables. Number, bar, line, donut and pivot use the visible measures,
+comparisons, shares and totals in the answer. Negative slices use bars.
+The caller passes `chart.actions` to the card's header. A single currency
+precedes the caption. The currency selector stays above the plot.
+**Show as table** and **Show as chart** switch presentations on bars,
+lines and donuts. Numbers list every visible measure and pivots use a table.
+When **All time** overrides a default, the affected card names that period.
+Arrow keys move between marks. Enter opens the grouped records for the
+displayed bounds. Currency, presentation, focus and scroll survive live refreshes.
+The Charts section of the component gallery exercises all five layouts.
+`ui.viewChart` reads the returned rows, chart settings and totals. Use
+`view.<name>.measure.<key>` in a template dictionary to name a visible measure
+and `view.<board>.tile.<name>` to label its tile. Translate a summary’s caption with
+`view.<name>.description`. The record sheet uses
+`ui.sheet`, `ui.pager` and `ui.loadMore` with the current language.
+
+On a desktop each plain summary card shows the label, muted description, and a `cardsOnPhone`
 table of groups and visible measures. Enums, reference labels, calendar buckets,
 counts and money are formatted for the reader. Table subpart `.table-bar` uses
 `--share` for its width, `--color-accent-subtle`, `--radius-sm`, and
 `--size-handle-h`. The bar follows the first money measure whose currency is
 grouped (else the first measure) and is scaled separately for each grouped
-currency. The default `--share` lives in the token block; only that property is
-set by the page.
+currency. The default `--share` lives in the token block; the plain table sets it on each bar.
 
-On a phone (`.sum-list`) the groups are split by every grouped currency. Each part
+On a phone the plain summary list (`.sum-list`) splits groups by every grouped currency. Each part
 has a `.sum-head` (the currency, “No currency” last, and the part's totals of
 every visible measure, added in cents within that one currency and left out when
 groups were truncated), then one `ui.listItem` per group: the other group keys as
@@ -301,15 +395,12 @@ when the view also counts) says “No <measure>” instead of 0.00. An empty vie
 desktop, one line on a phone. Skeletons show pending calls; server errors stay
 inside their card, including the `too_many_records` message.
 
-A row has one Tab stop. It calls the same view with JSON scalar `group.<entry>`
-values and the selected bounds, then opens a record sheet. Labels come from
-`GET /api/v1/records/<Entity>?id.in=...&labels=1&limit=50&fields=id` in batches of
-50. Links use `#/<Entity>/<id>`; a truncated result says “and more”. If label
-loading fails, record IDs remain linked and the sheet shows the server error.
-The current list implementation does not accept `id.in`, so the sheet is used
-instead of a filtered list. REST cannot represent an empty drill-down group;
-that case shows “This server cannot open records for an ungrouped summary.”
-No Rust logic is changed here.
+A plain summary row has one Tab stop. It calls the same view with JSON scalar `group.<entry>`
+values and the selected bounds, then opens a record sheet. The sheet loads up to 500 matching IDs, 20 at a time, through
+`GET /api/v1/records/<Entity>?id.in=...&labels=1&limit=20&fields=...`.
+Each fetch checks access again. Desktop shows a paged table. Phones with
+a card layout use **Load more**. A record opens at `#/<Entity>/<id>`.
+The sheet shows a notice if the server cut the list short.
 
 `ui/fixtures/capture-summaries.js` fakes the catalogue, view and label calls for
 several views, an empty period, truncation, a `too_many_records` error, a record

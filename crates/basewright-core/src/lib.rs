@@ -25,7 +25,9 @@ pub mod export_schedule;
 pub mod jobs;
 pub mod files;
 mod fill_from;
+pub mod first_app;
 mod filter_by;
+pub mod file_lock;
 pub mod filelist;
 pub mod guides;
 pub mod forms;
@@ -38,9 +40,11 @@ pub mod import;
 pub mod inbox;
 pub mod labels;
 pub mod listing;
+pub mod limits;
 pub mod live;
 pub mod views;
 pub mod webhooks;
+pub mod worker_versions;
 pub mod lookups;
 pub mod move_creates;
 pub mod mcp;
@@ -62,6 +66,7 @@ pub mod remote_access;
 pub mod backups;
 pub mod performance;
 pub mod search;
+mod starter;
 pub mod stored_rollups;
 pub mod uploadlink;
 pub mod users;
@@ -90,6 +95,19 @@ pub struct App {
     pub throttle: users::Throttle,
     /// Where uploaded files are kept; `None` on a host with no file storage.
     pub files: Option<std::rc::Rc<dyn files::FileStore>>,
+}
+
+thread_local! {
+    static LOGGER: std::cell::Cell<fn(&str)> = std::cell::Cell::new(|message| eprintln!("basewright: {message}"));
+}
+
+/// Install the host's log sink on this thread (the Worker uses console.error).
+pub fn set_logger(log: fn(&str)) {
+    LOGGER.with(|logger| logger.set(log));
+}
+
+pub(crate) fn log_diagnostic(message: &str) {
+    LOGGER.with(|logger| logger.get()(message));
 }
 
 thread_local! {
@@ -273,6 +291,8 @@ pub fn template_list() -> Value {
                 "version": c["app"]["version"].as_str().unwrap_or(""),
                 "entities": ents,
                 "empty": ents.is_empty(),
+                // records it can start with (`starter` in POST /workspace)
+                "starter": starter::of(id, &c).map(|s| s.summary()),
             }))
         })
         .collect();
@@ -291,12 +311,13 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
         let _ = db.execute("ALTER TABLE _audit ADD COLUMN actor TEXT", params![]);
         let _ = db.execute("ALTER TABLE _audit ADD COLUMN surface TEXT", params![]);
     }
+    ddl.push_str(limits::DDL);
     ddl.push_str(files::DDL);
     ddl.push_str(history::DDL);
     ddl.push_str(uploadlink::DDL);
     ddl.push_str(connectors::DDL);
     ddl.push_str(connectors::sending::DDL);
-    if db.transactional() && !db.is_postgres() { ddl.push_str(calendars::DDL); }
+    if db.background() && !db.is_postgres() { ddl.push_str(calendars::DDL); }
     ddl.push_str(numbering::DDL);
     ddl.push_str(assets::DDL);
     ddl.push_str(documents::DDL);
@@ -309,7 +330,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         design TEXT NOT NULL CHECK (design IN ('classic', 'modern'))
     );");
-    if db.transactional() { ddl.push_str(jobs::DDL); }
+    if db.background() { ddl.push_str(jobs::DDL); }
     ddl.push_str(stored_rollups::DDL);
     ddl.push_str(merge::DDL);
     ddl.push_str(agents::DDL);
@@ -324,7 +345,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
         }
     }
     db.execute_batch(&ddl).map_err(|e| format!("schema: {}", e))?;
-    if db.transactional() { export_schedule::ensure(db)?; }
+    if db.background() { export_schedule::ensure(db)?; }
     // audit logs from before the client address was recorded
     let _ = db.execute(if db.is_postgres() { "ALTER TABLE _audit ADD COLUMN IF NOT EXISTS ip TEXT" } else { "ALTER TABLE _audit ADD COLUMN ip TEXT" }, params![]);
     documents::migrate(db);
@@ -576,29 +597,55 @@ pub fn create_workspace(db: &Connection, contract_path: &str, body: &str) -> Res
     let b = parse_body(body)?;
     let id = b.get("template").and_then(|v| v.as_str()).unwrap_or("");
     let text = template_text(id).ok_or((422, "unknown_template", format!("unknown template `{}`", id), Some("template".to_string())))?;
+    let refuse = |code: &'static str, why: String| (422, code, why, Some("starter".to_string()));
+    let starter = match b.get("starter") {
+        None | Some(Value::Null | Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => {
+            let c = serde_yaml::from_str(&text).unwrap_or_default();
+            Some(starter::of(id, &c).ok_or_else(|| refuse("no_starter_records", format!("the template `{}` has no starter records to load", id)))?)
+        }
+        Some(_) => return Err(refuse("invalid_starter", "`starter` must be true or false".into())),
+    };
+    make_workspace(db, contract_path, id, &text, starter)
+}
+
+/// Makes the workspace from the contract of template `id`, with its starter
+/// records when given. Refused, it leaves no contract, record or file behind.
+fn make_workspace(db: &Connection, contract_path: &str, id: &str, text: &str, starter: Option<starter::Starter>) -> Result<Value, ApiErr> {
     // the same checks as any other contract: names, types, expressions, access rules
-    let c = changes::parse_and_check(&text).map_err(|errs| (422, "invalid_template", errs.join("; "), None))?;
+    let c = changes::parse_and_check(text).map_err(|errs| (422, "invalid_template", errs.join("; "), None))?;
     guarantees::review(&Value::Null, &c).enforce()?;
-    if let Some(dir) = std::path::Path::new(contract_path).parent() {
-        let _ = std::fs::create_dir_all(dir);
+    // Where there is a disk, the contract is also kept as a file.
+    let path = (!cfg!(target_arch = "wasm32")).then(|| std::path::Path::new(contract_path));
+    if path.is_some_and(|p| p.exists()) {
+        return Err((409, "workspace_exists", format!("{contract_path} already exists"), None));
     }
-    if changes::current_version(db) > 0 {
-        return Err((409, "workspace_exists", "this workspace already has a contract".to_string(), None));
-    }
-    // Where there is a disk, the contract is also kept as a file. create_new: never overwrite one.
-    if !cfg!(target_arch = "wasm32") {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
+    let file_made = std::cell::Cell::new(false);
+    let note = format!("created from template `{}`{}", id, if starter.is_some() { ", with its starter records" } else { "" });
+    let made = changes::first_version(db, &c, text, &note, || {
+        if let Some(records) = starter {
+            records.load(db, &c)?;
+        }
+        audit(db, "_workspace", id, "create_from_template");
+        first_app::close_others(db, None)?;
+        // Last, because a running server opens the file as soon as it is there.
+        let Some(path) = path else { return Ok(()) };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // create_new: never overwrite one
+        let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(contract_path)
+            .open(path)
             .map_err(|e| (409, "workspace_exists", format!("cannot create {}: {}", contract_path, e), None))?;
-        f.write_all(text.as_bytes()).map_err(|e| (500, "io_error", e.to_string(), None))?;
+        file_made.set(true);
+        std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| (500, "io_error", e.to_string(), None))
+    });
+    if made.is_err() && file_made.get() {
+        let _ = std::fs::remove_file(contract_path);
     }
-    ensure_tables(db, &c).map_err(|e| (500, "db_error", e, None))?;
-    changes::record_version(db, &text, "setup", None, &format!("created from template `{}`", id)).map_err(|e| (500, "db_error", e, None))?;
-    audit(db, "_workspace", id, "create_from_template");
-    Ok(c)
+    made.map(|()| c)
 }
 
 fn check_app_labels(c: &Value) -> Vec<String> {
@@ -620,11 +667,7 @@ fn check_app_labels(c: &Value) -> Vec<String> {
 }
 
 pub fn check_contract(c: &Value) -> Vec<String> {
-    let mut errs = views::check(c);
-    errs.extend(exports::check(c));
-    errs.extend(related::check(c));
-    errs.extend(create_from::check(c));
-    errs.extend(check_app_labels(c));
+    let mut errs = check_app_labels(c);
     if let Err(e) = timezone_offset(c) {
         errs.push(e);
     }
@@ -732,6 +775,10 @@ pub fn check_contract(c: &Value) -> Vec<String> {
             }
         }
     }
+    errs.extend(views::check(c));
+    errs.extend(exports::check(c));
+    errs.extend(related::check(c));
+    errs.extend(create_from::check(c));
     errs.extend(parts::check(c));
     errs.extend(check_locks(c));
     errs.extend(users::suspension::check(c));
@@ -1618,6 +1665,18 @@ pub fn apply_query(edef: &Value, query: &str, items: Vec<Value>) -> Result<(Vec<
     query_page(edef, query, items).map(|(items, next, _)| (items, next))
 }
 
+// Numbers by value, everything else as text.
+fn value_cmp(x: &Value, y: &Value) -> std::cmp::Ordering {
+    match (x.as_f64(), y.as_f64()) {
+        (Some(p), Some(q)) => p.partial_cmp(&q).unwrap_or(std::cmp::Ordering::Equal),
+        _ if x.is_string() && y.is_string() => x.as_str().cmp(&y.as_str()),
+        _ => {
+            let text = |value: &Value| value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
+            text(x).cmp(&text(y))
+        }
+    }
+}
+
 /// `apply_query`, plus how many records matched before paging.
 pub fn query_page(edef: &Value, query: &str, items: Vec<Value>) -> Result<(Vec<Value>, Option<usize>, usize), ApiErr> {
     query_page_at(edef, query, items, 0, None).map(|(items, next, total, _)| (items, next, total))
@@ -1670,11 +1729,6 @@ pub(crate) fn query_page_at(edef: &Value, query: &str, items: Vec<Value>, offset
         let v = listing::prepare_filter(edef, &k, v, offset_min)?;
         items.retain(|r| listing::matches_filter(edef, &k, &v, r));
     }
-    // Numbers by value, everything else as text.
-    let value_cmp = |x: &Value, y: &Value| match (x.as_f64(), y.as_f64()) {
-        (Some(p), Some(q)) => p.partial_cmp(&q).unwrap_or(std::cmp::Ordering::Equal),
-        _ => x.as_str().map(String::from).unwrap_or_else(|| x.to_string()).cmp(&y.as_str().map(String::from).unwrap_or_else(|| y.to_string())),
-    };
     let id_of = |r: &Value| r.get("id").and_then(Value::as_str).unwrap_or("").to_string();
     // keyset (listing::Seek): only records with a value; ties by id, in the sort's direction
     let before = items.len();
@@ -1718,12 +1772,16 @@ pub(crate) fn query_page_at(edef: &Value, query: &str, items: Vec<Value>, offset
 /// `limit` and `offset` it is a word of the API, never a filter on a field
 /// (an entity with a field called `labels` cannot be filtered on it).
 pub fn labels_flag(_edef: &Value, query: &str) -> (String, bool) {
+    list_flag(query, "labels")
+}
+
+fn list_flag(query: &str, word: &str) -> (String, bool) {
     let mut on = false;
     let rest: Vec<&str> = query
         .split('&')
         .filter(|p| {
             let (k, v) = p.split_once('=').unwrap_or((p, "1"));
-            if pct(k) == "labels" {
+            if pct(k) == word {
                 on = matches!(pct(v).as_str(), "1" | "true" | "yes" | "");
                 false
             } else {
@@ -1895,13 +1953,13 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
     parts::before_write(db, contract, actor, ent, edef, &id, old_rec.as_ref(), Some(&Value::Object(data.clone())))?;
     // the move this write makes decides whether a number is due and which documents are kept
     let mv = basewright_engine::find_move(edef, old_rec.as_ref(), &Value::Object(data.clone())).cloned();
-    if !db.transactional() && connectors::sending::is_on(edef, mv.as_ref()) {
+    if !db.background() && connectors::sending::is_on(edef, mv.as_ref()) {
         return Err((409, "send_unavailable", "Sending email needs the native Basewright server".into(), None));
     }
     let creating = target.is_none();
     // records the move makes (`creates:`): kept with the move or not at all, so only where a save can be undone
     if move_creates::makes(mv.as_ref()) && (creating || !db.transactional()) {
-        return Err((409, "creates_unavailable", if creating { "a move that makes records can only be made from an existing record".into() } else { "a move that makes records needs the native Basewright server (on the Cloudflare Worker, use a batch)".into() }, None));
+        return Err((409, "creates_unavailable", if creating { "a move that makes records can only be made from an existing record".into() } else { "a move that makes records needs a database that can undo a failed step".into() }, None));
     }
     let numbered = numbering::due(edef, creating, mv.as_ref(), &data);
     // documents kept on this move: in a batch, made at its end from the records
@@ -1921,6 +1979,13 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
             numbering::preview(db, contract, ent, edef, creating, mv.as_ref(), &mut shown)?;
         }
         documents::prepare(db, contract, ent, edef, &id, mv.as_ref(), &shown, actor, dry_run, None)?;
+    }
+    if !parts::deferring() {
+        if creating {
+            limits::records(db, contract, 1, true)?;
+        } else if move_creates::makes(mv.as_ref()) {
+            limits::settle(db, contract, limits::move_rows(mv.as_ref()))?;
+        }
     }
     // files a kept document wrote, deleted again if the write does not commit
     let mut kept: Vec<String> = vec![];
@@ -1943,8 +2008,8 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
             rec["updated_at"] = json!(at);
             rec
         };
-        // the checks that can refuse come before the number is taken: where a
-        // failed write cannot be undone (Cloudflare Worker), a refusal uses none
+        // the checks that can refuse come before the number is taken: a refusal
+        // then uses none even on a database that cannot undo a failed write
         check_users(db, edef, &data)?;
         users::suspension::on_write(db, ent, &id, contract, actor, old_rec.as_ref(), &data, mv.as_ref())?;
         check_refs(db, edef, &data)?;
@@ -1981,7 +2046,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                 check_final_unique(&mut shown)?;
             }
             // The pending loader projects the kept totals too. A refusal here
-            // changes neither a total nor a sequence on the Worker.
+            // changes neither a total nor a sequence.
             if template_writes {
                 documents::check_pending_template_write(db, contract, ent, &id, Some(pending(&shown)), actor)?;
             }
@@ -2008,6 +2073,8 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                     params![id, Value::Object(data.clone()).to_string(), at],
                 )
                 .map_err(dberr)?;
+                limits::change(db, ent, 1)?;
+                parts::created();
                 audit_checked(db, ent, &id, "create")?;
                 history::record(db, ent, edef, &id, 1, None, &data)?;
             }
@@ -2125,6 +2192,10 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
         },
         ("GET", "views", 3) => { need(actor, Scope::Use)?; return Ok((200, json!({"items": views::list(contract, actor)}))) },
         ("GET", "views", 4) => { need(actor, Scope::Use)?; return Ok((200, views::run(db, contract, actor, parts[3], &views::query_args(query)?)?)) },
+        ("GET", "usage", 3) => {
+            need(actor, Scope::Owner)?;
+            return Ok((200, limits::usage(db, contract)?));
+        }
         ("GET", "audit", 3) => {
             // The whole log names every record id, actor and account change across all entities,
             // regardless of record read rules, so only an admin reads it.
@@ -2343,8 +2414,8 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
                                     let limited = access::field_rules(contract, odef, actor, "read").is_some()
                                         && (access::conditional_fields(contract, odef, actor).contains(fname)
                                             || access::hidden(contract, odef, actor).contains(fname));
-                                    let message = if limited { format!("cannot delete this {ent}: other records still refer to it") }
-                                        else { format!("cannot delete this {}: {} {} record(s) still refer to it through `{}`", ent, n, other, fname) };
+                                    let message = if limited { format!("This {} can't be deleted. Other records still refer to it.", filelist::entity_title(edef, ent)) }
+                                        else { merge::in_use(contract, ent, other, fname, n) };
                                     return Err((409, "in_use", message, None));
                                 }
                             }
@@ -2365,6 +2436,7 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
                         let loader = lookups::Loader::new(db, contract);
                         documents::check_template_write(&loader, before, Some(actor), |_, _| false)?;
                     }
+                    limits::change(db, ent, -1)?;
                     after_delete(db, ent, edef, id, "delete")?;
                     Ok(())
                 })
@@ -2419,6 +2491,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
     documents::set_store(app.files.clone());
     match (method, p.as_slice()) {
         ("GET", ["whoami"]) => Ok((200, json!({
+            "has_password": !actor.key && users::has_password(&app.db, &actor.name),
             "actor": actor.name, "scope": actor.scope.as_str(), "is_user": !actor.key && users::exists(&app.db, &actor.name),
             "roles": access::effective(&app.contract, &actor.roles), "sees_all_data": actor.all_data,
             "setup": setup, "contract_version": changes::current_version(&app.db), "version": env!("CARGO_PKG_VERSION"),
@@ -2501,13 +2574,27 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             Ok((200, numbering::set_next(&app.db, &app.contract, actor, ent, field, &parse_body(body)?)?))
         }
         // ---- admin: people and API keys
+        ("GET", ["users", "removed"]) => {
+            need(actor, Scope::Owner)?;
+            Ok((200, users::links::removed(&app.db)?))
+        }
+        ("POST", ["users", "removed", id, "allow"]) => {
+            need_people_owner(actor)?;
+            Ok((200, users::links::allow(&app.db, id)?))
+        }
         ("GET", ["users"]) => {
             need(actor, Scope::Owner)?;
             let suspended = users::suspension::names(&app.db)?;
             let bots = agents::bots(&app.db);
             let names = agents::employee_names(&app.db)?;
+            let mut stmt = app.db.prepare("SELECT name FROM _users WHERE link_subject IS NOT NULL").map_err(dberr)?;
+            let linked = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(dberr)?
+                .collect::<Result<std::collections::HashSet<_>, _>>().map_err(dberr)?;
             let items: Vec<Value> = users::list(&app.db).into_iter().map(|(n, r, c, roles)| {
                 let mut user = json!({"name": n, "role": r, "created_at": c, "roles": roles, "suspended": suspended.contains(&n), "bot": bots.contains(&n)});
+                if linked.contains(&n) {
+                    user["linked"] = json!(true);
+                }
                 if let Some(employee) = names.get(&n) {
                     user["display_name"] = employee["display_name"].clone();
                     user["title"] = employee["title"].clone();
@@ -2533,7 +2620,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("DELETE", ["users", name]) => {
             need_people_owner(actor)?;
             agents::not_a_bot(&app.db, name)?;
-            users::remove(&app.db, name).map_err(|e| (422, "cannot_remove", e, None))?;
+            users::remove_by(&app.db, name, &actor.name).map_err(|e| (422, "cannot_remove", e, None))?;
             audit(&app.db, "_user", name, "remove");
             Ok((200, json!({"removed": name})))
         }
@@ -2729,7 +2816,11 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             }).map_err(dberr)??;
             Ok((200, json!({"design":design})))
         }
-        ("GET", ["meta"]) if setup => Ok((200, json!({"setup": true, "entities": {}}))),
+        ("GET", ["meta"]) if setup => {
+            let mut m = json!({"setup": true, "entities": {}});
+            if let Some(title) = first_app::title(&app.contract) { m["app"] = json!({"title": title}); }
+            Ok((200, m))
+        }
         ("GET", ["records", ent, id, "email"]) => Ok((200, connectors::sending::preview::get(app, actor, ent, id)?)),
         // ---- merging two records into one: preview, then confirm (merge.rs)
         // ---- moving a record in a hand-set order (order.rs)
@@ -2748,6 +2839,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("GET", ["documents", rest @ ..]) => Ok((200, documents::route(app, actor, rest, full.split_once('?').map(|x| x.1).unwrap_or(""))?)),
         ("GET", ["meta"]) => {
             let mut m = access::contract_for(&app.contract, actor);
+            // until it holds something, an app goes by the name its host knows
+            if let Some(title) = first_app::title(&app.contract).filter(|_| first_app::empty(&app.contract)) { m["app"]["title"] = json!(title); }
             // This workspace preference is independent of contract versions and personal colour mode.
             let design: String = app.db.query_row(
                 "SELECT COALESCE((SELECT design FROM _workspace_appearance WHERE singleton=1),'classic')",
@@ -2756,6 +2849,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             let employee_names = agents::employee_names(&app.db)?;
             if !employee_names.is_empty() { m["employee_names"] = json!(employee_names); }
             m["background_exports"] = json!(jobs::supported(&app.db, actor));
+            // Without a queue, every export is made in its request, whatever its `execution`.
+            m["export_queue"] = json!(app.db.background());
             if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
                 entities.values().any(|e| e.get("calendar_push").is_some())) {
                 m["has_calendar_push"] = json!(true);
@@ -2794,6 +2889,11 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             if let Some((_, lang)) = full.split_once("?lang=") { i18n::localize(&mut m, &app.contract_path, lang); }
             m["contract_version"] = json!(changes::current_version(&app.db));
             Ok((200, m))
+        }
+        // how far an empty app's first version is (first_app.rs)
+        ("GET", ["first-app"]) => {
+            need(actor, Scope::Owner)?;
+            Ok((200, first_app::state(app, actor)?))
         }
         ("POST", ["workspace"]) => {
             need(actor, Scope::Owner)?;
@@ -2852,9 +2952,6 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         }
         ("POST", ["changes"]) => {
             need(actor, Scope::Build)?;
-            if setup {
-                return Err((409, "no_workspace", "choose a template or an empty workspace first".to_string(), None));
-            }
             let b = parse_body(body)?;
             let surface = CTX.with(|c| c.borrow().1.clone());
             let chg = changes::propose_request(&app.db, &app.contract, &b, actor, &surface, write_gate)?;

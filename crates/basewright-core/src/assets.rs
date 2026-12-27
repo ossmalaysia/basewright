@@ -279,6 +279,7 @@ pub fn upload(app: &App, actor: &Actor, name: &str, raw_file_name: &str, bytes: 
     let file_name = crate::files::clean_name(raw_file_name);
     let sha: String = Sha256::digest(bytes).iter().map(|b| format!("{:02x}", b)).collect();
     let file_id = new_id();
+    crate::limits::upload(&app.db, bytes.len())?;
     store.put(&file_id, bytes).map_err(|e| (500, "file_store_error", format!("could not store the asset: {}", e), None))?;
     let kind = def.get("kind").and_then(|k| k.as_str()).unwrap_or("image").to_string();
     let title = def.get("title").and_then(|t| t.as_str()).unwrap_or(name).to_string();

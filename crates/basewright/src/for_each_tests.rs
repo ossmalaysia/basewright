@@ -287,7 +287,7 @@ fn a_linked_record_can_be_told_about_and_the_where_decides_who_is_told() {
 
 /// A record whose second action is refused (the invariant on the note), on
 /// a database that undoes the refused record's first action, and on one
-/// that cannot undo a write (as on the Cloudflare Worker).
+/// that cannot undo a write.
 fn second_action_refused(app: &App, undoes: bool) {
     let (d, q) = deal_with(app, "Blocked", &[("A", "DRAFT")]);
     patch(app, "Deal", &d, json!({"stage": "LOST"}));
@@ -319,6 +319,9 @@ fn second_action_refused(app: &App, undoes: bool) {
 #[test]
 fn a_record_refused_part_way_is_finished_by_run_again_without_repeating_an_action() {
     second_action_refused(&app(LOST), true);
+    let (db, contract) = crate::test_support::open_like_worker(&contract_with(LOST));
+    users::ensure(&db).unwrap();
+    second_action_refused(&App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None }, true);
     // a database that cannot undo a write
     let dir = std::env::temp_dir().join(format!("basewright-foreach-{}-{}", std::process::id(), basewright_core::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -472,4 +475,35 @@ fn the_contract_checks_for_each() {
     refused(&one("{ entity: Quotation, via: deal, where: \"secret == 'x'\", do: [{ move: withdraw }] }"), "the `where` reads `secret` of Quotation");
     let with_if = "  a:\n    run_as: ops_bot\n    when: { entity: Deal, moves: { to: LOST } }\n    if: \"margin > 10\"\n    do:\n      - for_each: { entity: Quotation, via: deal, do: [{ move: withdraw }] }\n";
     refused(with_if, "the `if` reads `margin` of Deal");
+}
+
+#[test]
+fn a_limit_stops_the_loop_with_one_failure() {
+    let recipe = one(
+        r#"{ entity: Quotation, via: deal, do: [{ create: { entity: Task, data: { title: "'Follow up'", quotation: "id" } } }] }"#,
+    );
+    let app = app(&recipe);
+    let (d, quotes) = deal_with(&app, "Test", &[("A", "DRAFT"), ("B", "DRAFT"), ("C", "DRAFT")]);
+    let read = |path| handle(&app.db, &app.contract, &root(), "GET", path, "").unwrap().1;
+    let max = read("/api/v1/usage")["records"]["total"].as_i64().unwrap() + 1;
+    crate::limits_tests::set(&app.db, max);
+    patch(&app, "Deal", &d, json!({"stage": "LOST"}));
+
+    assert_eq!(run_due(&app, 100, 60_000).ran, 1);
+    let rows = runs(&app);
+    assert_eq!(rows.len(), 1, "no retry queued: {rows:?}");
+    let r = &rows[0];
+    assert_eq!(r["status"], "failed", "{r}");
+    assert_eq!(r["attempts"], 1, "{r}");
+    assert!(r["error"].as_str().unwrap().contains(&format!("{max} records")), "{r}");
+    // The second quotation stops the loop before the third. A refusal
+    // handled per quotation would leave failed children and carry on.
+    assert_eq!(r["children"]["done"], 1, "{r}");
+    assert_eq!(r["children"]["failed"], 0, "{r}");
+    let tasks = read("/api/v1/records/Task");
+    let made = tasks["items"].as_array().unwrap();
+    assert_eq!(made.len(), 1, "{tasks}");
+    assert_eq!(made[0]["quotation"], r["children"]["items"][0]["record_id"]);
+    assert!(quotes.iter().any(|id| made[0]["quotation"] == id.as_str()));
+    assert_eq!(crate::limits_tests::n(&app.db), max);
 }

@@ -744,6 +744,7 @@ fn conditional_full_grants_have_owner_parity_across_surfaces() {
     assert_eq!(owned["count"], 1);
     assert_eq!(owned["first"], "Private quartz");
     assert_eq!(owned["inbox"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(owned["inbox"]["items"][0]["decisions"][0]["guard_hidden"], false);
     assert!(owned["email"]["text"].as_str().is_some_and(|text| text.contains("Private quartz older answer")), "{}", owned["email"]);
     assert!(owned["document"].to_string().contains("Private quartz"));
     assert_eq!(owned["template"]["items"][0]["in_use"], true);
@@ -771,7 +772,11 @@ fn conditional_full_grants_have_owner_parity_across_surfaces() {
     assert_eq!(restricted["count"], 0);
     assert!(restricted["find"].is_null() && restricted["first"].is_null());
     assert_eq!(restricted["notification"], 0);
-    assert_eq!(restricted["inbox"]["items"].as_array().unwrap().len(), 0);
+    // The person can read and move the task, so it stays listed. Only the detail its rule reads is hidden.
+    assert_eq!(restricted["inbox"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(restricted["inbox"]["items"][0]["decisions"][0]["guard_hidden"], true);
+    let inbox = restricted["inbox"].to_string();
+    assert!(!inbox.contains("amount") && !inbox.contains("97"), "{inbox}");
     assert_eq!(restricted["related"]["total"], 0);
     assert_eq!(restricted["for_each"]["reviewed"], false);
     assert_eq!(restricted["move_creates"], json!({"stage": null, "markers": 0}));

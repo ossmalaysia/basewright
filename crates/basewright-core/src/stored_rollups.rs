@@ -164,20 +164,19 @@ pub fn read(db: &Connection, parent: &str, id: &str, name: &str) -> i64 {
 }
 
 /// The kept values of one rollup for several records, by id (absent: 0).
-pub fn read_many(db: &Connection, parent: &str, name: &str, ids: &[String]) -> BTreeMap<String, i64> {
+pub fn read_many(db: &Connection, parent: &str, name: &str, ids: &[String]) -> Result<BTreeMap<String, i64>, crate::db::DbErr> {
     let mut out = BTreeMap::new();
     for chunk in ids.chunks(100) {
         let marks = (0..chunk.len()).map(|i| format!("?{}", i + 3)).collect::<Vec<_>>().join(",");
         let sql = format!("SELECT id, value FROM _rollup_values WHERE entity = ?1 AND name = ?2 AND id IN ({marks})");
         let mut args = params![parent, name];
         args.extend(chunk.iter().map(crate::db::ToParam::to_param));
-        if let Ok(mut st) = db.prepare(&sql) {
-            if let Ok(rows) = st.query_map(args, |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
-                out.extend(rows.flatten());
-            }
+        for row in db.prepare(&sql)?.query_map(args, |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (id, value) = row?;
+            out.insert(id, value);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Keeps the totals right for one write of a record of `ent` (`old` → `new`;

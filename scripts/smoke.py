@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end smoke test: starts a real server in a temp dir and drives the
 REST API and the MCP endpoint. Usage: python3 scripts/smoke.py [path/to/basewright]"""
-from basewright_env import basewright_env
+from basewright_env import basewright_env, check_links
 import json, os, subprocess, sys, tempfile, time, urllib.request, urllib.error
 
 os.environ["BASEWRIGHT_MAX_UPLOAD_MB"] = "1"  # small, so the request size limit can be tested
@@ -96,7 +96,8 @@ echo '{"type":"result","is_error":false,"result":"Counted the companies.","sessi
 """)
 os.chmod(FAKE_CLAUDE, 0o700)
 os.environ["BASEWRIGHT_CLAUDE_BIN"] = FAKE_CLAUDE
-srv = subprocess.Popen([BIN, "serve", "--contract", CONTRACT, *dbargs("main", DB), "--port", str(PORT)], stdout=subprocess.DEVNULL)
+link_env = dict(os.environ, BASEWRIGHT_LINK_KEY="only-for-smoke-1234567890abcdef987654321", BASEWRIGHT_LINK_URL="https://example.com/open", BASEWRIGHT_PUBLIC_URL=BASE)
+srv = subprocess.Popen([BIN, "serve", "--contract", CONTRACT, *dbargs("main", DB), "--port", str(PORT)], stdout=subprocess.DEVNULL, env=link_env)
 for _ in range(50):
     try:
         urllib.request.urlopen(BASE + "/", timeout=1)
@@ -119,6 +120,7 @@ c, r = http("POST", "/api/v1/auth/login", {"name": "jazz", "password": "wrong pa
 st, hd, text = raw("POST", "/api/v1/auth/login", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"})
 check("login gives a session", st == 200 and "basewright_session=" in hd.get("set-cookie", ""))
 
+
 # --- setup mode: gallery, start from EMPTY workspace
 c, r = http("GET", "/api/v1/meta"); check("setup mode", c == 200 and r.get("setup") is True)
 c, r = http("GET", "/api/v1/templates"); check("templates listed", {t["id"] for t in r["items"]} >= {"accounting", "cms", "crm", "distribution", "empty", "hr", "wms"})
@@ -130,7 +132,18 @@ c, picture = http("GET", "/assets/template-hr.jpg"); check("HR gallery image ser
 check("the warehouse template is offered", any(t["id"] == "wms" and t["title"] == "Warehouse" and len(t["entities"]) == 18 for t in r["items"]), str(r))
 check("the accounting template is offered", any(t["id"] == "accounting" and t["title"] == "Accounting" and len(t["entities"]) == 22 for t in r["items"]), str(r))
 c, r = http("GET", "/assets/icon.png"); check("icon served", c == 200 and r[1:4] == b"PNG")
+
+# --- an empty app: an assistant reads its guide and sends a first version; choosing a ready-made app instead closes it
+c, r = http("GET", "/api/v1/first-app"); check("an empty app says how far its start is", c == 200 and r["empty"] is True and r["connections"] == [] and r["version"] is None, str(r))
+c, r = http("GET", "/api/v1/first-app", anon=True); check("only for someone signed in", c == 401)
+c, r = mcp("tools/list"); check("the guide to a first app is offered", r["result"]["tools"][0]["name"] == "first_app_guide", str(r)[:200])
+err, guide = tool("first_app_guide"); check("the guide holds a complete example", not err and "```yaml" in guide, str(guide)[:200])
+err, first = tool("propose_change", {"contract": guide.split("```yaml\n")[1].split("```")[0], "summary": "Repair jobs, customers and payments"})
+check("the example is accepted as a first version", not err and first["status"] == "proposed", str(first))
+c, r = http("GET", "/api/v1/first-app"); check("the first version waits, in plain facts", r["version"]["id"] == first["id"] and [x["title"] for x in r["version"]["contents"]["records"]][:2] == ["Repair job", "Customer"], str(r))
+c, r = http("GET", "/api/v1/meta"); check("nothing is live before approval", r.get("setup") is True)
 c, r = http("POST", "/api/v1/workspace", {"template": "empty"}); check("empty workspace created", c == 201)
+c, r = http("GET", f"/api/v1/changes/{first['id']}"); check("the waiting first version is closed, not deleted", r["status"] == "rejected" and "contract" in r, str(r)[:200])
 c, r = http("POST", "/api/v1/workspace", {"template": "crm"}); check("workspace not overwritten", c == 409)
 
 # --- MCP handshake
@@ -159,6 +172,8 @@ err, chg = tool("propose_change", {"contract": crm_yaml, "summary": "Start the C
 check("propose via mcp", not err and chg["status"] == "proposed")
 err, r = tool("create_record", {"entity": "Company", "data": {"name": "Acme"}}); check("not live before approval", err)
 c, r = http("POST", f"/api/v1/changes/{chg['id']}/approve", {}); check("owner approves", c == 200 and r["status"] == "applied")
+check_links(raw, check, BASE, link_env["BASEWRIGHT_LINK_KEY"], http)
+c, r = http("GET", "/api/v1/first-app"); check("a started app has no first version to make", c == 200 and r == {"empty": False}, str(r))
 err, co = tool("create_record", {"entity": "Company", "data": {"name": "Acme Sdn Bhd"}}); check("live after approval, no restart", not err and co["id"])
 check("contract file written", "Deal" in open(CONTRACT).read())
 
@@ -188,6 +203,8 @@ c, r = http("GET", "/api/v1/records/Deal?limit=1"); ndeals = r.get("total", -1)
 check("a list says how many records match", c == 200 and ndeals >= 1 and len(r["items"]) == 1 and (("next_offset" in r) == (ndeals > 1)), r)
 c, slim = http("GET", "/api/v1/records/Deal?limit=1&fields=title&labels=1")
 check("projected lists retain totals and only requested fields plus metadata", c == 200 and slim["total"] == ndeals and set(slim["items"][0]) <= {"id", "version", "created_at", "updated_at", "title"}, slim)
+c, quick = http("GET", "/api/v1/records/Deal?limit=1&fields=title&labels=1&quick_total=1")
+check("a small list still counts on a quiet refresh", c == 200 and quick["total"] == ndeals and quick["items"] == slim["items"], quick)
 c, one = http("GET", f"/api/v1/records/Deal/{deal['id']}?fields=title&labels=1")
 check("single-record projection retains its own label", c == 200 and one["title"] == deal["title"] and set(one) <= {"id", "version", "created_at", "updated_at", "title", "_labels"} and one["_labels"]["Deal"][deal["id"]] == deal["title"], one)
 c, r = http("GET", "/api/v1/records/Deal?fields="); check("an empty projection is refused", c == 400 and r["error"]["code"] == "bad_request", r)
@@ -1535,6 +1552,9 @@ with tempfile.TemporaryDirectory(prefix="basewright-core-") as scratch:
     c, notices = http("GET", "/api/v1/notifications", session=operator)
     check("completion notice links to the job exactly once", c == 200 and
           sum(n.get("entity") == "_download" and n.get("record_id") == queued["id"] for n in notices["items"]) == 1, str(notices))
+    c, upload = http("POST", "/api/v1/uploads", {"name": "guest.txt"}, session=guest)
+    check("member requests an upload link", c == 201, str(upload))
+    upload_path = "/api/v1/uploads/" + upload["url"].rsplit("/", 1)[1]
     c, membership = http("POST", "/api/v1/records/Membership", {"account": "guest"})
     check("admin links an account", c == 201, str(membership))
     c, r = http("PATCH", "/api/v1/records/Membership/" + membership["id"], {"status": "Inactive"}, session=operator)
@@ -1544,9 +1564,39 @@ with tempfile.TemporaryDirectory(prefix="basewright-core-") as scratch:
     check("fresh login denied until reactivation", http("POST", "/api/v1/auth/login", creds, anon=True)[0] in (401, 403))
     check("operator cannot reactivate", http("POST", "/api/v1/users/guest/reactivate", {}, session=operator)[0] == 403)
     check("admin can reactivate", http("POST", "/api/v1/users/guest/reactivate", {})[0] == 200)
+    check("reactivation leaves the old upload link revoked", raw("PUT", upload_path, b"hello")[0] == 404)
     check("reactivation requires a new sign-in", http("GET", "/api/v1/whoami", session=guest)[0] == 401 and
           http("POST", "/api/v1/auth/login", creds, anon=True)[0] == 200)
     srv.terminate()
     srv.wait(timeout=10)
+
+# --- a workspace starts with the records of its template, or not at all
+d3 = tempfile.mkdtemp(prefix="basewright-smoke-starter-")
+own = os.path.join(d3, "templates", "own")
+os.makedirs(own)
+open(os.path.join(own, "contract.yaml"), "w").write("app: { name: own, title: Own }\nentities:\n  Item:\n    fields:\n      name: { type: text, unique: true }\n")
+open(os.path.join(own, "starter.jsonl"), "w").write("".join(json.dumps({"entity": "Item", "id": i, "data": {"name": "Saw"}}) + "\n" for i in "ab"))
+srv = subprocess.Popen([BIN, "serve", "--contract", "contract.yaml", *dbargs("starter", os.path.join(d3, "k.db")), "--port", str(PORT)], cwd=d3, stdout=subprocess.DEVNULL)
+for _ in range(50):
+    try:
+        urllib.request.urlopen(BASE + "/", timeout=1)
+        break
+    except Exception:
+        time.sleep(0.1)
+st, hd, text = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "jazz", "password": ADMIN_PW}), {"Content-Type": "application/json"})
+cookie = hd["set-cookie"].split(";")[0]
+c, r = http("GET", "/api/v1/templates")
+check("templates say what they can start with", {t["id"]: t["starter"] and t["starter"]["records"] for t in r["items"]} ==
+      {"accounting": 58, "cms": None, "crm": None, "distribution": 58, "empty": None, "hr": 4, "own": 2, "wms": None}, str(r["items"]))
+c, r = http("POST", "/api/v1/workspace", {"template": "own", "starter": True})
+check("a starter record that does not fit is refused", c == 422 and r["error"]["code"] == "starter_refused", str(r))
+c, r = http("GET", "/api/v1/meta")
+check("the refusal leaves no workspace behind", r.get("setup") is True and not os.path.exists(os.path.join(d3, "contract.yaml")), str(r))
+c, r = http("POST", "/api/v1/workspace", {"template": "accounting", "starter": True})
+check("another template can be chosen after a refusal", c == 201, str(r))
+c, r = http("GET", "/api/v1/records/Account?limit=1")
+check("the workspace starts with the chart of accounts", c == 200 and r["total"] == 47, str(r))
+srv.terminate()
+srv.wait(timeout=10)
 
 print(f"\nall {passed} checks passed" + (" on PostgreSQL" if PG else ""))

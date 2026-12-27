@@ -112,6 +112,23 @@ pub fn record_version(db: &Connection, yaml: &str, by: &str, change_id: Option<&
     insert_version(db, yaml, by, change_id, note, None, true)
 }
 
+/// Makes a new workspace: its tables, its first version and `with`, the rest it
+/// starts with. A workspace is there with all of it, or not at all.
+pub fn first_version(db: &Connection, contract: &Value, yaml: &str, note: &str, with: impl FnOnce() -> Result<(), crate::ApiErr>) -> Result<(), crate::ApiErr> {
+    // Held until the transaction is over: another server waits, then finds the version.
+    let _lock = VersionLock::take(db).map_err(crate::dberr)?;
+    if current_version(db) > 0 {
+        return Err((409, "workspace_exists", "this workspace already has a contract".to_string(), None));
+    }
+    let failed = |e: String| (500, "db_error", e, None);
+    crate::ensure_tables(db, contract).map_err(failed)?;
+    db.transaction(|| {
+        insert_version(db, yaml, "setup", None, note, None, true).map_err(failed)?;
+        with()
+    })
+    .map_err(crate::dberr)?
+}
+
 /// Load the contract file, recording it if it differs from the last version.
 /// Check templates before rebuilding any changed kept values.
 pub fn sync_from_disk(db: &Connection, yaml: &str) -> Result<(), String> {
@@ -653,9 +670,30 @@ fn report_with_guarantees(db: &Connection, old: &Value, new: &Value, review: gua
     for (name, v) in nv {
         if ov.get(name) == Some(v) { continue; }
         let (kind, verb) = if ov.contains_key(name) { ("view_changed", "Change") } else { ("view_added", "Add") };
-        push(kind, format!("{verb} view {name} on {}", v["on"].as_str().unwrap_or("")), &mut lines);
+        if v["layout"] == "dashboard" {
+            push(kind, format!("{verb} dashboard {name}"), &mut lines);
+        } else {
+            push(kind, format!("{verb} view {name} on {}", v["on"].as_str().unwrap_or("")), &mut lines);
+        }
         for role in nr.keys() {
             let actor = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
+            if v["layout"] == "dashboard" {
+                let total = v["tiles"].as_array().map_or(0, Vec::len);
+                let count = crate::views::dashboard::visible(new, &actor, v)
+                    .and_then(|board| board["tiles"].as_array().map(Vec::len))
+                    .unwrap_or(0);
+                let text = match count {
+                    0 => format!("Role {role} sees nothing of dashboard {name} (withheld)"),
+                    n if n == total => format!("Role {role} sees the whole dashboard {name}"),
+                    n => format!("Role {role} sees {n} of {total} tiles on dashboard {name}"),
+                };
+                lines.push(json!({
+                    "kind": "access_changed",
+                    "text": text,
+                    "_dashboard_access": true
+                }));
+                continue;
+            }
             let gets = match crate::views::visible(new, &actor, v) {
                 None => "nothing (withheld)".to_string(),
                 Some(_) if v["layout"] == "calendar" && crate::views::readable_calendar(new, &actor, v) != v["calendar"] => {
@@ -668,7 +706,11 @@ fn report_with_guarantees(db: &Connection, old: &Value, new: &Value, review: gua
         }
     }
     for name in ov.keys().filter(|name| !nv.contains_key(*name)) {
-        push("view_removed", format!("Remove view {name} on {}", ov[name]["on"].as_str().unwrap_or("")), &mut lines);
+        if ov[name]["layout"] == "dashboard" {
+            push("view_removed", format!("Remove dashboard {name}"), &mut lines);
+        } else {
+            push("view_removed", format!("Remove view {name} on {}", ov[name]["on"].as_str().unwrap_or("")), &mut lines);
+        }
     }
     lines.extend(crate::related::review(old, new, &nr.keys().cloned().collect::<Vec<_>>()));
     lines.extend(crate::create_from::review(old, new, &nr.keys().cloned().collect::<Vec<_>>()));
@@ -883,6 +925,12 @@ const DRY_RUN_TAIL: &str = "; they stay as they are but cannot be saved until fi
 /// counts, or in the rule's own error). Only someone who may read all data sees
 /// those lines; the notice for other viewers depends only on the contract.
 pub fn report_for(mut rep: Value, all_data: bool) -> Value {
+    if let Some(lines) = rep.get_mut("changes").and_then(Value::as_array_mut) {
+        lines.retain_mut(|line| {
+            let admin = line.as_object_mut().and_then(|o| o.remove("_dashboard_access")).is_some();
+            all_data || !admin
+        });
+    }
     if let Some(tests) = rep.get_mut("tests") {
         *tests = crate::cases::results_for(tests.take(), all_data);
     }
@@ -1622,6 +1670,10 @@ fn write_contract(path: &str, yaml: &str) -> Result<(), ApiErr> {
         return Ok(());
     }
     let tmp = format!("{}.tmp", path);
+    // an app's first version makes the folder, as choosing a template does
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     std::fs::write(&tmp, yaml)
         .and_then(|_| std::fs::rename(&tmp, path))
         .map_err(|e| (500, "io_error", format!("cannot write {}: {}", path, e), None))
@@ -1641,9 +1693,10 @@ pub(crate) fn approve_with_report(db: &Connection, contract_path: &str, id: &str
         return Err((409, "not_pending", format!("change is already {}", snapshot["status"].as_str().unwrap_or("?")), None));
     }
     let checked_version = current_version(db);
+    let live = read_current_yaml(db).map_err(crate::dberr)?.and_then(|s| parse_and_check(&s).ok().or_else(||serde_yaml::from_str::<Value>(&s).ok()));
+    let first = crate::first_app::empty(live.as_ref().unwrap_or(&Value::Null));
     let added = if let Some(yaml) = snapshot["contract"].as_str() {
         let proposed = parse_and_check(yaml).map_err(invalid)?;
-        let live = read_current_yaml(db).map_err(crate::dberr)?.and_then(|s| parse_and_check(&s).ok().or_else(||serde_yaml::from_str::<Value>(&s).ok()));
         crate::strict::compare(live.as_ref().unwrap_or(&Value::Null), &proposed).0
     } else {
         vec![]
@@ -1690,14 +1743,27 @@ pub(crate) fn approve_with_report(db: &Connection, contract_path: &str, id: &str
     let live = live_for_apply_checks(db, &new);
     guarantees::review(live.as_ref().unwrap_or(&Value::Null), &new).enforce()?;
     check_templates(db, live.as_ref(), &new)?;
+    if base == Some(0) && !cfg!(target_arch = "wasm32") && std::path::Path::new(contract_path).exists() {
+        return Err((409, "workspace_exists", format!("{contract_path} already exists"), None));
+    }
     crate::ensure_tables(db, &new).map_err(|e| (500, "db_error", e, None))?;
     write_contract(contract_path, &yaml)?;
     let cases = chg.get("cases").filter(|c| c.is_array()).map(Value::to_string);
     let v = insert_version(db, &yaml, actor, Some(id), chg["summary"].as_str().unwrap_or(""), cases.as_deref(), cases.is_none())
-        .map_err(|e| (500, "db_error", e, None))?;
+        .map_err(|e| {
+            // a first version made the file: without its version a next try would find it in the way
+            if base == Some(0) && !cfg!(target_arch = "wasm32") {
+                let _ = std::fs::remove_file(contract_path);
+            }
+            (500, "db_error", e, None)
+        })?;
     db.execute("UPDATE _changes SET status = 'applied', decided_by = ?2, decided_at = ?3 WHERE id = ?1", params![id, actor, now()])
         .map_err(crate::dberr)?;
     crate::audit(db, "_change", id, &format!("approve -> contract v{}", v));
+    if first && !crate::first_app::empty(&new) {
+        // the version is live by now: a leftover proposal is no reason to answer that it is not
+        let _ = crate::first_app::close_others(db, Some(id));
+    }
     Ok((get(db, id)?, new))
 }
 

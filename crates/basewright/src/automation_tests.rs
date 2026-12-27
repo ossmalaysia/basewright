@@ -1100,3 +1100,24 @@ fn a_failed_run_alerts_each_owner_once_per_burst() {
     assert_eq!(a.len(), 4);
     assert!(a.iter().all(|x| x.0 != "carol"), "a non-owner gets nothing");
 }
+
+#[test]
+fn a_full_app_ends_the_run_on_the_first_attempt() {
+    let app = app(KICKOFF);
+    basewright_core::limits::configure(
+        &app.db,
+        true,
+        |k| match k {
+            "BASEWRIGHT_MAX_RECORDS" => Some("1".into()),
+            "BASEWRIGHT_LIMIT_MESSAGE" => Some("Room needed".into()),
+            _ => None,
+        },
+        |_| panic!(),
+    )
+    .unwrap();
+    post(&app, "Deal", json!({"name":"ERP"}));
+    assert_eq!(run(&app), 1);
+    assert_eq!(statuses(&app), ["kickoff:failed"]);
+    assert!(runs(&app)[0]["error"].as_str().unwrap().contains("Room needed"));
+    assert!(all(&app, "Task").is_empty());
+}

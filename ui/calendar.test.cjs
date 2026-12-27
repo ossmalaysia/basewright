@@ -8,6 +8,15 @@ const source = html.split('// calendar-helpers:start\n')[1].split('\n// calendar
 const context = vm.createContext({});
 vm.runInContext(source, context);
 const {calAdd, calValid, calRange, calDays, calByDay, calColourKey, calTone, calToday, calPeriod, sumRange} = context;
+test('Summaries includes chart tables and labels only the folded dimension', () => {
+  const layouts = [undefined,'bar','number','line','donut','pivot','calendar','dashboard'];
+  assert.deepEqual(layouts.filter(layout=>context.isSummaryView({layout})), layouts.slice(0,6));
+  const row = {_other:true,_other_by:{stage:3},stage:null,area:null};
+  assert.equal(context.sumOther(row,'stage'),true);
+  assert.equal(context.sumOther(row,'area'),false);
+  assert.equal(context.sumOther({_records:0},'stage'),false);
+});
+
 const range = (...args) => ({...calRange(...args)});
 
 test('month ranges over year end start on Monday and use at most six weeks', () => {
@@ -151,4 +160,21 @@ test('compact weeks join consecutive days of one event but preserve overlaps and
   };
   assert.deepEqual(cells(true),[['A',2],['AB',1],['A',2],['C',1],['',1]]);
   assert.deepEqual(cells(false),[['A',1],['A',1],['AB',1],['A',1],['A',1],['C',1],['',1]]);
+});
+
+
+test('a chat card can show a failed tile followed by a readable result', () => {
+  const page = fs.readFileSync(`${__dirname}/../crates/basewright-core/src/mcp/workspace.html`, 'utf8');
+  const source = 'function report() {' + page.split('function report() {')[1].split('\nfunction ')[0];
+  const lines = [];
+  const screen = {name:'run_view',data:{layout:'dashboard',label:'Board',tiles:[
+    {label:'History',error:{code:'too_many_records',message:'Too many records'}},
+    {label:'Totals',result:{measures:[{name:'n'},{name:'secret',hidden:true}],group_by:['stage'],rows:[
+      {stage:null,_other:true,_other_by:{stage:4},n:5,secret:12}
+    ]}}
+  ]}};
+  const context = vm.createContext({screen,heading(){},footer(){},el:()=>({append(){}}),view:{append(){}},
+    row:(_,title,subtitle)=>lines.push([title,subtitle]),human:String,format:String});
+  vm.runInContext(source+'\nreport();',context);
+  assert.deepEqual(lines,[['Other','n 5']]);
 });

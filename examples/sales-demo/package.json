@@ -2,6 +2,7 @@
   "name": "basewright-sales-demo",
   "private": true,
   "scripts": {
+    "test": "node --test",
     "dev": "next dev",
     "build": "next build",
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",

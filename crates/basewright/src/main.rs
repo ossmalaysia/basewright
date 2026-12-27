@@ -11,6 +11,16 @@ mod people_tests;
 mod list_tests;
 #[cfg(test)]
 mod view_tests;
+#[cfg(test)]
+mod view_scan_tests;
+#[cfg(test)]
+mod view_measure_tests;
+#[cfg(test)]
+mod view_period_tests;
+#[cfg(test)]
+mod view_layout_tests;
+#[cfg(test)]
+mod view_dashboard_tests;
 #[cfg(test)] mod calendar_tests;
 #[cfg(test)]
 mod related_tests;
@@ -81,6 +91,8 @@ mod unique_tests;
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]
+mod first_app_tests;
+#[cfg(test)]
 mod locked_tests;
 #[cfg(test)]
 mod label_links_tests;
@@ -130,6 +142,8 @@ mod live_tests;
 mod push_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod limits_tests;
 #[cfg(test)]
 mod import_tests;
 #[cfg(test)]
@@ -190,6 +204,8 @@ mod connector_m365_tests;
 mod connector_tests;
 #[cfg(test)]
 mod send_tests;
+#[cfg(test)]
+mod worker_host_tests;
 mod import_cli;
 mod dec;
 mod map;
@@ -381,6 +397,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             return 1;
         }
     };
+    let poll_seconds = basewright_core::live::poll_seconds(basewright_core::env::get("BASEWRIGHT_LIVE_POLL_SECONDS").as_deref(), |message| eprintln!("{message}"));
     let streams = match live_stream::Streams::start(db_path, Default::default()) {
         Ok(streams) => streams,
         Err(e) => {
@@ -390,7 +407,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     };
     streams.install_shutdown();
     if app.contract.is_null() {
-        println!("basewright: no contract at {} - open http://localhost:{} to choose a template or start empty", contract_path, port);
+        println!("basewright: no contract at {} - open http://localhost:{} to build your app", contract_path, port);
     } else {
         println!("basewright serving {} on http://localhost:{}  (MCP: http://localhost:{}/mcp)", contract_path, port, port);
     }
@@ -405,6 +422,18 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     let timings = performance::Store::start(performance::path(contract_path, db_path), workers);
     tunnel::install_signals();
     let mut core = basewright_core::http::Server::new(app, public_url, dev, postgres || workers > 1);
+    core.links = basewright_core::users::links::Settings::load(|key| basewright_core::env::get(key))
+        .unwrap_or_else(|why| { eprintln!("Sign-in links disabled: {why}"); None });
+    if core.links.as_ref().is_some_and(|s| !s.home_configured()) && basewright_core::env::get("BASEWRIGHT_LINK_HOME").is_some() {
+        eprintln!("BASEWRIGHT_LINK_HOME needs an HTTPS address (HTTP only on loopback)");
+    }
+    if let Err(why) = basewright_core::limits::configure(&core.app.db, core.links.is_some(), |key| basewright_core::env::get(key), |msg| eprintln!("{msg}")) {
+        eprintln!("Could not set limits: {why}");
+        return 1;
+    }
+    core.poll_seconds = poll_seconds;
+    let app_title = basewright_core::first_app::host_title(basewright_core::env::get("BASEWRIGHT_APP_TITLE").as_deref());
+    core.app_title = app_title.clone();
     core.defer_attachments = true;
     let downloads = filestore::LocalDir::new(db_path);
     core.performance = Some(timings.clone());
@@ -447,7 +476,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     let code_file = if backends::is_postgres_url(db_path) { std::path::Path::new(contract_path).parent() } else { std::path::Path::new(db_path).parent() }
         .map(|d| d.join("basewright-setup-code.txt"))
         .unwrap_or_else(|| "basewright-setup-code.txt".into());
-    if users::count(&core.app.db) == 0 && !dev {
+    if !users::claimed(&core.app.db).unwrap_or(true) && !dev {
         let _ = std::fs::write(&code_file, format!("{}\n", core.setup_code));
         core.setup_code_file = Some(code_file.to_string_lossy().to_string());
         println!("basewright: no admin account yet. Create one with  basewright user add --name <you> --role owner");
@@ -495,12 +524,14 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         let streams = streams.clone();
         let timings = timings.clone();
         // one setup code and one brute-force brake for the whole server
+        let links = core.links.clone();
         let (setup_code, setup_code_file, throttle, mgr, gate) = (core.setup_code.clone(), core.setup_code_file.clone(), core.app.throttle.clone(), remote_mgr.clone(), core.gate.clone());
         // threads open their connections one at a time (PostgreSQL can trip
         // over simultaneous CREATE TABLE IF NOT EXISTS)
         let backup_mgr = backup_mgr.clone();
         let connector_mgr = connector_mgr.clone();
         let agent_mgr = agent_mgr.clone();
+        let app_title = app_title.clone();
         let (opened_tx, opened_rx) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             let app = match open_app(&contract_path, &db_path) {
@@ -513,8 +544,11 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
             };
             let _ = opened_tx.send(());
             let mut worker = basewright_core::http::Server::new(app, &public_url, false, true);
+            worker.poll_seconds = poll_seconds;
+            worker.app_title = app_title;
             worker.defer_attachments = true;
             let downloads = filestore::LocalDir::new(&db_path);
+            worker.links = links;
             worker.setup_code = setup_code;
             worker.setup_code_file = setup_code_file;
             worker.app.throttle = throttle;
@@ -563,7 +597,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         println!("basewright: remote access: {} tunnel from the saved settings ({}); change it in Settings > Remote access on this machine, or with `basewright remote-access`",
             ra["mode"].as_str().unwrap_or("off"), remote_mgr.paths.settings().display());
     }
-    if ra["mode"] != "off" && !dev && users::count(&core.app.db) == 0 {
+    if ra["mode"] != "off" && !dev && !users::claimed(&core.app.db).unwrap_or(true) {
         println!("basewright: tunnel on and no admin account yet: create it on this machine before sharing the address");
     }
     // dev mode has no runner thread: it works through due runs (retries, runs
@@ -913,7 +947,7 @@ fn answer_in_core(request: &basewright_core::http::Request, core: &mut basewrigh
     let db_time = core.app.db.time();
     let queries = core.app.db.reads().queries;
     let core_start = std::time::Instant::now();
-    let mut response = if request.path == basewright_core::live::STREAM_PATH {
+    let mut response = if request.path == "/api/v1/live" || request.path == basewright_core::live::STREAM_PATH {
         core.handle_with_live(request, &mut accept)
     } else if let Some(queue) = queue.filter(|_| prepares_change(request, message.as_ref())) {
         queued_label = label(&request.method, &request.path, message.as_ref(), &core.app.contract);

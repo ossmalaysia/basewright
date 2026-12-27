@@ -170,8 +170,11 @@ Flags win; these environment variables are the fallback.
 | `BASEWRIGHT_HOST` | `--host` | `127.0.0.1` (`0.0.0.0` in the image) | Address to listen on |
 | `BASEWRIGHT_PORT` or `PORT` | `--port` | `8080` | Port |
 | `BASEWRIGHT_PUBLIC_URL` | `--public-url` | none | Public https address; required for AI client sign-in |
+| `BASEWRIGHT_APP_TITLE` | | none | What an app is called until its first version gives it a title ([start with Claude or ChatGPT](first-app.md)) |
 | `BASEWRIGHT_DATABASE_URL` or `DATABASE_URL` | `--database-url` | none (SQLite) | PostgreSQL connection string (an explicit `--db` or `--database-url` flag wins over it) |
 | `BASEWRIGHT_DB_CA_FILE` | | none | Extra root certificate for `sslmode=verify-full` |
+
+For [sign-in links from the trusted site](sign-in-links.md), configure `BASEWRIGHT_PUBLIC_URL`, `BASEWRIGHT_LINK_KEY`, `BASEWRIGHT_LINK_URL`, `BASEWRIGHT_LINK_TITLE`, and `BASEWRIGHT_LINK_HOME`. The title and the URL for the trusted site’s list of apps are optional. Keep the key in a secret. Send browsers to `/auth/start` on the app. The trusted site receives `next` and `state` and signs both after authenticating the person.
 
 `GET /healthz` returns `200` when the server and its database are up. It needs
 no sign-in and reveals no data.
