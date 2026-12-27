@@ -89,6 +89,15 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
+    <section class="release" id="next">
+      <h2>Next release <span class="tag">Not released yet</span></h2>
+      <p class="summary">Merged and tested; included in the next release.</p>
+      <ul>
+        <li>An error in an app always says something. When Cloudflare or a proxy answered instead of the app, the message under a form could be empty.</li>
+        <li><b>Errors can be traced.</b> Every answer of 500 or more leaves one line in the log: the kind of request, the status and the error's code, never a record or a name. When a proxy in front sends <code>X-Request-Id</code>, the same id is in that line, and the message on screen ends with its first eight characters as a reference.</li>
+      </ul>
+    </section>
+
     <section class="release" id="v0.0.29">
       <h2><a href="#v0.0.29">0.0.29</a> <span class="meta">27 Dec 2026</span> <span class="tag">Latest</span></h2>
       <p class="summary">Forms and lists are easier to read and use on phones.</p>

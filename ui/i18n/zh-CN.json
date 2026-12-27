@@ -680,5 +680,8 @@
   "They will stay out until you let them back in.": "在你允许其重新登录之前，此人将无法进入。",
   "Use a password": "使用密码",
   "Your account has no password. An admin can set one for you.": "你的账号没有密码。管理员可以为你设置密码。",
-  "Your apps": "你的应用"
+  "Your apps": "你的应用",
+  "Something went wrong on the server. Try again later.": "服务器出现问题。请稍后再试。",
+  "The server did not accept this. Reload the page and try again.": "服务器未接受此操作。请重新加载页面后再试。",
+  "Reference: {name}": "参考编号：{name}"
 }

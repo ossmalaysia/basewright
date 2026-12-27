@@ -1,5 +1,12 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+  "next": {
+    "summary": "Merged and tested; included in the next release.",
+    "changes": [
+      "An error in an app always says something. When Cloudflare or a proxy answered instead of the app, the message under a form could be empty.",
+      "**Errors can be traced.** Every answer of 500 or more leaves one line in the log: the kind of request, the status and the error's code, never a record or a name. When a proxy in front sends `X-Request-Id`, the same id is in that line, and the message on screen ends with its first eight characters as a reference."
+    ]
+  },
   "releases": [
     {
       "version": "0.0.29",

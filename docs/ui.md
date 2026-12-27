@@ -221,6 +221,7 @@ cargo test -p basewright ui_ -j 4
 cargo test -p basewright remote_ -j 4
 node --test ui/case-text.test.cjs   # the Tests page's own text reader and writer
 node --test ui/live.test.cjs        # live feed and refresh scheduling
+node --test ui/fail-text.test.cjs   # the message of a failed answer is never empty
 node --test ui/sw-push.test.cjs     # push pop-ups and unread checks
 node -e "const s=require('fs').readFileSync('ui/index.html','utf8');new Function([...s.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).join('\n'));console.log('ok')"
 ```

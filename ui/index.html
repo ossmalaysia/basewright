@@ -1718,8 +1718,16 @@ const screenTiming=(()=>{
 const can=s=>({use:1,build:2,owner:3}[me.scope]||0)>=({use:1,build:2,owner:3}[s]);
 // mcp-shared:end
 const ROLE={use:uiText('Staff'),build:uiText('Builder'),owner:uiText('Admin')};
+// fail-text:start
+// Something in front of the server may answer without our error format, and HTTP/2 has no status text: never show an empty error.
+function failText(r,j){
+ const said=j&&((j.error&&j.error.message)||j.message);
+ const text=typeof said==='string'&&said?said:uiText(r.status>=500?'Something went wrong on the server. Try again later.':'The server did not accept this. Reload the page and try again.');
+ const id=r.status>=500?(r.headers.get('X-Request-Id')||'').slice(0,8):'';
+ return id&&!text.includes(id)?text+' '+uiText('Reference: {name}',id):text}
+// fail-text:end
 async function post(u,b){const r=await fetch(A+u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});let j=null;try{j=await r.json()}catch(e){}
- if(!r.ok)throw new Error((j&&j.error&&j.error.message)||r.statusText);return j}
+ if(!r.ok)throw new Error(failText(r,j));return j}
 function field(fm,label,props){label=uiText(label);const i=ui.input(props);fm.append(ui.field({label,control:i,required:props.required}).el);return i}
 let signInLink=null;
 async function visitTrustedSite(address){
@@ -1771,7 +1779,7 @@ async function api(m,u,b){if(m!=='GET')listCounts.clear();try{
   // someone else signed in here: start again as them, rather than show what the last person had open
   if(me&&me.actor&&who&&who!==me.actor){location.reload();return new Promise(()=>{})}liveSignedOut=false;ui.appBanner('live-signin',null);liveVisibility();syncOpenAppBanner();return api(m,u,b)}
  let j=null;try{j=await r.json()}catch(e){}screenTiming.end(timing,r);
- if(!r.ok){const e=new Error((j&&j.error&&j.error.message)||r.statusText);e.err=j&&j.error;e.status=r.status;throw e}return j
+ if(!r.ok){const e=new Error(failText(r,j));e.err=j&&j.error;e.status=r.status;throw e}return j
  }finally{if(m!=='GET')listCounts.clear()}}
 const main=document.getElementById('main'),side=document.getElementById('side'),ttl=document.getElementById('ttl');
 for(const[id,icon,label]of[['burger','menu','Menu'],['find','search','Search'],['bell','bell','Notifications']]){const b=ui.iconButton({icon,label});b.id=id;if(id==='burger'){b.setAttribute('aria-controls','side');b.setAttribute('aria-expanded','false');ttl.before(b)}else ttl.parentNode.append(b);if(id==='bell')b.append(ui.counter(0))}
@@ -6967,7 +6975,7 @@ async function assetsPage(){const j=await api('GET','/assets');const er=$('div')
  const assetRows=[];
  const run=async f=>{er.replaceChildren();try{await f();show('Assets')}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}};
  const put=async(name,file)=>{const r=await fetch(A+'/assets/'+encodeURIComponent(name),{method:'PUT',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});let x=null;try{x=await r.json()}catch(e){}
-  if(!r.ok)throw new Error((x&&x.error&&x.error.message)||r.statusText)};
+  if(!r.ok)throw new Error(failText(r,x))};
  for(const a of j.items){const tr=$('tr'),pic=$('td');
   if(a.kind==='font')pic.append(ui.chip({label:'font'}));
   else if(a.current_version&&a.use!=='documents'){const i=$('img',{src:A+'/assets/'+encodeURIComponent(a.name)+'?v='+a.current_version,alt:''});i.className='file-preview';pic.append(i)}
@@ -6984,7 +6992,7 @@ async function assetsPage(){const j=await api('GET','/assets');const er=$('div')
 let people=null;
 // mcp-shared:end
 async function upload(file){const r=await fetch(A+'/files',{method:'POST',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});let j=null;try{j=await r.json()}catch(e){}
- if(!r.ok)throw new Error((j&&j.error&&j.error.message)||r.statusText);return j}
+ if(!r.ok)throw new Error(failText(r,j));return j}
 // A typed control and its native input; ref pickers also expose the selected record ID.
 // mcp-shared:start
 function stageValues(f,k,v,rec,lc){const vs=f.values||[];

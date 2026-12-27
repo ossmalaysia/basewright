@@ -81,6 +81,8 @@ remain accessible.
 If you do not set `BASEWRIGHT_SETUP_CODE`, Basewright generates a code and writes it
 to the Worker's log (`npx wrangler tail`). Basewright never logs a code you supply.
 
+Errors are in the same log: see [Finding an error someone reports](operations.md#finding-an-error-someone-reports).
+
 ## Where the database is created
 
 By default, Cloudflare creates the workspace near its first request. To suggest
