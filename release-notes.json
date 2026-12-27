@@ -1,13 +1,16 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
-  "next": {
-    "summary": "The Warehouse template keeps closed bins closed and doesn't count expired stock when it is time to reorder.",
-    "changes": [
-      "**The Warehouse template no longer lets staff pick from a bin with Pickable off.** Until now the switch changed nothing. Stock in such a bin stays on hand but doesn't count as available, and it no longer holds up the pick rule for other bins. A bin with open picks can be closed once they are confirmed or cancelled.",
-      "The Warehouse template's reorder alert leaves expired units out, so it comes in time. A workspace that already uses the template keeps its own rules: the template's README says what to copy."
-    ]
-  },
   "releases": [
+    {
+      "version": "0.0.31",
+      "date": "2026-12-28",
+      "summary": "The Warehouse template keeps closed bins closed and doesn't count expired stock when it is time to reorder.",
+      "changes": [
+        "**The Warehouse template no longer lets staff pick from a bin with Pickable off.** Until now the switch changed nothing. Stock in such a bin stays on hand but doesn't count as available, and it no longer holds up the pick rule for other bins. A bin with open picks can be closed once they are confirmed or cancelled.",
+        "The Warehouse template's reorder alert leaves expired units out, so it comes in time. A workspace that already uses the template keeps its own rules: the template's README says what to copy.",
+        "Updated `ammonia`, which cleans email signatures, to a version that fixes a security problem in how it checks links. The problem needs MathML tags, which Basewright already removes."
+      ]
+    },
     {
       "version": "0.0.30",
       "date": "2026-12-27",
