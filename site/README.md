@@ -28,4 +28,5 @@ type the key at the prompt.
 
 ## Testing
 
-`node --test site/contact-form.test.cjs` covers the contact form and the copy buttons. Nothing is sent.
+`node --test site/contact-form.test.cjs site/video.test.mjs` covers the contact form, the copy buttons and the
+videos, which the Worker sends in parts because Safari plays them no other way. Nothing is sent to the mail service.
