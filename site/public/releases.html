@@ -64,7 +64,9 @@ h1 { font: 600 clamp(30px, 4.4vw, 44px)/1.1 var(--display); margin: 28px 0 12px;
 .release h3 { font: 600 14px var(--display); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 6px; }
 .links-row { margin: 14px 0 0; font-size: 14px; }
 footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-@media (max-width: 700px) { nav.links { display: none; } }
+@media (max-width: 700px) {
+  header.top { flex-wrap: wrap; } nav.links { width: 100%; flex-wrap: nowrap; overflow-x: auto; padding: 4px 0 8px; } nav.links a { flex: 0 0 auto; white-space: nowrap; }
+}
 </style>
 </head>
 <body>
@@ -85,7 +87,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     <h1>Release notes</h1>
     <p class="lede">What changed in each Basewright release, newest first. Basewright is an early release: each version is small, and none of them changes or deletes your data when you update.</p>
     <div class="update">
-      <b>Updating.</b> Run the install command from the <a href="/#start">Get started</a> section again (stop Basewright first on Windows), or <code>npm install -g @ossmalaysia/basewright@latest</code>, or <code>docker pull ghcr.io/ossmalaysia/basewright</code>. Your database and contract stay as they are. From the next release, <code>basewright update</code> does it for you.
+      <b>Updating.</b> Run the install command from the <a href="/#start">Get started</a> section again (stop Basewright first on Windows), or <code>npm install -g @ossmalaysia/basewright@latest</code>, or <code>docker pull ghcr.io/ossmalaysia/basewright</code>. Your database and contract stay as they are. If you used the install command, <code>basewright update</code> does it for you.
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->

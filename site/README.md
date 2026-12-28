@@ -25,3 +25,7 @@ npx wrangler deploy
 
 To change the form's key: `npx wrangler secret put WEB3FORMS_ACCESS_KEY`, and
 type the key at the prompt.
+
+## Testing
+
+`node --test site/contact-form.test.cjs` covers the contact form and the copy buttons. Nothing is sent.
