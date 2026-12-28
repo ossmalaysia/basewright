@@ -112,7 +112,7 @@ test('Your apps is optional and uses the same unsaved-change check',async()=>{
  const ctx=render('login');
  const options=[];
  Object.assign(ctx,{me:{actor:'admin'},ROLE:{},meta:{},cur:'',installed:()=>true,
-  can:()=>false,canSeeConnectors:()=>false,canSeeCalendars:()=>false,canSeeEmployees:()=>false,
+  can:()=>false,canSeeConnectors:()=>false,canSeeCalendars:()=>false,canSeeEmployees:()=>false,pageWorks:()=>true,
   modernDesign:()=>false,head:()=>'Head',foot:()=>'Footer',workspaceHeader(){},
   workspaceNavigation:()=>({item:(name,parent,fn)=>options.push({name,fn}),grp:(key,title,fn)=>fn(ctx.side)})});
  vm.runInContext('ui',ctx).user=()=>ctx.$('span');
@@ -136,7 +136,7 @@ test('My password explains how to get a first password and keeps the old form fo
  for(const has_password of [true,false]){
   const {document,main,$}=recordDom();
   const ctx=vm.createContext({document,main,$,language:'en',catalogs:{},uiId:0,me:{is_user:true,has_password},
-   can:()=>false,canSeeConnectors:()=>false,canSeeCalendars:()=>false,languagePicker:()=>$('select')});
+   can:()=>false,canSeeConnectors:()=>false,canSeeCalendars:()=>false,pageWorks:()=>true,languagePicker:()=>$('select')});
   vm.runInContext([section('function uiText(', 'function languagePicker('),
    section('const ui={','// Optional records/searchRecords'),
    section('async function settingsPage()', "const us=await api('GET','/users')")+'}'].join('\n'),ctx);

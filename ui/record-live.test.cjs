@@ -19,7 +19,7 @@ function fixture({
     ResizeObserver: class { observe() {} disconnect() {} },
     etitle: e => e, ftitle: (e, k) => fields[k]?.title || k,
     refs: {}, refMore: {Asset: !!referenceMatches},
-    screen: {active: () => true}, livePageReady() {}, templateSources: () => new Set(),
+    screen: {active: () => true, work: {request() {}}}, livePageReady() {}, templateSources: () => new Set(),
     recordPath: (e, id) => `/records/${e}/${id}`,
     emailFrame: () => $('iframe'),
     leaveOk: async () => true, keepView: (_, paint) => paint(),
@@ -50,6 +50,7 @@ function fixture({
     recordSource,
     section('ui.refPicker=function refInput(', '// The developer route'),
     section('function splitQuoted(', 'function queuedEmailNotice('),
+    section('function askInputs(', '// The lines of a header'),
   ].join('\n'), context);
   vm.runInContext('ui.toast=()=>{};ui.confirm=async()=>true;', context);
   const find = css => document.body.querySelector(css), row = key => main.querySelectorAll('.property-row').find(n => n.dataset.field === key);
@@ -566,6 +567,34 @@ test('a lifecycle move collects the open edit and keeps move-only inputs out of 
   assert.equal(activate.textContent, 'Activate');
   await activate.click();
   assert.deepEqual(f.requests, [['PATCH', '/records/Asset/asset-1', {name: 'Gateway', stage: 'ACTIVE', version: 4}]]);
+});
+
+test('a move that its rule refuses keeps its window open and says why', async () => {
+  const f = fixture({
+    rec: {id: 'asset-1', version: 4, name: 'Router', stage: 'READY'},
+    entity: {
+      fields: {stage: {type: 'text'}, reason: {type: 'text'}},
+      form: ['name', 'stage'],
+      lifecycle: {field: 'stage', transitions: [{from: ['READY'], to: 'RETIRED', name: 'retire', title: 'Retire', inputs: ['reason']}]},
+    },
+    patch: body => {
+      if (!body.reason) throw Object.assign(new Error('Give a reason'), {err: {code: 'guard_failed', message: 'Give a reason', field: 'stage'}});
+    },
+  });
+  await f.open();
+  const press = async () => {
+    f.find('#dl').querySelector('form').onsubmit({preventDefault() {}});
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  f.main.querySelectorAll('button').find(b => b.textContent === 'Retire').click();
+  await press();
+  assert.equal(f.find('#dl').querySelector('.banner-text').textContent, 'Give a reason');
+  assert.equal(f.refreshes.length, 0);
+  f.find('#m_reason').value = 'Broken';
+  await press();
+  assert.equal(f.find('#dl'), null);
+  assert.deepEqual(f.requests.map(([, , body]) => body.reason), [null, 'Broken']);
+  assert.equal(f.refreshes.length, 1);
 });
 
 test('the new record keeps its full form and can create with unchanged defaults', async () => {

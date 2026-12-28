@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
-const source = html.slice(html.indexOf('function exportDialog('),html.indexOf('async function render(){const aud='));
+const source = html.slice(html.indexOf('function exportDialog('),html.indexOf('async function render('));
 
 function harness(api,background=false) {
   const controls = {}, downloads = [], messages = [], revoked = [], actions = [];
