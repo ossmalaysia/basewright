@@ -1587,7 +1587,8 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
   const select=ui.select({id,options,value,blank:!required,blankLabel:placeholder,disabled});
   select.control.onchange=()=>notify(select.control.value);el.append(select);el.control=select.control;
   if(!records&&!refs[entity]){
-   const load=async()=>{try{await refList(entity);
+   let loaded=false,loading=false;
+   const load=async()=>{if(loaded||loading)return;loading=true;try{await refList(entity);loaded=true;list.hidden=true;
     if(refMore[entity]){
      for(const k of ['id','aria-describedby','aria-required','aria-invalid']){const v=select.control.getAttribute(k);if(v!==null)input.setAttribute(k,v)}
      input.required=select.control.required;const focused=document.activeElement===select.control;
@@ -1598,8 +1599,8 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
      if(filter&&selected&&!opts.some(o=>o.value===selected))opts.unshift(new Option(label(selected),selected));
      select.control.replaceChildren(...(required?[]:[new Option(placeholder,'')]),...opts);select.control.value=selected;
     }
-   }catch(e){list.hidden=false;list.replaceChildren(ui.el('li','field-error',e.message));el.append(list)}};
-   select.control.addEventListener('focus',load,{once:true});
+   }catch(e){const again=ui.el('li','field-error',e.message,{'data-retry':''});again.onclick=load;list.hidden=false;list.replaceChildren(again);el.append(list)}finally{loading=false}};
+   select.control.addEventListener('focus',load);
   }
  }
  if(!required||inline){clearButton=ui.iconButton({icon:'close',label:'Clear '+entity,onClick:()=>{notify('');el.control.value='';close();if(inline)el.control.focus()}});clearButton.classList.add('ref-clear');clearButton.disabled=disabled;clearButton.hidden=filter&&!value;el.append(clearButton)}
@@ -1817,7 +1818,9 @@ function setupAdmin(needCode){return new Promise(res=>{const sideHidden=side.hid
 let locked=false,signing=null;
 // No connection: say so, rather than show what may be out of date (nothing is kept offline).
 const offlineBanner={tone:'neutral-inverse',text:'You’re offline. Nothing shown here is saved or up to date until the connection is back.'};
-addEventListener('online',()=>ui.appBanner('off',null));addEventListener('offline',()=>ui.appBanner('off',offlineBanner));
+// What didn't load without a connection loads when it is back.
+addEventListener('online',()=>{ui.appBanner('off',null);for(const b of document.querySelectorAll('[data-retry]'))b.click()});
+addEventListener('offline',()=>ui.appBanner('off',offlineBanner));
 // meta holds the last response for this page/session. Default fetch caching
 // revalidates /meta using its ETag; never persist it in localStorage or Cache Storage.
 // A sign-in gate in front of the site (Cloudflare Access, a company proxy) answers the API with a
@@ -1995,20 +1998,26 @@ async function show(n,q,pageId){q=q||new URLSearchParams();cur=n;filt=q.get('q')
  const p=liveScreen(PAGES[n]||n==='Audit'?[]:[n],3000,!PAGES[n]);
  filters={};for(const[k,v]of q)if(!['q','sort','offset','limit'].includes(k))filters[k]=v;
  nav();ttl.textContent=n==='Remote'?uiText('Remote access'):n==='Employees'?empLabel(true):PAGES[n]||n==='Audit'?uiText(n):etitle(n);document.title=ttl.textContent+' \u00b7 '+((meta.app&&(meta.app.title||meta.app.name))||'Basewright');main.replaceChildren($('p',{className:'mut'},'Loading…'));
- if(PAGES[n]){try{if(n==='Summaries'&&(embedded||modernDesign())&&pageId==='overview'){ttl.textContent=uiText('Overview');return await workspaceOverview()}return await PAGES[n](pageId)}catch(e){if(p.active())main.replaceChildren($('p',{className:'er'},e.message));return false}}
+ if(PAGES[n]){try{if(n==='Summaries'&&(embedded||modernDesign())&&pageId==='overview'){ttl.textContent=uiText('Overview');return await workspaceOverview()}return await PAGES[n](pageId)}catch(e){if(p.active())main.replaceChildren(loadFailed(e,()=>route()));return false}}
  main.replaceChildren(ui.skeleton({kind:isPhone()&&n!=='Audit'?'cards':'rows'}));
- try{if(await load()===undefined)return false}catch(e){if(!p.active())return false;const errors=$('div');main.replaceChildren(errors);ui.formError(errors).set(e.message);return false}
+ try{if(await load()===undefined)return false}catch(e){if(p.active())main.replaceChildren(loadFailed(e,()=>route()));return false}
  // the person moved on (e.g. to Settings) while the list loaded: draw nothing for the old list.
  // The Audit log is a list but not an entity, so it must not be stopped here (it stayed on the skeleton for good)
  if(!p.active()||(n!=='Audit'&&!meta.entities[n]))return false;
  return render()}
+// Says why something didn't load, with a button for another try unless the answer would be the same.
+function loadFailed(e,retry){
+ const again=!e.status||e.status===429||e.status>=500?ui.button({label:'Try again',size:'sm',onClick:retry}):null;
+ if(again)again.dataset.retry='';
+ return ui.banner({tone:'danger',text:e.message,action:again});
+}
 // One record on its own page (its address is #/Entity/<id>); `null`: a new one.
 function recordPath(n,id){return '/records/'+n+'/'+encodeURIComponent(id)}
 async function openRecord(n,id,keep=false){const p=liveScreen([n],3000,true);if(cur!==n){cur=n;sort=null;filt='';off=0;lim=0;filters={}}if(!keep){nav();ttl.textContent=etitle(n);main.replaceChildren($('p',{className:'mut'},'Loading…'))}
  // an address like #/Entity/new for an entity nobody may add to (one a connector fills): say so, rather than show a form that cannot be saved
  if(!id&&meta.entities[n].can&&!meta.entities[n].can.create){main.replaceChildren(crumbs(n),ui.banner({tone:'info',text:'New '+etitle(n).toLowerCase()+' records cannot be added by hand here.'}));return false}
  let rec=null,labels;if(id)try{rec=await api('GET',recordPath(n,id)+'?labels=1');if(!p.active())return false;labels=rec._labels;for(const[e,m]of Object.entries(labels||{}))labs[e]=Object.assign(labs[e]||{},m);delete rec._labels}
-  catch(e){if(p.active())main.replaceChildren(crumbs(n),e.status===403||e.status===404?ui.el('p','field-hint',recordUnavailable,{role:'status'}):$('p',{className:'er'},e.message));return false}
+  catch(e){if(p.active())main.replaceChildren(crumbs(n),e.status===403||e.status===404?ui.el('p','field-hint',recordUnavailable,{role:'status'}):loadFailed(e,()=>openRecord(n,id,keep)));return false}
  if(rec&&meta.appearance?.design==='modern'&&!embedded&&new URLSearchParams(location.hash.split('?')[1]).has('preview'))return phoneProfile(n,rec,p);
  return p.active()?form(rec,n,null,null,{keep,labels}):false}
 function crumbs(n,last){const d=$('nav',{className:'crumbs'});d.setAttribute('aria-label','Breadcrumb');const a=$('a',{href:listState[n]||'#/'+n},etitle(n));d.append(a);if(last)d.append(ui.icon('chevron-right','sm'),$('span',0,last));return d}
@@ -2448,7 +2457,7 @@ const peopleFilter={entity:'person',labelFor:empAccountLabel,async searchRecords
 }};
 function lazyOptions(select,loadOpts){if(!loadOpts)return;let loaded=false,pending=false;const load=async()=>{if(loaded||pending)return;pending=true;try{const opts=await loadOpts(),keep=select.value,first=select.options[0].textContent;select.replaceChildren($('option',{value:''},first));if(keep&&!opts.some(o=>o[0]===keep))select.append($('option',{value:keep},keep));for(const[v,label,disabled]of opts)select.append($('option',{value:v,disabled:!!disabled},label));select.value=keep;loaded=true}catch(e){select.title=e.message}finally{pending=false}};select.addEventListener('focus',load);select.addEventListener('pointerdown',load)}
 function listFields(ent,columns,line){const d=meta.entities[ent],names=new Set(columns||(ent===cur?cols():d.list||Object.keys(d.fields)));if(isPhone()||modernDesign()&&d.card||layouts.has(ent)){const c=cardSpec(ent,line);for(const n of[c.title,...c.sub,c.amount,c.badge,...(c.pair||[]),...(layouts.has(ent)?[layoutOptions(ent).group,layoutOptions(ent).date,...c.meta]:[]),...(c.amount?['currency']:[])])if(n)names.add(n)}return [...names].filter(n=>n!=='id'&&((d.fields||{})[n]||(d.computed||{})[n]))}
-async function relist(){const p=screen;clearTimeout(ftimer);ftimer=null;keepHash();main.replaceChildren(ui.skeleton({kind:isPhone()&&cur!=='Audit'?'cards':'rows'}));let error;try{if(await load()===undefined)return}catch(x){error=x}if(!p.active())return;await render();if(error&&p.active())ui.toast(error.message,{tone:'danger'})}
+async function relist(){const p=screen;clearTimeout(ftimer);ftimer=null;keepHash();main.replaceChildren(ui.skeleton({kind:isPhone()&&cur!=='Audit'?'cards':'rows'}));let error;try{if(await load()===undefined)return}catch(x){error=x}if(p.active())await render(error)}
 // One list row as a phone card: its name, one line under it, an amount and a chip. `card` in /meta
 // (title, subtitle, amount, badge) chooses them; otherwise the name (`label`), the next list columns,
 // the first worked-out (else stored) money column and the stage (else the first choice column).
@@ -2894,12 +2903,12 @@ function editGrid(ent,items,href,sp){
  }});
  return ui.el('div','edit-grid',[keys.length?ui.toolbar({actions:[choose,edit]}):null,table.el]);
 }
-async function render(){const aud=cur==='Audit',e=meta.entities[cur],phone=isPhone(),canNew=!aud&&(!e.can||e.can.create),sp=phone&&!aud&&cardSpec(cur);keepHash();
+async function render(failed){const aud=cur==='Audit',e=meta.entities[cur],phone=isPhone(),canNew=!aud&&(!e.can||e.can.create),sp=phone&&!aud&&cardSpec(cur);keepHash();
  const layout=!aud&&layoutOptions(cur),custom=layout&&layout.mode!=='auto';
  const p=screen,hash=location.hash,workspace=modernDesign()&&!phone&&!aud&&!custom;
  let directory;
- const content=$('div'),paging=$('div'),errors=$('div'),er=ui.formError(errors),clear=()=>{filters={};filt='';off=0;relist()};
- const re=async(more=false)=>{clearTimeout(ftimer);ftimer=null;er.clear();keepHash();if(!more)directory?.clear();if(!more)content.replaceChildren(ui.skeleton({kind:sp?'cards':'rows'}));try{if(await load(more)===undefined)return false}catch(x){er.set(x.message)}if(!p.active()||!content.isConnected)return false;body();return true};
+ const content=$('div'),paging=$('div'),errors=$('div'),clear=()=>{filters={};filt='';off=0;relist()};
+ const re=async(more=false)=>{clearTimeout(ftimer);ftimer=null;errors.replaceChildren();keepHash();if(!more)directory?.clear();if(!more)content.replaceChildren(ui.skeleton({kind:sp?'cards':'rows'}));try{if(await load(more)===undefined)return false}catch(x){errors.replaceChildren(loadFailed(x,()=>re(more)))}if(!p.active()||!content.isConnected)return false;body();return true};
  const fi=ui.input({type:'search',placeholder:uiText('Search {name}…',aud?uiText('Audit log').toLowerCase():etitle(cur).toLowerCase()),value:filt});
  fi.oninput=()=>{filt=fi.value;listSequence.invalidate();clearTimeout(ftimer);ftimer=setTimeout(()=>{off=0;re()},parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-debounce')))};
  const choices=aud?[]:await filterChoices(),controls=[],n=Object.keys(filters).length;
@@ -2927,8 +2936,10 @@ async function render(){const aud=cur==='Audit',e=meta.entities[cur],phone=isPho
   else{const columns=cols().map(c=>{const f=!aud&&fdef(cur,c);return{key:c,title:colName(c),num:f&&['number','money'].includes(f.type),sortable:!aud&&(!f||f.type!=='file')}});
    content.append(ui.table({columns,rows:r,cell:(x,c)=>cell(c.key,x[c.key]),onRowHref:aud?null:x=>'#/'+cur+'/'+encodeURIComponent(x.id),sort,onSort:c=>{sort=sort&&sort.c===c?{c,d:-sort.d}:{c,d:1};off=0;re()},empty:empty(),cardsOnPhone:aud,tall:true}).el)}
   paging.replaceChildren(phone?ui.loadMore({shown:r.length,total,onMore:async()=>{const shown=rows.length;await re(true);return content.querySelectorAll('.list-item')[shown]}}):ui.pager({offset:off,count:r.length,total,onPrev:()=>{off=Math.max(0,off-ps());return re()},onNext:()=>{off+=ps();return re()}}));paging.hidden=!r.length}
+ if(failed)errors.append(loadFailed(failed,()=>re()));
  body();livePageReady(p,async()=>{
   const changed=await load(false,true);if(changed===undefined)return false;
+  errors.replaceChildren();
   if(changed&&p.active()&&content.isConnected){keepView(main,body);await directory?.refresh()}
  },()=>!content.isConnected||p.listReading||ftimer||liveInteraction())}
 function localDT(v){if(!v){return''}const d=new Date(v);if(Number.isNaN(d.getTime())){return''}const p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes())+(d.getSeconds()?':'+p(d.getSeconds()):'')}
@@ -3026,7 +3037,7 @@ async function changesPage(){
    host.replaceChildren(...(nodes.length?nodes:[ui.el('p','field-hint','No change requests yet. Ask the AI agent to propose one, or use the Contract page.')]));
    if(j.total>LIM)host.append(ui.pager({offset:st.off,count:j.items.length,total:j.total,pageSize:LIM,onPrev:()=>load(Math.max(0,st.off-LIM),true),onNext:()=>load(j.next_offset,true)}));
    if(turn){host.focus({preventScroll:true});host.scrollIntoView({block:'start'})}
-  }catch(e){if(my===seq&&active()&&!quiet){if(!turn)host.replaceChildren();ui.formError(er).set(e.message)}return false}
+  }catch(e){if(my===seq&&active()&&!quiet){if(!turn)host.replaceChildren();er.append(loadFailed(e,()=>load(offset,turn)))}return false}
   finally{if(my===seq&&active()&&[...shown.values()].some(c=>c.updating))timer=setTimeout(()=>{if(active())void load(st.off,false,true)},5000)}
  }
  return load();
@@ -3334,7 +3345,7 @@ async function calendarPage(v,q){
   if(data.timezone){zone=data.timezone;calZones.set(v.name,zone)}today=calToday(zone,Date.now());
   if(!calValid(anchor)&&at!==today){at=today;sync();if(calRange(at,show,phone).from!==from)return route(true)}
   sync();paint(data);
- }catch(e){if(active()){sync();body.replaceChildren(ui.banner({tone:'danger',text:e.message}))}return false}
+ }catch(e){if(active()){sync();body.replaceChildren(loadFailed(e,()=>route(true)))}return false}
  livePageReady(livePage,async()=>{
   const data=await quietGet(url);if(!active()||!liveVisible()||liveInteraction())return false;
   keepView(body,()=>paint(data));
@@ -4198,7 +4209,7 @@ async function dashboardPage(board,q){
  const controls=ui.el('div','dashboard-controls'),errors=ui.el('div','');
  const grid=ui.el('div','dashboard-grid',[],{'aria-live':'off'});
  const stamp=ui.el('span','field-hint'),range=ui.el('span','field-hint');
- const retry=()=>ui.button({label:uiText('Try again'),size:'sm',onClick:()=>load()});
+ const retry=()=>{const b=ui.button({label:uiText('Try again'),size:'sm',onClick:()=>load()});b.dataset.retry='';return b};
  const refresh=ui.button({label:uiText('Refresh'),icon:'erp-refresh',onClick:()=>load()});
  refresh.setAttribute('aria-label',uiText('Refresh'));
  const page=ui.el('div','dashboard-page',[ui.pageHeader({title,actions:[stamp,refresh]}),
@@ -4354,14 +4365,14 @@ async function summariesPage(){
  const params=v=>{const p=new URLSearchParams();if(v.date){if(period==='all')p.set('period','all');if(from)p.set('from',from);if(to)p.set('to',to)}return p};
  const cardFor=summaryCards({livePage,active,params,colours,own,period});
  const loads=summaryViews.map(v=>{
-  const {card,content,paint,endpoint,say}=cardFor(v);
+  const {card,content,paint,endpoint}=cardFor(v);
   page.append(card);
-  return async quiet=>{
+  return async function load(quiet){
    try{
     const url=endpoint(v,params(v)),data=quiet?await quietGet(url):await api('GET',url);
     if(!active()||(quiet&&(!liveVisible()||liveInteraction())))return false;
     if(quiet)keepView(content,()=>paint(data));else paint(data);
-   }catch(e){if(!quiet&&active())content.replaceChildren(say(e));return false}
+   }catch(e){if(!quiet&&active())content.replaceChildren(loadFailed(e,()=>load(false)));return false}
   };
  });
  const opened=await Promise.all(loads.map(load=>load(false)));
@@ -4494,7 +4505,7 @@ function summaryCards({livePage,active,params,colours,own,period,onDrill}){
    let note=uiText('{name} records',data.records.toLocaleString(locale))+' · '+uiText('as of {name}',when(data.as_of));for(const m of measures){const empty=rows.reduce((n,r)=>n+(Number(r[m.name+'_empty'])||0),0);if(empty)note+=' · '+uiText('{name} without',empty.toLocaleString(locale))+' '+measureName(m.name)}
    if(data.truncated)note+=' · '+truncation(data).textContent;content.replaceChildren(shown,ui.el('p','field-hint',note));
   };
-  return {card,content,paint,endpoint,say}
+  return {card,content,paint,endpoint}
  }
 }
 // mcp-shared:end
@@ -4504,7 +4515,7 @@ async function backupsPage(runError){
  const active=()=>cur==='Backups'&&page.isConnected;
  const run=(button,errors,fn)=>ui.busy(button,async()=>{errors.clear();try{await fn()}catch(e){if(active())errors.set(e.message)}});
  const box=title=>{const card=ui.card({title});page.append(card);return card.querySelector('.card-body')};
- let s;try{s=await api('GET','/backups')}catch(e){if(active())box('Status').append(ui.banner({tone:'danger',text:runError||e.message}));return}
+ let s;try{s=await api('GET','/backups')}catch(e){if(active())box('Status').append(loadFailed({status:e.status,message:runError||e.message},()=>backupsPage()));return}
  if(!active())return;
  if(!s.available){page.append(ui.banner({tone:'info',text:s.note}));return}
  const status=box('Status'),st=s.status||{};if(s.running)status.append(ui.banner({tone:'info',text:'Backup in progress.'}));
@@ -4674,7 +4685,7 @@ async function performancePage(){
   if(!header){hint.textContent='';body.replaceChildren(ui.skeleton({kind:'rows'}))}
   body.setAttribute('aria-busy','true');
   let s;
-  try{s=await api('GET','/performance?'+p)}catch(e){if(active()){body.removeAttribute('aria-busy');body.replaceChildren();ui.formError(body).set(e.message)}return false}
+  try{s=await api('GET','/performance?'+p)}catch(e){if(active()){body.removeAttribute('aria-busy');body.replaceChildren(loadFailed(e,()=>load(header)))}return false}
   if(!active())return false;
   body.removeAttribute('aria-busy');
   if(!s.available){body.replaceChildren(ui.banner({tone:'info',text:'Server timings are unavailable here.'}));return}
@@ -6181,14 +6192,12 @@ async function calendarsPage(){
  const note=ui.el('div',''),decisions=ui.el('div',''),aliases=ui.el('div','');
  const ctx={active,owner,admin,zone,refresh,status:null};
  const accounts=calendarAccountsCard(ctx),events=admin?calendarEventsCard(ctx):null;
- const loadError=ui.formError(note);
  page.append(note,decisions,accounts.card,aliases);
  if(events)page.append(events.card);
  async function refresh(decisionNotice){
   const status=await api('GET',calendarSettingsPath);
   if(!active())return;
-  ctx.status=status;loadError.clear();
-  note.querySelector('.field-hint')?.remove();
+  ctx.status=status;note.replaceChildren();
   if(!status.available)note.append(calendarLine('Calendar push is unavailable on this server.'));
   else if(!status.production)note.append(calendarLine('Calendar push is paused because the server is outside production mode.'));
   accounts.paint();
@@ -6199,7 +6208,7 @@ async function calendarsPage(){
  }
  accounts.card.hidden=true;
  if(events)events.card.hidden=true;
- try{await refresh()}catch(e){if(active())loadError.set(calendarError(e,'Reload Calendars to try again.'));return false}
+ try{await refresh()}catch(e){if(active())note.replaceChildren(loadFailed(e,()=>route()));return false}
  if(!active())return false;
 }
 function calendarAccountsCard(ctx){
@@ -7939,7 +7948,7 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
     await write(async()=>{
      const b=held?{}:await collect();if(!b)return;
      try{await screenRecordMovePatch(ent,rec,t,extra,b);dirty=false;if(modal)done();else{await openRecord(ent,rec.id,true);ui.toast((t.title||t.name)+' · '+uiText('Done'))}}
-     catch(er){if(ins.length&&!(er.err?.field&&!ins.includes(er.err.field)&&live))result=er.err||er.message;else fail(er)}
+     catch(er){if(ins.length&&!(er.err?.field&&![lc.field,...ins].includes(er.err.field)&&live))result=er.err||er.message;else fail(er)}
     });
     return result;
    }});
@@ -8821,9 +8830,9 @@ async function notificationsPage(){
   it.append(a,ui.iconButton({icon:'close',label:(n.read_at?'Clear ':'Mark read: ')+n.title,onClick:dismiss}));swipeAside(it,dismiss);return it};
  const query=(phase,off,limit=NOTICE_PAGE)=>'/notifications?group=1&limit='+limit+'&offset='+off+'&'+(phase==='unread'?'unread=1':'read=1');
  const pager=()=>{more.replaceChildren();if(!st.done)more.append(ui.button({label:st.phase==='unread'?'Show more':'Show earlier',kind:'ghost',onClick:load}));empty()};
- let shown=[];
- const load=async()=>{if(working)return;working++;let j;
-  try{j=await api('GET',query(st.phase,st.off))}catch(e){er.set(e.message);return false}finally{working--}if(!active())return false;
+ let shown=[],failed;
+ const load=async()=>{if(working)return;working++;failed?.remove();let j;
+  try{j=await api('GET',query(st.phase,st.off))}catch(e){errors.append(failed=loadFailed(e,()=>shown.length?load():route()));return false}finally{working--}if(!active())return false;
   depth[st.phase]+=NOTICE_PAGE;shown.push(...j.items.map(n=>[n,st.phase]));
   unread=st.unread=j.unread;st.read=j.read;paintCount();header();for(const n of j.items)list.append(row(n,st.phase));
   if(j.more)st.off+=j.items.length;else if(st.phase==='unread'&&j.read){st.phase='read';st.off=0}else st.done=true;
@@ -8859,7 +8868,7 @@ async function filesPage(){
  const page=ui.el('div',''),er=ui.el('div',''),host=ui.el('div','');page.append(ui.pageHeader({title:uiText('Files')}),er);main.replaceChildren(page);
  const active=()=>cur==='Files'&&page.isConnected,st={q:'',type:'',kind:'',sort:'-at',off:0},LIM=50;
  const query=()=>{const p=new URLSearchParams({sort:st.sort,limit:String(LIM),offset:String(st.off)});for(const k of ['q','type','kind'])if(st[k])p.set(k,st[k]);return'/files?'+p};
- let first;try{first=await api('GET',query())}catch(e){if(active())ui.formError(er).set(e.message);return false}if(!active())return false;
+ let first;try{first=await api('GET',query())}catch(e){if(active())er.append(loadFailed(e,()=>route()));return false}if(!active())return false;
  const search=ui.input({type:'search',placeholder:'Search by name, record or document type'});
  // the same three choices inline on a wide screen, or in a sheet from a Filter button on a phone (as record lists do)
  const pick=(label,options,k,blankLabel)=>{const s=ui.select({options,value:st[k],blank:!!blankLabel,blankLabel});s.control.onchange=()=>{st[k]=s.control.value;st.off=0;paintCount();load()};return ui.field({label,control:s}).el};
@@ -8880,7 +8889,7 @@ async function filesPage(){
  const paint=j=>{const filtered=st.q||st.type||st.kind,none=ui.empty({title:filtered?'No files match.':'No files yet.',text:filtered?'Try another search or clear a filter.':'Files added to records, and the documents the app keeps, show here.'});
   host.replaceChildren(isPhone()?(j.items.length?ui.el('ul','list card-flush',j.items.map(phoneRow)):none):ui.table({columns,rows:j.items,cell,empty:none}).el);
   if(j.total>LIM)host.append(ui.pager({offset:st.off,count:j.items.length,total:j.total,onPrev:()=>{st.off=Math.max(0,st.off-LIM);return load()},onNext:()=>{st.off+=LIM;return load()}}))};
- let seq=0;async function load(){const my=++seq;er.replaceChildren();try{const j=await api('GET',query());if(my===seq&&active())paint(j)}catch(e){if(active())ui.formError(er).set(e.message)}}
+ let seq=0;async function load(){const my=++seq;er.replaceChildren();try{const j=await api('GET',query());if(my===seq&&active())paint(j)}catch(e){if(my===seq&&active())er.append(loadFailed(e,load))}}
  paint(first)}
 // The approval inbox (GET /inbox): records waiting for a decision this person may make. The menu entry
 // shows how many and is hidden when their roles allow no decision; a decision is an ordinary record update.

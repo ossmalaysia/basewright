@@ -315,12 +315,13 @@ fn ui_open_in_app_uses_the_banner_stack_and_a_native_link() {
 
 #[test]
 fn ui_list_uses_components_and_keeps_typed_cells() {
-    let list = UI.split_once("async function render(){").unwrap().1
+    let list = UI.split_once("async function render(").unwrap().1
         .split_once("function localDT(").unwrap().0;
     for helper in ["pageHeader", "toolbar", "table", "listItem", "empty", "pager",
-        "loadMore", "skeleton", "chip", "toneFor", "field", "formError"] {
+        "loadMore", "skeleton", "chip", "toneFor", "field"] {
         assert!(list.contains(&format!("ui.{helper}(")), "missing list component: {helper}");
     }
+    assert!(list.contains("errors.replaceChildren(loadFailed(x,()=>re(more)))"));
     for forbidden in ["style:", ".style.", "tr.tabIndex", "tr.onkeydown", "className:'rc'", " ▲", " ▼"] {
         assert!(!list.contains(forbidden), "legacy list markup: {forbidden}");
     }
