@@ -1070,6 +1070,10 @@ c, r = http("GET", "/api/v1/search?q=deal%20sam&match=words", session=sam); chec
 c, r = http("GET", "/api/v1/inbox", session=sam); check("the approval inbox answers, empty without approval moves", c == 200 and r["count"] == 0 and r["can_approve"] is False, str(r))
 err, r = tool("my_pending_approvals", {}); check("MCP my_pending_approvals", not err and r["items"] == [], str(r))
 err, r = tool("search_records", {"q": co["name"]}); check("MCP search_records", not err and any(x["entity"] == "Company" and x["id"] == co["id"] for x in r["items"]), str(r))
+long_name = "Công ty Đại Phát, Persatuan Kebajikan Pekerja-Pekerja Malaysia"
+c, named = http("POST", "/api/v1/records/Company", {"name": long_name}, session=sam)
+for text in (long_name, "ĐẠI PHÁT", "công ty đại"):
+    c, r = http("GET", "/api/v1/search?q=" + urllib.parse.quote(text), session=sam); check(f"search finds {text!r}, in any letters", c == 200 and [x["id"] for x in r["items"]] == [named["id"]], str(r))
 c, r = http("GET", "/api/v1/meta", session=sam); check("/meta gives entities and fields the titles people see", r["entities"]["Deal"]["title"] == "Deal" and r["entities"]["Company"]["fields"]["name"]["title"] == "Company name", str(r["entities"]["Deal"].get("title")))
 check("/meta describes the menu (shown, no group, by default)", r["entities"]["Deal"]["menu"] == {"show": True, "group": None, "path": [], "order": None} and any(x.get("entity") == "Deal" for x in r["menu"]), str(r["entities"]["Deal"].get("menu")))
 check("/meta gives no list columns unless the contract chooses them", r["entities"]["Deal"]["list"] is None, str(r["entities"]["Deal"].get("list")))

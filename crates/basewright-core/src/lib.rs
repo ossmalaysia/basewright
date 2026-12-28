@@ -71,6 +71,7 @@ mod starter;
 pub mod stored_rollups;
 pub mod uploadlink;
 pub mod users;
+mod wanted;
 pub mod workflows;
 
 use auth::{Actor, Scope};
@@ -2211,16 +2212,18 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
                 match pct(k).as_str() {
                     "limit" => limit = num("limit")?.clamp(1, 1000),
                     "offset" => offset = num("offset")?,
-                    "q" => q = pct(v).trim().to_lowercase(),
+                    "q" => q = pct(v).trim().to_string(),
                     other => return Err((400, "unknown_filter", format!("the audit log takes limit, offset and q, not `{}`", other), Some(other.to_string()))),
                 }
             }
-            let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-            let filter = "(?1 = '%%' OR LOWER(COALESCE(entity,'')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(record_id,'')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(action,'')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(actor,'')) LIKE ?1 ESCAPE '\\')";
-            let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM _audit WHERE {}", filter), params![like], |r| r.get(0)).map_err(dberr)?;
+            let wanted = wanted::Wanted::new(&q);
+            let term = &wanted.term;
+            let columns = ["entity", "record_id", "action", "actor"].map(|column| wanted.sql(db, column, 1));
+            let filter = format!("(?1 = '' OR {})", columns.join(" OR "));
+            let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM _audit WHERE {}", filter), params![term], |r| r.get(0)).map_err(dberr)?;
             let mut st = db.prepare(&format!("SELECT entity, record_id, action, at, actor, surface, ip FROM _audit WHERE {} ORDER BY {} DESC LIMIT ?2 OFFSET ?3", filter, db.insertion_order())).map_err(dberr)?;
             let items: Vec<Value> = st
-                .query_map(params![like, limit, offset], |r| {
+                .query_map(params![term, limit, offset], |r| {
                     Ok(json!({"entity": r.get::<_, String>(0)?, "id": r.get::<_, String>(1)?, "action": r.get::<_, String>(2)?, "at": r.get::<_, String>(3)?,
                         "actor": r.get::<_, Option<String>>(4)?, "surface": r.get::<_, Option<String>>(5)?, "ip": r.get::<_, Option<String>>(6)?}))
                 })

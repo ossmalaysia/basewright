@@ -969,10 +969,14 @@ thread_local! { static STRATEGY: std::cell::Cell<Strategy> = const { std::cell::
 pub fn set_strategy(s: Strategy) { STRATEGY.with(|v| v.set(s)); }
 
 
+/// A `LIKE` pattern that every value with `needle` in it fits; it may fit
+/// others too. At most 50 bytes: Cloudflare refuses a longer one, and the list
+/// then read every record.
 pub fn search_pattern(needle: &str) -> Option<String> {
     if needle.is_empty() || needle.chars().any(|c| !(' '..='~').contains(&c) || c == '"' || c == '\\') { return None; }
     let mut out = String::from("%");
     for c in needle.chars() {
+        if out.len() > 47 { break; }
         match c { '%' | '_' => { out.push('\\'); out.push(c); }, 'k' | 'i' => out.push('_'), _ => out.push(c) }
     }
     out.push('%'); Some(out)

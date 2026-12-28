@@ -146,6 +146,46 @@ fn the_answer_is_bounded_and_says_when_it_was_cut_short() {
     assert_eq!(r["truncated"], json!(false));
 }
 
+fn enc(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+#[test]
+fn a_name_is_found_in_any_letters_however_it_is_written() {
+    let mut t = seeded();
+    let admin = t.admin.clone();
+    let long = "Persatuan Kebajikan Pekerja-Pekerja Malaysia Cawangan Selangor Darul Ehsan";
+    for name in ["Đại Phát Trading", "CÔNG TY ĐỨC ANH", "Élan Café", "İstanbul Straße", "深圳市大华贸易", long] {
+        add(&mut t, &admin, "Customer", json!({"name": name}));
+    }
+    for (q, name) in [
+        ("Đại Phát", "Đại Phát Trading"), ("đại phát", "Đại Phát Trading"), ("ĐẠI", "Đại Phát Trading"),
+        ("Công ty Đức", "CÔNG TY ĐỨC ANH"), ("đức anh", "CÔNG TY ĐỨC ANH"), ("CAFÉ", "Élan Café"), ("élan", "Élan Café"),
+        ("İstanbul", "İstanbul Straße"), ("straße", "İstanbul Straße"), ("大华", "深圳市大华贸易"), (long, long),
+    ] {
+        for mode in ["", "&match=words"] {
+            let r = search(&mut t, &admin, &format!("q={}{mode}", enc(q)));
+            assert_eq!(found(&r), vec![("Customer".to_string(), name.to_string())], "{q}{mode}");
+        }
+    }
+    // more different letters than one query takes care of
+    let many: String = (0..60).filter_map(|i| char::from_u32(0x1ea1 + 2 * (i % 45))).chain((0x430..0x450).filter_map(char::from_u32)).collect();
+    assert!(found(&search(&mut t, &admin, &format!("q={}", enc(&many)))).is_empty());
+}
+
+#[test]
+fn the_audit_log_and_the_versions_are_searched_in_any_letters() {
+    let mut t = seeded();
+    let admin = t.admin.clone();
+    let db = &t.s.app.db;
+    db.execute("INSERT INTO _audit (entity, record_id, action, at, actor, surface) VALUES ('Customer', 'x', 'update', '2026-12-29', 'ĐẠI', 'ui')", basewright_core::params![]).unwrap();
+    db.execute("INSERT INTO _contract_versions (version, yaml, applied_at, applied_by, note) VALUES (900, '', '2026-12-29', 'admin', 'Đổi tên')", basewright_core::params![]).unwrap();
+    for (path, total) in [("audit?q=%C4%91%E1%BA%A1i", 1), ("audit?q=%25", 0), ("versions?q=%C4%90%E1%BB%94I", 1), ("versions?q=_", 0)] {
+        let (c, r) = t.json(&admin, "GET", &format!("/api/v1/{path}"), Value::Null);
+        assert_eq!((c, r["items"].as_array().unwrap().len()), (200, total), "{path} {r}");
+    }
+}
+
 #[test]
 fn mcp_search_records_is_the_same_search() {
     let mut t = seeded();

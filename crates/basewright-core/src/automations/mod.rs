@@ -714,9 +714,10 @@ pub fn run_existing(db: &Connection, contract: &Value, actor: &Actor, name: &str
 pub fn existing_runs(db: &Connection, name: &str, def: &Value) -> Value {
     let prefix = format!("{}/existing/{}/", name, def_hash(def));
     let mut out = Map::new();
-    // the prefix is the name (checked: letters, digits, `_`), a fixed word and hex: only `_` is a pattern character, and the name is matched exactly
-    if let Ok(mut st) = db.prepare("SELECT status, COUNT(*) FROM _automation_runs WHERE automation = ?1 AND \"key\" LIKE ?2 GROUP BY status") {
-        if let Ok(rows) = st.query_map(params![name, format!("{}%", prefix)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+    // not `LIKE`: Cloudflare refuses a pattern of more than 50 bytes, and the runs of an automation with a long name were missing
+    let starts = format!("SUBSTR(\"key\", 1, {}) = ?2", prefix.chars().count());
+    if let Ok(mut st) = db.prepare(&format!("SELECT status, COUNT(*) FROM _automation_runs WHERE automation = ?1 AND {starts} GROUP BY status")) {
+        if let Ok(rows) = st.query_map(params![name, prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
             for (s, n) in rows.flatten() {
                 out.insert(s, json!(n));
             }
