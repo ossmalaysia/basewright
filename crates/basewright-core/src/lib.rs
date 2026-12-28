@@ -2886,7 +2886,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             create_from::annotate(&mut m);
             approvals::annotate(&app.contract, actor, &mut m);
             // Apply localized names last, after display defaults and access checks.
-            if let Some((_, lang)) = full.split_once("?lang=") { i18n::localize(&mut m, &app.contract_path, lang); }
+            if let Some((_, lang)) = full.split_once("?lang=") { i18n::localize(&mut m, &app.contract, &app.contract_path, lang); }
             m["contract_version"] = json!(changes::current_version(&app.db));
             Ok((200, m))
         }

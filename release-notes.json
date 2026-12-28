@@ -4,7 +4,8 @@
     "summary": "Merged and tested; included in the next release.",
     "changes": [
       "**An AI staff member can read from several mailboxes.** **Reads from** is now a list you tick. With nothing ticked, its roles decide which mail it sees, as before. A message that reached several of its mailboxes starts its \"when email arrives\" job once. Access rules can use `user.mailboxes`; `user.mailbox` is still the first one.",
-      "**Sends as** is on the AI staff member's Edit form too, next to a button that opens its email settings. The form is sorted into groups, and on phones Cancel and Save stay at the bottom of the screen."
+      "**Sends as** is on the AI staff member's Edit form too, next to a button that opens its email settings. The form is sorted into groups, and on phones Cancel and Save stay at the bottom of the screen.",
+      "In Malay and Chinese, an app made from a template shows the names its owner gave it. An app renamed from \"CRM\" to \"Kedai Ali\", or a field with a new label, used to show the template's translated name instead."
     ]
   },
   "releases": [

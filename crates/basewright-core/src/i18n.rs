@@ -1,7 +1,11 @@
 //! Presentation only. Start with the permission-filtered metadata, and visit
 //! existing names instead of sending a whole template dictionary to the client.
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 type Labels = BTreeMap<String, String>;
 
@@ -33,7 +37,75 @@ fn bundled(template: &str, lang: &str) -> Option<&'static str> {
     }
 }
 
-pub fn localize(meta: &mut Value, path: &str, lang: &str) {
+/// The wording a contract gives its names, under the keys of the translation files.
+/// A name without wording of its own is left out, and so is wording that only
+/// repeats the name in words: people see the same either way.
+fn wording(contract: &Value) -> Labels {
+    fn each<'a>(parent: &'a Value, key: &str) -> impl Iterator<Item = (&'a String, &'a Value)> {
+        parent[key].as_object().into_iter().flatten()
+    }
+    fn items(value: &Value) -> impl Iterator<Item = &Value> {
+        value.as_array().into_iter().flatten()
+    }
+    let mut out = Labels::new();
+    let mut add = |key: String, text: &Value| {
+        let name = key.rsplit('.').next().unwrap_or_default();
+        if let Some(text) = text.as_str().map(str::trim) {
+            if text != crate::display::humanise(name) {
+                out.insert(key, text.to_string());
+            }
+        }
+    };
+    add("app.title".into(), &contract["app"]["title"]);
+    for (name, group) in each(contract, "menu_groups") {
+        add(format!("group.{name}"), &group["title"]);
+    }
+    for (name, view) in each(contract, "views") {
+        add(format!("view.{name}"), &view["label"]);
+        add(format!("view.{name}.description"), &view["description"]);
+        for tile in items(&view["tiles"]) {
+            if let Some(target) = tile["view"].as_str() {
+                add(format!("view.{name}.tile.{target}"), &tile["label"]);
+            }
+        }
+    }
+    for (entity, def) in each(contract, "entities") {
+        add(format!("entity.{entity}"), &def["title"]);
+        for source in ["fields", "computed"] {
+            for (name, field) in each(def, source) {
+                add(format!("field.{entity}.{name}"), &field["label"]);
+            }
+        }
+        for t in items(&def["lifecycle"]["transitions"]) {
+            if let Some(name) = t["name"].as_str() {
+                add(format!("action.{entity}.{name}"), &t["title"]);
+            }
+        }
+    }
+    out
+}
+
+/// The template's own wording. Kept, because reading a large template takes time.
+fn template_wording(template: &str) -> Arc<Labels> {
+    static KEPT: Mutex<BTreeMap<String, Arc<Labels>>> = Mutex::new(BTreeMap::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(labels) = kept.get(template) {
+        return labels.clone();
+    }
+    let labels = Arc::new(
+        crate::template_text(template)
+            .and_then(|src| serde_yaml::from_str::<Value>(&src).ok())
+            .map(|contract| wording(&contract))
+            .unwrap_or_default(),
+    );
+    kept.insert(template.to_string(), labels.clone());
+    labels
+}
+
+/// Puts the names in `meta` into `lang`. A template's translation belongs to the
+/// template's wording: a name that this workspace's contract words differently stays
+/// as its owner wrote it, unless the workspace has a translation file of its own.
+pub fn localize(meta: &mut Value, contract: &Value, path: &str, lang: &str) {
     if !matches!(lang, "ms" | "zh-CN") {
         return;
     }
@@ -41,6 +113,10 @@ pub fn localize(meta: &mut Value, path: &str, lang: &str) {
     let mut labels: Labels = bundled(template, lang)
         .and_then(|src| serde_json::from_str(src).ok())
         .unwrap_or_default();
+    if !labels.is_empty() {
+        let (theirs, ours) = (wording(contract), template_wording(template));
+        labels.retain(|key, _| theirs.get(key) == ours.get(key));
+    }
     // Optional workspace overrides beside contract.yaml. Both path segments are fixed.
     if let Some(dir) = Path::new(path).parent() {
         let file = dir.join("i18n").join(format!("{lang}.json"));
@@ -176,9 +252,10 @@ mod tests {
             "name":{"title":"Full name"},"status":{"values":["Active"]},"custom":{"title":"Local field"}
         }}},"menu":[{"group":"People","items":[{"entity":"Employee"}]}]});
         let copy = m.clone();
-        localize(&mut m, "", "../ms");
+        let contract = serde_yaml::from_str(&crate::template_text("hr").unwrap()).unwrap();
+        localize(&mut m, &contract, "", "../ms");
         assert_eq!(copy, m);
-        localize(&mut m, "", "zh-CN");
+        localize(&mut m, &contract, "", "zh-CN");
         assert_eq!(
             m["entities"]["Employee"]["fields"]["custom"]["title"],
             "Local field"
@@ -190,6 +267,53 @@ mod tests {
         assert_eq!(m["menu"][0]["items"][0]["title"], "员工");
         assert_eq!(m["enum_labels"], json!({"Active":"在职"}));
         assert!(!m.to_string().contains("hr_note"));
+    }
+
+    #[test]
+    fn i18n_leaves_names_an_owner_changed_as_written() {
+        let text = crate::template_text("crm").unwrap();
+        let changed = text
+            .replace("title: CRM", "title: Kedai Ali")
+            .replace("label: Main phone", "label: Office line")
+            .replace("employees: { type: number, label: Employees }", "employees: { type: number }")
+            .replace("label: Open deal value", "label: Money on the table");
+        let contract: Value = serde_yaml::from_str(&changed).unwrap();
+        let mut meta = json!({
+            "app": {"name": "crm", "title": "Kedai Ali"},
+            "views": {"open_pipeline": {"label": "Money on the table"}, "weighted_pipeline": {"label": "Weighted open value"}},
+            "entities": {"Company": {"title": "Company", "fields": {
+                "phone": {"title": "Office line"}, "employees": {"title": "Employees"}, "website": {"title": "Website"},
+                "industry": {"title": "Industry", "values": ["Retail"]}
+            }}}
+        });
+        localize(&mut meta, &contract, "", "ms");
+        assert_eq!(meta["app"]["title"], "Kedai Ali");
+        assert_eq!(meta["views"]["open_pipeline"]["label"], "Money on the table");
+        assert_ne!(meta["views"]["weighted_pipeline"]["label"], "Weighted open value");
+        let company = &meta["entities"]["Company"];
+        assert_eq!(company["title"], "Syarikat");
+        assert_eq!(company["fields"]["phone"]["title"], "Office line");
+        assert_eq!(company["fields"]["website"]["title"], "Laman web");
+        assert_eq!(company["fields"]["employees"]["title"], "Bilangan pekerja");
+        assert_eq!(meta["enum_labels"], json!({"Retail": "Runcit"}));
+
+        // the workspace's own translation file still has the last word
+        let dir = std::env::temp_dir().join(format!("basewright-i18n-{}", crate::new_id()));
+        std::fs::create_dir_all(dir.join("i18n")).unwrap();
+        std::fs::write(dir.join("i18n/ms.json"), r#"{"field.Company.phone":"Talian pejabat"}"#).unwrap();
+        localize(&mut meta, &contract, dir.join("contract.yaml").to_str().unwrap(), "ms");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(meta["entities"]["Company"]["fields"]["phone"]["title"], "Talian pejabat");
+        assert_eq!(meta["app"]["title"], "Kedai Ali");
+    }
+
+    #[test]
+    fn i18n_a_workspace_fresh_from_a_template_keeps_every_translation() {
+        for name in ["hr", "crm", "wms", "accounting", "distribution"] {
+            let contract = crate::changes::parse_and_check(&crate::template_text(name).unwrap()).unwrap();
+            assert!(!template_wording(name).is_empty(), "{name}");
+            assert_eq!(wording(&contract), *template_wording(name), "{name}");
+        }
     }
 
     #[test]
