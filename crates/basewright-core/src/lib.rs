@@ -2860,6 +2860,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             m["background_exports"] = json!(jobs::supported(&app.db, actor));
             // Without a queue, every export is made in its request, whatever its `execution`.
             m["export_queue"] = json!(app.db.background());
+            // so that a file field can refuse a file this server would not take before it is sent
+            m["max_upload_mb"] = json!(files::upload_max() as f64 / (1024.0 * 1024.0));
             if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
                 entities.values().any(|e| e.get("calendar_push").is_some())) {
                 m["has_calendar_push"] = json!(true);

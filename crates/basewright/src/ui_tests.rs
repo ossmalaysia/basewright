@@ -724,7 +724,7 @@ fn ui_admin_tables_and_key_disclosure() {
         .split_once("let people=null;").unwrap().0;
     for required in ["cardsOnPhone:true", "ui.fileInput(", "ui.field(",
         "can('owner')&&a.declared", "a.use!=='documents'", "tone:'warning',icon:'alert'",
-        "'/restore'", "method:'PUT'"] {
+        "'/restore'", "api('PUT','/assets/'"] {
         assert!(assets.contains(required), "missing assets behavior: {required}");
     }
     assert!(!assets.contains("kind:'primary'"));

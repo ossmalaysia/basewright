@@ -202,7 +202,7 @@ try {
 @media (hover:hover){.input.select:hover:not(:disabled):not(:focus-visible){border-color:var(--color-text-muted)}}
 .check-label,.toggle-label{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-md);cursor:pointer}.check[data-ui]{width:var(--size-check);height:var(--size-check);min-height:0;padding:0;margin:0;accent-color:var(--color-accent)}
 .toggle[data-ui]{width:var(--size-toggle-w);height:var(--size-toggle-h);min-height:0;padding:var(--border-w);border:0;border-radius:var(--radius-full);background:var(--color-border-input);flex:none}.toggle::before{content:'';display:block;width:calc(var(--size-toggle-h) - 2*var(--border-w));height:calc(var(--size-toggle-h) - 2*var(--border-w));background:var(--color-surface);border-radius:var(--radius-full);box-shadow:var(--shadow-1);transition:transform var(--dur-fast) var(--ease-out)}.toggle[aria-checked=true]{background:var(--color-accent)}.toggle[aria-checked=true]::before{transform:translateX(calc(var(--size-toggle-w) - var(--size-toggle-h)))}
-.file-drop{display:flex;flex-direction:column;gap:var(--space-2);position:relative;border:var(--border-w) dashed var(--color-border-input);border-radius:var(--radius-md);padding:var(--space-4);min-height:var(--tap);cursor:pointer}.file-drop .file-input{position:absolute;width:var(--border-w);height:var(--border-w);min-height:0;padding:0;opacity:0}.file-drop:focus-within{outline:var(--focus-w) solid var(--color-focus);outline-offset:var(--focus-offset)}.file-drop.is-active{background:var(--color-accent-subtle)}.file-list{display:flex;flex-direction:column;gap:var(--space-2)}.file-row{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.file-drop{display:flex;flex-direction:column;gap:var(--space-2);position:relative;border:var(--border-w) dashed var(--color-border-input);border-radius:var(--radius-md);padding:var(--space-4);min-height:var(--tap);cursor:pointer}.file-drop .file-input{position:absolute;width:var(--border-w);height:var(--border-w);min-height:0;padding:0;opacity:0}.file-drop:focus-within{outline:var(--focus-w) solid var(--color-focus);outline-offset:var(--focus-offset)}.file-drop.is-active{background:var(--color-accent-subtle)}.file-drop+.field-error{margin-top:var(--space-2)}.file-list{display:flex;flex-direction:column;gap:var(--space-2)}.file-row{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
 /* Field and reference picker */
 .field{display:flex;flex-direction:column;gap:var(--space-2);min-width:0}:is(.sheet-body,.dialog-body)>form:not([class]){display:flex;flex-direction:column;gap:var(--space-4)}.field-stack{display:flex;flex-direction:column;gap:var(--space-4)}.field-stack>.banner{margin:0}.field-label{font-size:var(--text-sm);font-weight:var(--weight-medium);color:var(--color-text)}.field-label.is-sr{position:absolute;width:var(--border-w);height:var(--border-w);margin:calc(-1*var(--border-w));padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}.field-hint,.field-error{margin:0;font-size:var(--text-sm)}.field-hint{color:var(--color-text-muted)}#main>.field-hint{margin-bottom:var(--space-4)}.field-error,.field.is-invalid .field-error{color:var(--color-danger-text)}.field-req{color:var(--color-danger-text)}.form-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--space-3);margin-bottom:var(--space-3)}.form-row>.field{flex:1 1 var(--measure-field);min-width:0}.scan-input{display:flex;gap:var(--space-2);align-items:center}.scan-input>.input{flex:1;min-width:0}.scan-video{display:block;width:100%;max-height:60vh;background:var(--color-surface-sunken);border-radius:var(--radius-md);object-fit:cover}.scan-body{display:flex;flex-direction:column;gap:var(--space-3)}.scan-body>.banner{margin:0}.dialog-backdrop[data-layer=scan]{z-index:var(--z-palette)}.field-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--measure-field)),1fr));gap:var(--space-4)}
 .ref-picker{position:relative;display:flex;gap:var(--space-2);align-items:center}.ref-picker>.input,.ref-picker>.select-wrap{flex:1;min-width:0}.ref-list{position:absolute;top:100%;left:0;right:0;max-height:var(--measure-picker);overflow:auto;background:var(--color-surface-raised);border:var(--border-w) solid var(--color-border);border-radius:var(--radius-md);box-shadow:var(--shadow-2);z-index:var(--z-popover);margin:0;padding:var(--space-1);list-style:none}.ref-list li,.ref-option{padding:var(--space-2);cursor:pointer}.ref-list [aria-selected=true]{background:var(--color-selected)}
@@ -1436,7 +1436,28 @@ const ui={
  select({id,options=[],value='',blank=false,blankLabel='',disabled=false}={}){const s=ui.el('select','input select',[],{id});for(const[v,label]of [...(blank?[['',blankLabel]]:[]),...options])s.append(new Option(blank&&v===''?uiText(label):label,v));s.value=value;s.disabled=disabled;const w=ui.el('span','select-wrap',[s,ui.icon('chevron-down')]);w.control=s;return w},
  checkbox({id,label,checked=false,disabled=false}){const i=ui.el('input','check',[],{id,type:'checkbox'});i.checked=checked;i.disabled=disabled;const w=ui.el('label','check-label',[i,label]);if(!('control' in w))w.control=i;return w},
  toggle({id,label,checked=false,disabled=false,onChange}){const b=ui.el('button','toggle',[],{id,type:'button',role:'switch','aria-label':label,'aria-checked':checked});b.disabled=disabled;const w=ui.el('label','toggle-label',[b,label]);b.onclick=()=>{checked=!checked;b.setAttribute('aria-checked',String(checked));onChange?.(checked)};return w},
- fileInput({id,multiple=false,accept='',maxMb,files=[],onChange,focusOnRemove=false}={}){const input=ui.el('input','file-input',[],{id,type:'file',accept}),list=ui.el('div','file-list');input.multiple=multiple;const hint=[accept,maxMb?'up to '+maxMb+' MB':''].filter(Boolean).join(', '),drop=ui.el('label','file-drop',[input,'Choose a file or drop it here',ui.el('span','field-hint',hint)]),el=ui.el('div','file-control',[drop,list]);let current=[...files];const paint=()=>{list.replaceChildren();for(const f of current){const name=f.name||f.label||'File',link=f.url?ui.link({href:f.url,label:name,onClick:e=>openFile(e,f.url,f)}):name;if(f.url){link.download=name}list.append(ui.el('div','file-row',[ui.icon('file'),link,ui.el('span','field-hint',f.size!=null?f.size+' bytes':''),ui.button({label:'Remove',kind:'danger-secondary',size:'sm',onClick:()=>{current=current.filter(x=>x!==f);if(focusOnRemove){input.focus()}paint();onChange?.(current)}})]))}};const change=fs=>{current=multiple?[...current.filter(f=>!(f instanceof File)),...fs]:[...fs].slice(0,1);input.value='';paint();onChange?.(current)};input.onchange=()=>{if(input.files.length){change(input.files)}};input.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();input.click()}};drop.ondragover=e=>{e.preventDefault();drop.classList.add('is-active')};drop.ondragleave=()=>drop.classList.remove('is-active');drop.ondrop=e=>{e.preventDefault();drop.classList.remove('is-active');if(e.dataTransfer.files.length){change(e.dataTransfer.files)}};paint();return{el,input,list,add:f=>{current=multiple?[...current,f]:[f];paint();onChange?.(current)}}},
+ fileInput({id,multiple=false,accept='',maxMb,files=[],onChange,focusOnRemove=false}={}){
+  const input=ui.el('input','file-input',[],{id,type:'file',accept}),list=ui.el('div','file-list');
+  input.multiple=multiple;
+  const hint=[...fileKinds(accept),maxMb?uiText('up to {name} MB',String(maxMb)):''].filter(Boolean).join(', ');
+  const drop=ui.el('label','file-drop',[input,uiText('Choose a file or drop it here'),ui.el('span','field-hint',hint)]);
+  const refused=ui.el('p','field-error',[],{role:'alert',hidden:''}),el=ui.el('div','file-control',[drop,refused,list]);
+  let current=[...files];
+  const paint=()=>{list.replaceChildren();for(const f of current){const name=f.name||f.label||'File',link=f.url?ui.link({href:f.url,label:name,onClick:e=>openFile(e,f.url,f)}):name;if(f.url){link.download=name}list.append(ui.el('div','file-row',[ui.icon('file'),link,ui.el('span','field-hint',f.size!=null?bytes(f.size):''),ui.button({label:'Remove',kind:'danger-secondary',size:'sm',onClick:()=>{current=current.filter(x=>x!==f);if(focusOnRemove){input.focus()}paint();onChange?.(current)}})]))}};
+  const change=picked=>{
+   const wrong=picked.map(f=>fileRefusal(f,accept,maxMb)).filter(Boolean),fit=picked.filter(f=>!fileRefusal(f,accept,maxMb));
+   input.value='';refused.textContent=wrong.join(' ');refused.hidden=!wrong.length;
+   if(!fit.length)return;
+   current=multiple?[...current,...fit]:fit.slice(0,1);
+   paint();onChange?.(current);
+  };
+  input.onchange=()=>{if(input.files.length){change([...input.files])}};
+  input.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();input.click()}};
+  drop.ondragover=e=>{e.preventDefault();drop.classList.add('is-active')};
+  drop.ondragleave=()=>drop.classList.remove('is-active');
+  drop.ondrop=e=>{e.preventDefault();drop.classList.remove('is-active');if(e.dataTransfer.files.length){change([...e.dataTransfer.files])}};
+  paint();
+  return{el,input,list,add:f=>{current=multiple?[...current,f]:[f];paint();onChange?.(current)}}},
  field({id='ui-field-'+(++uiId),label,required=false,hint,control,hideLabel=false}){const node=control.el||control,c=control.control||control.input||node,labelEl=ui.el('label',hideLabel?'field-label is-sr':'field-label',label,{for:id}),error=ui.el('p','field-error',[],{id:id+'-err',role:'alert',hidden:''}),el=ui.el('div','field',[labelEl,node]);c.id=id;if(required){labelEl.append(ui.el('span','field-req',' *',{'aria-hidden':true}));c.required=true;c.setAttribute('aria-required','true')}const described=[];if(hint){el.append(ui.el('p','field-hint',hint,{id:id+'-hint'}));described.push(id+'-hint')}described.push(id+'-err');el.append(error);c.setAttribute('aria-describedby',described.join(' '));return{el,get control(){return control.control||control.input||c},setError(msg){const c=this.control;error.replaceChildren();error.hidden=!msg;el.classList.toggle('is-invalid',!!msg);c.setAttribute('aria-invalid',String(!!msg));if(msg)error.append(ui.icon('alert','sm'),' '+msg)}}},
  formError(container){const e=ui.banner({tone:'danger',text:''});e.hidden=true;container.append(e);return{set(msg){e.querySelector('.banner-text').textContent=msg;e.hidden=false;e.scrollIntoView({block:'nearest'})},clear(){e.hidden=true}}},
  card({title,actions=[],body=[],flush=false,full=false,footer}={}){const c=ui.el('section','card'+(flush?' card-flush':'')+(full?' card-full':''));if(title||actions.length)c.append(ui.el('div','card-header',[ui.el('h3','card-title',title||''),...actions]));c.append(ui.el('div','card-body',body));if(footer)c.append(ui.el('div','card-footer',footer));return c},
@@ -1581,6 +1602,29 @@ const ui={
  loadMore({shown,total,onMore}){const b=ui.button({label:'Load more',disabled:shown>=total,onClick:()=>ui.busy(b,async()=>{const first=await onMore();first?.focus()})});b.hidden=shown>=total;return ui.el('div','load-more',[uiText('Showing {name}',shown.toLocaleString(locale))+' '+uiText('of')+' '+total.toLocaleString(locale),b])}
 };
 // primitives:end
+// What a file field takes, in words people know: "PDF, JPEG" and not "application/pdf,image/jpeg".
+const FILE_KINDS={'application/pdf':'PDF','application/msword':'Word','application/vnd.openxmlformats-officedocument.wordprocessingml.document':'Word',
+ 'application/vnd.ms-excel':'Excel','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'Excel',
+ 'application/vnd.ms-powerpoint':'PowerPoint','application/vnd.openxmlformats-officedocument.presentationml.presentation':'PowerPoint',
+ 'image/svg+xml':'SVG','image/webp':'WebP','text/plain':'TXT','image/*':'images','audio/*':'sound','video/*':'videos','text/*':'text'};
+function acceptedKinds(accept){return accept.split(',').map(a=>a.trim().toLowerCase()).filter(Boolean)}
+function fileKinds(accept){
+ const names=acceptedKinds(accept).map(a=>{
+  if(Object.hasOwn(FILE_KINDS,a))return uiText(FILE_KINDS[a]);
+  if(a.length>5&&!a.includes('/'))return a; // ".basewright" isn't a kind that people know
+  return (a.includes('/')?a.split('/')[1].replace(/^x-/,''):a.replace(/^\./,'')).toUpperCase();
+ });
+ return [...new Set(names)];
+}
+// Why a chosen file cannot be used, said before it is sent. The server checks the same again.
+function fileRefusal(file,accept,maxMb){
+ const kinds=acceptedKinds(accept),type=(file.type||'').toLowerCase(),name=file.name.toLowerCase();
+ const fits=a=>a.includes('/')?a===type||a.endsWith('/*')&&type.startsWith(a.slice(0,-1)):name.endsWith(a);
+ if(kinds.length&&!kinds.some(fits))return uiText('{name} is of another kind.',file.name)+' '+uiText('Choose one of these: {name}.',fileKinds(accept).join(', '));
+ if(!file.size)return uiText('{name} is empty.',file.name);
+ if(maxMb&&file.size>maxMb*1048576)return uiText('{name} is too large.',file.name)+' '+uiText('Choose a file of up to {name} MB.',String(maxMb));
+ return '';
+}
 // Optional records/searchRecords let the developer gallery exercise local data.
 ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=false,disabled=false,onChange,records,searchRecords,labelFor,getFilters,filter=false,searchable=false,browseAll=false,inline=false,placeholder=filter?'All':''}){
  const el=ui.el('div','ref-picker'+(inline?' ref-picker-inline':'')),input=ui.input({id,disabled,placeholder:placeholder||undefined}),list=ui.el('ul','ref-list',[],{id:id+'-list',role:'listbox',hidden:''});let selected=value,picked,choices=[],active=-1,seq=0,timer,clearButton,openButton,term='',sentFilters='';
@@ -1852,7 +1896,7 @@ if(/[?&]signin=/.test(location.search)){screenTiming.cancel();history.replaceSta
 let connectReturn=location.pathname==='/connect/callback'?Object.fromEntries(new URLSearchParams(location.search)):null;
 if(connectReturn){screenTiming.cancel();history.replaceState(null,'','/#/Backups')}
 async function api(m,u,b){if(m!=='GET')listCounts.clear();try{
- if(u==='/meta'&&language!=='en')u+='?lang='+language;const timing=screenTiming.start(u);let r;try{r=await fetch(A+u,{method:m,headers:b?{'Content-Type':'application/json'}:{},body:b?JSON.stringify(b):undefined,redirect:'manual'})}
+ if(u==='/meta'&&language!=='en')u+='?lang='+language;const timing=screenTiming.start(u);let r;try{r=await fetch(A+u,{method:m,...requestBody(b),redirect:'manual'})}
  catch(x){screenTiming.end(timing);ui.appBanner('off',offlineBanner);throw new Error('You’re offline: this was not '+(m==='GET'?'loaded':'saved')+'. Try again when the connection is back.')}ui.appBanner('off',null);
  if(r.type==='opaqueredirect'){screenTiming.end(timing,r);if(gateSignIn())return new Promise(()=>{});throw new Error('The sign-in page in front of this site did not open. Reload the page to sign in again.')}
  if(r.status===401){screenTiming.end(timing,r);if(!signing){live?.stop();signing=signIn('Your session has ended. Sign in again to continue.').finally(()=>{signing=null})}const who=await signing;
@@ -1861,6 +1905,11 @@ async function api(m,u,b){if(m!=='GET')listCounts.clear();try{
  let j=null;try{j=await r.json()}catch(e){}screenTiming.end(timing,r);
  if(!r.ok){const e=new Error(failText(r,j));e.err=j&&j.error;e.status=r.status;throw e}return j
  }finally{if(m!=='GET')listCounts.clear()}}
+// A file goes as it is, with its name beside it; everything else goes as JSON.
+function requestBody(b){
+ if(b instanceof File)return {headers:{'Content-Type':b.type||'application/octet-stream','X-Filename':encodeURIComponent(b.name)},body:b};
+ return b?{headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{headers:{}};
+}
 const main=document.getElementById('main'),side=document.getElementById('side'),ttl=document.getElementById('ttl');
 for(const[id,icon,label]of[['burger','menu','Menu'],['find','search','Search'],['bell','bell','Notifications']]){const b=ui.iconButton({icon,label});b.id=id;if(id==='burger'){b.setAttribute('aria-controls','side');b.setAttribute('aria-expanded','false');ttl.before(b)}else ttl.parentNode.append(b);if(id==='bell')b.append(ui.counter(0))}
 document.getElementById('burger').onclick=()=>{const open=document.body.classList.toggle('open');document.getElementById('burger').setAttribute('aria-expanded',String(open))};
@@ -2584,7 +2633,15 @@ function exportTiming(d){
  return (d.execution==='background'?'Prepared in the background':'Large files are prepared in the background')+
   (d.retention?' · Files kept for '+d.retention:'')+(d.notify?' · Notification when ready':'');
 }
-function saveExport(result){
+// Excel reads a list as UTF-8 only when it starts with this mark; without it a Chinese name or an accent
+// opens as other letters. A list in plain letters stays exactly as the server wrote it.
+function forSpreadsheet(file){
+ const list=file.mime==='text/csv'||file.mime==='text/tab-separated-values';
+ if(!list||typeof file.content!=='string'||file.encoding==='base64'||!/[\u0080-\uffff]/.test(file.content))return file;
+ return {...file,content:'\ufeff'+file.content};
+}
+function saveExport(made){
+ const result=forSpreadsheet(made);
  if(typeof embedded!=='undefined'&&embedded)return downloadExport(result);
  let bytes=result.content;
  if(typeof bytes!=='string')throw Error('The file is not available. Refresh Downloads and try again.');
@@ -7141,8 +7198,7 @@ async function assetsPage(){
  if(!j.items.length){main.append(ui.el('p','field-hint','This app declares no assets. Add them under `assets:` in the contract, e.g. logo: { kind: image, title: Company logo }.'));return}
  const assetRows=[];
  const run=pageAction(er,'Assets');
- const put=async(name,file)=>{const r=await fetch(A+'/assets/'+encodeURIComponent(name),{method:'PUT',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});let x=null;try{x=await r.json()}catch(e){}
-  if(!r.ok)throw new Error(failText(r,x))};
+ const put=(name,file)=>api('PUT','/assets/'+encodeURIComponent(name),file);
  for(const a of j.items){const tr=$('tr'),pic=$('td');
   if(a.kind==='font')pic.append(ui.chip({label:'font'}));
   else if(a.current_version&&a.use!=='documents'){const i=$('img',{src:A+'/assets/'+encodeURIComponent(a.name)+'?v='+a.current_version,alt:''});i.className='file-preview';pic.append(i)}
@@ -7158,8 +7214,7 @@ async function assetsPage(){
 // mcp-shared:start
 let people=null;
 // mcp-shared:end
-async function upload(file){const r=await fetch(A+'/files',{method:'POST',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});let j=null;try{j=await r.json()}catch(e){}
- if(!r.ok)throw new Error(failText(r,j));return j}
+function upload(file){return api('POST','/files',file)}
 // A typed control and its native input; ref pickers also expose the selected record ID.
 // mcp-shared:start
 function stageValues(f,k,v,rec,lc){const vs=f.values||[];
@@ -7170,9 +7225,11 @@ function stageValues(f,k,v,rec,lc){const vs=f.values||[];
 function pick(blank,opts,value){const i=$('select');if(blank){i.append($('option',{value:''},''))}
  for(const[val,txt]of opts){i.append($('option',{value:val},txt))}
  i.value=value;return i}
+// The smaller of the field's own limit and what this server takes at all.
+function uploadLimit(own){return Math.min(own||Infinity,meta.max_upload_mb||Infinity)||undefined}
 function fileInput(k,f,v,fl,inline){
  const original=v==null?[]:[v].flat(),files=original.map(x=>x instanceof File?x:{...x,url:A+'/files/'+x.id});fl[k]={files,changed:false};
- const control=ui.fileInput({multiple:!!f.multiple,accept:(f.accept||[]).map(a=>a.includes('/')?a:/^(image|audio|video|text)$/.test(a)?a+'/*':'.'+a.replace(/^\./,'')).join(','),maxMb:f.max_mb,files,focusOnRemove:inline,onChange:files=>{fl[k]={files,changed:true,add:control.add,accept:f.accept};control.input.dispatchEvent(new Event('input',{bubbles:true}))}});
+ const control=ui.fileInput({multiple:!!f.multiple,accept:(f.accept||[]).map(a=>a.includes('/')?a:/^(image|audio|video|text)$/.test(a)?a+'/*':'.'+a.replace(/^\./,'')).join(','),maxMb:uploadLimit(f.max_mb),files,focusOnRemove:inline,onChange:files=>{fl[k]={files,changed:true,add:control.add,accept:f.accept};control.input.dispatchEvent(new Event('input',{bubbles:true}))}});
  fl[k].add=control.add;fl[k].accept=f.accept;
  return{i:control.input,control}}
 // A `refs` field: the chosen records as removable chips, and a search to add one more (up to `max`).
