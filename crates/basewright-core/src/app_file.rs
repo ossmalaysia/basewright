@@ -638,6 +638,9 @@ fn put_part(app: &App, n: i64, body: &str) -> Result<Value, ApiErr> {
     }).map_err(dberr)?
 }
 
+/// Never due: a send result that waits for the end of the import.
+const APPLY_LATER: i64 = 1 << 52;
+
 /// Nothing an import brings acts by itself.
 fn at_rest(table: &str, row: &mut Map<String, Value>) {
     let mut set = |column: &str, v: Value| {
@@ -650,17 +653,15 @@ fn at_rest(table: &str, row: &mut Map<String, Value>) {
         "_employee_mail_drafts" => set("pending_version", Value::Null),
         "_sends" => {
             set("due_at", Value::Null);
-            set("apply_at", Value::Null);
-            match row.get("state").and_then(Value::as_str) {
-                Some("queued") => {
-                    row.insert("state".into(), json!("failed"));
-                    row.insert("error".into(), json!("Not sent: the app was moved while this email was waiting"));
-                }
-                // it may have left just before the export
-                Some("sending") => {
-                    row.insert("state".into(), json!("unknown"));
-                }
-                _ => {}
+            // The old app may still send these, or has just done so.
+            let open = matches!(row.get("state").and_then(Value::as_str), Some("queued" | "sending" | "unknown"));
+            if open {
+                row.insert("state".into(), json!("failed"));
+                row.insert("error".into(), json!("Not sent from here: the app was moved while this email was on its way. Check in the old app whether it was sent, before you send it again."));
+            }
+            // the record takes in the result once the app is live (`finish`)
+            if open || row.get("apply_at").is_some_and(|at| !at.is_null()) {
+                row.insert("apply_at".into(), json!(APPLY_LATER));
             }
         }
         _ => {}
@@ -742,6 +743,7 @@ fn finish(app: &mut App, actor: &Actor) -> Result<Value, ApiErr> {
             db.execute("INSERT INTO _automation_settings (name, paused, updated_at, updated_by) VALUES (?1, 1, ?2, ?3)", params![name, crate::now(), actor.name]).map_err(dberr)?;
         }
         crate::audit_checked(db, "_workspace", contract["app"]["name"].as_str().unwrap_or("app"), "import app from a file")?;
+        db.execute("UPDATE _sends SET apply_at = ?1 WHERE apply_at = ?2", params![(crate::unix_millis() / 1000) as i64, APPLY_LATER]).map_err(dberr)?;
         let staff = count("SELECT COUNT(*) FROM _agents")?;
         drop_state(db)?;
         // Last, because a running server opens the file as soon as it is there.

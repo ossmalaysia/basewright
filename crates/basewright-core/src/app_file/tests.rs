@@ -130,7 +130,7 @@ fn source() -> (App, File) {
     app.db.execute("INSERT INTO _files (id, name, mime, size, sha256, uploaded_by, created_at, entity, record_id, field) VALUES ('f1', 'a.bin', 'application/octet-stream', 3, ?1, 'bob', ?2, 'Customer', ?3, 'photo')",
         params![sha(&[0, 255, 7]), crate::now(), id]).unwrap();
     files.put("f1", &[0, 255, 7]).unwrap();
-    for (send, state) in [("s1", "queued"), ("s2", "sending"), ("s3", "sent")] {
+    for (send, state) in [("s1", "queued"), ("s2", "sending"), ("s3", "sent"), ("s4", "unknown")] {
         app.db.execute("INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, mailbox, recipients, created_at, updated_at, due_at) VALUES (?1, 'Order', ?1, 'mail', 1, 1, ?2, ?1, 'm', '[]', ?3, ?3, 1)",
             params![send, state, crate::now()]).unwrap();
     }
@@ -195,6 +195,7 @@ fn an_app_comes_over_whole_and_at_rest() {
     assert_eq!(call(&mut to, "POST", "app-import/finish", "").unwrap_err().1, "import_incomplete");
     send_all(&mut to, &file);
     assert!(to.contract.is_null(), "nothing shows before the end");
+    assert_eq!(count(&to, "SELECT COUNT(*) FROM _sends WHERE due_at IS NOT NULL OR apply_at < 9999999999"), 0);
     assert_eq!(count(&to, "SELECT COUNT(*) FROM _users") + count(&to, "SELECT COUNT(*) FROM _contract_versions"), 0);
     let done = call(&mut to, "POST", "app-import/finish", "").unwrap();
     assert_eq!(done, json!({"title": "Corner shop", "people": 4, "automations_paused": 1, "employees_off": 1}));
@@ -209,8 +210,10 @@ fn an_app_comes_over_whole_and_at_rest() {
     // at rest
     assert_eq!(count(&to, "SELECT COUNT(*) FROM _automation_settings WHERE paused = 1"), 1);
     assert_eq!(count(&to, "SELECT enabled FROM _agents") + count(&to, "SELECT enabled FROM _agent_jobs"), 0);
-    assert_eq!(text(&to, "SELECT group_concat(state) FROM (SELECT state FROM _sends ORDER BY id)"), "failed,unknown,sent");
+    assert_eq!(text(&to, "SELECT group_concat(state) FROM (SELECT state FROM _sends ORDER BY id)"), "failed,failed,sent,failed");
     assert_eq!(count(&to, "SELECT COUNT(*) FROM _sends WHERE due_at IS NOT NULL"), 0);
+    // the records of those emails learn it at once, and nothing is left to send
+    assert_eq!(text(&to, "SELECT group_concat(id) FROM (SELECT id FROM _sends WHERE apply_at BETWEEN 1 AND 9999999999 AND error LIKE 'Not sent from here%' ORDER BY id)"), "s1,s2,s4");
     // nobody can sign in with a password, and a suspended person stays out
     assert!(!signs_in(&to.db, "ann", "correct horse battery"));
     assert_eq!(text(&to, "SELECT group_concat(hash) FROM (SELECT hash FROM _users ORDER BY name)"), "moved,moved,moved,!");
