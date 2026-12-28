@@ -133,6 +133,9 @@ pub fn first_version(db: &Connection, contract: &Value, yaml: &str, note: &str, 
 /// Check templates before rebuilding any changed kept values.
 pub fn sync_from_disk(db: &Connection, yaml: &str) -> Result<(), String> {
     let _lock = VersionLock::take(db).map_err(|e| e.to_string())?;
+    if crate::app_file::running(db) {
+        return Err(crate::app_file::busy().2);
+    }
     let current = current_yaml(db);
     let proposed = parse_and_check(yaml).map_err(|errors| errors.join("; "))?;
     let changed = current.as_deref() != Some(yaml);

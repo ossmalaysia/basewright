@@ -910,6 +910,7 @@ body:has(.save-bar:not([hidden])) .toast-stack{bottom:calc(var(--save-bar-h) + m
 .first-body section>h4{font-size:var(--text-lg);margin-bottom:var(--space-2)}.first-facts{margin:0}.first-facts>div{display:grid;grid-template-columns:var(--measure-property-label) minmax(0,1fr);gap:var(--space-1) var(--space-4);padding:var(--space-2) 0;border-top:var(--border-w) solid var(--color-border)}
 .first-facts dt{font-weight:var(--weight-semibold)}.first-facts dd{margin:0;color:var(--color-neutral-text)}
 .first-rules{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-2)}.first-rules li{display:flex;gap:var(--space-2);align-items:baseline}.first-rules .icon{flex:none;color:var(--color-accent)}
+.import-app{display:flex;flex-direction:column;gap:var(--space-4)}.import-app progress{width:100%;accent-color:var(--color-accent)}.import-people{display:flex;flex-direction:column;gap:var(--space-2)}.import-person{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-3);align-items:center}.import-person>span{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
 .first-ready{margin:var(--space-3) 0}.first-ready .card{display:flex;flex-direction:row;gap:var(--space-3);align-items:flex-start;width:100%;height:100%;margin:0;font:inherit}.first-ready>div{display:flex;flex-direction:column;gap:var(--space-1)}.first-ready>div>.card{flex:1}.first-ready .card-image{width:var(--size-card-image);margin:0;flex:none}.first-ready b,.first-ready .card .field-hint{display:block}
 @media (max-width:768px){.first-steps{padding-inline:var(--space-3)}.first-body{grid-column:1/-1}.first-facts>div{grid-template-columns:minmax(0,1fr)}.first-body .form-row>.btn{flex:1 1 100%}}
 .signin-code{margin:0;font:var(--weight-bold) var(--text-2xl)/var(--leading-normal) var(--mono);letter-spacing:.15em;overflow-wrap:anywhere}.read-heading{margin:var(--space-3) 0 var(--space-2);font-size:var(--text-sm);text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-muted)}.field-grid>.read-heading{grid-column:1/-1}
@@ -6604,6 +6605,7 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
  if(can('owner')&&pageWorks('Employees'))main.append(ui.card({title:uiText('AI models'),body:ui.link({href:employeeModelsHref,label:uiText('Manage AI models')})}));
  if(can('owner')&&me.is_user)main.append(appearanceCard());
  if(can('build')&&pageWorks('Backups'))main.append(ui.card({title:uiText('Backups'),body:ui.link({href:'#/Backups',label:uiText('Manage backups')})}));
+ if(can('owner')&&pageWorks('Backups'))main.append(exportCard());
  if(canSeeConnectors()&&pageWorks('Connectors'))main.append(ui.card({title:uiText('Connectors'),body:ui.link({href:'#/Connectors',label:uiText('Manage connectors')})}));
  if(canSeeCalendars()&&pageWorks('Calendars'))main.append(ui.card({title:uiText('Calendars'),body:ui.link({href:'#/Calendars',label:uiText('Manage calendars')})}));
  const run=async(f)=>{er.replaceChildren();try{await f();show('Settings')}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}};
@@ -8347,7 +8349,8 @@ async function readyMade(){
   grid.append(starter?ui.el('div','',[c,starter]):c);
  }
  const none=list.find(x=>x.empty),bare=none&&ui.button({label:'Start with an empty app',kind:'ghost',onClick:()=>take(bare,{template:none.id})});
- return[ui.el('h3','',uiText('Or start from a ready-made app')),ui.el('p','field-hint',uiText('Your assistant can change any of these later.')),grid,bare,er];
+ const move=ui.button({label:'Import an app from a file',kind:'ghost',onClick:()=>{firstAppVisit=null;return importPage()}});
+ return[ui.el('h3','',uiText('Or start from a ready-made app')),ui.el('p','field-hint',uiText('Your assistant can change any of these later.')),grid,ui.el('div','form-row',[bare,move].filter(Boolean)),er];
 }
 // Shown once after the first version went live: what most people do next.
 function firstAppReady(){
@@ -8363,9 +8366,158 @@ function firstAppReady(){
    next('Change something','Tell {name} what is missing. You check every change before it goes live.',chat('Open the chat',change))])]));
 }
 // first-app:end
+// app-file:start
+// An app's .basewright file (docs/move-app.md) is a plain tar. This reads it where it
+// lies and sends it one piece at a time, so its size doesn't matter to this page.
+async function readAppFile(file){
+ const bad=()=>new Error(uiText('This is not a complete Basewright app file. Export the app again and choose the new file.'));
+ const text=bytes=>new TextDecoder().decode(bytes),word=bytes=>text(bytes).split('\0')[0];
+ const WINDOW=1<<20;
+ let from=0,held=new Uint8Array(0);
+ const read=async(at,size)=>{
+  if(at<from||at+size>from+held.length){from=at;held=new Uint8Array(await file.slice(at,at+Math.max(size,WINDOW)).arrayBuffer())}
+  return held.subarray(at-from,at-from+size)};
+ const members=new Map();
+ for(let at=0;at+512<=file.size;){
+  const head=await read(at,512);
+  if(!head[0])break;
+  const folder=word(head.subarray(345,500)),name=(folder?folder+'/':'')+word(head.subarray(0,100)),size=parseInt(word(head.subarray(124,136)).trim(),8);
+  if(word(head.subarray(257,263))!=='ustar'||!(size>=0)||at+512+size>file.size)throw bad();
+  members.set(name,{at:at+512,size});
+  at+=512+Math.ceil(size/512)*512;
+ }
+ const piece=name=>{const m=members.get(name);if(!m)throw bad();return file.slice(m.at,m.at+m.size)};
+ // it is written last: without it the file was cut short
+ let manifest;
+ try{manifest=JSON.parse(await piece('manifest.json').text())}catch(e){throw bad()}
+ if(manifest?.format!=='basewright-app'||!Array.isArray(manifest.parts))throw bad();
+ const parts=manifest.parts.map((part,n)=>'parts/'+String(n).padStart(6,'0')+'.jsonl');
+ for(const name of parts)piece(name);
+ return{manifest,contract:await piece('contract.yaml').text(),parts,files:[...members.keys()].filter(name=>name.startsWith('files/')),piece};
+}
+/** Sends one piece. A server that is busy or out of reach gets it again; the same piece twice does no harm. */
+async function sendAppPiece(path,body,going){
+ for(let turn=0;;turn++){
+  let r=null;
+  try{r=await fetch(A+'/app-import/'+path,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body,redirect:'manual'})}catch(e){}
+  if(r?.ok||!going())return;
+  // signs in again when that is what it takes
+  if(r?.status===401||r?.type==='opaqueredirect'){await api('GET','/app-import');continue}
+  if(r&&r.status!==429&&r.status<500||turn>=7){
+   let j=null;try{j=await r.json()}catch(e){}
+   throw new Error(r?failText(r,j):uiText('The connection was lost. Choose the same file again to carry on.'))}
+  const seconds=Math.max(Math.min(2**turn,30),r?.status===429?Number(r.headers.get('Retry-After'))||5:0);
+  await new Promise(done=>setTimeout(done,1000*seconds));
+ }
+}
+/** Sends what the app doesn't have yet: the records in order, then the files, a few at a time. */
+async function sendApp(app,state,onSent,going){
+ const have=new Set([...state.parts.map(n=>app.parts[n]),...state.files.map(id=>'files/'+id)]),all=[...app.parts,...app.files];
+ const total=all.reduce((sum,name)=>sum+app.piece(name).size,0)||1;
+ let sent=0;
+ const send=async name=>{const body=app.piece(name);
+  if(!have.has(name))await sendAppPiece(name.startsWith('files/')?name:'parts/'+app.parts.indexOf(name),body,going);
+  sent+=body.size;onSent(sent/total)};
+ for(const name of app.parts){if(!going())return;await send(name)}
+ const left=[...app.files];
+ await Promise.all(Array.from({length:4},async()=>{while(left.length&&going())await send(left.shift())}));
+}
+async function importPage(state){
+ const errors=$('div'),error=ui.formError(errors),body=ui.el('div','import-app'),said=ui.el('p','field-hint',[],{role:'status'}),p=(text,name)=>ui.el('p','',uiText(text,name));
+ let going=false;
+ const active=()=>body.isConnected;
+ ttl.textContent=uiText('Import an app');document.title=ttl.textContent+' · Basewright';
+ main.replaceChildren(ui.el('div','first-app',[ui.pageHeader({title:uiText('Import an app')}),errors,body,said]));
+ if(!state){
+  try{state=await api('GET','/app-import')}catch(e){error.set(e.message);return}
+  if(!active())return;
+ }
+ const back=()=>ui.button({label:'Back',kind:'ghost',onClick:()=>firstApp()});
+ const cancel=()=>{const b=ui.button({label:'Cancel the import',kind:'ghost'});b.onclick=()=>ui.busy(b,async()=>{
+  if(!await ui.confirm({title:uiText('Cancel the import?'),message:uiText('What came in so far is taken out again. Your file stays as it is.'),confirmLabel:'Cancel the import',cancelLabel:'Keep it',tone:'danger'}))return;
+  going=false;error.clear();
+  try{while((await api('DELETE','/app-import')).left>0);await firstApp()}catch(e){error.set(e.message)}});return b};
+ function choose(){
+  const pick=ui.fileInput({accept:'.basewright',onChange:files=>{if(files[0])open(files[0])}});
+  body.replaceChildren(...(state.running?[ui.banner({tone:'info',title:state.title?uiText('The import of {name} isn’t finished',state.title):uiText('An import isn’t finished'),text:uiText('Choose the same file again and it carries on where it stopped.')})]:
+   [p('Bring over a whole app from another Basewright: its records, files, history, people and roles. In that app, go to Settings and press “Export this app”.')]),
+   ui.field({label:uiText('App file'),control:pick}).el,ui.el('div','form-row',[state.running?cancel():back()]));
+ }
+ async function open(file){
+  error.clear();said.textContent=uiText('Reading the file…');
+  let app;
+  try{app=await readAppFile(file)}catch(e){if(active()){said.textContent='';error.set(e.message)}return}
+  if(!active())return;
+  said.textContent='';
+  if(state.running)return send(app,{});
+  review(app);
+ }
+ function review(app){
+  const m=app.manifest,people=(m.people||[]).filter(x=>!x.employee),names=new Map();
+  // this person, when the file has one admin and doesn't know their name here
+  const admins=people.filter(x=>x.role==='owner'),same=admins.length===1&&!people.some(x=>x.name===me.actor)?admins[0]:null;
+  const who=people.map(x=>{const input=ui.input({value:x===same?me.actor:x.name,maxLength:64,autocomplete:'off',spellcheck:false});input.setAttribute('aria-label',uiText('Name here for {name}',x.name));names.set(x.name,input);
+   return ui.el('div','import-person',[ui.el('span','',[ui.el('b','',x.name),ui.el('span','field-hint',(x.roles?.length?x.roles.map(humanEnum):[uiText(ROLE[x.role]||x.role)]).join(', '))]),input])});
+  const go=ui.button({label:'Start the import',kind:'primary'});
+  go.onclick=()=>ui.busy(go,()=>send(app,Object.fromEntries([...names].map(([old,input])=>[old,input.value.trim()]))));
+  body.replaceChildren(ui.el('h3','',m.app?.title||m.app?.name||uiText('App file')),
+   firstAppFacts([[uiText('Records'),Number(m.records||0).toLocaleString(locale)],[uiText('Files'),Number(m.files?.count||0).toLocaleString(locale)+' ('+bytes(m.files?.bytes||0)+')'],[uiText('Exported'),when(m.created_at)]]),
+   ...(m.warnings||[]).map(text=>ui.banner({tone:'warning',text})),
+   ui.el('h4','',uiText('Who is who')),
+   p(state.by_link?'People open this app with their own account. Give each person the name they have here, usually their email address. Then their records and history stay theirs.':'Everyone keeps their name unless you change it here. If you are in the list, give yourself the name you use in this app.'),
+   ui.el('div','import-people',who),
+   ui.el('h4','',uiText('What stays behind')),
+   ui.el('ul','first-rules',['Passwords, sign-ins and keys. Connected services need connecting again.','Emails that are still waiting. This app won’t send them.','Automations and digital employees come over switched off. You turn them on when you are ready.'].map(text=>ui.el('li','',uiText(text)))),
+   ui.el('div','form-row',[go,ui.button({label:'Choose another file',kind:'ghost',onClick:choose})]));
+ }
+ async function send(app,people){
+  error.clear();
+  try{state=await api('POST','/app-import',{manifest:app.manifest,contract:app.contract,people})}catch(e){error.set(e.message);return}
+  if(!active())return;
+  going=true;
+  const bar=ui.el('progress','',[],{max:100,value:0,'aria-label':uiText('Import an app')}),done=ui.el('p','field-hint'),leave=e=>{e.preventDefault()};
+  body.replaceChildren(ui.el('h3','',uiText('Importing {name}',app.manifest.app?.title||'')),bar,done,p('Keep this page open. If it stops, choose the same file again and it carries on.'),ui.el('div','form-row',[cancel()]));
+  const show=part=>{const n=Math.floor(part*100);if(bar.value!==n||!done.textContent){bar.value=n;done.textContent=uiText('{name}% sent',String(n))}};
+  show(0);addEventListener('beforeunload',leave);
+  try{
+   await sendApp(app,state,show,()=>going&&active());
+   if(!going||!active())return;
+   done.textContent=uiText('Putting everything in place…');
+   finished(await api('POST','/app-import/finish',{}));
+  }catch(e){
+   if(!active()||!going)return;
+   error.set(e.message);
+   state=await api('GET','/app-import').catch(()=>state);
+   if(!active())return;
+   // it had finished after all: only the answer was lost
+   if(!state.running)return start();
+   choose();
+  }finally{going=false;removeEventListener('beforeunload',leave)}
+ }
+ function finished(r){
+  const next=[state.by_link?'Invite your people. When they open the app with the name you gave them, everything of theirs is there.':'Give each person a new password under Settings.',
+   'Connect email, calendars and other services again, if the app uses them.',r.automations_paused?'Turn the automations on when the old app no longer runs, so nothing happens twice.':null,r.employees_off?'Turn the digital employees on when you are ready.':null].filter(Boolean);
+  const on=ui.button({label:'Open the app',kind:'primary',onClick:()=>{history.replaceState(null,'','#/');return start()}});
+  body.replaceChildren(ui.banner({tone:'success',title:uiText('{name} is here',r.title||uiText('The app')),text:uiText('Its records, files, history and people came over.')}),
+   ui.el('h4','',uiText('What to do next')),ui.el('ul','first-rules',next.map(text=>ui.el('li','',uiText(text)))),ui.el('div','form-row',[on]));
+  on.focus();
+ }
+ choose();
+}
+function exportCard(){
+ const errors=$('div'),error=ui.formError(errors),b=ui.button({label:'Export this app'});
+ b.onclick=()=>ui.busy(b,async()=>{error.clear();
+  try{const {file}=await api('GET','/app-export'),a=ui.el('a','',[],{href:A+'/app-export?download=1',download:file});a.click();ui.toast(uiText('Making the file. The download starts when it is ready.'))}catch(e){error.set(e.message)}});
+ return ui.card({title:uiText('Move this app'),body:[ui.el('p','',uiText('Get the whole app in one file, to import into a new, empty Basewright. It holds all your records and files, so keep it safe. Passwords and keys are not in it.')),b,errors]});
+}
+// app-file:end
 async function gallery(){
  side.replaceChildren(head(meta.app?.title||'Basewright'),foot());
- if(can('owner'))return firstApp();
+ if(can('owner')){
+  // an import that broke off comes first: until it ends the app can't start another way
+  const state=await api('GET','/app-import').catch(()=>null);
+  return state?.running?importPage(state):firstApp();
+ }
  main.replaceChildren(ui.pageHeader({title:uiText('Not set up yet')}),ui.el('p','field-hint',uiText('An admin needs to build this app first.')));
 }
 // The app can't start: say why, and offer another try.

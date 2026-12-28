@@ -321,7 +321,15 @@ fn check_entry(
     if stale != 0 {
         return Err(Refusal::Invalid);
     }
-    let existing = linked(db, sub)?;
+    let mut existing = linked(db, sub)?;
+    // An account that came with an import has no password and never had a
+    // link. Nobody else can get into it, so it is this person's.
+    if existing.is_none() && db.execute("UPDATE _users SET link_subject=?1, hash='!' WHERE name=?2 AND hash=?3 AND link_subject IS NULL",
+        params![sub, requested, crate::app_file::MOVED])? != 0
+    {
+        audit(db, requested, "link imported account")?;
+        existing = Some(requested.into());
+    }
     if first && existing.is_some() {
         return Err(Refusal::Invalid);
     }
