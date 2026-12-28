@@ -100,7 +100,8 @@ function recordDom() {
       }
       let result;
       for (let n = this; n && !event.stopped; n = n.parent) {
-        if (n['on' + type]) result = n['on' + type](event);
+        // Browsers have no onfocusin and no onfocusout.
+        if (n['on' + type] && !/^focus(in|out)$/.test(type)) result = n['on' + type](event);
         for (const fn of n.events.get(type) || []) fn(event);
       }
       if (type === 'keydown' && this.tagName === 'TEXTAREA' && event.key === 'Enter' &&
