@@ -368,7 +368,13 @@ impl Server {
             }
         } else if req.method == "GET" && out.status == 200
             && (matches!(req.path.as_str(), "/" | "/index.html" | "/connect/callback" | "/manifest.webmanifest" | "/app-icon.png") || asset(&req.path).is_some()) {
-            out.headers.push(("ETag".into(), format!("\"{}\"", crate::auth::hex(&Sha256::digest(&out.body)))));
+            let tag = format!("\"{}\"", crate::auth::hex(&Sha256::digest(&out.body)));
+            // Cloudflare can take the ETag off an HTML page. The service worker reads this one then and sends it back
+            // as If-None-Match, so an unchanged page isn't loaded again at every opening.
+            if matches!(req.path.as_str(), "/" | "/index.html") {
+                out.headers.push(("X-Page-Tag".into(), tag.clone()));
+            }
+            out.headers.push(("ETag".into(), tag));
             revalidate(req, &mut out);
         }
         // threads are reused: nothing after this request is done for its client
