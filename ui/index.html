@@ -5931,7 +5931,7 @@ async function connectorsPage(){
   const paint=c=>{
    if(sendOnly){
     const ready=c.send_status?c.send_status==='ready':c.connected&&!c.reason;
-    chip.replaceChildren(ui.chip({label:ready?'Ready':'Sign in again',tone:ready?'success':c.reconnect_needed?'danger':'neutral',dot:true}));
+    chip.replaceChildren(ui.chip({label:ready?'Ready':c.send_status==='not_set_up'?'Not sending yet':'Sign in again',tone:ready?'success':c.reconnect_needed?'danger':'neutral',dot:true}));
     status.replaceChildren(ui.el('p','field-hint','Last sent '+(c.last_sent?when(c.last_sent):'Never yet')),
      ...(c.reason?[ui.banner({tone:c.reconnect_needed?'danger':'warning',text:say(c.reason)})]:[]));return;
    }

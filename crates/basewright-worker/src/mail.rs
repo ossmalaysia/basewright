@@ -1,17 +1,24 @@
-//! Reading mail on Cloudflare. What to read and how is the core's
-//! (`connectors::graph`, `connectors::manage`), the same as on the native
-//! server. This file supplies the parts that differ here:
+//! Reading and sending mail on Cloudflare. What to read or send and how is the
+//! core's (`connectors::graph`, `connectors::manage`, `connectors::sending`),
+//! the same as on the native server. This file supplies the parts that differ here:
 //! - web calls and waiting: the Worker's own `fetch` and timers;
 //! - private settings: rows of `_connector_private`, secrets encrypted (`seal`);
 //! - attachments: each is stored in R2 as soon as its mail is saved;
 //! - what starts a run: the workspace's one alarm. It reads one page, saves
 //!   the position and sets itself again, so a long first sync is many short steps.
+//!   Emails that are due leave before it.
 //!
 //! Nothing of the workspace is borrowed while a web call is awaited: people
 //! go on working in the app meanwhile.
-use crate::{FileOp, Workspace, FILES_BINDING};
-use basewright_core::connectors::graph::{self as m365, Answer, Client, GErr, Http, Poll, Sink, Store};
+//!
+//! No email is sent twice. The queue saves its claim before the one POST, and
+//! Cloudflare holds an outgoing request back until what was written before it
+//! is stored. An object that stops in between finds the claim when it starts
+//! again, and looks in Sent Items instead of sending.
+use crate::{FileOp, Workspace, FETCH_ROUNDS, FILES_BINDING};
+use basewright_core::connectors::graph::{self as m365, send, Answer, Client, GErr, Http, NoAnswer, Poll, Posted, Sink, Store};
 use basewright_core::connectors::manage::{self, Facts, SignIn, Source, State};
+use basewright_core::connectors::sending::{self, Delivery, Ended, Job, Lookup, Message, SendOutcome, Sender};
 use basewright_core::connectors::service::{self, Host};
 use basewright_core::connectors::{self, Applier, Change, PagePlan, Report};
 use basewright_core::db::Db;
@@ -19,7 +26,7 @@ use basewright_core::remote_access::Refusal;
 use basewright_core::{params, unix_millis, App};
 use futures_util::StreamExt;
 use seal::Key;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -42,27 +49,42 @@ const MAIL_MAX: u64 = 12 * 1024 * 1024;
 const ANSWER_MAX: usize = 18 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
 const NO_KEY: &str = "This app has no key to protect a mail sign-in with. Add a secret named BASEWRIGHT_SECRETS_KEY (32 characters or more) to the Worker, then try again.";
-const NO_SENDING: &str = "Sending email does not work on Cloudflare yet";
+/// Emails sent (or looked for) by one alarm, and for how long; the rest waits for the next.
+const SENDS: usize = 20;
+const SEND_MS: u64 = 60_000;
+/// The attachments of one email in all. Graph takes no request this large; past it the memory is at risk.
+const SEND_MAX: usize = 8 * 1024 * 1024;
+/// How long the queue rests when it could not do what was due.
+const REST_MS: u64 = 30_000;
 
 struct Web;
 
 impl Web {
     async fn send(method: Method, url: &str, headers: &[(&str, &str)], body: Option<String>) -> std::result::Result<Answer, String> {
         // the address may hold a mailbox: it is never part of the words
-        let words = |_: worker::Error| "no connection".to_string();
+        let request = Web::request(method, url, headers, body.as_deref()).map_err(|_| "no connection")?;
+        Web::ask(request).await.map(|p| p.answer)
+    }
+
+    fn request(method: Method, url: &str, headers: &[(&str, &str)], body: Option<&str>) -> Result<Request> {
         let set = Headers::new();
         for (k, v) in headers {
-            set.set(k, v).map_err(words)?;
+            set.set(k, v)?;
         }
         let mut init = RequestInit::new();
-        init.with_method(method).with_headers(set).with_redirect(RequestRedirect::Manual).with_body(body.map(|b| wasm_bindgen::JsValue::from_str(&b)));
-        let request = Request::new_with_init(url, &init).map_err(words)?;
+        init.with_method(method).with_headers(set).with_redirect(RequestRedirect::Manual).with_body(body.map(wasm_bindgen::JsValue::from_str));
+        Request::new_with_init(url, &init)
+    }
+
+    async fn ask(request: Request) -> std::result::Result<Posted, String> {
         let stop = AbortController::default();
         let signal = stop.signal();
         let work = std::pin::pin!(async {
-            let mut answer = Fetch::Request(request).send_with_signal(&signal).await.map_err(words)?;
-            let retry_after = answer.headers().get("Retry-After").ok().flatten().and_then(|v| v.trim().parse().ok()).map(Duration::from_secs);
-            Ok(Answer { status: answer.status_code(), retry_after, body: read(&mut answer).await })
+            let mut answer = Fetch::Request(request).send_with_signal(&signal).await.map_err(|_| "no connection".to_string())?;
+            let header = |name: &str| answer.headers().get(name).ok().flatten();
+            let retry_after = header("Retry-After").and_then(|v| v.trim().parse().ok()).map(Duration::from_secs);
+            let authenticate = header("WWW-Authenticate");
+            Ok(Posted { answer: Answer { status: answer.status_code(), retry_after, body: read(&mut answer).await }, authenticate })
         });
         match futures_util::future::select(work, std::pin::pin!(Delay::from(TIMEOUT))).await {
             futures_util::future::Either::Left((answer, _)) => answer,
@@ -100,6 +122,13 @@ impl Http for Web {
     async fn post_form(&self, url: &str, form: &[(&str, &str)]) -> std::result::Result<Answer, String> {
         let body = form.iter().map(|(k, v)| format!("{}={}", k, basewright_core::path_encode(v))).collect::<Vec<_>>().join("&");
         Web::send(Method::Post, url, &[("Content-Type", "application/x-www-form-urlencoded")], Some(body)).await
+    }
+    async fn post_mail(&self, url: &str, token: &str, content_type: &str, body: &str) -> std::result::Result<Posted, NoAnswer> {
+        let bearer = format!("Bearer {token}");
+        let request = Web::request(Method::Post, url, &[("Authorization", &bearer), ("Content-Type", content_type)], Some(body))
+            .map_err(|_| NoAnswer::Refused("the request could not be made".into()))?;
+        // a Worker is not told whether a broken request had left
+        Web::ask(request).await.map_err(|_| NoAnswer::Unsure)
     }
     async fn sleep(&self, time: Duration) {
         Delay::from(time).await
@@ -221,7 +250,7 @@ impl Pending {
     fn value(&self) -> Value {
         let s = &self.shown;
         json!({"device_code": self.device_code, "next_poll": self.next_poll, "state": s.state, "user_code": s.user_code, "verification_uri": s.verification_uri,
-            "expires_at": s.expires_at, "interval": s.interval, "admin": s.admin, "message": s.message})
+            "expires_at": s.expires_at, "interval": s.interval, "admin": s.admin, "sends": s.sends, "message": s.message})
     }
 
     fn parse(v: &Value) -> Option<Pending> {
@@ -236,7 +265,7 @@ impl Pending {
                 expires_at: v["expires_at"].as_u64()?,
                 interval: v["interval"].as_u64()?,
                 admin: v["admin"] == true,
-                sends: false,
+                sends: v["sends"] == true,
                 message: text("message"),
                 account: None,
                 generation: 0,
@@ -271,6 +300,9 @@ pub struct Mail {
     told: RefCell<Option<(Ask, Told)>>,
     /// The alarm must be set again: a due time changed.
     wake: Cell<bool>,
+    delivery: Delivery,
+    /// The queue rests until then (Unix milliseconds): what was due could not be done.
+    rest: Cell<u64>,
 }
 
 impl Mail {
@@ -287,7 +319,11 @@ impl Mail {
         // the next alarm is a better place to wait than this one
         client.max_wait = Duration::from_secs(10);
         client.tries = 3;
-        Ok(Mail { client, running: RefCell::default(), runs: RefCell::default(), asked: RefCell::default(), told: RefCell::default(), wake: Cell::new(true) })
+        let delivery = Delivery {
+            production: setting("BASEWRIGHT_PRODUCTION").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
+            redirect: setting("BASEWRIGHT_SEND_REDIRECT"),
+        };
+        Ok(Mail { client, delivery, rest: Cell::new(0), running: RefCell::default(), runs: RefCell::default(), asked: RefCell::default(), told: RefCell::default(), wake: Cell::new(true) })
     }
 
     /// The service as the core's routes reach it.
@@ -309,11 +345,16 @@ impl Mail {
 
     /// When mail next needs the alarm: a sync that is due, or a look at whether someone has signed in.
     pub fn next_due(&self, contract: &Value) -> Option<u64> {
-        mail_entities(contract).filter_map(|ent| {
+        let queue = sending::next_due(&self.private().db).map(|at| at.max(self.rest.get()));
+        connected_entities(contract).filter_map(|ent| {
             let poll = self.private().pending(&ent).filter(Pending::waiting).map(|p| p.next_poll);
-            let sync = self.blocked(&ent, self.private().settings(&ent).as_ref()).is_none().then(|| self.private().state(&ent).next_run.unwrap_or(0));
-            poll.into_iter().chain(sync).min()
-        }).min()
+            let due = if manage::send_only(&contract["entities"][&ent]) {
+                self.keeps_sign_in(&ent)
+            } else {
+                self.blocked(&ent, self.private().settings(&ent).as_ref()).is_none()
+            };
+            poll.into_iter().chain(due.then(|| self.private().state(&ent).next_run.unwrap_or(0))).min()
+        }).chain(queue).min()
     }
 
     // ---- questions a request asks
@@ -333,7 +374,7 @@ impl Mail {
         let raw = self.private().settings(ent);
         match ask.action.as_str() {
             "settings" => self.update(ent, &ask.edef, raw, &ask.body).await,
-            "connect" => self.connect(ent, raw, ask.body["admin"] == true).await,
+            "connect" => self.connect(ent, raw, ask.body["admin"] == true, sends(&ask.edef)).await,
             "check" => Ok(manage::check(&self.client, ent, &manage::secrets(raw.as_ref(), self.private().token(ent).as_ref())).await),
             _ => {
                 let mut raw = raw.unwrap_or_else(|| json!({}));
@@ -344,7 +385,9 @@ impl Mail {
     }
 
     async fn update(&self, ent: &str, edef: &Value, previous: Option<Value>, body: &Value) -> Told {
-        let mut raw = manage::merge_settings(previous.as_ref(), body)?;
+        let mut raw = Value::Object(manage::merge_settings(previous.as_ref(), body)?);
+        self.private().at_test_urls(&mut raw);
+        let Value::Object(mut raw) = raw else { unreachable!() };
         if let Some(list) = body["mailboxes"].as_array() {
             let sign_in = self.private().token(ent);
             manage::choose_mailboxes(&self.client, ent, edef, &mut raw, list).await?;
@@ -368,17 +411,17 @@ impl Mail {
     }
 
     /// Starts a sign-in, or gives the one still waiting.
-    async fn connect(&self, ent: &str, raw: Option<Value>, admin: bool) -> Told {
+    async fn connect(&self, ent: &str, raw: Option<Value>, admin: bool, sends: bool) -> Told {
         if self.private().key.is_none() {
             return Err((409, "no_secrets_key", NO_KEY.into()));
         }
         let mut raw = raw.unwrap_or_else(|| json!({}));
         self.private().at_test_urls(&mut raw);
         let target = m365::target_of(&raw).map_err(|e| (409, "no_client_id", e))?;
-        if let Some(p) = self.private().pending(ent).filter(|p| p.waiting() && p.shown.expires_at > unix_millis() && p.shown.admin == admin) {
+        if let Some(p) = self.private().pending(ent).filter(|p| p.waiting() && p.shown.expires_at > unix_millis() && p.shown.admin == admin && p.shown.sends == sends) {
             return Ok(p.shown.view());
         }
-        let code = m365::device_start(&Web, &target, &manage::scopes(admin, false)).await.map_err(|e| (502, "signin_failed", e))?;
+        let code = m365::device_start(&Web, &target, &manage::scopes(admin, sends)).await.map_err(|e| (502, "signin_failed", e))?;
         let now = unix_millis();
         let pending = Pending {
             device_code: code.device_code,
@@ -390,7 +433,7 @@ impl Mail {
                 expires_at: now + code.expires_in * 1000,
                 interval: code.interval,
                 admin,
-                sends: false,
+                sends,
                 message: None,
                 account: None,
                 generation: 0,
@@ -403,15 +446,21 @@ impl Mail {
 
     // ---- the alarm
 
-    /// One step: the sign-ins to look at, then one page of the mail that has waited longest.
+    /// One step: the sign-ins to look at, the emails to send, then one page of the mail that has waited longest.
     pub async fn tick(&self, workspace: &Workspace) {
         let Some(contract) = workspace.server.borrow().as_ref().map(|s| s.app.contract.clone()) else { return };
         let now = unix_millis();
+        for ent in connected_entities(&contract) {
+            if let Some(p) = self.private().pending(&ent).filter(|p| p.waiting() && p.next_poll <= now) {
+                self.look(&ent, &contract, p).await;
+            }
+        }
+        if let Err(e) = self.send_due(workspace, &contract).await {
+            console_error!("basewright: sending email: {}", e);
+            self.rest.set(unix_millis() + REST_MS);
+        }
         let mut due = vec![];
         for ent in mail_entities(&contract) {
-            if let Some(p) = self.private().pending(&ent).filter(|p| p.waiting() && p.next_poll <= now) {
-                self.look(&ent, p).await;
-            }
             let raw = self.private().settings(&ent);
             if self.blocked(&ent, raw.as_ref()).is_some() {
                 self.runs.borrow_mut().remove(&ent);
@@ -432,7 +481,7 @@ impl Mail {
     }
 
     /// Looks once whether the person has signed in.
-    async fn look(&self, ent: &str, mut p: Pending) {
+    async fn look(&self, ent: &str, contract: &Value, mut p: Pending) {
         let mut raw = self.private().settings(ent).unwrap_or_else(|| json!({}));
         self.private().at_test_urls(&mut raw);
         let poll = match m365::target_of(&raw) {
@@ -446,7 +495,7 @@ impl Mail {
                     if self.changed(ent, &p) { return }
                     let account = json!({"name": name, "address": address});
                     let saved = manage::sign_in_record(self.private().token(ent).as_ref(), refresh_token, scopes, &account, tid.as_deref());
-                    if let Err(e) = self.signed_in(ent, &saved) {
+                    if let Err(e) = self.signed_in(ent, contract, &saved) {
                         self.end(ent, p, format!("Signed in, but it could not be saved: {}.", e.2));
                     }
                     return;
@@ -480,7 +529,7 @@ impl Mail {
         }
     }
 
-    fn signed_in(&self, ent: &str, saved: &Value) -> std::result::Result<(), Refusal> {
+    fn signed_in(&self, ent: &str, contract: &Value, saved: &Value) -> std::result::Result<(), Refusal> {
         let failed = |e: String| (500, "state_unwritable", e);
         self.client.save_sign_in(ent, saved).map_err(failed)?;
         // from now on this entity reads with the sign-in
@@ -489,15 +538,156 @@ impl Mail {
         self.private().save_settings(ent, raw)?;
         let mut st = self.private().state(ent);
         st.reconnect_needed = false;
+        if manage::send_only(&contract["entities"][ent]) {
+            st.last_error = None;
+            st.resend_pending = true;
+        }
         self.private().save_state(ent, &st)?;
         self.run_soon(ent)?;
         self.private().forget(ent, "pending").map_err(failed)
     }
 
+    // ---- sending
+
+    /// Is there a sign-in to look after between emails?
+    fn keeps_sign_in(&self, ent: &str) -> bool {
+        self.private().settings(ent).is_some_and(|raw| m365::auth_mode(&raw) == "signin") && self.private().token(ent).is_some()
+    }
+
+    /// Runs one step of the core with the app, as the host it may ask, then
+    /// stores the files it made.
+    async fn with_app<T>(&self, workspace: &Workspace, step: impl FnOnce(&App) -> std::result::Result<T, basewright_core::ApiErr>) -> std::result::Result<T, String> {
+        let (done, ops) = {
+            let server = workspace.server.borrow();
+            let server = server.as_ref().ok_or("the workspace is not open")?;
+            basewright_core::set_clock(&server.app.contract);
+            service::set_host(server.connectors.clone());
+            let done = step(&server.app);
+            service::set_host(None);
+            // taken before anything is awaited, as in `Keep::take`
+            (done, std::mem::take(&mut *workspace.file_ops.borrow_mut()))
+        };
+        if let (false, Ok(bucket)) = (ops.is_empty(), workspace.env.bucket(FILES_BINDING)) {
+            if let Some(e) = workspace.apply_file_ops(&bucket, ops).await {
+                console_error!("basewright: a file made after sending an email was not stored: {}", e);
+            }
+        }
+        done.map_err(|e| e.2)
+    }
+
+    /// Looks at the sign-ins that are due, then sends what is waiting.
+    async fn send_due(&self, workspace: &Workspace, contract: &Value) -> std::result::Result<(), String> {
+        for ent in connected_entities(contract).filter(|ent| manage::send_only(&contract["entities"][ent]) && self.keeps_sign_in(ent)) {
+            if self.private().state(&ent).next_run.unwrap_or(0) <= unix_millis() {
+                self.check_sign_in(workspace, &ent, false).await?;
+            }
+            let mut st = self.private().state(&ent);
+            let raw = self.private().settings(&ent);
+            if !st.resend_pending || st.reconnect_needed || self.client.send_settings(&ent).is_err() {
+                continue;
+            }
+            let token = self.private().token(&ent);
+            // tried again on the next alarm, and not in the way of the queue
+            if let Err(e) = self.with_app(workspace, |app| manage::resend(app, &ent, raw.as_ref(), token.as_ref(), &[], unix_millis() as i64)).await {
+                console_error!("basewright: sending again: {}", e);
+                continue;
+            }
+            st.resend_pending = false;
+            self.private().save_state(&ent, &st).map_err(|e| e.2)?;
+        }
+        let due = || sending::next_due(&self.private().db).is_some_and(|at| at <= unix_millis());
+        if self.rest.get() > unix_millis() || !due() {
+            return Ok(());
+        }
+        let start = unix_millis();
+        for _ in 0..SENDS {
+            let job = self.with_app(workspace, |app| sending::take(app, &self.delivery, unix_millis() as i64, |ent| self.send_facts(contract, ent))).await;
+            // files that the record's move after a send needs: there for its next try
+            let wanted = std::mem::take(&mut workspace.fetched.borrow_mut().wanted);
+            workspace.fetch_into_memory(wanted).await;
+            match job? {
+                None => {
+                    // nothing could be done, yet something is due: never in a circle
+                    if due() { self.rest.set(unix_millis() + REST_MS); }
+                    return Ok(());
+                }
+                Some(Job::Look { claim, mailbox, tag, since }) => {
+                    let found = self.client.find_sent(claim.entity(), &mailbox, &tag, &since).await;
+                    self.with_app(workspace, |app| sending::looked(app, claim, found, unix_millis() as i64)).await?;
+                }
+                Some(Job::Send(claim)) => {
+                    let ended = self.send(workspace, &claim).await?;
+                    if let Some(ent) = self.with_app(workspace, |app| sending::settle(app, claim, ended, unix_millis() as i64)).await? {
+                        if manage::send_only(&contract["entities"][&ent]) && self.keeps_sign_in(&ent) {
+                            self.check_sign_in(workspace, &ent, true).await?;
+                        }
+                    }
+                }
+            }
+            if unix_millis() > start + SEND_MS { break; }
+        }
+        Ok(())
+    }
+
+    async fn send(&self, workspace: &Workspace, claim: &sending::Claim) -> std::result::Result<Ended, String> {
+        let mut round = 0;
+        let ready = loop {
+            let ready = self.with_app(workspace, |app| sending::prepare(app, claim, &self.delivery, unix_millis() as i64)).await?;
+            let _ = basewright_core::files::take_fetch_refused();
+            let wanted = std::mem::take(&mut workspace.fetched.borrow_mut().wanted);
+            round += 1;
+            if wanted.is_empty() || round > FETCH_ROUNDS { break ready; }
+            // an attachment: fetch it and build the email again
+            workspace.fetch_into_memory(wanted).await;
+        };
+        // the email holds its own copies
+        *workspace.fetched.borrow_mut() = Default::default();
+        let ready = match ready {
+            Ok(ready) => ready,
+            Err(ended) => return Ok(ended),
+        };
+        let outcome = if ready.message.attachments.iter().map(|a| a.bytes.len()).sum::<usize>() > SEND_MAX {
+            send::refused(format!("The attachments are larger than {} MB together", SEND_MAX / 1024 / 1024))
+        } else {
+            self.client.send_mail(claim.entity(), &ready.message, ready.employee_thread_required).await
+        };
+        Ok(Ended::of(&ready, outcome))
+    }
+
+    fn send_facts(&self, contract: &Value, ent: &str) -> sending::Settings {
+        let raw = self.private().settings(ent);
+        let signin_managed = manage::send_only(&contract["entities"][ent]) && self.keeps_sign_in(ent);
+        sending::Settings {
+            send_from: manage::send_from(raw.as_ref()),
+            secrets: manage::secrets(raw.as_ref(), self.private().token(ent).as_ref()),
+            signin_managed,
+            reconnect_needed: signin_managed && self.private().state(ent).reconnect_needed,
+        }
+    }
+
+    /// Asks Microsoft whether the sign-in of an entity that only sends still works.
+    async fn check_sign_in(&self, workspace: &Workspace, ent: &str, refused_send: bool) -> std::result::Result<(), String> {
+        let Some(token) = self.private().token(ent) else { return Ok(()) };
+        let answer = self.client.check_sign_in(ent, &token).await;
+        let now = self.private().token(ent);
+        // disconnected, or signed in again, while Microsoft was asked
+        if !self.keeps_sign_in(ent) || manage::sign_in_id(Some(&token)) != manage::sign_in_id(now.as_ref()) {
+            return Ok(());
+        }
+        let mut st = self.private().state(ent);
+        let secrets = manage::secrets(self.private().settings(ent).as_ref(), now.as_ref());
+        st.next_run = Some(unix_millis() + manage::send_check_minutes(&answer) * 60_000);
+        self.with_app(workspace, |app| {
+            let change = manage::note_send_check(&mut st, &app.contract, ent, now.as_ref(), &secrets, &answer, refused_send);
+            self.private().save_state(ent, &st).map_err(|e| (e.0, e.1, e.2, None))?;
+            change.tell(app, ent)
+        }).await
+    }
+
     fn tell_blocked(&self, ent: &str, raw: Option<&Value>, contract: &Value) {
         let mut st = self.private().state(ent);
         let token = self.private().token(ent);
-        let source = Source { entity: ent, raw, token: token.as_ref(), contract, sends: false };
+        let source = Source { entity: ent, raw, token: token.as_ref(), contract, sends: !manage::send_from(raw).is_empty() };
         let Some((since, (kind, title, body))) = source.blocked_alert(&mut st, unix_millis()) else { return };
         if self.private().save_state(ent, &st).is_ok() {
             manage::notify(&self.private().db, ent, kind, &basewright_core::iso(since), &title, &body);
@@ -522,7 +712,7 @@ impl Mail {
         let raw = self.private().settings(ent);
         let mut st = self.private().state(ent);
         let db = &self.private().db;
-        let source = Source { entity: ent, raw: raw.as_ref(), token: token.as_ref(), contract, sends: false };
+        let source = Source { entity: ent, raw: raw.as_ref(), token: token.as_ref(), contract, sends: !manage::send_from(raw.as_ref()).is_empty() };
         let failed_now = manage::failed(Some(db), ent).1;
         let alerts = source.record_run(&mut st, started, &report, read.as_ref().map(|_| ()).map_err(String::as_str), failed_now);
         // a long run is not followed at once by the next
@@ -560,8 +750,8 @@ impl Mail {
         let store = self.private();
         let raw = store.settings(ent);
         let ours = connector == m365::NAME;
-        let blocked = if connectors::source_of(&contract["entities"][ent]).is_none() {
-            Some(NO_SENDING.into())
+        let blocked = if ours && manage::send_only(&contract["entities"][ent]) {
+            self.delivery.ready().err().or_else(|| manage::send_blocked(&store.state(ent), self.client.send_settings(ent).map(|_| ())))
         } else if !ours {
             Some(format!("this build does not sync `{}`", connector))
         } else {
@@ -575,6 +765,15 @@ impl Mail {
 /// The entities whose mail is read.
 fn mail_entities(contract: &Value) -> impl Iterator<Item = String> {
     service::entities(contract).into_iter().filter(|(_, connector)| connector == m365::NAME).map(|(ent, _)| ent)
+}
+
+/// The entities with a Microsoft 365 connection: read, sent from, or both.
+fn connected_entities(contract: &Value) -> impl Iterator<Item = String> {
+    service::configured(contract).into_iter().filter(|(_, connector)| connector == m365::NAME).map(|(ent, _)| ent)
+}
+
+fn sends(edef: &Value) -> bool {
+    sending::connector_of(edef) == Some(m365::NAME)
 }
 
 /// Saves each mail as soon as it is read, its attachments too, so only one is in memory.
@@ -628,7 +827,41 @@ impl Desk {
     }
 }
 
+/// What the core asks before an email leaves. The email itself is sent by the
+/// alarm (`Mail::send`): only there can it be waited for.
+impl Sender for Desk {
+    fn connector(&self) -> &'static str {
+        m365::NAME
+    }
+    fn signin_error(&self) -> Option<&'static str> {
+        Some(send::RECONNECT)
+    }
+    fn refuses_all(&self, error: &str) -> bool {
+        send::refuses_all(error)
+    }
+    fn ready(&self, entity: &str, _: &Map<String, Value>) -> std::result::Result<(), String> {
+        self.0.client.send_settings(entity).map(|_| ())
+    }
+    fn employee_send_as(&self, entity: &str, _: &Map<String, Value>, mailbox: &str) -> std::result::Result<(), String> {
+        self.0.client.employee_send_as(entity, mailbox)
+    }
+    fn send(&self, _: &str, _: &Map<String, Value>, _: &Message) -> SendOutcome {
+        send::refused("Email is sent by the alarm here".into())
+    }
+    fn lookup(&self, _: &str, _: &Map<String, Value>, _: &str, _: &str, _: &str) -> Lookup {
+        Lookup::NotFound { complete: false }
+    }
+}
+
 impl Host for Desk {
+    fn sender(&self) -> Option<&(dyn Sender + 'static)> {
+        Some(self)
+    }
+
+    fn send_from(&self, entity: &str) -> Vec<String> {
+        manage::send_from(self.0.private().settings(entity).as_ref())
+    }
+
     fn jobs_status(&self, _app: &App) -> Value {
         Value::Null
     }
@@ -649,13 +882,8 @@ impl Host for Desk {
         if action == "mailboxes" && body["configured"] == true {
             return Ok(if connector_of(ent) == m365::NAME { manage::configured_mailboxes(store.settings(ent).as_ref(), store.token(ent).is_some()) } else { json!({"choices": []}) });
         }
-        if action != "reread" {
-            if connector_of(ent) != m365::NAME {
-                return Err((409, "not_synced", format!("this build does not sync `{}`", connector_of(ent))));
-            }
-            if connectors::source_of(&contract["entities"][ent]).is_none() && !matches!(action, "connect_state" | "disconnect") {
-                return Err((409, "unavailable", format!("{}.", NO_SENDING)));
-            }
+        if action != "reread" && connector_of(ent) != m365::NAME {
+            return Err((409, "not_synced", format!("this build does not sync `{}`", connector_of(ent))));
         }
         match action {
             "settings" => {

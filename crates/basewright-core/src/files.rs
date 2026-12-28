@@ -249,6 +249,19 @@ pub fn download(app: &App, actor: &Actor, id: &str) -> Result<(FileRow, Option<V
     Ok((f, bytes))
 }
 
+/// The same, for a file the core itself uses (an email's attachment): on a host
+/// that cannot read while it answers, the first time asks for it to be fetched.
+pub(crate) fn read(app: &App, actor: &Actor, id: &str) -> Result<(FileRow, Vec<u8>), ApiErr> {
+    if let (f, Some(bytes)) = download(app, actor, id)? { return Ok((f, bytes)); }
+    let f = readable(app, actor, id)?;
+    let store = app.files.as_ref().ok_or_else(not_configured)?;
+    match store.read(id) {
+        Ok(bytes) => Ok((f, bytes)),
+        Err(_) if store.fetching(id) => Err(fetch_needed(&format!("file {}", f.name))),
+        Err(e) => Err((500, "file_store_error", format!("could not read the file: {}", e), None)),
+    }
+}
+
 /// The description of a file, if this caller may read it (what `download`
 /// checks, without reading the bytes). Anything they may not read is "not
 /// found", the same as a file that does not exist.

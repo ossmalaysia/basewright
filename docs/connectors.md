@@ -415,8 +415,8 @@ Write contract test cases for each rule and run them with `basewright test` (gui
 - A sign-in stops on a password change or reset, 90 days unused, or a revocation: sign in again.
   A tenant that blocks device sign-in must use an app registration.
 - Sync runs in `basewright serve` on one native server with SQLite, and in the Cloudflare Worker
-  build, which has [limits of its own](deploy-cloudflare-worker.md#reading-mail) and does not send
-  yet. A PostgreSQL deployment shared by several servers does not sync; the contract still validates
+  build, which has limits of its own for [reading](deploy-cloudflare-worker.md#reading-mail) and
+  [sending](deploy-cloudflare-worker.md#sending-email). A PostgreSQL deployment shared by several servers does not sync; the contract still validates
   there, and the status says why.
 - On a first sync with a start date, Microsoft returns at most 5,000 mails per folder. For a
   mailbox with more history, set the start date later, or load the older mail with `ingest`.
@@ -588,7 +588,7 @@ subject, recipients, text, HTML and attachment details. Check `problems` for any
 that prevents building the email. Review uses the intended recipients on a test server.
 The record stays in its current stage and no attempt is queued.
 
-A server started without `--production` sends only to `BASEWRIGHT_SEND_REDIRECT`. A redirected
+A server started without `--production` (on a Cloudflare Worker: without `BASEWRIGHT_PRODUCTION = "1"`) sends only to `BASEWRIGHT_SEND_REDIRECT`. A redirected
 message starts with `[TEST] ` in its subject and lists the original recipients at the top of
 the body. It keeps the reply quote and omits the original message's threading headers. Without
 a redirect the worker fails the send.

@@ -1036,7 +1036,7 @@ fn ui_send_only_signin_outage_has_one_danger_banner_for_all_readers() {
     let send_only = page.split_once("if(sendOnly){").unwrap().1.split_once("const ready=c.syncs").unwrap().0;
     assert_eq!(send_only.matches("ui.banner(").count(), 1);
     assert!(send_only.contains("ui.banner({tone:c.reconnect_needed?'danger':'warning',text:say(c.reason)})"));
-    assert!(send_only.contains("label:ready?'Ready':'Sign in again'") && send_only.contains("c.last_sent"));
+    assert!(send_only.contains("label:ready?'Ready':c.send_status==='not_set_up'?'Not sending yet':'Sign in again'") && send_only.contains("c.last_sent"));
     assert!(page.find("paint(c0)").unwrap() < page.find("if(!can('owner'))").unwrap());
     assert!(page.contains("if(c0.reconnect_needed&&!sendOnly)"));
 }

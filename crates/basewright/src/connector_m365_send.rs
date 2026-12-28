@@ -2,7 +2,7 @@
 //! connections, which only this server has.
 use super::{mail, MailPuller};
 use basewright_core::connectors::graph::block_on;
-use basewright_core::connectors::graph::send::{admin_choice, attachment_error, refused, sender_choice_error, token_failure, APP_REFUSED};
+use basewright_core::connectors::graph::send::{self, admin_choice, attachment_error, refused, sender_choice_error, token_failure};
 use basewright_core::connectors::sending::{Lookup, Message, SendAuthority, SendOutcome, Sender};
 use basewright_core::App;
 use serde_json::{Map, Value};
@@ -29,7 +29,7 @@ impl MailPuller {
 impl Sender for MailPuller {
     fn connector(&self) -> &'static str { mail::NAME }
     fn signin_error(&self) -> Option<&'static str> { Some(RECONNECT) }
-    fn refuses_all(&self, error: &str) -> bool { error == RECONNECT || error.starts_with(APP_REFUSED) }
+    fn refuses_all(&self, error: &str) -> bool { send::refuses_all(error) }
 
     fn ready(&self, entity: &str, _: &Map<String, Value>) -> Result<(), String> {
         self.send_settings(entity).map(|_| ())

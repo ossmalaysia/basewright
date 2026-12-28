@@ -6,15 +6,16 @@ mod quote;
 mod queue;
 
 pub(crate) use contract::check;
-pub use message::{Attachment, Delivery, Message, Recipients, Reply, SendAuthority};
+pub use message::{Attachment, Delivery, NOT_SET_UP, Message, Recipients, Reply, SendAuthority};
 pub(crate) use queue::{enqueue, enters_send_state, is_on, list, migrate, stalled_record, DDL};
-pub use queue::{connection_down, connection_up, last_sent, personal_connection_notice, resend_personal, resend_refused, tick, waiting, Settings, Waiting};
+pub use queue::{connection_down, connection_up, last_sent, looked, next_due, personal_connection_notice, prepare, resend_personal, resend_refused, settle, take, take_queued, tick, waiting,
+    Claim, Ended, Job, Ready, Settings, Waiting};
 
 use super::{Fact, FactType};
 use crate::auth::Actor;
 use crate::App;
 use serde_json::{Map, Value};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 // The header is stored on existing outgoing messages.
@@ -108,8 +109,28 @@ pub fn register_sender(sender: &'static dyn Sender) {
     }
 }
 
-fn sender(connector: &str) -> Option<&'static dyn Sender> {
-    SENDERS.read().unwrap_or_else(|e| e.into_inner()).iter().copied().find(|s| s.connector() == connector)
+/// A sender registered for the whole program, or the one of this turn's host
+/// (a Worker may hold several workspaces, each with its own).
+enum Found {
+    Registered(&'static dyn Sender),
+    Host(Arc<dyn super::service::Host>),
+}
+
+impl std::ops::Deref for Found {
+    type Target = dyn Sender;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Found::Registered(sender) => *sender,
+            Found::Host(host) => host.sender().expect("checked when found"),
+        }
+    }
+}
+
+fn sender(connector: &str) -> Option<Found> {
+    let registered = SENDERS.read().unwrap_or_else(|e| e.into_inner()).iter().copied().find(|s| s.connector() == connector);
+    registered.map(Found::Registered).or_else(|| {
+        super::service::host().filter(|host| host.sender().is_some_and(|s| s.connector() == connector)).map(Found::Host)
+    })
 }
 
 pub fn connector_of(edef: &Value) -> Option<&str> {

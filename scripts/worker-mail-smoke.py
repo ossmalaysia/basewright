@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""End-to-end test of reading mail on the Cloudflare Worker build, against a
+"""End-to-end test of reading and sending mail on the Cloudflare Worker build, against a
 stand-in for Microsoft that this script runs itself. Nothing leaves this machine.
 Usage: python3 scripts/worker-mail-smoke.py http://127.0.0.1:8787 <SETUP-CODE> <PORT> [STATE-DIR]
 The workspace must be new, with BASEWRIGHT_SECRETS_KEY set, and
-BASEWRIGHT_TEST_LOGIN_URL and BASEWRIGHT_TEST_GRAPH_URL at http://127.0.0.1:<PORT>.
+BASEWRIGHT_TEST_LOGIN_URL and BASEWRIGHT_TEST_GRAPH_URL at http://127.0.0.1:<PORT>,
+and BASEWRIGHT_PRODUCTION=1. MAIL_SENDS=off in this script's environment: the
+Worker has no BASEWRIGHT_PRODUCTION, and the only test is that nothing is sent.
 STATE-DIR (wrangler's --persist-to): also check that no secret is stored in the clear."""
-import base64, json, pathlib, sys, time, urllib.parse
+import base64, json, os, pathlib, sys, time, urllib.parse
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -36,6 +38,10 @@ class Microsoft:
     delta = {}                   # answers to a saved link
     messages = {}
     seen = []
+    can_send = True              # the sign-in allows sending
+    sent = []                    # what it took: (address, content type, body)
+    answers = []                 # how it answers the next sends; then 202
+    sent_items = []
 
 def message(n, **more):
     m = {"id": f"m{n}", "subject": f"Mail {n}", "from": {"emailAddress": {"name": "Ann", "address": "ann@example.org"}},
@@ -64,7 +70,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
     def do_POST(self):
-        form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode()))
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        if self.path.endswith("/sendMail"):
+            return self.send_mail(urllib.parse.unquote(self.path), body)
+        form = dict(urllib.parse.parse_qsl(body))
         M.seen.append(("POST", self.path, form))
         if self.path.endswith("/devicecode"):
             return self.out(200, {"device_code": "device-1", "user_code": "ABCD-1234", "verification_uri": "https://microsoft.com/devicelogin", "expires_in": 900, "interval": 1})
@@ -78,7 +87,20 @@ class Handler(BaseHTTPRequestHandler):
         elif not M.signed_in:
             return self.out(400, {"error": "authorization_pending"})
         M.refresh = "refresh-" + str(int(M.refresh.split("-")[1]) + 1)
-        return self.out(200, {**token, "refresh_token": M.refresh, "scope": "Mail.Read.Shared User.Read GroupMember.Read.All Group-Conversation.Read.All openid profile offline_access"})
+        return self.out(200, {**token, "refresh_token": M.refresh, "scope": ("Mail.Send.Shared " if M.can_send else "") + "Mail.Read.Shared User.Read GroupMember.Read.All Group-Conversation.Read.All openid profile offline_access"})
+    def send_mail(self, path, body):
+        assert self.headers["Authorization"] == "Bearer access"
+        M.sent.append((path.split("/")[2], self.headers["Content-Type"], body))
+        answer = M.answers.pop(0) if M.answers else 202
+        if answer in (202, "drop"):  # taken; "drop": the answer is lost
+            tag = json.loads(body)["message"]["internetMessageHeaders"][0]["value"] if body.startswith("{") else \
+                base64.b64decode(body).decode().split("X-Keelson-Send: ")[1].split("\r\n")[0]
+            M.sent_items.append({"id": f"s{len(M.sent)}", "sentDateTime": "2026-12-28T00:00:00Z", "internetMessageId": f"<s{len(M.sent)}@example.com>",
+                                 "internetMessageHeaders": [{"name": "X-Keelson-Send", "value": tag}]})
+        if answer == "drop":
+            self.close_connection = True
+            return self.connection.close()
+        self.out(answer, b"" if answer == 202 else {"error": {"code": "ErrorAccessDenied", "message": "Access is denied"}}, [("Retry-After", "1")] if answer == 429 else [])
     def do_GET(self):
         path, _, query = self.path.partition("?")
         path = urllib.parse.unquote(path)
@@ -116,6 +138,8 @@ class Handler(BaseHTTPRequestHandler):
             at = int(q.get("skip", 0)); ids = [f"m{n}" for n in range(23)]
             more = {"@odata.nextLink": link(f"skip={at + size}")} if at + size < len(ids) else {"@odata.deltaLink": link("delta=1")}
             return self.out(200, {"value": [{"id": i} for i in ids[at:at + size]], **more})
+        if parts[:2] == ["mailFolders", "SentItems"] and "filter" in query:
+            return self.out(200, {"value": M.sent_items})
         if parts[0] == "mailFolders":
             return self.out(200, {"value": [{"id": "m0"}]} if len(parts) == 3 else {"id": "fold-" + parts[1]})
         if parts[1] in M.broken: return self.out(500, {"error": {"code": "ErrorInternalServerError"}})
@@ -179,7 +203,38 @@ entities:
       file_names: { type: text, from: attachment_names }
       mailbox: { type: email, from: mailbox }
       removed: { type: bool, from: removed }
+      message_id: { type: text, from: internet_message_id }
       seen: { type: text }
+  OutgoingMail:
+    send:
+      connector: microsoft365.mail
+      on: send
+      results: { sent: Sent, failed: Failed, unknown: Unknown }
+      recipients: { entity: Recipient, address: email, kind: kind }
+    fields:
+      stage: { type: enum, default: Draft, values: [Draft, Sending, Sent, Failed, Unknown] }
+      mailbox: { type: email, to: from }
+      subject: { type: text, to: subject }
+      body: { type: text, to: text }
+      files: { type: file, multiple: true, to: attachments }
+      original: { type: ref, entity: Mail, to: reply_to }
+      error: { type: text, from: error }
+    lifecycle:
+      field: stage
+      initial: Draft
+      lock_states: [Sending, Unknown]
+      transitions:
+        - { name: send, from: [Draft, Failed], to: Sending }
+        - { name: sent, from: [Sending], to: Sent, roles: [connector] }
+        - { name: failed, from: [Sending], to: Failed, roles: [connector] }
+        - { name: unknown, from: [Sending], to: Unknown, roles: [connector] }
+        - { name: found, from: [Unknown], to: Sent, roles: [connector] }
+        - { name: not_found, from: [Unknown], to: Failed, roles: [connector] }
+  Recipient:
+    fields:
+      mail: { type: ref, entity: OutgoingMail, required: true, part_of: true }
+      email: { type: email }
+      kind: { type: enum, values: [TO, CC] }
 automations:
   mark:
     run_as: system
@@ -192,6 +247,26 @@ cookie = r.headers["Set-Cookie"].split(";")[0]
 c, r = http("POST", "/workspace", {"template": "empty"}); assert c == 201, r
 c, r = http("POST", "/changes", {"contract": CONTRACT, "summary": "Mail"}); check("a contract that reads mail is accepted", c == 201, r)
 c, r = http("POST", f"/changes/{r['id']}/approve", {}); assert c == 200, r
+
+TO = "customer@example.net"
+APP = {"auth": "app", "tenant_id": "tenant-1", "client_id": "client-1", "client_secret": SECRET}
+def outgoing(subject, **more):
+    c, r = http("POST", "/records/OutgoingMail", {"mailbox": SHARED, "subject": subject, "body": "Hello", **more}); assert c == 201, r
+    c, x = http("POST", "/records/Recipient", {"mail": r["id"], "kind": "TO", "email": TO}); assert c == 201, x
+    c, x = http("PATCH", "/records/OutgoingMail/" + r["id"], {"stage": "Sending"}); assert c == 200, x
+    return r["id"]
+def ends(name, id, stage):
+    return wait(name, lambda: (r := http("GET", "/records/OutgoingMail/" + id)[1])["stage"] == stage and r)
+def attempts(id): return [x for x in http("GET", "/connectors/OutgoingMail/sends")[1]["items"] if x["record"] == id]
+
+if os.environ.get("MAIL_SENDS") == "off":
+    c, r = http("PUT", "/connectors/OutgoingMail/settings", {**APP, "mailboxes": [{"address": SHARED, "known_only": False}], "send_from": [SHARED]}); assert c == 200, r
+    s = status("OutgoingMail"); check("the screen says it does not send yet", s["send_status"] == "not_set_up" and "not set up to send" in s["reason"], s)
+    r = ends("an email from an app that is not in use yet fails", outgoing("Not yet"), "Failed")
+    check("it says why, and nothing left", "not set up to send" in r["error"] and not M.sent, r)
+    print(f"\nall {passed} checks passed against {BASE}")
+    sys.exit()
+
 s = status(); check("it can be set up here", s["syncs"] and s["reason"] == "not set up yet: sign in with Microsoft", s)
 check("background jobs stay off", http("GET", "/meta")[1]["background_jobs"] is False)
 for path in ("connect", "check", "sync"):
@@ -254,6 +329,52 @@ check("no secret is ever shown", SECRET not in json.dumps(http("GET", "/connecto
 if STATE:
     stored = [p.read_bytes() for p in STATE.rglob("*") if p.is_file()]
     check("no secret is stored in the clear", any(b"_connector_private" in b for b in stored) and not any(x in b for b in stored for x in (SECRET.encode(), b"refresh-", b"device-1")))
+
+# ---- sending, with a person's own sign-in
+
+M.signed_in = False
+c, r = http("POST", "/connectors/OutgoingMail/connect", {}); check("a sign-in to send", c == 200 and r["state"] == "waiting", r)
+M.signed_in = True
+wait("signed in to send", lambda: http("GET", "/connectors/OutgoingMail/connect")[1]["state"] == "connected")
+no = outgoing("Not chosen"); r = ends("an address that was not chosen is refused", no, "Failed")
+check("nothing left", not M.sent, M.sent)
+c, r = http("PUT", "/connectors/OutgoingMail/settings", {"mailboxes": [box(SHARED)], "send_from": [SHARED]}); check("addresses to send from", c == 200 and r["settings"]["send_from"] == [SHARED], r)
+s = status("OutgoingMail"); check("ready to send", s["reason"] is None and s["send_status"] == "ready", s)
+
+one = outgoing("First"); ends("an email is sent", one, "Sent")
+box_, kind, body = M.sent[0]; m = json.loads(body)["message"]
+check("once, from the shared mailbox, to the customer", len(M.sent) == 1 and box_ == SHARED and m["toRecipients"] == [{"emailAddress": {"address": TO}}] and m["subject"] == "First", M.sent)
+c, r = http("GET", "/records/Mail?limit=100"); source = next(x for x in r["items"] if x["subject"] == "Mail 3")
+M.sent.clear(); two = outgoing("Answer", original=source["id"]); ends("an answer is sent", two, "Sent")
+mime = base64.b64decode(M.sent[0][2]).decode()
+check("in its thread", M.sent[0][1] == "text/plain" and "In-Reply-To: <3@example.org>" in mime and "Subject: RE: Mail 3" in mime, mime[:600])
+
+c = HTTPConnection(host, timeout=60); c.request("POST", "/api/v1/files", PDF, {"X-Filename": "price.pdf", "Content-Type": "application/pdf", "Cookie": cookie})
+r = c.getresponse(); up = json.loads(r.read()); assert r.status == 201, up
+M.sent.clear(); ends("an email with a file is sent", outgoing("With a file", files=[up["id"]]), "Sent")
+a = json.loads(M.sent[0][2])["message"]["attachments"]; check("the file is whole", a[0]["name"] == "price.pdf" and base64.b64decode(a[0]["contentBytes"]) == PDF, a[0]["name"])
+M.sent.clear(); M.answers = ["drop"]; lost = outgoing("Answer lost"); ends("an email whose answer was lost is found in Sent Items", lost, "Sent")
+check("and was sent once", len(M.sent) == 1 and len(attempts(lost)) == 1, attempts(lost))
+M.sent.clear(); M.answers = [503]; busy = outgoing("Busy")
+wait("Microsoft is busy: a second try is planned", lambda: len(attempts(busy)) == 2 and len(M.sent) == 1)
+M.sent.clear(); M.answers = [403]; denied = outgoing("Denied"); r = ends("a refused email fails", denied, "Failed")
+check("with the reason", len(M.sent) == 1 and r["error"], r)
+
+M.refused = True; M.sent.clear(); time.sleep(2.1)  # the access token has run out
+off = outgoing("Signed out"); ends("a lost sign-in fails the email", off, "Failed")
+wait("the admins are told", lambda: any(n["title"] == "Email sending stopped" for n in http("GET", "/notifications")[1]["items"]))
+check("nothing left", not M.sent)
+s = status("OutgoingMail"); check("and the screen says so", s["send_status"] != "ready", s)
+M.refused = False
+c, r = http("POST", "/connectors/OutgoingMail/connect", {}); check("signing in to send again", c == 200, r)
+ends("the email then leaves by itself", off, "Sent"); check("once", [json.loads(x[2])["message"]["subject"] for x in M.sent if x[2].startswith("{")].count("Signed out") == 1, M.sent)
+
+# ---- sending, with access approved by an admin
+
+c, r = http("PUT", "/connectors/OutgoingMail/settings", {**APP, "mailboxes": [{"address": SHARED, "known_only": False}], "send_from": [SHARED]}); check("sending with the business's own app", c == 200 and r["auth"] == "app", r)
+c, r = http("POST", "/connectors/OutgoingMail/disconnect", {}); check("the sign-in to send is forgotten", c == 200, r)
+M.sent.clear(); own = outgoing("By the app"); ends("an email is sent without any person's sign-in", own, "Sent"); check("once", len(M.sent) == 1)
+
 c, r = http("PUT", "/connectors/Mail/settings", {"enabled": False}); check("turned off", r["reason"] == "turned off" and r["next_run"] is None, r)
 c, r = http("POST", "/connectors/Mail/sync", {}); check("then nothing syncs", c == 409, r)
 print(f"\nall {passed} checks passed against {BASE}")

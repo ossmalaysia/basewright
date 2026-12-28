@@ -6,7 +6,7 @@
 use super::graph::{self as m365, Client, Http, Store};
 use super::{microsoft365_mail, sending, Report};
 use crate::remote_access::Refusal;
-use crate::Connection;
+use crate::{App, Connection};
 use serde_json::{json, Map, Value};
 
 /// Sync failing this long tells the admins.
@@ -181,6 +181,85 @@ pub fn blocked(raw: Option<&Value>, signed_in: bool, reconnect_needed: bool) -> 
     None
 }
 
+/// Does this entity send through Microsoft 365, and read nothing?
+pub fn send_only(edef: &Value) -> bool {
+    sending::connector_of(edef) == Some(m365::NAME) && super::source_of(edef).is_none()
+}
+
+/// Why an entity that only sends cannot send now, if it cannot. `ready`: what the client says.
+pub fn send_blocked(st: &State, ready: Result<(), String>) -> Option<String> {
+    if !st.reconnect_needed { return ready.err(); }
+    let why = signin_reason(st.last_error.as_deref()).map(|why| format!(" ({})", why)).unwrap_or_default();
+    Some(format!("Microsoft no longer accepts the saved sign-in{}. Sign in again so emails can be sent.", why))
+}
+
+/// What a look at the sign-in of an entity that only sends has changed.
+#[derive(Debug, PartialEq)]
+pub enum SendConnection {
+    Same,
+    /// Refused; the words for the admins.
+    Down(String),
+    Up,
+}
+
+impl SendConnection {
+    pub fn tell(&self, app: &App, ent: &str) -> Result<(), crate::ApiErr> {
+        match self {
+            SendConnection::Same => Ok(()),
+            SendConnection::Down(body) => sending::connection_down(app, ent, body),
+            SendConnection::Up => sending::connection_up(app, ent),
+        }
+    }
+}
+
+/// Minutes until the next look at a sign-in.
+pub fn send_check_minutes(answer: &Result<(), m365::GErr>) -> u64 {
+    match answer {
+        Ok(()) | Err(m365::GErr::Reconnect(_)) => 60,
+        Err(_) => 5,
+    }
+}
+
+/// Notes in the state whether the sign-in still works. `refused_send`: a send was just refused for it.
+pub fn note_send_check(st: &mut State, contract: &Value, ent: &str, token: Option<&Value>, secrets: &[String], answer: &Result<(), m365::GErr>, refused_send: bool) -> SendConnection {
+    let before = st.reconnect_needed;
+    let refused = matches!(answer, Err(m365::GErr::Reconnect(_)));
+    if let Err(e @ m365::GErr::Reconnect(_)) = answer {
+        st.last_error = Some(redact(&e.words(), secrets));
+        st.reconnect_needed = true;
+    } else if refused_send {
+        st.reconnect_needed = true;
+    } else if answer.is_ok() {
+        st.resend_pending |= st.reconnect_needed;
+        st.reconnect_needed = false;
+        st.last_error = None;
+    }
+    if st.reconnect_needed && (refused_send || refused) {
+        let for_account = token.and_then(|t| ["address", "name"].into_iter().find_map(|f|
+            t["account"][f].as_str().filter(|a| !a.is_empty()))).map(|a| format!(" for {}", a)).unwrap_or_default();
+        let why = signin_reason(st.last_error.as_deref()).map(|why| format!(": {}", why)).unwrap_or_default();
+        let title = contract["entities"][ent]["title"].as_str().unwrap_or(ent);
+        return SendConnection::Down(format!("Emails cannot be sent. Microsoft no longer accepts the saved sign-in{}{}. Sign in again in Settings > Connectors > {}. Approved emails that fail only because of the sign-in are sent again automatically after that if still eligible.",
+            for_account, why, title));
+    }
+    if before && !st.reconnect_needed { SendConnection::Up } else { SendConnection::Same }
+}
+
+/// The addresses an owner chose to send from.
+pub fn send_from(raw: Option<&Value>) -> Vec<String> {
+    raw.and_then(|r| r["send_from"].as_array()).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+}
+
+/// Sends again what failed only because of the sign-in, now that it works.
+/// `personal`: addresses with a connection of their own, left to those.
+pub fn resend(app: &App, ent: &str, raw: Option<&Value>, token: Option<&Value>, personal: &[&str], now: i64) -> Result<(), crate::ApiErr> {
+    let choices = m365::can_send_from(raw.unwrap_or(&Value::Null), token);
+    sending::connection_up(app, ent)?;
+    let settings = sending::Settings { send_from: send_from(raw), ..sending::Settings::default() };
+    sending::resend_refused(app, ent, now, &settings, |mailbox|
+        choices.iter().any(|a| a.eq_ignore_ascii_case(mailbox)) && !personal.iter().any(|a| a.eq_ignore_ascii_case(mailbox)))
+}
+
 /// What the host knows about an entity, for its status.
 pub struct Facts {
     pub raw: Option<Value>,
@@ -242,7 +321,11 @@ pub fn entity_status(db: Option<&Connection>, contract: &Value, ent: &str, conne
         "syncs": syncs && reads,
         "reason": blocked,
         "enabled": if send_only { blocked.is_none() } else { raw.as_ref().and_then(|r| r.get("enabled")).and_then(Value::as_bool).unwrap_or(false) },
-        "send_status": send_only.then_some(if blocked.is_none() { "ready" } else { "sign_in_again" }),
+        "send_status": send_only.then_some(match blocked.as_deref() {
+            None => "ready",
+            Some(sending::NOT_SET_UP) => "not_set_up",
+            Some(_) => "sign_in_again",
+        }),
         "last_sent": last_sent,
         "start_date": raw.as_ref().and_then(|r| r.get("start_date")).cloned().unwrap_or(Value::Null),
         "settings_complete": raw.as_ref().map(|r| m365::Settings::parse(r).is_ok()).unwrap_or(false),

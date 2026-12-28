@@ -323,12 +323,6 @@ impl MailPuller {
 
     // The shared client's calls, run to their end here.
 
-    fn token(&self, entity: &str, s: &Settings) -> Result<String, GErr> {
-        block_on(self.client.token(entity, s))
-    }
-    fn get(&self, entity: &str, s: &Settings, url: &str) -> Result<Value, GErr> {
-        block_on(self.client.get(entity, s, url))
-    }
     pub(crate) fn check_sign_in(&self, entity: &str, checked: &Value) -> Result<(), GErr> {
         block_on(self.client.check_sign_in(entity, checked))
     }

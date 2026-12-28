@@ -13,6 +13,11 @@ pub const RECONNECT: &str = "Sign in again to allow sending";
 pub const APP_REFUSED: &str = "Microsoft did not accept the app registration";
 const GROUP: &str = "Microsoft 365 group mailboxes cannot send email";
 
+/// Will every send fail with this error until someone changes the connection?
+pub fn refuses_all(error: &str) -> bool {
+    error == RECONNECT || error.starts_with(APP_REFUSED)
+}
+
 /// A composed email, as Graph's `sendMail` takes it.
 pub struct Mail {
     pub content_type: &'static str,

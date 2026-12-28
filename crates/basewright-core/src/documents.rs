@@ -1736,7 +1736,10 @@ pub(crate) fn newest_kept(app: &crate::App, ent: &str, id: &str, reader: Option<
     if reader.is_some_and(|reader| !may_open(&app.db, &app.contract, ent, id, &doc, edef, def, reader, &f)) {
         return Err(refused());
     }
-    let read = |fid: &str| app.files.as_ref().ok_or_else(missing)?.read(fid).map_err(|_| missing());
+    let read = |fid: &str| {
+        let store = app.files.as_ref().ok_or_else(missing)?;
+        store.read(fid).map_err(|_| if store.fetching(fid) { crate::files::fetch_needed(&f.filename).2 } else { missing() })
+    };
     let (ext, mime, bytes) = if let Some(pdf) = &f.pdf {
         ("pdf", "application/pdf", crate::assets::unbase64(pdf).ok_or_else(missing)?)
     } else if let Some(fid) = &f.pdf_file_id {

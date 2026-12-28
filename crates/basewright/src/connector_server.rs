@@ -15,7 +15,7 @@
 use crate::connector_m365::{self as m365, MailPuller};
 use crate::remote_access;
 use basewright_core::connectors::graph::block_on;
-use basewright_core::connectors::manage::{self, notify, redact, sign_in_id, signin_reason, Facts, SignIn, Source};
+use basewright_core::connectors::manage::{self, notify, redact, send_only, sign_in_id, Facts, SignIn, Source};
 pub use basewright_core::connectors::manage::State;
 #[cfg(test)]
 pub use basewright_core::connectors::manage::ALERT_AFTER_MS;
@@ -32,9 +32,6 @@ mod jobs;
 
 /// At most this many pulls (pages) in one run; the rest waits for the next.
 const MAX_PULLS: usize = 500;
-fn send_only(edef: &Value) -> bool {
-    sending::connector_of(edef) == Some(m365::NAME) && connectors::source_of(edef).is_none()
-}
 
 struct Inner {
     dir: PathBuf,
@@ -209,12 +206,7 @@ impl Manager {
         let raw = self.raw(ent).ok().flatten();
         let state = self.state(ent);
         let blocked = if send_only(&contract["entities"][ent]) && connector == m365::NAME {
-            if state.reconnect_needed {
-                let why = signin_reason(state.last_error.as_deref()).map(|why| format!(" ({})", why)).unwrap_or_default();
-                Some(format!("Microsoft no longer accepts the saved sign-in{}. Sign in again so emails can be sent.", why))
-            } else {
-                sending::Sender::ready(self.mail(), ent, &Map::new()).err()
-            }
+            manage::send_blocked(&state, sending::Sender::ready(self.mail(), ent, &Map::new()))
         } else {
             self.blocked(ent, connector, &raw)
         };
@@ -550,35 +542,12 @@ impl Manager {
         let current = self.mail().signed_in(ent).map_err(|e| (500, "state_unreadable", e, None))?;
         if !self.signin_mode(ent) || sign_in_id(checked) != sign_in_id(current.as_ref()) { return Ok(()); }
         let mut st = self.state(ent);
-        let mut next = match answer {
-            Ok(()) | Err(m365::GErr::Reconnect(_)) => 60,
-            Err(_) => 5,
-        };
+        let mut next = manage::send_check_minutes(&answer);
+        let before = st.clone();
+        let change = manage::note_send_check(&mut st, &app.contract, ent, current.as_ref(), &self.secrets(ent), &answer, refused_send);
         let result = (|| {
-            let before = st.clone();
-            if let Err(e @ m365::GErr::Reconnect(_)) = &answer {
-                st.last_error = Some(redact(&e.words(), &self.secrets(ent)));
-                st.reconnect_needed = true;
-            } else if refused_send {
-                st.reconnect_needed = true;
-            } else if answer.is_ok() {
-                st.resend_pending |= st.reconnect_needed;
-                st.reconnect_needed = false;
-                st.last_error = None;
-            }
             if st != before { self.save_state(ent, &st).map_err(|e| (e.0, e.1, e.2, None))?; }
-            if st.reconnect_needed && (refused_send || matches!(answer, Err(m365::GErr::Reconnect(_)))) {
-                let for_account = current.as_ref().and_then(|t| ["address", "name"].into_iter().find_map(|f|
-                    t["account"][f].as_str().filter(|a| !a.is_empty()))).map(|a| format!(" for {}", a)).unwrap_or_default();
-                let why = signin_reason(st.last_error.as_deref()).map(|why| format!(": {}", why)).unwrap_or_default();
-                let title = app.contract["entities"][ent]["title"].as_str().unwrap_or(ent);
-                let body = format!("Emails cannot be sent. Microsoft no longer accepts the saved sign-in{}{}. Sign in again in Settings > Connectors > {}. Approved emails that fail only because of the sign-in are sent again automatically after that if still eligible.",
-                    for_account, why, title);
-                sending::connection_down(app, ent, &body)?;
-            } else if before.reconnect_needed && !st.reconnect_needed {
-                sending::connection_up(app, ent)?;
-            }
-            Ok(())
+            change.tell(app, ent)
         })();
         if result.is_err() { next = 5; }
         self.0.send_checks.lock().unwrap_or_else(|e| e.into_inner()).insert(ent.into(), clock().max(0) as u64 + next * 60_000);
@@ -594,22 +563,17 @@ impl Manager {
         if sending::Sender::ready(self.mail(), ent, options).is_err() { return Ok(()); }
         let raw = self.raw(ent).map_err(|e| (e.0, e.1, e.2, None))?.unwrap_or(Value::Null);
         let token = self.mail().signed_in(ent).map_err(|e| (500, "state_unreadable", e, None))?;
-        let choices = m365::can_send_from(&raw, token.as_ref());
-        sending::connection_up(app, ent)?;
         let tenant = self.mail().admin_tenant(&app.contract).map_err(|e| (500, "state_unreadable", e, None))?;
         let personal = self.mail().personal.as_ref().map(|store| store.accounts(&app.db, tenant.as_deref())).transpose()
             .map_err(|e| (e.0, e.1, e.2, None))?.unwrap_or_default();
-        let settings = sending::Settings { send_from: self.admin_send_from(ent), ..sending::Settings::default() };
-        sending::resend_refused(app, ent, now, &settings, |mailbox|
-            choices.iter().any(|a| a.eq_ignore_ascii_case(mailbox))
-                && !personal.iter().any(|a| a.address().eq_ignore_ascii_case(mailbox)))?;
+        let personal: Vec<&str> = personal.iter().map(|a| a.address()).collect();
+        manage::resend(app, ent, Some(&raw), token.as_ref(), &personal, now)?;
         st.resend_pending = false;
         self.save_state(ent, &st).map_err(|e| (e.0, e.1, e.2, None))
     }
 
     fn admin_send_from(&self, entity: &str) -> Vec<String> {
-        let raw = self.raw(entity).ok().flatten().unwrap_or(Value::Null);
-        raw["send_from"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+        manage::send_from(self.raw(entity).ok().flatten().as_ref())
     }
 
     /// One turn of the loop: every entity that is due and ready is run.

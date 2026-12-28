@@ -4,6 +4,7 @@
 //! One Durable Object is one workspace: a single, always-consistent instance,
 //! which is exactly the model the native program has with its SQLite file.
 //! The Worker's fetch handler only forwards each request to that object.
+use basewright_core::connectors::sending;
 use basewright_core::db::{Backend, Cell, Db, DbErr, Dialect, Param, Row};
 use basewright_core::files::FileStore;
 use basewright_core::http::{Request as CoreRequest, Server};
@@ -309,6 +310,10 @@ impl Backend for DurableSqlite {
     fn transactional(&self) -> bool {
         true
     }
+    /// By the alarm (`mail`).
+    fn sends(&self) -> bool {
+        true
+    }
     /// A Durable Object refuses `BEGIN` and `ROLLBACK` as SQL. Its own call
     /// keeps what the work wrote unless the work throws.
     fn scoped(&self, work: &mut dyn FnMut() -> bool) -> Option<std::result::Result<(), DbErr>> {
@@ -601,7 +606,7 @@ impl Workspace {
     }
 
     /// Sets the alarm to when the earliest queued automation run, webhook
-    /// delivery, mail sync or sign-in check is due.
+    /// delivery, email, mail sync or sign-in check is due.
     async fn schedule_automations(&self) {
         let next = self.server.borrow().as_ref().and_then(|s| {
             let runs = basewright_core::automations::next_due(&s.app.db, &s.app.contract);
@@ -650,7 +655,7 @@ impl DurableObject for Workspace {
             }
         }
         self.send_webhooks().await;
-        // last, a page of mail at a time: slow mail never holds up a run that is due
+        // last, the emails that are due and a page of mail: slow mail never holds up a run that is due
         let mail = self.mail.borrow().clone();
         if let Some(mail) = mail {
             mail.tick(self).await;
@@ -752,8 +757,8 @@ impl DurableObject for Workspace {
         // No borrow of the server is held from here on: other requests may run
         // while R2 is awaited.
         let ops: Vec<FileOp> = std::mem::take(&mut *self.file_ops.borrow_mut());
-        // a write that queued automation runs: the alarm runs them
-        if basewright_core::automations::take_queued() {
+        // a write that queued automation runs or an email: the alarm sees to them
+        if basewright_core::automations::take_queued() | sending::take_queued() {
             self.schedule_automations().await;
         }
         if !ops.is_empty() || out.serve_file.is_some() {

@@ -17,6 +17,8 @@ pub trait Host: Send + Sync {
     /// checks one address; `{"configured": true}` lists mailboxes set up for reading).
     fn call(&self, contract: &Value, action: &str, entity: Option<&str>, body: &Value) -> Result<Value, Refusal>;
 
+    /// What this host sends with, if it did not register a sender for the whole program.
+    fn sender(&self) -> Option<&(dyn super::sending::Sender + 'static)> { None }
     fn send_from(&self, _entity: &str) -> Vec<String> { vec![] }
     fn personal_from(&self, _app: &App, _connector: &str, _mailbox: &str, _authority: &SendAuthority) -> Result<bool, String> { Ok(false) }
     fn user_removed(&self, _db: &crate::Connection, _user: &str) {}
@@ -42,6 +44,10 @@ thread_local! {
 
 pub fn set_host(host: Option<Arc<dyn Host>>) {
     HOST.with(|h| *h.borrow_mut() = host);
+}
+
+pub(super) fn host() -> Option<Arc<dyn Host>> {
+    HOST.with(|h| h.borrow().clone())
 }
 
 pub(super) fn send_from(entity: &str) -> Vec<String> {
