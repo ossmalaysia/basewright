@@ -544,6 +544,7 @@ def dj(method, path, body=None):
     return st, json.loads(text) if text else None
 c, q = dj("POST", "/api/v1/records/Quotation", {"number": "Q-001"}); check("rollup: empty parent totals zero", c == 201 and q["subtotal"] == 0 and q["line_count"] == 0 and q["largest_line"] is None, str(q))
 QP = f"/api/v1/records/Quotation/{q['id']}"
+c, r = dj("GET", QP + "/moves"); check("a record says which moves its guards rule out", c == 200 and r["ruled_out"] == ["Sent"], str(r))
 c, r = dj("PATCH", QP, {"status": "Sent"}); check("rollup usable in a guard", c == 422 and r["error"]["message"] == "Add at least one line before sending")
 dj("POST", "/api/v1/records/QuotationLine", {"quotation": q["id"], "description": "Laptop", "quantity": 2, "unit_price": 3500})
 c, l2 = dj("POST", "/api/v1/records/QuotationLine", {"quotation": q["id"], "description": "Setup", "quantity": 1, "unit_price": 500})
@@ -559,6 +560,7 @@ c, r = dj("PATCH", f"/api/v1/records/Receipt/{r1['id']}", {"ref": "R-999"}); che
 c, r = dj("GET", "/api/v1/sequences"); check("numbering: the series is listed for admins", c == 200 and any(x["series"] == "R-{seq}" and x["last"] == 2 for x in r["items"]), str(r))
 c, r = dj("POST", "/api/v1/records/QuotationLine", {"quotation": q["id"], "description": "Extra", "quantity": 1, "unit_price": 2500})
 check("parts: a line that breaks its quotation's rule is refused", c == 422 and r["error"]["code"] == "invariant_failed" and "cannot be over 10,000" in r["error"]["message"], str(r))
+c, r = dj("GET", QP + "/moves"); check("a record rules out no move once its guard passes", c == 200 and r["ruled_out"] == [], str(r))
 c, r = dj("PATCH", QP, {"status": "Sent"}); check("guard passes once there are lines", c == 200)
 c, r = dj("PATCH", QP, {"status": "Accepted"}); check("accept", c == 200 and r["status"] == "Accepted")
 c, r = dj("PATCH", QP, {"number": "Q-999"}); check("final record is locked against edits", c == 409 and r["error"]["code"] == "record_locked")
