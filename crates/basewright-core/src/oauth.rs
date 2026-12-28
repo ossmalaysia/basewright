@@ -273,6 +273,12 @@ pub(crate) fn link_refusal(message: &str, url: &str) -> String {
     page("Cannot sign in", &format!("<h1>Cannot sign in</h1><p>{}</p>{back}", esc(message)))
 }
 
+/// What a browser gets at an address the app doesn't have. Every screen is at `/#/...`.
+pub(crate) fn missing_page() -> String {
+    let open = link_button("/", "Open the app");
+    page("Page not found", &format!("<h1>This page doesn't exist</h1><p>The address may be old or have a typing mistake.</p>{open}"))
+}
+
 /// GET /oauth/authorize: the sign-in and consent page.
 pub fn authorize_page(db: &Connection, app_title: &str, f: &Form, error: Option<&str>, signed_in: Option<&Actor>) -> (u16, String) {
     page_with_link(db, app_title, false, f, error, signed_in, None)

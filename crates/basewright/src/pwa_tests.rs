@@ -72,6 +72,26 @@ fn the_manifest_and_service_worker_are_public_and_say_nothing_else() {
 }
 
 #[test]
+fn a_browser_at_a_wrong_address_gets_a_page_that_leads_to_the_app() {
+    let mut t = workspace(APP);
+    let html = ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+    for path in ["/login", "/Company/1"] {
+        let r = t.call("", "GET", path, vec![], &[html]);
+        assert_eq!((r.status, r.content_type.as_str()), (404, "text/html; charset=utf-8"), "{path}");
+        assert_eq!(header(&r, "Cache-Control"), Some("no-store"));
+        let body = String::from_utf8(r.body).unwrap();
+        assert!(body.contains("This page doesn't exist") && body.contains(r#"href="/">Open the app</a>"#), "{body}");
+        assert!(!body.contains(path) && !body.contains("Corner Shop"), "neither the address nor the app's name: {body}");
+    }
+    // programs, and everything under the addresses for programs, still get JSON
+    for (method, path, accept) in [("GET", "/login", "*/*"), ("POST", "/login", html.1), ("GET", "/oauth/nothing", html.1), ("GET", "/api/v1/nothing", html.1)] {
+        let r = t.call("", method, path, vec![], &[("Accept", accept)]);
+        assert_eq!(r.content_type, "application/json", "{method} {path}");
+        assert!(matches!(r.status, 401 | 404), "{method} {path}: {}", r.status);
+    }
+}
+
+#[test]
 fn a_notification_badge_is_public_see_through_and_used_by_the_service_worker() {
     let mut t = workspace(APP);
     let b = anon(&mut t, "/assets/badge.png");

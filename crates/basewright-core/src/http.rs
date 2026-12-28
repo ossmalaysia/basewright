@@ -920,6 +920,10 @@ impl Server {
                     }
                 }
             }
+        } else if req.method == "GET" && !protected && req.header("Accept").is_some_and(|a| a.contains("text/html")) {
+            // someone who typed or followed an old address, not a program
+            headers.push(("Cache-Control".into(), "no-store".into()));
+            (404, "text/html; charset=utf-8", oauth::missing_page().into_bytes())
         } else {
             (404, "application/json", err_json("not_found", "no such route").into_bytes())
         };

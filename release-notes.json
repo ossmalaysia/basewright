@@ -8,7 +8,8 @@
       "**A page that couldn't load can be tried again.** After \"You're offline\" or a fault of the server, pages, lists and records show **Try again**. When the connection comes back they load by themselves, and so do the choices in a form; before, they kept the message until someone reloaded the app.",
       "A move that needs a reason, such as **Lose** on a deal, keeps its window open when the reason is missing. Before, the window closed and people started over.",
       "**On Cloudflare, the menu shows only what works there.** **Remote access** said that only this computer can reach the app, although it was online. **Remote access**, **Backups**, **Performance** and **Digital employees** need a server of your own, so the menu, search and Settings leave them out. **Connectors** and **Calendars** stay when the app uses them.",
-      "In Malay and Chinese, an app made from a template shows the names its owner gave it. An app renamed from \"CRM\" to \"Kedai Ali\", or a field with a new label, used to show the template's translated name instead."
+      "In Malay and Chinese, an app made from a template shows the names its owner gave it. An app renamed from \"CRM\" to \"Kedai Ali\", or a field with a new label, used to show the template's translated name instead.",
+      "A wrong address in an app, such as `/login`, shows \"This page doesn't exist\" with a button that opens the app. Before, it showed a line of code."
     ]
   },
   "releases": [
