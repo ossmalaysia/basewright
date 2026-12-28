@@ -1282,7 +1282,7 @@ fn skill_states(app: &App, entity: &str, query: &str) -> Vec<Value> {
     let status = &def["fields"][field];
     let mut meta = json!({"app": app.contract["app"], "entities": {entity: {"fields": {field: status}}}});
     if let Some(lang) = query.split('&').find_map(|pair| pair.strip_prefix("lang=")) {
-        crate::i18n::localize(&mut meta, &app.contract_path, lang);
+        crate::i18n::localize(&mut meta, &app.contract, &app.contract_path, lang);
     }
     lifecycle["states"].as_array().or_else(|| status["values"].as_array()).into_iter().flatten()
         .filter_map(Value::as_str)
