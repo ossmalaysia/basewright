@@ -321,7 +321,7 @@ fn ui_list_uses_components_and_keeps_typed_cells() {
         "loadMore", "skeleton", "chip", "toneFor", "field"] {
         assert!(list.contains(&format!("ui.{helper}(")), "missing list component: {helper}");
     }
-    assert!(list.contains("errors.replaceChildren(loadFailed(x,()=>re(more)))"));
+    assert!(list.contains("errors.replaceChildren(loadFailed(e,()=>re(more)))"));
     for forbidden in ["style:", ".style.", "tr.tabIndex", "tr.onkeydown", "className:'rc'", " ▲", " ▼"] {
         assert!(!list.contains(forbidden), "legacy list markup: {forbidden}");
     }
