@@ -231,6 +231,9 @@ pub fn version(db: &Connection, name: &str, version: Option<i64>) -> Option<Vers
 /// (`MAX_FONT_BYTES`) even when the host's own cap (`BASEWRIGHT_MAX_UPLOAD_MB`)
 /// is lower; every other request keeps the host's cap.
 pub fn body_limit(contract: &Value, method: &str, path: &str, host_max: u64) -> u64 {
+    if let Some(piece) = crate::app_file::body_limit(method, path) {
+        return host_max.max(piece);
+    }
     let font = method == "PUT" && path.strip_prefix("/api/v1/assets/").and_then(|n| declared(contract).get(n).cloned()).and_then(|d| d.get("kind").and_then(|k| k.as_str()).map(|k| k == "font")).unwrap_or(false);
     if font {
         host_max.max(MAX_FONT_BYTES as u64)
