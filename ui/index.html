@@ -7787,7 +7787,14 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
  // a locked record: final (lock_terminal) takes nothing; in a lock_states stage only its moves
  const st=rec&&lc?rec[lc.field]:lc&&lc.initial,fin=!!(rec&&lc&&lc.lock_terminal&&(lc.terminal||[]).includes(st)),held=!fin&&!!(rec&&lc&&(lc.lock_states||[]).includes(st));
  // the moves this person may make from here (from /meta: `allowed`), one button per place it leads
- const seen=new Set(),moves=rec&&lc&&!fin?(lc.transitions||[]).filter(t=>(t.from||[]).includes(st)&&t.allowed!==false&&!seen.has(t.to)&&seen.add(t.to)):[];
+ const seen=new Set();let moves=rec&&lc&&!fin?(lc.transitions||[]).filter(t=>(t.from||[]).includes(st)&&t.allowed!==false&&!seen.has(t.to)&&seen.add(t.to)):[];
+ // moves that share a name (Approve, by one person or by two) are one button: the server says which its rule refuses now
+ const moveName=t=>t.title||t.name||'Move',alike=t=>moves.filter(x=>moveName(x)===moveName(t));
+ if(moves.some(t=>alike(t).length>1)){
+  const out=(await api('GET',recordPath(ent,rec.id)+'/moves').catch(()=>null))?.ruled_out||[];
+  // when all of them are refused, the first stays: pressing it says why
+  moves=moves.filter(t=>{const same=alike(t);return same.length<2||!out.includes(t.to)||t===same[0]&&same.every(x=>out.includes(x.to))});
+ }
  const label=rec&&labs[ent]?.[rec.id],name=rec?(E.sends&&(!label||label===rec.id)?'Email':label||String(rec.id)):'New '+etitle(ent).toLowerCase();
  const fm=$('form',{className:modal?((E.parts||[]).length?'wide':''):'page'}),inp={},errs={},fl={},wrap={};fm.noValidate=true;
  const canEdit=!!rec&&cando.update&&!fin&&!held;

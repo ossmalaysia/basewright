@@ -2835,6 +2835,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("POST", ["records", ent, id, "preview"]) if !setup => { need(actor, Scope::Use)?; Ok((201, preview::create(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "history"]) if !setup => { need(actor, Scope::Use)?; Ok((200, history::list(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
         ("GET", ["records", ent, id, "related"]) if !setup => { need(actor, Scope::Use)?; Ok((200, related::run_all(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
+        ("GET", ["records", ent, id, "moves"]) if !setup => { need(actor, Scope::Use)?; Ok((200, inbox::ruled_out(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "create_from"]) if !setup => { need(actor, Scope::Use)?; Ok((200, create_from::run_all(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "create_from", name]) if !setup => { need(actor, Scope::Use)?; Ok((200, create_from::run_one(&app.db, &app.contract, actor, ent, id, name)?)) }
         ("GET", ["records", ent, id, "related", section]) if !setup => { need(actor, Scope::Use)?; Ok((200, related::run_one(&app.db, &app.contract, actor, ent, id, section, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }

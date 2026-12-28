@@ -170,7 +170,7 @@ pub(super) fn request(name: &str, args: &Value) -> Result<(&'static str, String,
             | "downloads" | "search" | "documents"]
             | ["views" | "downloads" | "records" | "documents", _]
             | ["records" | "documents" | "explain", _, _]
-            | ["records", _, _, "related" | "create_from" | "email"]
+            | ["records", _, _, "related" | "create_from" | "moves" | "email"]
             | ["records", _, _, "related" | "create_from", _],
         ) => "GET",
         (
