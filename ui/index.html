@@ -1911,9 +1911,18 @@ function workspaceNavigation(side){
  return {item,grp}
 }
 // mcp-shared:end
+// A server without background jobs, such as a Cloudflare Worker, can't do the work behind these pages.
+// The menu leaves them out there, unless the contract uses connectors or calendars: their pages say why nothing is sent.
+function pageWorks(name){
+ if(meta.background_jobs!==false)return true;
+ if(name==='Connectors')return connectorEntities().length>0;
+ if(name==='Calendars')return !!meta.has_calendar_push;
+ return !['Backups','Performance','Employees','Remote'].includes(name);
+}
 function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});person.title='Signed in';if((me.roles||[]).length)person.append($('small',0,me.roles.join(', ')));
  side.replaceChildren(head(modernDesign()?'Basewright':(meta.app&&(meta.app.title||meta.app.name))||'Basewright'),person);
- const {item,grp}=workspaceNavigation(side);
+ const {item:entry,grp}=workspaceNavigation(side);
+ const item=(name,...rest)=>pageWorks(name)&&entry(name,...rest);
  grp('build','Build',b=>{if(can('build')){item('Changes',b);item('Contract',b);item('Workflows',b);item('Tests',b);if(hasAutos)item('Automations',b)}item('Assets',b);item('Connect',b);if(can('owner'))item('Audit',b,null,'Audit log')},null,['Changes','Contract','Workflows','Tests','Automations','Assets','Connect','Audit'].includes(cur));
  grp('acct','Account',b=>{item('Settings',b);if(can('build'))item('Backups',b);if(can('owner'))item('Performance',b);if(canSeeConnectors())item('Connectors',b);if(canSeeCalendars())item('Calendars',b);if(canSeeEmployees())item('Employees',b);item('Remote',b,null,'Remote access');if(!installed())item('Install app',b,installApp);
   if(signInLink?.home)item('Your apps',b,()=>visitTrustedSite(signInLink.home));
@@ -6093,6 +6102,10 @@ async function remotePage(){const page=$('div'),bar=ui.pageHeader({title:'Remote
  const box=title=>{const card=ui.card({title});page.append(card);return card.querySelector('.card-body')};
  const field=(label,control)=>ui.field({label,control}).el;
  const refresh=()=>{if(active())return remotePage()};
+ if(!pageWorks('Remote')){
+  page.append(ui.el('p','','This app is online at '+location.origin+'. There is nothing to turn on here.'),ui.link({href:'#/Connect',label:'Connect an AI client'}));
+  return;
+ }
  const run=async(b,f)=>{if(!active()||b.disabled)return;return ui.busy(b,async()=>{er.replaceChildren();try{await f()}catch(e){if(active())ui.formError(er).set(e.message)}})};
  const s=await api('GET','/remote-access');if(!active())return;
  if(!s.limited)page.append(er,ui.el('p','field-hint','Reach this app from phones and other places through a Cloudflare Tunnel. Nothing is reachable from outside unless you turn it on.'));
@@ -6588,11 +6601,11 @@ async function removedPeople(body,run){
 }
 async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')});const er=ui.el('div','');main.replaceChildren(bar,er);
  main.append(ui.card({title:uiText('Language'),body:languagePicker()}));
- if(can('owner'))main.append(ui.card({title:uiText('AI models'),body:ui.link({href:employeeModelsHref,label:uiText('Manage AI models')})}));
+ if(can('owner')&&pageWorks('Employees'))main.append(ui.card({title:uiText('AI models'),body:ui.link({href:employeeModelsHref,label:uiText('Manage AI models')})}));
  if(can('owner')&&me.is_user)main.append(appearanceCard());
- if(can('build'))main.append(ui.card({title:uiText('Backups'),body:ui.link({href:'#/Backups',label:uiText('Manage backups')})}));
- if(canSeeConnectors())main.append(ui.card({title:uiText('Connectors'),body:ui.link({href:'#/Connectors',label:uiText('Manage connectors')})}));
- if(canSeeCalendars())main.append(ui.card({title:uiText('Calendars'),body:ui.link({href:'#/Calendars',label:uiText('Manage calendars')})}));
+ if(can('build')&&pageWorks('Backups'))main.append(ui.card({title:uiText('Backups'),body:ui.link({href:'#/Backups',label:uiText('Manage backups')})}));
+ if(canSeeConnectors()&&pageWorks('Connectors'))main.append(ui.card({title:uiText('Connectors'),body:ui.link({href:'#/Connectors',label:uiText('Manage connectors')})}));
+ if(canSeeCalendars()&&pageWorks('Calendars'))main.append(ui.card({title:uiText('Calendars'),body:ui.link({href:'#/Calendars',label:uiText('Manage calendars')})}));
  const run=async(f)=>{er.replaceChildren();try{await f();show('Settings')}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}};
  const sel=(options,value)=>ui.select({options,value});
  const roles=[['use','Staff: work with records'],['build','Builder: also propose changes'],['owner','Admin: also approve changes and manage access']];
@@ -6655,9 +6668,9 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
 function connectPage(){const u=location.origin+'/mcp';const bar=ui.pageHeader({title:'Connect an AI client'});
  main.replaceChildren(bar,ui.el('p','field-hint','Basewright speaks MCP. An AI client connected here works with your data through the same rules, permissions and audit log as this screen, and acts as the person who connected it.'),
   ui.card({title:'MCP endpoint',body:$('pre',0,u)}),
-  ui.card({title:'Claude (claude.ai or desktop) custom connector',body:ui.el('p','field-hint','Add a custom connector with the endpoint above as the URL and leave the client ID fields empty. Claude opens a Basewright sign-in page; sign in with your Basewright account and choose what Claude may do. The endpoint must be a public https address (see docs/deploy-cloudflare.md).')}),
+  ui.card({title:'Claude (claude.ai or desktop) custom connector',body:ui.el('p','field-hint','Add a custom connector with the endpoint above as the URL and leave the client ID fields empty. Claude opens a Basewright sign-in page; sign in with your Basewright account and choose what Claude may do.'+(location.protocol==='https:'?'':' The endpoint must be a public https address (see docs/deploy-cloudflare.md).'))}),
   ui.card({title:'Claude Code',body:[$('pre',0,'claude mcp add --transport http basewright '+u),ui.el('p','field-hint','Claude Code opens the same sign-in page in your browser. For a script that cannot sign in, an admin can create an API key in Settings and send it as: Authorization: Bearer <key>')]}),
-  ui.card({title:'Local (stdio), on the machine that runs Basewright',body:$('pre',0,'basewright mcp --contract contract.yaml --db basewright.db')}),
+  ...(meta.background_jobs===false?[]:[ui.card({title:'Local (stdio), on the machine that runs Basewright',body:$('pre',0,'basewright mcp --contract contract.yaml --db basewright.db')})]),
   ui.el('p','field-hint','Roles: Staff = work with records · Builder = also propose changes to the app · Admin = also approve them. A connected AI client can propose changes at most; approving is always done by an admin here.'))}
 // Explain (GET /explain): each worked-out value and rule with its result; the formula and the values
 // it read fold open underneath.
@@ -11032,7 +11045,7 @@ function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
   inp.setAttribute('aria-activedescendant',items.length?'pr'+sel:'');const c=ul.children[sel];if(c)c.scrollIntoView({block:'nearest'})}
  async function pickIt(){const x=items[sel];if(!x)return;const waited=dirty;close();if(await leaveOk()){dirty=false;go(x.h,waited)}}
  const menu=[];const walk=(a,p)=>{for(const x of a){if(x.entity)menu.push({t:x.title,k:p||'List',h:'#/'+x.entity});else walk(x.items||[],(p?p+' / ':'')+x.title)}};walk(meta.menu||menuEntities().map(([n])=>({entity:n,title:etitle(n)})),'');
- for(const p of embedded?Object.keys(PAGES).filter(p=>(p!=='Downloads'||canSeeDownloads())&&(p!=='Summaries'||summaryViews.length)):(inbox.can?['Approvals']:[]).concat(['Notifications','Files',...(canSeeDownloads()?['Downloads']:[]),'Settings','Assets','Connect','Remote'],can('owner')?['Performance']:[]).concat(can('build')?['Changes','Contract','Workflows','Backups']:[],canSeeConnectors()?['Connectors']:[],canSeeCalendars()?['Calendars']:[],canSeeEmployees()?['Employees']:[],can('owner')?['Audit']:[]))menu.push({t:p==='Remote'?'Remote access':p==='Employees'?empLabel(true):p,k:'Page',h:'#/'+p});
+ for(const p of embedded?Object.keys(PAGES).filter(p=>(p!=='Downloads'||canSeeDownloads())&&(p!=='Summaries'||summaryViews.length)):(inbox.can?['Approvals']:[]).concat(['Notifications','Files',...(canSeeDownloads()?['Downloads']:[]),'Settings','Assets','Connect','Remote'],can('owner')?['Performance']:[]).concat(can('build')?['Changes','Contract','Workflows','Backups']:[],canSeeConnectors()?['Connectors']:[],canSeeCalendars()?['Calendars']:[],canSeeEmployees()?['Employees']:[],can('owner')?['Audit']:[]).filter(pageWorks))menu.push({t:p==='Remote'?'Remote access':p==='Employees'?empLabel(true):p,k:'Page',h:'#/'+p});
  for(const v of dashboardViews)menu.push({t:v.label||v.name,k:uiText('Dashboards'),h:dashboardHref(v)});
  if(!embedded&&summaryViews.length)menu.push({t:uiText('Summaries'),k:uiText('Page'),h:'#/Summaries'});
  for(const v of calendarViews)menu.push({t:v.label||v.name,k:'Calendar',h:calHref(v)});

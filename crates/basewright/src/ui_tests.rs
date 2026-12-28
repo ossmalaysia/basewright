@@ -1299,7 +1299,7 @@ fn ui_calendars_settings_wires_navigation_permissions_and_shared_components() {
         "Calendars:()=>calendarsPage()",
         "if(canSeeCalendars())item('Calendars',b)",
         "canSeeCalendars()?['Calendars']:[]",
-        "if(canSeeCalendars())main.append(ui.card({title:uiText('Calendars'),body:ui.link({href:'#/Calendars'",
+        "if(canSeeCalendars()&&pageWorks('Calendars'))main.append(ui.card({title:uiText('Calendars'),body:ui.link({href:'#/Calendars'",
     ] {
         assert!(UI.contains(link), "Calendars link is missing: {link}");
     }

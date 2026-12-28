@@ -190,6 +190,8 @@ The person who runs the server can set `BASEWRIGHT_LIVE_POLL_SECONDS` from 3 to 
 
 Admins’ screens check background jobs at startup, every minute and on returning to view. With `poll_seconds` they check about every five minutes, allowing half a minute for timer drift. With `background_jobs: false` they skip automatic checks. Opening a jobs page reads the status immediately.
 
+With `background_jobs: false` in `/meta` (a server without background jobs, such as a Cloudflare Worker), the menu, search and Settings leave out Remote access, Backups, Performance and Digital employees with their AI models. Connectors and Calendars stay when the contract uses them (`pageWorks`). The address of Remote access then says that the app is online.
+
 A quiet list refresh can reuse the last count for a minute, or five minutes above 2,000 records. If the server leaves out the count, the page asks again when that time runs out. Saving a change clears the remembered counts. Overview follows the same rules.
 
 The open list, including an admin's Audit log, checks changed record types from its links, lines, related sections and worked-out fields. It compares the returned rows and labels, keeps the search, filters, sort, focus, scroll and pages loaded with **Load more**, and catches up when an open control or selection is finished. The bell follows the live unread count. Notifications and the current Calendar period refresh quietly. Approvals and its count refresh at most every fifteen seconds and wait for an open decision. By default, Summaries refresh at most every thirty seconds and keep the selected **Period**. Date-based pages check again when the local day changes. Screens such as Settings, Changes, Files and Backups keep their own loading behavior.
