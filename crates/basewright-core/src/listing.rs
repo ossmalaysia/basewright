@@ -142,7 +142,7 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
             Ok(Ok(None)) => {},
             _ => {
                 // Do not include the database error: it can contain stored data.
-                eprintln!("basewright: exact list query failed; using reference");
+                crate::log_diagnostic(&format!("list of {ent}: the exact query failed; answered from the full check"));
                 note_path(2);
                 return reference_with(db, contract, actor, ent, edef, query, seek);
             }
@@ -157,7 +157,7 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
         Ok(Ok(out)) => Ok(out),
         Ok(Err(e)) if e.1 == "too_many_records" => Err(e),
         _ => {
-            eprintln!("basewright: narrowed list query failed; using reference");
+            crate::log_diagnostic(&format!("list of {ent}: the narrowed query failed; answered from the full check"));
             note_path(2);
             reference_with(db, contract, actor, ent, edef, query, seek)
         }
@@ -937,7 +937,7 @@ fn exact_page(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value,
         let count_query = format!("{query}&limit=0&offset=0");
         let checked = reference_with(db, contract, actor, ent, edef, &count_query, q.seek.as_ref())?;
         if checked["total"].as_u64() != Some(total as u64) || (q.seek.is_some() && checked["missing"].as_u64() != Some(missing as u64)) {
-            eprintln!("basewright: list access count disagreed; using reference");
+            crate::log_diagnostic(&format!("list of {ent}: SQL and access rules count differently; answered from the full check"));
             note_disagreement();
             note_path(2);
             return reference_with(db, contract, actor, ent, edef, query, q.seek.as_ref()).map(Some);
@@ -945,7 +945,7 @@ fn exact_page(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value,
     }
     let readable = access::readable(&access::Links::new(db, contract), edef, actor, items.clone());
     if readable.len() != items.len() {
-        eprintln!("basewright: list of {ent}: SQL and access rules disagreed; answered from the full check");
+        crate::log_diagnostic(&format!("list of {ent}: SQL and access rules disagreed; answered from the full check"));
         note_disagreement();
         note_path(2);
         return reference(db, contract, actor, ent, edef, query).map(Some);

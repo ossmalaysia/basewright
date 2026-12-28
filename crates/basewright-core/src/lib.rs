@@ -547,7 +547,7 @@ pub fn ensure_indexes(db: &Connection, contract: &Value) {
             let exprs: Vec<String> = cols.iter().map(|f| db.data_field(f)).collect();
             let sql = format!("CREATE INDEX IF NOT EXISTS \"{}\" ON \"{}\" ({})", name, ent, exprs.join(", "));
             if let Err(e) = db.execute(&sql, params![]) {
-                eprintln!("basewright: could not create index on {}.{}: {}", ent, cols.join("+"), e);
+                crate::log_diagnostic(&format!("could not create index on {}.{}: {}", ent, cols.join("+"), e));
             }
         }
         // an indexed email field is also found ignoring case and spaces (`find` in automations)
@@ -555,14 +555,14 @@ pub fn ensure_indexes(db: &Connection, contract: &Value) {
             let name = format!("{}_ci", index_name(ent, &f));
             let sql = format!("CREATE INDEX IF NOT EXISTS \"{}\" ON \"{}\" ({})", name, ent, lookups::match_sql(db, edef, &f));
             if let Err(e) = db.execute(&sql, params![]) {
-                eprintln!("basewright: could not create index on {}.{}: {}", ent, f, e);
+                crate::log_diagnostic(&format!("could not create index on {}.{}: {}", ent, f, e));
             }
             want.push((name, vec![f]));
         }
         let mut want: Vec<String> = want.into_iter().map(|(n, _)| fit(n)).collect();
         for (name, expr) in db.list_indexes(ent, edef) {
             if let Err(e) = db.execute(&format!("CREATE INDEX IF NOT EXISTS \"{name}\" ON \"{ent}\" ({expr})"), params![]) {
-                eprintln!("basewright: could not create index {name}: {e}");
+                crate::log_diagnostic(&format!("could not create index {name}: {e}"));
             }
             want.push(name);
         }
@@ -3352,6 +3352,9 @@ mod field_access_tests;
 
 #[cfg(test)]
 mod field_access_query_tests;
+
+#[cfg(test)]
+mod log_tests;
 
 #[cfg(test)]
 mod fail_closed_tests {
