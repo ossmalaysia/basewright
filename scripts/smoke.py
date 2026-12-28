@@ -985,6 +985,8 @@ r = cli("validate", bad); check("numbering: a map that misses an enum value is r
 bad = os.path.join(dev_dir, "bad-pattern.yaml"); open(bad, "w").write(PAT.replace("berhad)", "berhad"))
 r = cli("validate", bad); check("matches: a pattern that is not valid is rejected", r.returncode == 1 and "pattern is not valid" in r.stderr, r.stderr)
 st, h, text = raw("GET", "/healthz"); check("health endpoint", st == 200 and json.loads(text)["ok"] is True)
+for path in ("/", "/healthz"):
+    st, h, text = raw("HEAD", path); check(f"a monitor that asks {path} with HEAD hears that the app is up", st == 200 and text == "", f"{st} {text[:80]}")
 open(DEVC, "w").write(NEW)
 raw("GET", "/api/v1/meta")
 srv.terminate()

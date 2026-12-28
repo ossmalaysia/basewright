@@ -32,6 +32,22 @@ fn caching_shell_validators_and_security_headers() {
 }
 
 #[test]
+fn open_pages_answer_a_monitor_that_asks_with_head() {
+    let mut t = workspace(SAMPLE);
+    for path in ["/", "/index.html", "/healthz", "/manifest.webmanifest", "/sw.js", "/assets/icon.png", "/favicon.ico"] {
+        let get = t.call("", "GET", path, vec![], &[]);
+        let head = t.call("", "HEAD", path, vec![], &[]);
+        assert_eq!((get.status, head.status), (200, 200), "{path}");
+        assert_eq!((head.content_type, head.headers, head.body.len()), (get.content_type, get.headers, get.body.len()), "{path}");
+    }
+    // Reading these can use up a link or show someone's data, so only GET does it.
+    for path in ["/auth/link", "/auth/start", "/oauth/authorize", "/nowhere"] {
+        assert_eq!(t.call("", "HEAD", path, vec![], &[]).status, 404, "{path}");
+    }
+    assert_eq!(t.call("", "HEAD", "/api/v1/meta", vec![], &[]).status, 401);
+}
+
+#[test]
 fn caching_meta_is_private_and_bound_to_caller_and_contract() {
     let mut t = workspace(SAMPLE);
     let sales = t.sales.clone();

@@ -55,6 +55,8 @@ def tool(name, args=None, **kw):
 
 J = {"Content-Type": "application/json"}
 c, r = http("GET", "/healthz", anon=True); check("health", c == 200 and r["ok"] is True)
+for path in ("/", "/healthz"):
+    st, h, text = raw("HEAD", path); check(f"a monitor that asks {path} with HEAD hears that the app is up", st == 200 and text == "", f"{st} {text[:80]}")
 c, r = http("GET", "/api/v1/auth/state", anon=True); check("new workspace: unclaimed, setup code needed", r["claimed"] is False and r["setup_code_required"] is True)
 c, r = http("GET", "/api/v1/meta", anon=True); check("nothing readable before sign-in", c == 401)
 c, r = http("POST", "/api/v1/auth/setup", {"name": "jazz", "password": "correct horse battery"}, anon=True); check("admin cannot be created without the setup code", c == 403)
