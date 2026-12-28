@@ -190,18 +190,35 @@ me); for that the tenant ID must be the ID (a UUID), not a domain name.
 
 1. Register an app in Microsoft Entra (Entra admin center, App registrations, New registration;
    a single-tenant app).
-2. Add the application permissions it needs (API permissions, Add a permission, Microsoft Graph,
-   Application permissions), then choose Grant admin consent:
+2. Let it open the mailboxes you choose, and no others. An Exchange admin does this with
+   [RBAC for Applications](https://learn.microsoft.com/en-us/exchange/permissions-exo/application-rbac),
+   in Exchange Online PowerShell:
 
-   | To | Permission |
-   | --- | --- |
-   | Read user and shared mailboxes | `Mail.Read` |
-   | Read group mailboxes | `GroupMember.Read.All` and `Group-Conversation.Read.All` |
-   | Send email | `Mail.Send`, and `Mail.Read` to check in Sent Items that an email left |
+   ```powershell
+   Connect-ExchangeOnline
+   # Both ids are on the app's page under Enterprise applications. App registrations shows a different object id.
+   New-ServicePrincipal -AppId <application id> -ObjectId <object id> -DisplayName "Basewright"
+   New-ManagementScope -Name "Basewright mailboxes" -RecipientRestrictionFilter "PrimarySmtpAddress -eq 'sales@example.com' -or PrimarySmtpAddress -eq 'support@example.com'"
+   New-ManagementRoleAssignment -App <application id> -Role "Application Mail.Read" -CustomResourceScope "Basewright mailboxes"
+   # Only to send email:
+   New-ManagementRoleAssignment -App <application id> -Role "Application Mail.Send" -CustomResourceScope "Basewright mailboxes"
+   # InScope must be True for a chosen mailbox, and False for any other:
+   Test-ServicePrincipalAuthorization -Identity <application id> -Resource sales@example.com
+   ```
 
-3. Limit it to your mailboxes. `Mail.Read` and `Mail.Send` alone reach every mailbox in the company.
-   Use RBAC for Applications in Exchange Online, or in older tenants `New-ApplicationAccessPolicy`.
-   The group permissions cannot be limited this way: they reach every group's conversations.
+   Sending needs both roles: `Application Mail.Read` lets Basewright check in Sent Items that an email
+   left. A change can take up to 2 hours to work, although the test command shows it at once.
+
+   **Do not also add `Mail.Read` or `Mail.Send` under API permissions in Microsoft Entra.** Microsoft
+   adds the two together, so consent there opens every mailbox in the company and the Exchange scope
+   changes nothing. If it was granted before, do the steps above first, then remove both permissions
+   and their admin consent. The test command does not see Entra consent, so look there too.
+
+   A company that already limits apps with the older `New-ApplicationAccessPolicy` can keep doing so.
+   That policy works the other way: it narrows the consent given in Entra, so there the consent stays.
+3. Only for group mailboxes: in Microsoft Entra open API permissions, Add a permission, Microsoft
+   Graph, Application permissions, add `GroupMember.Read.All` and `Group-Conversation.Read.All`, then
+   choose Grant admin consent. These cannot be limited: they reach every group's conversations.
 4. Create a client secret (Certificates & secrets) and copy its value straight away. Note the day it
    expires and paste a new one before then: Basewright cannot see that date.
 

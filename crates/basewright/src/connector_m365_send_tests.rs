@@ -1154,7 +1154,7 @@ fn an_app_registrations_refusals_say_what_to_do() {
     let from_own = Message { from: OWN.into(), ..message() };
     s.w().send_answers.push_back((403, None, json!({"error": {"code": "ErrorAccessDenied"}})));
     let SendOutcome::Failed { error, retry_after: None, .. } = send(&p, &from_own) else { panic!() };
-    assert_eq!(error, "The app registration may not send from owner@example.test. It needs the application permission Mail.Send, approved by an admin, and access to this mailbox");
+    assert_eq!(error, "The app registration may not send from owner@example.test. In Exchange Online, an admin must give it the role Application Mail.Send for this mailbox. A change there can take up to 2 hours to work");
     // a token refused before anything left is tried again with a new one
     s.w().send_answers.push_back((401, None, json!({})));
     assert!(matches!(send(&p, &from_own), SendOutcome::Failed { retry_after: Some(Duration::ZERO), code: None, .. }));

@@ -251,7 +251,7 @@ fn app_result(result: SendOutcome, mailbox: &str) -> SendOutcome {
         // its token was refused before anything left; the next try gets a new one
         SendOutcome::Failed { code: Some(code), .. } if code == "401" => not_reached(APP_REFUSED.into()),
         SendOutcome::Failed { error, code: Some(code), retry_after } if code == "403" && error != GROUP => SendOutcome::Failed {
-            error: format!("The app registration may not send from {}. It needs the application permission Mail.Send, approved by an admin, and access to this mailbox", mailbox),
+            error: format!("The app registration may not send from {}. In Exchange Online, an admin must give it the role Application Mail.Send for this mailbox. A change there can take up to 2 hours to work", mailbox),
             code: Some(code), retry_after,
         },
         other => other,

@@ -37,6 +37,10 @@ pub struct Client<H, S> {
     pub mail_max: u64,
 }
 
+/// What an admin does when Microsoft refuses the app a mailbox. The permission is given in Exchange,
+/// for chosen mailboxes; consent in Entra would open every mailbox.
+const APP_ACCESS: &str = "In Exchange Online, an admin must give the app the role Application Mail.Read for this mailbox. A change there can take up to 2 hours to work";
+
 impl<H: Http, S: Store> Client<H, S> {
     pub fn new(http: H, store: S) -> Self {
         Client {
@@ -233,7 +237,10 @@ impl<H: Http, S: Store> Client<H, S> {
             Err(e) if e.stops_pull() => return Err(stop(e)),
             Err(_) => {}
         }
-        let needs_admin = || ("needs_admin", format!("{} is a Microsoft 365 group. Reading a group's mail needs an administrator to sign in once and approve group access.", address));
+        let app = matches!(s.auth, Auth::App { .. });
+        let needs_admin = || if app {
+            ("denied", format!("{} is a Microsoft 365 group. The app needs the permissions GroupMember.Read.All and Group-Conversation.Read.All, approved by an admin in Microsoft Entra.", address))
+        } else { ("needs_admin", format!("{} is a Microsoft 365 group. Reading a group's mail needs an administrator to sign in once and approve group access.", address)) };
         let filter = crate::path_encode(&format!("mail eq '{}'", address.replace('\'', "''")));
         let found = match self.get(entity, s, &format!("{}/groups?$select=id&$filter={}", s.graph(), filter)).await {
             Ok(v) => v.pointer("/value/0/id").and_then(|i| i.as_str()).map(String::from),
@@ -241,6 +248,9 @@ impl<H: Http, S: Store> Client<H, S> {
             // allowed to look, so this may be a group (Microsoft answers 403 for a group's inbox
             // too) or a shared mailbox the account has no rights to: say both, and offer the
             // administrator's sign-in.
+            Err(GErr::Status(403, _)) if app => {
+                return Err(("denied", format!("The app may not open {}. {}. If it is a Microsoft 365 group, the app needs GroupMember.Read.All and Group-Conversation.Read.All in Microsoft Entra instead.", address, APP_ACCESS)))
+            }
             Err(GErr::Status(403, _)) => {
                 return Err(("needs_admin", format!("{} cannot be opened with this sign-in yet. If it is a Microsoft 365 group, an administrator must sign in once to approve reading group mail. If it is a shared mailbox, ask for Full Access to it in Exchange.", address)))
             }
@@ -254,7 +264,9 @@ impl<H: Http, S: Store> Client<H, S> {
                 Err(e) => Err(("unreadable", format!("{} is a group, but its conversations could not be read ({})", address, e.words()))),
             };
         }
-        if denied {
+        if denied && app {
+            Err(("denied", format!("The app may not open {}. {}.", address, APP_ACCESS)))
+        } else if denied {
             Err(("denied", format!("The signed-in account is not allowed to open {}. Ask for Full Access to it in Exchange, or sign in as an account that has it.", address)))
         } else {
             Err(("not_found", format!("No mailbox or group {} was found that the signed-in account can open. Check the address.", address)))
@@ -620,8 +632,8 @@ impl<H: Http, S: Store> Client<H, S> {
                 }
                 Err(GErr::Status(401 | 403, _)) if app => {
                     return Err(format!(
-                        "Signed in, but the app may not read the mailbox {}: give it the application permission Mail.Read with admin consent, and check that the mailbox is in the app's access policy.",
-                        mb.address
+                        "Signed in, but the app may not read the mailbox {}. {}.",
+                        mb.address, APP_ACCESS
                     ))
                 }
                 Err(GErr::Status(401 | 403, _)) => return Err(format!("Signed in, but the signed-in account may not open {}. Ask for Full Access to it in Exchange.", mb.address)),
