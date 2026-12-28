@@ -336,6 +336,14 @@ pub(crate) fn upload(db: &Connection, size: usize) -> Result<()> {
     Ok(())
 }
 
+/// May this many bytes of files be here in all?
+pub(crate) fn files_fit(db: &Connection, bytes: i64) -> Result<()> {
+    match in_force(db)?.files {
+        Some(limit) if bytes > limit.max => Err(refusal(&limit, false)),
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn before_import(db: &Connection) -> Result<Option<i64>> {
     in_force(db)?.files.map(|_| files(db).map(|f| f.bytes)).transpose()
 }

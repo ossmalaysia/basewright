@@ -469,7 +469,8 @@ impl Server {
         let text = utf8.unwrap_or("");
         let is_asset_upload = req.method == "PUT" && req.path.starts_with("/api/v1/assets/");
         let is_link_upload = (req.method == "PUT" || req.method == "POST") && req.path.len() > crate::uploadlink::PATH.len() && req.path.starts_with(crate::uploadlink::PATH);
-        let is_upload = (req.method == "POST" && req.path == "/api/v1/files") || is_asset_upload || is_link_upload;
+        let import_file = crate::app_file::file_id(&req.method, &req.path);
+        let is_upload = import_file.is_some() || (req.method == "POST" && req.path == "/api/v1/files") || is_asset_upload || is_link_upload;
         let mut dyn_ctype: Option<String> = None;
         let mut serve_file: Option<String> = None;
         let mut serve_width: Option<u32> = None;
@@ -849,6 +850,13 @@ impl Server {
                             (200, "application/pdf", body.unwrap_or_default())
                         }
                         Ok(documents::Served::Json(v)) => json_out(200, v),
+                        Err((c, code, msg, field)) => json_out(c, json!({"error": {"code": code, "message": msg, "field": field}})),
+                    }
+                }
+                Ok(actor) if import_file.is_some() => {
+                    set_ctx(&actor.name, if bearer.is_some() { "api" } else { "ui" });
+                    match crate::app_file::put_file(&self.app, &actor, import_file.unwrap_or_default(), &req.body) {
+                        Ok(v) => json_out(200, v),
                         Err((c, code, msg, field)) => json_out(c, json!({"error": {"code": code, "message": msg, "field": field}})),
                     }
                 }

@@ -76,7 +76,7 @@ pub fn exists(db: &Connection, name: &str) -> bool {
     db.query_row("SELECT 1 FROM _users WHERE name = ?1", params![name], |_| Ok(())).is_ok()
 }
 
-fn check_name(name: &str) -> Result<(), String> {
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.@+".contains(c)) {
         return Err("user name must be 1-64 letters, digits, '-', '_', '.', '+' or '@'".into());
     }
