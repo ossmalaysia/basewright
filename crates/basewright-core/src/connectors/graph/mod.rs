@@ -106,8 +106,10 @@ pub const BASE_SCOPES: &str = "offline_access openid profile User.Read Mail.Read
 /// Added for a group mailbox, by an administrator's sign-in (both need admin consent).
 pub const GROUP_SCOPES: &str = "GroupMember.Read.All Group-Conversation.Read.All";
 /// Both preferences in one header: immutable ids (a mail moved between
-/// folders keeps its id) and the body as plain text; and a page size.
-pub const PREFER: &str = "IdType=\"ImmutableId\", outlook.body-content-type=\"text\", odata.maxpagesize=50";
+/// folders keeps its id) and the body as plain text; and a page size, which the client adds.
+pub const PREFER: &str = "IdType=\"ImmutableId\", outlook.body-content-type=\"text\", odata.maxpagesize=";
+/// Mails in one page, unless the host asks for less.
+pub const PAGE: usize = 50;
 /// The properties read from a delta page.
 pub const SELECT: &str = "subject,bodyPreview,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,conversationId,internetMessageId,webLink,hasAttachments,parentFolderId";
 /// What a GET by id adds: the plain body and the internet headers.

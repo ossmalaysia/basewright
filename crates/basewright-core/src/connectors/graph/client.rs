@@ -29,6 +29,8 @@ pub struct Client<H, S> {
     pub tries: u32,
     /// How much longer to wait between polls after `slow_down` (5 s; tests less).
     pub slow_down_step: Duration,
+    /// Mails in one page (a page is what a host does between two saved positions).
+    pub page: usize,
     /// A larger attachment is only named; so is one that would take a mail's
     /// attachments past `mail_max` in all (bytes).
     pub attachment_max: u64,
@@ -47,6 +49,7 @@ impl<H: Http, S: Store> Client<H, S> {
             max_wait: Duration::from_secs(60),
             tries: 4,
             slow_down_step: Duration::from_secs(5),
+            page: PAGE,
             attachment_max: ATTACHMENT_MAX,
             mail_max: u64::MAX,
         }
@@ -172,13 +175,14 @@ impl<H: Http, S: Store> Client<H, S> {
 
     /// The same GET, giving the body as it came (a file's bytes from `/$value`).
     pub async fn get_bytes(&self, entity: &str, s: &Settings, url: &str) -> Result<Vec<u8>, GErr> {
+        let prefer = format!("{}{}", PREFER, self.page);
         let mut refreshed = false;
         let mut sent = 0;
         loop {
             let token = self.token(entity, s).await?;
             sent += 1;
             let bearer = format!("Bearer {}", token);
-            let answer = self.http.get(url, &[("Authorization", &bearer), ("Prefer", PREFER)]).await.map_err(GErr::Network)?;
+            let answer = self.http.get(url, &[("Authorization", &bearer), ("Prefer", &prefer)]).await.map_err(GErr::Network)?;
             match answer.status {
                 0..=399 => return answer.body,
                 401 if !refreshed => {
@@ -393,7 +397,7 @@ impl<H: Http, S: Store> Client<H, S> {
             let size = a.get("size").and_then(|n| n.as_u64()).unwrap_or(0);
             // a post's list may leave the type out: anything not marked as an item or a link is a file
             let not_file = if post { kind.ends_with("itemAttachment") || kind.ends_with("referenceAttachment") } else { !kind.ends_with("fileAttachment") };
-            if not_file || inline || size > self.attachment_max || kept + size > self.mail_max {
+            if not_file || inline || self.attachment_max == 0 || size > self.attachment_max || kept + size > self.mail_max {
                 continue;
             }
             kept += size;
@@ -526,8 +530,9 @@ impl<H: Http, S: Store> Client<H, S> {
         }
         // the oldest first: taking the newest and moving past them would strand the older ones
         posts.sort_by(|a, b| (a.0.as_str(), a.1.as_str()).cmp(&(b.0.as_str(), b.1.as_str())));
-        let more = posts.len() > GROUP_POSTS;
-        posts.truncate(GROUP_POSTS);
+        let most = GROUP_POSTS.min(self.page);
+        let more = posts.len() > most;
+        posts.truncate(most);
         for (_, pid, p, t) in &posts {
             let tid = t.get("id").and_then(|i| i.as_str()).unwrap_or_default();
             let id = mb.pid(&format!("{}|{}", tid, pid));

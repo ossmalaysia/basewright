@@ -902,7 +902,7 @@ impl Server {
                     match answer {
                         Ok((c, mut v)) => {
                             let meta = req.method == "GET" && req.path == "/api/v1/meta" && c == 200;
-                            if meta && self.connectors.is_none() {
+                            if meta && (self.connectors.is_none() || !self.app.db.background()) {
                                 v["background_jobs"] = json!(false);
                             }
                             let result = json_out(c, v);
