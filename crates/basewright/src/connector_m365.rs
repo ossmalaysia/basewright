@@ -136,6 +136,13 @@ fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<Answer, String> {
     }
 }
 
+/// Holds this thread, as the web calls here do. The server has no async
+/// runtime: `block_on` gives each piece of work the caller's own thread, so
+/// nothing else is waiting for it.
+fn pause(time: Duration) {
+    std::thread::sleep(time);
+}
+
 impl Http for Web {
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Answer, String> {
         answer(headers.iter().fold(self.getter.get(url), |r, (k, v)| r.set(k, v)).call())
@@ -144,7 +151,7 @@ impl Http for Web {
         Post(&self.poster).post_form(url, form).await
     }
     async fn sleep(&self, time: Duration) {
-        std::thread::sleep(time);
+        pause(time);
     }
 }
 
@@ -159,7 +166,7 @@ impl Http for Post<'_> {
         answer(self.0.post(url).send_form(form))
     }
     async fn sleep(&self, time: Duration) {
-        std::thread::sleep(time);
+        pause(time);
     }
 }
 
