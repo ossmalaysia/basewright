@@ -89,9 +89,9 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
-    <section class="release" id="next">
-      <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Merged and tested; included in the next release.</p>
+    <section class="release" id="v0.0.32">
+      <h2><a href="#v0.0.32">0.0.32</a> <span class="meta">29 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">AI staff can read from several mailboxes, and pages that couldn't load offline come back by themselves.</p>
       <ul>
         <li><b>An AI staff member can read from several mailboxes.</b> <b>Reads from</b> is now a list you tick. With nothing ticked, its roles decide which mail it sees, as before. A message that reached several of its mailboxes starts its &quot;when email arrives&quot; job once. Access rules can use <code>user.mailboxes</code>; <code>user.mailbox</code> is still the first one.</li>
         <li><b>Sends as</b> is on the AI staff member's Edit form too, next to a button that opens its email settings. The form is sorted into groups, and on phones Cancel and Save stay at the bottom of the screen.</li>
@@ -101,10 +101,11 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>In Malay and Chinese, an app made from a template shows the names its owner gave it. An app renamed from &quot;CRM&quot; to &quot;Kedai Ali&quot;, or a field with a new label, used to show the template's translated name instead.</li>
         <li>A wrong address in an app, such as <code>/login</code>, shows &quot;This page doesn't exist&quot; with a button that opens the app. Before, it showed a line of code.</li>
       </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.32">Downloads and checksums</a></p>
     </section>
 
     <section class="release" id="v0.0.31">
-      <h2><a href="#v0.0.31">0.0.31</a> <span class="meta">28 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.31">0.0.31</a> <span class="meta">28 Dec 2026</span></h2>
       <p class="summary">The Warehouse template keeps closed bins closed and doesn't count expired stock when it is time to reorder.</p>
       <ul>
         <li><b>The Warehouse template no longer lets staff pick from a bin with Pickable off.</b> Until now the switch changed nothing. Stock in such a bin stays on hand but doesn't count as available, and it no longer holds up the pick rule for other bins. A bin with open picks can be closed once they are confirmed or cancelled.</li>
