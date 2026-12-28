@@ -113,7 +113,9 @@ test('a fault of the server at the start can be tried again', async () => {
 
 test('search does nothing until the app is there', () => {
   const start = html.indexOf('function palette()');
-  const context = vm.createContext({meta: undefined, overlays: []});
+  const opened = [];
+  const context = vm.createContext({meta: undefined, overlays: [], ui: {input: () => opened.push('search')}});
   vm.runInContext(html.slice(start, html.indexOf('// mcp-shared:end', start)), context);
   context.palette();
+  assert.deepEqual(opened, []);
 });
