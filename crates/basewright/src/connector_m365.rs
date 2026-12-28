@@ -339,12 +339,15 @@ impl MailPuller {
     pub fn account(&self, t: &Target, access_token: &str) -> Result<(String, String), String> {
         block_on(self.client.account(t, access_token))
     }
+    #[cfg(test)]
     pub fn detect(&self, entity: &str, s: &Settings, address: &str) -> Result<Mailbox, Refused> {
         block_on(self.client.detect(entity, s, address))
     }
+    #[cfg(test)]
     pub fn choices(&self, entity: &str, s: &Settings) -> Result<Value, String> {
         block_on(self.client.choices(entity, s))
     }
+    #[cfg(test)]
     pub fn check_connection(&self, entity: &str) -> Result<String, String> {
         block_on(self.client.check_connection(entity))
     }
