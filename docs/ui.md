@@ -47,7 +47,7 @@ Template labels live under `templates/<app.name>/i18n/`. For a native deployment
 }
 ```
 
-The screen requests `GET /api/v1/meta?lang=ms` or `?lang=zh-CN`. The server applies labels after access filtering and display defaults. Only matching keys are used. Enum captions are supplied as `enum_labels`, while the stored values, URLs and transition identifiers remain stable. A missing translation keeps the source label. The default metadata response and the contract file keep their original language. Include the optional override files when moving a workspace.
+The screen requests `GET /api/v1/meta?lang=ms` or `?lang=zh-CN`. The server applies labels after access filtering and display defaults. Only matching keys are used. A template's translation is used only where the workspace still has the template's wording: a title or label that its owner changed is shown as they wrote it, in every language, unless the workspace's own `i18n` file translates it. Enum captions are supplied as `enum_labels`, while the stored values, URLs and transition identifiers remain stable. A missing translation keeps the source label. The default metadata response and the contract file keep their original language. Include the optional override files when moving a workspace.
 
 Run `node --test ui/*.test.cjs` for UI tests and dictionary checks. After building the native binary, run `python3 scripts/appearance-smoke.py` with Python Playwright and Chromium to exercise sign-in, all three languages and responsive layouts on a disposable CRM database. The embedded outline icons use Tabler Icons under the [MIT licence](../ui/tabler-icons-LICENSE).
 
