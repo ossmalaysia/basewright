@@ -25,7 +25,7 @@ function app(meta,scope='owner'){
   section('const canSeeEmployees=','\n'),
   section('function pageWorks(','workspaceHeader()}')+'workspaceHeader()}',
   section('async function remotePage()','// calendars-settings-helpers:start'),
-  section('async function settingsPage()',"const us=await api('GET','/users')")+'}',
+  section('function pageAction(',"const us=await api('GET','/users')")+'}',
   section('function connectPage()','// Explain (GET /explain)'),
  ].join('\n'),ctx);
  vm.runInContext('ui',ctx).user=()=>$('span');

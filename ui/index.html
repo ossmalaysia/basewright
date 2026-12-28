@@ -3167,7 +3167,10 @@ function contractHistory(){
  search.oninput=()=>{clearTimeout(timer);sequence++;pages.replaceChildren();results.replaceChildren();timer=setTimeout(()=>load(),180)};
  return {host,open:()=>{if(!loaded)load()}};
 }
-async function contractPage(){const c=await api('GET','/contract');
+async function contractPage(){
+ const page=screen;
+ const c=await api('GET','/contract');
+ if(!page.active())return false;
  const bar=ui.pageHeader({title:'Contract',actions:[ui.el('span','field-hint',uiText('Live version {name}',c.version))]});
  const ta=ui.textarea({value:c.contract,code:true}),sm=ui.input({placeholder:'Summary: what changes and why'}),out=$('div'),er=ui.el('div','');
  const chk=ui.button({label:'Check'}),pr=ui.button({label:'Propose change',kind:'primary',size:'md'}),row=ui.el('div','form-row');ta.spellcheck=false;row.append(ui.field({label:'Summary: what changes and why',control:sm}).el,chk,pr);
@@ -4450,7 +4453,21 @@ function summaryCards({livePage,active,params,colours,own,period,onDrill}){
      for(const a of t.el.querySelectorAll('a'))a.addEventListener('click',()=>sheet.close());
      kids.push(t.el,ui.pager({offset:off,count:Math.min(size,ids.length-off),total:ids.length,onPrev:()=>turn(off-size),onNext:()=>turn(off+size)}))}
     if(data.truncated)kids.push(ui.el('p','field-hint',uiText('Showing the first 500 records.')));body.replaceChildren(...kids)};
-   const turn=async to=>{try{shown=await fetchPage(to);off=to;upto=Math.min(to+size,ids.length);paint()}catch(e){if(sheet.el.isConnected)body.append(say(e))}};
+   let failed=null;
+   const turn=async to=>{
+    try{
+     shown=await fetchPage(to);
+     off=to;
+     upto=Math.min(to+size,ids.length);
+     paint();
+    }catch(e){
+     if(!sheet.el.isConnected)return;
+     failed?.remove();
+     failed=loadFailed(e,()=>turn(to));
+     if(!shown.length)body.replaceChildren();
+     body.append(failed);
+    }
+   };
    await turn(0);
   }catch(e){if(active())errors.replaceChildren(say(e))}
  };
@@ -6599,6 +6616,21 @@ async function removedPeople(body,run){
   body.append(ui.el('div','form-row',[ui.el('strong','',person.name),ui.el('time','field-hint',when(person.removed_at)),allow]))
  }
 }
+// Runs a change on a page and draws the page again. `er` shows an error; it is gone from the
+// document when the person has opened another page, which then stays as it is.
+function pageAction(er,name){
+ return async change=>{
+  er.replaceChildren();
+  try{
+   await change();
+   if(er.isConnected)show(name);
+  }catch(e){
+   if(!er.isConnected)return;
+   ui.formError(er).set(e.message);
+   window.scrollTo(0,0);
+  }
+ };
+}
 async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')});const er=ui.el('div','');main.replaceChildren(bar,er);
  main.append(ui.card({title:uiText('Language'),body:languagePicker()}));
  if(can('owner')&&pageWorks('Employees'))main.append(ui.card({title:uiText('AI models'),body:ui.link({href:employeeModelsHref,label:uiText('Manage AI models')})}));
@@ -6606,7 +6638,7 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
  if(can('build')&&pageWorks('Backups'))main.append(ui.card({title:uiText('Backups'),body:ui.link({href:'#/Backups',label:uiText('Manage backups')})}));
  if(canSeeConnectors()&&pageWorks('Connectors'))main.append(ui.card({title:uiText('Connectors'),body:ui.link({href:'#/Connectors',label:uiText('Manage connectors')})}));
  if(canSeeCalendars()&&pageWorks('Calendars'))main.append(ui.card({title:uiText('Calendars'),body:ui.link({href:'#/Calendars',label:uiText('Manage calendars')})}));
- const run=async(f)=>{er.replaceChildren();try{await f();show('Settings')}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}};
+ const run=pageAction(er,'Settings');
  const sel=(options,value)=>ui.select({options,value});
  const roles=[['use','Staff: work with records'],['build','Builder: also propose changes'],['owner','Admin: also approve changes and manage access']];
  const pwCard=ui.card({title:uiText('My password')}),pw=pwCard.querySelector('.card-body');const r0=ui.el('div','form-row'),c0=ui.input({type:'password',placeholder:uiText('Current password'),autocomplete:'current-password'}),n0=ui.input({type:'password',placeholder:uiText('New password (10+ characters)'),autocomplete:'new-password'}),b0=ui.button({label:'Change'});
@@ -6615,6 +6647,7 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
  if(me.is_user)main.append(pwCard);
  if(!can('owner')){main.append(ui.el('p','field-hint',uiText('People and API keys are managed by an admin.')));return}
  const us=await api('GET','/users'),ks=await api('GET','/keys');
+ if(!er.isConnected)return false;
  const croles=Object.keys(meta.roles||{});
  const ubCard=ui.card({title:uiText('People')}),ub=ubCard.querySelector('.card-body');ub.append(ui.el('p','field-hint','Everyone signs in with their own account. The same sign-in is used when they connect Claude or another AI client.'));
  const peopleRows=[];
@@ -6642,6 +6675,7 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
  ua.onclick=()=>ui.busy(ua,()=>run(()=>api('POST','/users',{name:un.value.trim(),password:up.value,role:ur.control.value})));r1.append(ui.field({label:'User name',control:un}).el,ui.field({label:'Temporary password (10+ characters)',control:up}).el,ui.field({label:'Access',control:ur}).el,ua);ub.append(ui.table({columns:['Name','Access','Roles','Actions'].map((title,key)=>({title,key})),rows:peopleRows,empty:$('span'),cell:(r,c)=>r[c.key],cardsOnPhone:true}).el,r1);
  if(croles.length)ub.append(ui.el('p','field-hint','Roles are defined in this app\'s contract. They decide which records and fields a person can see and change. Admins see everything.'));main.append(ubCard);
  if(signInLink)await removedPeople(ub,run);
+ if(!er.isConnected)return false;
  if(croles.length){const abCard=ui.card({title:'Who can do what'}),ab=abCard.querySelector('.card-body');try{const a=await api('GET','/access');
    // one folded section per role: a table of the entities it is limited on
    const mark=v=>{const s=String(v);return s.startsWith('yes')?'Yes':s==='no'?'No':'Some'},cond=v=>{const s=String(v);return s.startsWith('yes')||s==='no'?'':s.replace(/^only where /,'')};
@@ -6657,7 +6691,9 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
    const mv=Object.entries(a.restricted_moves||{});if(mv.length){const rows=[];
     for(const[e,ms]of mv){for(const[n,x]of Object.entries(ms)){rows.push({entity:(meta.entities[e]&&meta.entities[e].title)||e,move:n,path:[x.from||[]].flat().join(', ')+' → '+x.to,who:x.who})}}
     const sec=$('details',{className:'read-section'});sec.append($('summary',0,'Moves only some roles may make · '+rows.length),ui.table({columns:[['entity','Records'],['move','Move'],['path','From → to'],['who','Who']].map(([key,title])=>({key,title})),rows,empty:$('span'),cell:(row,c)=>row[c.key],cardsOnPhone:true}).el);ab.append(sec)}
-   ab.append(ui.el('p','field-hint',a.note))}catch(e){ab.append(ui.banner({tone:'danger',text:e.message}))}main.append(abCard)}
+   ab.append(ui.el('p','field-hint',a.note))}catch(e){ab.append(ui.banner({tone:'danger',text:e.message}))}
+  if(!er.isConnected)return false;
+  main.append(abCard)}
  const kbCard=ui.card({title:uiText('API keys')}),kb=kbCard.querySelector('.card-body');kb.append(ui.el('p','field-hint','For scripts and integrations that cannot sign in. A key is shown once, when it is created.'));
  const keyRows=[];
  for(const k of ks.items){const tr=$('tr');const rv=ui.button({label:'Revoke',kind:'danger-secondary',size:'md'}),td=$('td');rv.onclick=()=>ui.busy(rv,async()=>{if(await ui.confirm({title:'Revoke key '+k.name+'?',tone:'danger'}))return run(()=>api('DELETE','/keys/'+encodeURIComponent(k.name)))});td.append(rv);
@@ -7078,11 +7114,15 @@ function templatePreview(ent,rec){
 }
 // mcp-shared:end
 // Build → Assets: the named images documents use. Anyone may look; only an admin uploads or restores.
-async function assetsPage(){const j=await api('GET','/assets');const er=$('div'),bar=ui.pageHeader({title:'Assets'});
+async function assetsPage(){
+ const page=screen;
+ const j=await api('GET','/assets');
+ if(!page.active())return false;
+ const er=$('div'),bar=ui.pageHeader({title:'Assets'});
  main.replaceChildren(bar,ui.el('p','field-hint','Logos, stamps, signatures and fonts that documents use by name. The contract says which the app needs; every replacement is kept as a version that can be restored. Images: PNG, JPEG or WebP, up to '+Math.round(j.max_bytes/1048576)+' MB. Fonts: TTF or OTF, up to '+Math.round((j.max_font_bytes||0)/1048576)+' MB.'),er);
  if(!j.items.length){main.append(ui.el('p','field-hint','This app declares no assets. Add them under `assets:` in the contract, e.g. logo: { kind: image, title: Company logo }.'));return}
  const assetRows=[];
- const run=async f=>{er.replaceChildren();try{await f();show('Assets')}catch(e){ui.formError(er).set(e.message);window.scrollTo(0,0)}};
+ const run=pageAction(er,'Assets');
  const put=async(name,file)=>{const r=await fetch(A+'/assets/'+encodeURIComponent(name),{method:'PUT',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});let x=null;try{x=await r.json()}catch(e){}
   if(!r.ok)throw new Error(failText(r,x))};
  for(const a of j.items){const tr=$('tr'),pic=$('td');
@@ -8363,6 +8403,8 @@ async function gallery(){
 }
 // The app can't start: say why, and offer another try.
 function cannotStart(title,text,retry){const b=$('button',{className:'p'},'Try again');b.onclick=retry;main.replaceChildren($('h2',0,title),$('p',{className:'mut'},text),b)}
+// Until the first page draws: what comes before it takes seconds on a slow connection.
+function showLoading(){main.replaceChildren(ui.skeleton({kind:isPhone()?'cards':'rows'}))}
 // Signs the person in. False when the app didn't answer and something else shows instead.
 async function openSession(){
  const response=await fetch(A+'/auth/state',{redirect:'manual'});
@@ -8376,13 +8418,20 @@ async function openSession(){
   return false;
  }
  signInLink=state.link;
- if(state.dev)return true;
- if(!state.claimed)await setupAdmin(state.setup_code_required);
- else if(!state.signed_in)await signIn();
+ if(state.dev||state.claimed&&state.signed_in)return true;
+ main.replaceChildren();
+ if(state.claimed)await signIn();
+ else await setupAdmin(state.setup_code_required);
+ showLoading();
  return true;
 }
 async function loadViews(){
  summaryViews=[];dashboardViews=[];calendarViews=[];calZones.clear();
+ const readAutomations=async()=>{
+  if(!can('build'))return;
+  try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){/* The automation indicator is optional. */}
+ };
+ const automations=readAutomations();
  try{
   const views=(await api('GET','/views')).items||[];
   if(language!=='en')for(const v of views)v.label=meta.views?.[v.name]?.label||v.label;
@@ -8390,21 +8439,22 @@ async function loadViews(){
   dashboardViews=views.filter(v=>v.layout==='dashboard');
   calendarViews=views.filter(v=>v.layout==='calendar');
  }catch(e){/* Views are optional for startup. */}
- if(can('build'))try{hasAutos=((await api('GET','/automations')).items||[]).length>0}catch(e){/* The automation indicator is optional. */}
+ await automations;
 }
 function startFailed(e){
- if(navigator.onLine&&!(e instanceof TypeError)&&!/offline/.test(e.message)){main.textContent='Failed to load: '+e.message;return}
+ if(navigator.onLine&&!(e instanceof TypeError)&&!/offline/.test(e.message)){main.replaceChildren(loadFailed(e,()=>location.reload()));return}
  ui.appBanner('off',offlineBanner);
  cannotStart('You\u2019re offline','This app shows only what the server sends; nothing is kept on this device. Connect, then try again.',()=>location.reload());
 }
 async function start(){
+ showLoading();
  try{
   if(!await openSession())return;
-  me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner();
+  [me,meta]=await Promise.all([api('GET','/whoami'),api('GET','/meta')]);
+  syncOpenAppBanner();
   applyDesign(meta.appearance?.design);
   if(meta.setup)return gallery();
-  await loadViews();
-  await startLive();
+  await Promise.all([loadViews(),startLive()]);
   if(!liveSignedOut)poll();
   if(meta.app?.theme_color)document.querySelectorAll('meta[name=theme-color]').forEach(el=>{el.content=meta.app.theme_color});
   // an admin goes on to the start page (route)
@@ -8853,8 +8903,17 @@ async function notificationsPage(){
  const depth={unread:0,read:0};let snapshot,working=0;
  const blocked=()=>working||liveInteraction();
  const header=()=>{const actions=[];
-  if(st.unread)actions.push(ui.button({label:'Mark all read',onClick:async()=>{await api('POST','/notifications/read-all');syncNotices();show('Notifications')}}));
-  if(st.read)actions.push(ui.button({label:'Clear read',onClick:async()=>{await api('POST','/notifications/clear-read');syncNotices();ui.toast('Read notifications cleared.');show('Notifications')}}));
+  if(st.unread)actions.push(ui.button({label:'Mark all read',onClick:async()=>{
+   await api('POST','/notifications/read-all');
+   syncNotices();
+   if(active())show('Notifications');
+  }}));
+  if(st.read)actions.push(ui.button({label:'Clear read',onClick:async()=>{
+   await api('POST','/notifications/clear-read');
+   syncNotices();
+   ui.toast('Read notifications cleared.');
+   if(active())show('Notifications');
+  }}));
   head.replaceChildren(ui.pageHeader({title:uiText('Notifications'),actions}))};
  const empty=()=>none.replaceChildren(...(list.children.length?[]:[st.unread||st.read?ui.empty({icon:'check',title:'You’re all caught up.',text:st.read&&!st.done?'Earlier ones are under Show earlier.':''}):ui.empty({title:'Nothing yet.',text:'The app’s automations tell you here when something needs you.'})]));
  // mark read or clear every member of a group; the answer carries the counts
@@ -11032,7 +11091,7 @@ async function approvalsPage(again,quiet,cursor=''){
 // Search and go to (/ or Ctrl/Cmd+K): menu entries by name, then records anywhere by name and
 // searchable fields (GET /search: only what this person may read).
 // mcp-shared:start
-function palette(){if(overlays.some(d=>d.el.id==='pal'))return;
+function palette(){if(!meta||overlays.some(d=>d.el.id==='pal'))return;
  const inp=ui.input({type:'text',placeholder:uiText('Search records or go to…'),autocomplete:'off'}),ul=$('ul',{role:'listbox',id:'palres'}),help=uiText('Type to search. ↑↓ to choose, Enter to open, Esc to close.'),hint=$('div',{className:'field-hint'},help);
  inp.setAttribute('role','combobox');inp.setAttribute('aria-controls','palres');inp.setAttribute('aria-label',uiText('Search records or go to'));
  const dialog=ui.dialog({id:'pal',title:uiText('Search records or go to'),body:ul,actions:[hint],size:'md',layer:'palette',initialFocus:inp});

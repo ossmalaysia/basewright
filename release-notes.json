@@ -9,7 +9,12 @@
       "A move that needs a reason, such as **Lose** on a deal, keeps its window open when the reason is missing. Before, the window closed and people started over.",
       "**On Cloudflare, the menu shows only what works there.** **Remote access** said that only this computer can reach the app, although it was online. **Remote access**, **Backups**, **Performance** and **Digital employees** need a server of your own, so the menu, search and Settings leave them out. **Connectors** and **Calendars** stay when the app uses them.",
       "In Malay and Chinese, an app made from a template shows the names its owner gave it. An app renamed from \"CRM\" to \"Kedai Ali\", or a field with a new label, used to show the template's translated name instead.",
-      "A wrong address in an app, such as `/login`, shows \"This page doesn't exist\" with a button that opens the app. Before, it showed a line of code."
+      "A wrong address in an app, such as `/login`, shows \"This page doesn't exist\" with a button that opens the app. Before, it showed a line of code.",
+      "**An app opens faster, and says that it is loading.** On a slow connection the page stayed empty for seconds, because the app asked for one thing after another. It now asks for them together. If the server has a fault at that moment, the page offers **Try again**.",
+      "People who can only read a record no longer see buttons for moves, such as **Ship** on an order. The server refused them after they had confirmed.",
+      "Leaving **Settings**, **Contract** or **Assets** before it has loaded no longer puts its content on the page you opened next.",
+      "The records behind a line of a summary offer **Try again** when they didn't load. Before, the error stood below a list that looked as if it were still loading.",
+      "In the Warehouse, Accounting and Distribution templates, every rule now says in words what is wrong. Five showed a name or a formula. A workspace that already uses a template keeps its own text."
     ]
   },
   "releases": [

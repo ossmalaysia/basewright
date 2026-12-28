@@ -3180,6 +3180,20 @@ mod field_type_tests {
         let items = template_list()["items"].as_array().unwrap().clone();
         assert_eq!(items.iter().find(|t| t["id"] == "crm").unwrap()["version"], "1.1.0");
     }
+
+    /// Without a message people read the rule's id or its expression.
+    #[test]
+    fn every_rule_of_a_template_says_what_is_wrong() {
+        for id in template_ids() {
+            let c: Value = serde_yaml::from_str(&template_text(&id).unwrap()).unwrap();
+            for (name, entity) in c["entities"].as_object().into_iter().flatten() {
+                let guarded = entity["lifecycle"]["transitions"].as_array().into_iter().flatten().filter(|t| t.get("guard").is_some());
+                for rule in entity["invariants"].as_array().into_iter().flatten().chain(guarded) {
+                    assert!(rule["message"].is_string(), "{id}: {name}: {rule}");
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
