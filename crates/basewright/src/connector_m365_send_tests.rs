@@ -1,7 +1,7 @@
 //! Send and lookup against the local Graph stub.
-use super::{json_mail, reply_mime, SENT_PROPERTY_ID, SEND_SCOPE};
+use super::{json_mail, reply_mime};
 use crate::backup::Scratch;
-use crate::connector_m365::{self as m365, GErr, MailPuller, BASE_SCOPES, NAME, SIGN_IN_UNREACHABLE};
+use crate::connector_m365::{self as m365, GErr, MailPuller, BASE_SCOPES, NAME, SEND_SCOPE, SENT_PROPERTY_ID, SIGN_IN_UNREACHABLE};
 use crate::connector_m365_tests::{stub, Seen, Stub, CONTRACT, MAILBOX};
 use crate::connector_server::Manager;
 use basewright_core::auth::{Actor, Scope};
@@ -267,7 +267,7 @@ fn graph_refusals_have_plain_errors_and_only_temporary_ones_retry() {
 fn timeout_and_other_server_errors_leave_the_send_unknown() {
     let s = stub();
     let mut p = sender(&s);
-    p.poster = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_millis(200)).build();
+    p.http.poster = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_millis(200)).build();
     s.w().send_delay = Duration::from_millis(450);
     assert!(matches!(send(&p, &message()), SendOutcome::Unknown { error } if error.contains("Checking Sent Items")));
     assert_eq!(posts(&s).len(), 1);

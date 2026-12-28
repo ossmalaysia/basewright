@@ -220,6 +220,7 @@ pub const RETRY_PER_PULL: usize = 20;
 /// pull, after the failed ones); the rest wait for the next run.
 pub const REREAD_PER_RUN: usize = 100;
 
+pub mod graph;
 pub mod microsoft365_mail;
 pub mod service;
 pub mod sending;

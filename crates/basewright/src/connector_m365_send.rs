@@ -1,8 +1,8 @@
 //! Send through Graph and find the tagged copy in Sent Items.
-use super::{mail, mailbox_for_id, mailboxes_of, read_body, retry_after_seconds, Auth, GErr, Kind, MailPuller, Settings};
+use super::{address_ok, can_send_from, expand_property, header, mail, mailbox_for_id, property, read_body, retry_after_seconds, scope_allows_send, Auth, GErr, Kind, MailPuller, Settings, SENT_PROPERTY_ID};
 use basewright_core::assets::base64;
 use basewright_core::connectors::sending::{Attachment, Lookup, Message, Reply, SendAuthority, SendOutcome, Sender, TAG_HEADER};
-use basewright_core::{is_email, path_encode, App};
+use basewright_core::{path_encode, App};
 use serde_json::{json, Map, Value};
 use std::fmt::Write;
 use std::time::Duration;
@@ -11,60 +11,10 @@ use std::time::Duration;
 #[path = "connector_m365_send_tests.rs"]
 mod tests;
 
-pub const SEND_SCOPE: &str = "Mail.Send.Shared";
-// The property name is stored on sent items and used to reconcile existing sends.
-pub(super) const SENT_PROPERTY_ID: &str = "String {00020386-0000-0000-C000-000000000046} Name X-Keelson-Send";
 const SEND_MAIL_INLINE_ATTACHMENT_MAX_BYTES: usize = 3 * 1024 * 1024;
 const MIME_SEND_MAX_REQUEST_CHARS: usize = 4 * 1024 * 1024;
 pub(super) const RECONNECT: &str = "Sign in again to allow sending";
 const GROUP: &str = "Microsoft 365 group mailboxes cannot send email";
-
-/// Graph cannot list Send As rights. These are the addresses an owner can choose.
-pub fn can_send_from(raw: &Value, token: Option<&Value>) -> Vec<String> {
-    let mailboxes = mailboxes_of(raw);
-    let account = token.and_then(|t| t.pointer("/account/address")).and_then(Value::as_str);
-    let mut list = vec![];
-    for address in account.into_iter().chain(mailboxes.iter().filter(|m| m.kind == Kind::User).map(|m| m.address.as_str())) {
-        if address_ok(address) && !mailboxes.iter().any(|m| m.kind == Kind::Group && m.address.eq_ignore_ascii_case(address)) {
-            let address = address.to_ascii_lowercase();
-            if !list.contains(&address) { list.push(address); }
-        }
-    }
-    list
-}
-
-pub(super) fn address_ok(address: &str) -> bool {
-    is_email(address) && !address.chars().any(|c| c.is_control() || ",;<>".contains(c))
-}
-
-pub(super) fn scope_allows_send(token: &Value) -> bool {
-    token["scopes"].as_str().is_some_and(|scopes| scopes.split_whitespace().any(|s| {
-        s.trim_start_matches("https://graph.microsoft.com/").eq_ignore_ascii_case(SEND_SCOPE)
-    }))
-}
-
-fn named_value<'a>(item: &'a Value, list: &str, key: &str, name: &str) -> Option<&'a str> {
-    item[list].as_array()?.iter().find_map(|v| {
-        if !v[key].as_str()?.eq_ignore_ascii_case(name) { return None; }
-        v["value"].as_str().map(str::trim).filter(|s| !s.is_empty())
-    })
-}
-
-fn header<'a>(item: &'a Value, name: &str) -> Option<&'a str> {
-    named_value(item, "internetMessageHeaders", "name", name)
-}
-
-fn property<'a>(item: &'a Value, id: &str) -> Option<&'a str> {
-    named_value(item, "singleValueExtendedProperties", "id", id)
-}
-
-pub(super) fn send_tag(item: &Value) -> Option<&str> {
-    property(item, SENT_PROPERTY_ID).or_else(|| header(item, TAG_HEADER))
-}
-
-pub(super) fn expand_property(id: &str) -> String {
-    path_encode(&format!("singleValueExtendedProperties($filter=id eq '{}')", id))
-}
 
 impl MailPuller {
     pub(crate) fn personal_for(&self, app: &App, mailbox: &str, authority: &SendAuthority) -> Result<Option<String>, String> {
@@ -260,7 +210,7 @@ impl MailPuller {
     #[allow(clippy::too_many_arguments)]
     fn post_mail(&self, url: &str, token: &str, content_type: &str, body: &str, message: &Message,
         credentials: &[Option<&str>], personal: bool) -> SendOutcome {
-        let response = self.poster.post(url).set("Authorization", &format!("Bearer {token}"))
+        let response = self.http.poster.post(url).set("Authorization", &format!("Bearer {token}"))
             .set("Content-Type", content_type).send_bytes(body.as_bytes());
         match response {
             Ok(r) if r.status() == 202 => SendOutcome::Sent { sent_at: basewright_core::now(), message_id: String::new() },
