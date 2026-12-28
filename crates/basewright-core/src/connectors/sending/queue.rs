@@ -275,7 +275,7 @@ fn process_queued(app: &App, row: &Attempt, delivery: &Delivery, clock: &impl Fn
         SendOutcome::Failed { error, code, .. } => (
             Some(settings.redact(error.clone())),
             code.as_deref().is_none_or(|c| c == "401") &&
-                sender(&row.connector).and_then(|s| s.signin_error()) == Some(error.as_str()),
+                sender(&row.connector).is_some_and(|s| s.refuses_all(error)),
         ),
         _ => (None, false),
     };
@@ -489,9 +489,10 @@ fn attempt_down(app: &App, row: &Attempt, error: Option<&str>, now: i64) -> Resu
     let mailbox: Option<String> = app.db.query_row("SELECT mailbox FROM _sends WHERE id = ?1", params![row.id], |r| r.get(0)).map_err(dberr)?;
     let from = mailbox.or_else(|| row.mailbox.clone()).filter(|m| !m.is_empty()).map(|m| format!(" from {}", m)).unwrap_or_default();
     let error = error.unwrap_or("the connector is not ready").trim().trim_end_matches('.');
+    let signin = sender(&row.connector).and_then(|s| s.signin_error()).is_none_or(|e| e == error);
     let body = format!(
-        "An email{} could not be sent at {}: {}. Every email will fail the same way until this is fixed, and the person who sent each one is told. Open Settings > Connectors and press Connect again.",
-        from, crate::local_time(&app.contract, now.max(0) as u64), error,
+        "An email{} could not be sent at {}: {}. Every email will fail the same way until this is fixed, and the person who sent each one is told. Open Settings > Connectors and {}.",
+        from, crate::local_time(&app.contract, now.max(0) as u64), error, if signin { "press Connect again" } else { "check the connection" },
     );
     connection_down(app, &row.entity, &body)
 }

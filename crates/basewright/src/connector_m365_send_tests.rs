@@ -1117,3 +1117,74 @@ fn a_sign_in_request_never_reuses_a_connection_and_a_dropped_one_is_tried_again(
     assert_eq!(p.token_request(&url, &[("grant_type", "refresh_token")]).unwrap()["access_token"], "at-1");
     assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
+
+fn app_settings(s: &Stub, send_from: Value) -> Value {
+    json!({"auth": "app", "tenant_id": "tenant-1", "client_id": "client-1", "client_secret": "made-up-secret", "send_from": send_from,
+        "mailboxes": [{"address": MAILBOX, "kind": "user"}, {"address": GROUP, "kind": "group", "group_id": "group-1"}],
+        "login_url": s.base, "graph_url": format!("{}/v1.0", s.base)})
+}
+
+#[test]
+fn an_app_registration_sends_without_anyones_sign_in() {
+    let s = stub();
+    let p = MailPuller::with_settings(app_settings(&s, json!([OWN])));
+    assert!(p.ready(OUT, &Map::new()).is_ok());
+    for from in [OWN, MAILBOX] {
+        sent(send(&p, &Message { from: from.into(), ..message() }));
+    }
+    let seen = posts(&s);
+    assert_eq!(seen.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(), ["/v1.0/users/owner%40example.test/sendMail", "/v1.0/users/shared%40example.test/sendMail"]);
+    assert!(seen.iter().all(|r| r.header("Authorization") == Some("Bearer tok-1")));
+    // only the mailboxes named: the registration itself could reach more
+    for from in [GROUP, "other@example.test"] {
+        let SendOutcome::Failed { error, .. } = send(&p, &Message { from: from.into(), ..message() }) else { panic!("{from} was sent from") };
+        assert_eq!(error, format!("{} is not one of the connector's sender choices", from));
+    }
+    assert_eq!(posts(&s).len(), 2);
+    // a sign-in left over from before gives its account no say
+    let p = MailPuller::with_settings(app_settings(&s, json!([]))).with_token(token("left-over", true));
+    assert!(matches!(send(&p, &Message { from: OWN.into(), ..message() }), SendOutcome::Failed { .. }));
+    assert!(s.w().refresh_seen.is_empty());
+}
+
+#[test]
+fn an_app_registrations_refusals_say_what_to_do() {
+    let s = stub();
+    let p = MailPuller::with_settings(app_settings(&s, json!([OWN])));
+    let from_own = Message { from: OWN.into(), ..message() };
+    s.w().send_answers.push_back((403, None, json!({"error": {"code": "ErrorAccessDenied"}})));
+    let SendOutcome::Failed { error, retry_after: None, .. } = send(&p, &from_own) else { panic!() };
+    assert_eq!(error, "The app registration may not send from owner@example.test. It needs the application permission Mail.Send, approved by an admin, and access to this mailbox");
+    // a token refused before anything left is tried again with a new one
+    s.w().send_answers.push_back((401, None, json!({})));
+    assert!(matches!(send(&p, &from_own), SendOutcome::Failed { retry_after: Some(Duration::ZERO), code: None, .. }));
+    sent(send(&p, &from_own));
+    assert_eq!(posts(&s).last().unwrap().header("Authorization"), Some("Bearer tok-2"));
+    // an expired secret stops every email: the admins are told
+    let p = MailPuller::with_settings(app_settings(&s, json!([OWN])));
+    s.w().token_error = Some(json!({"error": "invalid_client", "error_codes": [7000222]}));
+    let SendOutcome::Failed { error, code: None, retry_after: None } = send(&p, &from_own) else { panic!() };
+    assert_eq!(error, "Microsoft did not accept the app registration (the client secret is wrong or has expired)");
+    assert!(p.refuses_all(&error));
+}
+
+#[test]
+fn app_registration_settings_name_their_senders_and_tenant() {
+    let s = stub();
+    let dir = Scratch::new(&std::env::temp_dir()).unwrap();
+    write_settings(&dir.0, OUT, &json!({"login_url": s.base, "graph_url": format!("{}/v1.0", s.base)}));
+    let (manager, app) = manager(&dir.0, MailPuller::from_dir(dir.0.clone()));
+    let call = |body| manager.call(&app.contract, "settings", Some(OUT), &body);
+    let tenant = "33333333-3333-4333-8333-33333333333A";
+    let registration = json!({"auth": "app", "tenant_id": tenant, "client_id": "client-1", "client_secret": "made-up-secret"});
+    let status = call(registration.clone()).unwrap();
+    assert_eq!(status["send_status"], "sign_in_again");
+    assert_eq!(status["reason"], "No address to send from is chosen yet");
+    let status = call(json!({"send_from": [OWN.to_uppercase()]})).unwrap();
+    assert_eq!((&status["send_status"], &status["can_send_from"]), (&json!("ready"), &json!([OWN])));
+    assert!(!status.to_string().contains("made-up-secret"));
+    // people's own sending connections must be of the same business
+    assert_eq!(manager.mail().admin_tenant(&app.contract).unwrap(), Some(tenant.to_lowercase()));
+    call(json!({"tenant_id": "example.test"})).unwrap();
+    assert_eq!(manager.mail().admin_tenant(&app.contract).unwrap(), None);
+}

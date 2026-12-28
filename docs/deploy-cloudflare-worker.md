@@ -23,7 +23,8 @@ audit). It is still an early release; treat a production deployment as a trial.
 | Attachments | `files/` folder next to the database | R2 bucket bound as `FILES` (optional) |
 | Steps that change several records | Yes | Yes. A step that fails keeps nothing |
 | Background and scheduled downloads | Yes | No. Every export downloads straight away |
-| Email and other connectors, calendars, AI employees | Yes | Not yet |
+| Reading Microsoft 365 mail | Yes | Yes. See [Reading mail](#reading-mail) |
+| Sending email, calendars, AI employees | Yes | Not yet |
 | Idle cost | The server keeps running | Scales to zero |
 
 One Durable Object is one workspace: a single, always-consistent instance, the
@@ -82,6 +83,32 @@ If you do not set `BASEWRIGHT_SETUP_CODE`, Basewright generates a code and write
 to the Worker's log (`npx wrangler tail`). Basewright never logs a code you supply.
 
 Errors are in the same log: see [Finding an error someone reports](operations.md#finding-an-error-someone-reports).
+
+## Reading mail
+
+A Worker reads [Microsoft 365 mail](connectors.md) the same way as the program: sign in with
+Microsoft or use an app registration under **Settings > Connectors**. Sending is not there yet.
+
+First give it a key that protects the sign-in:
+
+```bash
+npx wrangler secret put BASEWRIGHT_SECRETS_KEY
+```
+
+Use at least 32 random characters, such as the output of `openssl rand -base64 32`. Sign-ins and
+client secrets are kept in the app's database encrypted with it (AES-256-GCM). Without it, an app
+that has `BASEWRIGHT_LINK_KEY` uses that; with neither, connecting is refused. After you change the
+key, connect again: nothing kept with the old one can be opened.
+
+What differs from the program:
+
+- Mail is read on the workspace's own timer, 10 mails at a time, so a first sync of an old mailbox
+  takes a while and the app stays usable meanwhile.
+- A Worker has 128 MB of memory. An attachment is kept up to `BASEWRIGHT_MAX_UPLOAD_MB` (10 MB unless
+  you change it), and at most 12 MB for one mail. Larger ones are only named in `attachment_names`.
+- Without a `FILES` bucket, mail comes in and all its attachments are only named.
+- Reading one mail takes up to three requests, more with attachments. Cloudflare's free plan allows
+  few requests in one run; use a paid plan for a busy mailbox.
 
 ## Where the database is created
 

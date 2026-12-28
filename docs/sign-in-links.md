@@ -10,7 +10,7 @@ Set these on the server or as Worker bindings. Use a secret for the key.
 
 | Setting | Value |
 | --- | --- |
-| BASEWRIGHT_LINK_KEY | An independent random secret shared only with the trusted site, at least 32 characters after normalization |
+| BASEWRIGHT_LINK_KEY | An independent random secret shared only with the trusted site, at least 32 characters after normalization. On a Cloudflare Worker without `BASEWRIGHT_SECRETS_KEY` it also protects [mail sign-ins](deploy-cloudflare-worker.md#reading-mail): after you change it, connect mail again |
 | BASEWRIGHT_LINK_URL | The trusted site's page for opening this app, for example `https://example.com/open` |
 | BASEWRIGHT_LINK_HOME | Optional address of the trusted site's list of apps, for example `https://example.com/apps`. An invalid address logs a warning and hides Your apps. Sign-in links stay on. |
 | BASEWRIGHT_LINK_TITLE | Optional label after “Continue with”. Defaults to the host of the link URL |

@@ -1020,7 +1020,7 @@ fn ui_connectors_page_follows_the_backups_pattern() {
     assert!(page.contains("Leave blank to keep the saved secret"));
     assert!(page.contains("Mail older than the start date is never read. Nothing syncs until a start date is set."));
     // each part is its own card; a missing app ID is asked for in place; errors show inside the card
-    assert!(page.contains("part('Connection',signinBox,boxes),part('Schedule',schedule),part('Advanced',adv)"));
+    assert!(page.contains("part('Connection',signinBox,boxes),part('Schedule',schedule),part('Advanced',advanced())"));
     assert!(page.contains("c0.signin_ready===false") && page.contains("label:'Save app ID',kind:'primary'"));
     assert!(page.contains("ui.el('dl','meta-list')") && page.contains("er.append(ui.banner({tone:'danger',text:say(e.message)}))"));
     for step in ["Microsoft Entra", "Mail.Read", "Grant admin consent", "RBAC for Applications", "New-ApplicationAccessPolicy", "client secret"] {

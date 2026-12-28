@@ -173,21 +173,44 @@ sending and resume eligible approved emails.
 A tenant can block device sign-in with Conditional Access ("authentication flows"). Then sign-in
 cannot be used there: connect with an app registration instead (below).
 
-### Advanced: connect with an app registration
+### Access approved by an admin: connect with an app registration
 
-For a business that prefers its own app registration with a secret (app-only access, which keeps
-working whatever happens to a person's account):
+There are two ways to connect, and you can change between them at any time:
+
+| | Sign in with Microsoft | App registration |
+| --- | --- | --- |
+| Set up by | Anyone who can open the mailbox | A Microsoft 365 admin, once |
+| Works as | That person's account | The app itself |
+| Stops when | Their password changes, a new sign-in is required, or it is unused for 90 days | The secret expires |
+| Good for | A quick start, one person's mail | Mailboxes that must always work |
+
+With an app registration nobody signs in, so nobody's account can stop reading or sending. People
+can still connect their own address to send as themselves (Settings > Connectors > Send email as
+me); for that the tenant ID must be the ID (a UUID), not a domain name.
 
 1. Register an app in Microsoft Entra (Entra admin center, App registrations, New registration;
    a single-tenant app).
-2. Add the application permission `Mail.Read` (API permissions, Add a permission, Microsoft Graph,
-   Application permissions) and choose Grant admin consent.
-3. Limit it to the one mailbox. `Mail.Read` alone reaches every mailbox in the company. Use RBAC for
-   Applications in Exchange Online, or in older tenants `New-ApplicationAccessPolicy`.
-4. Create a client secret (Certificates & secrets) and copy its value straight away.
+2. Add the application permissions it needs (API permissions, Add a permission, Microsoft Graph,
+   Application permissions), then choose Grant admin consent:
 
-Then open **Advanced: connect with an app registration** on the card and paste the tenant id, client
-id, client secret and mailbox address. Settings saved before sign-in existed keep working this way.
+   | To | Permission |
+   | --- | --- |
+   | Read user and shared mailboxes | `Mail.Read` |
+   | Read group mailboxes | `GroupMember.Read.All` and `Group-Conversation.Read.All` |
+   | Send email | `Mail.Send`, and `Mail.Read` to check in Sent Items that an email left |
+
+3. Limit it to your mailboxes. `Mail.Read` and `Mail.Send` alone reach every mailbox in the company.
+   Use RBAC for Applications in Exchange Online, or in older tenants `New-ApplicationAccessPolicy`.
+   The group permissions cannot be limited this way: they reach every group's conversations.
+4. Create a client secret (Certificates & secrets) and copy its value straight away. Note the day it
+   expires and paste a new one before then: Basewright cannot see that date.
+
+Then open **Connect with an app registration** on the card and paste the tenant id, client id, client
+secret and address. Mailboxes already chosen are kept; add more under **Mailboxes**. A connector that
+sends has its own card: enter the registration there too, and list the addresses it may send from
+under **Send from**. It sends from those and the user mailboxes it reads, never from another, even
+where Microsoft would allow it. When Microsoft refuses the secret, admins are told. Settings saved
+before sign-in existed keep working this way.
 
 The same section holds **your own app for sign-in**: an operator who does not want the built-in
 Basewright app enters the client id (and tenant) of their own registration: platform "Mobile and
@@ -208,7 +231,8 @@ desktop applications", **Allow public client flows: Yes**, delegated permissions
 | `enabled` | Nothing syncs while off |
 
 Settings are private to the machine, never in the contract or git: `connectors/<Entity>.json`
-beside the database, in a private folder, each file mode 0600. The sign-in (the refresh token) is
+beside the database, in a private folder, each file mode 0600 (on a Cloudflare Worker, [encrypted in
+its database](deploy-cloudflare-worker.md#reading-mail)). The sign-in (the refresh token) is
 in `connectors/<Entity>.token.json`, also 0600, written atomically; a new refresh token is saved
 before the access token it came with is used. Neither the secret nor the refresh token is ever
 returned by status, REST, MCP or the CLI, written to a log, or left in an error message; a request
@@ -262,7 +286,7 @@ Everything the screen does is also available to other clients.
 
 | Call | Scope | What it does |
 | --- | --- | --- |
-| `GET /api/v1/connectors` | build or owner | Status of every connector entity. Admins also receive [`jobs`](spec.md#471-connectors). Without the native server: `{"available": false, "note": "..."}` |
+| `GET /api/v1/connectors` | build or owner | Status of every connector entity. Admins also receive [`jobs`](spec.md#471-connectors). On a Cloudflare Worker there is no `jobs` |
 | `GET /api/v1/connectors/jobs` | admin with build scope or higher | The same `jobs` block, for background worker health and queue status |
 | `POST /api/v1/connectors/jobs/restart` | owner | Requests a tick now or after the active tick finishes. Respawns an exited worker. Returns `{requested, respawned}` |
 | `PUT /api/v1/connectors/<Entity>/settings` | owner | Any of the settings above; returns the entity's status. A missing or empty `client_secret` keeps the saved one. 400 `invalid_settings` with a message |
@@ -373,8 +397,9 @@ Write contract test cases for each rule and run them with `basewright test` (gui
 - Shared mailboxes cannot be listed by Microsoft Graph; they are typed.
 - A sign-in stops on a password change or reset, 90 days unused, or a revocation: sign in again.
   A tenant that blocks device sign-in must use an app registration.
-- Sync runs only in `basewright serve` on one native server with SQLite. The Cloudflare Worker build
-  and a PostgreSQL deployment shared by several servers do not sync; the contract still validates
+- Sync runs in `basewright serve` on one native server with SQLite, and in the Cloudflare Worker
+  build, which has [limits of its own](deploy-cloudflare-worker.md#reading-mail) and does not send
+  yet. A PostgreSQL deployment shared by several servers does not sync; the contract still validates
   there, and the status says why.
 - On a first sync with a start date, Microsoft returns at most 5,000 mails per folder. For a
   mailbox with more history, set the start date later, or load the older mail with `ingest`.

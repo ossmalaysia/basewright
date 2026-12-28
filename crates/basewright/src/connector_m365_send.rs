@@ -1,5 +1,5 @@
 //! Send through Graph and find the tagged copy in Sent Items.
-use super::{address_ok, can_send_from, expand_property, header, mail, mailbox_for_id, property, read_body, retry_after_seconds, scope_allows_send, Auth, GErr, Kind, MailPuller, Settings, SENT_PROPERTY_ID};
+use super::{address_ok, auth_mode, can_send_from, capitalised, expand_property, header, mail, mailbox_for_id, property, read_body, retry_after_seconds, scope_allows_send, Auth, GErr, Kind, MailPuller, Settings, SENT_PROPERTY_ID};
 use basewright_core::assets::base64;
 use basewright_core::connectors::sending::{Attachment, Lookup, Message, Reply, SendAuthority, SendOutcome, Sender, TAG_HEADER};
 use basewright_core::{path_encode, App};
@@ -14,6 +14,8 @@ mod tests;
 const SEND_MAIL_INLINE_ATTACHMENT_MAX_BYTES: usize = 3 * 1024 * 1024;
 const MIME_SEND_MAX_REQUEST_CHARS: usize = 4 * 1024 * 1024;
 pub(super) const RECONNECT: &str = "Sign in again to allow sending";
+/// What an app registration's refusal starts with; the reason follows.
+const APP_REFUSED: &str = "Microsoft did not accept the app registration";
 const GROUP: &str = "Microsoft 365 group mailboxes cannot send email";
 
 impl MailPuller {
@@ -30,9 +32,12 @@ impl MailPuller {
 
     fn send_settings(&self, entity: &str) -> Result<(Value, Settings, Value), String> {
         let raw = self.raw(entity).map_err(|_| RECONNECT)?;
-        let settings = Settings::parse(&raw).map_err(|_| RECONNECT)?;
-        if !matches!(settings.auth, Auth::SignIn { .. }) {
-            return Err(RECONNECT.into());
+        let settings = Settings::parse(&raw).map_err(|e| if auth_mode(&raw) == "app" { capitalised(&e) } else { RECONNECT.into() })?;
+        if matches!(settings.auth, Auth::App { .. }) {
+            if can_send_from(&raw, None).is_empty() {
+                return Err("No address to send from is chosen yet".into());
+            }
+            return Ok((raw, settings, Value::Null));
         }
         let token = self.signed_in(entity)?.filter(|t| {
             scope_allows_send(t) && t["refresh_token"].as_str().is_some_and(|s| !s.is_empty())
@@ -54,6 +59,7 @@ impl MailPuller {
 impl Sender for MailPuller {
     fn connector(&self) -> &'static str { mail::NAME }
     fn signin_error(&self) -> Option<&'static str> { Some(RECONNECT) }
+    fn refuses_all(&self, error: &str) -> bool { error == RECONNECT || error.starts_with(APP_REFUSED) }
 
     fn ready(&self, entity: &str, _: &Map<String, Value>) -> Result<(), String> {
         self.send_settings(entity).map(|_| ())
@@ -185,6 +191,7 @@ impl MailPuller {
             Ok(s) => s,
             Err(error) => return refused(error),
         };
+        let app = matches!(settings.auth, Auth::App { .. });
         let allowed = if employee_thread_required.is_some() {
             employee_choice(&raw, &saved, &message.from)
         } else {
@@ -193,18 +200,19 @@ impl MailPuller {
         if !allowed { return refused(sender_choice_error(&message.from)); }
         let token = match self.token(entity, &settings) {
             Ok(token) => token,
+            Err(GErr::SignIn(why)) if app && !GErr::SignIn(why.clone()).unreachable() => return refused(format!("{} ({})", APP_REFUSED, why)),
             Err(error) => return token_failure(error),
         };
         // A refresh can return fewer scopes than the saved sign-in had.
-        let current = self.signed_in(entity).ok().flatten().unwrap_or_default();
-        if !scope_allows_send(&current) { return refused(RECONNECT.into()); }
+        let current = if app { Value::Null } else { self.signed_in(entity).ok().flatten().unwrap_or_default() };
+        if !app && !scope_allows_send(&current) { return refused(RECONNECT.into()); }
         let url = format!("{}/sendMail", settings.user_path(&message.from));
         let secrets = [saved["refresh_token"].as_str(), current["refresh_token"].as_str(), raw["client_secret"].as_str()];
         let result = self.post_mail(&url, &token, content_type, &body, message, &secrets, false);
         if matches!(&result, SendOutcome::Failed { code: Some(code), .. } if code == "401") {
             self.drop_token(entity, &settings);
         }
-        result
+        if app { app_result(result, &message.from) } else { result }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -234,6 +242,19 @@ impl MailPuller {
                 _ => unknown("Microsoft 365 did not answer the send"),
             },
         }
+    }
+}
+
+/// The answers that mean something else when an app registration sends: no one can sign in again.
+fn app_result(result: SendOutcome, mailbox: &str) -> SendOutcome {
+    match result {
+        // its token was refused before anything left; the next try gets a new one
+        SendOutcome::Failed { code: Some(code), .. } if code == "401" => not_reached(APP_REFUSED.into()),
+        SendOutcome::Failed { error, code: Some(code), retry_after } if code == "403" && error != GROUP => SendOutcome::Failed {
+            error: format!("The app registration may not send from {}. It needs the application permission Mail.Send, approved by an admin, and access to this mailbox", mailbox),
+            code: Some(code), retry_after,
+        },
+        other => other,
     }
 }
 

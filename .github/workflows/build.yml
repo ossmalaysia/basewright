@@ -198,6 +198,21 @@ jobs:
           CODE=$(grep -ao 'Setup code: [A-Z0-9-]*' "$RUNNER_TEMP/wrangler.log" | head -1 | awk '{print $3}')
           [ -n "$CODE" ] || { cat "$RUNNER_TEMP/wrangler.log"; exit 1; }
           python3 ../../scripts/worker-smoke.py http://127.0.0.1:8787 "$CODE"
+      - name: Reading mail, in the same runtime, against a stand-in for Microsoft
+        working-directory: crates/basewright-worker
+        env:
+          CI: "1"
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          # a fresh workspace, from the bundle built above
+          STATE="$RUNNER_TEMP/state-mail"; LOG="$RUNNER_TEMP/wrangler-mail.log"
+          KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          { sed '/^\[build\]/,/^$/d' wrangler.toml; printf '\n[[r2_buckets]]\nbinding = "FILES"\nbucket_name = "basewright-files-ci"\n\n[vars]\nBASEWRIGHT_SETUP_CODE = "MAIL-TEST"\nBASEWRIGHT_SECRETS_KEY = "%s"\nBASEWRIGHT_TEST_LOGIN_URL = "http://127.0.0.1:8789"\nBASEWRIGHT_TEST_GRAPH_URL = "http://127.0.0.1:8789"\n' "$KEY"; } > wrangler.mail.toml
+          "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler" dev -c wrangler.mail.toml --port 8788 --inspector-port 9788 --ip 127.0.0.1 --persist-to "$STATE" > "$LOG" 2>&1 &
+          for _ in $(seq 1 60); do curl -fsS -m 2 http://127.0.0.1:8788/healthz >/dev/null 2>&1 && break; sleep 1; done
+          python3 ../../scripts/worker-mail-smoke.py http://127.0.0.1:8788 MAIL-TEST 8789 "$STATE" || { tail -50 "$LOG"; exit 1; }
+          kill %%
+          wait %% 2>/dev/null || true
       - name: Templates that save several records in one step, in the same runtime
         working-directory: crates/basewright-worker
         env:

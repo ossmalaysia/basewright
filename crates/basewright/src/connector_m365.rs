@@ -270,22 +270,26 @@ impl MailPuller {
     }
 
     /// Personal senders belong to the tenant of the signed-in admin sending
-    /// connector. A workspace with conflicting admin tenants has no single tenant.
+    /// connector, or of its app registration. A workspace with conflicting admin tenants has no single tenant.
     pub(crate) fn admin_tenant(&self, contract: &Value) -> Result<Option<String>, String> {
         let mut tenant = None;
         for (entity, def) in contract["entities"].as_object().into_iter().flatten() {
             if basewright_core::connectors::sending::connector_of(def) != Some(NAME) {
                 continue;
             }
-            let Some(saved) = self.signed_in(entity)? else { continue };
-            let Some(tid) = saved["tid"].as_str().filter(|s| !s.is_empty()) else { continue };
-            if auth_mode(&self.raw(entity)?) != "signin" {
-                continue;
-            }
-            if tenant.as_deref().is_some_and(|current| current != tid) {
+            let tid = match self.raw(entity) {
+                // an app registration belongs to the tenant it names
+                Ok(raw) if auth_mode(&raw) == "app" => raw["tenant_id"].as_str().map(|t| t.trim().to_ascii_lowercase()).filter(|t| is_tenant_id(t)),
+                raw => match self.signed_in(entity)?.and_then(|saved| saved["tid"].as_str().filter(|s| !s.is_empty()).map(String::from)) {
+                    Some(tid) => { raw?; Some(tid) }
+                    None => None,
+                },
+            };
+            let Some(tid) = tid else { continue };
+            if tenant.as_ref().is_some_and(|current| *current != tid) {
                 return Ok(None);
             }
-            tenant = Some(tid.to_owned());
+            tenant = Some(tid);
         }
         Ok(tenant)
     }

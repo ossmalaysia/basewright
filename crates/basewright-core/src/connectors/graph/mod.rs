@@ -509,15 +509,16 @@ pub fn response_tenant(response: &Value) -> Option<String> {
         }
         let claims: Value = serde_json::from_slice(&crate::push::b64url_decode(payload)?).ok()?;
         let tid = claims["tid"].as_str()?;
-        let mut groups = tid.split('-');
-        if [8, 4, 4, 4, 12].into_iter().all(|len| {
-            groups.next().is_some_and(|s| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        }) && groups.next().is_none() {
-            Some(tid.to_ascii_lowercase())
-        } else {
-            None
-        }
+        is_tenant_id(tid).then(|| tid.to_ascii_lowercase())
     })
+}
+
+/// A tenant's own id (a UUID), not one of its domain names.
+pub fn is_tenant_id(tid: &str) -> bool {
+    let mut groups = tid.split('-');
+    [8, 4, 4, 4, 12].into_iter().all(|len| {
+        groups.next().is_some_and(|s| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    }) && groups.next().is_none()
 }
 
 pub async fn refresh_request<H: Http>(http: &H, url: &str, client_id: &str, refresh: &str, scopes: &str, allow: Option<&dyn Fn() -> bool>) -> Result<Value, Value> {
@@ -734,12 +735,17 @@ pub const SEND_SCOPE: &str = "Mail.Send.Shared";
 // The property name is stored on sent items and used to reconcile existing sends.
 pub const SENT_PROPERTY_ID: &str = "String {00020386-0000-0000-C000-000000000046} Name X-Keelson-Send";
 
-/// Graph cannot list Send As rights. These are the addresses an owner can choose.
+/// Graph cannot list Send As rights. These are the addresses an owner can choose. A sign-in may use its own account
+/// and the user mailboxes it reads. An app registration has no account: its
+/// senders are the user mailboxes it reads and those an owner names in
+/// `send_from`; Microsoft limits it to the mailboxes its admin allowed.
 pub fn can_send_from(raw: &Value, token: Option<&Value>) -> Vec<String> {
     let mailboxes = mailboxes_of(raw);
-    let account = token.and_then(|t| t.pointer("/account/address")).and_then(Value::as_str);
+    let app = auth_mode(raw) == "app";
+    let account = token.filter(|_| !app).and_then(|t| t.pointer("/account/address")).and_then(Value::as_str);
+    let named = raw["send_from"].as_array().filter(|_| app).into_iter().flatten().filter_map(Value::as_str);
     let mut list = vec![];
-    for address in account.into_iter().chain(mailboxes.iter().filter(|m| m.kind == Kind::User).map(|m| m.address.as_str())) {
+    for address in account.into_iter().chain(named).chain(mailboxes.iter().filter(|m| m.kind == Kind::User).map(|m| m.address.as_str())) {
         if address_ok(address) && !mailboxes.iter().any(|m| m.kind == Kind::Group && m.address.eq_ignore_ascii_case(address)) {
             let address = address.to_ascii_lowercase();
             if !list.contains(&address) { list.push(address); }

@@ -66,6 +66,8 @@ pub trait Sender: Send + Sync {
     fn connector(&self) -> &'static str;
     /// The final refusal text that identifies an expired or unusable sign-in.
     fn signin_error(&self) -> Option<&'static str> { None }
+    /// Will every send fail with this error until someone changes the connection?
+    fn refuses_all(&self, error: &str) -> bool { self.signin_error() == Some(error) }
     /// Check that the connector is signed in and has permission to send.
     fn ready(&self, entity: &str, options: &Map<String, Value>) -> Result<(), String>;
     /// Verify the shared connection and its explicit send-as allowlist for an
