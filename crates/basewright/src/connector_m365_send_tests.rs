@@ -1,5 +1,5 @@
 //! Send and lookup against the local Graph stub.
-use super::{json_mail, reply_mime};
+use basewright_core::connectors::graph::send::{json_mail, reply_mime};
 use crate::backup::Scratch;
 use crate::connector_m365::{self as m365, GErr, MailPuller, BASE_SCOPES, NAME, SEND_SCOPE, SENT_PROPERTY_ID, SIGN_IN_UNREACHABLE};
 use crate::connector_m365_tests::{stub, Seen, Stub, CONTRACT, MAILBOX};

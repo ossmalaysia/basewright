@@ -3,7 +3,7 @@
 //! this supplies the server's parts: a blocking web client and private files
 //! beside the database (`<Entity>.json`, `<Entity>.token.json`, 0600). It runs
 //! the shared code to its end on the calling thread.
-use basewright_core::connectors::graph::{self, block_on, Answer, Client, Http, Store};
+use basewright_core::connectors::graph::{self, block_on, Answer, Client, Http, NoAnswer, Posted, Store};
 use basewright_core::connectors::microsoft365_mail as mail;
 use basewright_core::connectors::{Batch, Change, Filed, Puller};
 use serde_json::{Map, Value};
@@ -136,6 +136,20 @@ fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<Answer, String> {
     }
 }
 
+fn post_mail(agent: &ureq::Agent, url: &str, token: &str, content_type: &str, body: &str) -> Result<Posted, NoAnswer> {
+    match agent.post(url).set("Authorization", &format!("Bearer {token}")).set("Content-Type", content_type).send_bytes(body.as_bytes()) {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => {
+            let authenticate = r.header("WWW-Authenticate").map(String::from);
+            Ok(Posted { answer: Answer { status: r.status(), retry_after: retry_after_seconds(&r), body: read_body(r) }, authenticate })
+        }
+        Err(ureq::Error::Transport(e)) => Err(match e.kind() {
+            ureq::ErrorKind::Dns | ureq::ErrorKind::ProxyConnect => NoAnswer::NotReached(e.kind().to_string()),
+            ureq::ErrorKind::InvalidUrl | ureq::ErrorKind::UnknownScheme | ureq::ErrorKind::InvalidProxyUrl | ureq::ErrorKind::ProxyUnauthorized => NoAnswer::Refused(e.kind().to_string()),
+            _ => NoAnswer::Unsure,
+        }),
+    }
+}
+
 /// Holds this thread, as the web calls here do. The server has no async
 /// runtime: `block_on` gives each piece of work the caller's own thread, so
 /// nothing else is waiting for it.
@@ -149,6 +163,9 @@ impl Http for Web {
     }
     async fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<Answer, String> {
         Post(&self.poster).post_form(url, form).await
+    }
+    async fn post_mail(&self, url: &str, token: &str, content_type: &str, body: &str) -> Result<Posted, NoAnswer> {
+        post_mail(&self.poster, url, token, content_type, body)
     }
     async fn sleep(&self, time: Duration) {
         pause(time);
@@ -164,6 +181,9 @@ impl Http for Post<'_> {
     }
     async fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<Answer, String> {
         answer(self.0.post(url).send_form(form))
+    }
+    async fn post_mail(&self, url: &str, token: &str, content_type: &str, body: &str) -> Result<Posted, NoAnswer> {
+        post_mail(self.0, url, token, content_type, body)
     }
     async fn sleep(&self, time: Duration) {
         pause(time);

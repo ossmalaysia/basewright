@@ -45,6 +45,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 mod client;
+pub mod send;
 mod wait;
 pub use client::{Client, Page};
 pub use mail::NAME;
@@ -66,7 +67,26 @@ pub trait Http {
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Answer, String>;
     /// Each on a connection of its own: a pooled one may have quietly died.
     async fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<Answer, String>;
+    /// Sends an email: once, on a connection of its own, never repeated.
+    async fn post_mail(&self, url: &str, token: &str, content_type: &str, body: &str) -> Result<Posted, NoAnswer>;
     async fn sleep(&self, time: Duration);
+}
+
+/// The answer to an email's POST.
+pub struct Posted {
+    pub answer: Answer,
+    /// `WWW-Authenticate`: why a token was not enough.
+    pub authenticate: Option<String>,
+}
+
+/// Why an email's POST got no answer. A host says `Unsure` unless it knows
+/// that nothing left: only then may the email be sent again unseen.
+pub enum NoAnswer {
+    /// Nothing reached Microsoft; worth another try.
+    NotReached(String),
+    /// Nothing left, and another try would go the same way.
+    Refused(String),
+    Unsure,
 }
 
 /// Where a host keeps an entity's private settings and its sign-in.
