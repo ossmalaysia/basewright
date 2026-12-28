@@ -86,6 +86,9 @@ pub enum Unstored {
 /// Repair the database after the bytes of `id` could not be stored, so no row
 /// is left pointing at a missing object. `bytes` are what was to be stored.
 pub fn forget_unstored(db: &Connection, id: &str, bytes: &[u8]) -> Unstored {
+    if crate::app_file::unstored(db, id) {
+        return Unstored::Upload;
+    }
     let has = |sql: &str| db.query_row(sql, params![id], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
     if has("SELECT COUNT(*) FROM _files WHERE id = ?1") {
         let _ = db.execute("DELETE FROM _files WHERE id = ?1", params![id]);

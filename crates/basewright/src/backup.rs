@@ -171,7 +171,7 @@ fn octal(dst: &mut [u8], n: u64) -> Result<()> {
     dst[..s.len()].copy_from_slice(s.as_bytes());
     Ok(())
 }
-fn tar_header(name: &str, size: u64) -> Result<[u8; 512]> {
+pub(crate) fn tar_header(name: &str, size: u64) -> Result<[u8; 512]> {
     if !safe_name(name) { return Err(invalid()); }
     let mut h = [0; 512];
     let (prefix, base) = if name.len() <= 100 { ("", name) } else {

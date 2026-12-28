@@ -8,6 +8,7 @@ mod queue;
 pub(crate) use contract::check;
 pub use message::{Attachment, Delivery, NOT_SET_UP, Message, Recipients, Reply, SendAuthority};
 pub(crate) use queue::{enqueue, enters_send_state, is_on, list, migrate, stalled_record, DDL};
+pub(crate) use queue::wake;
 pub use queue::{connection_down, connection_up, last_sent, looked, next_due, personal_connection_notice, prepare, resend_personal, resend_refused, settle, take, take_queued, tick, waiting,
     Claim, Ended, Job, Ready, Settings, Waiting};
 

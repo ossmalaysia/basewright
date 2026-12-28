@@ -14,7 +14,7 @@ function app(meta,scope='owner'){
   location:{origin:'https://app.example.com',protocol:'https:'},
   can:need=>['use','build','owner'].indexOf(scope)>=['use','build','owner'].indexOf(need),
   installed:()=>true,modernDesign:()=>false,head:()=>'Head',foot:()=>'Footer',workspaceHeader(){},languagePicker:()=>$('select'),
-  appearanceCard:()=>$('div'),employeeModelsHref:'#/Settings/ai-models',
+  appearanceCard:()=>$('div'),exportCard:()=>Object.assign($('div'),{textContent:'Export this app'}),employeeModelsHref:'#/Settings/ai-models',
   workspaceNavigation:()=>({item:name=>names.push(name),grp:(key,title,fn)=>fn(ctx.side)}),
   api:async(method,path)=>{calls.push(path);return {limited:true,mode:'off',note:'Ask an admin.'}}});
  vm.runInContext([
@@ -51,7 +51,7 @@ test('Settings links only to pages that work',async()=>{
  for(const [meta,shown] of [[{},true],[hosted,false]]){
   const {ctx,main}=app(meta);
   await ctx.settingsPage();
-  for(const label of ['Manage AI models','Manage backups','Manage connectors','Manage calendars'])
+  for(const label of ['Manage AI models','Manage backups','Manage connectors','Manage calendars','Export this app'])
    assert.equal(main.textContent.includes(label),shown,label);
  }
 });

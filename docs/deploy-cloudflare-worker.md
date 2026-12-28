@@ -26,6 +26,7 @@ audit). It is still an early release; treat a production deployment as a trial.
 | Reading Microsoft 365 mail | Yes | Yes. See [Reading mail](#reading-mail) |
 | Sending email | Yes | From the connections an admin sets up. See [Sending email](#sending-email) |
 | Staff sending from their own account (**Send email as me**), calendars, AI employees | Yes | Not yet |
+| [Moving a whole app](move-app.md) in one file | Export and import | Import only |
 | Idle cost | The server keeps running | Scales to zero |
 
 One Durable Object is one workspace: a single, always-consistent instance, the

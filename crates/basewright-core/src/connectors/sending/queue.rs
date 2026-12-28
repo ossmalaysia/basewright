@@ -95,7 +95,7 @@ pub(crate) fn enqueue(db: &Connection, ent: &str, edef: &Value, id: &str, versio
          VALUES (?1, ?2, ?3, ?4, ?5, 1, 'queued', ?1, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![tag, ent, id, connector, version, iso(now.max(0) as u64), actor.owner, now, approver, employee, send_from, automatic as i64],
     ).map_err(dberr)?;
-    QUEUED.with(|q| q.set(true));
+    wake();
     Ok(())
 }
 
@@ -378,11 +378,16 @@ pub fn settle(app: &App, claim: Claim, ended: Ended, now: i64) -> Result<Option<
 pub fn next_due(db: &Connection) -> Option<u64> {
     let one = |sql: &str| db.query_row(sql, params![], |r| r.get::<_, Option<i64>>(0)).ok().flatten().map(|at| at.max(0) as u64);
     let drafts = one("SELECT COUNT(*) FROM _employee_mail_drafts WHERE pending_version IS NOT NULL").filter(|n| *n > 0).map(|_| 0);
-    [one("SELECT MIN(due_at) FROM _sends"), one("SELECT MIN(apply_at) FROM _sends"), drafts].into_iter().flatten().min()
+    [one("SELECT MIN(due_at) FROM _sends"), one("SELECT MIN(apply_at) FROM _sends"), drafts].into_iter().flatten().filter(|at| *at < crate::app_file::APPLY_LATER as u64).min()
 }
 
 thread_local! {
     static QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// There is something to see to in the queue.
+pub(crate) fn wake() {
+    QUEUED.with(|q| q.set(true));
 }
 
 /// Was an email queued since this was last asked? A host without a loop sets its timer then.

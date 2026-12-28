@@ -210,6 +210,7 @@ mod import_cli;
 mod dec;
 mod map;
 mod migrate_cli;
+mod app_export;
 mod export_cli;
 mod verify;
 mod asset_cli;
@@ -436,6 +437,7 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     core.app_title = app_title.clone();
     core.defer_attachments = true;
     let downloads = filestore::LocalDir::new(db_path);
+    app_export::set_source(contract_path, db_path);
     core.performance = Some(timings.clone());
     core.trust_proxy = remote.trust_proxy;
     // remote access: the saved settings (or --tunnel / BASEWRIGHT_TUNNEL), one manager for every thread
@@ -1084,6 +1086,11 @@ fn answer(mut req: tiny_http::Request, core: &mut basewright_core::http::Server,
             || prepares_change(&request, None));
     if let Some(pending) = stream {
         pending.start(req, out);
+        return update_changes;
+    }
+    // The core has checked who asks. Making the file takes a while, so it gets its own thread.
+    if out.status == 200 && request.method == "GET" && request.path == basewright_core::app_file::EXPORT_PATH && request.query == basewright_core::app_file::DOWNLOAD {
+        app_export::respond(req, out);
         return update_changes;
     }
     // a public image at one of its `sizes`: the kept copy, else scaled now and kept
