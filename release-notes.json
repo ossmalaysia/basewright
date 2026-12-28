@@ -9,7 +9,8 @@
       "A move that needs a reason, such as **Lose** on a deal, keeps its window open when the reason is missing. Before, the window closed and people started over.",
       "**On Cloudflare, the menu shows only what works there.** **Remote access** said that only this computer can reach the app, although it was online. **Remote access**, **Backups**, **Performance** and **Digital employees** need a server of your own, so the menu, search and Settings leave them out. **Connectors** and **Calendars** stay when the app uses them.",
       "In Malay and Chinese, an app made from a template shows the names its owner gave it. An app renamed from \"CRM\" to \"Kedai Ali\", or a field with a new label, used to show the template's translated name instead.",
-      "A wrong address in an app, such as `/login`, shows \"This page doesn't exist\" with a button that opens the app. Before, it showed a line of code."
+      "A wrong address in an app, such as `/login`, shows \"This page doesn't exist\" with a button that opens the app. Before, it showed a line of code.",
+      "**Cards in an AI chat fit without scrolling inside.** A list shows 5 rows on a phone and 8 on a wider screen, with **Previous page** and **Next page**. Before, the rest of the list scrolled in a small box that a finger could hardly move. Long texts fold up with **Show all**, and the filter says how many records it searched. Approvals still show every value in full."
     ]
   },
   "releases": [

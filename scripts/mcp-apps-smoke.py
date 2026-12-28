@@ -439,6 +439,7 @@ def crm(ctx, bundle):
     expect(ui.frame.locator("#status")).to_contain_text("changed by someone else")
     assert api.get("/api/v1/records/Deal/" + first["id"]).json()["amount"] == 31250
     ui.click("Back")
+    ui.frame.locator("#answer [type=search]").fill("")
     ui.click("Next page")
     expect(ui.frame.locator("tbody tr")).to_have_count(1)
     ui.show(
@@ -506,6 +507,8 @@ def dashboard(ctx, bundle):
     f = ui.frame
     chart = f.locator("#answer .dashboard-grid .chart-ring svg").first
     expect(chart).to_be_visible()
+    expect(f.locator("#answer footer button")).to_have_count(0)
+    expect(f.locator("#answer footer")).to_have_text("Dashboard")
     expect(f.locator("#answer .dashboard-grid > *")).to_have_count(len(data["tiles"]))
     expect(f.locator("#answer .dashboard-grid > *").first.locator(":has(> .chart-number) ~ .chart-note")).to_have_count(1)
     expect(f.locator("#answer .scroller")).to_have_count(0)
@@ -531,6 +534,9 @@ def dashboard(ctx, bundle):
 
     ui.show(prompt, "run_view", args, interactive=False)
     expect(ui.frame.locator("#answer .scroller")).to_be_visible()
+    fits(ui)
+    assert f.locator("#answer .row").count() <= 8
+    expect(f.locator("#answer footer")).to_contain_text("Dashboard")
     expect(ui.frame.locator("#answer .view-chart")).to_have_count(0)
     for width, height in [(1350, 970), (390, 900)]:
         ui.page.set_viewport_size({"width": width, "height": height})
@@ -620,6 +626,41 @@ def hr(browser, ctx, url, bundle):
     ui.click("Confirm")
     expect(ui.frame.locator("#status")).to_contain_text("Withdrawn and can no longer be changed")
     assert ui.calls.count("update_record") == 4
+    balance = post(admin, "records/LeaveBalance", {"employee": emp["id"], "allowance": 20, "year": "2027"})
+    for day in [1, 3, 5, 8, 10, 12, 15, 17, 19]:
+        record = post(
+            staff,
+            "records/LeaveRequest",
+            {"balance": balance["id"], "starts_on": f"2027-03-{day:02}", "ends_on": f"2027-03-{day:02}"},
+        )
+        patch(staff, "LeaveRequest", record, status="Pending")
+    for width in (390, 800):
+        ui.page.set_viewport_size({"width": width, "height": 844})
+        batch = ui.show(prompt, "my_pending_approvals", {})
+        assert len(batch["items"]) == 9, batch
+        check_pages(ui, width, ".row .link", [item.get("label") or item["id"] for item in batch["items"]])
+        ui.click("Next page")
+        ui.click("Review")
+        expect(ui.frame.locator("#answer footer button")).to_have_count(0)
+        reviewed = batch["items"][5 if width == 390 else 8]
+        expect(ui.frame.locator("#answer dl dd")).to_have_count(len(reviewed["summary"]))
+        review_rows(ui, "Approve", 1)
+        fits(ui)
+        ui.click("Back to list")
+        expect(ui.frame.locator("#answer footer")).to_contain_text("6–9" if width == 390 else "9–9")
+        purpose = "Details\n" * 30 + "End"
+        item = {"entity": "ExpenseClaim", "id": "sample", "version": 1, "state": "Pending",
+                "summary": {"purpose": purpose},
+                "decisions": [{"title": "Approve", "field": "status", "to": "Approved", "inputs": []}]}
+        ui.page.evaluate("""item => document.querySelector('iframe').contentWindow.postMessage({
+            jsonrpc:'2.0', method:'ui/notifications/tool-result', params:{structuredContent:{items:[item]}}
+        }, '*')""", item)
+        expect(ui.frame.locator(".row")).to_have_count(1)
+        ui.click("Review")
+        expect(ui.frame.locator("dl dd")).to_have_text(purpose)
+        expect(ui.frame.locator("dl button")).to_have_count(0)
+        full_text(ui.frame.locator("dl dd"))
+        review_rows(ui, "Approve", 2)
     ui.page.set_viewport_size({"width": 390, "height": 844})
     ui.show(
         "Show approved leave in December.",
@@ -697,6 +738,215 @@ def hr(browser, ctx, url, bundle):
     print(
         "HR passed: scoped fields, denied write, approval, decline with input, stale version, mobile agenda and drill-down"
     )
+
+
+def review_rows(ui, label, count):
+    rows = ui.frame.locator("#answer .actions")
+    expect(rows).to_have_count(count)
+    buttons = rows.get_by_role("button", name=label, exact=True)
+    expect(buttons).to_have_count(count)
+    if label == "Confirm":
+        expect(rows.locator("button[data-review]")).to_have_count(count)
+    if count == 2:
+        assert buttons.first.evaluate("""b => b.getBoundingClientRect().bottom
+            - b.closest('#answer').getBoundingClientRect().top <= 480""")
+
+
+def full_text(values):
+    assert values.evaluate_all("""values => values.every(v =>
+        v.clientHeight > 6*parseFloat(getComputedStyle(v).lineHeight) && v.scrollHeight <= v.clientHeight+1)""")
+
+
+def fits(ui):
+    assert ui.frame.locator("#answer").evaluate("""answer => [answer,...answer.querySelectorAll('*')].every(node =>
+        !node.getClientRects().length || !['auto','scroll'].includes(getComputedStyle(node).overflowY)
+        || node.scrollHeight <= node.clientHeight + 1)""")
+
+
+def check_pages(ui, width, selector, labels, total=None, size=None, server=False):
+    size = size or (5 if width == 390 else 8)
+    foot = ui.frame.locator("#answer footer")
+    previous = foot.get_by_role("button", name="Previous page")
+    following = foot.get_by_role("button", name="Next page")
+    rows = ui.frame.locator("#answer " + selector)
+    calls = ui.calls.copy()
+    assert len(labels) > size
+    for start in range(0, len(labels), size):
+        end = min(start + size, len(labels))
+        expect(foot).to_contain_text(f"{start + 1}–{end} of {total or len(labels)}")
+        expect(rows).to_have_text(labels[start:end])
+        fits(ui)
+        if start == 0:
+            expect(previous).to_be_hidden()
+        else:
+            expect(previous).to_be_visible()
+            expect(following if end < len(labels) or server else previous).to_be_focused()
+        if end < len(labels):
+            following.press("Enter")
+    if server:
+        expect(following).to_be_visible()
+    else:
+        expect(following).to_be_hidden()
+    for start in reversed(range(0, len(labels) - size, size)):
+        previous.press("Enter")
+        expect(previous if start else following).to_be_focused()
+        expect(rows).to_have_text(labels[start:start + size])
+    expect(previous).to_be_hidden()
+    assert ui.calls == calls and not ui.errors, (ui.calls, ui.errors)
+
+
+def paging(ctx, bundle):
+    ui = Preview(ctx, bundle)
+    fields = {f"note_{i}": f"Value {i}" for i in range(14)}
+    fields["truncated"] = "Ordinary text"
+    body = "Long text " * 299 + "Last line."
+    original = body
+    entry = post(ctx.request, "records/Entry", {"title": "Sample 00", "body": body, **fields})
+    for i in range(1, 19):
+        short = post(ctx.request, "records/Entry", {"title": f"Sample {i:02}", **fields})
+    args = {"entity": "Entry", "fields": ["title"], "limit": 17}
+    for width, size in [(390, 5), (800, 8)]:
+        ui.page.set_viewport_size({"width": width, "height": 844})
+        selector = ".row .link" if width == 390 else "tbody td:first-child"
+        data = ui.show("List entries", "list_records", args)
+        f = ui.frame
+        titles = [r["title"] for r in data["items"]]
+        check_pages(ui, width, selector, titles, total=19, server=True)
+        foot = f.locator("#answer footer")
+        expect(foot).not_to_contain_text("Showing a partial result")
+        rows = f.locator("#answer " + selector)
+        ui.click("Next page")
+        expect(rows).to_have_text(titles[size:2 * size])
+        rows.first.click()
+        ui.click("Back")
+        expect(rows).to_have_text(titles[size:2 * size])
+        expect(foot).to_contain_text(f"{size + 1}–{2 * size} of 19")
+        box = f.get_by_label("Filter these records")
+        if width == 390:
+            ui.page.set_viewport_size({"width": 800, "height": 844})
+            expect(f.locator("#answer tbody td:first-child")).to_have_text(titles[:8])
+            ui.page.set_viewport_size({"width": 390, "height": 844})
+            expect(f.locator("#answer .row .link")).to_have_text(titles[:5])
+            ui.click("Next page")
+        status = foot.locator("[aria-live]")
+        empty = f.locator("#answer .empty")
+
+        def no_matches(count, next_page=False):
+            box.fill("missing title")
+            expect(status).to_have_text(f"0 matches in {count} loaded")
+            hint = "Clear the filter to load more, or ask" if next_page else "Ask"
+            expect(empty).to_have_text(f"No matches in the {count} loaded records. {hint} in the chat.")
+
+        box.fill(titles[-1])
+        expect(status).to_have_text("1–1 of 1 match in 17 loaded")
+        expect(f.locator("#answer " + selector)).to_have_text(titles[-1:])
+        expect(foot.locator("button")).to_have_count(0)
+        no_matches(17, next_page=True)
+        prefix = max(("Sample 0", "Sample 1"), key=lambda text: sum(t.startswith(text) for t in titles))
+        matches = [title for title in titles if title.startswith(prefix)]
+        box.fill(prefix)
+        check_pages(ui, width, selector, matches, total=f"{len(matches)} matches in 17 loaded")
+        ui.click("Next page")
+        expect(rows).to_have_text(matches[size:2 * size])
+        rows.first.click()
+        ui.click("Back")
+        expect(rows).to_have_text(titles[:size])
+        expect(foot).to_contain_text(f"1–{size} of 19")
+        calls = ui.calls.copy()
+        for _ in range(0, len(titles) - size, size):
+            ui.click("Next page")
+        assert ui.calls == calls
+        ui.click("Next page")
+        expect(foot).to_contain_text("18–19 of 19")
+        fits(ui)
+        expect(foot.locator("[aria-live]")).to_be_focused()
+        expect(foot.locator("button")).to_have_count(0)
+        assert ui.calls == calls + ["list_records"]
+        no_matches(2)
+        if width == 800:
+            ui.show("List entries", "list_records", {**args, "limit": 9})
+            ui.click("Next page")
+            ui.click("Next page")
+            expect(foot).to_contain_text("10–17 of 19")
+            expect(foot.get_by_role("button", name="Next page")).to_be_focused()
+        ui.show("Read entries", "list_records", args, interactive=False)
+        no_matches(17)
+        data = ui.show("Read entries", "list_records", {**args, "limit": 19}, interactive=False)
+        check_pages(ui, width, ".row strong" if width == 390 else selector, [r["title"] for r in data["items"]])
+        box.fill(titles[-1])
+        expect(status).to_have_text("1–1 of 1 match")
+        box.fill("missing title")
+        expect(status).to_have_text("0 results")
+        expect(empty).to_have_text("No matches in these records")
+        data = ui.show("Find samples", "search_records", {"q": "Sample", "per_entity": 20})
+        check_pages(ui, width, ".row .link", [item.get("label") or item["id"] for item in data["items"]])
+        groups = ui.show("Count by title", "summarize", {
+            "entity": "Entry", "group_by": ["title"], "measures": {"entries": "count()"},
+        })
+        check_pages(ui, width, ".row strong", [r["title"] for r in groups["rows"]])
+        record = ui.show("Show fields", "get_record", {"entity": "Entry", "id": short["id"]})
+        expect(foot).not_to_contain_text("Showing a partial result")
+        values = [str(v) for k, v in record.items() if k in ("title", "truncated") or k.startswith("note_")]
+        values.extend([record["id"], record["updated_at"]])
+        check_pages(ui, width, "dl dd", values, total=f"{len(values)} fields", size=12)
+        ui.click("Next page")
+        ui.click("Edit field")
+        f.locator("#answer select").select_option("title")
+        f.locator("#answer textarea").fill("Revised")
+        ui.click("Review changes")
+        expect(f.locator("#answer dl dd")).to_have_text([record["title"], "Revised"])
+        expect(foot).to_have_count(0)
+        review_rows(ui, "Confirm", 1)
+        fits(ui)
+        ui.click("Cancel")
+        expect(foot).to_contain_text("13–")
+        expect(f.locator("#answer dl dd")).to_have_text(values[12:])
+        ui.show("Show entry", "get_record", {"entity": "Entry", "id": entry["id"]})
+        toggle = f.locator("#answer dl button")
+        value = f.locator("#answer dd div")
+        if width == 390:
+            assert toggle.evaluate("""b => {
+                const style = getComputedStyle(b);
+                return b.getBoundingClientRect().height >= 44 && style.borderWidth === '0px'
+                    && style.backgroundColor === 'rgba(0, 0, 0, 0)';
+            }""")
+        expect(foot).to_contain_text("1–12 of")
+        for step, label in enumerate(("Show all", "Show less", "Show all")):
+            expect(toggle).to_have_count(1)
+            expect(toggle).to_have_text(label)
+            expect(toggle).to_have_attribute("aria-label", label)
+            expect(toggle).to_have_attribute("aria-expanded", str(label == "Show less").lower())
+            expect(value).to_have_text(body)
+            expect(foot).to_be_visible()
+            if label == "Show all":
+                assert value.evaluate("""v => v.clientHeight <= 6*parseFloat(getComputedStyle(v).lineHeight)+1
+                    && v.scrollHeight > v.clientHeight""")
+            else:
+                full_text(value)
+            fits(ui)
+            if step < 2:
+                toggle.press("Enter")
+                expect(toggle).to_be_focused()
+        ui.click("Edit field")
+        f.locator("#answer select").select_option("body")
+        revised = body.replace("Long", "More") if width == 390 else original
+        f.locator("#answer textarea").fill(revised)
+        ui.click("Review changes")
+        changes = f.locator("#answer dl dd")
+        expect(changes).to_have_text([body, revised])
+        expect(toggle).to_have_count(0)
+        full_text(changes)
+        review_rows(ui, "Confirm", 2)
+        fits(ui)
+        before = ui.calls.count("update_record")
+        if width == 390:
+            f.locator("[data-review]").first.click()
+        else:
+            f.locator("[data-review]").evaluate_all("buttons => buttons.forEach(b => b.click())")
+        expect(f.locator("#status")).to_contain_text("Saved")
+        assert ui.calls.count("update_record") == before + 1
+        body = revised
+    assert not ui.errors, ui.errors
 
 
 ARTICLES = """basewright: 1
@@ -801,6 +1051,18 @@ with sync_playwright() as pw:
         hr(browser, ctx, url, bundle)
     with workspace(browser, "distribution") as (ctx, url):
         distribution(ctx, bundle)
+    contract = """basewright: 1
+app: { name: entries, title: Entries }
+entities:
+  Entry:
+    label: "{title}"
+    fields:
+      title: { type: text, required: true }
+      truncated: { type: text }
+      body: { type: text }
+""" + "".join(f"      note_{i}: {{ type: text }}\n" for i in range(14))
+    with workspace(browser, None, contract) as (ctx, url):
+        paging(ctx, bundle)
     with workspace(browser, None, ARTICLES) as (ctx, url):
         markdown_review(ctx, bundle)
     # Exercise the other templates (including one without entities) in a

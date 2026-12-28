@@ -54,9 +54,15 @@ kept the old tool list still opens a card for every read.
 the chat.
 
 Select **Workspace** on a quick answer to continue working in the same frame.
-Quick search filters the current page. Search in the full record list queries
-the server. Use the top selector to switch screens. Panels at least 1,000
-pixels wide also show the Thin UI sidebar. English, Bahasa Melayu and
+Quick cards show 5 rows on a phone and 8 otherwise. **Next page** steps
+through loaded rows, then asks the server for more. The filter searches all
+loaded records. When more records are on the server, the filter shows how
+many records match and how many are loaded. Search in the full record list
+queries the server.
+Record details show up to six lines per value, with **Show all** and **Show less** for longer values.
+Long approvals and confirmations show buttons above and below the values.
+Use the top selector to switch screens. Panels at least 1,000 pixels wide
+also show the Thin UI sidebar. English, Bahasa Melayu and
 Simplified Chinese use the Thin UI dictionaries and template translations.
 Language changes apply to the current panel.
 
