@@ -43,6 +43,7 @@ Move an existing app onto Basewright (read-only on the old system)
   basewright source inspect <source>       tables, columns, keys, values of the old database or CSV folder
   basewright import --from <source> --map map.yaml [--dry-run]   load it through a map
   basewright import --verify --from <source> --map map.yaml      compare source and Basewright: PASS/FAIL
+  basewright export --app                    the whole app in one file, to import into an empty app
   basewright export --out <folder>         every record as an import file (+ files): round-trips through import
   basewright asset put <name> <file>       upload a logo, stamp or font for documents (no server needed)
   basewright remote-access status | quick | named --hostname <h> | token | off
@@ -319,7 +320,15 @@ in exactly the format `basewright import` reads, and their files to
 Ids, timestamps, versions, states, numbers and every kept version of a
 document (byte for byte) are kept; computed values are left out. People,
 keys, the audit log and contract history are not exported.
-Details: docs/migrate.md",
+Details: docs/migrate.md
+
+basewright export --app [--out <new file>] [--contract contract.yaml] [--db basewright.db | --database-url URL] [--json]
+
+Writes the whole app to one .basewright file: its contract and history,
+records, files, people, roles and audit log. An app with nothing in it yet
+takes it on its start page, on this server or another one. Passwords, keys
+and sign-ins stay out. The file holds all your data, so keep it safe.
+Details: docs/move-app.md",
         "test" => "\
 basewright test [files or folders] [--contract contract.yaml] [--json]
 

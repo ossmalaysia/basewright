@@ -1596,6 +1596,18 @@ c, r = http("POST", "/api/v1/workspace", {"template": "accounting", "starter": T
 check("another template can be chosen after a refusal", c == 201, str(r))
 c, r = http("GET", "/api/v1/records/Account?limit=1")
 check("the workspace starts with the chart of accounts", c == 200 and r["total"] == 47, str(r))
+# --- the whole app in one file, with a table longer than one page of the export
+for n in range(230):
+    http("POST", "/api/v1/records/Item", {"code": f"I{n}", "description": "Tea"})
+c, r = http("GET", "/api/v1/records/Item?limit=1")
+check("230 more items", r["total"] == 230, str(r))
+c, meta = http("GET", "/api/v1/meta")
+every = sum(http("GET", f"/api/v1/records/{e}?limit=1")[1]["total"] for e in meta["entities"])
+app_file = os.path.join(d3, "whole.basewright")
+r = cli("export", "--app", "--contract", os.path.join(d3, "contract.yaml"), *dbargs("starter", os.path.join(d3, "k.db")), "--out", app_file, "--json")
+check("the whole app goes into one file", r.returncode == 0 and json.loads(r.stdout)["records"] == every and os.path.getsize(app_file) > 0, r.stdout + r.stderr)
+r = cli("export", "--app", "--contract", os.path.join(d3, "contract.yaml"), *dbargs("starter", os.path.join(d3, "k.db")), "--out", app_file)
+check("an export never writes over a file", r.returncode == 1 and "cannot create" in r.stderr, r.stderr)
 srv.terminate()
 srv.wait(timeout=10)
 

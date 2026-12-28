@@ -11,6 +11,9 @@ basewright import --verify --from <source> --map map.yaml [--json]     prove it:
 basewright export --out <folder>                                       all records as import files, and back
 ```
 
+To move a whole app from one Basewright to another, with its people, history and
+contract, use one file instead: [move-app.md](move-app.md).
+
 The guide for doing a whole move, step by step, is
 [`skills/basewright-port/SKILL.md`](../skills/basewright-port/SKILL.md).
 
