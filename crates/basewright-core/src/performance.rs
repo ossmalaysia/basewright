@@ -294,7 +294,7 @@ pub fn label(method: &str, path: &str, message: Option<&Value>, contract: &Value
             let kind = match method { "GET" => "read", "PATCH" => "update", _ => "delete" };
             (format!("records/{ent}/:id"), kind, Some(*ent))
         }
-        ("GET", ["records", ent, _, part @ ("related" | "history" | "create_from" | "email")])
+        ("GET", ["records", ent, _, part @ ("related" | "history" | "create_from" | "moves" | "email")])
         | ("POST", ["records", ent, _, part @ "merge"]) if entity(ent) => (format!("records/{ent}/:id/{part}"), "rest", Some(*ent)),
         ("GET", ["records", ent, _, part @ ("related" | "create_from"), _]) if entity(ent) => (format!("records/{ent}/:id/{part}/:id"), "rest", Some(*ent)),
         ("POST", ["exports", name]) if contract["exports"].get(name).is_some() => (format!("exports/{name}"), "export", None),
