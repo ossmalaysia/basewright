@@ -371,7 +371,7 @@ pub(crate) fn submit_with_link(db: &Connection, throttle: &mut Throttle, app_tit
     }
     let person = match signed_in {
         Some(a) => a.clone(),
-        None => match users::verify(db, throttle, f.get("username").map(|s| s.trim()).unwrap_or(""), f.get("password").map(|s| s.as_str()).unwrap_or(""), crate::throttle_ip().as_deref()) {
+        None => match users::sign_in(db, throttle, f.get("username").map(|s| s.trim()).unwrap_or(""), f.get("password").map(|s| s.as_str()).unwrap_or(""), "oauth") {
             Login::Ok(a) => a,
             Login::Wrong => return Err(page_with_link(db, app_title, empty, f, Some("That user name and password were not accepted."), None, link)),
             Login::Locked(secs) => return Err(page_with_link(db, app_title, empty, f, Some(&format!("Too many wrong attempts. Try again in {} seconds.", secs)), None, link)),

@@ -515,7 +515,9 @@ impl Server {
         } else if req.method == "GET" && (req.path == "/" || req.path == "/index.html" || req.path == "/connect/callback") {
             // May be stored, but must be revalidated before reuse by the HTTP cache.
             headers.push(("Cache-Control".into(), "no-cache".into()));
-            (200, "text/html; charset=utf-8", crate::pwa::page(&ui_page()).into_bytes())
+            let page = crate::pwa::page(&ui_page());
+            headers.push(("Content-Security-Policy".into(), crate::pwa::content_policy(&page)));
+            (200, "text/html; charset=utf-8", page.into_bytes())
         } else if req.method == "GET" && req.path == "/manifest.webmanifest" {
             // the installed app: its name, colour and icons, and nothing else (pwa.rs)
             let logo = logo_png(&self.app).as_deref().and_then(crate::pwa::logo_icon_size);
@@ -661,7 +663,7 @@ impl Server {
         } else if req.method == "POST" && req.path == "/api/v1/auth/login" {
             let b = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
             let name = b["name"].as_str().unwrap_or("").trim().to_string();
-            match users::verify(&self.app.db, &mut self.app.throttle, &name, b["password"].as_str().unwrap_or(""), crate::throttle_ip().as_deref()) {
+            match users::sign_in(&self.app.db, &mut self.app.throttle, &name, b["password"].as_str().unwrap_or(""), "ui") {
                 users::Login::Ok(a) => match users::start_session(&self.app.db, &a.name) {
                     Ok(tok) => {
                         headers.push(("Set-Cookie".into(), users::set_cookie(&tok, secure)));

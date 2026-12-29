@@ -23,7 +23,8 @@ impl Transport for Http {
         match req.send_bytes(&p.body) {
             Ok(r) => Ok(r.status()),
             Err(ureq::Error::Status(code, _)) => Ok(code),
-            Err(e) => Err(e.to_string()),
+            // its text begins with the whole address, which can hold a key and is not for the delivery log
+            Err(ureq::Error::Transport(e)) => Err([Some(e.kind().to_string()), e.message().map(String::from)].into_iter().flatten().collect::<Vec<_>>().join(": ")),
         }
     }
 }

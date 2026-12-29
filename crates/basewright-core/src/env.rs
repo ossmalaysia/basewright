@@ -37,6 +37,16 @@ pub fn reserved(name: &str) -> bool {
     upper.starts_with("BASEWRIGHT_LINK_") || upper.starts_with("KEELSON_LINK_")
 }
 
+/// Settings that hold Basewright's own secrets. A contract may name settings
+/// (a webhook's address, a form's Turnstile secret), but never one of these.
+pub fn private(name: &str) -> bool {
+    let upper = name.trim().to_ascii_uppercase();
+    let own = upper.strip_prefix("BASEWRIGHT_").or_else(|| upper.strip_prefix("KEELSON_"));
+    reserved(name) || own.is_some_and(|rest| {
+        ["SECRETS_KEY", "SETUP_CODE", "DATABASE_URL", "TUNNEL_TOKEN", "CLOUDFLARE_CLIENT_SECRET", "API_KEY", "AGENT_TOKEN"].contains(&rest)
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn child(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
