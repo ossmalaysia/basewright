@@ -15,7 +15,7 @@ pub fn call(actor: &Actor, action: &str, body: &Value) -> Result<Value, Refusal>
     if actor.scope < scope { return Err((403, "forbidden", "backup status needs build scope; changes need owner scope".into())); }
     HOST.with(|h| match h.borrow().as_ref() {
         Some(host) => host.call(action, body),
-        None if action == "status" => Ok(json!({"available": false, "note": "Backups need the native Basewright server. Cloudflare Workers have no local files or background scheduler."})),
+        None if action == "status" => Ok(json!({"available": false, "note": "This app has no place for backups yet. The person who runs it can add a backup bucket in Cloudflare."})),
         None => Err((409, "unavailable", "backups need the native Basewright server".into())),
     })
 }
