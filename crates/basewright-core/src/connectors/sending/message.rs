@@ -82,9 +82,14 @@ pub struct Delivery {
     pub redirect: Option<String>,
 }
 
-const NOT_SET_UP: &str = "This server is not set up to send to customers";
+pub const NOT_SET_UP: &str = "This server is not set up to send to customers";
 
 impl Delivery {
+    /// May this server send at all?
+    pub fn ready(&self) -> Result<(), String> {
+        self.target().map(|_| ())
+    }
+
     pub(super) fn target(&self) -> Result<Option<&str>, String> {
         if self.production {
             return Ok(None);
@@ -211,8 +216,8 @@ impl<'a> Draft<'a> {
             let target = text(def, "entity");
             match text(def, "to") {
                 "attachments" => for fid in files::ids_in(self.values.get(f)) {
-                    match files::download(app, file_reader, &fid) {
-                        Ok((file, Some(bytes))) => msg.attachments.push(Attachment {
+                    match files::read(app, file_reader, &fid) {
+                        Ok((file, bytes)) => msg.attachments.push(Attachment {
                             url: preview.then(|| format!("/api/v1/files/{}", file.id)), name: file.name, mime: file.mime, bytes, from: label(def, f) }),
                         _ if preview => problem("An attachment is missing or cannot be read".into())?,
                         _ => problem(format!("Attachment `{}` is missing or cannot be read", fid))?,

@@ -202,6 +202,11 @@ pub fn agent_runs(db: &Db, contract: &Value, actor: &Actor) -> Result<Value, DbE
     Ok(json!(runs))
 }
 
+/// The newest line of the audit log. When it moves, a record may have changed.
+pub fn head(db: &Db) -> i64 {
+    db.query_row(&format!("SELECT COALESCE(MAX({}), 0) FROM _audit", db.insertion_order()), [], |r| r.get(0)).unwrap_or(0)
+}
+
 /// Call in a read snapshot so the page and overlap see the same commits.
 pub fn delta(db: &Db, since: Option<&str>) -> Result<Delta, DbErr> {
     let key = cursor_key()?;

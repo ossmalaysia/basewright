@@ -46,8 +46,8 @@ Try it with a copy first. The export changes nothing in the old app.
 ## What stays behind
 
 - **Passwords, sign-ins and API keys.** On your own server an admin gives each person a new password under **Settings**. Where people come in through a [trusted site](sign-in-links.md), the first visit with the right name gets the account.
-- **The connection of email, calendars, backups and other services.** Connect them again.
-- **Emails still waiting to be sent.** The imported app marks them as failed and never sends them by itself, because the old app may still do so. Check there before you send one again.
+- **The connection of email, calendars, backups and other services.** Connect them again. For calendars, [choose the same calendar](calendars.md#moving-an-app), so the app goes on with the events it made.
+- **Emails still waiting to be sent.** The imported app marks them as failed and never sends them by itself, because the old app may still do so. Check there before you send one again. On Cloudflare no email leaves at all until you [switch sending on](deploy-cloudflare-worker.md#sending-email).
 - **Automations and digital employees arrive switched off.** Turn them on when the old app no longer runs, or both will act. An automation that is turned on may run for what came due since the import.
 - **Channels for outside chat agents** and their secrets. Create the channel again in **Settings** and give the agent the new secret and address.
 - The approval for an AI model to use the server's own command-line login. It is asked again on the new server.

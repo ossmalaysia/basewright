@@ -56,6 +56,16 @@ Roles: `receiver`, `picker`, `supervisor`, `manager`, and `ops_bot` for automati
   with one move from the record or approval inbox. The move posts the
   adjustment or one movement per count line with a variance. Movements are
   locked when their source document is final.
+- **A count is held against the stock at the moment of counting.** Select
+  **Enter count** on each line and give the quantity. That one save keeps the
+  system quantity of that moment and locks the line. Picks, transfers and
+  receipts confirmed afterwards don't change the variance, and the approval
+  posts only what the counting found. To correct a line, select **Count
+  again**. If an adjustment or another count is posted to a counted bin before
+  the approval, it may already hold the same difference: the line shows
+  *Count again*, and the count is sent back for that line. Confirm the picks
+  and transfers under way in a bin before counting it: units taken off the
+  shelf but not yet confirmed still look like a variance.
 - **Scans are guards.** A pick needs the scanned bin and barcode to match; a
   putaway needs the destination bin. A scanner that types into the field works.
 - **Pick rules by lot.** Each product has a *pick rule*. `ANY` (the default)
@@ -115,6 +125,14 @@ column are available for further customization.
   when the contract is loaded. Existing final documents and ledger entries
   retain their history.
 
+- Workspaces made before the *Enter count* move work out a count's variance
+  from the stock at approval, so units picked between the counting and the
+  approval are put back. A workspace keeps its own contract, so a newer
+  Basewright does not change this. Finish or cancel the open counts first,
+  then copy these from [contract.yaml](contract.yaml) and approve the change:
+  `corrections` on BinStock, `count` and `count_line` on StockMovement, and
+  the whole of CycleCount and CountLine. Agents and scripts then enter a count
+  with `{"status": "COUNTED", "counted_qty": 22}` on the line.
 - Workspaces made with Basewright 0.0.29 or earlier let staff pick a lot past
   its expiry date, and ask for a reason to skip it. A workspace keeps its own
   contract, so a newer Basewright does not change this. To add the rule, copy

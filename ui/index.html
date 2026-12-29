@@ -6154,7 +6154,7 @@ async function connectorsPage(){
   const paint=c=>{
    if(sendOnly){
     const ready=c.send_status?c.send_status==='ready':c.connected&&!c.reason;
-    chip.replaceChildren(ui.chip({label:ready?'Ready':'Sign in again',tone:ready?'success':c.reconnect_needed?'danger':'neutral',dot:true}));
+    chip.replaceChildren(ui.chip({label:ready?'Ready':c.send_status==='not_set_up'?'Not sending yet':'Sign in again',tone:ready?'success':c.reconnect_needed?'danger':'neutral',dot:true}));
     status.replaceChildren(ui.el('p','field-hint','Last sent '+(c.last_sent?when(c.last_sent):'Never yet')),
      ...(c.reason?[ui.banner({tone:c.reconnect_needed?'danger':'warning',text:say(c.reason)})]:[]));return;
    }
@@ -6250,7 +6250,7 @@ async function connectorsPage(){
     pick.replaceChildren(...items,...(r.groups_note?[ui.el('p','field-hint',r.groups_note)]:[]),typedRow,said,row(keep))});
    boxes.replaceChildren(...rows)};
   const signinBox=ui.el('div','',[er,conn]);
-  if(c0.auth==='app'&&c0.settings&&c0.settings.client_secret_set){signinBox.append(ui.el('p','field-hint','Connected with an app registration (see Advanced). Connecting with Microsoft sign-in instead replaces it.'))}
+  if(c0.auth==='app'&&c0.settings&&c0.settings.client_secret_set){signinBox.append(ui.el('p','field-hint','Connected with an app registration, so no one needs to sign in (see Advanced). Signing in with Microsoft instead replaces it.'))}
   paintConn(c0.connected?{state:!sendOnly&&(c0.mailboxes||[]).some(m=>m.kind==='group')&&!c0.group_access?'needs_admin':'connected',account:c0.account}:{state:'not_connected'});
   if(c0.connected||c0.auth==='app'&&!sendOnly)paintBoxes();
   // A sign-in already waiting may have started before the page was opened.
@@ -6263,9 +6263,46 @@ async function connectorsPage(){
     const send_from=choices.filter(([,box])=>box.control.checked).map(([address])=>address);
     await api('PUT',path+'/settings',{send_from});ui.toast('Sender choices saved.');await reload();
    }catch(e){if(active())feedback.append(ui.banner({tone:'danger',text:say(e.message)}))}});
+   // an app registration sends from the mailboxes an owner names here
+   if(c0.auth==='app'){
+    const other=ui.input({type:'email',placeholder:'sales@example.com',autocomplete:'off'}),add=ui.button({label:'Add'}),list=ui.el('div','',choices.map(([,box])=>box));
+    add.onclick=()=>{const address=other.value.trim().toLowerCase();if(!address)return;
+     if(!choices.some(([a])=>a.toLowerCase()===address)){const box=ui.checkbox({label:address,checked:true});choices.push([address,box]);list.append(box)}
+     other.value='';other.focus()};
+    return part('Send from',feedback,list,row(ui.field({label:'Another address',control:other}).el,add),row(ui.el('p','field-hint','Your Microsoft admin must allow the app registration to send from each address.')),row(save));
+   }
    return choices.length?part('Send from',feedback,...choices.map(([,box])=>box),row(save)):part('Send from',ui.el('p','field-hint','No sender addresses are available.'));
   };
-  if(sendOnly){page.append(card,part('Connection',signinBox),sendFrom());log();
+  // ---- Advanced: an app registration of the business's own (tenant, client, secret), and an own app for sign-in
+  const advanced=()=>{
+  const adv=$('details',{className:'read-section'});
+  const appSave=ui.button({label:'Connect with this app registration'}),ownSave=ui.button({label:'Use this app for sign-in'});
+  const appMailbox=c0.auth!=='app'?'':sendOnly?(st.send_from||[])[0]||'':((c0.mailboxes||[])[0]||{}).address||'';
+  adv.append($('summary',0,'Advanced: connect with an app registration'),
+   ui.el('p','field-hint','An admin approves access once for your own app in Microsoft Entra. It then works without anyone\'s sign-in, so a changed password or a sign-in prompt can\'t stop it.'),
+   ui.el('h4','read-heading','App registration'),
+   row(field('Tenant ID','tenant_id'),field('Client ID','client_id')),
+   row(field('Client secret','client_secret',{type:'password',hint:st.client_secret_set?'Leave blank to keep the saved secret':'Paste the secret value from Microsoft Entra'}),field(sendOnly?'Send from':'Mailbox address','mailbox',{placeholder:'shared@example.test',hint:sendOnly?'Add more under Send from':'Add more under Mailboxes'})),
+   row(appSave),
+   ui.el('h4','read-heading','Your own app for sign-in'),
+   ui.el('p','field-hint','Sign-in uses the built-in Basewright app unless you enter your own: a public client app registration with "Allow public client flows" turned on.'),
+   row(field('Sign-in client ID','signin_client_id'),field('Sign-in tenant','signin_tenant',{placeholder:'organizations'})),row(ownSave));
+  inputs.mailbox.value=appMailbox;
+  appSave.onclick=()=>run(appSave,async()=>{const b={auth:'app',tenant_id:inputs.tenant_id.value,client_id:inputs.client_id.value};
+   if(inputs.client_secret.value)b.client_secret=inputs.client_secret.value;const typed=inputs.mailbox.value.trim();
+   if(typed&&typed.toLowerCase()!==appMailbox.toLowerCase()){if(sendOnly)b.send_from=[...new Set([...(st.send_from||[]),typed.toLowerCase()])];
+    else b.mailboxes=[...(c0.mailboxes||[]).map(m=>m.address).filter(a=>a!==typed.toLowerCase()),typed].map(mailboxChoice)}
+   try{await api('PUT',path+'/settings',b)}finally{inputs.client_secret.value='';b.client_secret=''}ui.toast('Connected with the app registration.');await reload()});
+  ownSave.onclick=()=>run(ownSave,async()=>{await api('PUT',path+'/settings',{signin_client_id:inputs.signin_client_id.value.trim(),signin_tenant:inputs.signin_tenant.value.trim()||'organizations'});ui.toast('Saved.');await reload()});
+  const guide=$('details',{className:'read-section'});guide.append($('summary',0,'How to set up an app registration'),
+   step(1,'Register an app in Microsoft Entra.','In the Microsoft Entra admin center, open App registrations and choose New registration. Give it a name you will recognise, and leave it as a single-tenant app.'),
+   step(2,'Let it open your mailboxes, and only those.','Do this in Exchange Online with RBAC for Applications: give the app the role Application Mail.Read'+(sends?', and Application Mail.Send to send,':'')+' for the mailboxes you choose. Don\'t add Mail.Read'+(sends?' or Mail.Send':'')+' under API permissions in Microsoft Entra: that opens every mailbox in your company, whatever Exchange says. The commands are in the Basewright guide to connectors. A change can take up to 2 hours to work.'),
+   step(3,'For group mailboxes only, approve group access.','In Microsoft Entra, open API permissions and add the Microsoft Graph application permissions GroupMember.Read.All and Group-Conversation.Read.All. Then choose Grant admin consent. These can\'t be limited: the app could read every group\'s conversations.'),
+   step(4,'Create a secret and paste the details here.','Open Certificates & secrets and create a client secret; copy its value straight away. Note the day it expires, and paste a new one here before then. Paste the tenant ID, client ID, secret and address above'+(sendOnly?'.':', then set a start date, switch Enabled on and save, and press Check connection.')));
+  adv.append(guide);
+  adv.querySelector('summary').textContent='Connect with an app registration, or use your own app for sign-in';
+  return adv};
+  if(sendOnly){page.append(card,part('Connection',signinBox),sendFrom(),part('Advanced',advanced()));log();
    if(c0.connected)page.append(part('Mailboxes',boxes));
    continue;
   }
@@ -6283,38 +6320,13 @@ async function connectorsPage(){
    await api('PUT',path+'/settings',b);ui.toast('Settings saved.');await reload()});
   check.onclick=()=>run(check,async()=>{result.replaceChildren();const r=await api('POST',path+'/check',{});result.append(ui.banner({tone:r.ok?'success':'danger',text:r.message||(r.ok?'The connection works.':'The connection failed.')}))});
   sync.onclick=()=>run(sync,async()=>{await api('POST',path+'/sync',{});ui.toast('Sync started.');tick()});
-  // ---- Advanced: an app registration of the business's own (tenant, client, secret), and an own app for sign-in
-  const adv=$('details',{className:'read-section'});
-  const appSave=ui.button({label:'Connect with this app registration'}),ownSave=ui.button({label:'Use this app for sign-in'});
-  const appMailbox=c0.auth==='app'&&(c0.mailboxes||[])[0]?c0.mailboxes[0].address:'';
-  adv.append($('summary',0,'Advanced: connect with an app registration'),
-   ui.el('p','field-hint','For a business that registers its own app in Microsoft Entra and gives it a secret. Sign-in above needs none of this.'),
-   ui.el('h4','read-heading','App registration'),
-   row(field('Tenant ID','tenant_id'),field('Client ID','client_id')),
-   row(field('Client secret','client_secret',{type:'password',hint:st.client_secret_set?'Leave blank to keep the saved secret':'Paste the secret value from Microsoft Entra'}),field('Mailbox address','mailbox',{placeholder:'shared@example.test'})),
-   row(appSave),
-   ui.el('h4','read-heading','Your own app for sign-in'),
-   ui.el('p','field-hint','Sign-in uses the built-in Basewright app unless you enter your own: a public client app registration with "Allow public client flows" turned on.'),
-   row(field('Sign-in client ID','signin_client_id'),field('Sign-in tenant','signin_tenant',{placeholder:'organizations'})),row(ownSave));
-  inputs.mailbox.value=appMailbox;
-  appSave.onclick=()=>run(appSave,async()=>{const b={auth:'app',tenant_id:inputs.tenant_id.value,client_id:inputs.client_id.value};
-   if(inputs.client_secret.value)b.client_secret=inputs.client_secret.value;if(inputs.mailbox.value.trim())b.mailboxes=[mailboxChoice(inputs.mailbox.value.trim())];
-   try{await api('PUT',path+'/settings',b)}finally{inputs.client_secret.value='';b.client_secret=''}ui.toast('Connected with the app registration.');await reload()});
-  ownSave.onclick=()=>run(ownSave,async()=>{await api('PUT',path+'/settings',{signin_client_id:inputs.signin_client_id.value.trim(),signin_tenant:inputs.signin_tenant.value.trim()||'organizations'});ui.toast('Saved.');await reload()});
-  const guide=$('details',{className:'read-section'});guide.append($('summary',0,'How to set up an app registration'),
-   step(1,'Register an app in Microsoft Entra.','In the Microsoft Entra admin center, open App registrations and choose New registration. Give it a name you will recognise, and leave it as a single-tenant app.'),
-   step(2,'Give it permission to read mail.','Open API permissions, choose Add a permission, Microsoft Graph, Application permissions, and add Mail.Read. Then choose Grant admin consent.'),
-   step(3,'Limit it to the one mailbox.','Mail.Read alone reaches every mailbox in your company. Use RBAC for Applications in Exchange Online (or, in older tenants, New-ApplicationAccessPolicy) so the app can read only this mailbox.'),
-   step(4,'Create a secret and paste the details here.','Open Certificates & secrets and create a client secret; copy its value straight away. Paste the tenant ID, client ID, secret and mailbox address above, then set a start date, switch Enabled on and save, and press Check connection.'));
-  adv.append(guide);
   // read every item again from the source (after a connector update); never counted as a failure
   const reread=ui.button({label:'Read all again'});reread.disabled=sync.disabled;
   reread.onclick=()=>run(reread,async()=>{
    if(!await ui.confirm({title:'Read all '+etitle(c0.entity).toLowerCase()+' again?',message:'Each item is fetched again from the source and its record refreshed, about 100 per sync. Nothing is deleted, and nothing is counted as failed.',confirmLabel:'Read all again'}))return;
    const r=await api('POST',path+'/reread',{});ui.toast(r.marked+' to read again.');tick()});
   body.append(row(sync,check,reread),result);
-  adv.querySelector('summary').textContent='Connect with an app registration, or use your own app for sign-in';
-  page.append(card,part('Connection',signinBox,boxes),part('Schedule',schedule),part('Advanced',adv));
+  page.append(card,part('Connection',signinBox,boxes),part('Schedule',schedule),part('Advanced',advanced()));
   if(sends){page.append(sendFrom());log()}
  }
  if(s.connectors.some(c=>c.running))tick()}

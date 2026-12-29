@@ -191,7 +191,7 @@ impl PersonalSending {
             return Ok(None);
         };
         if !text(&value, "user_id").is_some_and(|user| account_id(user) == id)
-            || !text(&value, "address").is_some_and(super::send::address_ok)
+            || !text(&value, "address").is_some_and(super::address_ok)
         {
             return Err(storage_error("invalid sending credentials".into()));
         }
@@ -382,7 +382,7 @@ impl PersonalSending {
             .into_iter()
             .filter_map(|key| text(&me, key))
             .map(str::trim)
-            .find(|address| super::send::address_ok(address))
+            .find(|address| super::address_ok(address))
             .ok_or_else(refused)?;
         Ok(address.to_ascii_lowercase())
     }

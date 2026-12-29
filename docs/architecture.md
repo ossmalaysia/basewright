@@ -335,11 +335,12 @@ request. See [the skill](../skills/basewright/SKILL.md).
 - Transactions on the Cloudflare Worker go through the Durable Object's
   `transactionSync`, because its SQLite rejects `BEGIN`, `SAVEPOINT` and
   `ROLLBACK` as SQL. The backend runs the work itself (`Backend::scoped`) and
-  undoes it when the work fails. So `Backend` has two switches:
+  undoes it when the work fails. So `Backend` has two main switches:
   `transactional` (a failed step is undone; true on every host shipped) and
   `background` (the host runs work outside a request; false on the Worker, so
-  the download queue, scheduled exports, calendars, connectors, sending and
-  AI staff stay off there).
+  the download queue, scheduled exports and AI staff stay off there). What the
+  Worker's alarm does in its own way has a switch of its own: `sends` and
+  `calendars`.
 - PDFs are drawn for layout documents only (a free HTML template is printed by the browser), with no text shaping (scripts that join letters, such as Tamil or Arabic, show unjoined letters). A font asset is read whole for every PDF that uses it, so a large CJK font makes those renders slower. On the Cloudflare Worker, assets named by the resolved layouts of documents a write may keep are prefetched from R2. Other assets and images a document embeds are read into memory on demand (a request that needed them is run again once they are there), and a kept document whose R2 write fails after the move is left without its file.
 - No structured logging or metrics; Windows service mode has no log file.
 

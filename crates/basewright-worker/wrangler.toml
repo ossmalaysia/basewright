@@ -35,5 +35,12 @@ new_sqlite_classes = ["Workspace"]
 # binding = "BACKUPS"
 # bucket_name = "keelson-backups"
 
+# To send email to customers and write to calendars. Without it neither happens; BASEWRIGHT_SEND_REDIRECT
+# sends every one to your own address instead. Set one of them under [vars].
+# BASEWRIGHT_PRODUCTION = "1"
+
+# To read or send mail: a key of 32 characters or more that protects the mail sign-in.
+#   npx wrangler secret put BASEWRIGHT_SECRETS_KEY
+
 # Only generated setup codes appear in the logs. To set your own for the first admin:
 #   npx wrangler secret put BASEWRIGHT_SETUP_CODE

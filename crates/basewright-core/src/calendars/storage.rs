@@ -2,7 +2,7 @@ use super::{event::Desired, Event};
 use crate::{db::{DbErr, OptionalExtension, Row}, dberr, file_lock::FileLock, params, ApiErr, Connection};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{self, Write}, path::{Path, PathBuf}};
+use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{self, Write}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Arc}};
 
 pub(crate) const DDL: &str = "
 CREATE TABLE IF NOT EXISTS _calendar_events (
@@ -44,18 +44,47 @@ pub struct Settings {
     pub calendars: BTreeMap<String, Calendar>,
 }
 
-/// Shared by the native request threads and its job runner. The lock file is
-/// separate because settings are atomically replaced. It releases on process
-/// exit, including after a crash. It never locks the database.
+/// Where a host without private files keeps the settings text.
+pub trait Place: Send + Sync {
+    fn read(&self) -> Result<Option<String>, ()>;
+    fn write(&self, text: &str) -> Result<(), ()>;
+}
+
+enum Kept {
+    /// Shared by the native request threads and its job runner. The lock file is
+    /// separate because settings are atomically replaced. It releases on process
+    /// exit, including after a crash. It never locks the database.
+    File(PathBuf),
+    /// One process on one thread has the settings to itself, so a claim is a
+    /// flag in memory. It is gone with the process, like a lock file's.
+    Host { place: Box<dyn Place>, claimed: Arc<AtomicBool> },
+}
+
+/// Calendar work in progress. Dropping it lets the next begin.
+pub(super) enum Claim {
+    File(#[allow(dead_code)] FileLock),
+    Host(Arc<AtomicBool>),
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Claim::Host(claimed) = self { claimed.store(false, Ordering::Release); }
+    }
+}
+
 pub struct SettingsStore {
-    path: PathBuf,
+    kept: Kept,
     pub(super) production: bool,
     pub(super) cursor: std::sync::Mutex<Option<(String, String, String)>>,
 }
 
 impl SettingsStore {
     pub fn new(private_data: impl AsRef<Path>, production: bool) -> Self {
-        Self { path: private_data.as_ref().join("connectors/calendars.settings.json"), production, cursor: Default::default() }
+        Self { kept: Kept::File(private_data.as_ref().join("connectors/calendars.settings.json")), production, cursor: Default::default() }
+    }
+
+    pub fn hosted(place: Box<dyn Place>, production: bool) -> Self {
+        Self { kept: Kept::Host { place, claimed: Default::default() }, production, cursor: Default::default() }
     }
 
     pub fn enabled(&self) -> Result<bool, ApiErr> {
@@ -63,23 +92,27 @@ impl SettingsStore {
     }
 
     pub fn load(&self) -> Result<Settings, ApiErr> {
-        match fs::read(&self.path) {
-            Ok(text) => serde_json::from_slice(&text).map_err(|_| settings_error()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
-            Err(_) => Err(settings_error()),
-        }
+        let text = match &self.kept {
+            Kept::File(path) => match fs::read(path) {
+                Ok(text) => Some(text),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                Err(_) => return Err(settings_error()),
+            },
+            Kept::Host { place, .. } => place.read().map_err(|_| settings_error())?.map(String::into_bytes),
+        };
+        text.map_or(Ok(Settings::default()), |text| serde_json::from_slice(&text).map_err(|_| settings_error()))
     }
 
-    fn save(&self, settings: &Settings) -> Result<(), ApiErr> {
-        let temp = self.path.with_extension(format!("{}.tmp", random_id()?));
+    fn save(path: &Path, settings: &Settings) -> Result<(), ApiErr> {
+        let temp = path.with_extension(format!("{}.tmp", random_id()?));
         let save = || -> io::Result<()> {
             let mut file = private_file().write(true).create_new(true).open(&temp)?;
             serde_json::to_writer_pretty(&mut file, settings)?;
             file.write_all(b"\n")?;
             file.sync_all()?;
-            fs::rename(&temp, &self.path)?;
+            fs::rename(&temp, path)?;
             #[cfg(unix)]
-            File::open(self.path.parent().unwrap())?.sync_all()?;
+            File::open(path.parent().unwrap())?.sync_all()?;
             Ok(())
         };
         if save().is_err() {
@@ -89,7 +122,7 @@ impl SettingsStore {
         Ok(())
     }
 
-    fn lock_file(&self, extension: &str) -> Result<File, ApiErr> {
+    fn lock_file(path: &Path, extension: &str) -> Result<File, ApiErr> {
         let mut dir = fs::DirBuilder::new();
         dir.recursive(true);
         #[cfg(unix)]
@@ -97,42 +130,46 @@ impl SettingsStore {
             use std::os::unix::fs::DirBuilderExt;
             dir.mode(0o700);
         }
-        dir.create(self.path.parent().unwrap()).map_err(|_| settings_error())?;
-        private_file().read(true).write(true).create(true).open(self.path.with_extension(extension)).map_err(|_| settings_error())
+        dir.create(path.parent().unwrap()).map_err(|_| settings_error())?;
+        private_file().read(true).write(true).create(true).open(path.with_extension(extension)).map_err(|_| settings_error())
     }
 
     pub(super) fn edit<T>(&self, change: impl FnOnce(&mut Settings) -> Result<T, ApiErr>) -> Result<T, ApiErr> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            // Only the read, edit and publication hold this lock. The work
-            // claim can be held across provider calls while switching off.
-            let file = FileLock::new(self.lock_file("publish.lock")?);
-            file.lock().map_err(|_| settings_error())?;
-            let mut settings = self.load()?;
-            let result = change(&mut settings)?;
-            self.save(&settings)?;
-            Ok(result)
+        // Only the read, edit and publication hold this lock. The work
+        // claim can be held across provider calls while switching off.
+        let _lock = match &self.kept {
+            Kept::File(path) => {
+                let file = FileLock::new(Self::lock_file(path, "publish.lock")?);
+                file.lock().map_err(|_| settings_error())?;
+                Some(file)
+            }
+            // nothing else runs between the read and the write
+            Kept::Host { .. } => None,
+        };
+        let mut settings = self.load()?;
+        let result = change(&mut settings)?;
+        match &self.kept {
+            Kept::File(path) => Self::save(path, &settings)?,
+            Kept::Host { place, .. } => place.write(&json!(settings).to_string()).map_err(|_| settings_error())?,
         }
-        #[cfg(target_arch = "wasm32")]
-        { let _ = change; Err(super::service::unavailable()) }
+        Ok(result)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn claim(&self) -> Result<Option<FileLock>, ApiErr> {
-        let file = self.lock_file("lock")?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(FileLock::new(file))),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(_) => Err(settings_error()),
+    pub(super) fn claim(&self) -> Result<Option<Claim>, ApiErr> {
+        match &self.kept {
+            Kept::File(path) => {
+                let file = Self::lock_file(path, "lock")?;
+                match file.try_lock() {
+                    Ok(()) => Ok(Some(Claim::File(FileLock::new(file)))),
+                    Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+                    Err(_) => Err(settings_error()),
+                }
+            }
+            Kept::Host { claimed, .. } => Ok((!claimed.swap(true, Ordering::Acquire)).then(|| Claim::Host(claimed.clone()))),
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn claim(&self) -> Result<Option<FileLock>, ApiErr> {
-        Err(super::service::unavailable())
-    }
-
-    pub(super) fn claim_request(&self) -> Result<FileLock, ApiErr> {
+    pub(super) fn claim_request(&self) -> Result<Claim, ApiErr> {
         self.claim()?.ok_or((409, "busy", "Calendar work is in progress. Try again shortly.".into(), None))
     }
 }
@@ -209,7 +246,7 @@ impl Tracked {
         Ok(Self { id: r.get(0)?, entity: r.get(1)?, record: r.get(2)?, calendar: r.get(3)?, account: r.get(4)?,
             calendar_id: r.get(5)?, provider_id: r.get(6)?, tag: r.get(7)?, transaction_id: r.get(8)?, state: r.get(9)?,
             last_sent: read(r, 10)?, attendee: r.get(11)?, ends_at: r.get(12)?, error: r.get(13)?, attention_kind: r.get(14)?,
-            attention: read(r, 15)?, attempts: r.get(16)?, next_try: r.get(17)?, last_read: r.get(18)?, created_at: r.get(19)?,
+            attention: read(r, 15)?, attempts: r.get(16)?, next_try: r.get::<_, Option<i64>>(17)?.map(|at| at.min(super::worker::NEVER)), last_read: r.get(18)?, created_at: r.get(19)?,
             desired: read(r, 21)?, uncertain: r.get::<_, i64>(22)? != 0, empty_lookup_at: r.get(23)?, retry_after: r.get(24)? })
     }
 
@@ -295,4 +332,22 @@ fn rows(db: &Connection, sql: &str, args: Vec<crate::db::Param>) -> Result<Vec<T
     db.prepare(sql).map_err(dberr)?.query_map(args, Tracked::from_row).map_err(dberr)?.map(|row| row.map_err(dberr)).collect()
 }
 
-pub(super) fn backend_ok(db: &Connection) -> bool { db.background() && !db.is_postgres() }
+/// When a planned retry is next due, or the check after a write without an
+/// answer. For a host that sets a timer instead of looking every 30 seconds.
+pub fn next_due(db: &Connection, now: i64) -> Option<i64> {
+    db.query_row("SELECT MIN(CASE WHEN next_try > ?1 THEN next_try ELSE ?1 + 30000 END) FROM _calendar_events
+        WHERE state IN ('creating','synced','error') AND (next_try > ?1 OR uncertain = 1)", params![now], |r| r.get::<_, Option<i64>>(0)).ok().flatten()
+}
+
+/// Tracked events of an account that is no longer here (the app was moved or
+/// restored) go on under `account` once it is given the same calendar.
+pub(super) fn take_over(db: &Connection, settings: &Settings, name: &str, to: &Calendar) -> Result<(), ApiErr> {
+    let gone: std::collections::BTreeSet<_> = active(db, Some(name))?.into_iter()
+        .filter(|row| row.calendar_id == to.calendar_id && !settings.accounts.contains_key(&row.account)).map(|row| row.account).collect();
+    for account in gone {
+        db.execute("UPDATE _calendar_events SET account=?1 WHERE account=?2 AND calendar=?3 AND calendar_id=?4", params![to.account, account, name, to.calendar_id]).map_err(dberr)?;
+    }
+    Ok(())
+}
+
+pub(super) fn backend_ok(db: &Connection) -> bool { db.calendars() && !db.is_postgres() }

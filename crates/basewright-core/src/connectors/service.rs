@@ -1,4 +1,4 @@
-//! The connector service of the native host (settings, status, check, sync
+//! The connector service of the host (settings, status, check, sync
 //! now), shared by REST and MCP like backups (`backups.rs`). Reading the
 //! status needs build scope; anything that changes or runs something needs
 //! owner scope. The host returns public fields only: never a secret.
@@ -17,6 +17,8 @@ pub trait Host: Send + Sync {
     /// checks one address; `{"configured": true}` lists mailboxes set up for reading).
     fn call(&self, contract: &Value, action: &str, entity: Option<&str>, body: &Value) -> Result<Value, Refusal>;
 
+    /// What this host sends with, if it did not register a sender for the whole program.
+    fn sender(&self) -> Option<&(dyn super::sending::Sender + 'static)> { None }
     fn send_from(&self, _entity: &str) -> Vec<String> { vec![] }
     fn personal_from(&self, _app: &App, _connector: &str, _mailbox: &str, _authority: &SendAuthority) -> Result<bool, String> { Ok(false) }
     fn user_removed(&self, _db: &crate::Connection, _user: &str) {}
@@ -24,6 +26,7 @@ pub trait Host: Send + Sync {
         Ok(json!({"available": false}))
     }
     fn stalled_since(&self) -> Option<u64> { None }
+    /// Null on a host without a background job loop to show.
     fn jobs_status(&self, _app: &App) -> Value { no_jobs() }
 }
 
@@ -41,6 +44,10 @@ thread_local! {
 
 pub fn set_host(host: Option<Arc<dyn Host>>) {
     HOST.with(|h| *h.borrow_mut() = host);
+}
+
+pub(super) fn host() -> Option<Arc<dyn Host>> {
+    HOST.with(|h| h.borrow().clone())
 }
 
 pub(super) fn send_from(entity: &str) -> Vec<String> {
@@ -66,7 +73,10 @@ pub(super) fn stalled_since() -> Option<u64> {
 pub(crate) fn status(actor: &Actor, app: &App) -> Result<Value, Refusal> {
     let mut status = call(actor, &app.contract, "status", None, &Value::Null)?;
     if crate::remote_access::is_admin(actor) {
-        status["jobs"] = jobs(actor, app)?;
+        let jobs = jobs(actor, app)?;
+        if !jobs.is_null() {
+            status["jobs"] = jobs;
+        }
     }
     Ok(status)
 }

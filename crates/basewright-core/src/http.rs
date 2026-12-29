@@ -255,7 +255,7 @@ pub struct Server {
     /// Backups stored and scheduled by the native host.
     pub backups: Option<std::sync::Arc<dyn crate::backups::Host>>,
     /// Calendar push settings, sign-in and provider calls on the native host.
-    pub calendars: Option<std::sync::Arc<dyn crate::calendars::service::Host>>,
+    pub calendars: Option<std::sync::Arc<dyn crate::calendars::service::Desk>>,
     pub performance: Option<std::sync::Arc<dyn crate::performance::Host>>,
     /// Connector settings, status and sync, kept and run by the native host.
     pub connectors: Option<std::sync::Arc<dyn crate::connectors::service::Host>>,
@@ -976,7 +976,7 @@ impl Server {
                     match answer {
                         Ok((c, mut v)) => {
                             let meta = req.method == "GET" && req.path == "/api/v1/meta" && c == 200;
-                            if meta && self.connectors.is_none() {
+                            if meta && (self.connectors.is_none() || !self.app.db.background()) {
                                 v["background_jobs"] = json!(false);
                             }
                             let result = json_out(c, v);
