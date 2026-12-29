@@ -542,6 +542,14 @@ fn external_mcp_applies_subject_access_to_records_labels_related_totals_and_writ
     )
     .unwrap();
     assert_eq!(edited["name"], "Revised");
+    // Staff linked o1 to o2, which this person may not read: their other changes still save.
+    // Setting such a link themselves is still refused.
+    let mut change = |data: Value| call(&mut server, &token, "update_record", json!({"entity":"Order","id":"o1","data":data}));
+    let edited = change(json!({"name":"First again"})).unwrap();
+    assert_eq!(edited["name"], "First again");
+    assert_eq!(change(json!({"peer":"o2"})).unwrap_err()["code"], "not_found");
+    let (_, kept) = request(&mut server, "GET", "/api/v1/records/Order/o1", &[cookie.clone()], Value::Null);
+    assert_eq!(kept["peer"], "o2");
 
     let (_, log) = request(&mut server, "GET", "/api/v1/audit", &[cookie], Value::Null);
     let items = log["items"].as_array().unwrap();

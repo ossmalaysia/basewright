@@ -137,13 +137,10 @@ acting, other records, or time passing.
     Google Drive and Microsoft OneDrive as backup providers with their own
     sign-in, through the same sign-in layer.
 
-18. **Backups for apps deployed as a Cloudflare Worker.** A Worker needs no
-    sign-in or keys: it writes to R2 through a bucket binding in
-    `wrangler.toml`. A Durable Object alarm runs the nightly backup, exports
-    the workspace's SQLite, encrypts it with the same recovery key format and
-    keeps the last N copies, and Settings → Backups shows status and restore
-    as it does on a server. Cloudflare's own 30-day point-in-time recovery of
-    the Durable Object stays as a second line of defence.
+18. **Backups for apps deployed as a Cloudflare Worker.** Daily backups with
+    files to an R2 bucket are built (see [backups on Cloudflare](deploy-cloudflare-worker.md#backups)).
+    Next: encryption with the same recovery key as on a server, and a copy
+    outside the Cloudflare account.
 
 ## Recently done
 
