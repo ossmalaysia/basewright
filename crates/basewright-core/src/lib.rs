@@ -1675,15 +1675,35 @@ pub fn apply_query(edef: &Value, query: &str, items: Vec<Value>) -> Result<(Vec<
 }
 
 // Numbers by value, everything else as text.
-fn value_cmp(x: &Value, y: &Value) -> std::cmp::Ordering {
-    match (x.as_f64(), y.as_f64()) {
-        (Some(p), Some(q)) => p.partial_cmp(&q).unwrap_or(std::cmp::Ordering::Equal),
-        _ if x.is_string() && y.is_string() => x.as_str().cmp(&y.as_str()),
-        _ => {
-            let text = |value: &Value| value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
-            text(x).cmp(&text(y))
-        }
+/// How a list puts two values of this field in order. A field can hold both
+/// numbers and text once its type was changed. A text field compares all of it
+/// as text; a number field reads "12" as 12 and puts what isn't a number after
+/// the numbers. Mixing the two ways (5 < 10, but "10" < "5x" < "7") is no order
+/// at all, and Rust's sort stops the program when it notices.
+pub(crate) fn field_cmp(edef: &Value, field: &str) -> fn(&Value, &Value) -> std::cmp::Ordering {
+    match listing::filter_type(edef, field) {
+        "number" | "money" => |x, y| {
+            let number = |v: &Value| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok().filter(|n: &f64| n.is_finite()));
+            numbers_first(number(x), number(y), x, y)
+        },
+        "" => |x, y| numbers_first(x.as_f64(), y.as_f64(), x, y),
+        _ => text_cmp,
     }
+}
+
+fn numbers_first(p: Option<f64>, q: Option<f64>, x: &Value, y: &Value) -> std::cmp::Ordering {
+    match (p, q) {
+        (Some(p), Some(q)) => p.partial_cmp(&q).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => text_cmp(x, y),
+    }
+}
+
+fn text_cmp(x: &Value, y: &Value) -> std::cmp::Ordering {
+    if let (Some(x), Some(y)) = (x.as_str(), y.as_str()) { return x.cmp(y); }
+    let text = |value: &Value| value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
+    text(x).cmp(&text(y))
 }
 
 /// `apply_query`, plus how many records matched before paging.
@@ -1746,6 +1766,7 @@ pub(crate) fn query_page_at(edef: &Value, query: &str, items: Vec<Value>, offset
     }
     let missing = before - items.len();
     if let Some((field, desc)) = &sort {
+        let value_cmp = field_cmp(edef, field);
         // Records with no value go last either way.
         items.sort_by(|a, b| {
             let (x, y) = (a.get(field).filter(|v| !v.is_null()), b.get(field).filter(|v| !v.is_null()));
@@ -1762,7 +1783,7 @@ pub(crate) fn query_page_at(edef: &Value, query: &str, items: Vec<Value>, offset
     let total = items.len();
     if let (Some(listing::Seek { after: Some((v, after)), .. }), Some((field, desc))) = (seek, &sort) {
         items.retain(|r| {
-            let ord = value_cmp(&r[field.as_str()], v).then_with(|| id_of(r).as_str().cmp(after.as_str()));
+            let ord = field_cmp(edef, field)(&r[field.as_str()], v).then_with(|| id_of(r).as_str().cmp(after.as_str()));
             if *desc { ord.is_lt() } else { ord.is_gt() }
         });
     }

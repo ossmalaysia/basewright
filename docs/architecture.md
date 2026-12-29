@@ -186,8 +186,12 @@ tables are the same on both. Tables starting with `_` belong to the engine.
 
 Storing records as JSON documents is what makes contract changes cheap and
 non-destructive: adding a field needs no migration, and removing one loses
-nothing. The cost is no SQL-level typing, indexing or filtering yet; lists are
-read whole and filtered in memory.
+nothing. A changed field type keeps the old values too, so a number field can
+hold the text "12". Lists filter, sort and page in the database where SQL gives
+exactly the answer the access rules do. The rest (a text search, a sort by a
+link's name, a worked-out value or a field without an index) is checked here,
+500 records at a time, and only the page is held in memory: an app on
+Cloudflare has 128 MB.
 
 ## Contract changes
 

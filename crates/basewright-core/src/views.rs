@@ -640,10 +640,12 @@ impl Totals {
         db: &Connection,
         ent: &str,
         rows: &[Value],
+        edef: &Value,
         field: &str,
         names: Option<&Value>,
         desc: bool,
     ) -> Result<(), ApiErr> {
+        let value_cmp = field_cmp(edef, field);
         self.matches += rows.len();
         for row in rows {
             let value = if let Some(names) = names {

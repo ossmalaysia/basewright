@@ -420,9 +420,10 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
             selected = summary.clone();
         }
     }
-    let fields = if matches!(name, "list_records" | "get_record") {
-        edef.map(|e| crate::listing::check_fields(&app.contract, e, actor, selected.clone())).transpose().map_err(|(_, code, message, field)| json!({"code":code,"message":message,"field":field}).to_string())?.flatten()
-    } else { None };
+    if let (Some(e), true) = (edef, matches!(name, "list_records" | "get_record")) {
+        crate::listing::check_fields(&app.contract, e, actor, selected.clone())
+            .map_err(|(_, code, message, field)| json!({"code":code,"message":message,"field":field}).to_string())?;
+    }
     if let Some(hidden) = &list_hidden {
         if let Some(k) = a.get("filter").and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k).find(|k| hidden.contains(crate::listing::filter_key(k).0)) {
             return Err(json!({"code":"unknown_filter","message":format!("cannot filter on `{k}`: it is not a field"),"field":k}).to_string());
@@ -441,9 +442,11 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
                 && (e["fields"][k]["type"] != "datetime" || basewright_expr::normalize_datetime(v).is_none_or(|n| n == v))
         })
     }));
-    if pushed {
+    if name == "list_records" {
         query.push(format!("limit={}", a.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1,500)));
         query.push(format!("offset={}", a.get("offset").and_then(Value::as_u64).unwrap_or(0)));
+    }
+    if pushed {
         for (k,v) in a.get("filter").and_then(Value::as_object).into_iter().flatten() { query.push(format!("{}={}",enc(k),enc(&v.as_str().map(String::from).unwrap_or_else(|| v.to_string())))); }
     }
     let body = |k: &str| a.get(k).cloned().unwrap_or(json!({})).to_string();
@@ -711,38 +714,24 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
         "pause_automation" => ("PUT", format!("/api/v1/automations/{}/paused", seg("name")?), json!({"paused": a.get("paused").cloned().unwrap_or(Value::Null)}).to_string()),
         _ => return Err(format!("unknown tool `{}`", name)),
     };
-    let mut out = match crate::route_with_write_gate(app, actor, method, &path, &body, write_gate) {
+    // Filters that mean something else as REST text (`true`, 5, "") are compared
+    // as JSON values, by the same list code.
+    let typed = a.get("filter").and_then(Value::as_object).filter(|_| name == "list_records" && !pushed)
+        .and_then(|typed| Some((typed, app.contract.get("entities")?.get(s("entity"))?)));
+    let answer = match typed {
+        Some((typed, e)) => {
+            crate::set_clock(&app.contract);
+            crate::listing::list_typed(&app.db, &app.contract, actor, &s("entity"), e, &query.join("&"), typed).map(|v| (200, v))
+        }
+        None => crate::route_with_write_gate(app, actor, method, &path, &body, write_gate),
+    };
+    let mut out = match answer {
         // a failed batch answers with its error and the failing operation's index
         Ok((c, v)) if c >= 400 => return Err(v.get("error").cloned().unwrap_or(v).to_string()),
         Ok((_, v)) => v,
         Err((_, code, msg, field)) => return Err(json!({"code": code, "message": msg, "field": field}).to_string()),
     };
-    if name == "list_records" && pushed { out["returned"] = json!(out["items"].as_array().map_or(0, Vec::len)); }
-    if name == "list_records" && !pushed {
-        let mut items = out["items"].as_array().cloned().unwrap_or_default();
-        if let Some(f) = a.get("filter").and_then(|f| f.as_object()) {
-            items.retain(|r| f.iter().all(|(k, v)| r.get(k) == Some(v)));
-        }
-        let total = items.len();
-        let limit = a.get("limit").and_then(|l| l.as_u64()).unwrap_or(50).clamp(1, 500) as usize;
-        let offset = a.get("offset").and_then(|o| o.as_u64()).unwrap_or(0) as usize;
-        let items: Vec<Value> = items.into_iter().skip(offset).take(limit).collect();
-        let next = offset + items.len();
-        out = json!({"total": total, "returned": items.len(), "items": items});
-        if next < total {
-            out["next_offset"] = json!(next);
-        }
-        // names for this page only, as the REST list gives them with ?labels=1
-        if a.get("labels").and_then(|l| l.as_bool()) == Some(true) {
-            let ent = s("entity");
-            if let Some(edef) = app.contract.get("entities").and_then(|e| e.get(&ent)) {
-                out["_labels"] = crate::labels::for_items(&app.db, &app.contract, actor, &ent, edef, out["items"].as_array().map(|a| a.as_slice()).unwrap_or(&[]), fields.as_ref());
-            }
-        }
-    }
-    if name == "list_records" && !pushed {
-        for r in out["items"].as_array_mut().unwrap() { crate::listing::project(r, fields.as_ref()); }
-    }
+    if name == "list_records" { out["returned"] = json!(out["items"].as_array().map_or(0, Vec::len)); }
     if crate::first_app::empty(&app.contract) {
         if name == "describe_app" {
             out["next"] = json!(crate::first_app::next_step(actor));

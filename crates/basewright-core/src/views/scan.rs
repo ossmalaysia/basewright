@@ -139,7 +139,7 @@ pub(super) fn execute(
                 }
                 let names = (typ(e, field) == Some("ref"))
                     .then(|| listing::sort_names(db, c, actor, ent, &selected, field));
-                totals.keep_matches(db, ent, &selected, field, names.as_ref(), *desc)?;
+                totals.keep_matches(db, ent, &selected, e, field, names.as_ref(), *desc)?;
             }
             Ok(())
         };
