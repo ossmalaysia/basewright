@@ -161,8 +161,8 @@ entities:
       discount_pct: { type: number, label: Discount (%), required: true, default: 0 }
     computed:
       description: { type: text, expr: "item.description" }
-      price: { type: money, currency: MYR, label: Net unit price, expr: "round(unit_price * (1 - discount_pct / 100), 2)" }
-      amount: { type: money, currency: MYR, expr: "round(price * qty, 2)" }
+      price: { type: money, currency: MYR, label: Net unit price, expr: "round_exact(unit_price * (1 - discount_pct / 100), 2)" }
+      amount: { type: money, currency: MYR, expr: "round_exact(price * qty, 2)" }
     invariants:
       - { id: goods, expr: "item.kind == 'GOODS' && item.active", message: "Choose an active stock item" }
       - { id: quantity, expr: "qty > 0 && qty % 1 == 0", message: "Enter a positive whole quantity" }
@@ -230,7 +230,7 @@ entities:
       description: { type: text, expr: "item.description" }
       order_no: { type: text, expr: "fulfilment.order.number" }
       customer_name: { type: text, expr: "fulfilment.customer.name" }
-      amount: { type: money, currency: MYR, label: Before tax, expr: "round(qty * fulfilment.price, 2)" }
+      amount: { type: money, currency: MYR, label: Before tax, expr: "round_exact(qty * fulfilment.price, 2)" }
       invoices: { type: number, read: [clerk, auditor], rollup: { entity: SalesInvoice, via: delivery, op: count, where: "status != 'VOID'" } }
       billed: { type: number, read: [clerk, auditor], rollup: { entity: SalesInvoice, via: delivery, op: count, where: "status == 'ISSUED'" } }
     invariants:
@@ -315,7 +315,7 @@ entities:
     computed:
       supplier_name: { type: text, expr: "supplier.name" }
       description: { type: text, expr: "item.description" }
-      cost: { type: money, currency: MYR, expr: "round(qty * unit_cost, 2)" }
+      cost: { type: money, currency: MYR, expr: "round_exact(qty * unit_cost, 2)" }
       bills: { type: number, read: [clerk, auditor], rollup: { entity: PurchaseBill, via: purchase, op: count, where: "status != 'VOID'" } }
     invariants:
       - { id: supply, expr: "item.kind == 'GOODS' && qty > 0 && qty % 1 == 0 && unit_cost > 0", message: "Choose goods and a positive whole quantity and unit cost" }
@@ -668,7 +668,7 @@ entities:
       debit: { type: money, currency: MYR, rollup: { entity: Posting, via: period, op: sum, field: debit, store: true } }
       credit: { type: money, currency: MYR, rollup: { entity: Posting, via: period, op: sum, field: credit, store: true } }
       postings: { type: number, rollup: { entity: Posting, via: period, op: count, store: true } }
-      balanced: { type: bool, expr: "round(coalesce(debit, 0) - coalesce(credit, 0), 2) == 0" }
+      balanced: { type: bool, expr: "round_exact(coalesce(debit, 0) - coalesce(credit, 0), 2) == 0" }
     invariants:
       - { id: code_format, expr: "matches(code, '^[0-9]{4}-(0[1-9]|1[0-2])$')", message: "The month is written YYYY-MM" }
     lifecycle:
@@ -718,11 +718,11 @@ entities:
       unposted_lines: { type: number, label: Lines without an account, rollup: { entity: SalesInvoiceLine, via: invoice, op: count, where: "post_account == null" } }
       subtotal: { type: money, currency: MYR, rollup: { entity: SalesInvoiceLine, via: invoice, op: sum, field: amount } }
       tax_total: { type: money, currency: MYR, label: SST, rollup: { entity: SalesInvoiceLine, via: invoice, op: sum, field: tax } }
-      total: { type: money, currency: MYR, expr: "round(coalesce(subtotal, 0) + coalesce(tax_total, 0), 2)" }
+      total: { type: money, currency: MYR, expr: "round_exact(coalesce(subtotal, 0) + coalesce(tax_total, 0), 2)" }
       paid: { type: money, currency: MYR, rollup: { entity: ReceiptLine, via: invoice, op: sum, field: amount, where: "receipt_status == 'POSTED'" } }
       credited: { type: money, currency: MYR, rollup: { entity: SalesInvoice, via: against, op: sum, field: total, where: "kind == 'CREDIT_NOTE' && status == 'ISSUED'" } }
       debited: { type: money, currency: MYR, rollup: { entity: SalesInvoice, via: against, op: sum, field: total, where: "kind == 'DEBIT_NOTE' && status == 'ISSUED'" } }
-      outstanding: { type: money, currency: MYR, expr: "if(status == 'ISSUED' && kind != 'CREDIT_NOTE', round(total - coalesce(paid, 0) - coalesce(credited, 0), 2), 0)" }
+      outstanding: { type: money, currency: MYR, expr: "if(status == 'ISSUED' && kind != 'CREDIT_NOTE', round_exact(total - coalesce(paid, 0) - coalesce(credited, 0), 2), 0)" }
       payment_status: { type: text, label: Payment, expr: "if(status != 'ISSUED' || kind == 'CREDIT_NOTE', '', if(outstanding <= 0, 'PAID', if(coalesce(paid, 0) + coalesce(credited, 0) > 0, 'PART_PAID', 'UNPAID')))" }
       due_on: { type: date, label: Due, expr: "coalesce(due_date, add_days(date, customer.terms_days))" }
       days_overdue: { type: number, expr: "if(outstanding > 0, max(days_between(due_on, today()), 0), 0)" }
@@ -883,8 +883,8 @@ entities:
       tax_category: { type: text, expr: "if(tax_code != null, tax_code.account.category, item.sales_tax.account.category)" }
       tax_usage: { type: text, expr: "if(tax_code != null, tax_code.usage, item.sales_tax.usage)" }
       rate: { type: number, expr: "coalesce(if(tax_code != null, tax_code.rate, item.sales_tax.rate), 0)" }
-      amount: { type: money, currency: MYR, expr: "round(qty * price * (1 - coalesce(discount_pct, 0) / 100), 2)" }
-      tax: { type: money, currency: MYR, label: SST, expr: "round(amount * rate / 100, 2)" }
+      amount: { type: money, currency: MYR, expr: "round_exact(qty * price * (1 - coalesce(discount_pct, 0) / 100), 2)" }
+      tax: { type: money, currency: MYR, label: SST, expr: "round_exact(amount * rate / 100, 2)" }
       line_total: { type: money, currency: MYR, expr: "amount + tax" }
       sign: { type: number, expr: "if(invoice.kind == 'CREDIT_NOTE', -1, 1)" }
     invariants:
@@ -1033,7 +1033,7 @@ entities:
       amount: { type: money, currency: MYR, required: true }
     computed:
       receipt_status: { type: text, expr: "receipt.status" }
-      tax: { type: money, currency: MYR, label: SST, expr: "round(amount * coalesce(tax_code.rate, 0) / 100, 2)" }
+      tax: { type: money, currency: MYR, label: SST, expr: "round_exact(amount * coalesce(tax_code.rate, 0) / 100, 2)" }
       line_total: { type: money, currency: MYR, label: Total, expr: "amount + tax" }
       invoice_outstanding: { type: money, currency: MYR, label: Still owed, expr: "invoice.outstanding" }
       over: { type: bool, expr: "kind == 'INVOICE' && receipt.status == 'DRAFT' && amount > coalesce(invoice.outstanding, 0) + 0.001" }
@@ -1081,10 +1081,10 @@ entities:
       line_count: { type: number, rollup: { entity: PurchaseBillLine, via: bill, op: count } }
       subtotal: { type: money, currency: MYR, rollup: { entity: PurchaseBillLine, via: bill, op: sum, field: amount } }
       tax_total: { type: money, currency: MYR, label: SST, rollup: { entity: PurchaseBillLine, via: bill, op: sum, field: tax } }
-      total: { type: money, currency: MYR, expr: "round(coalesce(subtotal, 0) + coalesce(tax_total, 0), 2)" }
+      total: { type: money, currency: MYR, expr: "round_exact(coalesce(subtotal, 0) + coalesce(tax_total, 0), 2)" }
       paid: { type: money, currency: MYR, rollup: { entity: PaymentLine, via: bill, op: sum, field: amount, where: "payment_status == 'POSTED'" } }
       credited: { type: money, currency: MYR, rollup: { entity: PurchaseBill, via: against, op: sum, field: total, where: "kind == 'CREDIT_NOTE' && status == 'POSTED'" } }
-      outstanding: { type: money, currency: MYR, expr: "if(status == 'POSTED' && kind == 'BILL', round(total - coalesce(paid, 0) - coalesce(credited, 0), 2), 0)" }
+      outstanding: { type: money, currency: MYR, expr: "if(status == 'POSTED' && kind == 'BILL', round_exact(total - coalesce(paid, 0) - coalesce(credited, 0), 2), 0)" }
       payment_status: { type: text, label: Payment, expr: "if(status != 'POSTED' || kind != 'BILL', '', if(outstanding <= 0, 'PAID', if(coalesce(paid, 0) + coalesce(credited, 0) > 0, 'PART_PAID', 'UNPAID')))" }
       due_on: { type: date, label: Due, expr: "coalesce(due_date, add_days(date, supplier.terms_days))" }
       days_overdue: { type: number, expr: "if(outstanding > 0, max(days_between(due_on, today()), 0), 0)" }
@@ -1177,7 +1177,7 @@ entities:
       amount: { type: money, currency: MYR, required: true, label: Amount before tax }
       tax_code: { type: ref, entity: TaxCode }
     computed:
-      tax: { type: money, currency: MYR, label: SST, expr: "round(amount * coalesce(tax_code.rate, 0) / 100, 2)" }
+      tax: { type: money, currency: MYR, label: SST, expr: "round_exact(amount * coalesce(tax_code.rate, 0) / 100, 2)" }
       claimable_tax: { type: money, currency: MYR, expr: "if(tax_code.account != null, tax, 0)" }
       cost: { type: money, currency: MYR, label: Posted to account, expr: "amount + tax - claimable_tax" }
       sign: { type: number, expr: "if(bill.kind == 'CREDIT_NOTE', -1, 1)" }
@@ -1343,7 +1343,7 @@ entities:
       amount: { type: money, currency: MYR, required: true }
     computed:
       payment_status: { type: text, expr: "payment.status" }
-      tax: { type: money, currency: MYR, label: SST, expr: "round(amount * coalesce(tax_code.rate, 0) / 100, 2)" }
+      tax: { type: money, currency: MYR, label: SST, expr: "round_exact(amount * coalesce(tax_code.rate, 0) / 100, 2)" }
       claimable_tax: { type: money, currency: MYR, expr: "if(tax_code.account != null, tax, 0)" }
       cost: { type: money, currency: MYR, expr: "amount + tax - claimable_tax" }
       line_total: { type: money, currency: MYR, label: Total, expr: "amount + tax" }
@@ -1386,7 +1386,7 @@ entities:
       line_count: { type: number, rollup: { entity: JournalLine, via: entry, op: count } }
       total_debit: { type: money, currency: MYR, rollup: { entity: JournalLine, via: entry, op: sum, field: debit } }
       total_credit: { type: money, currency: MYR, rollup: { entity: JournalLine, via: entry, op: sum, field: credit } }
-      difference: { type: money, currency: MYR, expr: "round(coalesce(total_debit, 0) - coalesce(total_credit, 0), 2)" }
+      difference: { type: money, currency: MYR, expr: "round_exact(coalesce(total_debit, 0) - coalesce(total_credit, 0), 2)" }
     lifecycle:
       field: status
       initial: DRAFT
@@ -1406,7 +1406,7 @@ entities:
           creates:
             - entity: Posting
               for_each: { entity: JournalLine, via: entry }
-              data: { date: "entry.date", period: "entry.period", account: "account", category: "account.category", debit: "coalesce(debit, 0)", credit: "coalesce(credit, 0)", net: "round(coalesce(debit, 0) - coalesce(credit, 0), 2)", source: "'JOURNAL'", journal: "entry", customer: "customer", supplier: "supplier", reference: "entry.number", description: "if(trim(description) != '', description, entry.description)" }
+              data: { date: "entry.date", period: "entry.period", account: "account", category: "account.category", debit: "coalesce(debit, 0)", credit: "coalesce(credit, 0)", net: "round_exact(coalesce(debit, 0) - coalesce(credit, 0), 2)", source: "'JOURNAL'", journal: "entry", customer: "customer", supplier: "supplier", reference: "entry.number", description: "if(trim(description) != '', description, entry.description)" }
         - name: reverse
           title: Reverse
           from: [POSTED]
@@ -1418,7 +1418,7 @@ entities:
           creates:
             - entity: Posting
               for_each: { entity: JournalLine, via: entry }
-              data: { date: "entry.date", period: "entry.period", account: "account", category: "account.category", debit: "coalesce(credit, 0)", credit: "coalesce(debit, 0)", net: "round(coalesce(credit, 0) - coalesce(debit, 0), 2)", source: "'JOURNAL'", journal: "entry", customer: "customer", supplier: "supplier", reference: "entry.number", description: "'REVERSED ' + entry.reverse_reason", reversal: "true" }
+              data: { date: "entry.date", period: "entry.period", account: "account", category: "account.category", debit: "coalesce(credit, 0)", credit: "coalesce(debit, 0)", net: "round_exact(coalesce(credit, 0) - coalesce(debit, 0), 2)", source: "'JOURNAL'", journal: "entry", customer: "customer", supplier: "supplier", reference: "entry.number", description: "'REVERSED ' + entry.reverse_reason", reversal: "true" }
     list: [number, date, kind, description, total_debit, total_credit, status]
     sort: -date
     form: [date, kind, description]
@@ -1470,7 +1470,7 @@ entities:
     computed:
       lines: { type: number, rollup: { entity: ReconLine, via: recon, op: count } }
       cleared_amount: { type: money, currency: MYR, label: Cleared this statement, rollup: { entity: ReconLine, via: recon, op: sum, field: amount, where: "cleared" } }
-      difference: { type: money, currency: MYR, label: Difference, expr: "round(statement_balance - opening_balance - coalesce(cleared_amount, 0), 2)" }
+      difference: { type: money, currency: MYR, label: Difference, expr: "round_exact(statement_balance - opening_balance - coalesce(cleared_amount, 0), 2)" }
       book_balance: { type: money, currency: MYR, label: Balance in the books, expr: "bank_account.net" }
       uncleared_amount: { type: money, currency: MYR, label: Not on the statement, rollup: { entity: ReconLine, via: recon, op: sum, field: amount, where: "!cleared" } }
     invariants:
@@ -1569,7 +1569,7 @@ entities:
       cleared: { type: number, label: Times cleared, rollup: { entity: ReconLine, via: posting, op: count, where: "cleared" } }
     invariants:
       - { id: one_side, expr: "debit >= 0 && credit >= 0 && (debit > 0) != (credit > 0)", message: "A posting is either a debit or a credit, more than zero" }
-      - { id: net_matches, expr: "net == round(debit - credit, 2)", message: "Net is the debit less the credit" }
+      - { id: net_matches, expr: "net == round_exact(debit - credit, 2)", message: "Net is the debit less the credit" }
       - { id: category_matches, expr: "category == account.category", message: "The posting's category must be its account's" }
       - { id: account_active, expr: "account.active", message: "This account is no longer in use" }
       - { id: period_matches, expr: "period.code == date(date, 'YYYY-MM')", message: "The posting date must fall in its period" }

@@ -132,6 +132,12 @@ ageing reports show current balances grouped by days overdue.
    payables lines naming their customer or supplier.
 5. Add people with their roles in Settings → People.
 
+## Rounding
+
+Amounts, discounts and SST use `round_exact()`, so half a sen always goes up.
+A workspace made from an earlier version keeps `round()`, and its issued
+invoices keep their amounts. To switch it, see "Money" in `docs/spec.md`.
+
 ## Not in this version
 
 - One currency (MYR). Foreign-currency invoices with exchange gains and
