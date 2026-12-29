@@ -315,6 +315,21 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_live_stream_is_always_told() {
+        // answered at once, before the connection's thread has left
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut c = connect(listener.local_addr().unwrap());
+        c.write_all(b"GET /live HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let socket = crate::connection::Connection::from(listener.accept().unwrap().0);
+        let (read, write) = crate::util::RefinedTcpStream::new(socket, None);
+        crate::client::ClientConnection::new(write, read, Some("/live"), quick(), Pool::new(1), Pool::new(1 << 20)).serve(|mut request| {
+            assert!(request.take_handoff_socket().is_some());
+            let _ = request.respond(Response::from_string("too many").with_status_code(429));
+        });
+        assert!(answer(&c).starts_with("HTTP/1.1 429"));
+    }
+
+    #[test]
     fn a_trickle_is_not_enough_to_stay() {
         let (_server, at) = serve(quick());
         let mut c = connect(at);

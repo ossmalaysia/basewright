@@ -124,13 +124,15 @@ impl ClientConnection {
                     return;
                 }
             };
-            let handed_off = request.handoff_socket.is_some();
+            if request.handoff_socket.is_some() {
+                // Whoever takes the request writes its answer. This thread
+                // leaves now, so an answer given to it could be lost.
+                push(request);
+                return;
+            }
             let (sender, answer) = channel();
             request.set_connection(sender);
             push(request);
-            if handed_off {
-                return;
-            }
             // no answer to write: the request's writer was used and dropped
             if let Ok(write) = answer.recv() {
                 write();

@@ -410,7 +410,7 @@ impl Request {
                 let answer: Answer = Box::new(move || {
                     let _ = write();
                 });
-                // the connection of a handed-off request has no thread any more
+                // the connection's thread may have ended
                 if let Err(answer) = connection.send(answer) {
                     (answer.0)();
                 }
