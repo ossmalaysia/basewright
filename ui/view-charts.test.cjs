@@ -670,6 +670,32 @@ test('linked dashboard filters restore permitted labels, fall back to the ID, an
   assert.match(urls[2],/q=&/);
 });
 
+test('dashboard user filters show the account label and search by name or ID',async()=>{
+  const c=chartDom(),changes=[];
+  Object.assign(c,{
+    clearTimeout,people:null,meta:{employee_names:{helper:{display_name:'Riley',title:'Support'}}},
+    api:async(method,url)=>{
+      assert.equal(url,'/people');
+      return {items:[{name:'helper'},{name:'another'}]};
+    }
+  });
+  vm.runInContext([section('ui.refPicker=function refInput(', '// mcp-shared:end'),
+    section('function filterControl(', 'const refLoads='),
+    section('let peopleLoad;', 'function lazyOptions('),
+    section('function dashboardFilter(', 'async function dashboardPage('),
+  ].join('\n'),c);
+  const field=c.dashboardFilter('owner',{field:{type:'user'},label:'Owner'},'helper',id=>changes.push(id));
+  const input=field.querySelector('input');
+  assert.equal(input.value,'Riley · Support');
+  input.onclick();
+  await new Promise(setImmediate);
+  assert.equal(field.querySelector('.ref-option').textContent,'Riley · Support');
+  assert.equal((await vm.runInContext("peopleFilter.searchRecords('rile')",c))[0].id,'helper');
+  assert.equal((await vm.runInContext("peopleFilter.searchRecords('OTH')",c))[0].id,'another');
+  field.querySelector('.ref-option').onclick();
+  assert.deepEqual(changes,['helper']);
+});
+
 test('dashboard uses one answer, latest request wins, and errors leave the previous figures',async()=>{
   const c=chartDom(),pending=[];
   const board={label:'Sales',name:'sales',tiles:[{view:'monthly'}]};

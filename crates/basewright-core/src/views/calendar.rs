@@ -99,7 +99,7 @@ pub(super) fn calendar_fields(c: &Value, actor: &Actor, v: &Value, records: bool
                 Some(f) => !access::hidden(c, target, actor).contains(f),
                 None => {
                     labels::template(target).is_none()
-                        || if records {
+                        || if records && actor.external.is_none() {
                             labels::item_template(c, target, actor).is_some()
                         } else {
                             labels::template_for(c, target, actor).is_some()

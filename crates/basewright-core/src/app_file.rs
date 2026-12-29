@@ -66,7 +66,7 @@ pub const TABLES: &[Table] = &[
     table("_suspended_users", &["name"], &["name"]),
     table("_suspension_links", &["entity", "record_id", "field", "account"], &["account"]),
     table("_changes", &["id", "status", "summary", "yaml", "base_version", "report", "created_by", "surface", "created_at", "decided_by", "decided_at", "note", "cases", "base_cases"], &["created_by", "decided_by"]),
-    table("_audit", &["entity", "record_id", "action", "at", "actor", "surface", "ip"], &["actor"]),
+    table("_audit", &["entity", "record_id", "action", "at", "actor", "surface", "ip", "channel", "subject"], &["actor"]),
     table("_history", &["entity", "record_id", "version", "at", "actor", "surface", "changes"], &["actor"]),
     table("_merges", &["id", "entity", "keep_id", "drop_id", "at", "actor", "surface", "plan"], &["actor"]),
     table("_sequences", &["entity", "field", "series", "last"], &[]),
@@ -80,7 +80,7 @@ pub const TABLES: &[Table] = &[
     table("_connector_items", &["entity", "provider_id", "record_id", "removed", "error", "reread", "match_key", "place", "alias", "mail_thread", "mail_context", "limited", "first_seen", "last_seen"], &[]),
     table("_calendar_events", &["id", "entity", "record_id", "calendar", "account", "calendar_id", "provider_event_id", "tag", "transaction_id", "state", "last_sent", "attendee", "ends_at", "error", "attention_kind", "attention", "attempts", "next_try", "last_read", "created_at", "updated_at", "desired", "uncertain", "empty_lookup_at", "retry_after"], &[]),
     table("_sends", &["id", "entity", "record", "connector", "record_version", "attempt", "state", "tag", "mailbox", "recipients", "error", "provider_code", "created_at", "updated_at", "owner", "due_at", "attempt_at", "first_empty", "apply_at", "apply_error", "sent_at", "message_id", "content", "employee", "employee_mailbox", "employee_auto"], &["owner"]),
-    table("_model_providers", &["name", "title", "mode", "kind", "base_url", "model", "price_in", "price_out", "enabled", "created_at", "created_by", "supports_effort"], &["created_by"]),
+    table("_model_providers", &["name", "title", "mode", "kind", "base_url", "model", "price_in", "price_out", "enabled", "created_at", "created_by", "supports_effort", "isolation"], &["created_by"]),
     table("_agents", &["name", "title", "manager", "provider", "model", "instructions", "must_ask", "tools", "skills", "max_steps", "monthly_tokens", "monthly_budget", "enabled", "created_at", "created_by", "effort", "display_name", "mailbox", "mailboxes", "send_from", "email"], &["manager", "created_by"]),
     table("_agent_jobs", &["id", "agent", "title", "kind", "entity", "event", "every_minutes", "task", "enabled", "next_due", "position"], &[]),
     table("_agent_memory", &["id", "agent", "subject", "fact", "source", "run", "created_at", "created_by"], &["created_by"]),
@@ -97,13 +97,15 @@ pub const LEFT_OUT: &[&str] = &[
     "_merge_tokens", "_agent_tokens", "_push_keys", "_push_subscriptions", "_push_outbox", "_notifications", "_limits", "_record_counts",
     "_connector_state", "_automation_runs", "_automation_settings", "_automation_children", "_webhook_outbox", "_form_hits", "_jobs",
     "_export_schedules", "_agent_runs", "_agent_job_proposals", "_agent_questions", "_agent_case_runs", "_stored_computed", "_rollup_defs",
-    "_rollup_values", "_worker_meta", "_worker_versions",
+    "_rollup_values", "_worker_meta", "_worker_versions", "_external_channels", "_external_tokens",
 ];
 
 /// Columns of `TABLES` that stay behind.
 pub const NOT_COPIED: &[(&str, &str)] = &[
     ("_users", "salt"), ("_users", "hash"), ("_users", "rounds"), ("_users", "mcp_theme"), ("_users", "link_subject"),
     ("_sends", "personal_connection"), ("_sends", "personal_approver"),
+    // using a server's own command-line login is approved on each server
+    ("_model_providers", "native_login_approved"),
 ];
 
 fn sha(bytes: &[u8]) -> String {

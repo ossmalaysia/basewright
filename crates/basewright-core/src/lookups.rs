@@ -753,8 +753,9 @@ impl basewright_expr::Finder for Finding<'_> {
         if let Some(expr) = &filter {
             reads.extend(basewright_expr::paths(expr));
         }
-        let limited = access::field_rules(self.contract, edef, self.actor, "read").is_some()
-                || reads.iter().any(|path| access::path_has_field_grants(self.contract, edef, self.actor, path));
+        let limited = self.actor.external.is_none()
+            && (access::field_rules(self.contract, edef, self.actor, "read").is_some()
+                || reads.iter().any(|path| access::path_has_field_grants(self.contract, edef, self.actor, path)));
         let hidden = if limited { access::possible_hidden } else { access::hidden };
         let hidden = hidden(self.contract, edef, self.actor);
         let hidden = |field: &str| field != "id" && hidden.contains(field);

@@ -122,7 +122,7 @@ pub(crate) fn publish(db_path: &str, contract_path: &str, provider: &dyn Provide
             fs::copy(files.join(name), dest)?;
         }
     }
-    let db = rusqlite::Connection::open_with_flags(&db_dest, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| error("cannot read snapshot"))?;
+    let db = crate::backends::open_sqlite(&db_dest, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| error("cannot read snapshot"))?;
     let mut count = 0u64;
     if let Some(entities) = contract["entities"].as_object() {
         for name in entities.keys() {
