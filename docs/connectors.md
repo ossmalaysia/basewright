@@ -83,7 +83,7 @@ copy that matches an existing record still adds its mailbox to that record.
 | `to` | text | Recipient addresses, comma separated |
 | `cc` | text | Cc addresses, comma separated |
 | `at` | datetime | When it was received (Inbox) or sent (Sent Items). Always set |
-| `direction` | enum `IN`, `OUT` | By folder: Inbox is `IN`, Sent Items is `OUT`. Always set |
+| `direction` | enum `IN`, `OUT` | By folder: Inbox is `IN`, Sent Items is `OUT`. A mail filed in another folder keeps what it was. Always set |
 | `thread` | text | The conversation id |
 | `internet_message_id` | text | The standard `Message-ID` header |
 | `keelson_send` | text | The send attempt tag of a tagged copy in Sent Items |

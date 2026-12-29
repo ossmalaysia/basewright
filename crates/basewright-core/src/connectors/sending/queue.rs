@@ -413,23 +413,11 @@ fn interrupted(app: &App, row: &Attempt, now: i64) -> Result<(), ApiErr> {
 fn process_queued(app: &App, row: Attempt, delivery: &Delivery, clock: &impl Fn() -> i64,
     settings: &impl Fn(&str) -> Settings, refused: &mut HashSet<String>) -> Result<(), ApiErr> {
     let Some(mut claim) = claim_send(app, row, settings, clock())? else { return Ok(()); };
-    if let Some(employee) = claim.row.employee.clone() {
-        // Claim first, durably, as for all sends. Hold the employee row lock
-        // from revalidation and cap check through dispatch and outcome storage.
-        app.db.transaction(|| {
-            let def = &app.contract["entities"][&claim.row.entity];
-            let account = email::account(&app.db, &employee, true)?;
-            let started = clock();
-            let ended = match employee::prepare(app, &claim.row, def, delivery, claim.lease, started, account.as_ref())? {
-                Ok(ready) => Ended::of(&ready, dispatch(app, &claim.row, &ready)),
-                Err(error) => Ended::stopped(error),
-            };
-            finish(app, &claim.row, "sending", claim.lease, ended.outcome, &claim.settings, started, clock()).map(|_| ())
-        }).map_err(dberr)??;
-        return Ok(());
-    }
     // an outage seen in this turn is not over with the next email
     claim.settings.reconnect_needed |= refused.contains(&claim.row.entity);
+    // No transaction is open while the provider is asked: it can take minutes,
+    // and on SQLite everybody else's saves would wait and then be refused. The
+    // claim keeps other workers off this email and counts towards the sender's daily cap.
     let ended = match prepare(app, &claim, delivery, clock())? {
         Ok(ready) => { let outcome = dispatch(app, &claim.row, &ready); Ended::of(&ready, outcome) }
         Err(ended) => ended,

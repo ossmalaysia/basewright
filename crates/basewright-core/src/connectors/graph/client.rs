@@ -21,8 +21,8 @@ pub struct Client<H, S> {
     refreshing: Turn,
     /// Serialize token writes, allowing a new sign-in while a refresh is in flight.
     sign_in_write: Mutex<()>,
-    /// The ids of Sent Items and Deleted Items, per mailbox.
-    folder_ids: Mutex<HashMap<String, (String, String)>>,
+    /// The ids of the Inbox, Sent Items and Deleted Items, per mailbox.
+    folder_ids: Mutex<HashMap<String, [String; 3]>>,
     /// The longest wait for one Retry-After.
     pub max_wait: Duration,
     /// How many times a throttled request is sent in all.
@@ -65,6 +65,11 @@ impl<H: Http, S: Store> Client<H, S> {
 
     pub fn settings(&self, entity: &str) -> Result<Settings, String> {
         Settings::parse(&self.store.raw(entity)?)
+    }
+
+    /// The addresses of the ordinary and shared mailboxes an entity reads.
+    pub fn user_mailboxes(&self, entity: &str) -> Vec<String> {
+        self.settings(entity).map(|s| s.mailboxes.into_iter().filter(|mb| mb.kind == Kind::User).map(|mb| mb.address).collect()).unwrap_or_default()
     }
 
     /// The saved sign-in (refresh token, scopes, account), if any.
@@ -309,18 +314,17 @@ impl<H: Http, S: Store> Client<H, S> {
 
     // ---- reading a user mailbox
 
-    /// The ids of Sent Items and Deleted Items, read once per mailbox.
-    pub async fn folder_ids(&self, entity: &str, s: &Settings, mb: &Mailbox) -> Result<(String, String), GErr> {
+    /// The ids of the Inbox, Sent Items and Deleted Items, read once per mailbox.
+    pub async fn folder_ids(&self, entity: &str, s: &Settings, mb: &Mailbox) -> Result<[String; 3], GErr> {
         let key = s.user_path(&mb.address);
         if let Some(ids) = self.folder_ids.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(ids.clone());
         }
-        let mut ids = [String::new(), String::new()];
-        for (id, name) in ids.iter_mut().zip(["sentitems", "deleteditems"]) {
+        let mut ids = [String::new(), String::new(), String::new()];
+        for (id, name) in ids.iter_mut().zip(["inbox", "sentitems", "deleteditems"]) {
             let v = self.get(entity, s, &format!("{}/mailFolders/{}?$select=id", key, name)).await?;
             *id = v.get("id").and_then(|i| i.as_str()).unwrap_or_default().to_string();
         }
-        let ids: (String, String) = ids.into();
         self.folder_ids.lock().unwrap_or_else(|e| e.into_inner()).insert(key, ids.clone());
         Ok(ids)
     }
@@ -348,7 +352,7 @@ impl<H: Http, S: Store> Client<H, S> {
         let mut facts = facts_of(folder, &m);
         facts.insert("mailbox".into(), json!(mb.address));
         facts.insert("mailboxes".into(), json!(mb.address));
-        if filed(&id) {
+        if filed.filed(&id) {
             return Ok(mb.upsert(id, facts, None));
         }
         let has_attachments = m["hasAttachments"].as_bool() == Some(true);
@@ -444,14 +448,17 @@ impl<H: Http, S: Store> Client<H, S> {
 
     /// A message looked up by its id (a retry, or `@removed` in a folder's
     /// delta): gone or in Deleted Items is a removal; anywhere else, its facts.
-    pub async fn by_id(&self, entity: &str, s: &Settings, mb: &Mailbox, raw: &str, selected: &[&str], filed: Filed<'_>) -> Result<Change, GErr> {
+    /// `left`: the folder it was reported gone from. Moved to a folder of the
+    /// person's own, a mail stays what it was, sent or received.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn by_id(&self, entity: &str, s: &Settings, mb: &Mailbox, raw: &str, left: Option<&str>, selected: &[&str], filed: Filed<'_>) -> Result<Change, GErr> {
         let id = mb.pid(raw);
         let m = match self.get(entity, s, &self.by_id_url(s, mb, raw)).await {
             Ok(m) => m,
             Err(GErr::Status(404, _)) => return Ok(Change::Remove { id }),
             Err(e) => return Err(e),
         };
-        let (sent, deleted) = self.folder_ids(entity, s, mb).await?;
+        let [inbox, sent, deleted] = self.folder_ids(entity, s, mb).await?;
         let parent = m.get("parentFolderId").and_then(|p| p.as_str()).unwrap_or_default();
         if !deleted.is_empty() && parent == deleted {
             return Ok(Change::Remove { id });
@@ -464,7 +471,17 @@ impl<H: Http, S: Store> Client<H, S> {
                 return Ok(Change::Remove { id });
             }
         }
-        let (name, folder) = if !sent.is_empty() && parent == sent { ("sent", "sentitems") } else { ("inbox", "inbox") };
+        let is_sent = if !sent.is_empty() && parent == sent {
+            true
+        } else if !inbox.is_empty() && parent == inbox {
+            false
+        } else {
+            match left {
+                Some(folder) => folder == "sentitems",
+                None => filed.sent(&id) || sent_copy(&m, &mb.address),
+            }
+        };
+        let (name, folder) = if is_sent { ("sent", "sentitems") } else { ("inbox", "inbox") };
         if mb.folders.is_some() && !selected.contains(&name) {
             return Ok(Change::Skip { id });
         }
@@ -476,7 +493,7 @@ impl<H: Http, S: Store> Client<H, S> {
         let page = self.get(entity, s, url).await?;
         for m in page.get("value").and_then(|v| v.as_array()).into_iter().flatten() {
             let Some(raw) = m.get("id").and_then(|i| i.as_str()) else { continue };
-            let r = if m.get("@removed").is_some() { self.by_id(entity, s, mb, raw, selected, filed).await } else { self.message(entity, s, mb, folder, m, false, filed).await };
+            let r = if m.get("@removed").is_some() { self.by_id(entity, s, mb, raw, Some(folder), selected, filed).await } else { self.message(entity, s, mb, folder, m, false, filed).await };
             sink.take(item_change(&mb.pid(raw), r)?).await.map_err(GErr::Host)?;
         }
         match (page.get("@odata.nextLink").and_then(|l| l.as_str()), page.get("@odata.deltaLink").and_then(|l| l.as_str())) {
@@ -577,7 +594,7 @@ impl<H: Http, S: Store> Client<H, S> {
         let domain = |a: &str| a.rsplit_once('@').map(|(_, d)| d.trim().to_lowercase()).unwrap_or_default();
         let ours = facts.get("from").and_then(|f| f.as_str()).is_some_and(|f| !domain(f).is_empty() && domain(f) == domain(&mb.address));
         facts.insert("direction".into(), json!(if ours { "OUT" } else { "IN" }));
-        if filed(id) {
+        if filed.filed(id) {
             return Ok(mb.upsert(id.to_string(), facts, None));
         }
         let has_attachments = p["hasAttachments"].as_bool() == Some(true);
@@ -748,7 +765,7 @@ impl<H: Http, S: Store> Client<H, S> {
                 continue;
             }
             let r = match mb.kind {
-                Kind::User => self.by_id(entity, &s, mb, raw, &mb.effective_folders(options), filed).await,
+                Kind::User => self.by_id(entity, &s, mb, raw, None, &mb.effective_folders(options), filed).await,
                 Kind::Group => self.group_by_id(entity, &s, mb, raw, filed).await,
             };
             sink.take(item_change(id, r).map_err(|e| e.words())?).await?;

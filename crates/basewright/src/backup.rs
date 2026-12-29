@@ -10,11 +10,14 @@
 //! nonce reuse across archives made with the same recovery key.
 //!
 //! Plaintext is gzip containing POSIX ustar regular files, padded to 512 bytes,
-//! ending with two zero blocks. Members: the SQLite snapshot, contract.yaml, files/*,
+//! ending with two zero blocks. A size of 8 GiB or more is in tar's binary form.
+//! Members: the SQLite snapshot, contract.yaml, files/*,
 //! manifest.json. The manifest hashes every other member (not itself).
 use ring::{aead, hkdf, rand::{SecureRandom, SystemRandom}};
 use sha2::{Digest, Sha256};
 use std::{fmt, fs::{self, File, OpenOptions}, io::{self, Read, Write}, path::{Path, PathBuf}};
+use std::time::Duration;
+use basewright_core::file_lock::FileLock;
 use serde_json::{json, Value};
 
 pub type Result<T> = io::Result<T>;
@@ -137,17 +140,68 @@ pub fn private_file(path: &Path) -> Result<File> {
     #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
     o.open(path)
 }
-pub struct Scratch(pub PathBuf);
+const SCRATCH: &str = ".basewright-backup-";
+const SCRATCH_LOCK: &str = ".in-use";
+/// A private folder, deleted when this is dropped. A program that is stopped
+/// drops nothing, so the folder also holds a file that stays locked for as long
+/// as the program runs: a folder whose lock is free was left behind.
+pub struct Scratch(pub PathBuf, Option<FileLock>);
 impl Scratch {
     pub fn new(parent: &Path) -> Result<Self> {
-        let path = parent.join(format!(".basewright-backup-{}", hex(&random::<16>()?)));
-        let mut b = fs::DirBuilder::new();
-        #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); }
-        b.create(&path)?;
-        Ok(Self(path))
+        for _ in 0..3 {
+            let path = parent.join(format!("{SCRATCH}{}", hex(&random::<16>()?)));
+            let mut b = fs::DirBuilder::new();
+            #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); }
+            b.create(&path)?;
+            let mut scratch = Self(path, None);
+            let lock = private_file(&scratch.0.join(SCRATCH_LOCK))?;
+            match lock.try_lock() {
+                Ok(()) => scratch.1 = Some(FileLock::new(lock)),
+                // someone clearing leftovers took it for one before it was locked
+                Err(fs::TryLockError::WouldBlock) => continue,
+                // not every shared folder knows locks; then nobody can clear it early either
+                Err(fs::TryLockError::Error(_)) => {}
+            }
+            if scratch.0.join(SCRATCH_LOCK).exists() { return Ok(scratch); }
+        }
+        Err(error("cannot make a private folder"))
     }
 }
-impl Drop for Scratch { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Windows deletes no folder with an open file in it.
+        #[cfg(windows)] drop(self.1.take());
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Deletes the scratch folders in `parent` that a stopped program left behind.
+/// `age`: how old one must be at least. A folder from a release that did not
+/// lock them must be a day old, as nothing else tells whether it is in use.
+pub fn clear_leftovers(parent: &Path, age: Duration) {
+    for e in fs::read_dir(parent).into_iter().flatten().flatten() {
+        if !e.file_name().to_str().is_some_and(|n| n.strip_prefix(SCRATCH).is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))) { continue; }
+        let path = e.path();
+        let Ok(m) = fs::symlink_metadata(&path) else { continue };
+        if !m.is_dir() { continue; }
+        // the shared temporary folder may hold other people's
+        #[cfg(unix)] {
+            use std::os::unix::fs::MetadataExt;
+            if m.uid() != unsafe { libc::geteuid() } { continue; }
+        }
+        let old = |age| m.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|e| e >= age);
+        let lock = match File::options().read(true).write(true).open(path.join(SCRATCH_LOCK)) {
+            Ok(file) if old(age) && file.try_lock().is_ok() => Some(FileLock::new(file)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && old(age.max(DAY)) => None,
+            _ => continue,
+        };
+        #[cfg(windows)] let lock = { drop(lock); None::<FileLock> };
+        let _ = fs::remove_dir_all(&path);
+        drop(lock);
+    }
+}
 
 pub fn members(root: &Path, dir: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();
@@ -171,6 +225,21 @@ fn octal(dst: &mut [u8], n: u64) -> Result<()> {
     dst[..s.len()].copy_from_slice(s.as_bytes());
     Ok(())
 }
+const OCTAL_MAX: u64 = 0o77777777777;
+/// The 12 bytes of a member's size. Eleven octal digits end just below 8 GiB;
+/// a larger size is binary with the first bit set, as tar programs write and read it.
+fn put_size(dst: &mut [u8], size: u64) -> Result<()> {
+    if size <= OCTAL_MAX { return octal(dst, size); }
+    dst.fill(0);
+    dst[0] = 0x80;
+    dst[4..].copy_from_slice(&size.to_be_bytes());
+    Ok(())
+}
+pub(crate) fn member_size(b: &[u8]) -> Result<u64> {
+    if b[0] & 0x80 == 0 { return number(b); }
+    if b[0] != 0x80 || b[1..4] != [0; 3] { return Err(invalid()); }
+    Ok(u64::from_be_bytes(b[4..12].try_into().map_err(|_| invalid())?))
+}
 pub(crate) fn tar_header(name: &str, size: u64) -> Result<[u8; 512]> {
     if !safe_name(name) { return Err(invalid()); }
     let mut h = [0; 512];
@@ -183,7 +252,7 @@ pub(crate) fn tar_header(name: &str, size: u64) -> Result<[u8; 512]> {
     octal(&mut h[100..108], 0o600)?;
     octal(&mut h[108..116], 0)?;
     octal(&mut h[116..124], 0)?;
-    octal(&mut h[124..136], size)?;
+    put_size(&mut h[124..136], size)?;
     octal(&mut h[136..148], 0)?;
     h[148..156].fill(b' ');
     h[156] = b'0';
@@ -250,7 +319,7 @@ pub fn unpack(input: impl Read, dest: &Path) -> Result<()> {
         let base = text(&h[..100])?;
         let name = if prefix.is_empty() { base.to_string() } else { format!("{prefix}/{base}") };
         if !safe_name(&name) || !(matches!(name.as_str(), ARCHIVE_DB | "contract.yaml" | "manifest.json") || name.starts_with("files/")) { return Err(invalid()); }
-        let size = number(&h[124..136])?;
+        let size = member_size(&h[124..136])?;
         let path = dest.join(&name);
         fs::create_dir_all(path.parent().ok_or_else(invalid)?)?;
         let mut file = private_file(&path)?;
@@ -293,6 +362,8 @@ impl Folder {
 impl Provider for Folder {
     fn put(&self, name: &str, source: &Path) -> Result<()> {
         fs::create_dir_all(&self.0)?;
+        // the folder may be shared with other servers, whose locks may not be seen here
+        clear_leftovers(&self.0, DAY);
         let tmp = Scratch::new(&self.0)?;
         let stage = tmp.0.join("object");
         let mut f = private_file(&stage)?;
@@ -358,6 +429,7 @@ pub fn restore(source: &Path, key: &[u8; 32], out: &Path) -> Result<()> {
         if !m.is_dir() || m.file_type().is_symlink() || fs::read_dir(out)?.next().is_some() { return Err(io::Error::other("restore needs a new or empty folder")); }
     }
     let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    clear_leftovers(parent, Duration::ZERO);
     let tmp = Scratch::new(parent)?;
     let compressed = tmp.0.join("archive.gz");
     decrypt(File::open(source)?, private_file(&compressed)?, key)?;

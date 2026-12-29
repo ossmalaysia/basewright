@@ -1140,6 +1140,82 @@ fn the_wire_formats_carry_the_conversation() {
 }
 
 #[test]
+fn codex_getting_over_a_lost_connection_is_not_a_failed_task() {
+    let error = r#"{"type":"error","message":"Reconnecting... 1/5"}"#;
+    let said = r#"{"type":"item.completed","item":{"type":"agent_message","text":"All sorted."}}"#;
+    let done = r#"{"type":"turn.completed","usage":{"input_tokens":40,"output_tokens":6}}"#;
+    let parse = |lines: &[&str]| agent_server::parse_codex(&lines.join("\n"));
+    assert_eq!(parse(&[error, error, said, done]).unwrap()["text"], "All sorted.");
+    assert_eq!(parse(&[error, said, done]).unwrap()["usage"], json!({"in": 40, "out": 6}));
+    // it gave up, or failed for good
+    assert!(parse(&[said, error]).unwrap_err().contains("Reconnecting"));
+    assert!(parse(&[said, done, error]).is_err());
+    assert!(parse(&[r#"{"type":"turn.failed","error":{"message":"no quota"}}"#, done]).unwrap_err().contains("no quota"));
+}
+
+/// An answer as a model that keeps notes gives it.
+fn noted(n: &str, mut reply: Value) -> Value {
+    let mut raw = vec![json!({"type": "thinking", "thinking": "", "signature": n}), json!({"type": "redacted_thinking", "data": n})];
+    if reply["text"] != "" { raw.push(json!({"type": "text", "text": reply["text"]})); }
+    raw.extend(reply["calls"].as_array().unwrap().iter().map(|c| json!({"type": "tool_use", "id": c["id"], "name": c["name"], "input": c["args"]})));
+    reply["raw"] = json!(raw);
+    reply["raw_kind"] = json!("anthropic");
+    reply
+}
+
+fn notes(request: &Value) -> usize {
+    wire::anthropic_body(request)["messages"].to_string().matches("thinking\",").count()
+}
+
+#[test]
+fn a_chat_goes_on_after_the_employees_tools_change() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let chat = "agents/employees/pm/chat";
+    let say = |r: &mut Rig, text: &str| ok(r, &alex(), "POST", chat, json!({"message": text}))["conversation"].as_str().unwrap().to_string();
+    let run = say(&mut r, "How many tickets?");
+    let first = work(&mut r, &run, vec![noted("a", calls("list_records", json!({"entity": "Ticket"}))), noted("b", says("None."))]);
+    assert_eq!((notes(&first[0]), notes(&first[1])), (0, 2));
+
+    // nothing changed: the notes stay
+    say(&mut r, "Sure?");
+    let second = work(&mut r, &run, vec![noted("c", says("Yes."))]);
+    assert_eq!(second[0]["tools"], first[0]["tools"]);
+    assert_eq!(notes(&second[0]), 4);
+
+    // a new list: it comes with the next message, and none of the old notes with it
+    hire(&mut r, "api", json!({"tools": ["list_records"]}));
+    say(&mut r, "And now?");
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(run.as_str()));
+    let Step::Chat { request: third, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
+    assert_ne!(third["tools"], first[0]["tools"]);
+    assert_eq!(notes(&third), 0);
+    assert!(wire::anthropic_body(&third)["messages"].to_string().contains("tool_use"), "only the notes are gone");
+
+    // the list changes again while a call is open: this message keeps its list and its notes...
+    assert!(agents::record_chat(&mut r.app, &run, Ok(noted("d", calls("list_records", json!({"entity": "Ticket"}))))).unwrap());
+    hire(&mut r, "api", json!({"tools": ["get_record"]}));
+    let Step::Chat { request: open, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
+    assert_eq!(open["tools"], third["tools"]);
+    assert_eq!(notes(&open), 2);
+    // ...but a tool that was taken away does nothing
+    let mut again = calls("list_records", json!({"entity": "Ticket"}));
+    again["calls"][0]["id"] = json!("later");
+    assert!(agents::record_chat(&mut r.app, &run, Ok(noted("e", again))).unwrap());
+    let Step::Chat { request: refused, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
+    assert!(refused["messages"].as_array().unwrap().last().unwrap()["text"].as_str().unwrap().contains("not one of your tools"));
+    assert!(!agents::record_chat(&mut r.app, &run, Ok(noted("f", says("I cannot.")))).unwrap());
+
+    // a chat from before the list was kept starts clean once
+    r.app.db.execute("UPDATE _agent_runs SET tools = NULL WHERE id = ?1", params![run]).unwrap();
+    say(&mut r, "Still there?");
+    let old = work(&mut r, &run, vec![noted("g", says("Yes."))]);
+    assert_eq!(notes(&old[0]), 0);
+    say(&mut r, "Good.");
+    assert_eq!(notes(&work(&mut r, &run, vec![says("Thanks.")])[0]), 2);
+}
+
+#[test]
 fn anthropic_model_pages_follow_the_last_id() {
     let provider = json!({"kind": "anthropic", "base_url": "https://models.example"});
     let list = |get: &mut dyn FnMut(&str) -> Value| wire::models(&provider, Some("k"), |url, headers| {
@@ -4415,6 +4491,52 @@ fn employee_email_cap_serializes_two_workers_on_postgres() {
     };
     let mut r = employee_email_rig("api", "auto", json!({"daily_cap":2}));
     check_employee_cap_workers(&mut r, &pg.url);
+}
+
+#[test]
+fn others_can_save_while_an_employees_email_is_on_its_way() {
+    let mut r = employee_email_rig("api", "auto", json!({"daily_cap":2}));
+    let path = r.dir.join("slow.db").to_string_lossy().to_string();
+    employee_email_use_db(&mut r, &path);
+    let id = create_and_submit_email(&mut r, json!({"subject":"Slow note"}));
+    fake_email_success();
+    let contract = r.app.contract.clone();
+    let mine = path.clone();
+    crate::send_tests::during_send(move || {
+        let db = crate::backends::open(&mine).unwrap();
+        db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES ('kim', 'use', '', '', 1, '')", params![]).unwrap();
+        // another worker comes by meanwhile
+        let app = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
+        tick_email_app(&app);
+    });
+    employee_email_tick(&r);
+    assert_eq!(crate::send_tests::employee_messages().len(), 1);
+    assert_eq!(message_status(&mut r, &id), "Sent");
+    assert_eq!(r.app.db.query_row("SELECT COUNT(*) FROM _sends", params![], |x| x.get::<_, i64>(0)).unwrap(), 1);
+}
+
+#[test]
+fn an_employees_email_slower_than_its_claim_is_looked_up_and_not_sent_again() {
+    use basewright_core::connectors::sending::{self, Delivery, Settings};
+    let mut r = employee_email_rig("api", "auto", json!({"daily_cap":2}));
+    let path = r.dir.join("slower.db").to_string_lossy().to_string();
+    employee_email_use_db(&mut r, &path);
+    let id = create_and_submit_email(&mut r, json!({"subject":"Very slow note"}));
+    fake_email_success();
+    crate::send_tests::lookup_finds(&basewright_core::now());
+    let contract = r.app.contract.clone();
+    crate::send_tests::during_send(move || {
+        let app = App { db: crate::backends::open(&path).unwrap(), contract, contract_path: String::new(), throttle: Default::default(), files: None };
+        for minutes in [6, 7] {
+            sending::tick(&app, &Delivery { production: true, redirect: None }, || basewright_core::unix_millis() as i64 + minutes * 60_000,
+                |_| Settings::default()).unwrap();
+        }
+    });
+    employee_email_tick(&r);
+    employee_email_tick(&r);
+    assert_eq!(crate::send_tests::employee_messages().len(), 1);
+    assert_eq!(message_status(&mut r, &id), "Sent");
+    assert_eq!(r.app.db.query_row("SELECT COUNT(*) FROM _sends WHERE state = 'sent'", params![], |x| x.get::<_, i64>(0)).unwrap(), 1);
 }
 
 fn check_employee_cap_workers(r: &mut Rig, target: &str) {

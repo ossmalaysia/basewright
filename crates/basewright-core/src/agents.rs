@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS _agent_runs (
     created BIGINT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT, requested_by TEXT NOT NULL,
     title TEXT, active BIGINT, hidden_at TEXT, effort TEXT, requested_model TEXT,
     renamed BIGINT NOT NULL DEFAULT 0, turn BIGINT NOT NULL DEFAULT 0, progress_at BIGINT NOT NULL DEFAULT 0,
-    chat_run TEXT, chat_turn BIGINT
+    chat_run TEXT, chat_turn BIGINT, tools TEXT
 );
 CREATE INDEX IF NOT EXISTS _agent_runs_queue ON _agent_runs(status,created);
 CREATE INDEX IF NOT EXISTS _agent_runs_agent ON _agent_runs(agent,created);
@@ -147,7 +147,7 @@ pub(crate) fn migrate(db: &Connection, contract: &Value) -> Result<(), crate::db
     add("_employee_mail_received", "sender TEXT")?;
     add("_agent_questions", "suggestions TEXT")?;
     for column in ["title TEXT", "active BIGINT", "hidden_at TEXT", "effort TEXT", "requested_model TEXT",
-        "turn BIGINT NOT NULL DEFAULT 0", "progress_at BIGINT NOT NULL DEFAULT 0", "chat_run TEXT", "chat_turn BIGINT"] {
+        "turn BIGINT NOT NULL DEFAULT 0", "progress_at BIGINT NOT NULL DEFAULT 0", "chat_run TEXT", "chat_turn BIGINT", "tools TEXT"] {
         add("_agent_runs", column)?;
     }
     if add("_agent_runs", "renamed BIGINT NOT NULL DEFAULT 0")? {
@@ -1527,15 +1527,18 @@ struct Run {
     requested_by: String,
     origin: String,
     title: Option<String>,
+    /// The tool list the model was last given (`None`: a run from before it was kept).
+    tools: Option<Vec<Value>>,
 }
 
-const RUN_STATE_COLS: &str = "id,agent,task,entity,record_id,status,provider,model,transcript,steps,session,requested_by,origin,title,requested_model,effort,turn";
+const RUN_STATE_COLS: &str = "id,agent,task,entity,record_id,status,provider,model,transcript,steps,session,requested_by,origin,title,requested_model,effort,turn,tools";
 
 fn run_state_from(r: &crate::db::Row) -> Result<Run, crate::db::DbErr> {
     Ok(Run {
         id: r.get(0)?, agent: r.get(1)?, task: r.get(2)?, entity: r.get(3)?, record_id: r.get(4)?, status: r.get(5)?, provider: r.get(6)?,
         model: r.get(7)?, transcript: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(), steps: r.get(9)?, session: r.get(10)?,
         requested_by: r.get(11)?, origin: r.get(12)?, title: r.get(13)?, requested_model: r.get(14)?, effort: r.get(15)?, turn: r.get(16)?,
+        tools: r.get::<_, Option<String>>(17)?.and_then(|t| serde_json::from_str(&t).ok()),
     })
 }
 
@@ -2684,11 +2687,15 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
             run.transcript.push(message);
         }
     }
-    if run.origin == "chat" {
+    // the person's new message is next, and no tool call is open: only here may what came before it change
+    let between = run.transcript.last().is_some_and(|m| m["role"] == "user" && m["chat_answer"] != true);
+    let mut changed = false;
+    if run.origin == "chat" && between {
         if let Some(instructions) = run.transcript.first_mut().and_then(|m| m["text"].as_str().map(String::from)) {
             if let Some((system, _)) = instructions.rsplit_once("\n\nThis is a chat with ") {
                 if !instructions.contains(CHAT_TASK_MARKER) {
                     run.transcript[0]["text"] = json!(format!("{system}{}", chat_note(&run)));
+                    changed = true;
                 }
             }
         }
@@ -2700,20 +2707,39 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         run.transcript.push(json!({"role": "tool", "id": c["id"], "name": c["name"], "error": true,
             "text": "The server restarted while this call was running, so its result is unknown. Check what is there before doing it again."}));
     }
-    save_transcript(&app.db, &run, None)?;
     let actor = bot_actor(&app.db, &run.agent).ok_or_else(|| missing("digital employee"))?;
     let tools = {
         let _acting = acting(&run.id, &run.agent);
         let listed = crate::mcp::handle(app, &actor, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
         listed.and_then(|v| v["result"]["tools"].as_array().cloned()).unwrap_or_default()
     };
-    let tools: Vec<Value> = tools.into_iter().map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["inputSchema"]})).collect();
+    let mut tools: Vec<Value> = tools.into_iter().map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["inputSchema"]})).collect();
+    // The newest models refuse a conversation that holds their notes if the
+    // tool list has changed since, even by a word. So the list stays as it is
+    // while the employee works (a tool taken away is still refused when it is
+    // called), and a new list comes with a new message, without the old notes.
+    let new_list = between && run.tools.as_ref() != Some(&tools);
+    if changed || new_list { drop_notes(&mut run.transcript); }
+    save_transcript(&app.db, &run, None)?;
+    if new_list {
+        // after the transcript: a stop in between only leaves the notes out once more
+        app.db.execute("UPDATE _agent_runs SET tools = ?2 WHERE id = ?1", params![run.id, json!(tools).to_string()]).map_err(dberr)?;
+    } else if let Some(kept) = run.tools.take() {
+        tools = kept;
+    }
     let system = run.transcript.first().filter(|m| m["role"] == "system").and_then(|m| m["text"].as_str()).unwrap_or("").to_string();
     let messages: Vec<Value> = run.transcript.into_iter().filter(|m| m["role"] != "system" && m["chat_answer"] != true).map(|mut m| {
         if let Some(fields) = m.as_object_mut() { fields.remove("at"); }
         m
     }).collect();
     Ok(Step::Chat { provider: own.unwrap_or(p), request: json!({"system": system, "messages": messages, "tools": tools, "model": model, "effort": run.effort, "max_tokens": 16000}) })
+}
+
+/// Leaves the model's own notes out of its earlier answers: all of them, as some alone would be refused.
+fn drop_notes(transcript: &mut [Value]) {
+    for raw in transcript.iter_mut().filter_map(|m| m.get_mut("raw")).filter_map(Value::as_array_mut) {
+        raw.retain(|block| block["type"] != "thinking" && block["type"] != "redacted_thinking");
+    }
 }
 
 fn save_transcript(db: &Connection, run: &Run, active: Option<i64>) -> Result<(), ApiErr> {
