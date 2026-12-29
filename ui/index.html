@@ -9703,17 +9703,17 @@ async function empPrepareCliImage(){
  const cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>dialog.close()});
  const dialog=ui.dialog({title:uiText('Docker'),layer:'nested',size:'sm',initialFocus:cancel,actions:[cancel],
   body:ui.el('p','',uiText('Preparing the container image (1–2 minutes)…'),{role:'status'})});
- let open=true;
- dialog.result.then(()=>{open=false});
+ const view={open:true};
+ dialog.result.then(()=>{view.open=false});
  const prepare=async()=>{
   try{
    let status=await api('POST',empDockerPath+'/image',{});
-   while(open&&status.building){
+   while(view.open&&status.building){
     await new Promise(resolve=>setTimeout(resolve,1000));
-    if(open)status=await api('GET',empDockerPath);
+    if(view.open)status=await api('GET',empDockerPath);
    }
-   if(open)dialog.close({details:status.details,error:status.error||(!status.image?'Could not prepare the container image.':null)});
-  }catch(e){if(open)dialog.close({error:e.message})}
+   if(view.open)dialog.close({details:status.details,error:status.error||(!status.image?'Could not prepare the container image.':null)});
+  }catch(e){if(view.open)dialog.close({error:e.message})}
  };
  prepare();
  return dialog.result;

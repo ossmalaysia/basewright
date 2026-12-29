@@ -11,6 +11,8 @@ use std::time::Duration;
 const IMAGE: &str = concat!("basewright-cli:", env!("CARGO_PKG_VERSION"));
 const DOCKERFILE: &str = include_str!("../../../docker/cli/Dockerfile");
 const RELAY: &str = include_str!("../../../docker/cli/relay.js");
+const PACKAGE: &str = include_str!("../../../docker/cli/package.json");
+const PACKAGE_LOCK: &str = include_str!("../../../docker/cli/package-lock.json");
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const DOCKER_DOWN: &str = "Docker is not running on this server; start Docker Desktop or switch this provider to the sandbox.";
 
@@ -219,8 +221,9 @@ impl Docker {
             return Err(DOCKER_DOWN.to_string().into());
         }
         let context = CliScratchDir::new("cli-image")?;
-        std::fs::write(context.0.join("Dockerfile"), DOCKERFILE).map_err(|e| e.to_string())?;
-        std::fs::write(context.0.join("relay.js"), RELAY).map_err(|e| e.to_string())?;
+        for (name, text) in [("Dockerfile", DOCKERFILE), ("relay.js", RELAY), ("package.json", PACKAGE), ("package-lock.json", PACKAGE_LOCK)] {
+            std::fs::write(context.0.join(name), text).map_err(|e| e.to_string())?;
+        }
         let mut command = self.command();
         command.args(["build", "-t", IMAGE]).arg(&context.0);
         if !capture {
