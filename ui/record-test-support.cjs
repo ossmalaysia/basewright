@@ -130,6 +130,7 @@ function recordDom() {
   document.body.append(main);
   document.addEventListener = document.body.addEventListener.bind(document.body);
   document.createElementNS = (_, tag) => $(tag);
+  document.getElementById = id => document.body.querySelector('#' + id);
   return {document, main, $};
 }
 
