@@ -53,7 +53,7 @@ Success ends the previous browser session and returns 303 with a fresh session c
 
 | Response | Meaning |
 | --- | --- |
-| 403 “This link did not work or was used already.” | The link failed validation, the browser did not match, the ID was spent or the account cannot sign in. Start again in the same browser. |
+| 403 “This link did not work or was used already. If this happens again, allow cookies for this site in your browser.” | The link failed validation, the browser did not match or blocks cookies, the ID was spent or the account cannot sign in. Start again in the same browser. |
 | 403 “This app already has an account named lee+work. Ask an admin of this app to remove it, then try again.” | The proposed name belongs to another account. Confirm ownership before removing any account. The attempt spent its ID. |
 | 403 “Your access was removed. Ask an admin of this app.” | Ask an admin to use **Let back in** on the People page before retrying. |
 | 500 “Something went wrong. Try again.” | The server could not finish. Check the server log for the reason. |
