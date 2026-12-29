@@ -47,6 +47,12 @@ Each side of the ledger totals RM2,600 from RM600 in supplier bills, RM1,000 in 
 
 [Dispatch after 60 units](screenshots/01-dispatch.png) · [Confirmed order](screenshots/02-order.png) · [First invoice](screenshots/03-invoice.png) · [Mobile dispatch](screenshots/04-mobile.png) · [Ledger](screenshots/05-ledger.png) · [Deliveries](screenshots/06-deliveries.png)
 
+## Rounding
+
+Amounts, discounts and SST use `round_exact()`, so half a sen always goes up.
+A workspace made from an earlier version keeps `round()`, and its issued
+invoices keep their amounts. To switch it, see "Money" in `docs/spec.md`.
+
 ## Pilot limits
 
 - Stock is pooled across one location. Each purchase order receives one SKU in full. Each delivery covers one order line and has its own invoice. Use separate purchase orders for separate receipts.

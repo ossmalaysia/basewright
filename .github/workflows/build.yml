@@ -47,6 +47,8 @@ jobs:
           node scripts/release-notes.mjs --check
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then node scripts/release-notes.mjs --github "$GITHUB_REF_NAME"; fi
       - run: cargo test --workspace --locked
+      - name: Our copy of tiny_http (slow and silent clients)
+        run: CARGO_TARGET_DIR=target/tiny_http cargo test --manifest-path vendor/tiny_http/Cargo.toml --lib
       - run: cargo build --locked -p basewright
       - name: End-to-end smoke test (REST, MCP, OAuth, accounts, changes, dev/propose)
         run: python3 scripts/smoke.py target/debug/basewright

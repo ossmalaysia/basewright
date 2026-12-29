@@ -85,10 +85,12 @@ impl TaskPool {
         }
     }
 
+    // Basewright patch: when the system has no thread left, the task is dropped
+    // (its connection closes) instead of ending the thread that accepts connections.
     fn add_thread(&self, initial_fn: Option<Box<dyn FnMut() + Send>>) {
         let sharing = self.sharing.clone();
 
-        thread::spawn(move || {
+        let started = thread::Builder::new().spawn(move || {
             let sharing = sharing;
             let _active_guard = Registration::new(&sharing.active_tasks);
 
@@ -132,6 +134,9 @@ impl TaskPool {
                 task();
             }
         });
+        if let Err(e) = started {
+            log::error!("No thread for a connection: {}", e);
+        }
     }
 }
 

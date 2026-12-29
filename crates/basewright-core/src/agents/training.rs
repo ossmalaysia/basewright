@@ -205,6 +205,12 @@ fn save(
                 "This case changed while you were editing it. Reload and try again.",
             ));
         }
+        if c["given"].is_object() {
+            let mut seen = old.clone();
+            let access = crate::access::Links::new(db, &app.contract);
+            redaction::redact_case(db, &access, actor, &mut seen);
+            redaction::keep_hidden(&old["given"], &seen["given"], &mut c["given"]);
+        }
         let mut merged = old.as_object().unwrap().clone();
         for (key, v) in c.as_object().into_iter().flatten() {
             merged.insert(key.clone(), v.clone());
@@ -276,7 +282,15 @@ fn save(
             "This case changed while you were editing it. Reload and try again.",
         ));
     }
-    get_case(db, agent, &id)
+    case_for(app, actor, agent, &id)
+}
+
+/// A case as this person may see it. The practice worker reads `get_case`.
+fn case_for(app: &App, actor: &Actor, agent: &str, id: &str) -> Result<Value, ApiErr> {
+    let mut case = get_case(&app.db, agent, id)?;
+    let access = crate::access::Links::new(&app.db, &app.contract);
+    redaction::redact_case(&app.db, &access, actor, &mut case);
+    Ok(case)
 }
 
 fn links(def: &Value, r: &Value) -> Vec<(String, String)> {
@@ -675,6 +689,7 @@ fn overview(app: &App, actor: &Actor, agent: &Value, name: &str) -> Result<Value
         .and_then(estimate);
     let access = crate::access::Links::new(db, &app.contract);
     for c in &mut items {
+        redaction::redact_case(db, &access, actor, c);
         if let Some(source) = case_source(app, &access, actor, c) {
             c["source_record"] = source;
         }
@@ -788,7 +803,7 @@ pub fn route(
                 ok(run)
             }).map_err(dberr)?
         }
-        ("GET", [id]) => ok(get_case(db, agent, id)?),
+        ("GET", [id]) => db.read_snapshot(|| ok(case_for(app, actor, agent, id)?)).map_err(dberr)?,
         ("PUT" | "PATCH", [id]) => ok(save(app, actor, agent, Some(id), body()?)?),
         ("DELETE", [id]) => {
             db.transaction(|| {

@@ -745,12 +745,14 @@ impl Mail {
         let db = &self.private().db;
         let source = Source { entity: ent, raw: raw.as_ref(), token: token.as_ref(), contract, sends: !manage::send_from(raw.as_ref()).is_empty() };
         let failed_now = manage::failed(Some(db), ent).1;
-        let alerts = source.record_run(&mut st, started, &report, read.as_ref().map(|_| ()).map_err(String::as_str), failed_now);
+        let position = connectors::position(db, ent).unwrap_or_default();
+        let alerts = source.record_run(&mut st, started, &report, read.as_ref().map(|_| ()).map_err(String::as_str), failed_now, &position);
         // a long run is not followed at once by the next
         st.next_run = Some(unix_millis() + manage::interval(raw.as_ref()) * 60_000);
         self.private().save_state(ent, &st)?;
         for (kind, title, body) in alerts {
-            manage::notify(db, ent, kind, &st.last_run.clone().unwrap_or_default(), &title, &body);
+            // several mailboxes can fail in one run: the title tells them apart
+            manage::notify(db, ent, kind, &format!("{}-{}", st.last_run.as_deref().unwrap_or_default(), title), &title, &body);
         }
         Ok(())
     }
