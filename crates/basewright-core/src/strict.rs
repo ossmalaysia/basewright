@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 mod expressions;
 mod settings;
+pub use settings::nearest;
 pub(crate) use settings::extension;
 
 pub(crate) fn setting_names(level: &str) -> impl Iterator<Item = &'static str> {

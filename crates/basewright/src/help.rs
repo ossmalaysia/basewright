@@ -28,7 +28,8 @@ Change a live app
 Run and maintain
   basewright service install|start|stop|status|uninstall
   basewright backup --out <new folder>
-  basewright backup --to settings [--db basewright.db] [--contract contract.yaml]\nbasewright backup --to folder:<path> [--key <recovery key>] [--keep 30]
+  basewright backup --to settings [--db basewright.db] [--contract contract.yaml]
+  basewright backup --to folder:<path> [--key <recovery key>] [--keep 30]
   basewright backup list --to folder:<path>
   basewright restore <file|name> --key <recovery key> --out <new folder>
   basewright import <records.jsonl>        load records from another system (ids, states, numbers kept)
@@ -201,7 +202,9 @@ basewright://skills/port, and basewright://app/guide for the app itself.",
         "diff" => "basewright diff --url <server> --key <build key> [--contract contract.yaml]\n\nShows what the local contract would change on the server, and the effect on its data. Stores nothing.",
         "propose" => "basewright propose --url <server> --key <build key> --summary \"what and why\" [--contract contract.yaml]\n\nSubmits the local contract to the server; an admin approves it there.",
         "service" => "\
-basewright service install|start|stop|status|uninstall [--name basewright] [serve options]
+basewright service install|start|stop|status|uninstall [--name basewright]
+basewright service install [--dir <data folder>] [--host 127.0.0.1] [--port 8080] [--public-url https://...]
+              [--trust-proxy] [--tunnel quick] [--cloudflared <path>]
 
 Runs  basewright serve  as a background service that starts with the computer
 (Windows service, systemd user service or launchd agent).",
