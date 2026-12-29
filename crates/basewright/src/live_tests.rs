@@ -248,7 +248,7 @@ impl SocketServer {
         let dir = Dir::new("live-socket");
         let app = test_app(&dir);
         let streams = Streams::start(&dir.s("data.db"), Timing { poll: Duration::from_millis(40), heartbeat: Duration::from_millis(180) }).unwrap();
-        let server = tiny_http::Server::http_with_handoff("127.0.0.1:0", live::STREAM_PATH).unwrap();
+        let server = tiny_http::Server::http_with_handoff("127.0.0.1:0", live::STREAM_PATH, Default::default()).unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let (stop_worker, worker_streams, db_path) = (stop.clone(), streams.clone(), dir.s("data.db"));

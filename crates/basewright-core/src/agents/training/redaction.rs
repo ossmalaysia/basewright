@@ -137,6 +137,44 @@ impl<'a> View<'a> {
         true
     }
 
+    /// Leaves the starting records and fields that the actor may read. Where
+    /// something was left out, each row says its id, so that a save can find
+    /// the rest again (`keep_hidden`).
+    fn redact_given(&self, given: &mut Map<String, Value>) {
+        given.retain(|entity, rows| {
+            let Some(rows) = rows.as_array_mut() else {
+                return false;
+            };
+            let mut index = 0;
+            let mut hidden = false;
+            let mut ids = vec![];
+            rows.retain_mut(|row| {
+                let id = given_id(entity, index, row);
+                index += 1;
+                let visible = self.record(entity, &id).and_then(|original| {
+                    let mut record = original.clone();
+                    record.as_object_mut()?.extend(row.as_object()?.clone());
+                    self.field_filter(entity, Some((&id, &record)))
+                });
+                let (Some(visible), Some(fields)) = (visible, row.as_object_mut()) else {
+                    hidden = true;
+                    return false;
+                };
+                let all = fields.len();
+                fields.retain(|field, _| visible(field));
+                hidden |= fields.len() < all;
+                ids.push(id);
+                true
+            });
+            if hidden {
+                for (row, id) in rows.iter_mut().zip(ids) {
+                    row["id"] = json!(id);
+                }
+            }
+            !rows.is_empty()
+        });
+    }
+
     fn can_show_count(&self, counts: &Value) -> bool {
         counts
             .as_object()
@@ -318,28 +356,7 @@ impl RunRecords {
             .and_then(|case| case.get_mut("given"))
             .and_then(Value::as_object_mut)
         {
-            given.retain(|entity, rows| {
-                let Some(rows) = rows.as_array_mut() else {
-                    return false;
-                };
-                let mut index = 0;
-                rows.retain_mut(|row| {
-                    let id = given_id(entity, index, row);
-                    index += 1;
-                    let Some(original) = before.record(entity, &id) else {
-                        return false;
-                    };
-                    let mut record = original.clone();
-                    let fields = row.as_object_mut().unwrap();
-                    record.as_object_mut().unwrap().extend(fields.clone());
-                    let Some(visible) = before.field_filter(entity, Some((&id, &record))) else {
-                        return false;
-                    };
-                    fields.retain(|field, _| visible(field));
-                    true
-                });
-                !rows.is_empty()
-            });
+            before.redact_given(given);
         }
     }
 }
@@ -394,6 +411,69 @@ pub(super) fn redact_saved(
     } else if !actor.all_data || actor.external.is_some() || actor.mailbox.is_some() || actor.send_from.is_some() {
         if let Some(checks) = run["case"]["checks"].as_array_mut() {
             checks.retain(|check| check_key(check).is_some_and(plain_check));
+        }
+    }
+}
+
+/// A case's starting records as `actor` may see them: a record that exists by
+/// its own access rules, one that was typed in by the rules for its kind.
+pub(super) fn redact_case(db: &Connection, live_links: &Links<'_>, actor: &Actor, case: &mut Value) {
+    let Some(given) = case["given"].as_object_mut() else {
+        return;
+    };
+    let (mut records, mut live) = (RecordSnapshot::new(), LiveRecords::new());
+    for (entity, rows) in given.iter() {
+        for (index, row) in rows.as_array().into_iter().flatten().enumerate() {
+            let id = given_id(entity, index, row);
+            let mut record = row.clone();
+            record["id"] = json!(id);
+            if live_links.contract["entities"].get(entity).is_some() && crate::get_one(db, entity, &id).is_ok() {
+                live.entry(entity.clone()).or_default().insert(id.clone());
+            }
+            records.entry(entity.clone()).or_default().insert(id, record);
+        }
+    }
+    View::new(db, live_links, Some(actor), &records, &live).redact_given(given);
+}
+
+/// Puts back what the editor of a case could not see. `seen` is the case as it
+/// was shown to them; a record they saw and left out stays out.
+pub(super) fn keep_hidden(old: &Value, seen: &Value, given: &mut Value) {
+    for (entity, rows) in old.as_object().into_iter().flatten() {
+        let shown: BTreeMap<String, &Value> = seen[entity]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, row)| (given_id(entity, index, row), row))
+            .collect();
+        for (index, row) in rows.as_array().into_iter().flatten().enumerate() {
+            let id = given_id(entity, index, row);
+            let Some(shown) = shown.get(&id) else {
+                let mut row = row.clone();
+                row["id"] = json!(id);
+                if let Some(given) = given.as_object_mut() {
+                    if let Some(rows) = given.entry(entity.clone()).or_insert_with(|| json!([])).as_array_mut() {
+                        rows.push(row);
+                    }
+                }
+                continue;
+            };
+            let edited = given
+                .get_mut(entity)
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .find_map(|(index, row)| (given_id(entity, index, row) == id).then_some(row));
+            let Some(edited) = edited.and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for (field, value) in row.as_object().into_iter().flatten() {
+                if shown.get(field).is_none() && !edited.contains_key(field) {
+                    edited.insert(field.clone(), value.clone());
+                }
+            }
         }
     }
 }

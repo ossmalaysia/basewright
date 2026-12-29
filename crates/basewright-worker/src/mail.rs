@@ -35,7 +35,7 @@ use std::time::Duration;
 use worker::send::SendWrapper;
 use worker::*;
 
-mod seal;
+pub mod seal;
 
 const DDL: &str = "CREATE TABLE IF NOT EXISTS _connector_private (entity TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (entity, kind));";
 /// Mails read by one alarm: a step short enough for the limits of one Worker run.
@@ -159,7 +159,7 @@ pub struct Private {
 impl Private {
     pub fn open(db: Rc<Db>, setting: impl Fn(&str) -> Option<String>) -> std::result::Result<Private, String> {
         db.execute_batch(DDL).map_err(|e| e.to_string())?;
-        let key = ["BASEWRIGHT_SECRETS_KEY", "BASEWRIGHT_LINK_KEY"].iter().find_map(|name| setting(name)).and_then(|s| Key::new(&s));
+        let key = secrets_key(&setting);
         let local = |name: &str| setting(name).filter(|url| url.starts_with("http://127.0.0.1:"));
         let urls = [("login_url", local("BASEWRIGHT_TEST_LOGIN_URL")), ("graph_url", local("BASEWRIGHT_TEST_GRAPH_URL"))];
         Ok(Private { db, key, urls })
@@ -745,12 +745,14 @@ impl Mail {
         let db = &self.private().db;
         let source = Source { entity: ent, raw: raw.as_ref(), token: token.as_ref(), contract, sends: !manage::send_from(raw.as_ref()).is_empty() };
         let failed_now = manage::failed(Some(db), ent).1;
-        let alerts = source.record_run(&mut st, started, &report, read.as_ref().map(|_| ()).map_err(String::as_str), failed_now);
+        let position = connectors::position(db, ent).unwrap_or_default();
+        let alerts = source.record_run(&mut st, started, &report, read.as_ref().map(|_| ()).map_err(String::as_str), failed_now, &position);
         // a long run is not followed at once by the next
         st.next_run = Some(unix_millis() + manage::interval(raw.as_ref()) * 60_000);
         self.private().save_state(ent, &st)?;
         for (kind, title, body) in alerts {
-            manage::notify(db, ent, kind, &st.last_run.clone().unwrap_or_default(), &title, &body);
+            // several mailboxes can fail in one run: the title tells them apart
+            manage::notify(db, ent, kind, &format!("{}-{}", st.last_run.as_deref().unwrap_or_default(), title), &title, &body);
         }
         Ok(())
     }
@@ -791,6 +793,11 @@ impl Mail {
         let running = self.running.borrow().as_deref() == Some(ent) || self.runs.borrow().contains_key(ent);
         manage::entity_status(Some(&store.db), contract, ent, connector, Facts { state: store.state(ent), token: store.token(ent), syncs: ours, running, raw, blocked })
     }
+}
+
+/// What this workspace's sign-ins and keys are encrypted with.
+pub fn secrets_key(setting: impl Fn(&str) -> Option<String>) -> Option<Key> {
+    ["BASEWRIGHT_SECRETS_KEY", "BASEWRIGHT_LINK_KEY"].iter().find_map(|name| setting(name)).and_then(|s| Key::new(&s))
 }
 
 /// The entities whose mail is read.

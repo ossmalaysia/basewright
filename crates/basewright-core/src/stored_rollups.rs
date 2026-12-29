@@ -39,6 +39,22 @@ CREATE TABLE IF NOT EXISTS _rollup_defs (entity TEXT NOT NULL, name TEXT NOT NUL
 /// Kept values are integers: the amount times `SCALE`.
 pub const SCALE: f64 = 1_000_000.0;
 
+/// Adds up amounts as people do: 165.15 + 330.30 is 495.45, the same as a kept
+/// total gives. Numbers with more than six decimals are added as they are.
+pub(crate) fn sum(values: &[f64]) -> f64 {
+    let exact = values.iter().try_fold(0i128, |total, value| {
+        let scaled = value * SCALE;
+        let whole = scaled.round();
+        let near = (scaled - whole).abs() <= (scaled.abs() * 1e-15).max(1e-6);
+        (near && whole.abs() < 9e15).then_some(total + whole as i128)
+    });
+    match exact {
+        Some(total) => total as f64 / SCALE,
+        // `Sum` for f64 starts at -0.0, so a total of nothing would show as "-0"
+        None => values.iter().fold(0.0, |a, b| a + b),
+    }
+}
+
 /// One kept rollup of the contract.
 #[derive(Clone)]
 pub struct Def<'a> {
@@ -382,4 +398,27 @@ pub fn check(at: &str, r: &Value, child: &str, cd: &Value) -> Vec<String> {
         errs.push(format!("{}.message: must be text", at));
     }
     errs
+}
+
+#[cfg(test)]
+mod sum_tests {
+    use super::sum;
+
+    #[test]
+    fn sums_are_exact_to_six_decimals() {
+        assert_eq!(sum(&[165.15, 330.30]), 495.45);
+        assert_eq!(sum(&[110.10, 220.20]), 330.3);
+        assert_eq!(sum(&[1.4, 1.4, 1.4]), 4.2);
+        assert_eq!(sum(&[0.1; 10]), 1.0);
+        assert_eq!(sum(&[0.000001, 0.000002]), 0.000003);
+        assert_eq!(sum(&[-5.55, 5.55]).to_string(), "0");
+        assert_eq!(sum(&[]).to_string(), "0");
+        // finer or larger than that: added as they are
+        assert_eq!(sum(&[1.0 / 3.0, 1.0 / 3.0]), 2.0 / 3.0);
+        assert_eq!(sum(&[1e-9, 2e-9]), 1e-9 + 2e-9);
+        assert_eq!(sum(&[1e15, 0.5]), 1e15 + 0.5);
+        for (a, b) in (1..3000i64).map(|n| (n * 37, n * 91)) {
+            assert_eq!(sum(&[a as f64 / 100.0, b as f64 / 100.0]), (a + b) as f64 / 100.0);
+        }
+    }
 }

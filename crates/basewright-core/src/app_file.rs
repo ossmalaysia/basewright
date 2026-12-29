@@ -95,7 +95,7 @@ pub const TABLES: &[Table] = &[
 pub const LEFT_OUT: &[&str] = &[
     "_keys", "_sessions", "_oauth_clients", "_oauth_codes", "_oauth_tokens", "_link_used", "_link_state", "_upload_links", "_preview_links",
     "_merge_tokens", "_agent_tokens", "_push_keys", "_push_subscriptions", "_push_outbox", "_notifications", "_limits", "_record_counts",
-    "_connector_state", "_connector_private", "_automation_runs", "_automation_settings", "_automation_children", "_webhook_outbox", "_form_hits", "_jobs",
+    "_connector_state", "_connector_private", "_agent_private", "_automation_runs", "_automation_settings", "_automation_children", "_webhook_outbox", "_form_hits", "_jobs",
     "_export_schedules", "_agent_runs", "_agent_job_proposals", "_agent_questions", "_agent_case_runs", "_stored_computed", "_rollup_defs",
     "_rollup_values", "_worker_meta", "_worker_versions", "_backup_meta", "_backup_files", "_external_channels", "_external_tokens",
 ];

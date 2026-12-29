@@ -410,6 +410,15 @@ impl GErr {
             _ => false,
         }
     }
+    /// Microsoft no longer knows the saved place in a folder (a delta link has
+    /// no promised lifetime): the folder must be read afresh.
+    pub fn place_lost(&self) -> bool {
+        match self {
+            GErr::Status(410, _) => true,
+            GErr::Status(400..=409, code) => ["syncstatenotfound", "resyncrequired"].contains(&code.to_lowercase().as_str()),
+            _ => false,
+        }
+    }
     /// Does it stop the whole pull (rather than only the item it was about)?
     pub fn stops_pull(&self) -> bool {
         // a 403 on one message or attachment is that message's; lost permission shows on the page request

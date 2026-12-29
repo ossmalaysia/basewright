@@ -1642,6 +1642,20 @@ See [Digital employees](digital-employees.md#reading-and-drafting-mail).
 
 Implemented so far (see skills/basewright/SKILL.md, "Expressions"): `if(c,a,b)` (lazy), `today()`, `now()`, `days_between(a,b)`, `hours_between(a,b)`, `add_days(d,n)`, `add_hours(dt,n)` and `date(value, format)`, which formats rather than converts. `today()` uses `app.timezone`, a fixed UTC offset; time zone names are not supported yet. Text: `domain(address)` (the domain of a mail address, lower-cased, `''` for anything that is not one; `Name <a@b.com>` is read as `a@b.com`) and `addresses(text)` (the addresses in a list written with commas or semicolons, lower-cased, each once, others dropped). `is_email(x)` (one plain address). `labelled(text, label, labels)`: in text where each label is on a line of its own and its value on the next (an empty value has no line), the next non-empty line after the first line equal to `label` (ignoring case and surrounding spaces), null when that line is one of `labels` (the form's labels: the value was empty), the text ends, or the label is absent. In automations only: `find(Entity, field, value)`, `find(...).field`, `count(Entity, field, value)` and `unique_code(name, Entity.field, max)` (§4.11).
 
+**Money**
+
+`round_exact(x, n)` rounds halves away from zero as people do on paper: 6% of
+4.75 is 0.285 and gives 0.29. `round(x, n)` can give 0.28, because the
+computer holds 0.285 as slightly less. Use `round_exact` for amounts, tax and
+discounts in a new app. `round` is unchanged: a computed field is worked out
+each time it is read, so changing it would change documents already issued.
+To switch an app that has issued documents, keep `round` for the old ones, for
+example `if(date < '2027-01-01', round(x, 2), round_exact(x, 2))`.
+
+A rollup or document total adds exactly for numbers with up to six decimals.
+An expression that adds amounts itself (`total + balance`) does not: round it
+before comparing with `==`, `<=` or `>=`.
+
 **Integer quantities and threshold tables**
 
 `round_ratio(units, multiplier, divisor, mode)` multiplies two integers exactly,
@@ -2135,7 +2149,7 @@ Base: `/api/v1`. One deployment serves one environment (environment is bound by 
 | `POST /notifications/{id}/clear`, `POST /notifications/clear-read` | clear one notification or all read notifications from the inbox |
 | `/changes/*` | Validation and proposal return 422 with a fix for new misspelt settings, values outside their options and mixed-up types. Change requests (build scope to read or propose, owner to decide). `GET /changes` returns `{items, total, limit, offset, next_offset?}` with proposed changes first, each group newest first with id as the tie-breaker. `limit` defaults to 25 (1–200), `offset` to 0. Light items include the applied version, change class and test counts when known. `report=1` includes full reports with viewer redaction. `GET /changes/{id}` includes the report, proposed contract and test cases. Use `contract=0` to read just the change and its report. |
 | `/approvals/*` | pending operations + CR approvals |
-| `/agents/*` | Native [digital employee API](digital-employees.md#api), including chat, jobs, runs and job proposals |
+| `/agents/*` | [Digital employee API](digital-employees.md#api), including chat, jobs, runs and job proposals |
 
 `GET /api/v1/workflows` uses the same Build gate as `GET /api/v1/contract`.
 Signed-in people and credentials with Build scope or above may read the declared

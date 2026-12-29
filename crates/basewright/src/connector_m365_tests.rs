@@ -91,6 +91,8 @@ impl Seen {
 pub(crate) struct World {
     /// Delta pages: `inbox:initial`, `sentitems:initial`, or the path and query of a link.
     pub(crate) pages: HashMap<String, Value>,
+    /// Links Microsoft no longer knows, by path: the status and code they get.
+    pub(crate) lost_links: HashMap<String, (u16, &'static str)>,
     /// Messages by id, as a GET by id returns them (body, headers, parentFolderId).
     pub(crate) messages: HashMap<String, Value>,
     /// Attachments by message id, with their contentBytes.
@@ -323,6 +325,9 @@ fn reply(w: &mut World, rq: &Seen) -> (u16, Vec<(&'static str, String)>, Value) 
     }
     let Some(rest) = path.strip_prefix(&format!("/v1.0/users/{}", MB)) else {
         // a next or delta link
+        if let Some((status, code)) = w.lost_links.get(&rq.url) {
+            return (*status, vec![], json!({"error": {"code": code}}));
+        }
         return w.pages.get(&rq.url).map(|p| (200, vec![], p.clone())).unwrap_or(not_found);
     };
     let parts: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
@@ -761,6 +766,53 @@ fn a_first_sync_reads_both_folders_page_by_page_and_a_second_writes_nothing() {
     assert_eq!(audits(&app), before);
     let pos = connectors::position(&app.db, "Mail").unwrap();
     assert_eq!((pos["inbox"].clone(), pos["sentitems"].clone()), (s.link("inbox-d2").0, s.link("sent-d2").0));
+}
+
+#[test]
+fn a_folder_whose_link_was_lost_is_read_afresh() {
+    for (status, code) in [(410, ""), (410, "SyncStateNotFound"), (400, "syncStateNotFound"), (404, "resyncRequired")] {
+        let s = stub();
+        mailbox(&s);
+        let app = app();
+        let p = s.puller();
+        basewright_core::set_time(Some(1_796_000_000_000)); // 2026-11-30T00:53:20Z
+        sync(&app, &p).unwrap();
+        // a new mail, and the inbox link is gone
+        let (old, new) = (s.message("m-1", "inbox", "Quote request"), s.message("m-9", "inbox", "New order"));
+        s.page("inbox:initial", vec![old, new], None, Some("inbox-e1"));
+        s.page("inbox-e1", vec![], None, Some("inbox-e2"));
+        let lost = s.link("inbox-d1").1;
+        s.w().lost_links.insert(lost.clone(), (status, code));
+        let asked = s.seen().len();
+        let r = sync(&app, &p).unwrap();
+        assert_eq!((r.created, r.failed.len()), (1, 0), "{status} {code}: {r:?}");
+        let pos = connectors::position(&app.db, "Mail").unwrap();
+        assert_eq!((pos["inbox"].as_str(), pos[&format!("{MAILBOX}.error")].as_str()), (s.link("inbox-e1").0.as_str(), ""));
+        // from a week before the last complete read, not from the start date
+        let again: Vec<_> = s.seen()[asked..].iter().filter(|r| r.url.contains("/inbox/messages/delta")).map(|r| r.url.clone()).collect();
+        assert!(again.len() == 1 && again[0].contains("receivedDateTime%20ge%202026-11-23T"), "{again:?}");
+        assert_eq!(s.seen()[asked..].iter().filter(|r| r.url == lost).count(), 1);
+        basewright_core::set_time(None);
+    }
+}
+
+#[test]
+fn a_fresh_read_that_fails_too_is_noted_and_tried_on_the_next_run() {
+    let s = stub();
+    mailbox(&s);
+    let app = app();
+    let p = s.puller();
+    sync(&app, &p).unwrap();
+    s.w().lost_links.insert(s.link("inbox-d1").1, (410, ""));
+    s.w().pages.remove("inbox:initial");
+    sync(&app, &p).unwrap();
+    let error = |app: &basewright_core::App| connectors::position(&app.db, "Mail").unwrap()[&format!("{MAILBOX}.error")].clone();
+    assert!(error(&app).contains("404"), "Sent Items was read after it and must not hide it: {}", error(&app));
+    let m9 = s.message("m-9", "inbox", "New order");
+    s.page("inbox:initial", vec![m9], None, Some("inbox-e1"));
+    s.page("sent-d2", vec![], None, Some("sent-d3"));
+    assert_eq!(sync(&app, &p).unwrap().created, 1);
+    assert_eq!(error(&app), "");
 }
 
 #[test]

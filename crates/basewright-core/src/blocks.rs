@@ -2136,7 +2136,7 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
                         Cell { lines, ..Cell::default() }
                     }).collect()
                 }).collect();
-                let mut sums = vec![0.0f64; cols.len()];
+                let mut sums = vec![Vec::<f64>::new(); cols.len()];
                 let line_doc = |first| {
                     let mut fields = doc.as_object().cloned().unwrap_or_default();
                     fields.insert("first_line".into(), Value::Bool(first));
@@ -2151,7 +2151,7 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
                         let mut cell = Cell::default();
                         if let Some(v) = c.get("value").and_then(|v| v.as_str()) {
                             let val = l.get(v).cloned().unwrap_or(Value::Null);
-                            sums[i] += val.as_f64().unwrap_or(0.0);
+                            sums[i].extend(val.as_f64());
                             cell.lines = cell_value(&val, c.get("money"));
                         } else {
                             cell.lines = cell_lines(c.get("text"), &rc);
@@ -2212,7 +2212,7 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
                                 .map(|(i, c)| {
                                     let key = c.get("value").and_then(|v| v.as_str())?;
                                     let src = sums_def.get(key)?.as_str()?;
-                                    let v = if src == "sum" { json!(sums[i]) } else { record.get(src).cloned().unwrap_or(Value::Null) };
+                                    let v = if src == "sum" { json!(crate::stored_rollups::sum(&sums[i])) } else { record.get(src).cloned().unwrap_or(Value::Null) };
                                     Some(total_value(&v, total_money.or_else(|| c.get("money")), &prefix))
                                 })
                                 .collect();
@@ -2221,7 +2221,7 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
                         Some(g) => {
                             // one row per value of `g`, in the order the lines first show it;
                             // lines with no value in `g` are in no group
-                            let mut groups: Vec<(Value, Vec<f64>, usize)> = vec![];
+                            let mut groups: Vec<(Value, Vec<Vec<f64>>, usize)> = vec![];
                             let mut group_indices = std::collections::HashMap::new();
                             for (index, l) in lines.iter().enumerate() {
                                 let raw = l.get(g).cloned().unwrap_or(Value::Null);
@@ -2230,13 +2230,13 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
                                     continue;
                                 }
                                 let at = *group_indices.entry(key).or_insert_with(|| {
-                                    groups.push((raw, vec![0.0; cols.len()], index));
+                                    groups.push((raw, vec![Vec::<f64>::new(); cols.len()], index));
                                     groups.len() - 1
                                 });
                                 groups[at].2 = index;
                                 for (i, c) in cols.iter().enumerate() {
                                     if let Some(v) = c.get("value").and_then(|v| v.as_str()) {
-                                        groups[at].1[i] += l.get(v).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                                        groups[at].1[i].extend(l.get(v).and_then(|x| x.as_f64()));
                                     }
                                 }
                             }
@@ -2259,7 +2259,7 @@ fn resolve_with_barcode_budget(ddef: &Value, data: &Value, embeds: &Embeds, draf
                                     .map(|(i, c)| {
                                         let key = c.get("value").and_then(|v| v.as_str())?;
                                         sums_def.get(key)?;
-                                        Some(total_value(&json!(gsums[i]), total_money.or_else(|| c.get("money")), &prefix))
+                                        Some(total_value(&json!(crate::stored_rollups::sum(&gsums[i])), total_money.or_else(|| c.get("money")), &prefix))
                                     })
                                     .collect();
                                 let after = (t.get("placement").and_then(Value::as_str) == Some("after_group")).then_some(last);

@@ -149,7 +149,7 @@ entities:
       unit_price: { type: money, required: true }
       cost: { type: money, read: [manager], write: [manager] }
     computed:
-      amount: { type: money, expr: "round(quantity * unit_price, 2)" }
-      tax: { type: money, expr: "round(amount * coalesce(quotation.tax_rate, 0) / 100, 2)" }
+      amount: { type: money, expr: "round_exact(quantity * unit_price, 2)" }
+      tax: { type: money, expr: "round_exact(amount * coalesce(quotation.tax_rate, 0) / 100, 2)" }
       net: { type: money, expr: "amount + tax" }
       cost_amount: { type: money, expr: "quantity * cost" }
