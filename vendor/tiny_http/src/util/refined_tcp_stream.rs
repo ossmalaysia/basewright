@@ -4,11 +4,14 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use crate::connection::Connection;
+use crate::limits::Share;
 #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
 use crate::ssl::SslStream;
 
 pub(crate) enum Stream {
-    Http(Connection),
+    // Basewright patch: both halves share one socket. A second handle for each
+    // connection used up the open files, and failing to get one ended the server.
+    Http(Arc<Connection>),
     #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
     Https(SslStream),
 }
@@ -16,7 +19,7 @@ pub(crate) enum Stream {
 impl Clone for Stream {
     fn clone(&self) -> Self {
         match self {
-            Stream::Http(tcp_stream) => Stream::Http(tcp_stream.try_clone().unwrap()),
+            Stream::Http(tcp_stream) => Stream::Http(tcp_stream.clone()),
             #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
             Stream::Https(ssl_stream) => Stream::Https(ssl_stream.clone()),
         }
@@ -25,7 +28,7 @@ impl Clone for Stream {
 
 impl From<Connection> for Stream {
     fn from(tcp_stream: Connection) -> Self {
-        Stream::Http(tcp_stream)
+        Stream::Http(Arc::new(tcp_stream))
     }
 }
 
@@ -58,7 +61,7 @@ impl Stream {
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
         match self {
-            Stream::Http(tcp_stream) => tcp_stream.read(buf),
+            Stream::Http(tcp_stream) => tcp_stream.recv(buf),
             #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
             Stream::Https(ssl_stream) => ssl_stream.read(buf),
         }
@@ -68,7 +71,8 @@ impl Read for Stream {
 impl Write for Stream {
     fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
         match self {
-            Stream::Http(tcp_stream) => tcp_stream.write(buf),
+            // a small piece a call, so that a slow client's progress is seen
+            Stream::Http(tcp_stream) => tcp_stream.send(&buf[..buf.len().min(64 * 1024)]),
             #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
             Stream::Https(ssl_stream) => ssl_stream.write(buf),
         }
@@ -76,7 +80,7 @@ impl Write for Stream {
 
     fn flush(&mut self) -> IoResult<()> {
         match self {
-            Stream::Http(tcp_stream) => tcp_stream.flush(),
+            Stream::Http(_) => Ok(()),
             #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
             Stream::Https(ssl_stream) => ssl_stream.flush(),
         }
@@ -88,14 +92,17 @@ pub struct RefinedTcpStream {
     close_read: bool,
     close_write: bool,
     preserve_read: Option<Arc<AtomicBool>>,
+    // the connection's place among the open ones, given back with the last half
+    _slot: Option<Arc<Share>>,
 }
 
 impl RefinedTcpStream {
-    pub(crate) fn new<S>(stream: S) -> (RefinedTcpStream, RefinedTcpStream)
+    pub(crate) fn new<S>(stream: S, slot: Option<Share>) -> (RefinedTcpStream, RefinedTcpStream)
     where
         S: Into<Stream>,
     {
         let stream: Stream = stream.into();
+        let slot = slot.map(Arc::new);
 
         let (read, write) = (stream.clone(), stream);
 
@@ -104,6 +111,7 @@ impl RefinedTcpStream {
             close_read: true,
             close_write: false,
             preserve_read: None,
+            _slot: slot.clone(),
         };
 
         let write = RefinedTcpStream {
@@ -111,6 +119,7 @@ impl RefinedTcpStream {
             close_read: false,
             close_write: true,
             preserve_read: None,
+            _slot: slot,
         };
 
         (read, write)
@@ -127,7 +136,15 @@ impl RefinedTcpStream {
     }
 
     pub(crate) fn prepare_handoff(&mut self) -> Option<(TcpStream, Arc<AtomicBool>)> {
-        let Stream::Http(Connection::Tcp(socket)) = &self.stream else { return None };
+        let socket = match &self.stream {
+            Stream::Http(connection) => match &**connection {
+                Connection::Tcp(socket) => socket,
+                #[cfg(unix)]
+                Connection::Unix(_) => return None,
+            },
+            #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
+            Stream::Https(_) => return None,
+        };
         let socket = socket.try_clone().ok()?;
         let preserve_read = Arc::new(AtomicBool::new(false));
         self.preserve_read = Some(preserve_read.clone());

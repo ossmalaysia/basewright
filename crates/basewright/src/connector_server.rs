@@ -449,11 +449,13 @@ impl Manager {
         let mut st = self.state(ent);
         let contract = app.as_ref().map(|a| a.contract.clone()).unwrap_or(Value::Null);
         let failed_now = manage::failed(app.as_ref().ok().map(|a| &a.db), ent).1;
-        let alerts = self.source(ent, raw, current.as_ref(), &contract).record_run(&mut st, now, &report, result.as_ref().map(|_| ()).map_err(String::as_str), failed_now);
+        let position = app.as_ref().ok().and_then(|a| connectors::position(&a.db, ent).ok()).unwrap_or_default();
+        let alerts = self.source(ent, raw, current.as_ref(), &contract).record_run(&mut st, now, &report, result.as_ref().map(|_| ()).map_err(String::as_str), failed_now, &position);
         self.save_state(ent, &st)?;
         if let Ok(app) = &app {
             for (kind, title, body) in alerts {
-                notify(&app.db, ent, kind, &st.last_run.clone().unwrap_or_default(), &title, &body);
+                // several mailboxes can fail in one run: the title tells them apart
+                notify(&app.db, ent, kind, &format!("{}-{}", st.last_run.as_deref().unwrap_or_default(), title), &title, &body);
             }
         }
         reply()

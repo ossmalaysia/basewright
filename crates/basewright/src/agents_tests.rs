@@ -3251,6 +3251,49 @@ fn training_practice_token_routes_only_while_registered_and_never_falls_back() {
 }
 
 #[test]
+fn a_training_case_shows_its_manager_only_what_they_may_read() {
+    let yaml = CONTRACT.replace("      note: { type: text }\n", "      note: { type: text, read: [manager] }\n      secret: { type: ref, entity: Secret }\n");
+    let mut r = rig_with(&yaml);
+    hire(&mut r, "api", json!({}));
+    let clerk = who("alex", &["clerk"]);
+    let secret = ok(&mut r, &root(), "POST", "records/Secret", json!({"code":"TOPSECRET"}));
+    let source = ok(&mut r, &root(), "POST", "records/Ticket", json!({"title":"Printer","note":"PRIVATE NOTE","secret":secret["id"]}));
+    let made = ok(&mut r, &root(), "POST", &format!("{TRAINING}/from-record"), json!({"entity":"Ticket","id":source["id"],"as_arrived":false}));
+    let path = format!("{TRAINING}/{}", made["id"].as_str().unwrap());
+    assert_eq!(made["given"]["Secret"][0]["code"], "TOPSECRET");
+    let clean = |v: &Value| !v.to_string().contains("TOPSECRET") && !v.to_string().contains("PRIVATE NOTE");
+
+    let seen = ok(&mut r, &clerk, "GET", &path, Value::Null);
+    assert!(clean(&seen), "{seen:#}");
+    assert_eq!((&seen["given"]["Ticket"][0]["title"], seen["given"].get("Secret")), (&json!("Printer"), None));
+    let list = ok(&mut r, &clerk, "GET", TRAINING, Value::Null);
+    assert!(clean(&list) && list.to_string().contains("Printer"), "{list:#}");
+
+    // saving what they see keeps what they don't
+    let mut given = seen["given"].clone();
+    given["Ticket"][0]["title"] = json!("Printer on fire");
+    given["Ticket"].as_array_mut().unwrap().push(json!({"title":"Typed in"}));
+    let saved = ok(&mut r, &clerk, "PUT", &path, json!({"given":given,"version":seen["version"]}));
+    assert!(clean(&saved), "{saved:#}");
+    let full = ok(&mut r, &root(), "GET", &path, Value::Null);
+    assert_eq!(full["given"]["Secret"], made["given"]["Secret"]);
+    let ticket = &full["given"]["Ticket"][0];
+    assert_eq!((&ticket["title"], &ticket["note"]), (&json!("Printer on fire"), &json!("PRIVATE NOTE")));
+    assert_eq!(full["given"]["Ticket"][1]["title"], "Typed in");
+
+    // a record they see can be taken out; the hidden one stays
+    ok(&mut r, &clerk, "PUT", &path, json!({"given":{}}));
+    let full = ok(&mut r, &root(), "GET", &path, Value::Null);
+    assert_eq!(full["given"], made["given"].as_object().map(|g| json!({"Secret": g["Secret"]})).unwrap());
+    // an edit of something else leaves the starting records alone
+    ok(&mut r, &clerk, "PUT", &path, json!({"name":"Renamed"}));
+    assert_eq!(ok(&mut r, &root(), "GET", &path, Value::Null)["given"], full["given"]);
+    // an admin sees and can remove everything
+    ok(&mut r, &root(), "PUT", &path, json!({"given":{}}));
+    assert_eq!(ok(&mut r, &root(), "GET", &path, Value::Null)["given"], json!({}));
+}
+
+#[test]
 fn training_from_record_copies_links_and_versions_survive_edits() {
     use agents::training;
     let yaml = CONTRACT.replace("      note: { type: text }",
