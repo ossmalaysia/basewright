@@ -16,7 +16,8 @@ The app keeps running, and the file shows it as it was at one moment. The
 server needs free disk space for the whole file while it makes it.
 The file holds all records and attachments, unencrypted. Keep it as safe as the app itself.
 
-An app on Cloudflare can't be exported yet.
+An app on Cloudflare has no export button. If it has a [backup bucket](deploy-cloudflare-worker.md#backups),
+press **Back up now** under **Settings → Backups** and download the result: it is the same kind of file.
 
 ## Import
 
@@ -53,7 +54,7 @@ Try it with a copy first. The export changes nothing in the old app.
 ## Limits
 
 - The app must be empty, and [limits](limits.md) on records and files hold.
-- One attachment can be at most 20 MB. On Cloudflare, one record can be at most 2 MB.
+- One attachment can be at most 25 MB. On Cloudflare, one record can be at most 2 MB.
 - Importing into PostgreSQL isn't possible yet. Exporting from it is.
 - Only a signed-in admin can export or import, not an API key.
 

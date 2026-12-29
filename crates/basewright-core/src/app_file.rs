@@ -33,13 +33,13 @@ pub const FORMAT_VERSION: i64 = 1;
 pub const PART_BYTES: usize = 1024 * 1024;
 pub const PART_ROWS: usize = 2000;
 /// The largest piece an import takes, even where the upload cap is lower.
-pub const PIECE_MAX: u64 = 20 * 1024 * 1024;
+pub const PIECE_MAX: u64 = 25 * 1024 * 1024;
 /// Durable Object SQLite keeps at most 2 MB in one row.
 const SMALL_ROW: i64 = 2_000_000;
 /// The table name of the parts that list the files (id, sha256, size).
 pub const FILES: &str = "_app_files";
-const FILE_COLUMNS: &[&str] = &["id", "sha256", "size"];
-const RECORD_COLUMNS: &[&str] = &["id", "data", "version", "created_at", "updated_at"];
+pub(crate) const FILE_COLUMNS: &[&str] = &["id", "sha256", "size"];
+pub(crate) const RECORD_COLUMNS: &[&str] = &["id", "data", "version", "created_at", "updated_at"];
 const PATH: &str = "/api/v1/app-import/";
 
 /// The password hash of an account that came with an import. No password
@@ -97,7 +97,7 @@ pub const LEFT_OUT: &[&str] = &[
     "_merge_tokens", "_agent_tokens", "_push_keys", "_push_subscriptions", "_push_outbox", "_notifications", "_limits", "_record_counts",
     "_connector_state", "_automation_runs", "_automation_settings", "_automation_children", "_webhook_outbox", "_form_hits", "_jobs",
     "_export_schedules", "_agent_runs", "_agent_job_proposals", "_agent_questions", "_agent_case_runs", "_stored_computed", "_rollup_defs",
-    "_rollup_values", "_worker_meta", "_worker_versions",
+    "_rollup_values", "_worker_meta", "_worker_versions", "_backup_meta", "_backup_files",
 ];
 
 /// Columns of `TABLES` that stay behind.
@@ -106,7 +106,7 @@ pub const NOT_COPIED: &[(&str, &str)] = &[
     ("_sends", "personal_connection"), ("_sends", "personal_approver"),
 ];
 
-fn sha(bytes: &[u8]) -> String {
+pub(crate) fn sha(bytes: &[u8]) -> String {
     crate::auth::hex(&Sha256::digest(bytes))
 }
 
@@ -114,7 +114,7 @@ fn refuse(status: u16, code: &'static str, message: impl Into<String>) -> ApiErr
     (status, code, message.into(), None)
 }
 
-fn quoted(name: &str) -> String {
+pub(crate) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
@@ -169,13 +169,22 @@ impl Parts<'_> {
     }
 }
 
-fn table_names(db: &Connection) -> Result<HashSet<String>, String> {
+pub(crate) fn table_names(db: &Connection) -> Result<HashSet<String>, String> {
     let sql = if db.is_postgres() {
         "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()"
     } else {
         "SELECT name FROM sqlite_master WHERE type = 'table'"
     };
     db.prepare(sql).and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(|e| e.to_string())
+}
+
+pub(crate) fn cell(c: Cell) -> Value {
+    match c {
+        Cell::Null => Value::Null,
+        Cell::Int(i) => json!(i),
+        Cell::Real(r) => json!(r),
+        Cell::Text(s) => json!(s),
+    }
 }
 
 /// Every row of a table, a page at a time, in the order it was added.
@@ -199,12 +208,7 @@ fn each_row(db: &Connection, table: &str, columns: &[&str], mut f: impl FnMut(Ve
         let n = rows.len();
         for mut row in rows {
             let key = row.remove(0);
-            f(row.into_iter().map(|c| match c {
-                Cell::Null => Value::Null,
-                Cell::Int(i) => json!(i),
-                Cell::Real(r) => json!(r),
-                Cell::Text(s) => json!(s),
-            }).collect())?;
+            f(row.into_iter().map(cell).collect())?;
             last = match key {
                 Cell::Int(i) => Param::Int(i),
                 Cell::Text(s) => Param::Text(s),
@@ -219,6 +223,63 @@ fn each_row(db: &Connection, table: &str, columns: &[&str], mut f: impl FnMut(Ve
     }
 }
 
+/// What the person exporting should know about what the file leaves out.
+pub(crate) fn warnings_of(db: &Connection, contract: &Value, present: &HashSet<String>) -> Result<Vec<String>, String> {
+    let mut warnings: Vec<String> = vec![];
+    let mut hidden: Vec<&String> = present.iter().filter(|t| !t.starts_with('_') && !t.starts_with("sqlite_") && !contract["entities"].get(t.as_str()).is_some()).collect();
+    hidden.sort();
+    if !hidden.is_empty() {
+        let names: Vec<&str> = hidden.iter().map(|s| s.as_str()).collect();
+        warnings.push(format!("Not in the file, because the app no longer has these record types: {}", names.join(", ")));
+    }
+    let waiting: i64 = db.query_row("SELECT COUNT(*) FROM _sends WHERE state IN ('queued', 'sending')", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if waiting > 0 {
+        warnings.push(format!("{waiting} emails are still waiting to be sent. The imported app will not send them."));
+    }
+    Ok(warnings)
+}
+
+/// What a row of one of `TABLES` adds to the manifest: a person, and the ids of the files it needs.
+pub(crate) fn mentions(db: &Connection, t: &Table, row: &[Value], people: &mut Vec<Value>, files: &mut Vec<String>) {
+    if t.name == "_users" {
+        let name = row[0].as_str().unwrap_or_default();
+        people.push(json!({"name": name, "role": row[1], "roles": crate::auth::parse_roles(row[2].as_str().map(String::from)), "employee": crate::agents::is_bot(db, name)}));
+    }
+    // the bytes of a file taken out of its record may be gone: its row stays, for the history
+    if t.name != "_files" || row[10].is_null() {
+        files.extend(t.columns.iter().zip(row)
+            .filter(|(c, _)| matches!((t.name, **c), ("_files", "id") | ("_asset_versions" | "_documents", "file_id") | ("_documents", "pdf_file_id")))
+            .filter_map(|(_, v)| v.as_str().map(String::from)));
+    }
+}
+
+/// One piece of a table: the line with the column names, then one line for each row.
+pub(crate) fn part_text(columns: &[&str], rows: &[Vec<Value>]) -> String {
+    std::iter::once(json!(columns).to_string()).chain(rows.iter().map(|r| json!(r).to_string())).map(|line| line + "\n").collect()
+}
+
+/// The header of one member of a `.basewright` file, which is a plain tar.
+pub fn tar_header(name: &str, size: u64) -> Result<[u8; 512], String> {
+    if name.is_empty() || name.len() > 100 {
+        return Err("a name that does not fit".into());
+    }
+    let mut h = [0; 512];
+    h[..name.len()].copy_from_slice(name.as_bytes());
+    for (at, width, value) in [(100, 7, 0o600), (108, 7, 0), (116, 7, 0), (124, 11, size), (136, 11, 0)] {
+        let text = format!("{value:0width$o}");
+        if text.len() > width {
+            return Err("a file that is too large".into());
+        }
+        h[at..at + width].copy_from_slice(text.as_bytes());
+    }
+    h[148..156].fill(b' ');
+    h[156] = b'0';
+    h[257..265].copy_from_slice(b"ustar\x0000");
+    let sum: u64 = h.iter().map(|b| *b as u64).sum();
+    h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+    Ok(h)
+}
+
 /// Writes the whole app to `sink`, as it is at one moment. Answers the
 /// manifest, which has a `warnings` list for the person exporting.
 pub fn export(app: &App, sink: &mut dyn Sink) -> Result<Value, String> {
@@ -231,17 +292,7 @@ fn export_now(app: &App, sink: &mut dyn Sink) -> Result<Value, String> {
     let contract = changes::parse_and_check(&yaml).map_err(|e| e.join("; "))?;
     let entities: Vec<&String> = contract["entities"].as_object().into_iter().flat_map(|e| e.keys()).collect();
     let present = table_names(db)?;
-    let mut warnings: Vec<String> = vec![];
-    let mut hidden: Vec<&String> = present.iter().filter(|t| !t.starts_with('_') && !t.starts_with("sqlite_") && !entities.contains(t)).collect();
-    hidden.sort();
-    if !hidden.is_empty() {
-        let names: Vec<&str> = hidden.iter().map(|s| s.as_str()).collect();
-        warnings.push(format!("Not in the file, because the app no longer has these record types: {}", names.join(", ")));
-    }
-    let waiting: i64 = db.query_row("SELECT COUNT(*) FROM _sends WHERE state IN ('queued', 'sending')", [], |r| r.get(0)).map_err(|e| e.to_string())?;
-    if waiting > 0 {
-        warnings.push(format!("{waiting} emails are still waiting to be sent. The imported app will not send them."));
-    }
+    let mut warnings = warnings_of(db, &contract, &present)?;
 
     sink.member("contract.yaml", yaml.as_bytes())?;
     let mut parts = Parts { sink, list: vec![], largest_row: 0, table: String::new(), columns: &[], text: String::new(), rows: 0 };
@@ -257,18 +308,8 @@ fn export_now(app: &App, sink: &mut dyn Sink) -> Result<Value, String> {
     let mut wanted: Vec<String> = vec![];
     for t in TABLES.iter().filter(|t| present.contains(t.name)) {
         parts.start(t.name, t.columns)?;
-        let files: Vec<usize> = t.columns.iter().enumerate()
-            .filter(|(_, c)| matches!((t.name, **c), ("_files", "id") | ("_asset_versions" | "_documents", "file_id") | ("_documents", "pdf_file_id")))
-            .map(|(i, _)| i).collect();
         each_row(db, t.name, t.columns, |row| {
-            if t.name == "_users" {
-                let name = row[0].as_str().unwrap_or_default();
-                people.push(json!({"name": name, "role": row[1], "roles": crate::auth::parse_roles(row[2].as_str().map(String::from)), "employee": crate::agents::is_bot(db, name)}));
-            }
-            // the bytes of a file taken out of its record may be gone: its row stays, for the history
-            if t.name != "_files" || row[10].is_null() {
-                wanted.extend(files.iter().filter_map(|i| row[*i].as_str().map(String::from)));
-            }
+            mentions(db, t, &row, &mut people, &mut wanted);
             parts.row(&row)
         })?;
     }
@@ -371,7 +412,7 @@ pub fn file_id<'a>(method: &str, path: &'a str) -> Option<&'a str> {
     (method == "PUT").then(|| path.strip_prefix(PATH)?.strip_prefix("files/")).flatten()
 }
 
-fn owner(actor: &Actor) -> Result<(), ApiErr> {
+pub(crate) fn owner(actor: &Actor) -> Result<(), ApiErr> {
     need(actor, Scope::Owner)?;
     if actor.key {
         return Err(refuse(403, "screen_only", "A whole app can only be exported or imported by a signed-in owner on the screen, not with an API key."));
@@ -390,7 +431,7 @@ pub fn may_export(app: &App, actor: &Actor, download: bool) -> Result<Value, Api
         return Err(refuse(409, "empty_app", "There is nothing to export yet."));
     }
     if !app.db.background() {
-        return Err(refuse(501, "not_here", "An app on Cloudflare can't be exported yet."));
+        return Err(refuse(501, "not_here", "On Cloudflare, download a backup under Settings > Backups instead. It can be imported the same way."));
     }
     if download {
         crate::audit_checked(&app.db, "_workspace", app.contract["app"]["name"].as_str().unwrap_or("app"), "export app to a file")?;

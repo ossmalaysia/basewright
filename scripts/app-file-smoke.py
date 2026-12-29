@@ -145,7 +145,7 @@ for entity in meta["entities"]:
 check("every record is here", total == manifest["records"], (total, manifest["records"]))
 status, r, _ = call("GET", "users")
 names = {u["name"] for u in r["items"]} if isinstance(r, dict) else set()
-check("and every person, under the name given", names >= {p["name"] for p in manifest["people"] if p["name"] != admin and not p.get("employee")} | {"here"} and admin not in names, r)
+check("and every person, under the name given", names >= {p["name"] for p in manifest["people"] if p["name"] != admin and not p.get("employee")} | {"here"} and (admin == "here" or admin not in names), r)
 status, r, _ = call("GET", "automations")
 check("no automation runs by itself", all(a.get("paused") for a in r["items"]), r)
 if not FILE:

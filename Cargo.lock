@@ -143,8 +143,10 @@ name = "basewright-worker"
 version = "0.0.32"
 dependencies = [
  "basewright-core",
+ "futures-util",
  "serde_json",
  "worker",
+ "worker-sys",
 ]
 
 [[package]]
