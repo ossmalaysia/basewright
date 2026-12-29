@@ -55,14 +55,14 @@
 /* Layout: a working hero (the approval screen is the product), then three plain columns of what it does, then install commands for each audience. */
 :root {
   --bg: #f5f7fa; --surface: #ffffff; --fg: #16202b; --muted: #556373; --line: #d5dce5;
-  --accent: #1f4fd1; --accent-soft: #e7eefc; --code-bg: #0f1722; --code-fg: #dfe7f2;
+  --accent: #1f4fd1; --on-accent: #fff; --bad: #c2410c; --accent-soft: #e7eefc; --code-bg: #0f1722; --code-fg: #dfe7f2;
   --display: "Space Grotesk", "Inter", system-ui, sans-serif;
   --body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) { :root {
   --bg: #10151c; --surface: #18202a; --fg: #e5eaf0; --muted: #98a5b4; --line: #2f3a47;
-  --accent: #7ea2ff; --accent-soft: #1b2a47; --code-bg: #0a0f15; --code-fg: #dfe7f2; color-scheme: dark } }
+  --accent: #7ea2ff; --on-accent: #0d1626; --bad: #ff9d7a; --accent-soft: #1b2a47; --code-bg: #0a0f15; --code-fg: #dfe7f2; color-scheme: dark } }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 var(--body); }
@@ -85,7 +85,7 @@ h1 { font: 600 clamp(32px, 4.6vw, 50px)/1.08 var(--display); margin: 14px 0 18px
 .proof li::before { content: "✓"; color: var(--accent); font-weight: 600; margin-right: 6px; }
 .steps3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 22px 0 0; padding: 0; counter-reset: s; }
 .steps3 li { list-style: none; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 18px; }
-.steps3 li::before { counter-increment: s; content: counter(s); display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; font: 600 13px var(--body); margin-bottom: 10px; }
+.steps3 li::before { counter-increment: s; content: counter(s); display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--on-accent); font: 600 13px var(--body); margin-bottom: 10px; }
 .steps3 b { display: block; margin-bottom: 4px; }
 .steps3 span { color: var(--muted); font-size: 15px; }
 .contact { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 44px; align-items: start; }
@@ -97,14 +97,15 @@ h1 { font: 600 clamp(32px, 4.6vw, 50px)/1.08 var(--display); margin: 14px 0 18px
 .contact-form { display: grid; gap: 14px; padding: 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .contact-form label { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
 .contact-form .opt { font-weight: 400; color: var(--muted); }
-.contact-form input, .contact-form select, .contact-form textarea { font: 15px/1.4 var(--body); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; width: 100%; }
+/* 16px: an iPhone zooms in on a field with smaller text and stays zoomed in. */
+.contact-form input, .contact-form select, .contact-form textarea { font: 16px/1.4 var(--body); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; width: 100%; }
 .contact-form input:focus-visible, .contact-form select:focus-visible, .contact-form textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .contact-form .check { display: flex; gap: 10px; align-items: flex-start; font-weight: 400; color: var(--muted); }
 .contact-form .check input { width: auto; margin-top: 3px; }
 .contact-form .hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
 .contact-form button { justify-self: start; cursor: pointer; font: inherit; font-weight: 600; }
 .form-status { margin: 0; font-size: 14px; min-height: 1.4em; }
-.form-status.error { color: #c2410c; }
+.form-status.error { color: var(--bad); }
 .form-status.ok { color: var(--accent); font-weight: 600; }
 @media (max-width: 760px) { .contact { grid-template-columns: minmax(0, 1fr); } }
 video.launch { display: block; width: 100%; height: auto; max-width: 100%; border-radius: 12px; border: 1px solid var(--line); background: #0f1722; box-shadow: 0 18px 40px -24px rgba(16, 32, 64, .35); }
@@ -114,7 +115,7 @@ video.launch { display: block; width: 100%; height: auto; max-width: 100%; borde
 .band .cta { justify-content: center; margin-top: 18px; }
 @media (max-width: 760px) { .steps3 { grid-template-columns: minmax(0, 1fr); } }
 .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 8px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--fg); background: var(--surface); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .shot { margin: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--surface); box-shadow: 0 18px 40px -24px rgba(16, 32, 64, .35); }
 .shot img { display: block; width: 100%; height: auto; }
 .shot figcaption { font-size: 13px; color: var(--muted); padding: 10px 14px; border-top: 1px solid var(--line); }
@@ -237,13 +238,13 @@ a.skip-link { position: fixed; top: 12px; left: 12px; z-index: 100; transform: t
 <section id="watch">
   <div class="wrap">
     <h2>See it in 46 seconds</h2>
-    <video class="launch" controls playsinline preload="metadata" poster="/video/basewright-launch-poster.jpg" width="1920" height="1080">
+    <video class="launch" controls playsinline preload="metadata" poster="/video/basewright-launch-poster.jpg" aria-label="Basewright in 46 seconds" width="1920" height="1080">
       <source src="/video/basewright-launch.mp4" type="video/mp4">
       Your browser cannot play this video. <a href="/video/basewright-launch.mp4">Download it</a>.
     </video>
     <h2 style="margin-top:56px">Built with Claude Code, from one description</h2>
     <p class="sub">An aircon company's request, a fresh install, and Claude Code doing the rest: contract, role tests, phone screens. 7.9 minutes in our test run.</p>
-    <video class="launch" controls playsinline preload="metadata" poster="/video/basewright-claude-code-poster.jpg" width="1920" height="1080">
+    <video class="launch" controls playsinline preload="metadata" poster="/video/basewright-claude-code-poster.jpg" aria-label="Built with Claude Code, from one description" width="1920" height="1080">
       <source src="/video/basewright-claude-code.mp4" type="video/mp4">
       Your browser cannot play this video. <a href="/video/basewright-claude-code.mp4">Download it</a>.
     </video>
@@ -435,9 +436,11 @@ a.skip-link { position: fixed; top: 12px; left: 12px; z-index: 100; transform: t
 <script>
 document.querySelectorAll('.copy').forEach(function (b) {
   b.addEventListener('click', function () {
-    var text = b.parentElement.querySelector('pre').textContent;
-    var done = function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1500); };
-    if (navigator.clipboard) { navigator.clipboard.writeText(text).then(done, function () {}); }
+    var command = b.parentElement.querySelector('pre'), text = command.textContent;
+    var say = function (word) { b.textContent = word; setTimeout(function () { b.textContent = 'Copy'; }, 1500); };
+    // A browser inside another app may refuse to copy. Then the command is selected, ready to copy by hand.
+    var select = function () { getSelection().selectAllChildren(command); say('Selected'); };
+    if (navigator.clipboard) { navigator.clipboard.writeText(text).then(function () { say('Copied'); }, select); } else { select(); }
     var label = b.parentElement.querySelector('.label');
     if (window.gtag) { gtag('event', 'copy_command', { command: label ? label.textContent : text.slice(0, 40) }); }
   });
@@ -448,10 +451,28 @@ document.querySelectorAll('.copy').forEach(function (b) {
   if (!form) return;
   // Web3Forms delivers each enquiry by email. Its access key is a Cloudflare secret, added to the form when the page is served (src/worker.js).
   var ACCESS_KEY = form.getAttribute('data-key') || '';
-  var fail = function (msg, field) { status.className = 'form-status error'; status.textContent = msg; if (field) field.focus(); };
+  var wrong = null;
+  // What is wrong with a field stands beside it: on a phone the end of the form is below the screen.
+  var fail = function (msg, field) {
+    status.className = 'form-status error';
+    if (field) {
+      wrong = field;
+      field.closest('label').after(status);
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', 'cf-status');
+      field.focus();
+    }
+    status.textContent = msg;
+  };
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     var f = form.elements, button = form.querySelector('button');
+    if (wrong) {
+      wrong.removeAttribute('aria-invalid');
+      wrong.removeAttribute('aria-describedby');
+      wrong = null;
+      form.append(status);
+    }
     if (!f.name.value.trim()) return fail('Please enter your name.', f.name);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(f.email.value.trim())) return fail('Please enter an email address we can reply to.', f.email);
     if (f.message.value.trim().length < 10) return fail('Please tell us a little about what you need.', f.message);
@@ -462,8 +483,10 @@ document.querySelectorAll('.copy').forEach(function (b) {
       message: f.message.value.trim(), botcheck: f.botcheck.checked
     };
     status.className = 'form-status'; status.textContent = 'Sending...'; button.disabled = true;
-    fetch('https://api.web3forms.com/submit', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) })
-      .then(function (r) { return r.json(); })
+    fetch('https://api.web3forms.com/submit', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body),
+      signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(30000) : undefined })
+      // A fault of the service can come as a page of HTML. That isn't the visitor's connection.
+      .then(function (r) { return r.json().catch(function () { return {}; }); })
       .then(function (j) {
         if (j.success) {
           status.className = 'form-status ok'; status.textContent = 'Thanks. Your message was sent, and we will reply by email.';
@@ -472,7 +495,10 @@ document.querySelectorAll('.copy').forEach(function (b) {
           fail('Your message could not be sent just now. Please try again in a few minutes.');
         }
       })
-      .catch(function () { status.className = 'form-status error'; status.textContent = 'Your message could not be sent. Check your connection and try again.'; })
+      .catch(function (e) {
+        fail(e.name === 'TimeoutError' ? 'We got no answer, so your message may not have arrived. Please send it again.'
+          : 'Your message could not be sent. Check your connection and try again.');
+      })
       .then(function () { button.disabled = false; });
   });
 })();

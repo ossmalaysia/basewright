@@ -952,7 +952,7 @@ fn recorded(run: &Run, result: Result<usize, crate::db::DbErr>) -> End {
         Ok(1) => End::Recorded,
         Ok(_) => End::Unchanged,
         Err(e) => {
-            eprintln!("basewright: could not update automation run {}: {}", run.id, e);
+            crate::log_diagnostic(&format!("could not update automation run {}: {}", run.id, e));
             End::Unchanged
         }
     }

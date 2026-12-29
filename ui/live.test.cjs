@@ -14,6 +14,7 @@ function harness(globals={}){
   const ctx = vm.createContext({
     uiText:key=>key,
     AbortController,
+    File,
     ResizeObserver: class { observe() {} disconnect() {} },
     Date: {now: () => now},
     Math: Object.assign(Object.create(Math), {random: () => .5}),

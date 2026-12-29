@@ -130,14 +130,19 @@ pub fn invariant_failures<'a>(entity_def: &'a Value, record: &Value) -> impl Ite
     let b = bindings(entity_def, record);
     arr(entity_def, "invariants").iter().filter_map(move |inv| {
         let id = inv.get("id").and_then(|m| m.as_str()).unwrap_or("rule");
-        let msg = inv.get("message").and_then(|m| m.as_str()).unwrap_or(id);
+        let words = inv.get("message").and_then(|m| m.as_str());
+        let msg = words.unwrap_or(id);
         let result = inv.get("expr").and_then(|e| e.as_str()).ok_or_else(|| "has no expression".to_string()).and_then(|src| parse(src).and_then(|e| eval(&e, &b)).map_err(|e| e.0));
         let failure = match result {
             Ok(Value::Bool(true)) | Ok(Value::Null) => return None,
             Ok(Value::Bool(false)) => viol("invariant_failed", None, msg.to_string()),
             // name the kind of value, never the value: it may come from a field the reader cannot see
             Ok(other) => viol("rule_error", None, format!("rule `{}` must give true or false, but gave {}", id, kind_of(&other))),
-            Err(e) => viol("rule_error", None, format!("rule `{}` could not be checked ({}), so the change is refused", id, e)),
+            // the rule's own words first: a value it cannot read, like "Monday" among weekdays, is what they are about
+            Err(e) => viol("rule_error", None, match words {
+                Some(words) => format!("{} (rule `{}` could not be checked: {})", words, id, e),
+                None => format!("rule `{}` could not be checked ({}), so the change is refused", id, e),
+            }),
         };
         Some((inv, failure))
     })
@@ -391,6 +396,16 @@ mod tests {
         let def = json!({"fields": {"note": {"type": "text"}}, "invariants": [{"id": "bad", "expr": "nosuchfn(note) != ''"}]});
         let v = check_invariants(&def, &json!({"note": "x"}));
         assert_eq!(v[0].code, "rule_error");
+        assert!(v[0].message.starts_with("rule `bad` could not be checked ("), "{}", v[0].message);
+    }
+
+    #[test]
+    fn a_rule_that_cannot_be_evaluated_says_its_own_words_first() {
+        let expr = "working_days('2026-01-01', '2026-01-02', 'mon', holidays) != null";
+        let def = json!({"fields": {"holidays": {"type": "text"}}, "invariants": [{"id": "dates", "expr": expr, "message": "Check the dates."}]});
+        let v = check_invariants(&def, &json!({"holidays": "1 Jan 2027"}));
+        assert_eq!((v[0].code.as_str(), v[0].message.as_str()),
+            ("rule_error", "Check the dates. (rule `dates` could not be checked: working_days(): write holidays as YYYY-MM-DD dates)"));
     }
 
     #[test]
