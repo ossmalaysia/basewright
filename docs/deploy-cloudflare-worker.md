@@ -18,6 +18,7 @@ audit). It is still an early release; treat a production deployment as a trial.
 | Runs on | Your machine, a server, a container host | Cloudflare's network |
 | Database | SQLite file or PostgreSQL | Durable Object SQLite (one per workspace, up to 10 GB) |
 | Portal, REST, MCP, OAuth, roles, change approval | Yes | Yes, the same code |
+| Daily backups | Encrypted, to R2, S3 or a folder ([backups](backups.md)) | To a second R2 bucket bound as `BACKUPS` ([below](#backups)) |
 | `basewright dev`, service mode, `basewright backup` | Yes | No. Develop locally with the program, then propose to the Worker |
 | First admin | Free on the server itself; setup code from elsewhere | Always needs the setup code |
 | Attachments | `files/` folder next to the database | R2 bucket bound as `FILES` (optional) |
@@ -25,8 +26,9 @@ audit). It is still an early release; treat a production deployment as a trial.
 | Background and scheduled downloads | Yes | No. Every export downloads straight away |
 | Reading Microsoft 365 mail | Yes | Yes. See [Reading mail](#reading-mail) |
 | Sending email | Yes | From the connections an admin sets up. See [Sending email](#sending-email) |
-| Staff sending from their own account (**Send email as me**), calendars, AI employees | Yes | Not yet |
-| [Moving a whole app](move-app.md) in one file | Export and import | Import only |
+| [Pushing records to a calendar](calendars.md#on-cloudflare) | Yes | Yes |
+| Staff sending from their own account (**Send email as me**), AI employees | Yes | Not yet |
+| [Moving a whole app](move-app.md) in one file | Export and import | Import. To move an app out, download one of its [backups](#backups) |
 | Idle cost | The server keeps running | Scales to zero |
 
 One Durable Object is one workspace: a single, always-consistent instance, the
@@ -247,6 +249,63 @@ the Worker has not read yet is refused with `fetch_needed` before anything is
 written, and the Worker fetches the bytes and runs it once more; it never
 runs a request again that was not refused that way.
 
+## Backups
+
+Give the Worker a second bucket, and it backs up the app every day, attached
+files included:
+
+```bash
+npx wrangler r2 bucket create basewright-backups
+```
+
+```toml
+[[r2_buckets]]
+binding = "BACKUPS"
+bucket_name = "basewright-backups"
+```
+
+Use one bucket for each app, for nothing else, and not the one bound as `FILES`: Basewright
+removes old backups from it. Two settings under `[vars]` are optional:
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `BASEWRIGHT_BACKUP_TIME` | Time of day, `HH:MM`, in the app's time zone | `01:00` |
+| `BASEWRIGHT_BACKUP_KEEP` | For how many days a backup is kept, 1 to 365 | `30` |
+
+The first backup starts by itself soon after the app has its first version.
+**Settings → Backups** shows an admin when the last one was made, when the next
+one is due and what went wrong. **Back up now** makes one at once.
+
+A backup shows the app as it was at one moment, while people go on working.
+Each file is stored once, however many backups need it. All backups of the
+newest day are kept, and the last one of each earlier day. If a backup fails,
+Basewright tries again after 1, 5, 15, 30 and then every 60 minutes, and tells the
+admins after the third time.
+
+### Restore
+
+1. In **Settings → Backups**, press **Download** next to the backup. It is an
+   [app file](move-app.md#the-file).
+2. Open a new, empty Basewright, on Cloudflare or on your own server, and
+   [import the file](move-app.md#import) on its start page.
+
+A backup never overwrites the app it came from. Do this once with a real backup
+before you rely on it. Passwords, keys and connections are not in it:
+see [what stays behind](move-app.md#what-stays-behind).
+
+If the app itself no longer opens, deploy a new Worker with another name, an
+empty `FILES` bucket and the same `BACKUPS` bucket. Install a small template
+there, and its Backups page lists the old backups too. Download the one you
+need and import it into another empty app. Do it within the days you keep, or
+set `BASEWRIGHT_BACKUP_KEEP` higher first.
+
+### What it doesn't protect from
+
+The bucket is private and R2 encrypts what it stores, but Basewright adds no
+encryption of its own, and the bucket is in the same Cloudflare account as the
+app. Someone who loses or can open the account loses or can read both. For a
+copy elsewhere, download a backup from time to time and keep it safe.
+
 ## Things to know
 
 - **Plan.** Signing in hashes the password, which takes a few hundred
@@ -257,8 +316,9 @@ runs a request again that was not refused that way.
 - **Region.** A [location hint](#where-the-database-is-created) cannot pin
   the data to Malaysia. If residency is a requirement, use the program with a
   database in a region you choose.
-- **Backups.** Use Cloudflare's point-in-time recovery for Durable Objects.
-  There is no `basewright backup` here. Files in R2 are not covered by it.
+- **Backups.** Bind a [backup bucket](#backups). Cloudflare's own point-in-time
+  recovery goes back 30 days, but only for the database: files in R2 are not
+  covered by it.
 - **Size.** The compiled Worker is about 1.4 MB (under 0.5 MB compressed).
 - **Changing the app.** Develop against the program (`basewright dev`), then
   `basewright propose --url https://<worker address> --key <build key>`; an admin

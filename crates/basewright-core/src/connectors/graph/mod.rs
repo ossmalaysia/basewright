@@ -49,7 +49,7 @@ pub mod send;
 mod wait;
 pub use client::{Client, Page};
 pub use mail::NAME;
-pub use wait::{block_on, Turn};
+pub use wait::{block_on, Taken, Turn};
 
 /// An answer from a server, whatever its status.
 pub struct Answer {

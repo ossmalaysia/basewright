@@ -21,7 +21,7 @@ use basewright_core::connectors::manage::{self, Facts, SignIn, Source, State};
 use basewright_core::connectors::sending::{self, Delivery, Ended, Job, Lookup, Message, SendOutcome, Sender};
 use basewright_core::connectors::service::{self, Host};
 use basewright_core::connectors::{self, Applier, Change, PagePlan, Report};
-use basewright_core::db::Db;
+use basewright_core::db::{Db, OptionalExtension};
 use basewright_core::remote_access::Refusal;
 use basewright_core::{params, unix_millis, App};
 use futures_util::StreamExt;
@@ -48,7 +48,7 @@ const MAIL_MAX: u64 = 12 * 1024 * 1024;
 /// The largest answer read (an attachment comes as base64, a third larger).
 const ANSWER_MAX: usize = 18 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
-const NO_KEY: &str = "This app has no key to protect a mail sign-in with. Add a secret named BASEWRIGHT_SECRETS_KEY (32 characters or more) to the Worker, then try again.";
+pub const NO_KEY: &str = "This app has no key to protect a Microsoft 365 sign-in with. Add a secret named BASEWRIGHT_SECRETS_KEY (32 characters or more) to the Worker, then try again.";
 /// Emails sent (or looked for) by one alarm, and for how long; the rest waits for the next.
 const SENDS: usize = 20;
 const SEND_MS: u64 = 60_000;
@@ -57,16 +57,16 @@ const SEND_MAX: usize = 8 * 1024 * 1024;
 /// How long the queue rests when it could not do what was due.
 const REST_MS: u64 = 30_000;
 
-struct Web;
+pub struct Web;
 
 impl Web {
     async fn send(method: Method, url: &str, headers: &[(&str, &str)], body: Option<String>) -> std::result::Result<Answer, String> {
         // the address may hold a mailbox: it is never part of the words
         let request = Web::request(method, url, headers, body.as_deref()).map_err(|_| "no connection")?;
-        Web::ask(request).await.map(|p| p.answer)
+        Web::ask(request, TIMEOUT).await.map(|p| p.answer)
     }
 
-    fn request(method: Method, url: &str, headers: &[(&str, &str)], body: Option<&str>) -> Result<Request> {
+    pub fn request(method: Method, url: &str, headers: &[(&str, &str)], body: Option<&str>) -> Result<Request> {
         let set = Headers::new();
         for (k, v) in headers {
             set.set(k, v)?;
@@ -76,17 +76,17 @@ impl Web {
         Request::new_with_init(url, &init)
     }
 
-    async fn ask(request: Request) -> std::result::Result<Posted, String> {
+    pub async fn ask(request: Request, timeout: Duration) -> std::result::Result<Posted, String> {
         let stop = AbortController::default();
         let signal = stop.signal();
         let work = std::pin::pin!(async {
             let mut answer = Fetch::Request(request).send_with_signal(&signal).await.map_err(|_| "no connection".to_string())?;
             let header = |name: &str| answer.headers().get(name).ok().flatten();
-            let retry_after = header("Retry-After").and_then(|v| v.trim().parse().ok()).map(Duration::from_secs);
+            let retry_after = header("Retry-After").and_then(|v| retry_after(v.trim()));
             let authenticate = header("WWW-Authenticate");
             Ok(Posted { answer: Answer { status: answer.status_code(), retry_after, body: read(&mut answer).await }, authenticate })
         });
-        match futures_util::future::select(work, std::pin::pin!(Delay::from(TIMEOUT))).await {
+        match futures_util::future::select(work, std::pin::pin!(Delay::from(timeout))).await {
             futures_util::future::Either::Left((answer, _)) => answer,
             futures_util::future::Either::Right(_) => {
                 stop.abort();
@@ -94,6 +94,15 @@ impl Web {
             }
         }
     }
+}
+
+/// Seconds, or a date.
+fn retry_after(text: &str) -> Option<Duration> {
+    if let Ok(seconds) = text.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let at = js_sys::Date::parse(text);
+    at.is_finite().then(|| Duration::from_millis((at as u64).saturating_sub(unix_millis())))
 }
 
 async fn read(answer: &mut Response) -> std::result::Result<Vec<u8>, GErr> {
@@ -128,7 +137,7 @@ impl Http for Web {
         let request = Web::request(Method::Post, url, &[("Authorization", &bearer), ("Content-Type", content_type)], Some(body))
             .map_err(|_| NoAnswer::Refused("the request could not be made".into()))?;
         // a Worker is not told whether a broken request had left
-        Web::ask(request).await.map_err(|_| NoAnswer::Unsure)
+        Web::ask(request, TIMEOUT).await.map_err(|_| NoAnswer::Unsure)
     }
     async fn sleep(&self, time: Duration) {
         Delay::from(time).await
@@ -140,30 +149,47 @@ impl Http for Web {
 /// - `secret`, `signin`, `pending`: the client secret, the sign-in, and one in
 ///   progress, encrypted;
 /// - `state`: the last run and totals.
-struct Private {
-    db: Rc<Db>,
+pub struct Private {
+    pub db: Rc<Db>,
     key: Option<Key>,
     /// Where the sign-in service and Graph are, for tests on this machine only.
     urls: [(&'static str, Option<String>); 2],
 }
 
 impl Private {
+    pub fn open(db: Rc<Db>, setting: impl Fn(&str) -> Option<String>) -> std::result::Result<Private, String> {
+        db.execute_batch(DDL).map_err(|e| e.to_string())?;
+        let key = ["BASEWRIGHT_SECRETS_KEY", "BASEWRIGHT_LINK_KEY"].iter().find_map(|name| setting(name)).and_then(|s| Key::new(&s));
+        let local = |name: &str| setting(name).filter(|url| url.starts_with("http://127.0.0.1:"));
+        let urls = [("login_url", local("BASEWRIGHT_TEST_LOGIN_URL")), ("graph_url", local("BASEWRIGHT_TEST_GRAPH_URL"))];
+        Ok(Private { db, key, urls })
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// As `row`, telling a fault from a row that is not there.
+    pub fn find(&self, ent: &str, kind: &str) -> std::result::Result<Option<String>, ()> {
+        self.db.query_row("SELECT value FROM _connector_private WHERE entity = ?1 AND kind = ?2", params![ent, kind], |r| r.get::<_, String>(0)).optional().map_err(|_| ())
+    }
+
     fn row(&self, ent: &str, kind: &str) -> Option<String> {
         self.db.query_row("SELECT value FROM _connector_private WHERE entity = ?1 AND kind = ?2", params![ent, kind], |r| r.get::<_, String>(0)).ok()
     }
 
-    fn save(&self, ent: &str, kind: &str, value: &str) -> std::result::Result<(), String> {
+    pub fn save(&self, ent: &str, kind: &str, value: &str) -> std::result::Result<(), String> {
         self.db
             .execute("INSERT INTO _connector_private (entity, kind, value) VALUES (?1, ?2, ?3) ON CONFLICT (entity, kind) DO UPDATE SET value = ?3", params![ent, kind, value])
             .map(|_| ())
             .map_err(|_| "cannot save the connector's private data".into())
     }
 
-    fn forget(&self, ent: &str, kind: &str) -> std::result::Result<(), String> {
+    pub fn forget(&self, ent: &str, kind: &str) -> std::result::Result<(), String> {
         self.db.execute("DELETE FROM _connector_private WHERE entity = ?1 AND kind = ?2", params![ent, kind]).map(|_| ()).map_err(|_| "cannot change the connector's private data".into())
     }
 
-    fn save_sealed(&self, ent: &str, kind: &str, text: &str) -> std::result::Result<(), String> {
+    pub fn save_sealed(&self, ent: &str, kind: &str, text: &str) -> std::result::Result<(), String> {
         let sealed = self.key.as_ref().ok_or(NO_KEY)?.seal(&format!("{}/{}", ent, kind), text).ok_or("cannot protect the connector's secret")?;
         self.save(ent, kind, &sealed)
     }
@@ -173,7 +199,7 @@ impl Private {
         self.key.as_ref()?.open(&format!("{}/{}", ent, kind), &self.row(ent, kind)?)
     }
 
-    fn sealed_json(&self, ent: &str, kind: &str) -> Option<Value> {
+    pub fn sealed_json(&self, ent: &str, kind: &str) -> Option<Value> {
         serde_json::from_str(&self.sealed(ent, kind)?).ok()
     }
 
@@ -186,7 +212,7 @@ impl Private {
         Some(raw)
     }
 
-    fn at_test_urls(&self, raw: &mut Value) {
+    pub fn at_test_urls(&self, raw: &mut Value) {
         for (k, url) in &self.urls {
             if let Some(url) = url {
                 raw[*k] = json!(url);
@@ -223,18 +249,21 @@ impl Private {
     }
 }
 
-impl Store for Private {
+/// The private rows, as the mail client asks for them.
+struct Kept(Rc<Private>);
+
+impl Store for Kept {
     fn raw(&self, entity: &str) -> std::result::Result<Value, String> {
-        self.settings(entity).ok_or_else(|| format!("{} is not set up yet", entity))
+        self.0.settings(entity).ok_or_else(|| format!("{} is not set up yet", entity))
     }
     fn signed_in(&self, entity: &str) -> std::result::Result<Option<Value>, String> {
-        Ok(self.token(entity))
+        Ok(self.0.token(entity))
     }
     fn store_sign_in(&self, entity: &str, v: &Value) -> std::result::Result<(), String> {
-        self.save_sealed(entity, "signin", &v.to_string())
+        self.0.save_sealed(entity, "signin", &v.to_string())
     }
     fn remove_sign_in(&self, entity: &str) -> std::result::Result<(), String> {
-        self.forget(entity, "signin")
+        self.0.forget(entity, "signin")
     }
 }
 
@@ -291,7 +320,7 @@ type Told = std::result::Result<Value, Refusal>;
 
 /// The connector service of one workspace.
 pub struct Mail {
-    client: Client<Web, Private>,
+    client: Client<Web, Kept>,
     running: RefCell<Option<String>>,
     /// Runs with pages still to read: when each began, its pages and counts so
     /// far. Only for the numbers shown: losing it loses no mail.
@@ -307,12 +336,8 @@ pub struct Mail {
 
 impl Mail {
     /// `file_max`: the largest attachment kept, in bytes; 0 when there is nowhere to keep one.
-    pub fn open(db: Rc<Db>, file_max: u64, setting: impl Fn(&str) -> Option<String>) -> std::result::Result<Mail, String> {
-        db.execute_batch(DDL).map_err(|e| e.to_string())?;
-        let key = ["BASEWRIGHT_SECRETS_KEY", "BASEWRIGHT_LINK_KEY"].iter().find_map(|name| setting(name)).and_then(|s| Key::new(&s));
-        let local = |name: &str| setting(name).filter(|url| url.starts_with("http://127.0.0.1:"));
-        let urls = [("login_url", local("BASEWRIGHT_TEST_LOGIN_URL")), ("graph_url", local("BASEWRIGHT_TEST_GRAPH_URL"))];
-        let mut client = Client::new(Web, Private { db, key, urls });
+    pub fn open(private: Rc<Private>, file_max: u64, setting: impl Fn(&str) -> Option<String>) -> std::result::Result<Mail, String> {
+        let mut client = Client::new(Web, Kept(private));
         client.page = PAGE;
         client.attachment_max = client.attachment_max.min(file_max);
         client.mail_max = MAIL_MAX;
@@ -332,7 +357,13 @@ impl Mail {
     }
 
     fn private(&self) -> &Private {
-        &self.client.store
+        &self.client.store.0
+    }
+
+    /// Is this the app in use, whose events may reach people? Not one whose
+    /// emails all go to a test address.
+    pub fn in_use(&self) -> bool {
+        self.delivery.production && self.delivery.redirect.as_ref().is_none_or(|to| to.trim().is_empty())
     }
 
     pub fn take_wake(&self) -> bool {

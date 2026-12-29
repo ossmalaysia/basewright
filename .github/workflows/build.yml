@@ -221,6 +221,26 @@ jobs:
             kill %%
             wait %% 2>/dev/null || true
           done
+      - name: Pushing records to a calendar, in the same runtime, against a stand-in for Microsoft
+        working-directory: crates/basewright-worker
+        env:
+          CI: "1"
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          # each on a fresh workspace, from the bundle built above. "off": a copy that
+          # sends its email to a test address, so no calendar may be written to
+          for CALENDAR_PUSH in on off; do
+            export CALENDAR_PUSH
+            STATE="$RUNNER_TEMP/state-calendar-$CALENDAR_PUSH"; LOG="$RUNNER_TEMP/wrangler-calendar-$CALENDAR_PUSH.log"
+            KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+            { sed '/^\[build\]/,/^$/d' wrangler.toml; printf '\n[vars]\nBASEWRIGHT_SETUP_CODE = "CALENDAR-TEST"\nBASEWRIGHT_SECRETS_KEY = "%s"\nBASEWRIGHT_TEST_LOGIN_URL = "http://127.0.0.1:8798"\nBASEWRIGHT_TEST_GRAPH_URL = "http://127.0.0.1:8798"\nBASEWRIGHT_PRODUCTION = "1"\n' "$KEY"; } > wrangler.calendar.toml
+            [ "$CALENDAR_PUSH" = on ] || echo 'BASEWRIGHT_SEND_REDIRECT = "test@example.com"' >> wrangler.calendar.toml
+            "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler" dev -c wrangler.calendar.toml --port 8797 --inspector-port 9797 --ip 127.0.0.1 --persist-to "$STATE" > "$LOG" 2>&1 &
+            for _ in $(seq 1 60); do curl -fsS -m 2 http://127.0.0.1:8797/healthz >/dev/null 2>&1 && break; sleep 1; done
+            python3 ../../scripts/worker-calendar-smoke.py http://127.0.0.1:8797 CALENDAR-TEST 8798 "$STATE" || { tail -50 "$LOG"; exit 1; }
+            kill %%
+            wait %% 2>/dev/null || true
+          done
       - name: Templates that save several records in one step, in the same runtime
         working-directory: crates/basewright-worker
         env:
@@ -257,6 +277,36 @@ jobs:
           [ -n "$CODE" ] || { cat "$LOG"; exit 1; }
           python3 ../../scripts/app-file-smoke.py "$URL" "$CODE"
           kill %%
+      # The app of the step above backs itself up while records change; the backup is restored in a second, empty Worker.
+      # Two pieces seeded in the bucket are older than the backups to keep, so they have to go.
+      - name: Backing up and restoring in Cloudflare's runtime
+        working-directory: crates/basewright-worker
+        env:
+          CI: "1"
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -eo pipefail
+          W="$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler"; S="$RUNNER_TEMP/state-backup"
+          OLD="manifests/2020-01-01T000000Z-aaaaaa.json backups/2020-01-01T000000Z-aaaaaa/contract.yaml backups/2020-01-02T000000Z-bbbbbb/contract.yaml"
+          { sed '/^\[build\]/,/^$/d' wrangler.toml; printf '\n[[r2_buckets]]\nbinding = "FILES"\nbucket_name = "files-ci"\n[[r2_buckets]]\nbinding = "BACKUPS"\nbucket_name = "backups-ci"\n[vars]\nBASEWRIGHT_MAX_UPLOAD_MB = "1"\nBASEWRIGHT_BACKUP_KEEP = "1"\n'; } > wrangler.backups.toml
+          for KEY in $OLD; do echo old | "$W" r2 object put "backups-ci/$KEY" --pipe --local -c wrangler.backups.toml --persist-to "$S-1" > /dev/null; done
+          for N in 1 2; do
+            "$W" dev -c wrangler.backups.toml --port 880$N --inspector-port 980$N --ip 127.0.0.1 --persist-to "$S-$N" > "$S-$N.log" 2>&1 &
+          done
+          for N in 1 2; do
+            for _ in $(seq 1 60); do curl -fsS -m 2 "http://127.0.0.1:880$N/healthz" >/dev/null 2>&1 && break; sleep 1; done
+          done
+          code() { grep -ao 'Setup code: [A-Z0-9-]*' "$S-$1.log" | head -1 | awk '{print $3}'; }
+          python3 ../../scripts/app-file-smoke.py http://127.0.0.1:8801 "$(code 1)"
+          python3 ../../scripts/backup-smoke.py http://127.0.0.1:8801 "$RUNNER_TEMP/backup.basewright"
+          python3 ../../scripts/app-file-smoke.py http://127.0.0.1:8802 "$(code 2)" "$RUNNER_TEMP/backup.basewright"
+          python3 ../../scripts/backup-smoke.py compare http://127.0.0.1:8802 "$RUNNER_TEMP/backup.basewright"
+          kill %1 %2; sleep 1
+          for KEY in $OLD; do
+            if "$W" r2 object get "backups-ci/$KEY" --pipe --local -c wrangler.backups.toml --persist-to "$S-1" > "$S-got" 2>&1; then echo "$KEY is still there"; exit 1; fi
+            grep -qi "not exist" "$S-got" || { cat "$S-got"; exit 1; }
+          done
+          rm wrangler.backups.toml
       - name: Package for deployment without Rust
         working-directory: crates/basewright-worker
         run: |

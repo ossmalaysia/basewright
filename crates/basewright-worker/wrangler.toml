@@ -30,7 +30,12 @@ new_sqlite_classes = ["Workspace"]
 # binding = "FILES"
 # bucket_name = "keelson-files"
 
-# To send email to customers. Without it no email leaves; BASEWRIGHT_SEND_REDIRECT
+# Daily backups with the files, to a bucket of their own (docs/deploy-cloudflare-worker.md#backups).
+# [[r2_buckets]]
+# binding = "BACKUPS"
+# bucket_name = "keelson-backups"
+
+# To send email to customers and write to calendars. Without it neither happens; BASEWRIGHT_SEND_REDIRECT
 # sends every one to your own address instead. Set one of them under [vars].
 # BASEWRIGHT_PRODUCTION = "1"
 

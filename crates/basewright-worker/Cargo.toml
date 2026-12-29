@@ -17,4 +17,7 @@ aes-gcm = { version = "0.10", default-features = false, features = ["aes", "allo
 sha2 = "0.11"
 getrandom = "0.2"
 # Reads a mail server's answer piece by piece, so one too large is refused before it fills the memory.
-futures-util = { version = "0.3", default-features = false }
+# A backup's download goes out in pieces too.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# A download that says how large it is.
+worker-sys = "0.9.0"

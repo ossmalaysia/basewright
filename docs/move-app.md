@@ -16,7 +16,8 @@ The app keeps running, and the file shows it as it was at one moment. The
 server needs free disk space for the whole file while it makes it.
 The file holds all records and attachments, unencrypted. Keep it as safe as the app itself.
 
-An app on Cloudflare can't be exported yet.
+An app on Cloudflare has no export button. If it has a [backup bucket](deploy-cloudflare-worker.md#backups),
+press **Back up now** under **Settings → Backups** and download the result: it is the same kind of file.
 
 ## Import
 
@@ -45,7 +46,7 @@ Try it with a copy first. The export changes nothing in the old app.
 ## What stays behind
 
 - **Passwords, sign-ins and API keys.** On your own server an admin gives each person a new password under **Settings**. Where people come in through a [trusted site](sign-in-links.md), the first visit with the right name gets the account.
-- **The connection of email, calendars, backups and other services.** Connect them again.
+- **The connection of email, calendars, backups and other services.** Connect them again. For calendars, [choose the same calendar](calendars.md#moving-an-app), so the app goes on with the events it made.
 - **Emails still waiting to be sent.** The imported app marks them as failed and never sends them by itself, because the old app may still do so. Check there before you send one again. On Cloudflare no email leaves at all until you [switch sending on](deploy-cloudflare-worker.md#sending-email).
 - **Automations and digital employees arrive switched off.** Turn them on when the old app no longer runs, or both will act. An automation that is turned on may run for what came due since the import.
 - **Channels for outside chat agents** and their secrets. Create the channel again in **Settings** and give the agent the new secret and address.
@@ -55,7 +56,7 @@ Try it with a copy first. The export changes nothing in the old app.
 ## Limits
 
 - The app must be empty, and [limits](limits.md) on records and files hold.
-- One attachment can be at most 20 MB. On Cloudflare, one record can be at most 2 MB.
+- One attachment can be at most 25 MB. On Cloudflare, one record can be at most 2 MB.
 - Importing into PostgreSQL isn't possible yet. Exporting from it is.
 - Only a signed-in admin can export or import, not an API key.
 

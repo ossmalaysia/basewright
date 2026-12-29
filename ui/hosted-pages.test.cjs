@@ -38,6 +38,7 @@ test('the menu leaves out what a server without background jobs cannot do',()=>{
  const there=app(hosted);
  assert.deepEqual(there.menu(),[]);
  for(const name of ['Changes','Contract','Assets','Connect','Audit','Settings','Sign out'])assert.ok(there.names.includes(name),name);
+ assert.deepEqual(app({...hosted,hosted_backups:true}).menu(),['Backups'],'a host with a bucket for them keeps backups');
  assert.deepEqual(app(hosted,'use').menu(),[]);
  assert.deepEqual(app({},'use').menu(),['Remote']);
 });

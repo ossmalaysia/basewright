@@ -1,8 +1,8 @@
 //! The whole app in one file (docs/move-app.md): `basewright export --app`,
 //! and the download behind Settings. The core decides what goes in
 //! (`app_file::export`); this writes it as a tar.
-use crate::backup::{private_file, tar_header, Scratch};
-use basewright_core::app_file;
+use crate::backup::{private_file, Scratch};
+use basewright_core::app_file::{self, tar_header};
 use serde_json::{json, Value};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
