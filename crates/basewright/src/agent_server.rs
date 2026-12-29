@@ -945,7 +945,7 @@ pub(crate) fn parse_claude(stdout: &str) -> Result<Value, String> {
 /// `codex exec --json` prints one event a line.
 pub(crate) fn parse_codex(stdout: &str) -> Result<Value, String> {
     let (mut said, mut session, mut tin, mut tout, mut failed, mut seen) = (String::new(), Value::Null, 0i64, 0i64, None::<String>, false);
-    let mut model = None;
+    let (mut model, mut error) = (None, None::<String>);
     for v in stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()) {
         seen = true;
         if matches!(v["type"].as_str(), Some("thread.started" | "turn.started" | "turn.completed")) {
@@ -960,13 +960,15 @@ pub(crate) fn parse_codex(stdout: &str) -> Result<Value, String> {
             Some("turn.completed") => {
                 tin += v["usage"]["input_tokens"].as_i64().unwrap_or(0);
                 tout += v["usage"]["output_tokens"].as_i64().unwrap_or(0);
+                // an `error` line before this was one Codex got over, such as a lost connection
+                error = None;
             }
             Some("turn.failed") => failed = Some(v["error"]["message"].as_str().unwrap_or("the turn failed").to_string()),
-            Some("error") => failed = Some(v["message"].as_str().unwrap_or("an error").to_string()),
+            Some("error") => error = Some(v["message"].as_str().unwrap_or("an error").to_string()),
             _ => {}
         }
     }
-    if let Some(e) = failed {
+    if let Some(e) = failed.or(error) {
         return Err(format!("Codex could not do the task: {}", clip(&e, 400)));
     }
     if !seen {

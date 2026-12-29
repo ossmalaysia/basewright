@@ -157,3 +157,72 @@ fn backup_archive_rejects_paths_links_duplicates_and_bad_hashes() {
     }
     assert!(!tmp.0.join("outside").exists());
 }
+
+#[test]
+fn backup_leftovers_of_a_stopped_run_are_deleted_and_running_ones_kept() {
+    use std::time::{Duration, SystemTime};
+    let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
+    let running = Scratch::new(&tmp.0).unwrap();
+    let left = |name: &str, lock: bool| {
+        let dir = tmp.0.join(format!(".basewright-backup-{}", name.repeat(32)));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("keelson.db"), b"customers").unwrap();
+        if lock { fs::write(dir.join(".in-use"), b"").unwrap(); }
+        dir
+    };
+    let (stopped, old, unknown) = (left("a", true), left("b", false), left("c", false));
+    #[cfg(unix)]
+    fs::File::open(&old).unwrap().set_modified(SystemTime::now() - Duration::from_secs(25 * 3600)).unwrap();
+    let other = tmp.0.join(".basewright-backup-notes"); fs::create_dir(&other).unwrap();
+    // in a shared folder everything young stays
+    clear_leftovers(&tmp.0, Duration::from_secs(24 * 3600));
+    assert!(stopped.exists() && running.0.exists() && unknown.exists());
+    clear_leftovers(&tmp.0, Duration::ZERO);
+    assert!(!stopped.exists());
+    #[cfg(unix)] assert!(!old.exists());
+    assert!(running.0.exists() && other.exists());
+    assert!(unknown.exists(), "a release that does not lock may be using it");
+    let path = running.0.clone(); drop(running); assert!(!path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_leftovers_are_not_followed_through_a_link() {
+    let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
+    let real = tmp.0.join("real"); fs::create_dir(&real).unwrap();
+    fs::write(real.join(".in-use"), b"").unwrap();
+    std::os::unix::fs::symlink(&real, tmp.0.join(format!(".basewright-backup-{}", "d".repeat(32)))).unwrap();
+    clear_leftovers(&tmp.0, std::time::Duration::ZERO);
+    assert!(real.join(".in-use").exists());
+}
+
+#[test]
+fn backup_sizes_of_8_gib_and_more_fit_the_archive() {
+    const LIMIT: u64 = 8 * 1024 * 1024 * 1024;
+    for size in [0, 1, LIMIT - 1, LIMIT, LIMIT + 1, 1 << 40, u64::MAX] {
+        assert_eq!(member_size(&tar_header(ARCHIVE_DB, size).unwrap()[124..136]).unwrap(), size);
+    }
+    // below the limit nothing changed, so older releases still read it
+    assert_eq!(&tar_header(ARCHIVE_DB, LIMIT - 1).unwrap()[124..136], b"77777777777\0");
+    assert_eq!(tar_header(ARCHIVE_DB, LIMIT).unwrap()[124..136], [0x80, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0]);
+    for bad in [[0xff; 12], [0x80, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]] { assert!(member_size(&bad).is_err()); }
+}
+
+#[test]
+fn backup_unpack_reads_a_binary_size() {
+    use std::io::{Read, Write};
+    let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
+    let src = tmp.0.join("src"); fs::create_dir(&src).unwrap();
+    fs::write(src.join(ARCHIVE_DB), b"database").unwrap();
+    let mut gz = Vec::new(); archive(&src, &mut gz, "test", "now", 0).unwrap();
+    let mut tar = Vec::new(); flate2::read::GzDecoder::new(Cursor::new(gz)).read_to_end(&mut tar).unwrap();
+    tar[124..136].copy_from_slice(&[0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8]);
+    tar[148..156].fill(b' ');
+    let sum: u64 = tar[..512].iter().map(|b| *b as u64).sum();
+    tar[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(&tar).unwrap();
+    let dest = tmp.0.join("dest"); fs::create_dir(&dest).unwrap();
+    unpack(Cursor::new(gzip.finish().unwrap()), &dest).unwrap();
+    assert_eq!(fs::read(dest.join(ARCHIVE_DB)).unwrap(), b"database");
+}

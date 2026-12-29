@@ -213,7 +213,10 @@ pub fn anthropic_body(request: &Value) -> Value {
                         c
                     }
                 };
-                messages.push(json!({"role": "assistant", "content": content}));
+                // an answer that held nothing but the model's notes, which are gone
+                if !content.is_empty() {
+                    messages.push(json!({"role": "assistant", "content": content}));
+                }
             }
             Some("tool") => {
                 let block = json!({"type": "tool_result", "tool_use_id": m["id"], "content": m["text"].as_str().unwrap_or(""), "is_error": m["error"] == true});

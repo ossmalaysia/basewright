@@ -49,6 +49,7 @@ struct Mailbox {
     searched: Vec<(String, String)>,
     personal: Option<(&'static str, &'static str)>,
     employee_send_from: Vec<String>,
+    during: Option<Box<dyn FnOnce()>>,
 }
 
 thread_local! {
@@ -76,14 +77,15 @@ impl sending::Sender for TestMail {
             .map(|(_, id)| id.to_string())))
     }
     fn send(&self, _: &str, _: &Map<String, Value>, message: &Message) -> SendOutcome {
+        if let Some(during) = MAIL.with_borrow_mut(|m| m.during.take()) { during(); }
         MAIL.with_borrow_mut(|m| {
             m.messages.push(message.clone());
             m.sends.pop_front().unwrap()
         })
     }
     fn lookup(&self, _: &str, _: &Map<String, Value>, mailbox: &str, tag: &str, since: &str) -> Lookup {
-        assert_eq!(mailbox, FROM);
         MAIL.with_borrow_mut(|m| {
+            assert!(mailbox == FROM || m.employee_send_from.iter().any(|a| a == mailbox));
             m.searched.push((tag.into(), since.into()));
             m.lookups.pop_front().unwrap()
         })
@@ -107,6 +109,15 @@ pub(crate) fn reset_employee_sends() {
 
 pub(crate) fn employee_outcome(outcome: SendOutcome) {
     MAIL.with_borrow_mut(|m| m.sends.push_back(outcome));
+}
+
+/// Runs while the next email is on its way to the provider.
+pub(crate) fn during_send(f: impl FnOnce() + 'static) {
+    MAIL.with_borrow_mut(|m| m.during = Some(Box::new(f)));
+}
+
+pub(crate) fn lookup_finds(sent_at: &str) {
+    MAIL.with_borrow_mut(|m| m.lookups.push_back(Lookup::Found { sent_at: sent_at.into(), message_id: "<found@example.test>".into() }));
 }
 
 pub(crate) fn employee_messages() -> Vec<Message> {

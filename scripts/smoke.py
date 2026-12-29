@@ -1704,8 +1704,8 @@ def in_a_window(port, *before):
         if select.select([window], [], [], 0)[0]:
             try:
                 said += os.read(window, 65536)
-            except OSError:  # it has ended
-                return False
+            except OSError:  # nothing holds the window any more: it has ended, or nohup let go of it
+                pass
         nohup = os.path.join(folder, "nohup.out")  # nohup writes there instead
         if os.path.exists(nohup):
             with open(nohup, "rb") as f:
