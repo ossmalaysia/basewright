@@ -313,6 +313,91 @@ impl Fixture {
     }
 }
 
+/// The app was moved: its events are here, the account they were made with is not.
+#[test]
+fn a_moved_app_goes_on_with_its_events_once_the_same_calendar_is_chosen() {
+    let mut f = Fixture::new(true);
+    f.populate("CONFIRMED", OLD);
+    f.configure(true);
+    f.tick();
+    f.calls(&["find", "create"]);
+    let made = f.row("s").provider_id.clone();
+    f.settings(Settings::default());
+    f.booking("CONFIRMED", "Moved");
+    f.tick();
+    f.calls(&[]);
+
+    // the same person signs in on the new app
+    let mut settings = Settings::default();
+    settings.accounts.insert("fresh".into(), Account { id: "fresh".into(), provider: "fake".into(), user_id: Some("user".into()),
+        address: Some(OWN.into()), signed_in: true, sign_in: Some("second".into()) });
+    f.settings(settings);
+    {
+        let mut state = f.fake().state.lock().unwrap();
+        state.events = std::mem::take(&mut state.events).into_iter().map(|((_, c, id), e)| (("fresh".to_string(), c, id), e)).collect();
+    }
+    let owner = actor(Scope::Owner, Via::Screen, false);
+    f.path(&owner, "PUT", "/training", json!({"account":"fresh","calendar_id":"new"})).unwrap();
+    assert_eq!(f.row("s").account, ACCOUNT, "events on another calendar are not this one's");
+    let set = f.path(&owner, "PUT", "/training", json!({"account":"fresh","calendar_id":"original"})).unwrap();
+    assert_eq!(set["enabled"], false);
+    assert_eq!(f.row("s").account, "fresh");
+    f.fake().calls();
+    f.tick();
+    f.calls(&[]);
+    f.path(&owner, "PUT", "/training", json!({"account":"fresh","calendar_id":"original","enabled":true})).unwrap();
+    f.tick();
+    f.calls(&["get", "update"]);
+    assert_eq!((f.row("s").provider_id.clone(), f.count()), (made, 1));
+    f.booking("CANCELLED", "Moved");
+    f.tick();
+    f.calls(&["get", "delete"]);
+}
+
+#[test]
+fn settings_kept_by_the_host_are_claimed_once_and_published_whole() {
+    #[derive(Default)]
+    struct Memory(Mutex<Option<String>>);
+    impl Place for Arc<Memory> {
+        fn read(&self) -> Result<Option<String>, ()> { Ok(self.0.lock().unwrap().clone()) }
+        fn write(&self, text: &str) -> Result<(), ()> { *self.0.lock().unwrap() = Some(text.into()); Ok(()) }
+    }
+    let memory = Arc::new(Memory::default());
+    let store = SettingsStore::hosted(Box::new(memory.clone()), true);
+    assert!(!store.enabled().unwrap());
+    let claim = store.claim().unwrap().unwrap();
+    assert!(store.claim().unwrap().is_none());
+    assert_eq!(store.claim_request().err().unwrap().1, "busy");
+    store.edit(|s| {
+        s.calendars.insert(NAME.into(), Calendar { account: ACCOUNT.into(), calendar_id: "original".into(), calendar_name: None, enabled: true });
+        Ok(())
+    }).unwrap();
+    drop(claim);
+    assert!(store.claim().unwrap().is_some());
+    assert!(store.enabled().unwrap());
+    assert!(!SettingsStore::hosted(Box::new(memory.clone()), false).enabled().unwrap());
+    *memory.0.lock().unwrap() = Some("broken".into());
+    assert_eq!(store.load().unwrap_err().1, "calendar_settings");
+}
+
+#[test]
+fn a_host_with_a_timer_knows_when_to_look_again() {
+    let f = Fixture::new(true);
+    f.populate("CONFIRMED", OLD);
+    f.configure(true);
+    assert_eq!(next_due(&f.app.db, f.now()), None);
+    f.fake().fault("create", Fault::LostReply);
+    f.tick();
+    assert_eq!(next_due(&f.app.db, f.now()), Some(NOW + 30_000), "a write without an answer");
+    f.advance(MIN);
+    f.tick();
+    assert_eq!(next_due(&f.app.db, f.now()), None);
+    f.fake().fault("get", Fault::Failure { wait: Some(600), retry: true });
+    f.booking("CONFIRMED", "Changed");
+    f.tick();
+    assert_eq!(next_due(&f.app.db, f.now()), Some(f.now() + 10 * MIN));
+}
+
 #[test]
 fn blocks_off_non_production_unset_and_disconnected_without_changing_rows() {
     let mut f = Fixture::new(true);
@@ -760,7 +845,7 @@ fn retries_follow_schedule_and_retry_after_and_reset_on_a_changed_desired_event(
     f.fake().fault("create", Fault::Failure { wait: None, retry: false });
     f.tick();
     f.calls(&["find","create"]);
-    assert_eq!(f.row("s").next_try, Some(i64::MAX));
+    assert_eq!(f.row("s").next_try, Some(worker::NEVER));
     f.booking("CONFIRMED", "Changed");
     f.fake().fault("create", Fault::Failure { wait: Some(180), retry: true });
     f.tick();

@@ -736,7 +736,7 @@ TrainingSession:
 - Invalid values put the affected record in `error` with a message.
   The rest of the worker continues.
 
-The native SQLite server compares records on its background tick. A
+The native SQLite server and the Cloudflare Worker compare records in the background. A
 destination starts off and needs a signed-in account and production mode.
 Switching off stops further provider calls for that name. The worker limits
 provider calls per tick and resumes where it left off. It rechecks the live

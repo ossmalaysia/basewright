@@ -208,6 +208,10 @@ pub trait Backend {
     fn sends(&self) -> bool {
         self.background()
     }
+    /// Does this host push records to calendars?
+    fn calendars(&self) -> bool {
+        self.background()
+    }
     /// A consistent copy of the whole database, where the backend can make one.
     fn backup_to(&self, _dest: &str) -> Result<(), DbErr> {
         fail("this database is backed up by its provider, not by `basewright backup`")
@@ -371,6 +375,11 @@ impl Db {
     /// Can this host send email? The queue needs transactions.
     pub fn sends(&self) -> bool {
         self.transactional() && self.backend.sends()
+    }
+
+    /// Can this host push records to calendars?
+    pub fn calendars(&self) -> bool {
+        self.transactional() && self.backend.calendars()
     }
 
     pub fn backup_to(&self, dest: &str) -> Result<(), DbErr> {
