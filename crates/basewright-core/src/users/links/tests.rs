@@ -1182,3 +1182,25 @@ fn only_an_admin_session_can_read_the_report() {
         assert_eq!(out.status, code);
     }
 }
+
+#[test]
+fn an_imported_account_goes_to_the_first_link_with_its_name() {
+    let mut s = fresh();
+    assert_eq!(open(&mut s, "owner", "owner"), 303);
+    for (name, hash, subject) in [("moved", "moved", None), ("local", "abc", None), ("other", "moved", Some("someone")), ("out", "moved", None)] {
+        s.app.db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at, roles, link_subject) VALUES (?1, 'use', '', ?2, 1, 'then', '[\"clerk\"]', ?3)",
+            params![name, hash, subject]).unwrap();
+    }
+    s.app.db.execute("INSERT INTO _suspended_users (name) VALUES ('out')", []).unwrap();
+    assert_eq!(open(&mut s, "moved", "use"), 303);
+    let kept = s.app.db.query_row("SELECT link_subject, hash, roles, created_at FROM _users WHERE name = 'moved'", [], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+    }).unwrap();
+    assert_eq!(kept, (subject(&claims("moved", "use")), "!".into(), "[\"clerk\"]".into(), "then".into()));
+    assert_eq!(open(&mut s, "moved", "use"), 303, "and again");
+    // a local account and somebody else's stay theirs, and a suspended person stays out
+    for name in ["local", "other", "out"] {
+        assert_ne!(open(&mut s, name, "use"), 303, "{name}");
+    }
+    assert_eq!(s.app.db.query_row("SELECT COUNT(*) FROM _users WHERE link_subject IN (?1, ?2)", params![subject(&claims("local", "use")), subject(&claims("other", "use"))], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}

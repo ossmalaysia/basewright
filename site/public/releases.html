@@ -93,6 +93,15 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
       <h2>Next release <span class="tag">Not released yet</span></h2>
       <p class="summary">Merged and tested; included in the next release.</p>
       <ul>
+        <li><b>Cards in an AI chat fit without scrolling inside.</b> A list shows 5 rows on a phone and 8 on a wider screen, with <b>Previous page</b> and <b>Next page</b>. Before, the rest of the list scrolled in a small box that a finger could hardly move. Long texts fold up with <b>Show all</b>, and the filter says how many records it searched. Approvals still show every value in full.</li>
+      </ul>
+    </section>
+
+    <section class="release" id="v0.0.32">
+      <h2><a href="#v0.0.32">0.0.32</a> <span class="meta">29 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">A whole app can move to another Basewright in one file, AI staff can read from several mailboxes, and pages that couldn't load offline come back by themselves.</p>
+      <ul>
+        <li><b>A whole app can move to another Basewright in one file.</b> An admin presses <b>Export this app</b> in Settings (or runs <code>basewright export --app</code>), and imports the file on the start page of a new, empty app, also on Cloudflare. Records, files, history, people and roles come over. An import that breaks off carries on where it stopped. Passwords and keys stay behind, and automations and AI staff arrive switched off. See the <a href="https://github.com/ossmalaysia/basewright/blob/main/docs/move-app.md">guide</a>.</li>
         <li><b>An AI staff member can read from several mailboxes.</b> <b>Reads from</b> is now a list you tick. With nothing ticked, its roles decide which mail it sees, as before. A message that reached several of its mailboxes starts its &quot;when email arrives&quot; job once. Access rules can use <code>user.mailboxes</code>; <code>user.mailbox</code> is still the first one.</li>
         <li><b>Sends as</b> is on the AI staff member's Edit form too, next to a button that opens its email settings. The form is sorted into groups, and on phones Cancel and Save stay at the bottom of the screen.</li>
         <li><b>A page that couldn't load can be tried again.</b> After &quot;You're offline&quot; or a fault of the server, pages, lists and records show <b>Try again</b>. When the connection comes back they load by themselves, and so do the choices in a form; before, they kept the message until someone reloaded the app.</li>
@@ -100,12 +109,13 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li><b>On Cloudflare, the menu shows only what works there.</b> <b>Remote access</b> said that only this computer can reach the app, although it was online. <b>Remote access</b>, <b>Backups</b>, <b>Performance</b> and <b>Digital employees</b> need a server of your own, so the menu, search and Settings leave them out. <b>Connectors</b> and <b>Calendars</b> stay when the app uses them.</li>
         <li>In Malay and Chinese, an app made from a template shows the names its owner gave it. An app renamed from &quot;CRM&quot; to &quot;Kedai Ali&quot;, or a field with a new label, used to show the template's translated name instead.</li>
         <li>A wrong address in an app, such as <code>/login</code>, shows &quot;This page doesn't exist&quot; with a button that opens the app. Before, it showed a line of code.</li>
-        <li><b>Cards in an AI chat fit without scrolling inside.</b> A list shows 5 rows on a phone and 8 on a wider screen, with <b>Previous page</b> and <b>Next page</b>. Before, the rest of the list scrolled in a small box that a finger could hardly move. Long texts fold up with <b>Show all</b>, and the filter says how many records it searched. Approvals still show every value in full.</li>
+        <li><b>One Approve button, not two.</b> When an app has two moves with the same name and a rule that picks between them, such as <b>Approve</b> and <b>Approve</b> with a second approver, the record page shows only the one that applies.</li>
       </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.32">Downloads and checksums</a></p>
     </section>
 
     <section class="release" id="v0.0.31">
-      <h2><a href="#v0.0.31">0.0.31</a> <span class="meta">28 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.31">0.0.31</a> <span class="meta">28 Dec 2026</span></h2>
       <p class="summary">The Warehouse template keeps closed bins closed and doesn't count expired stock when it is time to reorder.</p>
       <ul>
         <li><b>The Warehouse template no longer lets staff pick from a bin with Pickable off.</b> Until now the switch changed nothing. Stock in such a bin stays on hand but doesn't count as available, and it no longer holds up the pick rule for other bins. A bin with open picks can be closed once they are confirmed or cancelled.</li>

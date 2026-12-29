@@ -697,3 +697,46 @@ fn decision_rule_follows_a_copied_note() {
         assert_eq!(code, 200, "{result}");
     }
 }
+
+#[test]
+fn a_record_says_which_moves_its_guards_rule_out() {
+    let mut t = workspace(r#"
+basewright: 1
+app: { name: moves, title: Moves }
+roles:
+  staff: { title: Staff }
+  manager: { title: Manager }
+entities:
+  Quote:
+    fields:
+      title: { type: text }
+      second: { type: text }
+      limit: { type: number, read: [staff] }
+      reason: { type: text }
+      done: { type: text }
+      status: { type: enum, values: [Pending, Approved, Second, Draft, Hidden, Filled, Staff], default: Pending }
+    access:
+      - { roles: [manager], allow: [read, update], where: "title != 'secret'" }
+    lifecycle:
+      field: status
+      initial: Pending
+      transitions:
+        - { name: approve, title: Approve, from: [Pending], to: Approved, guard: "user.via == 'api' && second == ''" }
+        - { name: approve_first, title: Approve, from: [Pending], to: Second, guard: "user.via == 'api' && second != ''" }
+        - { name: send_back, from: [Pending], to: Draft, inputs: [reason], guard: "trim(reason) != ''" }
+        - { name: check_limit, from: [Pending], to: Hidden, guard: "limit > 10" }
+        - { name: fill, from: [Pending], to: Filled, set: { done: title }, guard: "done != null" }
+        - { name: staff_only, from: [Pending], to: Staff, roles: [staff], guard: "second != second" }
+"#);
+    let manager = t.manager.clone();
+    let mut ask = |body: Value| {
+        let id = add(&mut t, "Quote", body);
+        t.json(&manager, "GET", &format!("/api/v1/records/Quote/{id}/moves"), Value::Null)
+    };
+    let (code, r) = ask(json!({"title": "one", "limit": 1}));
+    assert_eq!(code, 200, "{r}");
+    // open: Draft waits for its input, Hidden reads an unreadable field, Filled reads what the move sets
+    assert_eq!((&r["state"], &r["ruled_out"]), (&json!("Pending"), &json!(["Second"])));
+    assert_eq!(ask(json!({"title": "two", "second": "mei"})).1["ruled_out"], json!(["Approved"]));
+    assert_eq!(ask(json!({"title": "secret"})).0, 404);
+}

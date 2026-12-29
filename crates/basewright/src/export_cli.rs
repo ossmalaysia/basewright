@@ -7,9 +7,12 @@ use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::path::Path;
 
-pub const USAGE: &str = "usage: basewright export --out <new folder> [--entities A,B] [--contract contract.yaml] [--db basewright.db | --database-url postgres://...] [--json]";
+pub const USAGE: &str = "usage: basewright export --out <new folder> [--entities A,B] [--contract contract.yaml] [--db basewright.db | --database-url postgres://...] [--json]\n       basewright export --app [--out app.basewright]   the whole app in one file, to import into an empty app";
 
 pub fn main(rest: &[String]) -> i32 {
+    if rest.iter().any(|a| a == "--app") {
+        return crate::app_export::main(rest);
+    }
     let mut out = None;
     let mut entities: Option<Vec<String>> = None;
     let mut as_json = false;

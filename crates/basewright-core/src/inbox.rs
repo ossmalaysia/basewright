@@ -578,6 +578,48 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
 }
 
 
+/// `GET /api/v1/records/{Entity}/{id}/moves`: `{ entity, id, state, ruled_out }`.
+/// `ruled_out` holds the states whose move the caller's role allows from here,
+/// but whose guard already refuses it. A guard still open on the move's inputs,
+/// on what the move itself changes or on details the caller can't see is not
+/// ruled out. The save checks everything again.
+pub fn ruled_out(db: &Connection, contract: &Value, actor: &Actor, ent: &str, id: &str) -> Result<Value, ApiErr> {
+    crate::set_clock(contract);
+    let edef = contract["entities"].get(ent).ok_or_else(|| (404, "unknown_entity", format!("unknown entity `{ent}`"), None))?;
+    let cur = crate::get_one(db, ent, id)?;
+    let loader = crate::lookups::Loader::new(db, contract);
+    let links = access::Links::with_loader(&loader);
+    if !access::can_with(&links, edef, actor, "read", &cur) {
+        return Err((404, "not_found", format!("{ent} `{id}` not found"), None));
+    }
+    let field = edef["lifecycle"]["field"].as_str().unwrap_or("");
+    let path = [field.to_string()];
+    let state = cur[field].as_str().filter(|_| access::record_path_seen(&links, edef, actor, &cur, &path));
+    let mut out: Vec<&str> = vec![];
+    if let Some(state) = state {
+        let mut worked = cur.clone();
+        crate::work_out(&loader, ent, edef, Some(id), &mut worked);
+        let mut bindings = basewright_engine::bindings(edef, &worked);
+        bindings["user"] = access::user_binding(contract, actor);
+        let mut seen = BTreeSet::new();
+        for t in transitions(edef).iter().filter(|t| strs(t.get("from")).contains(&state)) {
+            let Some(to) = t["to"].as_str() else { continue };
+            // a save uses the first move that leads there
+            if !seen.insert(to) || !approvals::may_move_for(contract, edef, actor, t) { continue; }
+            let Some(Ok(guard)) = t["guard"].as_str().map(basewright_expr::parse) else { continue };
+            let mut changes = strs(t.get("inputs"));
+            changes.push(field);
+            changes.extend(t["set"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()));
+            let unseen: Vec<_> = basewright_expr::paths(&guard).into_iter()
+                .filter(|p| !access::record_path_seen(&links, edef, actor, &cur, p)).collect();
+            if matches!(partial_guard(&guard, &unseen, &input_fields(edef, t, &changes), &bindings, false), Guard::Known(false) | Guard::Error) {
+                out.push(to);
+            }
+        }
+    }
+    Ok(json!({"entity": ent, "id": id, "state": state, "ruled_out": out}))
+}
+
 pub(crate) fn mail_waiting(edef: &Value, state: &str) -> bool {
     crate::connectors::sending::connector_of(edef).is_some()
         && !edef["send"]["results"].as_object().is_some_and(|r| r.values().any(|v| v == state))

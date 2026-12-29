@@ -2,7 +2,8 @@
 
 `basewright import` loads records that already exist in another system: a move to
 Basewright where every record keeps its id, its dates, its state and its number.
-It is a command-line tool only; there is no API for it. (A template's own
+It is a command-line tool only; there is no API for it. (To move a whole app
+from another Basewright, see [move-app.md](move-app.md).) (A template's own
 [starter records](#starter-records-of-a-template) can also be loaded from the gallery.)
 
 ```

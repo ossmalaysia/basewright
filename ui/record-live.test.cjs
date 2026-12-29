@@ -6,7 +6,7 @@ const {section, recordSource, recordDom} = require('./record-test-support.cjs');
 
 function fixture({
   rec = {id: 'asset-1', version: 4, name: 'Router', serial: 'ZX-10'},
-  opts = {}, patch, entity = {}, label, phone = false, viewport, referenceMatches, relatedResponse,
+  opts = {}, patch, entity = {}, label, phone = false, viewport, referenceMatches, relatedResponse, ruledOut,
 } = {}) {
   const {$, document, main} = recordDom(), requests = [], refreshes = [];
   const context = vm.createContext({
@@ -25,6 +25,10 @@ function fixture({
     leaveOk: async () => true, keepView: (_, paint) => paint(),
     api: async (method, path, body) => {
       if (method === 'GET' && path.endsWith('/email')) return {to: [], cc: [], attachments: [], problems: [], html: ''};
+      if (method === 'GET' && path.endsWith('/moves')) {
+        if (!ruledOut) throw new Error('offline');
+        return {ruled_out: ruledOut};
+      }
       if (method === 'GET' && path.endsWith('/related')) return relatedResponse;
       if (method === 'GET' && path.startsWith('/records/Asset?q=')) return {items: referenceMatches};
       requests.push([method, path, {...body}]);
@@ -567,6 +571,27 @@ test('a lifecycle move collects the open edit and keeps move-only inputs out of 
   assert.equal(activate.textContent, 'Activate');
   await activate.click();
   assert.deepEqual(f.requests, [['PATCH', '/records/Asset/asset-1', {name: 'Gateway', stage: 'ACTIVE', version: 4}]]);
+});
+
+test('moves that share a name show only the one whose rule allows it', async () => {
+  const buttons = async ruledOut => {
+    const f = fixture({
+      rec: {id: 'asset-1', version: 4, name: 'Router', stage: 'PENDING'}, ruledOut,
+      entity: {fields: {stage: {type: 'text'}}, lifecycle: {field: 'stage', transitions: [
+        {from: ['PENDING'], to: 'APPROVED', name: 'approve', title: 'Approve'},
+        {from: ['PENDING'], to: 'SECOND', name: 'approve_first', title: 'Approve'},
+        {from: ['PENDING'], to: 'DRAFT', name: 'send_back', title: 'Send back'},
+      ]}},
+    });
+    await f.open();
+    return f.find('.header-actions').querySelectorAll('button').map(b => b.getAttribute('title')).filter(t => t?.includes('→'));
+  };
+  const one = 'Approve → APPROVED', two = 'Approve → SECOND', back = 'Send back → DRAFT';
+  assert.deepEqual(await buttons(['SECOND']), [one, back]);
+  assert.deepEqual(await buttons(['APPROVED']), [two, back]);
+  assert.deepEqual(await buttons(['APPROVED', 'SECOND', 'DRAFT']), [one, back], 'a refused move with its own name stays, to say why');
+  assert.deepEqual(await buttons([]), [one, two, back]);
+  assert.deepEqual(await buttons(undefined), [one, two, back], 'an unanswered question hides nothing');
 });
 
 test('a move that its rule refuses keeps its window open and says why', async () => {
