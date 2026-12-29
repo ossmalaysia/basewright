@@ -313,6 +313,37 @@ fn alerts_once_on_failure_once_on_recovery_and_once_for_the_first_failed_item() 
 }
 
 #[test]
+fn admins_are_told_once_when_one_folder_of_a_mailbox_stays_unreadable() {
+    let _clock = Clock;
+    let s = stub();
+    mailbox(&s);
+    s.w().pages.remove("inbox:initial");
+    for n in 1..9 {
+        s.page(&format!("sent-d{n}"), vec![], None, Some(&format!("sent-d{}", n + 1)));
+    }
+    let f = fixture();
+    f.set(full_settings());
+    f.point_at(&s);
+    let t0 = 1_796_000_000_000u64;
+    let run = |after: u64| {
+        basewright_core::set_time(Some(t0 + after));
+        f.m.run("Mail").unwrap();
+    };
+    run(0);
+    run(ALERT_AFTER_MS - 1);
+    assert!(f.notices().is_empty());
+    run(ALERT_AFTER_MS);
+    run(ALERT_AFTER_MS + 60_000);
+    let told = format!("{MAILBOX} could not be read for 15 minutes");
+    assert_eq!(f.notices(), vec![told.clone()]);
+    assert!(f.status()["last_error"].is_null(), "the other folder is read");
+    s.page("inbox:initial", vec![], None, Some("inbox-d1"));
+    run(ALERT_AFTER_MS + 120_000);
+    run(ALERT_AFTER_MS + 180_000);
+    assert_eq!(f.notices(), vec![told, format!("{MAILBOX} is read again")]);
+}
+
+#[test]
 fn the_status_survives_a_restart() {
     let s = stub();
     mailbox(&s);

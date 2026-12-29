@@ -19,7 +19,7 @@ use basewright_core::connectors::{self, service::Host, Puller, Report};
 use basewright_core::remote_access::Refusal;
 use basewright_core::App;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -68,6 +68,8 @@ pub struct State {
     pub failing_since: Option<u64>,
     pub failing_alerted: bool,
     pub had_failed_items: bool,
+    /// Mailboxes that fail while the others are read: since when, and whether the admins were told.
+    pub failing_mailboxes: BTreeMap<String, (u64, bool)>,
     pub next_run: Option<u64>,
     /// The saved sign-in was refused: someone must sign in again.
     pub reconnect_needed: bool,
@@ -88,6 +90,8 @@ impl State {
             failing_since: v.get("failing_since").and_then(|x| x.as_u64()),
             failing_alerted: v.get("failing_alerted").and_then(|x| x.as_bool()).unwrap_or(false),
             had_failed_items: v.get("had_failed_items").and_then(|x| x.as_bool()).unwrap_or(false),
+            failing_mailboxes: v["failing_mailboxes"].as_object().into_iter().flatten()
+                .filter_map(|(m, f)| Some((m.clone(), (f["since"].as_u64()?, f["alerted"].as_bool().unwrap_or(false))))).collect(),
             next_run: v.get("next_run").and_then(|x| x.as_u64()),
             reconnect_needed: v.get("reconnect_needed").and_then(|x| x.as_bool()).unwrap_or(false),
             resend_pending: v.get("resend_pending").and_then(Value::as_bool).unwrap_or(false),
@@ -98,6 +102,7 @@ impl State {
             "last_run": self.last_run, "last_success": self.last_success, "last_error": self.last_error, "last_counts": self.last_counts,
             "totals": {"created": self.totals[0], "updated": self.totals[1], "removed": self.totals[2], "failed": self.totals[3]},
             "failing_since": self.failing_since, "failing_alerted": self.failing_alerted, "had_failed_items": self.had_failed_items, "next_run": self.next_run,
+            "failing_mailboxes": self.failing_mailboxes.iter().map(|(m, (since, alerted))| (m.clone(), json!({"since": since, "alerted": alerted}))).collect::<serde_json::Map<_, _>>(),
             "reconnect_needed": self.reconnect_needed,
             "resend_pending": self.resend_pending,
         })
@@ -850,6 +855,24 @@ impl Manager {
                 }
                 st.failing_since = None;
                 st.failing_alerted = false;
+                let position = app.as_ref().ok().and_then(|a| connectors::position(&a.db, ent).ok()).unwrap_or_default();
+                let failing = self.failing_mailboxes(ent, &position);
+                for (mailbox, _) in st.failing_mailboxes.iter().filter(|(m, f)| f.1 && !failing.contains_key(*m)) {
+                    alerts.push(("mailbox-recovered", format!("{} is read again", mailbox), format!(
+                        "{} read {} again at {}, or it is no longer chosen.", ent, mailbox, basewright_core::local_time(&contract, now),
+                    )));
+                }
+                st.failing_mailboxes.retain(|m, _| failing.contains_key(m));
+                for (mailbox, error) in failing {
+                    let (since, alerted) = st.failing_mailboxes.entry(mailbox.clone()).or_insert((now, false));
+                    if !*alerted && now.saturating_sub(*since) >= ALERT_AFTER_MS {
+                        *alerted = true;
+                        alerts.push(("mailbox-failing", format!("{} could not be read for 15 minutes", mailbox), format!(
+                            "{} has not read all mail of {} since {}; other mailboxes are read as usual. Last error: {} It keeps trying every {} minute(s). If this goes on, open Settings > Connectors > {} and check this mailbox.",
+                            ent, mailbox, basewright_core::local_time(&contract, *since), sentence(&redact(&error, &secret)), Manager::interval(raw), ent,
+                        )));
+                    }
+                }
             }
             Err(e) => {
                 let error = redact(e, &secret);
@@ -880,10 +903,21 @@ impl Manager {
         self.save_state(ent, &st)?;
         if let Ok(app) = &app {
             for (kind, title, body) in alerts {
-                notify(app, ent, kind, &st.last_run.clone().unwrap_or_default(), &title, &body);
+                // several mailboxes can fail in one run: the title tells them apart
+                notify(app, ent, kind, &format!("{}-{}", st.last_run.as_deref().unwrap_or_default(), title), &title, &body);
             }
         }
         reply()
+    }
+
+    /// The chosen mailboxes whose last read failed, and why. One that waits for
+    /// the contract to define known contacts is a setting, not a failure.
+    fn failing_mailboxes(&self, ent: &str, position: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let Ok(settings) = self.mail().settings(ent) else { return BTreeMap::new() };
+        settings.mailboxes.iter().filter_map(|m| {
+            let error = position.get(&format!("{}.error", m.address)).filter(|e| !e.is_empty() && *e != connectors::KNOWN_REQUIRED)?;
+            Some((m.address.clone(), error.clone()))
+        }).collect()
     }
 
     /// What the entity reads, for people: its mailboxes, or the entity's name.

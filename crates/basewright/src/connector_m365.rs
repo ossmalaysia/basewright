@@ -418,6 +418,15 @@ impl GErr {
             _ => false,
         }
     }
+    /// Microsoft no longer knows the saved place in a folder (a delta link has
+    /// no promised lifetime): the folder must be read afresh.
+    fn place_lost(&self) -> bool {
+        match self {
+            GErr::Status(410, _) => true,
+            GErr::Status(400..=409, code) => ["syncstatenotfound", "resyncrequired"].contains(&code.to_lowercase().as_str()),
+            _ => false,
+        }
+    }
     /// Does it stop the whole pull (rather than only the item it was about)?
     fn stops_pull(&self) -> bool {
         // a 403 on one message or attachment is that message's; lost permission shows on the page request
@@ -1482,6 +1491,10 @@ fn streams<'a>(s: &'a Settings, options: &Map<String, Value>) -> Vec<(&'a Mailbo
     out
 }
 
+/// How far before the last complete read of a folder a fresh read starts, to
+/// see mail that was moved or deleted around then.
+const READ_AGAIN_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
 impl Puller for MailPuller {
     fn connector(&self) -> &'static str {
         mail::NAME
@@ -1520,6 +1533,10 @@ impl Puller for MailPuller {
         let read = match mb.kind {
             Kind::User => {
                 let url = if saved.is_empty() {
+                    // read before, but its link was lost: from shortly before the last complete read
+                    let again = position.get(&format!("{}.read", key)).and_then(|at| at.parse::<u64>().ok())
+                        .and_then(|at| start_time(&basewright_core::iso(at.saturating_sub(READ_AGAIN_MS))));
+                    let start = again.filter(|again| *again > start).unwrap_or(start);
                     format!("{}/mailFolders/{}/messages/delta?$select={}&$filter=receivedDateTime%20ge%20{}", s.user_path(&mb.address), sub, SELECT, start)
                 } else {
                     saved.clone()
@@ -1537,7 +1554,14 @@ impl Puller for MailPuller {
                 pos.insert(key.clone(), link);
                 pos.insert(format!("{}.state", key), if paging { "next" } else { "delta" }.to_string());
                 pos.insert(format!("{}.ok", mb.address), basewright_core::now());
-                pos.insert(format!("{}.error", mb.address), String::new());
+                pos.insert(format!("{}.failed", key), String::new());
+                if !paging {
+                    pos.insert(format!("{}.read", key), basewright_core::unix_millis().to_string());
+                }
+                // another folder of this mailbox may still fail
+                let failed = list.iter().zip(&keys).filter(|((other, _), k)| other.address == mb.address && *k != key)
+                    .find_map(|(_, k)| position.get(&format!("{}.failed", k)).filter(|e| !e.is_empty()));
+                pos.insert(format!("{}.error", mb.address), failed.cloned().unwrap_or_default());
                 if starts_round {
                     pos.insert("last".into(), key.clone());
                 }
@@ -1545,11 +1569,19 @@ impl Puller for MailPuller {
                 return Ok(Batch { changes, position: pos, more: paging || unread || keys.last() != Some(key) });
             }
             Err(e) if e.stops_pull() => return Err(e.words()),
+            // read this folder afresh, next; what is filed already is known by its id
+            Err(e) if e.place_lost() && !saved.is_empty() && mb.kind == Kind::User => {
+                pos.insert(key.clone(), String::new());
+                pos.insert(format!("{}.state", key), "next".into());
+                pos.insert("last".into(), key.clone());
+                return Ok(Batch { changes: vec![], position: pos, more: true });
+            }
             Err(e) => e,
         };
         // this mailbox cannot be read now: note it, keep its place, go on with the others
         pos.insert(key.clone(), saved);
         pos.insert(format!("{}.state", key), "delta".into());
+        pos.insert(format!("{}.failed", key), paging.words());
         pos.insert(format!("{}.error", mb.address), paging.words());
         pos.insert("last".into(), key.clone());
         let unread = keys.iter().any(|k| k != key && !position.contains_key(k));

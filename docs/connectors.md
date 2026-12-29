@@ -251,7 +251,9 @@ notifications on (linking to `#/Connectors`), when:
   A sync already stopped this way when the server starts is told by the loop, once;
 - any other error has made the sync fail for 15 minutes (once), with the last error and when it
   last read;
-- it works again after either (once), with how many new items came in;
+- one mailbox could not be read for 15 minutes while the others are (once per mailbox), and when
+  it is read again (once);
+- it works again after either of the first two (once), with how many new items came in;
 - items fail for the first time (once, until none fail).
 
 Sending tells the admins too, once per stretch (see "Sending email" below).
