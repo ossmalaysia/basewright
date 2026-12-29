@@ -100,7 +100,14 @@ pub struct App {
 }
 
 thread_local! {
-    static LOGGER: std::cell::Cell<fn(&str)> = std::cell::Cell::new(|message| eprintln!("basewright: {message}"));
+    static LOGGER: std::cell::Cell<fn(&str)> = std::cell::Cell::new(to_stderr);
+}
+
+/// The log sink of a program with a terminal. A closed window can't take the line,
+/// and that must not end the thread (`eprintln!` would panic).
+fn to_stderr(message: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "basewright: {message}");
 }
 
 /// Install the host's log sink on this thread (the Worker uses console.error).

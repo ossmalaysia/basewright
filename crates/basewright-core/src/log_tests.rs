@@ -29,12 +29,12 @@ fn core_writes_only_to_the_log_of_the_host() {
             } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
                 let source = std::fs::read_to_string(&path).unwrap();
                 let code = source.split("#[cfg(test)]\nmod ").next().unwrap();
-                found.extend(code.lines().filter(|line| line.contains("eprintln!")).map(|line| format!("{name}: {}", line.trim())));
+                found.extend(code.lines().filter(|line| !line.trim().starts_with("//") && (line.contains("eprintln!") || line.contains("stderr()"))).map(|line| format!("{name}: {}", line.trim())));
             }
         }
     }
     let mut found = Vec::new();
     read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
     assert_eq!(found.len(), 1, "use log_diagnostic: {found:#?}");
-    assert!(found[0].contains("static LOGGER"), "{found:?}");
+    assert!(found[0].contains("basewright: {message}"), "{found:?}");
 }

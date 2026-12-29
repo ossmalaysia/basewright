@@ -978,7 +978,7 @@ mod failure_log_tests {
         let mut out = Response { status, content_type: "application/json".into(), headers: vec![], body: body.to_string().into_bytes(), serve_file: None, serve_width: None };
         crate::set_logger(|message| LOG.with(|lines| lines.borrow_mut().push(message.into())));
         trace_failure(&req, &mut out);
-        crate::set_logger(|message| eprintln!("basewright: {message}"));
+        crate::set_logger(crate::to_stderr);
         (LOG.with(|lines| lines.take()), out.headers.into_iter().find(|(k, _)| k == "X-Request-Id").map(|(_, v)| v))
     }
 

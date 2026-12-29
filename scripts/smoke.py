@@ -1619,4 +1619,66 @@ check("an export never writes over a file", r.returncode == 1 and "cannot create
 srv.terminate()
 srv.wait(timeout=10)
 
+# --- started by hand: the server ends with its window, unless nohup keeps it
+import pty, select, signal
+def answers(port):
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2).read()
+        return True
+    except Exception:
+        return False
+def until(what, seconds=20):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if what():
+            return True
+        time.sleep(0.1)
+    return False
+def in_a_window(port, *before):
+    """Start a server in a terminal of its own and close that window once the server has said all it says at the start."""
+    folder = tempfile.mkdtemp(prefix="basewright-window-")
+    pid, window = pty.fork()
+    if pid == 0:
+        os.chdir(folder)
+        os.environ["BASEWRIGHT_WORKERS"] = "2"
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)  # this script itself may run under nohup
+        args = [*before, BIN, "serve", "--port", str(port)]
+        os.execvp(args[0], args)
+    said = b""
+    def ready():
+        nonlocal said
+        if select.select([window], [], [], 0)[0]:
+            try:
+                said += os.read(window, 65536)
+            except OSError:  # it has ended
+                return False
+        nohup = os.path.join(folder, "nohup.out")  # nohup writes there instead
+        if os.path.exists(nohup):
+            with open(nohup, "rb") as f:
+                said = f.read()
+        return b"answering on 2 threads" in said and answers(port)
+    started = until(ready)
+    os.close(window)
+    return pid, started
+def ended(pid):
+    return os.waitpid(pid, os.WNOHANG)[0] == pid
+if not PG:
+    left, started = in_a_window(PORT + 2)
+    gone = started and until(lambda: not answers(PORT + 2), 10)
+    if not gone:
+        os.kill(left, 9)
+    os.waitpid(left, 0)
+    check("closing the terminal window stops the server", started and gone)
+    kept, started = in_a_window(PORT + 3, "nohup")
+    # three seconds: the first server was gone within one
+    dead = until(lambda: ended(kept), 3)
+    alive = not dead and answers(PORT + 3)
+    if not dead:
+        os.kill(kept, 15)
+        stopped = until(lambda: not answers(PORT + 3), 10)
+        if not stopped:
+            os.kill(kept, 9)
+        os.waitpid(kept, 0)
+    check("nohup keeps the server after the window is closed, and it can still be stopped", started and alive and stopped)
+
 print(f"\nall {passed} checks passed" + (" on PostgreSQL" if PG else ""))

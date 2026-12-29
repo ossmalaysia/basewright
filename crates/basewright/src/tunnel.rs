@@ -392,14 +392,19 @@ mod signals {
         for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
             // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
             unsafe {
-                libc::signal(sig, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
+                let before = libc::signal(sig, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
+                // `nohup` asks for this one to be ignored: closing the window must not stop the server then
+                if before == libc::SIG_IGN && sig == libc::SIGHUP {
+                    libc::signal(sig, libc::SIG_IGN);
+                }
             }
         }
         std::thread::spawn(|| loop {
             let sig = CAUGHT.load(Ordering::SeqCst);
             if sig != 0 {
                 eprintln!("basewright: stopping (signal {})", sig);
-                super::stop();
+                // whatever goes wrong in there, the server ends: it would hold its port, and nobody could stop it
+                let _ = std::panic::catch_unwind(super::stop);
                 std::process::exit(128 + sig);
             }
             std::thread::sleep(std::time::Duration::from_millis(100));

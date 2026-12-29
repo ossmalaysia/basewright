@@ -63,7 +63,7 @@ fn distance(a: &str, b: &str) -> usize {
 pub(super) fn suggest<'a>(k: &str, names: impl Iterator<Item = &'a str>) -> String {
     suggestion(nearest(k, names), "Choose one of the available options.")
 }
-fn nearest<'a>(k: &str, names: impl Iterator<Item = &'a str>) -> Option<(usize, &'a str)> {
+pub fn nearest<'a>(k: &str, names: impl Iterator<Item = &'a str>) -> Option<(usize, &'a str)> {
     names.map(|n| (distance(k, n), n)).min()
 }
 fn suggestion(best: Option<(usize, &str)>, fallback: &str) -> String {
