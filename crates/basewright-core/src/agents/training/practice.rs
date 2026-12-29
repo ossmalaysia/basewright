@@ -369,21 +369,13 @@ pub(super) fn used_skills(
         return Ok((vec![], vec![]));
     };
     let wanted = agent["skills"].as_array().cloned().unwrap_or_default();
-    let def = &app.contract["entities"][&map.entity];
-    let links = crate::access::Links::new(db, &app.contract);
-    let published = def["skills"]["when"]
-        .as_str()
-        .map(|when| links.condition(def, &actor, when));
     let mut versions = vec![];
     let mut rows = vec![];
-    for s in skills_as(&app.contract, db, Some(&actor))?
+    for s in usable_skills(&app.contract, db, Some(&actor))?
         .into_iter()
         .filter(|s| wanted.contains(&s["name"]))
     {
         let rec = crate::get_one(db, &map.entity, s["id"].as_str().unwrap_or(""))?;
-        if published.as_ref().is_some_and(|test| !test(&rec)) {
-            continue;
-        }
         versions.push(format!(
             "{}@{}",
             s["name"].as_str().unwrap_or(""),
