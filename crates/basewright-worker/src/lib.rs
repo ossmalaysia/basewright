@@ -31,6 +31,8 @@ mod staff;
 const FILES_BINDING: &str = "FILES";
 /// How often the alarm looks for other due work while a model is thinking.
 const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
+/// After a change, work of the digital employees that is due this soon sets the alarm.
+const SOON_MS: u64 = 60_000;
 
 /// A file change the core asked for during one request. R2 can only be
 /// reached asynchronously, so the Durable Object carries these out after the
@@ -924,7 +926,9 @@ impl DurableObject for Workspace {
         }
         // a change may be what a job waits for, or have made or changed one
         if !matches!(request.method.as_str(), "GET" | "HEAD") {
-            let soon = if request.path.starts_with("/api/v1/agents/") { u64::MAX } else { basewright_core::unix_millis() };
+            // Not only what is due by now: the clock can move on while this is
+            // worked out, and staff who found nothing to do rest a few seconds.
+            let soon = if request.path.starts_with("/api/v1/agents/") { u64::MAX } else { basewright_core::unix_millis() + SOON_MS };
             wake |= self.staff_due().is_some_and(|at| at <= soon);
         }
         // the same for a calendar

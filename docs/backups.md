@@ -229,7 +229,7 @@ AES-256-GCM frames. Tar members are regular files: `keelson.db` (the stored KBAK
 `contract.yaml`, `files/*`, then `manifest.json`. Headers and member padding
 are 512-byte aligned, and two zero blocks terminate tar. A member of 8 GiB or more has
 its size in tar's binary (base-256) form, which GNU tar, bsdtar and Python read.
-Basewright 0.0.32 and older cannot restore such an archive, and could not make one. The JSON manifest
+Basewright 0.0.33 and older cannot restore such an archive, and could not make one. The JSON manifest
 contains `app`, `version`, `created_at`, `record_count`, `file_count` and
 `sha256` (member path → lowercase digest). Every member except the manifest
 itself is hashed. Symlinks and unsafe paths are refused.
