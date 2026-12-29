@@ -66,6 +66,7 @@ pub mod related;
 pub mod create_from;
 pub mod remote_access;
 pub mod backups;
+pub mod hosted_backup;
 pub mod performance;
 pub mod search;
 mod starter;
@@ -2131,7 +2132,17 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         // then uses none even on a database that cannot undo a failed write
         check_users(db, edef, &data)?;
         users::suspension::on_write(db, ent, &id, contract, actor, old_rec.as_ref(), &data, mv.as_ref())?;
-        check_refs(db, contract, edef, actor, &data)?;
+        if external {
+            // An outside person answers only for the links this write sets. One already on the
+            // record may lead to something they cannot read, and an id they did not send is not named.
+            let (sent, mut filled): (Map<_, _>, Map<_, _>) = data.clone().into_iter().partition(|(name, _)| input.contains_key(name));
+            check_refs(db, contract, edef, actor, &sent)?;
+            if let Some((_, cur)) = target { filled.retain(|name, value| cur[name.as_str()] != *value); }
+            check_refs(db, contract, edef, actor, &filled)
+                .map_err(|e| (e.0, e.1, format!("this change would link the {ent} to a record that was not found"), None))?;
+        } else {
+            check_refs(db, contract, edef, actor, &data)?;
+        }
         let own_id = target.map(|t| t.0);
         let check_final_unique = |data: &mut Map<String, Value>| {
             check_unique(db, ent, edef, data, own_id).map_err(|e| {
@@ -2663,6 +2674,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             Ok((200, connectors::service::call(actor, &app.contract, "mailboxes", Some(ent), &json!({"verify": verify})).map_err(|(c, code, m)| (c, code, m, None))?))
         }
         ("POST", ["connectors", ent, action @ ("check" | "sync" | "reread")]) => Ok((200, connectors::service::call(actor, &app.contract, action, Some(ent), &Value::Object(parse_body(if body.trim().is_empty() { "{}" } else { body })?)).map_err(|(c, code, m)| (c, code, m, None))?)),
+        (method, ["backups", rest @ ..]) if hosted_backup::enabled() => Ok((200, hosted_backup::route(app, actor, method, rest, full.split_once('?').map_or("", |q| q.1))?)),
         ("GET", ["backups"]) => Ok((200, backups::call(actor, "status", &Value::Null).map_err(|(c, code, m)| (c, code, m, None))?)),
         ("GET", ["performance"]) => {
             let mut args = Map::new();
@@ -2989,6 +3001,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             m["background_exports"] = json!(jobs::supported(&app.db, actor));
             // Without a queue, every export is made in its request, whatever its `execution`.
             m["export_queue"] = json!(app.db.background());
+            // a host without background jobs may still keep backups (hosted_backup.rs)
+            if hosted_backup::enabled() { m["hosted_backups"] = json!(true); }
             // so that a file field can refuse a file this server would not take before it is sent
             m["max_upload_mb"] = json!(files::upload_max() as f64 / (1024.0 * 1024.0));
             if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|

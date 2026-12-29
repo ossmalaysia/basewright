@@ -20,6 +20,7 @@ use worker::wasm_bindgen::{self, prelude::wasm_bindgen, JsCast, JsValue};
 use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
 
+mod backup;
 mod calendars;
 mod mail;
 
@@ -477,6 +478,8 @@ pub struct Workspace {
     file_ops: Rc<RefCell<Vec<FileOp>>>,
     fetched: Rc<RefCell<Fetched>>,
     body_at: BodyAt,
+    /// Is the alarm set for the first backup? From then on each alarm sets the next.
+    backup_armed: std::cell::Cell<bool>,
     mail: RefCell<Option<Rc<mail::Mail>>>,
     calendars: RefCell<Option<Rc<calendars::Calendars>>>,
 }
@@ -501,6 +504,8 @@ impl Workspace {
             self.env.secret(name).ok().map(|v| v.to_string()).or_else(|| self.env.var(name).ok().map(|v| v.to_string()))
         });
         let public_url = setting("BASEWRIGHT_PUBLIC_URL").unwrap_or_default();
+        // backups are on when the Worker has a second bucket bound as BACKUPS
+        basewright_core::hosted_backup::configure(self.env.bucket(backup::BINDING).ok().map(|_| basewright_core::hosted_backup::Settings::load(setting, |why| console_error!("{}", why))));
         // attachments are on when the Worker has an R2 bucket bound as FILES
         let files: Option<Rc<dyn FileStore>> = self.env.bucket(FILES_BINDING).ok().map(|_| Rc::new(R2Store(self.file_ops.clone(), self.fetched.clone(), self.body_at.clone())) as Rc<dyn FileStore>);
         let app = App { db, contract, contract_path: "contract.yaml".to_string(), throttle: users::Throttle::default(), files };
@@ -682,14 +687,16 @@ impl Workspace {
     }
 
     /// Sets the alarm to when the earliest queued automation run, webhook
-    /// delivery, email, mail sync, sign-in check or calendar push is due.
+    /// delivery, email, mail sync, sign-in check, calendar push or backup is due.
     async fn schedule_automations(&self) {
         let next = self.server.borrow().as_ref().and_then(|s| {
             let runs = basewright_core::automations::next_due(&s.app.db, &s.app.contract);
             let hooks = basewright_core::webhooks::next_due(&s.app.db);
+            let backup = basewright_core::hosted_backup::next_due(&s.app.db, &s.app.contract);
+            self.backup_armed.set(backup.is_some());
             let mail = self.mail.borrow().as_ref().and_then(|m| m.next_due(&s.app.contract));
             let calendars = self.calendars.borrow().as_ref().and_then(|c| c.next_due());
-            runs.into_iter().chain(hooks).chain(mail).chain(calendars).min()
+            runs.into_iter().chain(hooks).chain(mail).chain(calendars).chain(backup).min()
         });
         if let Some(at) = next {
             let offset = (at as i64 - basewright_core::unix_millis() as i64).max(0);
@@ -723,7 +730,7 @@ extern "C" {
 impl DurableObject for Workspace {
     fn new(state: State, env: Env) -> Self {
         end_after_a_crash(state.as_raw());
-        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default(), mail: RefCell::new(None), calendars: RefCell::new(None) }
+        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default(), mail: RefCell::new(None), calendars: RefCell::new(None), backup_armed: std::cell::Cell::new(false) }
     }
 
     /// Automations: one slice of the queued runs that are due (about 200 ms or
@@ -763,6 +770,7 @@ impl DurableObject for Workspace {
             calendars.tick(self).await;
             calendars.look();
         }
+        self.work_on_backup().await;
         self.schedule_automations().await;
         Response::ok("")
     }
@@ -824,6 +832,7 @@ impl DurableObject for Workspace {
             let ids = self.server.borrow().as_ref().map(|s| basewright_core::documents::prefetch_file_ids(&s.app.db, &s.app.contract, &request.path)).unwrap_or_default();
             self.fetch_into_memory(ids).await;
         }
+        self.list_backups(&request.method, &request.path, &request.body).await;
         let _ = basewright_core::files::take_fetch_refused();
         self.body_at.set(place(&request.body));
         let mut out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
@@ -876,9 +885,14 @@ impl DurableObject for Workspace {
         // No borrow of the server is held from here on: other requests may run
         // while something is awaited.
         let ops: Vec<FileOp> = std::mem::take(&mut *self.file_ops.borrow_mut());
-        // a write that queued automation runs or an email: the alarm sees to them
-        if basewright_core::automations::take_queued() | sending::take_queued() | wake {
+        // a write that queued automation runs or an email, or a backup someone asked for: the alarm sees to them
+        let asked = basewright_core::hosted_backup::take_asked();
+        let first_backup = !self.backup_armed.get() && basewright_core::hosted_backup::enabled();
+        if basewright_core::automations::take_queued() | sending::take_queued() | wake | asked | first_backup {
             self.schedule_automations().await;
+        }
+        if out.status == 200 && request.method == "GET" && request.path == basewright_core::hosted_backup::DOWNLOAD_PATH {
+            return self.send_backup(&out, &request.query).await;
         }
         let body = std::mem::take(&mut request.body);
         let mut stored = None;
@@ -974,7 +988,12 @@ async fn ask_workspace(env: &Env, req: Request) -> Result<Response> {
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let (path, reads) = (req.path(), matches!(req.method(), Method::Get | Method::Head));
     let again = if reads { Some(req.clone()?) } else { None };
+    // a backup may take several requests to put together
+    let backup = if path == basewright_core::hosted_backup::DOWNLOAD_PATH && req.method() == Method::Get { Some(req.clone()?) } else { None };
     let mut answer = ask_workspace(&env, req).await;
+    if let (Some(again), Ok(_)) = (&backup, &answer) {
+        return backup::whole_download(env, again.clone()?, answer?).await;
+    }
     // The object ended, after a crash or for an update. The next request opens it again, and to read twice is safe.
     if let (Err(why), Some(again)) = (&answer, again) {
         if !why.to_string().contains("overloaded") {
