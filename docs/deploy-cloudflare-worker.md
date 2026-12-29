@@ -25,8 +25,9 @@ audit). It is still an early release; treat a production deployment as a trial.
 | Background and scheduled downloads | Yes | No. Every export downloads straight away |
 | Reading Microsoft 365 mail | Yes | Yes. See [Reading mail](#reading-mail) |
 | Sending email | Yes | From the connections an admin sets up. See [Sending email](#sending-email) |
+| [Pushing records to a calendar](calendars.md#on-cloudflare) | Yes | Yes |
 | [Digital employees](digital-employees.md) | With an API key, Claude Code or Codex | With an API key. See [Digital employees](#digital-employees) |
-| Staff sending from their own account (**Send email as me**), calendars | Yes | Not yet |
+| Staff sending from their own account (**Send email as me**) | Yes | Not yet |
 | [Moving a whole app](move-app.md) in one file | Export and import | Import only |
 | Idle cost | The server keeps running | Scales to zero |
 

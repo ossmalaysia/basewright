@@ -21,6 +21,7 @@ use worker::wasm_bindgen::{self, prelude::wasm_bindgen, JsCast, JsValue};
 use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
 
+mod calendars;
 mod mail;
 mod staff;
 
@@ -375,6 +376,10 @@ impl Backend for DurableSqlite {
     fn transactional(&self) -> bool {
         true
     }
+    /// By the alarm (`calendars`).
+    fn calendars(&self) -> bool {
+        true
+    }
     /// By the alarm (`mail`).
     fn sends(&self) -> bool {
         true
@@ -478,6 +483,7 @@ pub struct Workspace {
     body_at: BodyAt,
     mail: RefCell<Option<Rc<mail::Mail>>>,
     staff: RefCell<Option<Rc<staff::Staff>>>,
+    calendars: RefCell<Option<Rc<calendars::Calendars>>>,
 }
 
 impl Workspace {
@@ -528,12 +534,16 @@ impl Workspace {
             console_log!("{}", line);
         }
         let file_max = if server.app.files.is_some() { (self.max_upload_mb() * 1024.0 * 1024.0) as u64 } else { 0 };
-        let mail = Rc::new(mail::Mail::open(Rc::new(open_db(&self.state, &self.file_ops)), file_max, setting)?);
+        let private = Rc::new(mail::Private::open(Rc::new(open_db(&self.state, &self.file_ops)), setting)?);
+        let mail = Rc::new(mail::Mail::open(private.clone(), file_max, setting)?);
         let staff = Rc::new(staff::Staff::open(Rc::new(open_db(&self.state, &self.file_ops)), setting)?);
         server.agents = Some(staff::Staff::host(&staff));
         *self.staff.borrow_mut() = Some(staff);
         server.connectors = Some(mail::Mail::host(&mail));
+        let calendars = Rc::new(calendars::Calendars::open(private, mail.in_use(), setting)?);
+        server.calendars = Some(calendars::Calendars::desk(&calendars));
         *self.mail.borrow_mut() = Some(mail);
+        *self.calendars.borrow_mut() = Some(calendars);
         Ok(server)
     }
 }
@@ -702,6 +712,18 @@ impl Workspace {
         if let Some(mail) = mail {
             mail.tick(self).await;
         }
+        let calendars = self.calendars.borrow().clone();
+        if let Some(calendars) = calendars {
+            calendars.tick(self).await;
+        }
+        self.look_at_calendars();
+    }
+
+    /// A record may have changed: its calendar push is then due soon.
+    fn look_at_calendars(&self) {
+        if let Some(calendars) = self.calendars.borrow().as_ref() {
+            calendars.look();
+        }
     }
 
     fn max_upload_mb(&self) -> f64 {
@@ -714,7 +736,8 @@ impl Workspace {
             let runs = basewright_core::automations::next_due(&s.app.db, &s.app.contract);
             let hooks = basewright_core::webhooks::next_due(&s.app.db);
             let mail = self.mail.borrow().as_ref().and_then(|m| m.next_due(&s.app.contract));
-            runs.into_iter().chain(hooks).chain(mail).min()
+            let calendars = self.calendars.borrow().as_ref().and_then(|c| c.next_due());
+            runs.into_iter().chain(hooks).chain(mail).chain(calendars).min()
         })
     }
 
@@ -724,7 +747,7 @@ impl Workspace {
     }
 
     /// Sets the alarm to when the earliest queued automation run, webhook
-    /// delivery, email, mail sync, sign-in check or work of a digital employee is due.
+    /// delivery, email, mail sync, sign-in check, calendar push or work of a digital employee is due.
     async fn schedule_automations(&self) {
         if let Some(at) = self.next_due().into_iter().chain(self.staff_due()).min() {
             let offset = (at as i64 - basewright_core::unix_millis() as i64).max(0);
@@ -758,7 +781,7 @@ extern "C" {
 impl DurableObject for Workspace {
     fn new(state: State, env: Env) -> Self {
         end_after_a_crash(state.as_raw());
-        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default(), mail: RefCell::new(None), staff: RefCell::new(None) }
+        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default(), mail: RefCell::new(None), calendars: RefCell::new(None), staff: RefCell::new(None) }
     }
 
     /// Automations: one slice of the queued runs that are due (about 200 ms or
@@ -774,11 +797,14 @@ impl DurableObject for Workspace {
         if let Some(staff) = staff {
             let mut work = std::pin::pin!(staff.work(self));
             while let Either::Right(_) = select(work.as_mut(), Delay::from(LOOK)).await {
+                self.look_at_calendars();
                 if self.next_due().is_some_and(|at| at <= basewright_core::unix_millis()) {
                     self.run_due().await;
                 }
             }
         }
+        // the staff may have changed records that belong on a calendar
+        self.look_at_calendars();
         self.schedule_automations().await;
         Response::ok("")
     }
@@ -891,6 +917,19 @@ impl DurableObject for Workspace {
         if !matches!(request.method.as_str(), "GET" | "HEAD") {
             let soon = if request.path.starts_with("/api/v1/agents/") { u64::MAX } else { basewright_core::unix_millis() };
             wake |= self.staff_due().is_some_and(|at| at <= soon);
+        }
+        // the same for a calendar
+        let calendars = self.calendars.borrow().clone();
+        if let Some(calendars) = calendars {
+            let asked = calendars.asked();
+            let look = asked.is_some() || (request.method != "GET" && request.method != "HEAD");
+            if let Some(ask) = asked {
+                self.file_ops.borrow_mut().clear();
+                calendars.answer(self, ask).await;
+                out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
+            }
+            // a record may have changed
+            wake |= look && calendars.look();
         }
         // No borrow of the server is held from here on: other requests may run
         // while something is awaited.

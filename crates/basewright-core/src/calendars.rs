@@ -1,7 +1,12 @@
-//! Push app records into named calendars. The native host supplies provider
-//! calls and sign-in. Neither this module nor its contract depends on HTTP.
+//! Push app records into named calendars. The host supplies provider calls and
+//! sign-in. Neither the comparison nor its contract depends on HTTP.
+//!
+//! The work is written `async` because a Cloudflare Worker can only wait that
+//! way. A host whose calls block (the native server) has a `Provider`, and
+//! runs the same work to its end on its own thread.
 mod contract;
 mod event;
+pub mod microsoft;
 pub mod service;
 mod storage;
 mod worker;
@@ -9,8 +14,8 @@ mod worker;
 pub(crate) use contract::{check, expressions};
 pub(crate) use storage::DDL;
 pub use event::{Event, ShowAs};
-pub use storage::{Account, Calendar, Settings, SettingsStore};
-pub use worker::{preview, resolve, send_one, tick, Resolution};
+pub use storage::{next_due, Account, Calendar, Place, Settings, SettingsStore};
+pub use worker::{preview, resolve, run_due, send_one, tick, Resolution};
 
 use std::time::Duration;
 
@@ -74,6 +79,42 @@ pub trait Provider: Send + Sync {
     /// Replace all managed fields and the guest list. Leave other fields alone.
     fn update(&self, to: Destination<'_>, id: &str, revision: Option<&str>, event: &Event, guests: &[Guest], offset_min: i32) -> Outcome<()>;
     fn delete(&self, to: Destination<'_>, id: &str, revision: Option<&str>) -> Outcome<()>;
+}
+
+/// The same calls, on a host that can wait for an answer.
+#[allow(async_fn_in_trait)] // every host runs it on one thread
+pub trait Remote {
+    async fn list_calendars(&self, account: &Account) -> Outcome<Vec<Choice>>;
+    async fn find_by_tag(&self, to: Destination<'_>, tag: &str) -> Outcome<Option<RemoteEvent>>;
+    async fn get(&self, to: Destination<'_>, id: &str) -> Outcome<RemoteEvent>;
+    #[allow(clippy::too_many_arguments)]
+    async fn create(&self, to: Destination<'_>, tag: &str, transaction_id: &str, event: &Event, app_title: &str, offset_min: i32) -> Outcome<RemoteEvent>;
+    async fn update(&self, to: Destination<'_>, id: &str, revision: Option<&str>, event: &Event, guests: &[Guest], offset_min: i32) -> Outcome<()>;
+    async fn delete(&self, to: Destination<'_>, id: &str, revision: Option<&str>) -> Outcome<()>;
+}
+
+/// A provider whose calls block: each answer is there at once.
+pub(crate) struct Blocking<'a>(pub &'a dyn Provider);
+
+impl Remote for Blocking<'_> {
+    async fn list_calendars(&self, account: &Account) -> Outcome<Vec<Choice>> {
+        self.0.list_calendars(account)
+    }
+    async fn find_by_tag(&self, to: Destination<'_>, tag: &str) -> Outcome<Option<RemoteEvent>> {
+        self.0.find_by_tag(to, tag)
+    }
+    async fn get(&self, to: Destination<'_>, id: &str) -> Outcome<RemoteEvent> {
+        self.0.get(to, id)
+    }
+    async fn create(&self, to: Destination<'_>, tag: &str, transaction_id: &str, event: &Event, app_title: &str, offset_min: i32) -> Outcome<RemoteEvent> {
+        self.0.create(to, tag, transaction_id, event, app_title, offset_min)
+    }
+    async fn update(&self, to: Destination<'_>, id: &str, revision: Option<&str>, event: &Event, guests: &[Guest], offset_min: i32) -> Outcome<()> {
+        self.0.update(to, id, revision, event, guests, offset_min)
+    }
+    async fn delete(&self, to: Destination<'_>, id: &str, revision: Option<&str>) -> Outcome<()> {
+        self.0.delete(to, id, revision)
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -172,6 +172,7 @@ entities:
       received_on: { type: date, label: Lot received on }
     computed:
       on_hand: { type: number, label: On hand, rollup: { entity: StockMovement, via: bin_stock, op: sum, field: qty, store: true, min: 0, message: "Not enough stock in this bin" } }
+      corrections: { type: number, label: Adjustments and counts posted, rollup: { entity: StockMovement, via: bin_stock, op: count, store: true, where: "kind in ['ADJUSTMENT', 'COUNT']" } }
       reserved: { type: number, label: Reserved for picks, rollup: { entity: PickTask, via: bin_stock, op: sum, field: qty, where: "status == 'OPEN'" } }
       # the expiry date itself is the last day a lot can be picked
       expired: { type: bool, label: Expired, expr: "expiry != null && expiry < today()" }
@@ -219,8 +220,9 @@ entities:
       receipt_line: { type: ref, entity: ReceiptLine, part_of: true }
       transfer: { type: ref, entity: StockTransfer, part_of: true }
       pick_task: { type: ref, entity: PickTask, part_of: true }
-      count: { type: ref, entity: CycleCount }
-      count_line: { type: ref, entity: CountLine, part_of: true }
+      # part of the count, not of its line: a counted line is locked, and only the count's approval posts
+      count: { type: ref, entity: CycleCount, part_of: true }
+      count_line: { type: ref, entity: CountLine }
       adjustment: { type: ref, entity: Adjustment, part_of: true, unique: true }
     computed:
       sku: { type: text, expr: "bin_stock.product.sku" }
@@ -630,7 +632,8 @@ entities:
       status: { type: enum, values: [PLANNED, COUNTING, SUBMITTED, POSTED, CANCELLED], default: PLANNED }
     computed:
       line_count: { type: number, rollup: { entity: CountLine, via: count, op: count } }
-      uncounted: { type: number, rollup: { entity: CountLine, via: count, op: count, where: "counted_qty == null" } }
+      uncounted: { type: number, rollup: { entity: CountLine, via: count, op: count, where: "status != 'COUNTED'" } }
+      corrected_lines: { type: number, label: Lines to count again, rollup: { entity: CountLine, via: count, op: count, where: "corrected" } }
       variance_units: { type: number, label: Absolute variance (units), rollup: { entity: CountLine, via: count, op: sum, field: abs_variance } }
       posted_lines: { type: number, rollup: { entity: CountLine, via: count, op: count, where: "movement_count > 0" } }
     lifecycle:
@@ -642,15 +645,15 @@ entities:
       lock_states: [SUBMITTED]
       transitions:
         - { name: start, title: Start counting, from: [PLANNED], to: COUNTING, guard: "line_count > 0", message: "Add the bins to count first" }
-        - { name: submit, from: [COUNTING], to: SUBMITTED, guard: "uncounted == 0", message: "Count every line first", set: { counted_by: current_owner } }
+        - { name: submit, from: [COUNTING], to: SUBMITTED, guard: "uncounted == 0", message: "Enter the count on every line first", set: { counted_by: current_owner } }
         - name: post
           title: Approve and post
           from: [SUBMITTED]
           to: POSTED
           roles: [supervisor]
           approval: true
-          guard: "counted_by != approved_by && posted_lines == 0 && (variance_units <= 10 || 'manager' in user.roles)"
-          message: "Someone other than the counter approves, and over 10 units of variance a manager must approve. The count must have no existing postings."
+          guard: "counted_by != approved_by && posted_lines == 0 && corrected_lines == 0 && (variance_units <= 10 || 'manager' in user.roles)"
+          message: "Someone other than the counter approves, and over 10 units of variance a manager must approve. The count must have no existing postings. If an adjustment or another count changed a line's stock after it was counted, send the count back and count that line again."
           set: { approved_by: current_owner, approved_on: today }
           creates:
             - entity: StockMovement
@@ -666,7 +669,7 @@ entities:
           message: "Say why it must be counted again"
           approval: { title: Recount }
         - { name: cancel, from: [PLANNED, COUNTING], to: CANCELLED }
-    list: [number, zone, planned_on, line_count, uncounted, variance_units, status]
+    list: [number, zone, planned_on, line_count, uncounted, corrected_lines, variance_units, status]
     access:
       - { roles: [picker, receiver], allow: [read, update] }
       - { roles: [supervisor], allow: [all] }
@@ -679,19 +682,41 @@ entities:
     fields:
       count: { type: ref, entity: CycleCount, required: true, part_of: true }
       bin_stock: { type: ref, entity: BinStock, required: true }
-      counted_qty: { type: number }
+      counted_qty: { type: number, hint: "Choose Enter count to save it: that also keeps the system quantity of that moment" }
+      stock_when_counted: { type: number, label: System quantity when counted }
+      corrections_when_counted: { type: number, label: Adjustments and counts posted when counted }
+      status: { type: enum, values: [OPEN, COUNTED], default: OPEN }
     computed:
       bin_code: { type: text, expr: "bin_stock.bin.code" }
       sku: { type: text, expr: "bin_stock.product.sku" }
-      system_qty: { type: number, expr: "bin_stock.on_hand" }
+      system_qty: { type: number, label: System quantity now, expr: "coalesce(bin_stock.on_hand, 0)" }
       posted: { type: number, rollup: { entity: StockMovement, via: count_line, op: sum, field: qty } }
       movement_count: { type: number, rollup: { entity: StockMovement, via: count_line, op: count } }
-      variance: { type: number, label: Current variance, expr: "if(counted_qty == null, 0, counted_qty - coalesce(bin_stock.on_hand, 0))" }
+      corrections_now: { type: number, label: Adjustments and counts posted now, expr: "coalesce(bin_stock.corrections, 0)" }
+      # an adjustment or another count posted since may already hold the same difference
+      corrected: { type: bool, label: Count again, expr: "status == 'COUNTED' && count.status != 'POSTED' && corrections_now != corrections_when_counted" }
+      # against the stock at the moment of counting: a pick or receipt after it is not a counting difference
+      variance: { type: number, label: Variance when counted, expr: "if(status == 'COUNTED', counted_qty - stock_when_counted, 0)" }
       posted_variance: { type: number, label: Variance, expr: "if(count.status == 'POSTED', coalesce(posted, 0), variance)" }
       abs_variance: { type: number, expr: "abs(posted_variance)" }
     invariants:
       - { id: counted_not_negative, expr: "counted_qty == null || counted_qty >= 0", message: "A count cannot be negative" }
-    list: [bin_code, sku, counted_qty, posted_variance]
+    lifecycle:
+      field: status
+      initial: OPEN
+      states: [OPEN, COUNTED]
+      lock_states: [COUNTED]
+      transitions:
+        - name: enter_count
+          title: Enter count
+          from: [OPEN]
+          to: COUNTED
+          inputs: [counted_qty]
+          guard: "counted_qty != null"
+          message: "Give the quantity counted"
+          set: { stock_when_counted: system_qty, corrections_when_counted: corrections_now }
+        - { name: count_again, title: Count again, from: [COUNTED], to: OPEN, set: { stock_when_counted: null, corrections_when_counted: null } }
+    list: [bin_code, sku, counted_qty, posted_variance, status, corrected]
     access:
       - { roles: [picker, receiver], allow: [read, update] }
       - { roles: [supervisor], allow: [all] }

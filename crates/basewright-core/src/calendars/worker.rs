@@ -1,16 +1,29 @@
 use super::{
     contract, event::{desired, Desired, DAY, MINUTE},
     storage::{self, random_id, Attention, Tracked},
-    Account, Calendar, Destination, Event, Guest, Outcome, Provider, RemoteEvent, Settings, SettingsStore,
+    Account, Blocking, Calendar, Destination, Event, Guest, Outcome, Provider, Remote, RemoteEvent, Settings, SettingsStore,
 };
-use crate::{access, auth::Actor, db::OptionalExtension, dberr, params, ApiErr, App, Connection};
+use crate::{access, auth::Actor, connectors::graph::block_on, db::OptionalExtension, dberr, params, ApiErr, App, Connection};
 use serde_json::{json, Value};
-use std::{borrow::Cow, cell::Cell, collections::{BTreeSet, HashMap}, time::{Duration, Instant}};
+use std::{borrow::Cow, cell::Cell, collections::{BTreeSet, HashMap}, time::Duration};
 
 const WRITE_LIMIT: usize = 20;
 const CALL_LIMIT: usize = 2 * WRITE_LIMIT;
 const ROW_LIMIT: usize = 200;
 const TICK_TIME: Duration = Duration::from_secs(25);
+/// "Not again by itself": the last time JavaScript can hold, so every host stores it exactly.
+pub(super) const NEVER: i64 = 8_640_000_000_000_000;
+
+/// Time that has passed. A Worker has no steady clock.
+fn elapsed() -> Duration {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed()
+    }
+    #[cfg(target_arch = "wasm32")]
+    { Duration::from_millis(crate::unix_millis()) }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Resolution { Keep, Approve, Recreate }
@@ -26,14 +39,23 @@ pub(super) fn blocked(production: bool, enabled: bool, account: Option<&Account>
 /// calendar decisions across the runner and requests, including across DB
 /// connections. Provider operations run after their intent is committed.
 pub fn tick(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64) -> Result<(), ApiErr> {
-    let deadline = Instant::now() + TICK_TIME;
-    if !store.production || !storage::backend_ok(&app.db) { return Ok(()) }
+    block_on(run_due(app, &Blocking(provider), store, clock, CALL_LIMIT)).map(|_| ())
+}
+
+/// The same for a host that waits: at most `calls` provider operations. True
+/// when records are left to look at, so the host runs it again soon.
+pub async fn run_due(app: &App, provider: &impl Remote, store: &SettingsStore, clock: impl Fn() -> i64, calls: usize) -> Result<bool, ApiErr> {
+    let deadline = elapsed() + TICK_TIME;
+    if !store.production || !storage::backend_ok(&app.db) { return Ok(false) }
     outside_transaction(app)?;
-    let Some(_claim) = store.claim()? else { return Ok(()) };
+    let Some(_claim) = store.claim()? else { return Ok(true) };
     let mut run = Run::new(app, provider, store, &clock)?;
+    run.call_limit = calls;
     run.deadline = Some(deadline);
-    if !run.settings.calendars.values().any(|c| c.enabled) { return Ok(()) }
-    let mut cursor = store.cursor.lock().unwrap_or_else(|e| e.into_inner());
+    if !run.settings.calendars.values().any(|c| c.enabled) { return Ok(false) }
+    // Never locked while the provider is awaited: the claim keeps runs apart.
+    let set_cursor = |at| *store.cursor.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    let cursor = store.cursor.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let after = cursor.as_ref().map_or(("", "", ""), |(e, r, c)| (e.as_str(), r.as_str(), c.as_str()));
     let mut work: Vec<_> = storage::active_after(&app.db, after, ROW_LIMIT as i64)?.into_iter()
         .map(|row| ((row.entity.clone(), row.record.clone(), row.calendar.clone()), Some(row))).collect();
@@ -56,22 +78,22 @@ pub fn tick(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: im
     work.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let more = work.len() >= ROW_LIMIT;
     for ((entity, id, name), row) in work.into_iter().take(ROW_LIMIT) {
-        if !run.has_time() || run.calls > CALL_LIMIT - 2 || run.requests.get() >= 2 * CALL_LIMIT { return Ok(()) }
-        *cursor = Some((entity.clone(), id.clone(), name.clone()));
+        if !run.has_time() || run.calls + 2 > run.call_limit || run.requests.get() >= 2 * run.call_limit { return Ok(true) }
+        set_cursor(Some((entity.clone(), id.clone(), name.clone())));
         if let Some(mut row) = row {
             let account = run.destination(&row).map_or(row.account.as_str(), |to| &to.account);
             if run.current_destination(&name, account) {
                 let rec = load(&app.db, &run.contract, &entity, &id)?;
-                run.compare(&mut row, rec, None)?;
+                run.compare(&mut row, rec, None).await?;
             }
         } else if let Some(to) = run.settings.calendars.get(&name).cloned().filter(|to| run.current_destination(&name, &to.account)) {
             if let Some(rec) = load(&app.db, &run.contract, &entity, &id)? {
-                run.new_record(&entity, &id, &name, &to, rec)?;
+                run.new_record(&entity, &id, &name, &to, rec).await?;
             }
         }
     }
-    if !more { *cursor = None; }
-    Ok(())
+    if !more { set_cursor(None); }
+    Ok(more)
 }
 
 fn outside_transaction(app: &App) -> Result<(), ApiErr> {
@@ -95,11 +117,11 @@ fn parse_live(yaml: &str) -> Result<Value, ApiErr> {
 #[allow(clippy::too_many_arguments)]
 pub fn send_one(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64,
     name: &str, entity: &str, record: &str, account: &str, calendar_id: &str, expected: Event) -> Result<Value, ApiErr> {
-    send_one_as(app, provider, store, clock, name, entity, record, account, calendar_id, expected, None)
+    block_on(send_one_as(app, &Blocking(provider), store, clock, name, entity, record, account, calendar_id, expected, None))
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn send_one_as(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64,
+pub(super) async fn send_one_as(app: &App, provider: &impl Remote, store: &SettingsStore, clock: impl Fn() -> i64,
     name: &str, entity: &str, record: &str, account: &str, calendar_id: &str, expected: Event, actor: Option<&Actor>) -> Result<Value, ApiErr> {
     outside_transaction(app)?;
     let _claim = store.claim_request()?;
@@ -122,17 +144,17 @@ pub(super) fn send_one_as(app: &App, provider: &dyn Provider, store: &SettingsSt
     }
     run.expected_create = Some(expected);
     if let Some(mut row) = row {
-        run.compare(&mut row, rec, None)?;
+        run.compare(&mut row, rec, None).await?;
         return Ok(row.public());
     }
-    Ok(run.new_record(entity, record, name, &to, rec.unwrap())?.map_or(json!({"action":"none"}), |r| r.public()))
+    Ok(run.new_record(entity, record, name, &to, rec.unwrap()).await?.map_or(json!({"action":"none"}), |r| r.public()))
 }
 
 pub fn resolve(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64, id: &str, decision: Resolution) -> Result<Value, ApiErr> {
-    resolve_as(app, provider, store, clock, id, decision, None)
+    block_on(resolve_as(app, &Blocking(provider), store, clock, id, decision, None))
 }
 
-pub(super) fn resolve_as(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64,
+pub(super) async fn resolve_as(app: &App, provider: &impl Remote, store: &SettingsStore, clock: impl Fn() -> i64,
     id: &str, decision: Resolution, actor: Option<&Actor>) -> Result<Value, ApiErr> {
     outside_transaction(app)?;
     let _claim = store.claim_request()?;
@@ -162,7 +184,7 @@ pub(super) fn resolve_as(app: &App, provider: &dyn Provider, store: &SettingsSto
     }
     if revision.is_none() { return Err(stale()) }
     let rec = load(&app.db, &run.contract, &row.entity, &row.record)?;
-    run.compare(&mut row, rec, Some(decision))?;
+    run.compare(&mut row, rec, Some(decision)).await?;
     Ok(row.public())
 }
 
@@ -183,9 +205,9 @@ fn records(app: &App, entity: &str) -> Result<Vec<(String, Value)>, ApiErr> {
         .map_err(dberr)?.query_map([], record_values).map_err(dberr)?.map(|r| r.map_err(dberr)).collect()
 }
 
-struct Run<'a> {
+struct Run<'a, R> {
     app: &'a App,
-    provider: &'a dyn Provider,
+    provider: &'a R,
     store: &'a SettingsStore,
     settings: Settings,
     yaml: Option<String>,
@@ -194,21 +216,22 @@ struct Run<'a> {
     clock: &'a dyn Fn() -> i64,
     writes: HashMap<String, usize>,
     expected_create: Option<Event>,
-    deadline: Option<Instant>,
+    deadline: Option<Duration>,
     calls: usize,
+    call_limit: usize,
     requests: Cell<usize>,
 }
 
-impl<'a> Run<'a> {
-    fn new(app: &'a App, provider: &'a dyn Provider, store: &'a SettingsStore, clock: &'a dyn Fn() -> i64) -> Result<Self, ApiErr> {
+impl<'a, R: Remote> Run<'a, R> {
+    fn new(app: &'a App, provider: &'a R, store: &'a SettingsStore, clock: &'a dyn Fn() -> i64) -> Result<Self, ApiErr> {
         let yaml = crate::changes::read_current_yaml(&app.db).map_err(dberr)?;
         let contract = yaml.as_deref().map(parse_live).transpose()?.map_or(Cow::Borrowed(&app.contract), Cow::Owned);
         let offset_min = crate::timezone_offset(&contract).unwrap_or_default();
         Ok(Self { app, provider, store, settings: store.load()?, yaml, contract, offset_min, clock, writes: HashMap::new(),
-            expected_create: None, deadline: None, calls: 0, requests: Cell::new(0) })
+            expected_create: None, deadline: None, calls: 0, call_limit: CALL_LIMIT, requests: Cell::new(0) })
     }
 
-    fn has_time(&self) -> bool { self.deadline.is_none_or(|end| Instant::now() < end) }
+    fn has_time(&self) -> bool { self.deadline.is_none_or(|end| elapsed() < end) }
 
     fn current_destination(&self, name: &str, account: &str) -> bool {
         self.ready(name, account, self.expected_create.is_some()).is_ok() && self.store.load().is_ok_and(|settings| {
@@ -218,13 +241,13 @@ impl<'a> Run<'a> {
     }
 
     fn call_slot(&mut self, row: &Tracked) -> bool {
-        if !self.has_time() || self.calls >= CALL_LIMIT || !self.current_destination(&row.calendar, &row.account) { return false }
+        if !self.has_time() || self.calls >= self.call_limit || !self.current_destination(&row.calendar, &row.account) { return false }
         self.calls += 1;
         true
     }
 
     fn request_ready(&self, row: &Tracked, ends: &[i64]) -> bool {
-        self.has_time() && (self.deadline.is_none() || self.requests.get() < 2 * CALL_LIMIT) &&
+        self.has_time() && (self.deadline.is_none() || self.requests.get() < 2 * self.call_limit) &&
             self.current_destination(&row.calendar, &row.account) && {
                 let now = (self.clock)();
                 ends.iter().all(|&end| end > now)
@@ -263,17 +286,17 @@ impl<'a> Run<'a> {
         (row.provider_id.is_none() && !row.uncertain).then(|| self.settings.calendars.get(&row.calendar)).flatten()
     }
 
-    fn new_record(&mut self, entity: &str, id: &str, name: &str, to: &Calendar, rec: Value) -> Result<Option<Tracked>, ApiErr> {
+    async fn new_record(&mut self, entity: &str, id: &str, name: &str, to: &Calendar, rec: Value) -> Result<Option<Tracked>, ApiErr> {
         let now = (self.clock)();
         let account = self.settings.accounts[&to.account].clone();
         let want = desired(&self.app.db, &self.contract, entity, name, Some(rec), account.address.as_deref(), now);
         if self.expected_create.is_none() && matches!(want, Desired::Keep | Desired::Remove | Desired::Ended) { return Ok(None) }
         let mut row = Tracked::new(entity, id, name, to, now)?;
-        self.process(&mut row, want, &account, None)?;
+        self.process(&mut row, want, &account, None).await?;
         Ok(Some(row))
     }
 
-    fn compare(&mut self, row: &mut Tracked, rec: Option<Value>, decision: Option<Resolution>) -> Result<(), ApiErr> {
+    async fn compare(&mut self, row: &mut Tracked, rec: Option<Value>, decision: Option<Resolution>) -> Result<(), ApiErr> {
         let now = (self.clock)();
         if row.done() { return Ok(()) }
         if row.ends_at.is_some_and(|end| end <= now) {
@@ -289,10 +312,10 @@ impl<'a> Run<'a> {
         }
         let account = self.settings.accounts[&row.account].clone();
         let want = desired(&self.app.db, &self.contract, &row.entity, &row.calendar, rec, account.address.as_deref(), now);
-        self.process(row, want, &account, decision)
+        self.process(row, want, &account, decision).await
     }
 
-    fn process(&mut self, row: &mut Tracked, want: Desired, account: &Account, decision: Option<Resolution>) -> Result<(), ApiErr> {
+    async fn process(&mut self, row: &mut Tracked, want: Desired, account: &Account, decision: Option<Resolution>) -> Result<(), ApiErr> {
         let now = (self.clock)();
         if self.expected_create.as_ref().is_some_and(|event| !matches!(&want, Desired::Event(wanted) if wanted == event)) {
             return Err(stale());
@@ -345,12 +368,12 @@ impl<'a> Run<'a> {
         if decision.is_none() && row.next_try.is_some_and(|next| next > now) { return Ok(()) }
         if decision.is_none() { row.desired = Some(want.clone()); }
         if row.provider_id.is_none() {
-            return self.create(row, want, account, decision == Some(Resolution::Recreate));
+            return self.create(row, want, account, decision == Some(Resolution::Recreate)).await;
         }
-        self.compare_remote(row, want, account, decision.is_some())
+        self.compare_remote(row, want, account, decision.is_some()).await
     }
 
-    fn create(&mut self, row: &mut Tracked, want: Desired, account: &Account, recreate: bool) -> Result<(), ApiErr> {
+    async fn create(&mut self, row: &mut Tracked, want: Desired, account: &Account, recreate: bool) -> Result<(), ApiErr> {
         let now = (self.clock)();
         if want == Desired::Remove && !row.uncertain {
             finish(row, "removed");
@@ -363,7 +386,7 @@ impl<'a> Run<'a> {
         if !recreate { row.save(&self.app.db, now)?; }
         let answer = {
             let allow = || self.allow_request(row, &[]);
-            self.provider.find_by_tag(Destination { account, calendar_id: &calendar, allow_request: Some(&allow) }, &row.tag)
+            self.provider.find_by_tag(Destination { account, calendar_id: &calendar, allow_request: Some(&allow) }, &row.tag).await
         };
         if !self.after_read(row, &want, account)? {
             return if recreate || self.expected_create.is_some() { Err(stale()) } else { Ok(()) };
@@ -385,7 +408,7 @@ impl<'a> Run<'a> {
                 if self.expected_create.is_some() { finish(row, "synced"); }
                 row.save(&self.app.db, at)?;
                 if self.expected_create.is_some() { return Ok(()) }
-                return self.observed(row, want, account, remote, false);
+                return self.observed(row, want, account, remote, false).await;
             }
             Outcome::Done(None) => {},
             other => {
@@ -426,7 +449,7 @@ impl<'a> Run<'a> {
         let answer = {
             let allow = || self.allow_request(row, &[event.end]);
             if self.request_ready(row, &[event.end]) {
-                self.provider.create(Destination { account, calendar_id: &calendar, allow_request: Some(&allow) }, &row.tag, &row.transaction_id, &event, title, self.offset_min)
+                self.provider.create(Destination { account, calendar_id: &calendar, allow_request: Some(&allow) }, &row.tag, &row.transaction_id, &event, title, self.offset_min).await
             } else { Outcome::NotDone { retryable: true, retry_after: None } }
         };
         match answer {
@@ -452,7 +475,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn compare_remote(&mut self, row: &mut Tracked, want: Desired, account: &Account, approve: bool) -> Result<(), ApiErr> {
+    async fn compare_remote(&mut self, row: &mut Tracked, want: Desired, account: &Account, approve: bool) -> Result<(), ApiErr> {
         let now = (self.clock)();
         let changed = match &want {
             Desired::Event(event) => row.last_sent.as_ref() != Some(event),
@@ -471,12 +494,12 @@ impl<'a> Run<'a> {
         if !self.call_slot(row) { return Ok(()) }
         let answer = {
             let allow = || self.allow_request(row, &[]);
-            self.provider.get(Destination { account, calendar_id: &calendar, allow_request: Some(&allow) }, row.provider_id.as_deref().unwrap())
+            self.provider.get(Destination { account, calendar_id: &calendar, allow_request: Some(&allow) }, row.provider_id.as_deref().unwrap()).await
         };
         if !self.after_read(row, &want, account)? { return if approve { Err(stale()) } else { Ok(()) }; }
         let now = (self.clock)();
         match answer {
-            Outcome::Done(remote) => self.observed(row, want, account, remote, approve),
+            Outcome::Done(remote) => self.observed(row, want, account, remote, approve).await,
             Outcome::Gone => {
                 row.last_read = Some(now);
                 if want == Desired::Remove {
@@ -492,7 +515,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn observed(&mut self, row: &mut Tracked, want: Desired, account: &Account, remote: RemoteEvent, approve: bool) -> Result<(), ApiErr> {
+    async fn observed(&mut self, row: &mut Tracked, want: Desired, account: &Account, remote: RemoteEvent, approve: bool) -> Result<(), ApiErr> {
         let now = (self.clock)();
         row.last_read = Some(now);
         if remote.event.end <= now || row.ends_at.is_some_and(|end| end <= now) {
@@ -562,9 +585,9 @@ impl<'a> Run<'a> {
                         remote.guests.iter().find(|g| g.address.eq_ignore_ascii_case(&address))
                             .cloned().unwrap_or_else(|| Guest::new(address))
                     }).collect::<Vec<_>>();
-                    self.provider.update(to, &id, revision, event, &attendees, self.offset_min)
+                    self.provider.update(to, &id, revision, event, &attendees, self.offset_min).await
                 }
-                Desired::Remove => self.provider.delete(to, &id, revision),
+                Desired::Remove => self.provider.delete(to, &id, revision).await,
                 _ => unreachable!(),
             }
         };
@@ -610,7 +633,7 @@ impl<'a> Run<'a> {
         let permanent = matches!(outcome, Outcome::NotDone { retryable: false, .. }) && !row.uncertain;
         let retry = match row.attempts { 0 => 1, 1 => 5, 2 => 30, _ => 60 } * MINUTE;
         row.attempts = row.attempts.saturating_add(1);
-        let next = if permanent { i64::MAX } else { now.saturating_add(retry) };
+        let next = if permanent { NEVER } else { now.saturating_add(retry) };
         row.next_try = Some(next.max(row.retry_after.unwrap_or(next)));
         row.error = Some(words.into());
         row.state = if row.provider_id.is_none() && row.uncertain { "creating" } else { "error" }.into();
@@ -648,7 +671,7 @@ fn adopted_values(remote: &RemoteEvent, saved_create: Option<&Event>) -> Event {
 
 fn retry_after<T>(answer: &Outcome<T>, now: i64) -> Option<i64> {
     match answer {
-        Outcome::NotDone { retry_after: Some(wait), .. } => Some(now.saturating_add(wait.as_millis().min(i64::MAX as u128) as i64)),
+        Outcome::NotDone { retry_after: Some(wait), .. } => Some(now.saturating_add(wait.as_millis().min(NEVER as u128) as i64).min(NEVER)),
         _ => None,
     }
 }
@@ -704,10 +727,10 @@ fn sent(row: &mut Tracked, event: Event) {
 /// Preview reads stored rows and, when a change is due, reads the calendar
 /// to account for guests and deletions. It neither claims nor saves anything.
 pub fn preview(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64, name: &str) -> Result<Value, ApiErr> {
-    preview_as(app, provider, store, clock, name, None)
+    block_on(preview_as(app, &Blocking(provider), store, clock, name, None))
 }
 
-pub(super) fn preview_as(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: impl Fn() -> i64,
+pub(super) async fn preview_as(app: &App, provider: &impl Remote, store: &SettingsStore, clock: impl Fn() -> i64,
     name: &str, actor: Option<&Actor>) -> Result<Value, ApiErr> {
     outside_transaction(app)?;
     let settings = store.load()?;
@@ -722,7 +745,7 @@ pub(super) fn preview_as(app: &App, provider: &dyn Provider, store: &SettingsSto
         for (id, rec) in records(app, entity)? {
             if !visible(entity, &id) { continue; }
             let row = storage::live(&app.db, entity, &id, name)?;
-            let mut item = preview_one(app, provider, &settings, to, name, entity, &id, Some(rec), row.as_ref(), now);
+            let mut item = preview_one(app, provider, &settings, to, name, entity, &id, Some(rec), row.as_ref(), now).await;
             if item["action"] == "create" {
                 let can_send = match row.as_ref() {
                     None => !storage::was_removed(&app.db, entity, &id, name)?,
@@ -737,13 +760,13 @@ pub(super) fn preview_as(app: &App, provider: &dyn Provider, store: &SettingsSto
     for row in storage::active(&app.db, Some(name))? {
         if seen.contains(&(row.entity.clone(), row.record.clone())) || !visible(&row.entity, &row.record) { continue }
         let rec = load(&app.db, &app.contract, &row.entity, &row.record)?;
-        items.push(preview_one(app, provider, &settings, to, name, &row.entity, &row.record, rec, Some(&row), now));
+        items.push(preview_one(app, provider, &settings, to, name, &row.entity, &row.record, rec, Some(&row), now).await);
     }
     Ok(json!({"account":to.account,"calendar_id":to.calendar_id,"items":items}))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn preview_one(app: &App, provider: &dyn Provider, settings: &Settings, calendar: &Calendar, name: &str,
+async fn preview_one(app: &App, provider: &impl Remote, settings: &Settings, calendar: &Calendar, name: &str,
     ent: &str, id: &str, rec: Option<Value>, row: Option<&Tracked>, now: i64) -> Value {
     let pinned = row.filter(|r| r.provider_id.is_some() || r.uncertain);
     let account = settings.accounts.get(pinned.map_or(&calendar.account, |r| &r.account));
@@ -774,12 +797,12 @@ fn preview_one(app: &App, provider: &dyn Provider, settings: &Settings, calendar
     let to = Destination { account, calendar_id: pinned.map_or(calendar.calendar_id.as_str(), |r| &r.calendar_id), allow_request: None };
     let provider_id = pinned.and_then(|r| r.provider_id.as_deref());
     let remote = match provider_id {
-        Some(id) => match provider.get(to, id) {
+        Some(id) => match provider.get(to, id).await {
             Outcome::Gone => return result(if want == Desired::Remove { "none" } else { "attention" }, event, &[], None),
             Outcome::Done(remote) => Some(remote),
             _ => return result("error", event, &[], Some("The provider could not check this event")),
         },
-        None => match provider.find_by_tag(to, &format!("{ent}/{id}/{name}")) {
+        None => match provider.find_by_tag(to, &format!("{ent}/{id}/{name}")).await {
             Outcome::Done(remote) => remote,
             other => return result("error", event, &[], Some(tag_error(&other))),
         },

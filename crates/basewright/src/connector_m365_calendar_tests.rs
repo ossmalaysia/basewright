@@ -6,11 +6,12 @@ use crate::{
     connector_server::Manager,
 };
 use basewright_core::{
-    calendars::service::Host,
+    calendars::{microsoft::{graph_failure, managed, write_time, PROPERTY_ID, SCOPES}, service::Host, ShowAs},
     connectors::sending::Delivery,
     http::{Request, Server},
     users,
 };
+use serde_json::json;
 use std::{
     collections::VecDeque,
     io::Write,
@@ -637,7 +638,8 @@ fn calendar_classifies_graph_failures_and_never_replays_ambiguous_writes() {
 
 #[test]
 fn calendar_http_precondition_failure_is_retryable() {
-    assert_eq!(graph_failure(412, ureq::Response::new(412, "Precondition Failed", "{}").unwrap(), true), not_done(true));
+    let posted = Posted { answer: Answer { status: 412, retry_after: None, body: Ok(b"{}".to_vec()) }, authenticate: None };
+    assert_eq!(graph_failure(posted, true), not_done(true));
 }
 
 #[test]
@@ -678,7 +680,7 @@ fn calendar_timeout_after_a_write_is_unknown() {
     let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
     let account = account();
     let mut provider = provider(&mock, &scratch.0, &account);
-    provider.agent = ureq::AgentBuilder::new()
+    provider.0.web.0 = ureq::AgentBuilder::new()
         .max_idle_connections(0)
         .timeout(Duration::from_millis(350))
         .build();
