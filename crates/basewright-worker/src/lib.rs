@@ -15,7 +15,7 @@ use std::future::{poll_fn, Future};
 use std::ops::Range;
 use std::rc::Rc;
 use std::task::Poll;
-use worker::wasm_bindgen::{self, JsCast, JsValue};
+use worker::wasm_bindgen::{self, prelude::wasm_bindgen, JsCast, JsValue};
 use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
 
@@ -671,8 +671,29 @@ impl Workspace {
     }
 }
 
+// A crash (a panic, no memory or stack left) ends the program, but not the object it ran for: every request that was
+// under way would wait for an answer that never comes, for as long as its caller does. Ending the object too answers
+// them all with an error at once, and the next request opens a new one. In JavaScript, because after a crash nothing
+// of the program itself can run. The runtime library listens first: it logs the crash and starts the program again.
+#[wasm_bindgen(inline_js = "
+let object;
+function crashed({ error }) {
+    // The last is the library's own word for a call to JavaScript that failed where the program can't go on.
+    if (error instanceof WebAssembly.RuntimeError || error instanceof RangeError || error?.message === 'Critical error')
+        object.abort('basewright: the program crashed; the lines before this one say where');
+}
+export function end_after_a_crash(state) {
+    if (!object) addEventListener('error', crashed);
+    object = state;
+}
+")]
+extern "C" {
+    fn end_after_a_crash(state: &JsValue);
+}
+
 impl DurableObject for Workspace {
     fn new(state: State, env: Env) -> Self {
+        end_after_a_crash(state.as_raw());
         Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default() }
     }
 

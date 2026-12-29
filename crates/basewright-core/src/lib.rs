@@ -2756,7 +2756,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             need(actor, Scope::Owner)?;
             let b = parse_body(body)?;
             let mut case = b.get("case").cloned().ok_or((422, "bad_request", "give `case`".to_string(), Some("case".to_string())))?;
-            case["name"] = json!(name);
+            // anything else is refused by the check
+            if let Some(case) = case.as_object_mut() { case.insert("name".into(), json!(name)); }
             let errs = cases::check(&app.contract, &case);
             if !errs.is_empty() {
                 return Err((422, "invalid_case", errs.join("; "), Some("case".to_string())));
