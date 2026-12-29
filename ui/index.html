@@ -1417,7 +1417,8 @@ const NEG=/^(decline|reject|withdraw|cancel|delete|discard|void|abandon|lose|los
 let uiId=0;
 const overlays=[],inertBefore=new Map();
 function syncOverlays(){const layers=['dialog','nested','palette','signin'];overlays.sort((a,b)=>layers.indexOf(a.layer)-layers.indexOf(b.layer));const top=overlays.at(-1);if(top)screenTiming.cancel();for(const el of document.body.children){if(!inertBefore.has(el))inertBefore.set(el,el.inert);el.inert=top?el!==top.el:inertBefore.get(el)}if(!top)inertBefore.clear()}
-document.addEventListener('keydown',e=>{const d=overlays.at(-1);if(!d||ui.composing(e))return;if(e.key==='Escape'){if(e.target.closest('.menu:not([hidden])')||e.target.closest('.ref-picker')?.querySelector('[aria-expanded=true]'))return;e.preventDefault();e.stopImmediatePropagation();d.dismiss()}else if(e.key==='Tab'){const fields=[...d.pane.querySelectorAll('button,input,select,textarea,a[href],[tabindex]')].filter(n=>!n.disabled&&n.tabIndex>=0&&n.getClientRects().length),i=fields.indexOf(document.activeElement);if(!fields.length){e.preventDefault();d.pane.focus()}else if(e.shiftKey?i<=0:i<0||i===fields.length-1){e.preventDefault();fields[e.shiftKey?fields.length-1:0].focus()}}},true);
+document.addEventListener('keydown',e=>{const d=overlays.at(-1);if(!d||ui.composing(e))return;if(e.key==='Escape'){if(e.target.closest('.menu:not([hidden])')||e.target.closest('.ref-picker')?.querySelector('[aria-expanded=true]'))return;
+ e.preventDefault();e.stopImmediatePropagation();d.dismiss()}else if(e.key==='Tab'){const fields=[...d.pane.querySelectorAll('button,input,select,textarea,a[href],[tabindex]')].filter(n=>!n.disabled&&n.tabIndex>=0&&n.getClientRects().length),i=fields.indexOf(document.activeElement);if(!fields.length){e.preventDefault();d.pane.focus()}else if(e.shiftKey?i<=0:i<0||i===fields.length-1){e.preventDefault();fields[e.shiftKey?fields.length-1:0].focus()}}},true);
 const ui={
  // Enter, Escape and the arrows belong to the list of characters while someone writes Chinese or Japanese.
  // Safari ends the writing before it sends the key, and marks it only with 229.
@@ -1428,7 +1429,8 @@ const ui={
  async busy(b,work){if(b.getAttribute('aria-busy')==='true')return;const back=document.activeElement===b?keepFocus(document.body):null;if(back)ui.pressed=b;const disabled=b.disabled,aria=b.getAttribute('aria-disabled');b.disabled=true;b.setAttribute('aria-disabled','true');b.setAttribute('aria-busy','true');b.classList.add('is-loading');try{return await(typeof work==='function'?work():work)}finally{b.disabled=disabled;aria===null?b.removeAttribute('aria-disabled'):b.setAttribute('aria-disabled',aria);b.removeAttribute('aria-busy');b.classList.remove('is-loading');if(ui.pressed===b)ui.pressed=null;
   // The browser took the focus from the disabled button. Give it back, unless it is somewhere else by now.
   if(back&&(!document.activeElement||document.activeElement===document.body)){if(b.isConnected)b.focus({preventScroll:true});else back()}}},
- iconButton({icon,label,onClick,count,kind='ghost'}){label=uiText(label);const b=ui.button({label:'',icon,kind,title:label,onClick});b.classList.add('btn-icon');b.setAttribute('aria-label',label+(count?', '+uiText('{name} unread',count):''));if(count)b.append(ui.counter(count));return b},
+ iconButton({icon,label,onClick,count,kind='ghost'}){label=uiText(label);const b=ui.button({label:'',icon,kind,title:label,onClick});b.classList.add('btn-icon');b.setAttribute('aria-label',label+(count?', '+uiText('{name} unread',count):''));if(count)b.append(ui.counter(count));
+  return b},
  link({href,label,external=false,quiet=false,onClick}){const a=ui.el('a','link'+(quiet?' link-quiet':'')+(external?' link-external':''),label,{href});if(external){a.target='_blank';a.rel='noopener';a.append(ui.icon('external','sm'))}if(onClick)a.onclick=onClick;return a},
  chip({label,tone='neutral',dot=false,title,icon}){const c=ui.el('span','chip chip-'+tone,[],{title});if(icon)c.append(ui.icon(icon,'sm'));if(dot)c.append(ui.el('span','chip-dot',[],{'aria-hidden':true}));c.append(label);return c},
  toneFor(entity,field,value){const lc=(typeof entity==='string'?meta?.entities?.[entity]:entity)?.lifecycle;if(!lc||lc.field!==field)return'neutral';const ts=lc.transitions||[];if((lc.terminal||[]).includes(value)){const incoming=ts.filter(t=>t.to===value);return NEG.test(value)||(incoming.length&&incoming.every(t=>NEG.test(t.name||'')||NEG.test(t.title||'')))?'danger':'success'}if(value===lc.initial)return'neutral';if((lc.lock_states||[]).includes(value)||ts.some(t=>t.approval&&(t.approval.from||t.from||[]).includes(value)))return'warning';return'info'},
@@ -1522,7 +1524,7 @@ const ui={
   const el=ui.el('div','save-bar',[summary,ui.el('div','save-bar-actions',[discard,save])],{role:'region','aria-label':uiText('Save changes')});
   new ResizeObserver(()=>document.documentElement.style.setProperty('--save-bar-h',el.offsetHeight+'px')).observe(el);
   const update=names=>{const n=names.length;el.hidden=!always&&!n;summary.hidden=!n;
-   const count=n?uiText(n===1?'{name} unsaved change':'{name} unsaved changes',n):'',list=n?' · '+names.join(', '):'',message=count+list;
+   const count=n?uiCount(n,'{name} unsaved change','{name} unsaved changes'):'',list=n?' · '+names.join(', '):'',message=count+list;
    if(summary.textContent!==message){summary.replaceChildren(count,ui.el('span','save-bar-names',list));summary.title=message}
   };update([]);return{el,update};
  },
@@ -1541,7 +1543,8 @@ const ui={
  prompt:({title,label,type='text',minLength=0,hint,confirmLabel='OK'}={})=>{const input=ui.input({type,minLength,required:true,autocomplete:'new-password'}),fm=$('form'),yes=ui.button({label:confirmLabel,kind:'primary',type:'submit'}),no=ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)}),d=ui.dialog({title,body:ui.field({label,hint,control:input}).el,actions:[no,yes],form:fm,size:'sm',layer:'nested'});fm.onsubmit=e=>{e.preventDefault();d.close(input.value)};return d.result},
  notice:({title,message}={})=>{const ok=ui.button({label:'OK',kind:'primary',onClick:()=>d.close()}),d=ui.dialog({title,body:message,actions:[ok],size:'sm',layer:'nested',initialFocus:ok});return d.result.then(()=>{})},
  toast(message,{tone='info',action,timeout=tone==='danger'?0:Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-toast')),preview=false}={}){const el=ui.el('div','toast toast-'+tone,[ui.icon(tone==='danger'?'alert':'check'),ui.el('span','toast-text',uiText(message)),action?ui.button({...action,kind:'ghost'}):null],{role:tone==='danger'?'alert':'status'});if(preview)return el;
-  let stack=document.getElementById('toasts');if(!stack){stack=ui.el('div','toast-stack',[],{id:'toasts','aria-live':'polite'});document.body.append(stack)}stack.append(el);let timer,remaining=timeout,started,hovered=false,focused=false;const pause=()=>{if(timer){clearTimeout(timer);timer=null;remaining-=Date.now()-started}},resume=()=>{if(!timeout||hovered||focused||timer)return;started=Date.now();timer=setTimeout(()=>el.remove(),Math.max(0,remaining))};el.onmouseenter=()=>{hovered=true;pause()};el.onmouseleave=()=>{hovered=false;resume()};el.addEventListener('focusin',()=>{focused=true;pause()});el.addEventListener('focusout',e=>{focused=el.contains(e.relatedTarget);resume()});el.append(ui.iconButton({icon:'close',label:'Close',onClick:()=>{clearTimeout(timer);el.remove()}}));resume();syncOverlays();return el},
+  let stack=document.getElementById('toasts');if(!stack){stack=ui.el('div','toast-stack',[],{id:'toasts','aria-live':'polite'});document.body.append(stack)}stack.append(el);let timer,remaining=timeout,started,hovered=false,focused=false;const pause=()=>{if(timer){clearTimeout(timer);timer=null;remaining-=Date.now()-started}},resume=()=>{if(!timeout||hovered||focused||timer)return;
+   started=Date.now();timer=setTimeout(()=>el.remove(),Math.max(0,remaining))};el.onmouseenter=()=>{hovered=true;pause()};el.onmouseleave=()=>{hovered=false;resume()};el.addEventListener('focusin',()=>{focused=true;pause()});el.addEventListener('focusout',e=>{focused=el.contains(e.relatedTarget);resume()});el.append(ui.iconButton({icon:'close',label:'Close',onClick:()=>{clearTimeout(timer);el.remove()}}));resume();syncOverlays();return el},
  appBanner(id,opts){let stack=document.getElementById('banners');if(!stack){stack=ui.el('div','banner-stack',[],{id:'banners'});document.body.append(stack);new ResizeObserver(()=>document.documentElement.style.setProperty('--banner-stack-h',stack.getBoundingClientRect().height+'px')).observe(stack)}const old=document.getElementById(id);if(!opts)old?.remove();else{const banner=ui.banner({...opts,id});if(old)old.replaceWith(banner);else stack.append(banner)}syncOverlays()},
  empty({icon='file',title,text,action}){return ui.el('div','empty',[ui.icon(icon,'lg'),ui.el('h3','empty-title',uiText(title)),text?ui.el('p','empty-text',uiText(text)):null,action])},
  skeleton({lines=3,kind='rows'}={}){return ui.el('div','skeleton-group skeleton-'+kind,Array.from({length:lines},()=>ui.el('div','skeleton')),{'aria-busy':true,'aria-label':uiText('Loading')})},
@@ -1595,7 +1598,8 @@ const ui={
  menu({trigger,items}){const list=ui.el('div','menu',[],{role:'menu',hidden:''}),wrap=ui.el('div','menu-wrap',[trigger,list]);trigger.setAttribute('aria-haspopup','menu');trigger.setAttribute('aria-expanded','false');const close=()=>{list.hidden=true;trigger.setAttribute('aria-expanded','false')};for(const item of items){const b=ui.el('button','menu-item'+(item.danger?' menu-item-danger':'')+(item.phone?' header-item-phone':''),[item.icon?ui.icon(item.icon):null,item.label],{type:'button',role:'menuitem',tabindex:-1});b.disabled=!!item.disabled;b.onclick=()=>{close();trigger.focus();item.onClick?.()};list.append(b)}const buttons=()=>[...list.children].filter(b=>!b.disabled&&(!b.classList.contains('header-item-phone')||isPhone()));const open=()=>{list.hidden=false;trigger.setAttribute('aria-expanded','true');buttons()[0]?.focus()};trigger.onclick=()=>list.hidden?open():close();trigger.onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();open()}};wrap.onleave=()=>{if(!list.hidden)close()};list.onkeydown=e=>{const bs=buttons(),i=bs.indexOf(document.activeElement);if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();trigger.focus()}else if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();bs[e.key==='Home'?0:e.key==='End'?bs.length-1:(i+(e.key==='ArrowDown'?1:bs.length-1))%bs.length]?.focus()}};return wrap},
  navItem({label,href,icon,current=false,count,onClick}){const words=label.split(/[\s_-]+/).filter(Boolean),initials=(words.length>1?words[0][0]+words[1][0]:label.slice(0,2)).toUpperCase(),tile=ui.el('span','nav-tile',icon?ui.icon(icon):initials,{title:label,'aria-label':label});if(icon)tile.classList.add('nav-tile-icon');if(count!==undefined)tile.append(ui.counter(count));const e=ui.el('a','nav-item',[tile,ui.el('span','nav-item-label',label)],{href,title:label,'aria-label':label,'aria-current':current?'page':null});if(onClick)e.onclick=onClick;return e},
  navGroup({key,label,open=true,children=[],onChange}){const id='ui-nav-'+(++uiId),items=ui.el('div','nav-group-items',children,{id}),b=ui.el('button','nav-group-label',[],{type:'button','aria-controls':id}),e=ui.el('div','nav-group',[b,items]);e.dataset.key=key||'';const paint=()=>{b.replaceChildren(ui.icon(open?'chevron-down':'chevron-right','sm'),label);b.setAttribute('aria-expanded',String(open));items.hidden=!open};b.onclick=()=>{open=!open;paint();onChange?.(open)};paint();return e},
- segmented({label,options,value,onChange}){const e=ui.el('div','segmented',[],{role:'radiogroup','aria-label':uiText(label)});const select=v=>{for(const b of e.children){const yes=b.dataset.value===v;b.setAttribute('aria-checked',String(yes));b.tabIndex=yes?0:-1}};for(const[v,l]of options){const b=ui.button({label:l,size:'sm',kind:'ghost',onClick:()=>{select(v);onChange?.(v)}});b.dataset.value=v;b.setAttribute('role','radio');e.append(b)}select(value);e.onkeydown=ev=>{if(!['ArrowRight','ArrowLeft','ArrowUp','ArrowDown','Home','End'].includes(ev.key))return;ev.preventDefault();const bs=[...e.children],i=bs.indexOf(document.activeElement),b=bs[ev.key==='Home'?0:ev.key==='End'?bs.length-1:(i+(['ArrowRight','ArrowDown'].includes(ev.key)?1:bs.length-1))%bs.length];b.click();b.focus()};return e},
+ segmented({label,options,value,onChange}){const e=ui.el('div','segmented',[],{role:'radiogroup','aria-label':uiText(label)});const select=v=>{for(const b of e.children){const yes=b.dataset.value===v;b.setAttribute('aria-checked',String(yes));b.tabIndex=yes?0:-1}};for(const[v,l]of options){const b=ui.button({label:l,size:'sm',kind:'ghost',onClick:()=>{select(v);onChange?.(v)}});b.dataset.value=v;b.setAttribute('role','radio');e.append(b)}select(value);e.onkeydown=ev=>{if(!['ArrowRight','ArrowLeft','ArrowUp','ArrowDown','Home','End'].includes(ev.key))return;
+  ev.preventDefault();const bs=[...e.children],i=bs.indexOf(document.activeElement),b=bs[ev.key==='Home'?0:ev.key==='End'?bs.length-1:(i+(['ArrowRight','ArrowDown'].includes(ev.key)?1:bs.length-1))%bs.length];b.click();b.focus()};return e},
  user(name,{size='md',role}={}){return ui.el('span','user',[ui.el('span','avatar avatar-'+size,name.split(/\s+/).map(s=>s[0]).join('').slice(0,2).toUpperCase(),{'aria-hidden':true}),name,role?ui.chip({label:role}):null])},
  pager({offset,count,total,onPrev,onNext,pageSize}){const prev=ui.button({label:'Previous',size:'sm',icon:'chevron-left',disabled:offset<=0,onClick:()=>ui.busy(prev,onPrev)}),next=ui.button({label:'Next',size:'sm',icon:'chevron-right',disabled:offset+count>=total,onClick:()=>ui.busy(next,onNext)});
   const range=(total?offset+1:0)+'–'+(offset+count)+' '+uiText('of')+' '+total.toLocaleString(locale);
@@ -1635,13 +1639,16 @@ ui.refPicker=function refInput({id='ui-ref-'+(++uiId),entity,value='',required=f
  const notify=v=>{selected=v;if(filter&&clearButton)clearButton.hidden=!v;updateOpen();onChange?.(v)};
  const close=()=>{seq++;clearTimeout(timer);list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant')};
  const choose=i=>{if(!choices[i])return;picked=choices[i];notify(picked[0]);input.value=picked[1];close();input.focus()};
- const paint=()=>{list.replaceChildren();choices.forEach(([v,l],i)=>{const li=ui.el('li','ref-option',l,{id:id+'-option-'+i,role:'option','aria-selected':i===active});li.onmousedown=e=>e.preventDefault();li.onclick=()=>choose(i);list.append(li)});if(!choices.length)list.append(ui.el('li','field-hint',uiText('Nothing matches “{name}”',input.value)));if(active>=0)input.setAttribute('aria-activedescendant',id+'-option-'+active);else input.removeAttribute('aria-activedescendant')};
+ const paint=()=>{list.replaceChildren();choices.forEach(([v,l],i)=>{const li=ui.el('li','ref-option',l,{id:id+'-option-'+i,role:'option','aria-selected':i===active});li.onmousedown=e=>e.preventDefault();li.onclick=()=>choose(i);list.append(li)});if(!choices.length)list.append(ui.el('li','field-hint',uiText('Nothing matches “{name}”',input.value)));
+  if(active>=0)input.setAttribute('aria-activedescendant',id+'-option-'+active);else input.removeAttribute('aria-activedescendant')};
  const search=async(q=input.value,params=getFilters?.())=>{const request=++seq;term=q;sentFilters=params?.toString()||'';list.hidden=false;input.setAttribute('aria-expanded','true');list.setAttribute('aria-busy','true');choices=[];active=-1;input.removeAttribute('aria-activedescendant');list.replaceChildren(ui.skeleton({lines:3}));try{let data;if(searchRecords)data=await searchRecords(q);else{const r=await api('GET','/records/'+encodeURIComponent(entity)+'?q='+encodeURIComponent(q)+'&limit=50&labels=1&fields=id&quick_total=1'+(sentFilters?'&'+sentFilters:''));for(const[e,m]of Object.entries(r._labels||{}))labs[e]=Object.assign(labs[e]||{},m);data=r.items||[]}if(request!==seq)return;choices=data.map(r=>[r.id,r.label||label(r.id)]);active=-1;paint()}catch(e){if(request===seq)list.replaceChildren(ui.el('li','field-error',e.message))}finally{if(request===seq)list.removeAttribute('aria-busy')}};
  const refresh=()=>{if(!getFilters||list.hidden)return;const params=getFilters();if(params.toString()!==sentFilters){clearTimeout(timer);search(term,params)}};
  const browse=()=>{clearTimeout(timer);return search(browseAll||getFilters?'':input.value)};
  const setupCombobox=()=>{
   if(inline&&filter)input.onclick=()=>{if(list.hidden)browse()};
-  input.value=label(selected);for(const[k,v]of Object.entries({role:'combobox','aria-expanded':'false','aria-controls':id+'-list','aria-autocomplete':'list'}))input.setAttribute(k,v);input.oninput=()=>{clearTimeout(timer);seq++;term=input.value;timer=setTimeout(search,Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-debounce')))};input.onkeydown=e=>{if(ui.composing(e))return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();leave()}else if(e.key==='Tab')leave();else if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active)}else if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();if(list.hidden){browse();return}if(!choices.length)return;active=(active+(e.key==='ArrowDown'?1:choices.length-1)+choices.length)%choices.length;paint()}};const b=ui.iconButton({icon:'chevron-down',label:uiText('Choose {name}',meta?.entities?.[entity]?.title||entity),onClick:browse});b.disabled=disabled;b.classList.add('ref-browse');el.prepend(input,b,list);el.control=input};
+  input.value=label(selected);for(const[k,v]of Object.entries({role:'combobox','aria-expanded':'false','aria-controls':id+'-list','aria-autocomplete':'list'}))input.setAttribute(k,v);
+   input.oninput=()=>{clearTimeout(timer);seq++;term=input.value;timer=setTimeout(search,Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-debounce')))};input.onkeydown=e=>{if(ui.composing(e))return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();leave()}else if(e.key==='Tab')leave();else if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active)}else if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();if(list.hidden){browse();return}if(!choices.length)return;
+    active=(active+(e.key==='ArrowDown'?1:choices.length-1)+choices.length)%choices.length;paint()}};const b=ui.iconButton({icon:'chevron-down',label:uiText('Choose {name}',meta?.entities?.[entity]?.title||entity),onClick:browse});b.disabled=disabled;b.classList.add('ref-browse');el.prepend(input,b,list);el.control=input};
  if(searchable||getFilters||searchRecords||refMore[entity])setupCombobox();else{
   const options=(records||refs[entity]||[]).map(r=>[r.id,label(r.id)]);
   if(value&&!options.some(o=>o[0]===value))options.unshift([value,label(value)]);
@@ -1738,7 +1745,11 @@ root.lang=language;
 function uiText(key,name){
  const messages=catalogs[language];
  const text=typeof key==='string'&&messages&&Object.hasOwn(messages,key)?messages[key]:key;
- return name===undefined?text:name&&typeof name==='object'?text.replace(/\{([a-z]+)\}/g,(slot,key)=>Object.hasOwn(name,key)?name[key]:slot):text.replace('{name}',()=>name)}
+ if(name===undefined)return text;
+ // more than one replacement: uiText('Move {name} to {stage}?',{name,stage})
+ if(name&&typeof name==='object')return text.replace(/\{([a-z]+)\}/g,(slot,part)=>Object.hasOwn(name,part)?name[part]:slot);
+ return text.replace('{name}',()=>name)}
+function uiCount(count,one,many){return uiText(count===1?one:many,count)}
 function empLabel(plural=false,inSentence=false){
  const label=meta?.app?.labels?.[plural?'employees':'employee'];
  if(label!==undefined)return label;
@@ -1851,7 +1862,8 @@ function failText(r,j){
 function fieldFailText(ent,x){return String(x.message).replaceAll('`'+x.field+'`',()=>ftitle(ent,x.field))}
 // fail-text:end
 async function post(u,b){const r=await fetch(A+u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});let j=null;try{j=await r.json()}catch(e){}
- if(!r.ok)throw new Error(failText(r,j));return j}
+ if(!r.ok)throw new Error(failText(r,j));
+  return j}
 function field(fm,label,props){label=uiText(label);const i=ui.input(props);fm.append(ui.field({label,control:i,required:props.required}).el);return i}
 let signInLink=null;
 async function visitTrustedSite(address){
@@ -1898,7 +1910,8 @@ if(/[?&]signin=/.test(location.search)){screenTiming.cancel();history.replaceSta
 let connectReturn=location.pathname==='/connect/callback'?Object.fromEntries(new URLSearchParams(location.search)):null;
 if(connectReturn){screenTiming.cancel();history.replaceState(null,'','/#/Backups')}
 async function api(m,u,b){if(m!=='GET')listCounts.clear();try{
- if(u==='/meta'&&language!=='en')u+='?lang='+language;const timing=screenTiming.start(u);let r;try{r=await fetch(A+u,{method:m,...requestBody(b),redirect:'manual'})}
+ if(u==='/meta'&&language!=='en')u+='?lang='+language;
+  const timing=screenTiming.start(u);let r;try{r=await fetch(A+u,{method:m,...requestBody(b),redirect:'manual'})}
  catch(x){screenTiming.end(timing);ui.appBanner('off',offlineBanner);throw new Error('You’re offline: this was not '+(m==='GET'?'loaded':'saved')+'. Try again when the connection is back.')}ui.appBanner('off',null);
  if(r.type==='opaqueredirect'){screenTiming.end(timing,r);if(gateSignIn())return new Promise(()=>{});throw new Error('The sign-in page in front of this site did not open. Reload the page to sign in again.')}
  if(r.status===401){screenTiming.end(timing,r);if(!signing){live?.stop();signing=signIn('Your session has ended. Sign in again to continue.').finally(()=>{signing=null})}const who=await signing;
@@ -2108,7 +2121,8 @@ async function openRecord(n,id,keep=false){const p=liveScreen([n],3000,true);if(
    return false}
  if(rec&&meta.appearance?.design==='modern'&&!embedded&&new URLSearchParams(location.hash.split('?')[1]).has('preview'))return phoneProfile(n,rec,p);
  return p.active()?form(rec,n,null,null,{keep,labels}):false}
-function crumbs(n,last){const d=$('nav',{className:'crumbs'});d.setAttribute('aria-label',uiText('Breadcrumb'));const a=$('a',{href:listState[n]||'#/'+n},etitle(n));d.append(a);if(last)d.append(ui.icon('chevron-right','sm'),$('span',0,last));return d}
+function crumbs(n,last){const d=$('nav',{className:'crumbs'});d.setAttribute('aria-label',uiText('Breadcrumb'));const a=$('a',{href:listState[n]||'#/'+n},etitle(n));d.append(a);if(last)d.append(ui.icon('chevron-right','sm'),$('span',0,last));
+ return d}
 function menuEntities(){return Object.keys(meta.entities).map((n,i)=>[n,meta.entities[n].menu||{show:true},i]).filter(x=>x[1].show!==false).sort((a,b)=>(a[1].order==null?1e9:a[1].order)-(b[1].order==null?1e9:b[1].order)||a[2]-b[2])}
 function etitle(n){const e=meta.entities[n];return e&&e.title||n}
 function ftitle(e,c){const d=meta.entities[e]||{},f=(d.fields||{})[c]||(d.computed||{})[c];return f?f.title||f.label||c:c}
@@ -2617,7 +2631,7 @@ function exportDialog(entity,definitions,defaults=filters){
    if(!dialog.el.isConnected)return;
    if(result?.id&&result.status==='queued'){dialog.close();exportQueued(result);return}
    await saveExport(result);
-   dialog.close();ui.toast(uiText(result.rows===1?'Exported {name} row':'Exported {name} rows',result.rows));
+   dialog.close();ui.toast(uiCount(result.rows,'Exported {name} row','Exported {name} rows'));
   }catch(e){error.set(e.message)}
   finally{formats.control.disabled=false;for(const c of inputs.values())c.disabled=false}
  })};
@@ -2722,7 +2736,7 @@ async function downloadsPage(id){
     }
     if(c.key===2){
      if(j.status!=='ready')return '—';
-     const detail=[j.rows!=null?uiText(j.rows===1?'{name} row':'{name} rows',j.rows):'',j.bytes!=null?bytes(j.bytes):'',j.expires_at?uiText('Expires {name}',when(j.expires_at)):''].filter(Boolean);
+     const detail=[j.rows!=null?uiCount(j.rows,'{name} row','{name} rows'):'',j.bytes!=null?bytes(j.bytes):'',j.expires_at?uiText('Expires {name}',when(j.expires_at)):''].filter(Boolean);
      return ui.el('div','',[j.filename,ui.el('div','field-hint',detail.join(' · '))]);
     }
     return action(j);
@@ -3021,7 +3035,8 @@ async function render(failed){const aud=cur==='Audit',e=meta.entities[cur],phone
  const choices=aud?[]:await filterChoices(),controls=[],n=Object.keys(filters).length;
  if(!p.active()||hash!==location.hash)return false;
  if((phone||workspace)&&!aud){const fbt=ui.button({label:workspace?'Filters':'Filter',icon:workspace?'erp-settings':'filter',onClick:()=>filterSheet(choices)});fbt.classList.add('fbtn');fbt.append(ui.counter(n,{tone:'accent'}));fbt.setAttribute('aria-label',uiText('Filter')+(n?', '+uiText('{name} active',n):''));controls.push(fbt)}
- else if(!phone){for(const[k,opts,loadOpts,search]of choices)controls.push(ui.field({label:ftitle(cur,k),control:filterControl(k,opts,loadOpts,search)}).el);if(n)controls.push(ui.chip({label:uiText(n===1?'{name} filter':'{name} filters',n),tone:'accent'}))}
+ else if(!phone){for(const[k,opts,loadOpts,search]of choices)controls.push(ui.field({label:ftitle(cur,k),control:filterControl(k,opts,loadOpts,search)}).el);
+  if(n)controls.push(ui.chip({label:uiCount(n,'{name} filter','{name} filters'),tone:'accent'}))}
  const active=Object.entries(filters).map(([k,v])=>{const opts=choices.find(c=>c[0]===k)?.[1]||[],label=ftitle(cur,k)+': '+(opts.find(o=>o[0]===v)?.[1]||v),chip=ui.chip({label,tone:'accent'});chip.append(ui.iconButton({icon:'close',label:uiText('Remove {name}',label),onClick:()=>{delete filters[k];off=0;relist()}}));return chip});
  const actions=aud?[]:[layoutPicker(cur,layout)],definitions=aud?[]:exportDefinitions('entity_list',cur);
  if(definitions.length)actions.push(ui.button({label:'Export',icon:modernDesign()&&!phone?'erp-download':null,onClick:()=>exportDialog(cur,definitions)}));
@@ -3034,7 +3049,10 @@ async function render(failed){const aud=cur==='Audit',e=meta.entities[cur],phone
   toolbar.classList.add('list-tools');const icon=ui.icon('search','sm');icon.classList.add('list-search-icon');toolbar.firstElementChild.append(icon)}
  if(workspace)directory=workspaceDirectory({header,toolbar,errors,content,paging,active,choices,redraw:body});
  else{main.replaceChildren(header,toolbar);if(active.length)main.append(ui.toolbar({filters:active}));main.append(errors,content,paging)}
- function empty(){return ui.empty({title:filt||Object.keys(filters).length?'Nothing matches.':aud?'The log is empty.':uiText('No {name} yet.',etitle(cur).toLowerCase()),action:filt||Object.keys(filters).length?ui.button({label:'Clear search and filters',onClick:clear}):canNew?ui.button({label:uiText('New {name}',etitle(cur).toLowerCase()),href:'#/'+cur+'/new'}):null})}
+ function empty(){
+  if(filt||Object.keys(filters).length)return ui.empty({title:'Nothing matches.',action:ui.button({label:'Clear search and filters',onClick:clear})});
+  const name=etitle(cur).toLowerCase(),action=canNew?ui.button({label:uiText('New {name}',name),href:'#/'+cur+'/new'}):null;
+  return ui.empty({title:aud?'The log is empty.':uiText('No {name} yet.',name),action})}
  function body(){const r=rows;content.replaceChildren();recordCount.textContent=String(total);
   if(typeof embedded!=='undefined'&&embedded&&!aud)chat.list(p,r,cols());
   if(custom&&layout.mode!=='table')content.append(layoutBody(cur,r,layout,empty));
@@ -6827,8 +6845,10 @@ async function explain(rec,box,ent){ent=ent||cur;try{const j=await api('GET','/e
   const show=v=>v==null?uiText('(empty)'):typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:4}):typeof v==='object'?JSON.stringify(v):String(v);
   const item=(head,res,expr,trace,bad)=>{const x=$('details',{className:'xp'+(bad?' bad':'')});const s=$('summary');s.append($('b',0,head),' ',$('span',{className:bad?'er':'mut'},res));x.append(s,$('code',0,expr||''));
    if((trace||[]).length){const u=$('ul');for(const t of trace)u.append($('li',0,t.source+' = '+show(t.value)));x.append(u)}d.append(x)};
-  const cs=Object.entries(j.computed||{});if(cs.length)d.append($('h4',{className:'sub'},uiText('Worked-out values')));for(const[k,c]of cs)item(ftitle(ent,k),'= '+fmt(k,c.result,ent),c.expr,c.trace,false);
-  const iv=j.invariants||[];if(iv.length)d.append($('h4',{className:'sub'},uiText('Rules')));for(const c of iv)item(c.message||c.id,c.result===true?uiText('holds'):uiText('does not hold'),c.expr,c.trace,c.result!==true);
+  const cs=Object.entries(j.computed||{});if(cs.length)d.append($('h4',{className:'sub'},uiText('Worked-out values')));
+   for(const[k,c]of cs)item(ftitle(ent,k),'= '+fmt(k,c.result,ent),c.expr,c.trace,false);
+  const iv=j.invariants||[];if(iv.length)d.append($('h4',{className:'sub'},uiText('Rules')));
+   for(const c of iv)item(c.message||c.id,c.result===true?uiText('holds'):uiText('does not hold'),c.expr,c.trace,c.result!==true);
   if(!cs.length&&!iv.length)d.append(ui.banner({tone:'info',text:'Nothing here is worked out, and no rules apply.'}));box.replaceChildren(card)}catch(e){box.replaceChildren();ui.formError(box).set(e.message)}}
 // A record's documents: each opens in the viewer, with drafts before issue and every issued version listed.
 // A layout document opens as the PDF Basewright draws (its HTML a click away); a template as HTML.
@@ -6851,11 +6871,21 @@ async function documents(rec,box,ent,j){ent=ent||cur;try{j=j??await api('GET','/
     if(x.draft_current)d.prepend(...draft);else d.append(...draft)}
    if(n){const rows=x.versions.slice().reverse().map((v,i)=>({...v,latest:i===0}));
     d.append(ui.table({columns:[{key:'version',title:uiText('Version')},{key:'issued',title:uiText('Issued')},{key:'by',title:uiText('By')},{key:'open',title:''}],rows,cardsOnPhone:true,
-     cell:(v,c)=>c.key==='version'?uiText('Version {name}',v.version)+(v.latest?(x.draft_current?' ('+uiText('last issued')+')':' ('+uiText('current')+')'):''):c.key==='issued'?when(v.rendered_at):c.key==='by'?(v.imported?uiText('Brought in from the old system'):(v.rendered_by||'')):
-      v.may_open===false?'':ui.el('span','',[open(documentUrl(x,v),x.title,x.pdf,uiText('Open')),' ',x.pdf?save(documentUrl(x,v),uiText('Download')):''])}).el);
+     cell:(v,c)=>{
+      if(c.key==='issued')return when(v.rendered_at);
+      if(c.key==='by')return v.imported?uiText('Brought in from the old system'):v.rendered_by||'';
+      if(c.key==='version'){
+       const name=uiText('Version {name}',v.version);
+       return v.latest?name+' ('+uiText(x.draft_current?'last issued':'current')+')':name;
+      }
+      if(v.may_open===false)return '';
+      const pdf=x.pdf?save(documentUrl(x,v),uiText('Download')):'';
+      return ui.el('span','',[open(documentUrl(x,v),x.title,x.pdf,uiText('Open')),' ',pdf]);
+     }}).el);
     // a draft of an issued document shows what a re-issue would print
     if(!x.draft_current&&x.preview_available!==false)d.append(ui.toolbar({filters:[open(documentUrl(x,{preview:true}),x.title,x.pdf,uiText('Preview with today’s details'))]}))}
-   if(!x.pdf)d.append(ui.el('p','field-hint',uiText('Print it from the browser (Save as PDF) for a PDF.')));cards.push(card)}
+   if(!x.pdf)d.append(ui.el('p','field-hint',uiText('Print it from the browser (Save as PDF) for a PDF.')));
+    cards.push(card)}
   box.replaceChildren(...cards)}catch(e){box.replaceChildren();ui.formError(box).set(e.message)}}
 async function openRecordPdf(rec,box,ent){try{
  const j=await api('GET','/documents/'+ent+'/'+rec.id),[x]=j.items;
@@ -7628,7 +7658,7 @@ function emailCard(entity,id){
   if(m.sent_at)pair('Sent at',when(m.sent_at));
   // every file that goes with the email, in one list: the kept document (a quotation, an invoice) and
   // the other attachments; a PDF opens in the viewer here, any other file downloads
-  const files=m.attachments.length?[ui.el('h4','read-heading',uiText(m.attachments.length===1?'1 attachment':'{name} attachments',m.attachments.length)),
+  const files=m.attachments.length?[ui.el('h4','read-heading',uiCount(m.attachments.length,'1 attachment','{name} attachments')),
    ui.el('ul','list',m.attachments.map(a=>ui.el('li','',ui.listItem({title:a.name,subtitle:[a.from,bytes(a.size)].filter(Boolean).join(' · '),chip:{label:isPdf(a)?'PDF':String(a.name).split('.').pop().toUpperCase()},
     href:a.url||undefined,onClick:a.url?e=>openFile(e,a.url,a):undefined}))))]:[];
   const warning=m.problems.length?ui.banner({tone:'warning',title:'This email cannot go yet'}):null;
@@ -7697,7 +7727,8 @@ function relatedSections(E,id,secs,nested,probes){const path='/records/'+E+'/'+e
   for(const[name,s]of secs){const sec=got.get(name);if(!sec||(!sec.error&&(sec.total??sec.items?.length??0)===0))continue;
    const body=ui.el('div','',sec.error?[ui.banner({tone:'danger',title:'This part could not be loaded',text:sec.error.message||''})]:sec.kind==='timeline'?timeline(name,s,sec):list(s,sec));
    cards.push(ui.card({title:s.title||name,body,full:true}))}
-  if(nested&&!cards.length)cards.push(ui.el('p','field-hint',uiText('Nothing related to show.')));el.replaceChildren(...cards);return true;
+  if(nested&&!cards.length)cards.push(ui.el('p','field-hint',uiText('Nothing related to show.')));
+   el.replaceChildren(...cards);return true;
  }).catch(e=>{if(el.isConnected)el.replaceChildren(ui.banner({tone:'danger',title:'Related records could not be loaded',text:e.message}));return false});
  return{el,load}}
 function queuedEmailNotice(header,record,normalChip){
@@ -7850,7 +7881,8 @@ function recordFields(ent,rec,{fixed,keys,computed,sections,sources,labelKeys,ed
   close(!active?.phone);
   const {f,label,source,inLabel}=item,v=value(k),long=isLong(item,v),phone=isPhone();
   const {i,control,picker}=source?{i:templateSource(v)}:fieldInput(k,f,v,rec,E.lifecycle,fl,{inline:true,long,inLabel,recordValue:value});
-  const hint=phone?f.hint:i.tagName==='TEXTAREA'?uiText('Enter for a new line, Ctrl+Enter or Cmd+Enter to keep, Esc to revert.'):undefined;
+  let hint=phone?f.hint:undefined;
+  if(!phone&&i.tagName==='TEXTAREA')hint=uiText('Enter for a new line, Ctrl+Enter or Cmd+Enter to keep, Esc to revert.');
   const field=ui.field({id:'f_'+k,label,required:!!f.required,control:control||i,hideLabel:true,hint});
   const read=()=>f.type==='file'?fl[k].files:readValue(f,picker||field.control,rec);
   if(!drafts.has(k))item.saved=read();
@@ -7919,7 +7951,8 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
  const fm=$('form',{className:modal?((E.parts||[]).length?'wide':''):'page'}),inp={},errs={},fl={},wrap={};fm.noValidate=true;
  const canEdit=!!rec&&cando.update&&!fin&&!held;
  const lockedField=(k,f)=>k in fixed||f.computed||f.readonly||f.read_only||f.numbering||filled.has(k)||rec&&!canEdit||lc?.field===k;
- if(modal)fm.append($('h3',0,view?etitle(ent):uiText(rec?'Edit {name}':'New {name}',etitle(ent))));
+ const heading=rec?'Edit {name}':'New {name}';
+ if(modal)fm.append($('h3',0,view?etitle(ent):uiText(heading,etitle(ent))));
  else{
   const chip=rec&&lc&&st!=null?{label:humanEnum(String(st)),tone:ui.toneFor(ent,lc.field,st),dot:true}:null;
   header=ui.pageHeader({crumbs:[{label:etitle(ent),href:listState[ent]||'#/'+ent},{label:rec?name:uiText('New')}],title:name,chip});
@@ -7940,7 +7973,12 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
  const sectionGrids=new Map(),fillHints=[];
  const g=$('div'),formError=ui.formError(g);
  // the stage: where the record is, and a button for each move this person may make
- if(rec&&lc&&(fin||held)&&!modal)fm.append(ui.banner({tone:fin?ui.toneFor(ent,lc.field,st):'warning',icon:'lock',text:uiText(fin?'This {name} is {stage} and can no longer be changed.':moves.length?'This {name} is {stage}: only these moves can be made.':'This {name} is {stage} and cannot be changed by you.',{name:etitle(ent).toLowerCase(),stage:humanEnum(String(st)).toLowerCase()})}));
+ if(rec&&lc&&(fin||held)&&!modal){
+  let text='This {name} is {stage} and can no longer be changed.';
+  if(!fin)text=moves.length?'This {name} is {stage}: only these moves can be made.':'This {name} is {stage} and cannot be changed by you.';
+  text=uiText(text,{name:etitle(ent).toLowerCase(),stage:humanEnum(String(st)).toLowerCase()});
+  fm.append(ui.banner({tone:fin?ui.toneFor(ent,lc.field,st):'warning',icon:'lock',text}));
+ }
  const grid=ui.el('div','field-grid');if(!live&&!view)fm.append(grid);
  if(!live&&!view)for(const k of editOrder){const f=fields[k],id='f_'+k,v=initialValue(k);
   const source=sources.has(k),input=source?{i:templateSource(v)}:k in fixed&&f.type==='ref'?{i:ui.input({value:lab(f.entity,v)})}:fieldInput(k,f,v,rec,lc,fl,{recordValue:formValue}),i=input.i;
@@ -7948,7 +7986,8 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
   if(source&&i.disabled){i.readOnly=true;i.disabled=false}
   const from=typeof f.fill_from==='string'?f.fill_from:f.fill_from?.from;
   const conditional=f.fill_from?.when!=null,ref=!rec&&!i.disabled&&from?.split('.')[0];
-  const hint=ref?uiText(conditional?'Left empty, this can be filled from the {name}.':'Left empty, this is filled from the {name}.',ftitle(ent,ref)):undefined;
+  let hint;
+  if(ref)hint=uiText(conditional?'Left empty, this can be filled from the {name}.':'Left empty, this is filled from the {name}.',ftitle(ent,ref));
   const field=ui.field({id,label:f.title||f.label||k,required:!!f.required,control:input.control||i,hideLabel:f.type==='bool',hint}),w=field.el;
   wrap[k]=w;w.hidden=!!onlyIn(k);errs[k]=field;inp[k]=[i,f,input.picker];
   if(ref)fillHints.push([ref,field,id,!!f.required&&!conditional]);
@@ -7983,7 +8022,8 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
     const label=ui.el('dt','read-label',d.title||d.label||k,{id:'read_'+k}),value=ui.el('dd','read-value');
     value.append(source?templateSource(v,label.id):readVal(ent,k,d,v));r.append(label,value);rv.append(r)}return rv},
    keys=order(fields,false),computed=order(comp,true),rf=rows(keys.filter(k=>!sectioned.has(k))),rc2=rows(computed.filter(k=>!sectioned.has(k)));
-  let count=rf.children.length+rc2.children.length;if(rf.children.length)fm.append(rf);if(rc2.children.length)fm.append(ui.el('h4','read-heading',uiText('Worked out')),rc2);
+  let count=rf.children.length+rc2.children.length;if(rf.children.length)fm.append(rf);
+   if(rc2.children.length)fm.append(ui.el('h4','read-heading',uiText('Worked out')),rc2);
   for(const section of sections){const rs=rows(section.fields.filter(k=>keys.includes(k)||computed.includes(k)));if(!rs.children.length)continue;count+=rs.children.length;const d=$('details',{className:'read-section',open:!section.folded});d.append($('summary',0,section.title),rs);fm.append(d)}
   if(!count)fm.append(ui.empty({title:'Nothing filled in yet.'}));if(modal&&count>6)fm.classList.add('wide')}
  const enabled=k=>{const [original,,picker]=inp[k],i=picker?.control||original;return !i.disabled&&!wrap[k].hidden&&!(sources.has(k)&&i.readOnly)};
@@ -8191,7 +8231,10 @@ async function form(rec,ent,fixed,back,opts){ent=ent||cur;fixed=fixed||{};opts=o
     changed=fresh.some(Boolean);
    }
    if(!check())return false;
-   const text=unavailable?recordUnavailable:editing&&newer?uiText('This record was changed by someone else'):changed?uiText('This record has new information'):'';
+   let text='';
+   if(unavailable)text=recordUnavailable;
+   else if(editing&&newer)text=uiText('This record was changed by someone else');
+   else if(changed)text=uiText('This record has new information');
    const target=(dialog||monitor)?.pane;
    const old=document.getElementById('record-update');
    if(old?.querySelector('.banner-text')?.textContent===text&&(target?target.contains(old):!old.closest('[role=dialog]')))return true;
@@ -9119,13 +9162,14 @@ async function pushBox(){const p=ui.el('p','field-hint',[],{tabindex:-1}),acts=u
   }catch(e){failure=e}
   draw(focused&&(document.activeElement===control||document.activeElement===document.body));if(failure)er.set(failure.message)};
  const draw=focused=>{acts.replaceChildren();p.hidden=Notification.permission==='granted'&&!sub;
-  if(Notification.permission==='denied'){p.textContent=uiText('Notifications are blocked for this app. To allow them, use the site settings icon beside the address bar, choose Notifications, select Allow, then reload. For an installed app or phone, check the device or browser notification settings.');if(focused)p.focus();return}
+  if(Notification.permission==='denied'){p.textContent=uiText('Notifications are blocked for this app. To allow them, use the site settings icon beside the address bar, choose Notifications, select Allow, then reload. For an installed app or phone, check the device or browser notification settings.');if(focused)p.focus();
+   return}
   if(p.hidden){const turnOn=ui.button({label:'Turn on',onClick:()=>change(true,turnOn)});
    acts.append(ui.banner({tone:'warning',title:'Pop-ups are not on for this device',text:'Your browser allows notifications, but you still need to turn them on for this device.',action:turnOn}));if(focused)turnOn.focus();return}
   p.textContent=sub?uiText('Notifications are on for this device. You are told about the records you can see when the app’s rules say so.'):uiText('Get a notification on this device when something needs you, even when the app is closed.');
   const toggle=ui.toggle({label:uiText(sub?'Turn off on this device':'Turn on notifications'),checked:!!sub,onChange:enabled=>change(enabled,toggle.control)});acts.append(toggle);
   // a fixed "Test notification" to this person's devices (POST /push/test), to see that they arrive
-  if(sub)acts.append(ui.button({label:'Send a test notification',onClick:async()=>{er.clear();try{const r=await api('POST','/push/test');ui.toast(uiText(r.devices===1?'Test notification sent to your device. It should show in a few seconds.':'Test notification sent to {name} devices. It should show in a few seconds.',r.devices))}catch(e){er.set(e.message)}}}));
+  if(sub)acts.append(ui.button({label:'Send a test notification',onClick:async()=>{er.clear();try{const r=await api('POST','/push/test');ui.toast(uiCount(r.devices,'Test notification sent to your device. It should show in a few seconds.','Test notification sent to {name} devices. It should show in a few seconds.'))}catch(e){er.set(e.message)}}}));
   if(focused)toggle.control.focus()};
  draw();return d}
 // A phone: drag a row sideways past a third of its width to dismiss it, as its close button does. Only touch,
@@ -9171,7 +9215,8 @@ async function notificationsPage(){
   const ids=n.ids||[n.id],it=ui.el('div','notice-item'),a=ui.el('a','',[],{href:n.url&&n.url.startsWith('#')?n.url:'#'});
   it.dataset.focusItem=JSON.stringify([...ids].sort());
   a.append(ui.el('strong','',n.title));if(n.count>1)a.append(ui.chip({label:uiText('{name} times',n.count)}));
-  if(!n.read_at){it.dataset.unread='';a.append(ui.el('span','field-label is-sr',uiText('Unread')))}if(n.body)a.append(ui.el('span','',' '+n.body));a.append(ui.el('small','',when(n.created_at)));
+  if(!n.read_at){it.dataset.unread='';a.append(ui.el('span','field-label is-sr',uiText('Unread')))}if(n.body)a.append(ui.el('span','',' '+n.body));
+   a.append(ui.el('small','',when(n.created_at)));
   a.onclick=e=>{e.preventDefault();openUrl(n.url).catch(()=>{});if(!n.read_at)act(ids,'read').catch(()=>{})};
   const dismiss=async()=>{if(!await act(ids,n.read_at?'clear':'read')){swipeAt(it,0);return}it.remove();if(phase===st.phase&&st.off>0)st.off--;empty()};
   it.append(a,ui.iconButton({icon:'close',label:uiText(n.read_at?'Clear {name}':'Mark read: {name}',n.title),onClick:dismiss}));swipeAside(it,dismiss);return it};
@@ -9237,7 +9282,8 @@ async function filesPage(){
  page.append(ui.toolbar({search:ui.field({label:uiText('Search files'),control:search,hideLabel:true}).el,filters:isPhone()?[fbt]:choices()}),host);
  const columns=[{key:'name',title:uiText('File')},{key:'type',title:uiText('Type')},{key:'kind',title:uiText('Document type')},{key:'record',title:uiText('Record')},{key:'size',title:uiText('Size'),num:true},{key:'at',title:uiText('Date added')}];
  const cell=(r,c)=>{if(c.key==='name'){const a=ui.link({href:r.url,label:r.name,external:true});a.title=uiText('Open {name}',r.name);a.onclick=e=>openFile(e,r.url,r);return r.version?ui.el('span','',[a,' ',ui.chip({label:'v'+r.version})]):a}
-  if(c.key==='type')return uiText(FILE_TYPES[r.type]||r.type);if(c.key==='record')return ui.link({href:'#/'+r.entity+'/'+encodeURIComponent(r.record_id),label:(r.entity_title||r.entity)+': '+(r.record_label||r.record_id)});
+  if(c.key==='type')return uiText(FILE_TYPES[r.type]||r.type);
+   if(c.key==='record')return ui.link({href:'#/'+r.entity+'/'+encodeURIComponent(r.record_id),label:(r.entity_title||r.entity)+': '+(r.record_label||r.record_id)});
   if(c.key==='size')return bytes(r.size||0);if(c.key==='at')return r.at?when(r.at):'';return String(r[c.key]??'')};
  // a phone gets one compact row per file: name (the whole row opens it) and version; document type and the record's link; type, size and date
  const phoneRow=r=>{const a=ui.link({href:r.url,label:r.name});a.classList.add('fo');a.target='_blank';a.rel='noopener';a.title=uiText('Open {name}',r.name);a.onclick=e=>openFile(e,r.url,r);
@@ -11357,7 +11403,8 @@ function palette(){if(!meta||overlays.some(d=>d.el.id==='pal'))return;
  async function find(){const q=inp.value.trim().toLowerCase(),my=++seq;items=menu.filter(m=>!q||m.t.toLowerCase().includes(q)).slice(0,q?8:12);sel=0;draw();
   clearTimeout(tm);if(q.length<2){hint.textContent=help;return}tm=setTimeout(async()=>{try{const j=await api('GET','/search?'+new URLSearchParams({q,limit:'20'}));if(my!==seq)return;
    for(const r of j.items){const v=r.match&&r.match.value;items.push({t:r.label||v||r.id,k:etitle(r.entity)+(r.label&&v&&!r.label.includes(v)?' · '+ftitle(r.entity,r.match.field)+': '+v:''),h:'#/'+r.entity+'/'+encodeURIComponent(r.id)})}
-   if(!j.items.length&&!items.length)hint.textContent=uiText('Nothing found for “{name}”.',inp.value.trim());else hint.textContent=uiText(j.truncated?'Showing the first matches; type more to narrow down.':'↑↓ to choose, Enter to open, Esc to close.');draw()}catch(e){hint.textContent=e.message}},200)}
+   if(!j.items.length&&!items.length)hint.textContent=uiText('Nothing found for “{name}”.',inp.value.trim());else hint.textContent=uiText(j.truncated?'Showing the first matches; type more to narrow down.':'↑↓ to choose, Enter to open, Esc to close.');
+    draw()}catch(e){hint.textContent=e.message}},200)}
  inp.oninput=find;inp.onkeydown=e=>{if(ui.composing(e))return;if(e.key==='ArrowDown'){e.preventDefault();sel=Math.min(items.length-1,sel+1);draw()}else if(e.key==='ArrowUp'){e.preventDefault();sel=Math.max(0,sel-1);draw()}
   else if(e.key==='Enter'){e.preventDefault();pickIt()}else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close()}};find()}
 // mcp-shared:end
