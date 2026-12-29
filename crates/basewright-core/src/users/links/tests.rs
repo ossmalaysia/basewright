@@ -913,6 +913,19 @@ fn start(s: &mut Server, cookie: &str, next: &str) -> Response {
     s.handle(&req)
 }
 
+#[test]
+fn a_browser_that_blocks_cookies_learns_what_to_do() {
+    let mut s = fresh();
+    let opening = start(&mut s, "", "/");
+    let url = url::Url::parse(header(&opening, "Location")).unwrap();
+    let mut v = claims("lee+work", "owner");
+    v["state"] = json!(oauth::parse_form(url.query().unwrap())["state"]);
+    // The browser didn't keep the cookie of the first answer.
+    let r = request_link(&mut s, &token(&v), false, "");
+    assert_eq!(r.status, 403);
+    assert!(String::from_utf8(r.body).unwrap().contains("If this happens again, allow cookies for this site in your browser."));
+}
+
 fn header<'a>(r: &'a Response, key: &str) -> &'a str {
     &r.headers.iter().find(|(k, _)| k == key).unwrap().1
 }

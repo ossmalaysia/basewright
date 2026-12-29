@@ -116,6 +116,10 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li><b>The spreadsheet preview shows IC numbers, phone numbers and postcodes as Excel does.</b> Formats with dashes or leading zeros, such as <code>000000-00-0000</code>, used to show the wrong text. A zero in accounting formats shows as a dash.</li>
         <li>The <b>Timeline</b> layout puts a record under the day it has in your own time. In Malaysia, records from midnight to 7:59 AM were under the day before.</li>
         <li><b>Cards in an AI chat fit without scrolling inside.</b> A list shows 5 rows on a phone and 8 on a wider screen, with <b>Previous page</b> and <b>Next page</b>. Before, the rest of the list scrolled in a small box that a finger could hardly move. Long texts fold up with <b>Show all</b>, and the filter says how many records it searched. Approvals still show every value in full.</li>
+        <li><b>A list sorted by a field whose type was changed loads again.</b> When a text field had become a number field, sorting by it could stop the answer, and the list never came. Old text such as &quot;12&quot; now stands in its place among the numbers.</li>
+        <li><b>Searching or sorting a very long list needs far less memory.</b> From about 50,000 records of one kind, an app on Cloudflare could run out of it. The same goes for an AI assistant's questions with a number or yes and no, and for changing the app.</li>
+        <li>With PostgreSQL, a list filtered by a range of numbers no longer reads every record.</li>
+        <li>When a sign-in link is refused again and again, the message names a cause you can fix: a browser that blocks cookies.</li>
       </ul>
     </section>
 

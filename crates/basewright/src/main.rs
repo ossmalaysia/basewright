@@ -34,6 +34,8 @@ mod people_tests;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]
+mod list_walk_tests;
+#[cfg(test)]
 mod view_tests;
 #[cfg(test)]
 mod view_scan_tests;

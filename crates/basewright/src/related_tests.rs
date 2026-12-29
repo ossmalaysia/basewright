@@ -548,6 +548,14 @@ fn related_seek_lists_agree_with_the_reference() {
     seek_agrees(db, c, true);
 }
 
+#[test]
+fn related_seek_lists_agree_with_the_reference_a_few_records_at_a_time() {
+    let _reset = Reset;
+    listing::set_scan_batch(4);
+    let (db, c) = fixture();
+    seek_agrees(db, c, true);
+}
+
 /// The same on PostgreSQL (`BASEWRIGHT_TEST_POSTGRES`); skipped without one.
 #[test]
 fn related_seek_lists_agree_with_the_reference_on_postgres() {
