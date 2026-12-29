@@ -78,8 +78,35 @@ impl std::io::Write for Connection {
     }
 }
 impl Connection {
+    // Basewright patch: reading and writing through a shared handle
+    pub(crate) fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Read;
+        match self {
+            Self::Tcp(s) => (&mut &*s).read(buf),
+            #[cfg(unix)]
+            Self::Unix(s) => (&mut &*s).read(buf),
+        }
+    }
+
+    pub(crate) fn send(&self, buf: &[u8]) -> std::io::Result<usize> {
+        use std::io::Write;
+        match self {
+            Self::Tcp(s) => (&mut &*s).write(buf),
+            #[cfg(unix)]
+            Self::Unix(s) => (&mut &*s).write(buf),
+        }
+    }
+
+    pub(crate) fn set_timeouts(&self, read: std::time::Duration, write: std::time::Duration) -> std::io::Result<()> {
+        match self {
+            Self::Tcp(s) => s.set_read_timeout(Some(read)).and_then(|()| s.set_write_timeout(Some(write))),
+            #[cfg(unix)]
+            Self::Unix(s) => s.set_read_timeout(Some(read)).and_then(|()| s.set_write_timeout(Some(write))),
+        }
+    }
+
     /// Gets the peer's address. Some for TCP, None for Unix sockets.
-    pub(crate) fn peer_addr(&mut self) -> std::io::Result<Option<SocketAddr>> {
+    pub(crate) fn peer_addr(&self) -> std::io::Result<Option<SocketAddr>> {
         match self {
             Self::Tcp(s) => s.peer_addr().map(Some),
             #[cfg(unix)]

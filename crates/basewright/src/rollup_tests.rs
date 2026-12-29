@@ -238,3 +238,19 @@ fn a_sum_of_no_children_is_zero_not_negative_zero() {
     assert_eq!(r["days_taken"].to_string(), "0.0", "no leave yet: {}", r["days_taken"]);
     assert!(r["days_taken"].as_f64().unwrap().is_sign_positive());
 }
+
+#[test]
+fn a_total_equals_what_people_add_up() {
+    let yaml = CONTRACT.replace("      balance:", "      done: { type: bool, expr: \"days_taken == entitlement\" }\n      balance:");
+    let db = backends::open(":memory:").unwrap();
+    let c = changes::parse_and_check(&yaml).unwrap_or_else(|e| panic!("{:?}", e));
+    basewright_core::ensure_tables(&db, &c).unwrap();
+    for (a, b, total) in [(165.15, 330.30, 495.45), (110.10, 220.20, 330.30), (100.0, 200.0, 300.0)] {
+        let e = post(&db, &c, "Employee", json!({"name": "Aina", "entitlement": total}));
+        for days in [a, b] {
+            post(&db, &c, "Leave", json!({"employee": e["id"], "days": days, "status": "Approved"}));
+        }
+        let (_, r) = handle(&db, &c, &root(), "GET", &format!("/api/v1/records/Employee/{}", e["id"].as_str().unwrap()), "").unwrap();
+        assert_eq!((r["days_taken"].as_f64(), &r["done"]), (Some(total), &json!(true)));
+    }
+}

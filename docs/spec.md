@@ -765,7 +765,7 @@ TrainingSession:
 - Invalid values put the affected record in `error` with a message.
   The rest of the worker continues.
 
-The native SQLite server compares records on its background tick. A
+The native SQLite server and the Cloudflare Worker compare records in the background. A
 destination starts off and needs a signed-in account and production mode.
 Switching off stops further provider calls for that name. The worker limits
 provider calls per tick and resumes where it left off. It rechecks the live
@@ -1641,6 +1641,20 @@ See [Digital employees](digital-employees.md#reading-and-drafting-mail).
 `date(x)`, `days_between(a,b)`, `days_since(x)`, `add_days(d,n)`, `round(x,n)`, `min`, `max`, `abs`, `coalesce`, `contains`, `starts_with`, `lower`, `upper`, `len`, `money(amount,'MYR')`, `decide(name, map)`, `count()/sum()/avg()/min()/max()/ratio()/percent()` (views only), `start_of_month(d)`, `end_of_month(d)`, `start_of_week(d)`. Cross-record values such as `last_activity_at` are **rollups** (§4.5.1), not expressions.
 
 Implemented so far (see skills/basewright/SKILL.md, "Expressions"): `if(c,a,b)` (lazy), `today()`, `now()`, `days_between(a,b)`, `hours_between(a,b)`, `add_days(d,n)`, `add_hours(dt,n)` and `date(value, format)`, which formats rather than converts. `today()` uses `app.timezone`, a fixed UTC offset; time zone names are not supported yet. Text: `domain(address)` (the domain of a mail address, lower-cased, `''` for anything that is not one; `Name <a@b.com>` is read as `a@b.com`) and `addresses(text)` (the addresses in a list written with commas or semicolons, lower-cased, each once, others dropped). `is_email(x)` (one plain address). `labelled(text, label, labels)`: in text where each label is on a line of its own and its value on the next (an empty value has no line), the next non-empty line after the first line equal to `label` (ignoring case and surrounding spaces), null when that line is one of `labels` (the form's labels: the value was empty), the text ends, or the label is absent. In automations only: `find(Entity, field, value)`, `find(...).field`, `count(Entity, field, value)` and `unique_code(name, Entity.field, max)` (§4.11).
+
+**Money**
+
+`round_exact(x, n)` rounds halves away from zero as people do on paper: 6% of
+4.75 is 0.285 and gives 0.29. `round(x, n)` can give 0.28, because the
+computer holds 0.285 as slightly less. Use `round_exact` for amounts, tax and
+discounts in a new app. `round` is unchanged: a computed field is worked out
+each time it is read, so changing it would change documents already issued.
+To switch an app that has issued documents, keep `round` for the old ones, for
+example `if(date < '2027-01-01', round(x, 2), round_exact(x, 2))`.
+
+A rollup or document total adds exactly for numbers with up to six decimals.
+An expression that adds amounts itself (`total + balance`) does not: round it
+before comparing with `==`, `<=` or `>=`.
 
 **Integer quantities and threshold tables**
 

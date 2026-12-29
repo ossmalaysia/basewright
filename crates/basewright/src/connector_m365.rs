@@ -173,7 +173,7 @@ impl Http for Web {
 }
 
 /// Sign-in requests alone, on the caller's agent (calendars, personal sending).
-struct Post<'a>(&'a ureq::Agent);
+pub(crate) struct Post<'a>(pub &'a ureq::Agent);
 
 impl Http for Post<'_> {
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Answer, String> {

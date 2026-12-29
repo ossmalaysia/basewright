@@ -5,8 +5,9 @@ use std::fmt;
 use std::net::{SocketAddr, TcpStream};
 use std::str::FromStr;
 
-use std::sync::mpsc::Sender;
+use std::sync::{mpsc::Sender, Arc};
 
+use crate::limits::{self, Body, Limits, Pool, Share};
 use crate::util::{EqualReader, FusedReader};
 use crate::{HTTPVersion, Header, Method, Response, StatusCode};
 use chunked_transfer::Decoder;
@@ -19,22 +20,10 @@ use chunked_transfer::Decoder;
 /// This object implements the `Send` trait, therefore you can dispatch your requests to
 /// worker threads.
 ///
-/// # Pipelining
+/// # One request at a time
 ///
-/// If a client sends multiple requests in a row (without waiting for the response), then you will
-/// get multiple `Request` objects simultaneously. This is called *requests pipelining*.
-/// Tiny-http automatically reorders the responses so that you don't need to worry about the order
-/// in which you call `respond` or `into_writer`.
-///
-/// This mechanic is disabled if:
-///
-///  - The body of a request is large enough (handling requires pipelining requires storing the
-///    body of the request in a buffer ; if the body is too big, tiny-http will avoid doing that)
-///  - A request sends a `Expect: 100-continue` header (which means that the client waits to
-///    know whether its body will be processed before sending it)
-///  - A request sends a `Connection: close` header or `Connection: upgrade` header (used for
-///    websockets), which indicates that this is the last request that will be received on this
-///    connection
+/// Basewright patch: a connection's next request is read only after the
+/// previous one was answered, and the body is in memory before you get the request.
 ///
 /// # Automatic cleanup
 ///
@@ -73,31 +62,29 @@ pub struct Request {
     // true if a `100 Continue` response must be sent when `as_reader()` is called
     must_send_continue: bool,
 
-    // If Some, a message must be sent after responding
-    notify_when_responded: Option<Sender<()>>,
+    // the connection's thread waits here for the answer to write
+    connection: Option<Sender<Answer>>,
+
+    // the body, when the connection's thread has read it, and its share of the memory for bodies
+    body: Option<Vec<u8>>,
+    body_share: Option<Share>,
 }
 
-struct NotifyOnDrop<R> {
-    sender: Sender<()>,
-    inner: R,
+/// Basewright patch: writing an answer, done by the connection's own thread.
+pub(crate) type Answer = Box<dyn FnOnce() + Send>;
+
+/// A writer that keeps the connection's next request waiting until it is dropped.
+struct HoldsConnection {
+    inner: Box<dyn Write + Send>,
+    _connection: Option<Sender<Answer>>,
 }
 
-impl<R: Read> Read for NotifyOnDrop<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.inner.read(buf)
-    }
-}
-impl<R: Write> Write for NotifyOnDrop<R> {
+impl Write for HoldsConnection {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.inner.write(buf)
     }
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
-    }
-}
-impl<R> Drop for NotifyOnDrop<R> {
-    fn drop(&mut self) {
-        self.sender.send(()).unwrap();
     }
 }
 
@@ -117,6 +104,15 @@ impl From<IoError> for RequestCreationError {
     }
 }
 
+/// What became of a request's body.
+pub(crate) enum BodyState {
+    Ready,
+    /// Too large; the rest of it, unless the client has not sent any.
+    Unread(Option<Box<dyn Read + Send>>),
+    /// There was no memory free for it.
+    Busy(Option<Box<dyn Read + Send>>),
+}
+
 /// Builds a new request.
 ///
 /// After the request line and headers have been read from the socket, a new `Request` object
@@ -134,7 +130,7 @@ pub fn new_request<R, W>(
     version: HTTPVersion,
     headers: Vec<Header>,
     remote_addr: Option<SocketAddr>,
-    mut source_data: R,
+    source_data: R,
     writer: W,
 ) -> Result<Request, RequestCreationError>
 where
@@ -172,48 +168,13 @@ where
         }
     };
 
-    // true if the client sent a `Connection: upgrade` header
-    let connection_upgrade = {
-        match headers
-            .iter()
-            .find(|h: &&Header| h.field.equiv("Connection"))
-            .map(|h| h.value.as_str())
-        {
-            Some(v) if v.to_ascii_lowercase().contains("upgrade") => true,
-            _ => false,
-        }
-    };
-
     // we wrap `source_data` around a reading whose nature depends on the transfer-encoding and
     // content-length headers
-    let reader = if connection_upgrade {
-        // if we have a `Connection: upgrade`, always keeping the whole reader
-        Box::new(source_data) as Box<dyn Read + Send + 'static>
-    } else if let Some(content_length) = content_length {
+    let reader = if let Some(content_length) = content_length {
         if content_length == 0 {
             Box::new(io::empty()) as Box<dyn Read + Send + 'static>
-        } else if content_length <= 1024 && !expects_continue {
-            // if the content-length is small enough, we just read everything into a buffer
-
-            let mut buffer = vec![0; content_length];
-            let mut offset = 0;
-
-            while offset != content_length {
-                let read = source_data.read(&mut buffer[offset..])?;
-                if read == 0 {
-                    // the socket returned EOF, but we were before the expected content-length
-                    // aborting
-                    let info = "Connection has been closed before we received enough data";
-                    let err = IoError::new(ErrorKind::ConnectionAborted, info);
-                    return Err(RequestCreationError::CreationIoError(err));
-                }
-
-                offset += read;
-            }
-
-            Box::new(Cursor::new(buffer)) as Box<dyn Read + Send + 'static>
         } else {
-            let (data_reader, _) = EqualReader::new(source_data, content_length); // TODO:
+            let data_reader = EqualReader::new(source_data, content_length);
             Box::new(FusedReader::new(data_reader)) as Box<dyn Read + Send + 'static>
         }
     } else if transfer_encoding.is_some() {
@@ -239,7 +200,9 @@ where
         headers,
         body_length: content_length,
         must_send_continue: expects_continue,
-        notify_when_responded: None,
+        connection: None,
+        body: None,
+        body_share: None,
     })
 }
 
@@ -295,44 +258,41 @@ impl Request {
         self.remote_addr.as_ref()
     }
 
-    /// Sends a response with a `Connection: upgrade` header, then turns the `Request` into a `Stream`.
-    ///
-    /// The main purpose of this function is to support websockets.
-    /// If you detect that the request wants to use some kind of protocol upgrade, you can
-    ///  call this function to obtain full control of the socket stream.
-    ///
-    /// If you call this on a non-websocket request, tiny-http will wait until this `Stream` object
-    ///  is destroyed before continuing to read or write on the socket. Therefore you should always
-    ///  destroy it as soon as possible.
-    pub fn upgrade<R: Read>(
-        mut self,
-        protocol: &str,
-        response: Response<R>,
-    ) -> Box<dyn ReadWrite + Send> {
-        use crate::util::CustomStream;
-
-        response
-            .raw_print(
-                self.response_writer.as_mut().unwrap().by_ref(),
-                self.http_version.clone(),
-                &self.headers,
-                false,
-                Some(protocol),
-            )
-            .ok(); // TODO: unused result
-
-        self.response_writer.as_mut().unwrap().flush().ok(); // TODO: unused result
-
-        let stream = CustomStream::new(self.extract_reader_impl(), self.extract_writer_impl());
-        if let Some(sender) = self.notify_when_responded.take() {
-            let stream = NotifyOnDrop {
-                sender,
-                inner: stream,
-            };
-            Box::new(stream) as Box<dyn ReadWrite + Send>
-        } else {
-            Box::new(stream) as Box<dyn ReadWrite + Send>
+    /// Reads the body, on the connection's thread. Gives back the reader of a
+    /// body that is too large: it still has to be drained, unless the client
+    /// waits for the answer before it sends anything (`None` inside).
+    pub(crate) fn read_body(&mut self, limits: &Limits, bodies: &Arc<Pool>) -> io::Result<BodyState> {
+        let too_large = self.body_length.is_some_and(|n| n > limits.body);
+        if too_large {
+            self.body = Some(Vec::new());
+            let reader = self.data_reader.take();
+            return Ok(BodyState::Unread(if self.must_send_continue { None } else { reader }));
         }
+        let expected = self.body_length;
+        match limits::read_body(self.as_reader(), expected, limits, bodies)? {
+            Body::Read(body, share) => {
+                let whole = body.len() <= limits.body;
+                self.body = Some(body);
+                self.body_share = Some(share);
+                let reader = self.data_reader.take();
+                Ok(if whole { BodyState::Ready } else { BodyState::Unread(reader) })
+            }
+            Body::Busy => Ok(BodyState::Busy(self.data_reader.take())),
+        }
+    }
+
+    pub(crate) fn set_connection(&mut self, connection: Sender<Answer>) {
+        self.connection = Some(connection);
+    }
+
+    /// The whole body, already in memory for a request that came over a connection.
+    pub fn take_body(&mut self) -> io::Result<Vec<u8>> {
+        if let Some(body) = self.body.take() {
+            return Ok(body);
+        }
+        let mut body = Vec::new();
+        self.as_reader().read_to_end(&mut body)?;
+        Ok(body)
     }
 
     /// Allows to read the body of the request.
@@ -375,7 +335,10 @@ impl Request {
             self.must_send_continue = false;
         }
 
-        self.data_reader.as_mut().unwrap()
+        if let Some(body) = self.body.take() {
+            self.data_reader = Some(Box::new(Cursor::new(body)));
+        }
+        self.data_reader.get_or_insert_with(|| Box::new(io::empty()))
     }
 
     /// Turns the `Request` into a writer.
@@ -390,16 +353,8 @@ impl Request {
     /// Therefore you should always destroy the `Writer` as soon as possible.
     #[inline]
     pub fn into_writer(mut self) -> Box<dyn Write + Send + 'static> {
-        let writer = self.extract_writer_impl();
-        if let Some(sender) = self.notify_when_responded.take() {
-            let writer = NotifyOnDrop {
-                sender,
-                inner: writer,
-            };
-            Box::new(writer) as Box<dyn Write + Send + 'static>
-        } else {
-            writer
-        }
+        let inner = self.extract_writer_impl();
+        Box::new(HoldsConnection { inner, _connection: self.connection.take() })
     }
 
     /// Takes the socket handle for a connection's configured handoff request.
@@ -422,49 +377,47 @@ impl Request {
         writer.unwrap()
     }
 
-    /// Extract the body `Reader` object from the Request.
-    ///
-    /// This may only be called once on a single request.
-    fn extract_reader_impl(&mut self) -> Box<dyn Read + Send + 'static> {
-        use std::mem;
-
-        assert!(self.data_reader.is_some());
-
-        let mut reader = None;
-        mem::swap(&mut self.data_reader, &mut reader);
-        reader.unwrap()
-    }
-
-    /// Sends a response to this request.
-    #[inline]
+    /// Sends a response to this request. The connection's own thread writes
+    /// it, so this does not wait for the client. An error in writing is
+    /// reported only for a request without such a thread.
     pub fn respond<R>(mut self, response: Response<R>) -> Result<(), IoError>
     where
-        R: Read,
+        R: Read + Send + 'static,
     {
-        let res = self.respond_impl(response);
-        if let Some(sender) = self.notify_when_responded.take() {
-            sender.send(()).unwrap();
-        }
-        res
+        self.respond_impl(response)
     }
 
     fn respond_impl<R>(&mut self, response: Response<R>) -> Result<(), IoError>
     where
-        R: Read,
+        R: Read + Send + 'static,
     {
         let mut writer = self.extract_writer_impl();
-
         let do_not_send_body = self.method == Method::Head;
-
-        Self::ignore_client_closing_errors(response.raw_print(
-            writer.by_ref(),
-            self.http_version.clone(),
-            &self.headers,
-            do_not_send_body,
-            None,
-        ))?;
-
-        Self::ignore_client_closing_errors(writer.flush())
+        let version = self.http_version.clone();
+        let headers = std::mem::take(&mut self.headers);
+        let write = move || {
+            Self::ignore_client_closing_errors(response.raw_print(
+                writer.by_ref(),
+                version,
+                &headers,
+                do_not_send_body,
+                None,
+            ))?;
+            Self::ignore_client_closing_errors(writer.flush())
+        };
+        match self.connection.take() {
+            Some(connection) => {
+                let answer: Answer = Box::new(move || {
+                    let _ = write();
+                });
+                // the connection's thread may have ended
+                if let Err(answer) = connection.send(answer) {
+                    (answer.0)();
+                }
+                Ok(())
+            }
+            None => write(),
+        }
     }
 
     fn ignore_client_closing_errors(result: io::Result<()>) -> io::Result<()> {
@@ -475,11 +428,6 @@ impl Request {
             ErrorKind::ConnectionReset => Ok(()),
             _ => Err(err),
         })
-    }
-
-    pub(crate) fn with_notify_sender(mut self, sender: Sender<()>) -> Self {
-        self.notify_when_responded = Some(sender);
-        self
     }
 }
 
@@ -498,18 +446,9 @@ impl Drop for Request {
         if self.response_writer.is_some() {
             let response = Response::empty(500);
             let _ = self.respond_impl(response); // ignoring any potential error
-            if let Some(sender) = self.notify_when_responded.take() {
-                sender.send(()).unwrap();
-            }
         }
     }
 }
-
-/// Dummy trait that regroups the `Read` and `Write` traits.
-///
-/// Automatically implemented on all types that implement both `Read` and `Write`.
-pub trait ReadWrite: Read + Write {}
-impl<T> ReadWrite for T where T: Read + Write {}
 
 #[cfg(test)]
 mod tests {

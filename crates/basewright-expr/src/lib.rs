@@ -349,8 +349,8 @@ impl<'a> P<'a> {
 }
 
 /// Every function the language provides everywhere.
-pub const FUNCTIONS: [&str; 27] = [
-    "round_ratio", "step_value", "abs", "round", "min", "max", "len", "coalesce", "trim", "lower", "upper", "starts_with", "contains", "matches",
+pub const FUNCTIONS: [&str; 28] = [
+    "round_ratio", "step_value", "abs", "round", "round_exact", "min", "max", "len", "coalesce", "trim", "lower", "upper", "starts_with", "contains", "matches",
     "if", "today", "now", "days_between", "working_days", "hours_between", "add_days", "add_hours", "date", "domain", "addresses",
     "is_email", "labelled",
 ];
@@ -873,6 +873,17 @@ fn call(name: &str, a: &[Value]) -> Result<Value, ExprError> {
             let m = 10f64.powi(d as i32);
             Ok(num((f(a.first().ok_or_else(|| ExprError("round() needs args".into()))?)? * m).round() / m))
         }
+        // `round` as people do it: 4.75 * 6 / 100 is 0.285, which a computer keeps
+        // as 0.28499999999999998, and still becomes 0.29. `round` stays as it is,
+        // because computed values of documents already sent are worked out again.
+        "round_exact" => {
+            let places = if a.len() == 2 { f(&a[1])? } else { 0.0 };
+            let unit = 10f64.powi(places as i32);
+            let scaled = f(a.first().ok_or_else(|| ExprError("round_exact() needs args".into()))?)? * unit;
+            // more than a few steps of rounding error, far less than anyone writes
+            let nudge = (scaled.abs() * 2e-15).min(1e-4).copysign(scaled);
+            Ok(num((scaled + nudge).round() / unit))
+        }
         "min" | "max" => {
             let items: Vec<&Value> = if a.len() == 1 && a[0].is_array() { a[0].as_array().unwrap().iter().collect() } else { a.iter().collect() };
             let mut best: Option<f64> = None;
@@ -1289,5 +1300,29 @@ mod tests {
         assert_eq!(f, vec!["status", "note"]);
         assert_eq!(c, vec!["len", "trim"]);
         assert!(c.iter().all(|x| FUNCTIONS.contains(&x.as_str())));
+    }
+
+    #[test]
+    fn round_exact_rounds_halves_as_people_do() {
+        let r = |x: &str| eval(&parse(x).unwrap(), &json!({})).unwrap().as_f64().unwrap();
+        assert_eq!(r("round(4.75 * 6 / 100, 2)"), 0.28, "`round` is unchanged");
+        for (formula, want) in [("4.75 * 6 / 100, 2", 0.29), ("1.45 * 10 / 100, 2", 0.15), ("0.3 * 0.75, 2", 0.23), ("1.15 * (1 - 10 / 100), 2", 1.04),
+            ("0 - 4.75 * 6 / 100, 2", -0.29), ("2.5", 3.0), ("0 - 2.5", -3.0), ("1.005, 2", 1.01), ("1.0049, 2", 1.0), ("0, 2", 0.0), ("15, -1", 20.0),
+            ("1234567890.125, 2", 1234567890.13), ("9007199254740991, 0", 9007199254740991.0)] {
+            assert_eq!(r(&format!("round_exact({formula})")), want, "{formula}");
+        }
+        // against whole-number arithmetic: tax on every amount up to RM 5,000, and discounts
+        for cents in 1..=500_000i64 {
+            for rate in [6i64, 8, 10] {
+                let got = call("round_exact", &[json!(cents as f64 / 100.0 * rate as f64 / 100.0), json!(2)]).unwrap();
+                assert_eq!(got.as_f64().unwrap(), ((cents * rate + 50) / 100) as f64 / 100.0, "{rate}% of {cents}");
+            }
+        }
+        for cents in 1..=20_000i64 {
+            for (qty, off) in [(1i64, 5i64), (3, 10), (7, 15)] {
+                let got = call("round_exact", &[json!(qty as f64 * (cents as f64 / 100.0) * (1.0 - off as f64 / 100.0)), json!(2)]).unwrap();
+                assert_eq!(got.as_f64().unwrap(), ((qty * cents * (100 - off) + 50) / 100) as f64 / 100.0, "{qty} x {cents} less {off}%");
+            }
+        }
     }
 }

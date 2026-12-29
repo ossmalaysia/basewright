@@ -8,6 +8,7 @@ use super::{microsoft365_mail, sending, Report};
 use crate::remote_access::Refusal;
 use crate::{App, Connection};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 /// Sync failing this long tells the admins.
 pub const ALERT_AFTER_MS: u64 = 15 * 60 * 1000;
@@ -46,6 +47,8 @@ pub struct State {
     pub failing_since: Option<u64>,
     pub failing_alerted: bool,
     pub had_failed_items: bool,
+    /// Mailboxes that fail while the others are read: since when, and whether the admins were told.
+    pub failing_mailboxes: BTreeMap<String, (u64, bool)>,
     pub next_run: Option<u64>,
     /// The saved sign-in was refused: someone must sign in again.
     pub reconnect_needed: bool,
@@ -66,6 +69,8 @@ impl State {
             failing_since: v.get("failing_since").and_then(|x| x.as_u64()),
             failing_alerted: v.get("failing_alerted").and_then(|x| x.as_bool()).unwrap_or(false),
             had_failed_items: v.get("had_failed_items").and_then(|x| x.as_bool()).unwrap_or(false),
+            failing_mailboxes: v["failing_mailboxes"].as_object().into_iter().flatten()
+                .filter_map(|(m, f)| Some((m.clone(), (f["since"].as_u64()?, f["alerted"].as_bool().unwrap_or(false))))).collect(),
             next_run: v.get("next_run").and_then(|x| x.as_u64()),
             reconnect_needed: v.get("reconnect_needed").and_then(|x| x.as_bool()).unwrap_or(false),
             resend_pending: v.get("resend_pending").and_then(Value::as_bool).unwrap_or(false),
@@ -76,6 +81,7 @@ impl State {
             "last_run": self.last_run, "last_success": self.last_success, "last_error": self.last_error, "last_counts": self.last_counts,
             "totals": {"created": self.totals[0], "updated": self.totals[1], "removed": self.totals[2], "failed": self.totals[3]},
             "failing_since": self.failing_since, "failing_alerted": self.failing_alerted, "had_failed_items": self.had_failed_items, "next_run": self.next_run,
+            "failing_mailboxes": self.failing_mailboxes.iter().map(|(m, (since, alerted))| (m.clone(), json!({"since": since, "alerted": alerted}))).collect::<Map<_, _>>(),
             "reconnect_needed": self.reconnect_needed,
             "resend_pending": self.resend_pending,
         })
@@ -630,9 +636,41 @@ impl Source<'_> {
         )
     }
 
+    /// The chosen mailboxes whose last read failed, and why. One that waits for
+    /// the contract to define known contacts is a setting, not a failure.
+    fn failing_mailboxes(&self, position: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        m365::mailboxes_of(self.raw.unwrap_or(&Value::Null)).into_iter().filter_map(|m| {
+            let error = position.get(&format!("{}.error", m.address)).filter(|e| !e.is_empty() && *e != super::KNOWN_REQUIRED)?;
+            Some((m.address, error.clone()))
+        }).collect()
+    }
+
+    /// Tells the admins about a mailbox that stays unread while the others are read.
+    fn note_mailboxes(&self, st: &mut State, now: u64, position: &BTreeMap<String, String>, alerts: &mut Vec<Alert>) {
+        let ent = self.entity;
+        let failing = self.failing_mailboxes(position);
+        for (mailbox, _) in st.failing_mailboxes.iter().filter(|(m, f)| f.1 && !failing.contains_key(*m)) {
+            alerts.push(("mailbox-recovered", format!("{} is read again", mailbox), format!(
+                "{} read {} again at {}, or it is no longer chosen.", ent, mailbox, crate::local_time(self.contract, now),
+            )));
+        }
+        st.failing_mailboxes.retain(|m, _| failing.contains_key(m));
+        for (mailbox, error) in failing {
+            let (since, alerted) = st.failing_mailboxes.entry(mailbox.clone()).or_insert((now, false));
+            if !*alerted && now.saturating_sub(*since) >= ALERT_AFTER_MS {
+                *alerted = true;
+                alerts.push(("mailbox-failing", format!("{} could not be read for 15 minutes", mailbox), format!(
+                    "{} has not read all mail of {} since {}; other mailboxes are read as usual. Last error: {} It keeps trying every {} minute(s). If this goes on, open Settings > Connectors > {} and check this mailbox.",
+                    ent, mailbox, crate::local_time(self.contract, *since), sentence(&redact(&error, &secrets(self.raw, self.token))), interval(self.raw), ent,
+                )));
+            }
+        }
+    }
+
     /// Notes in the state how a run that began at `now` went, and gives the
-    /// alerts to send. `failed_now`: the items failed now, from any run.
-    pub fn record_run(&self, st: &mut State, now: u64, report: &Report, result: Result<(), &str>, failed_now: i64) -> Vec<Alert> {
+    /// alerts to send. `failed_now`: the items failed now, from any run;
+    /// `position`: how far each mailbox is read, with its last error.
+    pub fn record_run(&self, st: &mut State, now: u64, report: &Report, result: Result<(), &str>, failed_now: i64, position: &BTreeMap<String, String>) -> Vec<Alert> {
         let ent = self.entity;
         st.last_run = Some(crate::iso(now));
         st.last_counts = Some(json!({"created": report.created, "updated": report.updated, "unchanged": report.unchanged, "removed": report.removed, "skipped": report.skipped, "failed": report.failed.len()}));
@@ -655,6 +693,7 @@ impl Source<'_> {
                 }
                 st.failing_since = None;
                 st.failing_alerted = false;
+                self.note_mailboxes(st, now, position, &mut alerts);
             }
             Err(e) => {
                 let error = redact(e, &secrets(self.raw, self.token));

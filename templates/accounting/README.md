@@ -74,7 +74,11 @@ everything, changes nothing) and `acct_bot` for automations.
   in a closed period; only a finance manager closes or reopens one, and a
   closed year cannot be reopened.
 - **Paying and crediting.** A receipt or payment line names the invoice or
-  bill it pays and cannot be more than what is still owed when it is posted;
+  bill it pays and cannot be more than what is still owed when it is posted.
+  An invoice or bill can be on a receipt or payment only once, so two lines
+  cannot pay it twice (a workspace made before this rule needs
+  `unique: [receipt, invoice]` on ReceiptLine and `unique: [payment, bill]` on
+  PaymentLine added to its own contract);
   a credit note names the invoice it corrects. Invoices and bills show
   paid, credited, outstanding, due date, days overdue and an ageing bucket.
 - **SST.** Tax codes are records, so a rate change is a new code, not a
@@ -132,6 +136,12 @@ ageing reports show current balances grouped by days overdue.
    payables lines naming their customer or supplier.
 5. Add people with their roles in Settings → People.
 
+## Rounding
+
+Amounts, discounts and SST use `round_exact()`, so half a sen always goes up.
+A workspace made from an earlier version keeps `round()`, and its issued
+invoices keep their amounts. To switch it, see "Money" in `docs/spec.md`.
+
 ## Not in this version
 
 - One currency (MYR). Foreign-currency invoices with exchange gains and
@@ -179,7 +189,7 @@ separately:
 ## Testing it
 
 `crates/basewright/src/accounting_template_tests.rs` checks that the template
-loads, is offered, posts a balanced invoice, refuses a direct posting and an
-over-payment, and that a closed period takes no more postings. A second test
+loads, is offered, posts a balanced invoice, refuses a direct posting, an
+over-payment and a second line for the same invoice or bill, and that a closed period takes no more postings. A second test
 checks all seven dashboard answers against hand-calculated totals and the
 same reports, including a credit note, a void and different access rights.

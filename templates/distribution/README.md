@@ -47,9 +47,16 @@ Each side of the ledger totals RM2,600 from RM600 in supplier bills, RM1,000 in 
 
 [Dispatch after 60 units](screenshots/01-dispatch.png) · [Confirmed order](screenshots/02-order.png) · [First invoice](screenshots/03-invoice.png) · [Mobile dispatch](screenshots/04-mobile.png) · [Ledger](screenshots/05-ledger.png) · [Deliveries](screenshots/06-deliveries.png)
 
+## Rounding
+
+Amounts, discounts and SST use `round_exact()`, so half a sen always goes up.
+A workspace made from an earlier version keeps `round()`, and its issued
+invoices keep their amounts. To switch it, see "Money" in `docs/spec.md`.
+
 ## Pilot limits
 
 - Stock is pooled across one location. Each purchase order receives one SKU in full. Each delivery covers one order line and has its own invoice. Use separate purchase orders for separate receipts.
 - Credit at confirmation checks posted customer balance plus this order's pre-tax total against a positive limit. Other unbilled orders are excluded. Standalone accounting documents are still possible.
 - Stock quantities follow receipts and shipments. Inventory valuation, cost-of-goods-sold adjustments and physical returns need separate procedures. Credit notes alone do not return goods to stock.
+- An invoice or bill can be on a receipt or payment only once, so two lines cannot pay it twice. A workspace made before this rule needs `unique: [receipt, invoice]` on ReceiptLine and `unique: [payment, bill]` on PaymentLine added to its own contract.
 - Review account and tax settings before use. This template has no MyInvois submission integration.

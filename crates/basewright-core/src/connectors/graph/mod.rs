@@ -49,7 +49,7 @@ pub mod send;
 mod wait;
 pub use client::{Client, Page};
 pub use mail::NAME;
-pub use wait::{block_on, Turn};
+pub use wait::{block_on, Taken, Turn};
 
 /// An answer from a server, whatever its status.
 pub struct Answer {
@@ -407,6 +407,15 @@ impl GErr {
         match self {
             GErr::Network(_) => true,
             GErr::SignIn(w) => w.starts_with(SIGN_IN_UNREACHABLE),
+            _ => false,
+        }
+    }
+    /// Microsoft no longer knows the saved place in a folder (a delta link has
+    /// no promised lifetime): the folder must be read afresh.
+    pub fn place_lost(&self) -> bool {
+        match self {
+            GErr::Status(410, _) => true,
+            GErr::Status(400..=409, code) => ["syncstatenotfound", "resyncrequired"].contains(&code.to_lowercase().as_str()),
             _ => false,
         }
     }
