@@ -2130,7 +2130,17 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         // then uses none even on a database that cannot undo a failed write
         check_users(db, edef, &data)?;
         users::suspension::on_write(db, ent, &id, contract, actor, old_rec.as_ref(), &data, mv.as_ref())?;
-        check_refs(db, contract, edef, actor, &data)?;
+        if external {
+            // An outside person answers only for the links this write sets. One already on the
+            // record may lead to something they cannot read, and an id they did not send is not named.
+            let (sent, mut filled): (Map<_, _>, Map<_, _>) = data.clone().into_iter().partition(|(name, _)| input.contains_key(name));
+            check_refs(db, contract, edef, actor, &sent)?;
+            if let Some((_, cur)) = target { filled.retain(|name, value| cur[name.as_str()] != *value); }
+            check_refs(db, contract, edef, actor, &filled)
+                .map_err(|e| (e.0, e.1, format!("this change would link the {ent} to a record that was not found"), None))?;
+        } else {
+            check_refs(db, contract, edef, actor, &data)?;
+        }
         let own_id = target.map(|t| t.0);
         let check_final_unique = |data: &mut Map<String, Value>| {
             check_unique(db, ent, edef, data, own_id).map_err(|e| {

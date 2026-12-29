@@ -177,7 +177,7 @@ function listPageHarness(page,language='en',transitions=[]){
     };
     node.append(content);return node;
   }
-  const main=el('main'),dialogs=[];
+  const main=el('main'),dialogs=[],seen={record:{},shown:[],errors:[]};
   document.body=el('body','',main);document.body.focus();document.getElementById=()=>null;
   let items=[],refresh;
   const notices=url=>({items:url.includes('&read=1')?items:[],unread:0,read:items.length,more:false});
@@ -188,13 +188,14 @@ function listPageHarness(page,language='en',transitions=[]){
     screen:{active:()=>true},language,meta:{entities:{Deal:{fields:{reason:{}},lifecycle:{transitions}}}},labs:{},
     NEG:/reject/i,etitle:n=>n,humanEnum:s=>s,ago:()=>'',when:()=>'',
     liveVisible:()=>true,liveInteraction:()=>false,livePageReady:(p,fn)=>{refresh=fn},
-    approvals,api:async(method,url)=>{assert.equal(method,'GET');return page==='Approvals'?approvals():notices(url)},
+    approvals,recordPath:(e,id)=>'/records/'+e+'/'+id,sameFormValue:Object.is,readValue:(f,i)=>i.value,
+    api:async(method,url)=>{if(url.startsWith('/records/')){if(!seen.record)throw new Error('offline');return seen.record}assert.equal(method,'GET');return page==='Approvals'?approvals():notices(url)},
     quietGet:async url=>notices(url),paintCount(){},pushBox:async()=>el('div'),
-    fieldInput:()=>({i:el('input')}),
+    fieldInput:(k,f,v)=>{seen.shown.push(v);return{i:el('input')}},
     ui:{el,button,iconButton:({label,onClick})=>Object.assign(button({label:'',onClick}),{
       getAttribute:key=>key==='aria-label'?label:null,
     }),link:({href,label})=>el('a','',label,{href}),counter:()=>null,chip:()=>null,toneFor:()=>null,
-      formError:()=>({clear(){}}),pageHeader:({actions})=>el('header','',actions),
+      formError:()=>({clear(){},set:e=>seen.errors.push(e)}),pageHeader:({actions})=>el('header','',actions),
       card:({title,body,footer})=>el('section','',[title,body,footer]),empty:()=>el('div'),
       field:({control})=>({el:control}),dialog:opts=>{dialogs.push(opts);return {result:Promise.resolve(null)}},
     },
@@ -207,12 +208,12 @@ function listPageHarness(page,language='en',transitions=[]){
     section('async function approvalsPage(', '// Search and go to'),
     section('const swipeAt=', '// The Files page'),
   ].join('\n'));
-  return {document,dialogs,
+  return Object.assign(seen,{document,dialogs,
     buttons:label=>main.querySelectorAll('button').filter(b=>(b.getAttribute('aria-label')||b.textContent)===label),
     async open(rows){items=rows;if(page==='Approvals')await h.run('approvalsPage()');
       else{await h.run('notificationsPage()');await this.buttons('Show earlier')[0].click()}},
     async redraw(rows){items=rows;if(page==='Approvals')await h.run('approvalsPage(true,approvals())');else await refresh()},
-  };
+  });
 }
 
 const deal=(id,inputs=[])=>({id,entity:'Deal',label:'Deal '+id,decisions:[{title:'Approve',inputs}]});
@@ -258,6 +259,18 @@ test('an approval input dialog names the record',async()=>{
   await h.open([deal('A',[{field:'reason'}])]);
   await h.buttons('Approve…')[0].click();
   assert.equal(h.dialogs[0].title,'Approve: Deal A');
+});
+
+test('an approval shows what its fields hold, and stops when they could not be read',async()=>{
+  const h=listPageHarness('Approvals');
+  h.record={id:'A',reason:'Checked with Ana'};
+  await h.open([deal('A',[{field:'reason'}])]);
+  await h.buttons('Approve…')[0].click();
+  assert.deepEqual(h.shown,['Checked with Ana']);
+  h.record=null;
+  await h.buttons('Approve…')[0].click();
+  assert.equal(h.dialogs.length,1);
+  assert.deepEqual(h.errors,['offline']);
 });
 
 test('an approval shows one note for all decisions with unreadable rules',async()=>{

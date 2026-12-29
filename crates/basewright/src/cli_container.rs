@@ -11,9 +11,15 @@ use std::time::Duration;
 const IMAGE: &str = concat!("basewright-cli:", env!("CARGO_PKG_VERSION"));
 const DOCKERFILE: &str = include_str!("../../../docker/cli/Dockerfile");
 const RELAY: &str = include_str!("../../../docker/cli/relay.js");
+const CHECK: &str = include_str!("../../../docker/cli/check.js");
 const PACKAGE: &str = include_str!("../../../docker/cli/package.json");
 const PACKAGE_LOCK: &str = include_str!("../../../docker/cli/package-lock.json");
+/// The user in the image. Docker Desktop lets any user open a mounted folder.
+const IMAGE_USER: &str = "10001:10001";
+#[cfg(unix)]
+const SOCKETS: &str = "/run/basewright";
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const DOCKER_DOWN: &str = "Docker is not running on this server; start Docker Desktop or switch this provider to the sandbox.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,6 +88,43 @@ fn docker_path(bin: &Path, current: Option<&OsStr>) -> OsString {
         }
     }
     std::env::join_paths(dirs).unwrap_or_else(|_| current.unwrap_or_default().to_owned())
+}
+
+/// Docker Desktop gives a container the server's loopback address under a name and
+/// opens mounted folders to every user. Docker Engine on Linux does neither: there
+/// the container runs as the server's own user and connects through mounted sockets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Sharing {
+    user: String,
+    sockets: bool,
+    /// The daemon gives containers other user numbers; these must keep the real ones.
+    host_users: bool,
+}
+
+impl Sharing {
+    fn desktop() -> Self {
+        Self { user: IMAGE_USER.into(), sockets: false, host_users: false }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn on_linux(info: &str, uid: u32, gid: u32) -> Self {
+        if info.contains("Docker Desktop") {
+            return Self::desktop();
+        }
+        // Rootless Docker runs as the server's user and calls that user 0 inside. On a server
+        // run by root this is root too, with every capability dropped.
+        let rootless = info.contains("name=rootless");
+        let user = if rootless { "0:0".into() } else { format!("{uid}:{gid}") };
+        Self { user, sockets: true, host_users: !rootless && info.contains("name=userns") }
+    }
+
+    fn args(&self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = vec!["--user".into(), self.user.clone().into()];
+        if self.host_users {
+            args.push("--userns=host".into());
+        }
+        args
+    }
 }
 
 pub(crate) struct BuildError {
@@ -161,6 +204,21 @@ impl Docker {
         run_command(cmd, "", CONTROL_TIMEOUT)
     }
 
+    /// How containers of this daemon share folders and connections with the server.
+    fn sharing(&self) -> Sharing {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let info = self.control(&["info", "--format", "{{.OperatingSystem}} {{.SecurityOptions}}"])
+                .map(|(info, _, _)| info).unwrap_or_default();
+            // /proc/self belongs to the user this server runs as
+            if let Ok(me) = std::fs::metadata("/proc/self") {
+                return Sharing::on_linux(&info, me.uid(), me.gid());
+            }
+        }
+        Sharing::desktop()
+    }
+
     pub(crate) fn daemon_running(&self) -> bool {
         self.control(&["info", "--format", "{{.ServerVersion}}"])
             .is_ok_and(|(_, _, ok)| ok)
@@ -221,7 +279,7 @@ impl Docker {
             return Err(DOCKER_DOWN.to_string().into());
         }
         let context = CliScratchDir::new("cli-image")?;
-        for (name, text) in [("Dockerfile", DOCKERFILE), ("relay.js", RELAY), ("package.json", PACKAGE), ("package-lock.json", PACKAGE_LOCK)] {
+        for (name, text) in [("Dockerfile", DOCKERFILE), ("relay.js", RELAY), ("check.js", CHECK), ("package.json", PACKAGE), ("package-lock.json", PACKAGE_LOCK)] {
             std::fs::write(context.0.join(name), text).map_err(|e| e.to_string())?;
         }
         let mut command = self.command();
@@ -321,6 +379,9 @@ pub(crate) struct Run {
     gateway: String,
     name: String,
     proxy: Proxy,
+    sharing: Sharing,
+    #[cfg(unix)]
+    sockets: Option<(crate::cli_proxy::Sockets, CliScratchDir)>,
     work: String,
 }
 
@@ -332,11 +393,23 @@ impl Run {
         portal_url: &str,
     ) -> Result<Self, String> {
         docker.require_image()?;
-        let portal_port = url::Url::parse(portal_url)
+        let (portal_host, portal_port) = url::Url::parse(portal_url)
             .ok()
-            .and_then(|url| url.port_or_known_default())
+            .and_then(|url| Some((url.host_str()?.trim_matches(['[', ']']).to_owned(), url.port_or_known_default()?)))
             .ok_or("This server has no address of its own for the command line to call back")?;
         let proxy = docker.proxy(cli)?;
+        let sharing = docker.sharing();
+        #[cfg(unix)]
+        let sockets = sharing.sockets.then(|| {
+            let dir = CliScratchDir::new("relay")?;
+            let sockets = crate::cli_proxy::Sockets::start(vec![
+                (dir.0.join("portal.sock"), portal_host, portal_port),
+                (dir.0.join("proxy.sock"), "127.0.0.1".into(), proxy.port()),
+            ]);
+            Ok::<_, String>((sockets.map_err(|e| format!("Could not open the CLI relay's sockets: {e}"))?, dir))
+        }).transpose()?;
+        #[cfg(not(unix))]
+        let _ = portal_host;
         let name = unique_name(run);
         let resources = Self {
             docker,
@@ -345,6 +418,9 @@ impl Run {
             gateway: format!("{name}-gw"),
             name,
             proxy,
+            sharing,
+            #[cfg(unix)]
+            sockets,
             work: format!("/work/{run}"),
         };
         resources.docker.setup(
@@ -358,8 +434,8 @@ impl Run {
         let relay = relay_args(
             &resources.gateway,
             &resources.outbound_network,
-            portal_port,
-            resources.proxy.port(),
+            &resources.sharing,
+            &resources.routes(portal_port),
         );
         let relay: Vec<_> = relay.iter().map(String::as_str).collect();
         resources
@@ -370,6 +446,40 @@ impl Run {
             "Could not connect the Docker relay to the CLI's network.",
         )?;
         Ok(resources)
+    }
+
+    /// Where the relay sends the CLI's two connections, with the folder to mount for them.
+    fn routes(&self, portal: u16) -> Routes {
+        #[cfg(unix)]
+        if let Some((_, dir)) = &self.sockets {
+            return Routes {
+                mount: Some(format!("{}:{SOCKETS}", dir.0.display())),
+                portal: format!("{SOCKETS}/portal.sock"),
+                proxy: format!("{SOCKETS}/proxy.sock"),
+            };
+        }
+        Routes {
+            mount: None,
+            portal: format!("host.docker.internal:{portal}"),
+            proxy: format!("host.docker.internal:{}", self.proxy.port()),
+        }
+    }
+
+    /// Try, in the container a task gets, what every task needs.
+    pub(crate) fn check(&self, cli: Cli, dir: &Path, config: &Path) -> Result<(), String> {
+        let mut cmd = self.container(cli, dir, config, &[]);
+        cmd.args([IMAGE, "node", "/opt/basewright/check.js", &self.gateway, &self.work, cli.home()]);
+        let (said, _, ok) = run_command(cmd, "", CHECK_TIMEOUT)?;
+        if ok {
+            return Ok(());
+        }
+        Err(match said.trim() {
+            "folders" => "The container cannot write to the folders Basewright shares with it.",
+            "server" => "The container cannot reach this Basewright server.",
+            "proxy" => "The container cannot reach the server's filtering proxy.",
+            _ if !self.daemon_running() => DOCKER_DOWN,
+            _ => "Could not try the container. Run `basewright cli-image build` on this server and check again.",
+        }.into())
     }
 
     pub(crate) fn work(&self) -> &str {
@@ -387,12 +497,19 @@ impl Run {
         config: &Path,
         env: &[(&str, &str)],
     ) -> Command {
+        let mut cmd = self.container(cli, dir, config, env);
+        cmd.args([IMAGE, cli.program()]);
+        cmd
+    }
+
+    fn container(&self, cli: Cli, dir: &Path, config: &Path, env: &[(&str, &str)]) -> Command {
         let mut cmd = self.docker.command();
         cmd.args(run_args(
             &self.name,
             &self.network,
             &self.gateway,
             &self.work,
+            &self.sharing,
             cli,
             dir,
             config,
@@ -401,8 +518,7 @@ impl Run {
         for (key, value) in env {
             cmd.args(["-e", key]).env(key, value);
         }
-        cmd.args([IMAGE, cli.program()])
-            .current_dir(dir)
+        cmd.current_dir(dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -430,8 +546,14 @@ pub(crate) fn daemon_error() -> String {
     DOCKER_DOWN.into()
 }
 
-fn relay_args(gateway: &str, network: &str, portal: u16, proxy: u16) -> Vec<String> {
-    [
+struct Routes {
+    mount: Option<String>,
+    portal: String,
+    proxy: String,
+}
+
+fn relay_args(gateway: &str, network: &str, sharing: &Sharing, routes: &Routes) -> Vec<String> {
+    let mut args: Vec<String> = [
         "run",
         "-d",
         "--rm",
@@ -448,17 +570,17 @@ fn relay_args(gateway: &str, network: &str, portal: u16, proxy: u16) -> Vec<Stri
         "no-new-privileges",
         "--memory",
         "64m",
-        IMAGE,
-        "node",
-        "/opt/basewright/relay.js",
     ]
     .into_iter()
     .map(String::from)
-    .chain([
-        format!("8480:host.docker.internal:{portal}"),
-        format!("3128:host.docker.internal:{proxy}"),
-    ])
-    .collect()
+    .collect();
+    args.extend(sharing.args().into_iter().filter_map(|arg| arg.into_string().ok()));
+    if let Some(mount) = &routes.mount {
+        args.extend(["-v".into(), mount.clone()]);
+    }
+    args.extend([IMAGE, "node", "/opt/basewright/relay.js"].map(String::from));
+    args.extend([format!("8480:{}", routes.portal), format!("3128:{}", routes.proxy)]);
+    args
 }
 
 fn mount(source: &Path, target: &str) -> OsString {
@@ -473,6 +595,7 @@ fn run_args(
     network: &str,
     gateway: &str,
     work: &str,
+    sharing: &Sharing,
     cli: Cli,
     dir: &Path,
     config: &Path,
@@ -500,14 +623,12 @@ fn run_args(
         "2g",
         "--cpus",
         "2",
-        "--user",
-        "10001:10001",
-        "-w",
     ]
     .into_iter()
     .map(Into::into)
     .collect();
-    args.push(work.into());
+    args.extend(sharing.args());
+    args.extend(["-w".into(), work.into()]);
     args.extend([
         "-v".into(),
         mount(dir, work),
@@ -535,13 +656,13 @@ fn run_args(
 
 pub(crate) fn signin_command(docker: &Docker, cli: Cli, name: &str, config: &Path) -> Command {
     let mut cmd = docker.command();
-    cmd.args(["run", "--rm", "--pull", "never"]);
+    cmd.args(["run", "--rm", "--pull", "never"]).args(docker.sharing().args());
     if cli == Cli::Claude {
         cmd.arg("-i");
     }
     cmd.args(["-t", "--name", name, "-v"])
         .arg(mount(config, cli.home()))
-        .args(["-e", cli.config_env(), IMAGE, cli.program()]);
+        .args(["-e", "HOME=/tmp", "-e", cli.config_env(), IMAGE, cli.program()]);
     match cli {
         Cli::Claude => cmd.arg("setup-token"),
         Cli::Codex => cmd.args(["login", "--device-auth"]),
@@ -591,10 +712,31 @@ mod tests {
         assert_eq!(build_message("unknown"), "Could not build the container image.");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn docker_engine_on_linux_gets_the_servers_user_and_sockets() {
+        let engine = |info: &str, uid| Sharing::on_linux(info, uid, 1000);
+        let plain = "Ubuntu 24.04 LTS [name=apparmor name=seccomp,profile=builtin]";
+        assert_eq!(engine("Docker Desktop [name=seccomp]", 1000), Sharing::desktop());
+        let mine = engine(plain, 1000);
+        assert_eq!(mine, Sharing { user: "1000:1000".into(), sockets: true, host_users: false });
+        assert_eq!(engine("Debian [name=rootless]", 1000).user, "0:0");
+        assert_eq!(engine("Debian [name=userns]", 1000).args(), ["--user", "1000:1000", "--userns=host"]);
+        let relay = relay_args("gw", "out", &mine, &Routes {
+            mount: Some("/tmp/x:/run/basewright".into()), portal: "/run/basewright/portal.sock".into(), proxy: "/run/basewright/proxy.sock".into(),
+        });
+        assert_eq!(&relay[relay.len() - 9..], [
+            "--user", "1000:1000", "-v", "/tmp/x:/run/basewright", IMAGE, "node", "/opt/basewright/relay.js",
+            "8480:/run/basewright/portal.sock", "3128:/run/basewright/proxy.sock",
+        ]);
+    }
+
     #[test]
     fn relay_and_workload_arguments() {
         assert_eq!(
-            relay_args("bw-gw", "bw-out", 8080, 1234),
+            relay_args("bw-gw", "bw-out", &Sharing::desktop(), &Routes {
+                mount: None, portal: "host.docker.internal:8080".into(), proxy: "host.docker.internal:1234".into(),
+            }),
             [
                 "run",
                 "-d",
@@ -612,6 +754,8 @@ mod tests {
                 "no-new-privileges",
                 "--memory",
                 "64m",
+                "--user",
+                IMAGE_USER,
                 IMAGE,
                 "node",
                 "/opt/basewright/relay.js",
@@ -636,6 +780,7 @@ mod tests {
                 "bw-net",
                 "bw-gw",
                 "/work/run",
+                &Sharing::desktop(),
                 cli,
                 Path::new("/host/run"),
                 Path::new("/host/provider"),

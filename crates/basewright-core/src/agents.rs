@@ -1311,6 +1311,20 @@ fn skills_as(contract: &Value, db: &Connection, reader: Option<&Actor>) -> Resul
     skill_records(contract, db, &map, reader, None)
 }
 
+/// The skills an employee may work from: the ones its account can read and
+/// `skills.when` lets out, the same in live work and in practice.
+fn usable_skills(contract: &Value, db: &Connection, bot: Option<&Actor>) -> Result<Vec<Value>, ApiErr> {
+    let (Some(map), Some(actor)) = (skill_map(contract), bot) else { return Ok(vec![]) };
+    let def = &contract["entities"][&map.entity];
+    let mut found = skill_records(contract, db, &map, Some(actor), None)?;
+    if let Some(when) = def["skills"]["when"].as_str() {
+        let links = crate::access::Links::new(db, contract);
+        let test = links.condition(def, actor, when);
+        found.retain(|s| s["id"].as_str().and_then(|id| crate::get_one(db, &map.entity, id).ok()).is_some_and(|rec| test(&rec)));
+    }
+    Ok(found)
+}
+
 fn skill_records(contract: &Value, db: &Connection, map: &SkillMap, reader: Option<&Actor>, admin: Option<&Actor>) -> Result<Vec<Value>, ApiErr> {
     let def = &contract["entities"][&map.entity];
     let viewer = reader.or(admin);
@@ -2300,7 +2314,7 @@ pub(crate) fn mcp_call(contract: &Value, db: &Connection, cur: &Current, name: &
             if !agent["skills"].as_array().is_some_and(|a| a.iter().any(|x| x == name.as_str())) {
                 Err(format!("`{name}` is not one of your skills"))
             } else {
-                skills_as(contract, db, bot_actor(db, &cur.agent).as_ref()).map_err(|e| e.2).and_then(|all| all.into_iter().find(|sk| sk["name"] == name.as_str()).map(|sk| json!({"name": name, "text": sk["body"]})).ok_or_else(|| "That skill is not available to you now: it may be a draft waiting to be published, or removed.".to_string()))
+                usable_skills(contract, db, bot_actor(db, &cur.agent).as_ref()).map_err(|e| e.2).and_then(|all| all.into_iter().find(|sk| sk["name"] == name.as_str()).map(|sk| json!({"name": name, "text": sk["body"]})).ok_or_else(|| "That skill is not available to you now: it may be a draft waiting to be published, or removed.".to_string()))
             }
         }
         _ => return None,
@@ -2543,7 +2557,7 @@ fn system_prompt(app: &App, agent: &Value) -> Result<String, ApiErr> {
         s.push('\n');
     }
     let mine: Vec<Value> = agent["skills"].as_array().cloned().unwrap_or_default();
-    let known: Vec<Value> = skills_as(&app.contract, db, bot_actor(db, agent["name"].as_str().unwrap_or("")).as_ref())?.into_iter().filter(|k| mine.contains(&k["name"])).collect();
+    let known: Vec<Value> = usable_skills(&app.contract, db, bot_actor(db, agent["name"].as_str().unwrap_or("")).as_ref())?.into_iter().filter(|k| mine.contains(&k["name"])).collect();
     if !known.is_empty() {
         s.push_str("\nYour skills (read one with load_skill before the work it covers):\n");
         for k in known {
