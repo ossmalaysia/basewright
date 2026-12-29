@@ -42,6 +42,7 @@ function recordDom() {
     removeAttribute(key) { delete this.attrs[key]; }
     get parentElement() { return this.parent; }
     get isConnected() { return this === document.body || !!this.parent?.isConnected; }
+    get childNodes() { return this.children; }
     get firstChild() { return this.children[0]; }
     get options() { return this.children; }
     get textContent() { return this.children.map(n => n instanceof Element ? n.textContent : n).join(''); }

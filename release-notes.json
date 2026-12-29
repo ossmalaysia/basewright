@@ -1,5 +1,15 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+  "next": {
+    "summary": "Merged and tested; included in the next release.",
+    "changes": [
+      "**An app opens faster, and says that it is loading.** On a slow connection the page stayed empty for seconds, because the app asked for one thing after another. It now asks for them together. If the server has a fault at that moment, the page offers **Try again**.",
+      "People who can only read a record no longer see buttons for moves, such as **Ship** on an order. The server refused them after they had confirmed.",
+      "Leaving **Settings**, **Contract** or **Assets** before it has loaded no longer puts its content on the page you opened next.",
+      "The records behind a line of a summary offer **Try again** when they didn't load. Before, the error stood below a list that looked as if it were still loading.",
+      "In the Warehouse, Accounting and Distribution templates, every rule now says in words what is wrong. Five showed a name or a formula. A workspace that already uses a template keeps its own text."
+    ]
+  },
   "releases": [
     {
       "version": "0.0.32",
