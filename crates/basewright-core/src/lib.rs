@@ -328,7 +328,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     ddl.push_str(uploadlink::DDL);
     ddl.push_str(connectors::DDL);
     ddl.push_str(connectors::sending::DDL);
-    if db.background() && !db.is_postgres() { ddl.push_str(calendars::DDL); }
+    if db.calendars() && !db.is_postgres() { ddl.push_str(calendars::DDL); }
     ddl.push_str(numbering::DDL);
     ddl.push_str(assets::DDL);
     ddl.push_str(documents::DDL);
