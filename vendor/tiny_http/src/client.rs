@@ -2,16 +2,21 @@ use ascii::AsciiString;
 
 use std::io::Error as IoError;
 use std::io::Result as IoResult;
-use std::io::{BufReader, BufWriter, ErrorKind, Read};
+use std::io::{BufReader, BufWriter, ErrorKind, Read, Write};
 
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::channel;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use crate::common::{HTTPVersion, Method};
+use crate::common::{HTTPVersion, Header, Method};
+use crate::limits::{self, Limits, PacedWriter, Pool};
+use crate::request::BodyState;
 use crate::util::RefinedTcpStream;
 use crate::util::{SequentialReader, SequentialReaderBuilder, SequentialWriterBuilder};
-use crate::Request;
+use crate::{Request, Response};
 
 /// A ClientConnection is an object that will store a socket to a client
 /// and return Request objects.
@@ -36,6 +41,10 @@ pub struct ClientConnection {
     // true if the connection goes through SSL
     secure: bool,
     handoff: Option<&'static str>,
+
+    limits: Limits,
+    connections: Arc<Pool>,
+    bodies: Arc<Pool>,
 }
 
 /// Error that can happen when reading a request.
@@ -46,6 +55,21 @@ enum ReadError {
     /// the client sent an unrecognized `Expect` header
     ExpectationFailed(HTTPVersion),
     ReadIoError(IoError),
+    HeadTooLarge,
+}
+
+/// How far the request line and headers have been read.
+struct Head {
+    /// since the first byte; before it, since the wait began
+    since: Instant,
+    read: usize,
+}
+
+/// How long an idle connection is kept when few places are left.
+const TIGHT_IDLE: Duration = Duration::from_secs(3);
+
+fn plain(status: u16, text: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_string(text).with_status_code(status)
 }
 
 impl ClientConnection {
@@ -54,6 +78,9 @@ impl ClientConnection {
         write_socket: RefinedTcpStream,
         mut read_socket: RefinedTcpStream,
         handoff: Option<&'static str>,
+        limits: Limits,
+        connections: Arc<Pool>,
+        bodies: Arc<Pool>,
     ) -> ClientConnection {
         let remote_addr = read_socket.peer_addr();
         let secure = read_socket.secure();
@@ -69,34 +96,96 @@ impl ClientConnection {
             no_more_requests: false,
             secure,
             handoff,
+            limits,
+            connections,
+            bodies,
         }
     }
 
-    /// true if the connection is HTTPS
-    pub fn secure(&self) -> bool {
-        self.secure
+    /// Reads requests and writes their answers, one after the other, until the
+    /// client leaves or takes too long.
+    pub fn serve(mut self, push: impl Fn(Request)) {
+        while let Some(mut request) = self.next() {
+            let unread = match request.read_body(&self.limits, &self.bodies) {
+                Ok(BodyState::Ready) => None,
+                Ok(BodyState::Unread(rest)) => Some(rest),
+                Ok(BodyState::Busy(rest)) => {
+                    let retry = Header::from_bytes(&b"Retry-After"[..], &b"10"[..]).unwrap();
+                    let _ = request.respond(plain(503, "The server is busy with other uploads. Try again in a moment.").with_header(retry));
+                    if let Some(mut rest) = rest {
+                        limits::drain(&mut rest, self.limits.stall);
+                    }
+                    return;
+                }
+                Err(e) => {
+                    if limits::timed_out(&e) {
+                        let _ = request.respond(plain(408, "The upload took too long."));
+                    }
+                    return;
+                }
+            };
+            let handed_off = request.handoff_socket.is_some();
+            let (sender, answer) = channel();
+            request.set_connection(sender);
+            push(request);
+            if handed_off {
+                return;
+            }
+            // no answer to write: the request's writer was used and dropped
+            if let Ok(write) = answer.recv() {
+                write();
+            }
+            if let Some(rest) = unread {
+                let gone = rest.is_some_and(|mut rest| limits::drain(&mut rest, self.limits.stall));
+                if !gone {
+                    return;
+                }
+            }
+        }
     }
 
     /// Reads the next line from self.next_header_source.
     ///
     /// Reads until `CRLF` is reached. The next read will start
     ///  at the first byte of the new line.
-    fn read_next_line(&mut self) -> IoResult<AsciiString> {
+    ///
+    /// Basewright patch: gives up when the connection is idle, or the head
+    /// takes too long or is too large.
+    fn read_next_line(&mut self, head: &mut Head) -> Result<AsciiString, ReadError> {
+        let failed = |kind, why: &str| ReadError::ReadIoError(IoError::new(kind, why));
         let mut buf = Vec::new();
         let mut prev_byte_was_cr = false;
 
         loop {
             let byte = self.next_header_source.by_ref().bytes().next();
-
+            let waited = head.since.elapsed();
+            if head.read > 0 && waited >= self.limits.head {
+                return Err(failed(ErrorKind::TimedOut, "The headers took too long"));
+            }
             let byte = match byte {
-                Some(b) => b?,
-                None => return Err(IoError::new(ErrorKind::ConnectionAborted, "Unexpected EOF")),
+                Some(Ok(b)) => b,
+                Some(Err(e)) if limits::timed_out(&e) => {
+                    // between requests: just close
+                    if head.read == 0 && (waited >= self.limits.idle || (waited >= TIGHT_IDLE && self.connections.is_tight())) {
+                        return Err(failed(ErrorKind::ConnectionAborted, "Idle"));
+                    }
+                    continue;
+                }
+                Some(Err(e)) => return Err(ReadError::ReadIoError(e)),
+                None => return Err(failed(ErrorKind::ConnectionAborted, "Unexpected EOF")),
             };
+            if head.read == 0 {
+                head.since = Instant::now();
+            }
+            head.read += 1;
+            if head.read > limits::HEAD_MAX {
+                return Err(ReadError::HeadTooLarge);
+            }
 
             if byte == b'\n' && prev_byte_was_cr {
                 buf.pop(); // removing the '\r'
                 return AsciiString::from_ascii(buf)
-                    .map_err(|_| IoError::new(ErrorKind::InvalidInput, "Header is not in ASCII"));
+                    .map_err(|_| failed(ErrorKind::InvalidInput, "Header is not in ASCII"));
             }
 
             prev_byte_was_cr = byte == b'\r';
@@ -108,10 +197,11 @@ impl ClientConnection {
     /// Reads a request from the stream.
     /// Blocks until the header has been read.
     fn read(&mut self) -> Result<Request, ReadError> {
+        let mut head = Head { since: Instant::now(), read: 0 };
         let (method, path, version, headers) = {
             // reading the request line
             let (method, path, version) = {
-                let line = self.read_next_line().map_err(ReadError::ReadIoError)?;
+                let line = self.read_next_line(&mut head)?;
 
                 parse_request_line(
                     line.as_str().trim(), // TODO: remove this conversion
@@ -122,7 +212,7 @@ impl ClientConnection {
             let headers = {
                 let mut headers = Vec::new();
                 loop {
-                    let line = self.read_next_line().map_err(ReadError::ReadIoError)?;
+                    let line = self.read_next_line(&mut head)?;
 
                     if line.is_empty() {
                         break;
@@ -148,6 +238,8 @@ impl ClientConnection {
 
         // building the writer for the request
         let writer = self.sink.next().unwrap();
+        // a live stream may be quiet for as long as it likes
+        let writer: Box<dyn Write + Send> = if handoff.is_some() { Box::new(writer) } else { Box::new(PacedWriter::new(writer, self.limits.stall)) };
 
         // follow-up for next potential request
         let mut data_source = self.source.next().unwrap();
@@ -193,7 +285,7 @@ impl Iterator for ClientConnection {
     /// Blocks until the next Request is available.
     /// Returns None when no new Requests will come from the client.
     fn next(&mut self) -> Option<Request> {
-        use crate::{Response, StatusCode};
+        use crate::StatusCode;
 
         // the client sent a "connection: close" header in this previous request
         //  or is using HTTP 1.0, meaning that no new request will come
@@ -201,7 +293,7 @@ impl Iterator for ClientConnection {
             return None;
         }
 
-        loop {
+        {
             let rq = match self.read() {
                 Err(ReadError::WrongRequestLine) => {
                     let writer = self.sink.next().unwrap();
@@ -238,6 +330,12 @@ impl Iterator for ClientConnection {
                     return None; // TODO: should be recoverable, but needs handling in case of body
                 }
 
+                Err(ReadError::HeadTooLarge) => {
+                    let writer = self.sink.next().unwrap();
+                    plain(431, "The request headers are too large.").raw_print(writer, HTTPVersion(1, 1), &[], false, None).ok();
+                    return None;
+                }
+
                 Err(ReadError::ReadIoError(_)) => return None,
 
                 Ok(rq) => rq,
@@ -253,7 +351,7 @@ impl Iterator for ClientConnection {
                 response
                     .raw_print(writer, HTTPVersion(1, 1), &[], false, None)
                     .ok();
-                continue;
+                return None;
             }
 
             // updating the status of the connection

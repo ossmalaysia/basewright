@@ -418,7 +418,9 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     let connector_mgr = Box::leak(Box::new(connector_server::Manager::for_server_mode(contract_path, db_path, delivery, dev)));
     basewright_core::connectors::register_puller(connector_mgr.mail());
     basewright_core::connectors::sending::register_sender(connector_mgr.mail());
-    let server = match tiny_http::Server::http_with_handoff((host, port), basewright_core::live::STREAM_PATH) {
+    let max_upload_mb: f64 = basewright_core::env::get("BASEWRIGHT_MAX_UPLOAD_MB").and_then(|v| v.trim().parse().ok()).filter(|n: &f64| *n > 0.0).unwrap_or(10.0);
+    let max_upload = (max_upload_mb * 1024.0 * 1024.0) as u64;
+    let server = match tiny_http::Server::http_with_handoff((host, port), basewright_core::live::STREAM_PATH, connection_limits(max_upload)) {
         Ok(s) => s,
         Err(e) => {
             let kind = e.downcast_ref::<std::io::Error>().map(std::io::Error::kind);
@@ -524,8 +526,6 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
         let _ = std::io::stdout().flush();
     }
     // Largest request body accepted, uploads included.
-    let max_upload_mb: f64 = basewright_core::env::get("BASEWRIGHT_MAX_UPLOAD_MB").and_then(|v| v.trim().parse().ok()).filter(|n: &f64| *n > 0.0).unwrap_or(10.0);
-    let max_upload = (max_upload_mb * 1024.0 * 1024.0) as u64;
     let server = std::sync::Arc::new(server);
     // Requests that may write queue here, one at a time; reads stay in
     // parallel. SQLite takes one writer at a time anyway, and contending for
@@ -688,6 +688,47 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     }
     tunnel::stop();
     0
+}
+
+/// How much one client may take: see `tiny_http::Limits`. A body may be as
+/// large as the largest that any address accepts; `answer` checks the exact cap.
+fn connection_limits(max_upload: u64) -> tiny_http::Limits {
+    let mut limits = tiny_http::Limits::default();
+    let body = max_upload.max(basewright_core::assets::MAX_FONT_BYTES as u64).max(basewright_core::app_file::PIECE_MAX);
+    limits.body = usize::try_from(body).unwrap_or(usize::MAX - 1);
+    limits.bodies = limits.bodies.max(limits.body.saturating_mul(4));
+    if let Some(files) = raise_open_files() {
+        // a connection takes one; the database, files and live updates need the rest
+        limits.connections = limits.connections.min((files.saturating_sub(128) / 2).max(32));
+    }
+    limits
+}
+
+/// Raises the number of files (and so connections) this process may have open
+/// as far as the system lets it, and gives the number.
+#[cfg(unix)]
+fn raise_open_files() -> Option<usize> {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: both calls only read or fill the struct passed to them.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return None;
+        }
+        // macOS refuses more than OPEN_MAX (10240)
+        let wanted = limit.rlim_max.min(10_240);
+        if limit.rlim_cur < wanted {
+            let raised = libc::rlimit { rlim_cur: wanted, rlim_max: limit.rlim_max };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &raised) == 0 {
+                limit.rlim_cur = wanted;
+            }
+        }
+    }
+    usize::try_from(limit.rlim_cur).ok()
+}
+
+#[cfg(not(unix))]
+fn raise_open_files() -> Option<usize> {
+    None
 }
 
 /// How many threads answer requests: BASEWRIGHT_WORKERS, else one per processor up to 8.
@@ -1053,20 +1094,17 @@ fn answer(mut req: tiny_http::Request, core: &mut basewright_core::http::Server,
     let (path, query) = url.split_once('?').map(|(p, q)| (p.to_string(), q.to_string())).unwrap_or((url.clone(), String::new()));
     let practice = req.headers().iter().find(|h| h.field.equiv("Authorization"))
         .is_some_and(|h| basewright_core::agents::training::practice_bearer(h.value.as_str()).is_some());
-    let mut body = Vec::new();
     // a font asset may be larger than the cap (`assets::body_limit`)
     let limit = basewright_core::assets::body_limit(&core.app.contract, req.method().as_str(), &path, max_upload);
     let screen_report = req.method().as_str() == "POST" && path == basewright_core::performance::SCREENS_PATH;
+    // The connection's own thread has read the body already (`connection_limits`).
+    let mut body = req.take_body().unwrap_or_default();
     let too_big = if screen_report {
-        // Read only enough for the core to reject the size after authentication.
-        let limit = basewright_core::performance::SCREEN_BODY_LIMIT as u64;
-        let _ = std::io::Read::read_to_end(&mut std::io::Read::take(req.as_reader(), limit + 1), &mut body);
+        // Keep only enough for the core to reject the size after authentication.
+        body.truncate(basewright_core::performance::SCREEN_BODY_LIMIT + 1);
         false
-    } else if req.body_length().is_some_and(|n| n as u64 > limit) {
-        true
     } else {
-        let _ = std::io::Read::read_to_end(&mut std::io::Read::take(req.as_reader(), limit + 1), &mut body);
-        body.len() as u64 > limit
+        req.body_length().is_some_and(|n| n as u64 > limit) || body.len() as u64 > limit
     };
     if too_big {
         let start = std::time::Instant::now();
