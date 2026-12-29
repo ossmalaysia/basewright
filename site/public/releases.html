@@ -125,6 +125,12 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li><b>A request that an app can't handle no longer stops it for everybody.</b> An AI assistant that saved a contract test in the wrong form made the app start again; now it is told what is wrong. If an app on Cloudflare does fail in the middle of a request, people get an answer at once; before, none came. Reading is tried again by itself, and for a change they read that they should check if it was saved.</li>
         <li>With PostgreSQL, a list filtered by a range of numbers no longer reads every record.</li>
         <li>When a sign-in link is refused again and again, the message names a cause you can fix: a browser that blocks cookies.</li>
+        <li><b>A slow connection no longer holds up everyone else.</b> A few people sending or opening large files on weak Wi-Fi could keep the whole app from answering, and a server with very many open connections had to be restarted by hand. Now each connection waits on its own, and a client that stops halfway is let go. This is for an app on your own server; Cloudflare was not affected.</li>
+        <li><b>Email keeps coming in when Microsoft resets its place in a mailbox.</b> Until now a folder could stop for good without a word. Now it is read again by itself, without doubles. Admins also get a notice when one mailbox can't be read for 15 minutes while the others work, and when it is read again.</li>
+        <li><b>A fully paid invoice can be closed.</b> A total of linked records, such as payments of 165.15 and 330.30, could be off by a hair, so a rule like <code>paid == total</code> said no. Totals in documents are exact too.</li>
+        <li>New in rules: <code>round_exact(amount, 2)</code> rounds half a sen up every time; <code>round</code> can be one sen too low, for example with 6% SST on RM 4.75. <code>round</code> itself is unchanged, so invoices you already issued stay as they are.</li>
+        <li><b>Phone photos stand upright in PDF documents.</b> They lay on their side, although the screen showed them right.</li>
+        <li>A training case shows the manager of an AI staff member only the records and fields that they may read themselves. What is left out stays in the case when they save it.</li>
       </ul>
     </section>
 

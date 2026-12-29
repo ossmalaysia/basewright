@@ -578,7 +578,7 @@ a `ref` to its parent, then:
     computed:
       subtotal: { type: money, rollup: { entity: QuotationLine, via: quotation, op: sum, field: line_total } }
       line_count: { type: number, rollup: { entity: QuotationLine, via: quotation, op: count } }
-      total: { type: money, expr: "round(subtotal * 1.08, 2)" }
+      total: { type: money, expr: "round_exact(subtotal * 1.08, 2)" }
     lifecycle:
       field: status
       initial: Draft
@@ -2192,7 +2192,7 @@ tool:
 Field names, numbers, strings in single quotes (`\n` is a line break, `\t` a tab, `\'` a
 quote), `null`, `+ - * / %`,
 `== != < <= > >=`, `&& || !`, `in [..]`, and these functions only:
-`abs round round_ratio step_value min max len coalesce trim lower upper starts_with contains matches`
+`abs round round_exact round_ratio step_value min max len coalesce trim lower upper starts_with contains matches`
 `if today now days_between working_days hours_between add_days add_hours date`.
 A misspelt field, an unknown function or a wrong number of arguments to
 `if`, `matches` or a date function is rejected when the contract loads.
@@ -2253,6 +2253,12 @@ A misspelt field, an unknown function or a wrong number of arguments to
 - `days_between(a, b)`: whole days from `a` to `b` (negative if `b` is
   earlier); a datetime counts by its date in the workspace time zone.
   `days_between(due, today()) > 30`.
+- `round_exact(x, 2)` for amounts, tax and discounts: halves always round up,
+  so 6% of 4.75 is 0.29. `round` can be one sen too low there. In an app with
+  issued documents, keep `round` for the old ones:
+  `if(date < '2027-01-01', round(x, 2), round_exact(x, 2))`.
+- Rollup sums are exact. Round what an expression adds itself before
+  comparing: `round_exact(total + balance, 2) <= limit`.
 - `round_ratio(units, multiplier, divisor, 'half_even')` takes safe integers
   and rounds once after an exact product and division. Use a positive
   divisor. Other modes are `half_away`, `floor`, `ceil` and `truncate`.
@@ -3092,8 +3098,8 @@ entities:
       unit_price: { type: money, required: true }
       cost: { type: money, read: [manager], write: [manager] }
     computed:
-      amount: { type: money, expr: "round(quantity * unit_price, 2)" }
-      tax: { type: money, expr: "round(amount * coalesce(quotation.tax_rate, 0) / 100, 2)" }
+      amount: { type: money, expr: "round_exact(quantity * unit_price, 2)" }
+      tax: { type: money, expr: "round_exact(amount * coalesce(quotation.tax_rate, 0) / 100, 2)" }
       net: { type: money, expr: "amount + tax" }
       cost_amount: { type: money, expr: "quantity * cost" }
 ```
