@@ -22,7 +22,7 @@ async function connectors(mailboxes, choices) {
     },
   });
   vm.runInContext(['let uiId=0;', section('const overlays=[],inertBefore=new Map();', 'const ui={'), recordSource,
-    section('async function connectorsPage(', '\n}\n') + '\n}'].join('\n'), context);
+    section('function mailboxesToShow(', 'async function connectorsPage('), section('async function connectorsPage(', '\n}\n') + '\n}'].join('\n'), context);
   vm.runInContext('ui.toast=()=>{}', context);
   await context.connectorsPage();
   const press = label => main.querySelectorAll('button').find(b => b.textContent === label).onclick();
