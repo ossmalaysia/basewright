@@ -1,5 +1,6 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
+<<<<<<< HEAD
   "next": {
     "summary": "Merged and tested; included in the next release.",
     "changes": [
@@ -17,7 +18,25 @@
       "**A whole app can move to another Basewright in one file.** An admin presses **Export this app** in Settings (or runs `basewright export --app`), and imports the file on the start page of a new, empty app, also on Cloudflare. Records, files, history, people and roles come over. An import that breaks off carries on where it stopped. Passwords and keys stay behind, and automations and AI staff arrive switched off. See the [guide](https://github.com/ossmalaysia/basewright/blob/main/docs/move-app.md)."
     ]
   },
+=======
+>>>>>>> origin/main
   "releases": [
+    {
+      "version": "0.0.32",
+      "date": "2026-12-29",
+      "summary": "A whole app can move to another Basewright in one file, AI staff can read from several mailboxes, and pages that couldn't load offline come back by themselves.",
+      "changes": [
+        "**A whole app can move to another Basewright in one file.** An admin presses **Export this app** in Settings (or runs `basewright export --app`), and imports the file on the start page of a new, empty app, also on Cloudflare. Records, files, history, people and roles come over. An import that breaks off carries on where it stopped. Passwords and keys stay behind, and automations and AI staff arrive switched off. See the [guide](https://github.com/ossmalaysia/basewright/blob/main/docs/move-app.md).",
+        "**An AI staff member can read from several mailboxes.** **Reads from** is now a list you tick. With nothing ticked, its roles decide which mail it sees, as before. A message that reached several of its mailboxes starts its \"when email arrives\" job once. Access rules can use `user.mailboxes`; `user.mailbox` is still the first one.",
+        "**Sends as** is on the AI staff member's Edit form too, next to a button that opens its email settings. The form is sorted into groups, and on phones Cancel and Save stay at the bottom of the screen.",
+        "**A page that couldn't load can be tried again.** After \"You're offline\" or a fault of the server, pages, lists and records show **Try again**. When the connection comes back they load by themselves, and so do the choices in a form; before, they kept the message until someone reloaded the app.",
+        "A move that needs a reason, such as **Lose** on a deal, keeps its window open when the reason is missing. Before, the window closed and people started over.",
+        "**On Cloudflare, the menu shows only what works there.** **Remote access** said that only this computer can reach the app, although it was online. **Remote access**, **Backups**, **Performance** and **Digital employees** need a server of your own, so the menu, search and Settings leave them out. **Connectors** and **Calendars** stay when the app uses them.",
+        "In Malay and Chinese, an app made from a template shows the names its owner gave it. An app renamed from \"CRM\" to \"Kedai Ali\", or a field with a new label, used to show the template's translated name instead.",
+        "A wrong address in an app, such as `/login`, shows \"This page doesn't exist\" with a button that opens the app. Before, it showed a line of code.",
+        "**One Approve button, not two.** When an app has two moves with the same name and a rule that picks between them, such as **Approve** and **Approve** with a second approver, the record page shows only the one that applies."
+      ]
+    },
     {
       "version": "0.0.31",
       "date": "2026-12-28",
