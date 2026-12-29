@@ -2072,8 +2072,8 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
     parts::before_write(db, contract, actor, ent, edef, &id, old_rec.as_ref(), Some(&Value::Object(data.clone())))?;
     // the move this write makes decides whether a number is due and which documents are kept
     let mv = basewright_engine::find_move(edef, old_rec.as_ref(), &Value::Object(data.clone())).cloned();
-    if !db.background() && connectors::sending::is_on(edef, mv.as_ref()) {
-        return Err((409, "send_unavailable", "Sending email needs the native Basewright server".into(), None));
+    if !db.sends() && connectors::sending::is_on(edef, mv.as_ref()) {
+        return Err((409, "send_unavailable", "This server cannot send email".into(), None));
     }
     let creating = target.is_none();
     // records the move makes (`creates:`): kept with the move or not at all, so only where a save can be undone

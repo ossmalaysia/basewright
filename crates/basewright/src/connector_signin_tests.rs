@@ -314,6 +314,14 @@ fn a_mailbox_is_a_user_a_shared_or_a_group_and_each_failure_says_why() {
     s.w().denied_users.push(TEAM.into());
     assert_eq!(code(TEAM).0, "needs_admin");
     assert!(code(TEAM).1.contains("Microsoft 365 group") && code(TEAM).1.contains("shared mailbox"), "{}", code(TEAM).1);
+    // An app registration has no one to sign in: the way out is a role in Exchange, never a
+    // company-wide consent.
+    let app = m365::Settings::parse(&s.settings()).unwrap();
+    for address in [TEAM, "boss@example.test"] {
+        let (code, words) = p.detect("Mail", &app, address).unwrap_err();
+        assert_eq!(code, "denied");
+        assert!(words.contains("Application Mail.Read") && words.contains("Exchange Online") && !words.contains("sign in"), "{}", words);
+    }
 }
 
 #[test]

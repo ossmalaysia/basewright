@@ -220,6 +220,8 @@ pub const RETRY_PER_PULL: usize = 20;
 /// pull, after the failed ones); the rest wait for the next run.
 pub const REREAD_PER_RUN: usize = 100;
 
+pub mod graph;
+pub mod manage;
 pub mod microsoft365_mail;
 pub mod service;
 pub mod sending;
@@ -654,8 +656,8 @@ pub fn apply(app: &App, ent: &str, changes: &[Change]) -> Result<Report, ApiErr>
 
 fn apply_with_known(app: &App, ent: &str, changes: &[Change], addresses: &mut Option<KnownAddresses>) -> Result<Report, ApiErr> {
     let (edef, conn) = target(app, ent)?;
-    if !app.db.background() {
-        return Err((501, "connector_needs_transactions", "connectors need the native Basewright server".into(), None));
+    if !app.db.transactional() {
+        return Err((501, "connector_needs_transactions", "connectors need a database with transactions".into(), None));
     }
     crate::set_clock(&app.contract);
     if addresses.is_none() && changes.iter().any(|ch| matches!(ch, Change::KnownOnly { .. })) {
@@ -719,8 +721,8 @@ pub fn fold(app: &App, ent: &str, keep: &str, drop: &str) -> Result<Value, ApiEr
         return Err((422, "invalid_fold", "choose two different record ids to fold".into(), None));
     }
     let db = &app.db;
-    if !db.background() {
-        return Err((501, "connector_needs_transactions", "connectors need the native Basewright server".into(), None));
+    if !db.transactional() {
+        return Err((501, "connector_needs_transactions", "connectors need a database with transactions".into(), None));
     }
     let who = actor(conn.name());
     let saved = crate::ctx();
@@ -744,27 +746,25 @@ pub fn fold(app: &App, ent: &str, keep: &str, drop: &str) -> Result<Value, ApiEr
 
 /// Applies a batch, then saves its position: only when every item is done.
 pub fn apply_batch(app: &App, ent: &str, batch: &Batch) -> Result<Report, ApiErr> {
-    apply_batch_with_known(app, ent, batch, &mut None)
-}
-
-fn apply_batch_with_known(app: &App, ent: &str, batch: &Batch, addresses: &mut Option<KnownAddresses>) -> Result<Report, ApiErr> {
-    let report = apply_with_known(app, ent, &batch.changes, addresses)?;
+    let report = apply(app, ent, &batch.changes)?;
     if !batch.position.is_empty() {
-        app.db
-            .transaction(|| -> Result<(), ApiErr> {
-                for (k, v) in &batch.position {
-                    app.db
-                        .execute(
-                            "INSERT INTO _connector_state (entity, key, value) VALUES (?1, ?2, ?3) ON CONFLICT (entity, key) DO UPDATE SET value = ?3",
-                            params![ent, k, v],
-                        )
-                        .map_err(crate::dberr)?;
-                }
-                Ok(())
-            })
-            .map_err(crate::dberr)??;
+        save_position(&app.db, ent, &batch.position)?;
     }
     Ok(report)
+}
+
+fn save_position(db: &Connection, ent: &str, position: &BTreeMap<String, String>) -> Result<(), ApiErr> {
+    db.transaction(|| -> Result<(), ApiErr> {
+        for (k, v) in position {
+            db.execute(
+                "INSERT INTO _connector_state (entity, key, value) VALUES (?1, ?2, ?3) ON CONFLICT (entity, key) DO UPDATE SET value = ?3",
+                params![ent, k, v],
+            )
+            .map_err(crate::dberr)?;
+        }
+        Ok(())
+    })
+    .map_err(crate::dberr)?
 }
 
 /// One pull with the puller this build has for the entity's connector (see
@@ -816,34 +816,78 @@ impl<'a> PullRun<'a> {
 }
 
 fn pull_page(app: &App, ent: &str, p: &dyn Puller, addresses: &mut Option<KnownAddresses>) -> Result<(Report, bool), ApiErr> {
-    let (edef, _) = target(app, ent)?;
-    let mut options = edef.get("source").and_then(|s| s.as_object()).cloned().unwrap_or_default();
-    options.remove("connector");
+    let plan = PagePlan::new(app, ent)?;
     let failed = |e: String| (502, "connector_failed", e, None);
     let mut report = Report::default();
-    // failed items are asked for again once per run: on its first pull, not on each page of it
-    let run_going = all_state(&app.db, ent)?.get(MORE_KEY).map(|m| m == "1").unwrap_or(false);
-    let retry = if run_going { vec![] } else { failed_ids(&app.db, ent, RETRY_PER_PULL)? };
-    if !retry.is_empty() {
-        let again = p.fetch(ent, &options, &retry, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
+    if !plan.retry.is_empty() {
+        let again = p.fetch(ent, &plan.options, &plan.retry, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
         report.add(apply_with_known(app, ent, &again, addresses)?);
     }
-    // items marked to be read again, the same way; counted as failed only if reading one fails
-    let reread = if run_going { vec![] } else { reread_ids(&app.db, ent, REREAD_PER_RUN)? };
-    if !reread.is_empty() {
-        let again = p.fetch(ent, &options, &reread, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
+    if !plan.reread.is_empty() {
+        let again = p.fetch(ent, &plan.options, &plan.reread, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
         report.add(apply_with_known(app, ent, &again, addresses)?);
-        // one the source did not give back is not asked for again and again
-        for id in &reread {
-            app.db.execute("UPDATE _connector_items SET reread = 0 WHERE entity = ?1 AND provider_id = ?2", params![ent, id]).map_err(crate::dberr)?;
+        plan.reread_done(&app.db, ent)?;
+    }
+    let batch = p.next(ent, &plan.options, &plan.position, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
+    report.add(apply_with_known(app, ent, &batch.changes, addresses)?);
+    save_page(&app.db, ent, batch.position, batch.more)?;
+    Ok((report, batch.more))
+}
+
+/// What one page of a run asks the source for, in this order: the items that
+/// failed before, those marked to be read again, then the next changes.
+pub struct PagePlan {
+    /// The entity's `source`, without `connector`.
+    pub options: Map<String, Value>,
+    /// Failed items are asked for again once per run: on its first page, not on each.
+    pub retry: Vec<String>,
+    /// Items marked to be read again, the same way; counted as failed only if reading one fails.
+    pub reread: Vec<String>,
+    pub position: BTreeMap<String, String>,
+}
+
+impl PagePlan {
+    pub fn new(app: &App, ent: &str) -> Result<PagePlan, ApiErr> {
+        let (edef, _) = target(app, ent)?;
+        let mut options = edef.get("source").and_then(|s| s.as_object()).cloned().unwrap_or_default();
+        options.remove("connector");
+        let mut position = all_state(&app.db, ent)?;
+        let run_going = position.remove(MORE_KEY).is_some_and(|m| m == "1");
+        let (retry, reread) = if run_going { (vec![], vec![]) } else { (failed_ids(&app.db, ent, RETRY_PER_PULL)?, reread_ids(&app.db, ent, REREAD_PER_RUN)?) };
+        Ok(PagePlan { options, retry, reread, position })
+    }
+
+    /// One the source did not give back is not asked for again and again.
+    pub fn reread_done(&self, db: &Connection, ent: &str) -> Result<(), ApiErr> {
+        for id in &self.reread {
+            db.execute("UPDATE _connector_items SET reread = 0 WHERE entity = ?1 AND provider_id = ?2", params![ent, id]).map_err(crate::dberr)?;
         }
+        Ok(())
     }
-    let mut batch = p.next(ent, &options, &position(&app.db, ent)?, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
-    batch.position.retain(|k, _| k != MORE_KEY);
-    let more = batch.more;
-    batch.position.insert(MORE_KEY.into(), if more { "1" } else { "0" }.into());
-    report.add(apply_batch_with_known(app, ent, &batch, addresses)?);
-    Ok((report, more))
+}
+
+/// Saves where a page left off, once every change of it is kept.
+pub fn save_page(db: &Connection, ent: &str, mut position: BTreeMap<String, String>, more: bool) -> Result<(), ApiErr> {
+    position.insert(MORE_KEY.into(), if more { "1" } else { "0" }.into());
+    save_position(db, ent, &position)
+}
+
+/// Applies changes as they come, for a host that cannot hold a whole page of
+/// them in memory. The known addresses are read once.
+#[derive(Default)]
+pub struct Applier(Option<KnownAddresses>);
+
+impl Applier {
+    pub fn apply(&mut self, app: &App, ent: &str, change: Change) -> Result<Report, ApiErr> {
+        apply_with_known(app, ent, &[change], &mut self.0)
+    }
+}
+
+/// Marks an item as failed after it was applied (its file could not be
+/// kept), so the next run reads it in full again.
+pub fn mark_failed(db: &Connection, ent: &str, provider_id: &str, error: &str) -> Result<(), ApiErr> {
+    db.execute("UPDATE _connector_items SET error = ?3 WHERE entity = ?1 AND provider_id = ?2", params![ent, provider_id, error]).map_err(crate::dberr)?;
+    Ok(())
 }
 
 /// Finds a live record with a matching copy from another place. Each record

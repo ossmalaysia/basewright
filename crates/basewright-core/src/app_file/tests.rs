@@ -134,6 +134,7 @@ fn source() -> (App, File) {
         app.db.execute("INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, mailbox, recipients, created_at, updated_at, due_at) VALUES (?1, 'Order', ?1, 'mail', 1, 1, ?2, ?1, 'm', '[]', ?3, ?3, 1)",
             params![send, state, crate::now()]).unwrap();
     }
+    app.db.execute("UPDATE _sends SET content = 'made-up'", []).unwrap();
     app.db.execute("INSERT INTO _agents (name, title, manager, provider, model, instructions, must_ask, skills, max_steps, created_at, created_by) VALUES ('helper', 'Helper', 'ann', 'p', 'm', '', '[]', '[]', 5, 'then', 'ann')", []).unwrap();
     app.db.execute("INSERT INTO _users (name, role, salt, hash, rounds, created_at) VALUES ('helper', 'use', '', '!', 1, ?1)", params![crate::now()]).unwrap();
     app.db.execute("INSERT INTO _agent_jobs (id, agent, title, kind, task, enabled, next_due) VALUES ('j1', 'helper', 'Daily', 'schedule', 'look', 1, 5)", []).unwrap();
@@ -195,6 +196,7 @@ fn an_app_comes_over_whole_and_at_rest() {
     assert_eq!(call(&mut to, "POST", "app-import/finish", "").unwrap_err().1, "import_incomplete");
     send_all(&mut to, &file);
     assert!(to.contract.is_null(), "nothing shows before the end");
+    assert_eq!(crate::connectors::sending::next_due(&to.db), None);
     assert_eq!(count(&to, "SELECT COUNT(*) FROM _sends WHERE due_at IS NOT NULL OR apply_at < 9999999999"), 0);
     assert_eq!(count(&to, "SELECT COUNT(*) FROM _users") + count(&to, "SELECT COUNT(*) FROM _contract_versions"), 0);
     let done = call(&mut to, "POST", "app-import/finish", "").unwrap();
@@ -214,6 +216,8 @@ fn an_app_comes_over_whole_and_at_rest() {
     assert_eq!(count(&to, "SELECT COUNT(*) FROM _sends WHERE due_at IS NOT NULL"), 0);
     // the records of those emails learn it at once, and nothing is left to send
     assert_eq!(text(&to, "SELECT group_concat(id) FROM (SELECT id FROM _sends WHERE apply_at BETWEEN 1 AND 9999999999 AND error LIKE 'Not sent from here%' ORDER BY id)"), "s1,s2,s4");
+    assert_eq!(count(&to, "SELECT COUNT(*) FROM _sends WHERE content IS NOT NULL"), 0, "none can go again by itself after a sign-in");
+    assert!(crate::connectors::sending::take_queued(), "a host without a loop is told to look");
     // nobody can sign in with a password, and a suspended person stays out
     assert!(!signs_in(&to.db, "ann", "correct horse battery"));
     assert_eq!(text(&to, "SELECT group_concat(hash) FROM (SELECT hash FROM _users ORDER BY name)"), "moved,moved,moved,!");

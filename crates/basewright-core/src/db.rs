@@ -190,6 +190,7 @@ pub trait Backend {
     /// call around the work (Cloudflare's `transactionSync`) and not as the
     /// three steps above. `work` answers whether to keep what it wrote, and
     /// must run at most once. `None`, without running it: use the steps above.
+    /// Called inside itself, it undoes the inner work alone.
     fn scoped(&self, _work: &mut dyn FnMut() -> bool) -> Option<Result<(), DbErr>> {
         None
     }
@@ -203,6 +204,10 @@ pub trait Backend {
     /// schedules, connectors, calendars and AI staff?
     fn background(&self) -> bool {
         false
+    }
+    /// Does this host send the emails that are queued?
+    fn sends(&self) -> bool {
+        self.background()
     }
     /// A consistent copy of the whole database, where the backend can make one.
     fn backup_to(&self, _dest: &str) -> Result<(), DbErr> {
@@ -368,6 +373,11 @@ impl Db {
         self.transactional() && self.backend.background()
     }
 
+    /// Can this host send email? The queue needs transactions.
+    pub fn sends(&self) -> bool {
+        self.transactional() && self.backend.sends()
+    }
+
     pub fn backup_to(&self, dest: &str) -> Result<(), DbErr> {
         self.backend.backup_to(dest)
     }
@@ -437,6 +447,32 @@ impl Db {
             undone = self.timed(|db| db.rollback());
         }
         Ok((r, undone))
+    }
+
+    /// Inside a running transaction: undoes what `f` wrote if it returns
+    /// `Err`, and the transaction goes on. On its own, a transaction.
+    pub fn savepoint<T, E>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<Result<T, E>, DbErr> {
+        if !self.in_tx.get() {
+            return self.transaction(f);
+        }
+        let mut f = Some(f);
+        let mut done = None;
+        let scoped = self.backend.scoped(&mut || {
+            let Some(f) = f.take() else { return false };
+            let r = f();
+            let keep = r.is_ok();
+            done = Some(r);
+            keep
+        });
+        if let Some(outcome) = scoped {
+            outcome?;
+            return done.map_or_else(|| fail("the database did not run the step"), Ok);
+        }
+        let Some(f) = f else { return fail("the database ran a step it does not offer") };
+        self.execute_batch("SAVEPOINT step")?;
+        let r = f();
+        self.execute_batch(if r.is_ok() { "RELEASE SAVEPOINT step" } else { "ROLLBACK TO SAVEPOINT step; RELEASE SAVEPOINT step" })?;
+        Ok(r)
     }
 
     /// Run `f` and undo everything it wrote, whatever it answers. Not inside a
@@ -588,10 +624,11 @@ mod scoped_tests {
             Some(match self.1.get() {
                 Host::NeverRuns => Ok(()),
                 Host::FailsBefore => fail("no space"),
-                host => self.0.begin().and_then(|()| {
+                // a savepoint on its own is a transaction, and one can be inside another
+                host => self.0.execute_batch("SAVEPOINT scoped").and_then(|()| {
                     let keep = work();
-                    if keep && host == Host::Works { return self.0.commit(); }
-                    self.0.rollback()?;
+                    if keep && host == Host::Works { return self.0.execute_batch("RELEASE scoped"); }
+                    self.0.execute_batch("ROLLBACK TO scoped; RELEASE scoped")?;
                     if host == Host::FailsAfter { fail("no space") } else { Ok(()) }
                 }),
             })
@@ -637,6 +674,27 @@ mod scoped_tests {
         }
         host.set(Host::Works);
         assert_eq!(sum(), 4);
+    }
+
+    #[test]
+    fn a_refused_step_is_undone_and_the_transaction_goes_on() {
+        let plain = Db::new(Box::new(Sqlite(rusqlite::Connection::open_in_memory().unwrap())));
+        let scoped = Db::new(Box::new(Scoped(Sqlite(rusqlite::Connection::open_in_memory().unwrap()), Rc::new(Cell::new(Host::Works)))));
+        for db in [plain, scoped] {
+            db.execute_batch("CREATE TABLE t (n INTEGER)").unwrap();
+            let add = |n: i64| db.execute("INSERT INTO t VALUES (?1)", crate::params![n]).unwrap();
+            let sum = || db.query_row("SELECT COALESCE(SUM(n), 0) FROM t", [], |r| r.get::<_, i64>(0)).unwrap();
+            let steps = || db.transaction(|| {
+                add(1);
+                let refused = db.savepoint(|| { add(10); Err::<(), _>("refused") }).unwrap();
+                assert_eq!((refused, sum(), db.in_transaction()), (Err("refused"), 1, true));
+                db.savepoint(|| { add(2); Ok::<_, ()>(()) }).unwrap()
+            }).unwrap();
+            assert_eq!((steps(), sum()), (Ok(()), 3));
+            let undone = db.transaction(|| { db.savepoint(|| { add(5); Ok::<_, ()>(()) }).unwrap()?; Err::<(), _>(()) });
+            assert_eq!((undone.unwrap(), sum()), (Err(()), 3));
+            assert_eq!((db.savepoint(|| { add(7); Err::<(), _>(()) }).unwrap(), sum(), db.in_transaction()), (Err(()), 3, false));
+        }
     }
 }
 

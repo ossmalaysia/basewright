@@ -1029,10 +1029,10 @@ fn ui_connectors_page_follows_the_backups_pattern() {
     assert!(page.contains("Leave blank to keep the saved secret"));
     assert!(page.contains("Mail older than the start date is never read. Nothing syncs until a start date is set."));
     // each part is its own card; a missing app ID is asked for in place; errors show inside the card
-    assert!(page.contains("part('Connection',signinBox,boxes),part('Schedule',schedule),part('Advanced',adv)"));
+    assert!(page.contains("part('Connection',signinBox,boxes),part('Schedule',schedule),part('Advanced',advanced())"));
     assert!(page.contains("c0.signin_ready===false") && page.contains("label:'Save app ID',kind:'primary'"));
     assert!(page.contains("ui.el('dl','meta-list')") && page.contains("er.append(ui.banner({tone:'danger',text:say(e.message)}))"));
-    for step in ["Microsoft Entra", "Mail.Read", "Grant admin consent", "RBAC for Applications", "New-ApplicationAccessPolicy", "client secret"] {
+    for step in ["Microsoft Entra", "Application Mail.Read", "Grant admin consent", "RBAC for Applications", "opens every mailbox", "client secret"] {
         assert!(page.contains(step), "setup guide lacks: {step}");
     }
     assert!(page.contains("className:'read-section'") && !page.contains("open:"), "the guide is folded");
@@ -1045,7 +1045,7 @@ fn ui_send_only_signin_outage_has_one_danger_banner_for_all_readers() {
     let send_only = page.split_once("if(sendOnly){").unwrap().1.split_once("const ready=c.syncs").unwrap().0;
     assert_eq!(send_only.matches("ui.banner(").count(), 1);
     assert!(send_only.contains("ui.banner({tone:c.reconnect_needed?'danger':'warning',text:say(c.reason)})"));
-    assert!(send_only.contains("label:ready?'Ready':'Sign in again'") && send_only.contains("c.last_sent"));
+    assert!(send_only.contains("label:ready?'Ready':c.send_status==='not_set_up'?'Not sending yet':'Sign in again'") && send_only.contains("c.last_sent"));
     assert!(page.find("paint(c0)").unwrap() < page.find("if(!can('owner'))").unwrap());
     assert!(page.contains("if(c0.reconnect_needed&&!sendOnly)"));
 }
