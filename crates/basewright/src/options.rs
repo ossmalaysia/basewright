@@ -137,7 +137,7 @@ mod tests {
             ("dev --template=crm", "Write `--template <value>` with a space"),
             ("user add --name ali --password=Secret-1", "Write `--password <value>`"),
             ("user add --name ali --db=other.db", "Write `--db <value>`"),
-            ("service install --database-url postgres://u:Secret-1@h/db", "doesn't know `--database-url`"),
+            ("service install --database-url Secret-1", "doesn't know `--database-url`"),
             ("validate --contract other.yaml", "doesn't know `--contract`"),
             ("backup --to folder:/b --kep 5", "Did you mean `--keep`?"),
             ("init --verbose", "See `basewright help init`."),
