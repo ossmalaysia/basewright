@@ -3,13 +3,30 @@
 //! Tools are only a thin skin over the same routes the REST API uses, so
 //! validation, rules, scopes and audit are identical on every surface.
 use crate::auth::{Actor, Scope};
-use crate::{automations, guides, App, WriteGate};
+use crate::{automations, changes, guides, skills, App, WriteGate};
 use serde_json::{json, Value};
 
 mod apps;
 pub(crate) use apps::discovery_label;
 
-const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+pub(crate) const EXTERNAL_TOOLS: [&str; 6] = [
+    "describe_app", "list_records", "get_record", "search_records", "create_record", "update_record",
+];
+
+const LEGACY_PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const MODERN_PROTOCOL: &str = "2026-07-28";
+const PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+const CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
+const DEFAULT_ICON_URL: &str = "https://raw.githubusercontent.com/ossmalaysia/basewright/main/brand/basewright-icon.png";
+const INVALID_PARAMS: i64 = -32602;
+const METHOD_NOT_FOUND: i64 = -32601;
+const HEADER_MISMATCH: i64 = -32020;
+const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
+
+fn supported_versions() -> Vec<&'static str> {
+    std::iter::once(MODERN_PROTOCOL).chain(LEGACY_PROTOCOLS).collect()
+}
 
 /// Tools that only read, each answered by the same code as a REST GET (or,
 /// for summarize and run_view, by the view engine, which only reads). A native
@@ -127,16 +144,13 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         t.push(tool("connector_status", "Connector settings without secrets, last and next sync, counts and errors. For admins, `jobs` also gives the background worker state, last tick and error, disk free space, queued sends, and individual job schedules.", json!({}), &[], true, false));
         t.push(tool("connector_sends", "List an entity's email send attempts, newest first. Includes recipients, mailbox, state and errors.",
             json!({"entity": {"type": "string"}, "limit": {"type": "integer"}, "offset": {"type": "integer"}}), &["entity"], true, false));
-        let contract = json!({"type": "string", "description": "The complete new contract as YAML. Prefer `edits`: re-sending a large contract is slow."});
-        let edits = json!({"type": "array", "description": "Changes to the live contract's text, applied in order: each replaces `old` (copied exactly from get_contract, found exactly once; add a neighbouring line if it repeats) with `new` (empty text removes it). Needs base_version.",
-            "items": {"type": "object", "properties": {"old": {"type": "string"}, "new": {"type": "string"}}, "required": ["old", "new"]}});
-        let base = json!({"type": "integer", "description": "The contract version you read (get_contract's `version`). Refused if another version went live since: read again and redo the change."});
         t.push(tool("get_contract", "Read the live contract and its version before proposing a change. With no arguments: its outline (each top-level section and each entity, with its lines). `part`: one entity or section's YAML, exactly as written, to copy `old` text for edits from. `full: true`: the whole contract (large; slow to read); `with_tests: true` adds the kept contract tests (larger still; list_tests reads them one by one).",
             json!({"part": {"type": "string", "description": "An entity name (e.g. Quotation) or a top-level section (e.g. roles, automations)"}, "full": {"type": "boolean"}, "with_tests": {"type": "boolean"}}), &[], true, false));
-        t.push(tool("validate_change", "New mistakes such as misspelt settings, values outside the available options and mixed-up types are refused with a fix. Dry run a proposed contract: checks guarantees before running the contract tests and reports the per-role access diff and the impact on existing data: `impact` is only what this change brings in or makes worse; `already_true` is what is already true of the stored data on the live contract (not caused by the change). A new or worsened guarantee break returns guarantee_broken. Stores nothing. propose_change runs the same checks and returns the same report, so you need not validate first. Give `edits` and `base_version` (or the whole `contract`). Give new fields a proper type and rules, not text by default; a new text field whose name suggests another type is flagged in `impact`.",
-            json!({"edits": edits.clone(), "base_version": base.clone(), "contract": contract.clone()}), &[], true, false));
-        t.push(tool("propose_change", "New mistakes such as misspelt settings, values outside the available options and mixed-up types are refused with a fix. Submit a contract change as a change request for a human owner to approve in the Basewright UI. It checks guarantees before contract tests and returns guarantee_broken for a new or worsened break. The report includes the per-role access diff (`impact`: what this change brings in or makes worse; `already_true`: what the live contract already has, not caused by it). This does NOT apply it; nothing goes live without approval. Give `edits` and `base_version` (or the whole `contract`). Give new fields a proper type and rules, not text by default; a new text field whose name suggests another type is flagged in `impact`. To show a summary view as a chart, set its `layout` (number, bar, line, donut or pivot) and `chart` options. A dashboard is a view with `layout: dashboard` and `tiles: [{view: name}]`, and no `on`.",
-            json!({"edits": edits, "base_version": base, "contract": contract, "summary": {"type": "string", "description": "One plain-language sentence on what changes and why."}}), &["summary"], false, false));
+        let change_properties = changes::request_properties();
+        t.push(tool("validate_change", "Dry run a proposed change. New mistakes such as misspelt settings, values outside the available options and mixed-up types are refused with a fix. Checks guarantees before running scratch contract tests. A new or worsened break returns `guarantee_broken`. The report includes test results, a per-role access diff, and impact on existing data. `impact` reports what the change introduces or makes worse. `already_true` reports findings under the live contract. Stores nothing. Use `edits` with `base_version` or supply the whole `contract`. Add, replace or remove tests by name with `case_edits`. A tests-only proposal needs only `base_version`, `summary` and `case_edits`. propose_change runs the same checks. Nothing goes live without a person's approval on screen. Give new fields a proper type and rules, not text by default; a new text field whose name suggests another type is flagged in `impact`.",
+            change_properties.clone(), &[], true, false));
+        t.push(tool("propose_change", "Submit a change for a person's approval on the Basewright Changes screen. New mistakes such as misspelt settings, values outside the available options and mixed-up types are refused with a fix. Checks guarantees before running scratch contract tests. A new or worsened break returns `guarantee_broken`. The report includes test results, a per-role access diff, and impact on existing data. `impact` reports what the change introduces or makes worse. `already_true` reports findings under the live contract. Use `edits` with `base_version` or supply the whole `contract`. Add, replace or remove tests by name with `case_edits`. A tests-only change needs only `base_version`, `summary` and `case_edits`. Nothing goes live without a person's approval on screen. Give new fields a proper type and rules, not text by default; a new text field whose name suggests another type is flagged in `impact`. To show a summary view as a chart, set its `layout` (number, bar, line, donut or pivot) and `chart` options. A dashboard is a view with `layout: dashboard` and `tiles: [{view: name}]`, and no `on`.",
+            change_properties, &["summary"], false, false));
         t.push(tool("check_access", "Who can do what: for each role in the contract, which entities it can read, create, update and delete (and under what condition), and which fields are hidden or read-only. A condition may read through links (`account.owner.login == user.name`); `reads_through_links` names the linked records it reads, which are checked as stored and never shown. Use it to answer questions like 'can sales see cost?' and to check a contract before proposing it.", json!({}), &[], true, false));
         t.push(tool("list_changes", "List change requests, proposed first and newest first within each group. Give a limit (recommended) or offset for a light page with status, applied version, change class and test counts. With neither argument, returns up to 200 changes with their reports. Use get_change to read one report. A proposed change marked updating is being brought up to date and tested again.",
             json!({"limit": {"type": "integer", "description": "Page size, 1 to 200 (default 25 for a light page)"}, "offset": {"type": "integer", "description": "Rows to skip, from next_offset (default 0)"}}), &[], true, false));
@@ -197,28 +211,22 @@ fn tools(actor: &Actor, contract: &Value) -> Vec<Value> {
         t.push(tool("pause_automation", "Pause or resume an automation. While paused nothing new is queued for it and its queued runs wait.",
             json!({"name": {"type": "string"}, "paused": {"type": "boolean"}}), &["name", "paused"], false, false));
     }
-    if let Some(mut html) = t.iter().find(|x| x["name"] == "get_document").cloned() {
-        html["name"] = json!("workspace_html_document");
-        html["description"] = json!("Preview the HTML version of a document in the workspace.");
-        t.push(html);
+    if actor.external.is_none() {
+        if let Some(mut html) = t.iter().find(|x| x["name"] == "get_document").cloned() {
+            html["name"] = json!("workspace_html_document");
+            html["description"] = json!("Preview the HTML version of a document in the workspace.");
+            t.push(html);
+        }
     }
     if scope >= Scope::Build && crate::first_app::empty(contract) {
         // it notes that the assistant began, so it waits for the write queue like a tool that writes
         t.insert(0, tool(FIRST_APP, "Start here: this app is empty. Read how to interview the person about their business and send the first version of their app for them to check.", json!({}), &[], true, false));
     }
-    t.extend(apps::tools());
-    t.iter_mut().for_each(apps::link);
-    t
-}
-
-fn available_tools(actor: &Actor, contract: &Value) -> Vec<Value> {
-    let mut listed = tools(actor, contract);
-    if crate::agents::current().is_none() {
-        listed.extend(crate::agents::training::tools(actor));
-        // an employee has no chat to draw a card in, and its allowlist names the read tools
-        listed.push(apps::card_tool());
+    if actor.external.is_none() {
+        t.extend(apps::tools());
+        t.iter_mut().for_each(apps::link);
     }
-    listed
+    t
 }
 
 /// An error of the core, as a tool error's text (the same shape as REST's `error`).
@@ -367,9 +375,67 @@ fn get_document(app: &App, actor: &Actor, a: &Value, pdf: bool) -> Result<Vec<Va
     Ok(vec![json!({"type": "text", "text": meta.to_string()}), json!({"type": "resource", "resource": {"uri": uri, "mimeType": mime, "blob": crate::assets::base64(&bytes)}})])
 }
 
+fn external_description(contract: &Value, actor: &Actor) -> Value {
+    let shown = crate::access::contract_for(contract, actor);
+    let entities: serde_json::Map<_, _> = shown["entities"].as_object().into_iter().flatten().map(|(name, entity)| {
+        let fields: serde_json::Map<_, _> = ["fields", "computed"].into_iter().flat_map(|part| entity[part].as_object().into_iter().flatten())
+            .map(|(field, def)| {
+                let mut info = json!({"type": def["type"], "readonly": def["readonly"].as_bool().unwrap_or(false) || entity["computed"].get(field).is_some()});
+                if let Some(target) = def["entity"].as_str().filter(|target| shown["entities"].get(*target).is_some()) {
+                    info["entity"] = json!(target);
+                }
+                (field.clone(), info)
+            }).collect();
+        (name.clone(), json!({"fields": fields, "can": {"read": true, "create": entity["can"]["create"], "update": entity["can"]["update"]}}))
+    }).collect();
+    json!({"entities": entities})
+}
+
+fn available_tools(actor: &Actor, contract: &Value, allowed: Option<&[String]>) -> Vec<Value> {
+    let mut listed = tools(actor, contract);
+    if actor.external.is_none() && crate::agents::current().is_none() {
+        listed.extend(crate::agents::training::tools(actor));
+        // an employee has no chat to draw a card in, and its allowlist names the read tools
+        listed.push(apps::card_tool());
+    }
+    if actor.external.is_some() {
+        listed.retain_mut(|tool| {
+            let name = tool["name"].as_str().unwrap_or("");
+            if !EXTERNAL_TOOLS.contains(&name) || !allowed.is_some_and(|list| list.iter().any(|item| item == name)) {
+                return false;
+            }
+            let description = match name {
+                "describe_app" => "List the entities and fields available to this subject.",
+                "list_records" => "List readable records with optional filters, pagination, field selection and labels.",
+                "get_record" => "Get one readable record by id, with optional labels and a first page of related records.",
+                "search_records" => "Search readable fields and record labels.",
+                "create_record" => "Create a record with fields allowed by the channel role.",
+                _ => "Update a readable record with fields allowed by the channel role.",
+            };
+            let can_include_related = name == "get_record";
+            tool["description"] = json!(description);
+            let properties = &mut tool["inputSchema"]["properties"];
+            if properties.get("entity").is_some() {
+                properties["entity"]["description"] = json!("Entity name from describe_app");
+            }
+            if properties.get("fields").is_some() {
+                properties["fields"]["description"] = json!("Return these readable fields and id.");
+            }
+            if can_include_related {
+                properties["related"] = json!({"type": "boolean", "description": "Include the first page of each readable related section under _related."});
+            }
+            true
+        });
+    }
+    listed
+}
+
 fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<WriteGate<'_>>) -> Result<Value, String> {
     if let Some(out) = crate::agents::training::mcp(app, actor, name, a) {
         return out.map_err(api_err);
+    }
+    if actor.external.is_some() && name == "describe_app" {
+        return Ok(external_description(&app.contract, actor));
     }
     if name == "open_workspace" {
         return Ok(json!({"workspace":true,"message":"Basewright received the workspace request. The chat app handles display separately."}));
@@ -647,7 +713,7 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
         }
         "validate_change" | "propose_change" => {
             let mut b = serde_json::Map::new();
-            for k in ["contract", "edits", "base_version", "summary"] {
+            for k in ["contract", "edits", "base_version", "summary", "cases", "case_edits"] {
                 if let Some(v) = a.get(k).filter(|v| !v.is_null()) {
                     b.insert(k.to_string(), v.clone());
                 }
@@ -731,6 +797,10 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
         Ok((_, v)) => v,
         Err((_, code, msg, field)) => return Err(json!({"code": code, "message": msg, "field": field}).to_string()),
     };
+    if actor.external.is_some() && name == "get_record" && a["related"].as_bool() == Some(true) {
+        let related = crate::related::run_all(&app.db, &app.contract, actor, &s("entity"), &s("id"), "").map_err(api_err)?;
+        out["_related"] = related["sections"].clone();
+    }
     if name == "list_records" { out["returned"] = json!(out["items"].as_array().map_or(0, Vec::len)); }
     if crate::first_app::empty(&app.contract) {
         if name == "describe_app" {
@@ -746,81 +816,214 @@ fn call(app: &mut App, actor: &Actor, name: &str, a: &Value, write_gate: Option<
 }
 
 /// One tool call, answered as an MCP result.
-fn handle_call(app: &mut App, actor: &Actor, name: &str, args: &Value, write_gate: Option<WriteGate<'_>>, ok: &dyn Fn(Value) -> Option<Value>) -> Option<Value> {
+fn handle_call(app: &mut App, actor: &Actor, name: &str, args: &Value, write_gate: Option<WriteGate<'_>>) -> Value {
     if matches!(name, "read_file" | "get_document" | "workspace_html_document") {
         let got = if name == "read_file" { read_file(app, actor, args) } else { get_document(app, actor, args, name == "get_document") };
         return match got {
-            Ok(content) => ok(json!({ "content": content, "isError": false })),
-            Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+            Ok(content) => json!({ "content": content, "isError": false }),
+            Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
         };
     }
     // a card is a read tool's own answer, from a tool that links to the card
     let card = match (name == "show_card").then(|| apps::card_request(args)).transpose() {
         Ok(c) => c,
-        Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+        Err(e) => return json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
     };
     let (name, args) = card.as_ref().map_or((name, args), |(n, a)| (*n, a));
     match call(app, actor, name, args, write_gate) {
-        Ok(v) => ok(apps::result(app, actor, name, args, v)),
-        Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+        Ok(v) if actor.external.is_some() => json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }], "isError": false }),
+        Ok(v) => apps::result(app, actor, name, args, v),
+        Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
     }
 }
 
-/// Handle one JSON-RPC message. `None` = notification, nothing to send back.
-pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
-    handle_with_write_gate(app, actor, msg, None)
+fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, write_gate: Option<WriteGate<'_>>) -> Option<Value> {
-    let actor = &Actor { via: crate::auth::Via::Mcp, ..actor.clone() };
-    let id = msg.get("id").cloned();
-    let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
-    let params = msg.get("params").cloned().unwrap_or(json!({}));
-    let id = match id {
-        Some(i) if !i.is_null() => i,
-        _ => return None, // notifications (e.g. notifications/initialized) and responses
+fn standard_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    let mut values = headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case(name));
+    let (_, value) = values.next()?;
+    if values.next().is_some() || !value.bytes().all(|b| matches!(b, b'\t' | b' '..=b'~')) {
+        return None;
+    }
+    Some(value)
+}
+
+fn name_matches(header: &str, name: &str) -> bool {
+    match header.strip_prefix("=?base64?").and_then(|value| value.strip_suffix("?=")) {
+        Some(encoded) if encoded.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) => {
+            crate::files::decode_base64(encoded).as_deref() == Some(name.as_bytes())
+        }
+        Some(_) => false,
+        None => header == name && header.trim_matches([' ', '\t']) == header,
+    }
+}
+
+fn mismatched_header(headers: &[(String, String)], version: &str, method: &str, params: &Value) -> Option<&'static str> {
+    for (name, expected) in [("MCP-Protocol-Version", version), ("Mcp-Method", method)] {
+        if standard_header(headers, name) != Some(expected) {
+            return Some(name);
+        }
+    }
+    let field = match method {
+        "tools/call" | "prompts/get" => "name",
+        "resources/read" => "uri",
+        _ => return None,
     };
-    let ok = |result: Value| Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
-    let employee = crate::agents::current();
-    let err = |code: i64, message: &str| Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}));
+    match (standard_header(headers, "Mcp-Name"), params[field].as_str()) {
+        (Some(header), Some(name)) if name_matches(header, name) => None,
+        _ => Some("Mcp-Name"),
+    }
+}
+
+fn icon_url(env: Option<&str>) -> Option<&str> {
+    match env.map(str::trim) {
+        Some("") => None,
+        Some(url) if url.starts_with("https://") => Some(url),
+        _ => Some(DEFAULT_ICON_URL),
+    }
+}
+
+/// Handle one stdio JSON-RPC message. `None` means there is no reply.
+pub fn handle(app: &mut App, actor: &Actor, msg: &Value) -> Option<Value> {
+    handle_message(app, actor, msg, None, None, None).1
+}
+
+/// Both transports use the same metadata checks and dispatch. HTTP adds
+/// mirrored-header validation and uses the returned transport status.
+pub(crate) fn handle_message(
+    app: &mut App,
+    actor: &Actor,
+    msg: &Value,
+    http_headers: Option<&[(String, String)]>,
+    external_tools: Option<&[String]>,
+    write_gate: Option<WriteGate<'_>>,
+) -> (u16, Option<Value>) {
+    let Some(id) = msg.get("id").filter(|id| !id.is_null()) else {
+        return (202, None); // notifications (e.g. notifications/initialized)
+    };
+    let method = msg["method"].as_str().unwrap_or("");
+    let params = &msg["params"];
+    let meta = &params["_meta"];
+    // Other metadata (such as a legacy progressToken) does not select the
+    // modern era. Recognize partial modern metadata so missing fields fail.
+    let modern = method != "initialize" && [PROTOCOL_VERSION, CLIENT_CAPABILITIES, CLIENT_INFO].iter().any(|key| meta.get(*key).is_some());
+    if modern {
+        let Some(version) = meta[PROTOCOL_VERSION].as_str() else {
+            return (400, Some(rpc_error(id, INVALID_PARAMS, &format!("_meta.{PROTOCOL_VERSION} must be a string"))));
+        };
+        if !meta[CLIENT_CAPABILITIES].is_object() {
+            return (400, Some(rpc_error(id, INVALID_PARAMS, &format!("_meta.{CLIENT_CAPABILITIES} must be an object"))));
+        }
+        if let Some(name) = http_headers.and_then(|headers| mismatched_header(headers, version, method, params)) {
+            return (400, Some(rpc_error(id, HEADER_MISMATCH, &format!("Header mismatch: {name} is missing, malformed, or does not match the request body"))));
+        }
+        if version != MODERN_PROTOCOL {
+            let mut error = rpc_error(id, UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version");
+            error["error"]["data"] = json!({"supported": supported_versions(), "requested": version});
+            return (400, Some(error));
+        }
+    }
+
+    let actor = &Actor { via: crate::auth::Via::Mcp, ..actor.clone() };
+    let response = dispatch(app, actor, id, method, params, modern, external_tools, write_gate);
+    let status = if modern && response["error"]["code"] == METHOD_NOT_FOUND { 404 } else { 200 };
+    (status, Some(response))
+}
+
+fn dispatch(
+    app: &mut App,
+    actor: &Actor,
+    id: &Value,
+    method: &str,
+    params: &Value,
+    modern: bool,
+    external_tools: Option<&[String]>,
+    write_gate: Option<WriteGate<'_>>,
+) -> Value {
+    let ok = |mut result: Value| {
+        if modern || method == "server/discover" {
+            result["resultType"] = json!("complete");
+            match method {
+                "server/discover" | "tools/list" | "prompts/list" | "resources/list" | "resources/templates/list" | "resources/read" | "skills/list" | "skills/get" => {
+                    result["ttlMs"] = json!(0);
+                    result["cacheScope"] = json!("private");
+                }
+                _ => {}
+            }
+        }
+        json!({"jsonrpc": "2.0", "id": id, "result": result})
+    };
+    let err = |code, message: &str| rpc_error(id, code, message);
+    let employee = if actor.external.is_none() { crate::agents::current() } else { None };
     match method {
-        "initialize" => {
-            let want = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
-            let version = if PROTOCOLS.contains(&want) { want } else { PROTOCOLS[0] };
+        "initialize" | "server/discover" => {
+            static ICONS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+            let icons = ICONS.get_or_init(|| {
+                let mut icons = Vec::with_capacity(2);
+                if let Some(url) = icon_url(crate::env::get("BASEWRIGHT_MCP_ICON_URL").as_deref()) {
+                    icons.push(json!({ "src": url, "mimeType": "image/png", "sizes": ["1024x1024"] }));
+                }
+                // The embedded fallback needs no separate request.
+                let icon_src = crate::assets::data_url("image/png", include_bytes!("../../../ui/assets/icon.png"));
+                icons.push(json!({ "src": icon_src, "mimeType": "image/png", "sizes": ["192x192"] }));
+                icons
+            });
             let title = crate::first_app::title(&app.contract).unwrap_or_else(|| "Basewright".into());
-            let mut instructions = guides::instructions(actor);
-            if crate::first_app::empty(&app.contract) {
+            let server = json!({
+                "name": "basewright",
+                "title": format!("Basewright - {}", title),
+                "version": env!("CARGO_PKG_VERSION"),
+                "icons": icons,
+            });
+            let external = actor.external.is_some();
+            let mut instructions = if external { "Use the listed tools to work with readable records.".into() } else { guides::instructions(actor, &app.contract) };
+            if !external && crate::first_app::empty(&app.contract) {
                 instructions = format!("{} {instructions}", crate::first_app::next_step(actor));
             }
-            ok(json!({
-                "protocolVersion": version,
-                "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false, "subscribe": false }, "prompts": { "listChanged": false } },
-                "serverInfo": { "name": "basewright", "title": format!("Basewright - {}", title), "version": env!("CARGO_PKG_VERSION") },
-                "instructions": instructions,
-            }))
+            let mut capabilities = json!({ "tools": {}, "resources": {}, "prompts": {} });
+            if !external && skills::entity(&app.contract).is_some() {
+                capabilities["extensions"] = json!({ (skills::EXTENSION): {} });
+            }
+            if method == "server/discover" {
+                ok(json!({
+                    "supportedVersions": supported_versions(), "capabilities": capabilities,
+                    "_meta": { "io.modelcontextprotocol/serverInfo": server }, "instructions": instructions,
+                }))
+            } else {
+                let want = params["protocolVersion"].as_str().unwrap_or("");
+                let version = if LEGACY_PROTOCOLS.contains(&want) { want } else { LEGACY_PROTOCOLS[0] };
+                capabilities["tools"] = json!({ "listChanged": false });
+                capabilities["resources"] = json!({ "listChanged": false, "subscribe": false });
+                capabilities["prompts"] = json!({ "listChanged": false });
+                ok(json!({ "protocolVersion": version, "capabilities": capabilities, "serverInfo": server, "instructions": instructions }))
+            }
         }
-        "ping" => ok(json!({})),
-        // a digital employee sees the tools on its allowlist and its own (agents.rs)
-        "tools/list" => ok(json!({ "tools": match &employee {
-            Some(cur) => crate::agents::mcp_tools(&app.contract, &app.db, cur, tools(actor, &app.contract)),
-            None => available_tools(actor, &app.contract),
-        } })),
+        "ping" if !modern => ok(json!({})),
+        "tools/list" => {
+            let listed = available_tools(actor, &app.contract, external_tools);
+            ok(json!({ "tools": match &employee {
+                Some(cur) => crate::agents::mcp_tools(&app.contract, &app.db, cur, listed),
+                None => listed,
+            } }))
+        }
         "tools/call" => {
-            let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            let name = params["name"].as_str().unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            // an employee's save_skill is a write to the app's skill records, as its own account
+            // An employee saves a skill through the normal record write path as its own account.
             if let Some(cur) = employee.as_ref().filter(|_| name == "save_skill") {
-                let answer = match crate::agents::skill_write(&app.contract, &app.db, cur, &args) {
-                    Ok((tool, record)) => handle_call(app, actor, tool, &record, write_gate, &ok),
-                    Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                let result = match crate::agents::skill_write(&app.contract, &app.db, cur, &args) {
+                    Ok((tool, record)) => handle_call(app, actor, tool, &record, write_gate),
+                    Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
                 };
-                let failed = answer.as_ref().is_none_or(|a| a["result"]["isError"] == true);
-                let note = if failed { answer.as_ref().and_then(|a| a["result"]["content"][0]["text"].as_str()).unwrap_or("") } else { "" };
+                let failed = result["isError"] == true;
+                let note = if failed { result["content"][0]["text"].as_str().unwrap_or("") } else { "" };
                 if !failed {
                     crate::agents::skill_saved(&app.db, cur, args["name"].as_str().unwrap_or("").trim());
                 }
                 crate::agents::log_call(app, cur, name, &args, !failed, note, None);
-                return answer;
+                return ok(result);
             }
             if let Some(cur) = &employee {
                 if let Some(own) = crate::agents::mcp_call(&app.contract, &app.db, cur, name, &args) {
@@ -832,25 +1035,33 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
                 }
             }
             // answered in words also when it is no longer listed: a client keeps the list it got when it connected
-            if name == FIRST_APP && employee.is_none() {
+            if name == FIRST_APP && actor.external.is_none() && employee.is_none() {
                 return ok(json!({ "content": [{ "type": "text", "text": crate::first_app::guide(app, actor) }], "isError": false }));
             }
-            if !available_tools(actor, &app.contract).iter().any(|t| t["name"] == name) {
-                return err(-32602, &format!("unknown tool `{}`", name));
+            if !available_tools(actor, &app.contract, external_tools).iter().any(|t| t["name"] == name) {
+                return err(INVALID_PARAMS, &format!("unknown tool `{}`", name));
             }
+            let result = handle_call(app, actor, name, &args, write_gate);
             if let Some(cur) = &employee {
-                let answer = handle_call(app, actor, name, &args, write_gate, &ok);
-                let failed = answer.as_ref().is_some_and(|a| a["result"]["isError"] == true);
-                let note = if failed { answer.as_ref().and_then(|a| a["result"]["content"][0]["text"].as_str()).unwrap_or("") } else { "" };
-                let saved = answer.as_ref().filter(|_| !failed && matches!(name, "create_record" | "update_record" | "batch_records"))
-                    .and_then(|a| a["result"]["content"][0]["text"].as_str())
+                let failed = result["isError"] == true;
+                let note = if failed { result["content"][0]["text"].as_str().unwrap_or("") } else { "" };
+                let saved = (!failed && matches!(name, "create_record" | "update_record" | "batch_records"))
+                    .then(|| result["content"][0]["text"].as_str()).flatten()
                     .and_then(|text| serde_json::from_str::<Value>(text).ok());
                 crate::agents::log_call(app, cur, name, &args, !failed, note, saved.as_ref());
-                return answer;
             }
-            handle_call(app, actor, name, &args, write_gate, &ok)
+            ok(result)
         }
-        // the guides, for any MCP client (guides.rs)
+        "resources/list" | "resources/templates/list" if actor.external.is_some() =>
+            ok(json!({(if method == "resources/list" { "resources" } else { "resourceTemplates" }): []})),
+        "prompts/list" if actor.external.is_some() => ok(json!({"prompts": []})),
+        _ if actor.external.is_some() => err(METHOD_NOT_FOUND, &format!("method `{method}` not found")),
+        "skills/list" => skills::list(app, actor).map_or_else(|(c, m)| err(c, m), ok),
+        "skills/get" => {
+            let uri = params["uri"].as_str().unwrap_or("");
+            skills::get(app, actor, uri, false).map_or_else(|(c, m)| err(c, m), ok)
+        }
+        // List guides and the workspace. Skills have their own listing.
         "resources/list" => {
             let mut list = guides::resources(actor);
             list["resources"].as_array_mut().unwrap().push(apps::resource());
@@ -858,22 +1069,63 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
         }
         "resources/templates/list" => ok(json!({ "resourceTemplates": [] })),
         "resources/read" => {
-            let uri = params["uri"].as_str().unwrap_or_default();
+            let uri = params["uri"].as_str().unwrap_or("");
             if apps::accepts_uri(uri) {
                 ok(apps::read(uri))
+            } else if skills::is_resource_uri(uri) {
+                skills::get(app, actor, uri, true).map_or_else(|(c, m)| err(c, m), ok)
             } else {
-                guides::read(app, actor, &params).map_or_else(|(c, m)| err(c, &m), ok)
+                guides::read(app, actor, params).map_or_else(|(c, m)| err(if modern && c == -32002 { INVALID_PARAMS } else { c }, &m), ok)
             }
         }
         "prompts/list" => ok(guides::prompts(actor)),
-        "prompts/get" => guides::get_prompt(app, actor, &params).map_or_else(|(c, m)| err(c, &m), ok),
-        _ => err(-32601, &format!("method `{}` not found", method)),
+        "prompts/get" => guides::get_prompt(app, actor, params).map_or_else(|(c, m)| err(c, &m), ok),
+        _ => err(METHOD_NOT_FOUND, &format!("method `{}` not found", method)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::test_sqlite::Sqlite;
+
+    #[test]
+    fn server_info_advertises_the_basewright_icons() {
+        let contract = changes::parse_and_check("app: { name: test, title: Test }\nentities: {}\n").unwrap();
+        let db = crate::Connection::new(Box::new(Sqlite(rusqlite::Connection::open_in_memory().unwrap())));
+        let mut app = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
+        let actor = crate::auth::dev_actor();
+        let initialize = handle(&mut app, &actor, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": LEGACY_PROTOCOLS[0] },
+        })).unwrap();
+        let icons = &initialize["result"]["serverInfo"]["icons"];
+        let (icon, url_icons) = icons.as_array().unwrap().split_last().unwrap();
+        let configured_url = crate::env::get("BASEWRIGHT_MCP_ICON_URL");
+        if let Some(url) = icon_url(configured_url.as_deref()) {
+            assert_eq!(url_icons, &[json!({ "src": url, "mimeType": "image/png", "sizes": ["1024x1024"] })]);
+        } else {
+            assert!(url_icons.is_empty());
+        }
+        assert_eq!(icon["mimeType"], "image/png");
+        assert_eq!(icon["sizes"], json!(["192x192"]));
+        let encoded = icon["src"].as_str().unwrap().strip_prefix("data:image/png;base64,").unwrap();
+        assert_eq!(crate::files::decode_base64(encoded).unwrap().as_slice(), include_bytes!("../../../ui/assets/icon.png"));
+
+        let discovery = handle(&mut app, &actor, &json!({
+            "jsonrpc": "2.0", "id": 2, "method": "server/discover",
+            "params": { "_meta": { (PROTOCOL_VERSION): MODERN_PROTOCOL, (CLIENT_CAPABILITIES): {} } },
+        })).unwrap();
+        assert_eq!(&discovery["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["icons"], icons);
+    }
+
+    #[test]
+    fn icon_url_selects_an_https_override_or_default() {
+        assert_eq!(icon_url(None), Some(DEFAULT_ICON_URL));
+        assert_eq!(icon_url(Some("")), None);
+        assert_eq!(icon_url(Some("  ")), None);
+        assert_eq!(icon_url(Some(" https://example.com/i.png ")), Some("https://example.com/i.png"));
+        assert_eq!(icon_url(Some("http://x")), Some(DEFAULT_ICON_URL));
+    }
 
     #[test]
     fn performance_labels_cover_all_listed_mcp_tools() {
@@ -910,7 +1162,7 @@ automations:
 "#).unwrap();
 
         for scope in [Scope::Use, Scope::Build, Scope::Owner] {
-            let actor = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
+            let actor = Actor { mailbox: None, send_from: None, external: None, via: crate::auth::Via::Mcp, owner: Some("admin".into()), client: None,
                 name: "admin".into(), scope, roles: vec![], all_data: true, key: false };
             for tool in tools(&actor, &contract).into_iter().chain([apps::card_tool()]) {
                 let name = tool["name"].as_str().unwrap();
@@ -943,7 +1195,7 @@ mod read_only_tool_tests {
     fn every_read_only_tool_exists_and_says_it_only_reads() {
         let owner = crate::auth::dev_actor();
         let contract = json!({"app": {"name": "t"}, "entities": {"Note": {"fields": {"title": {"type": "text"}}}}});
-        let all = available_tools(&owner, &contract);
+        let all = available_tools(&owner, &contract, None);
         for name in READ_ONLY_TOOLS {
             let t = all.iter().find(|t| t["name"] == *name).unwrap_or_else(|| panic!("{name} is not a tool"));
             assert_eq!(t["annotations"]["readOnlyHint"], true, "{name}");

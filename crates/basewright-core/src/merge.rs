@@ -131,6 +131,9 @@ impl View<'_> {
     }
 
     fn field_readable(&self, def: &Value, record: &Value, field: &str) -> bool {
+        if self.actor.external.is_some() {
+            return !access::hidden(self.contract, def, self.actor).contains(field);
+        }
         access::field_visible(&access::Links::new(self.db, self.contract), def, self.actor, record, field)
     }
 
@@ -388,7 +391,7 @@ fn allowed(contract: &Value, edef: &Value, actor: &Actor) -> bool {
     if actor.all_data && !actor.key {
         return true;
     }
-    let mine = access::effective(contract, &actor.roles);
+    let mine = access::actor_roles(contract, actor);
     edef.pointer("/merge/roles").and_then(|r| r.as_array()).into_iter().flatten().filter_map(|r| r.as_str()).any(|r| mine.contains(r))
 }
 
@@ -554,7 +557,9 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, ent: &str, keep_id:
     let view = View { db, contract, actor };
     let plan = || {
         let (p, vias) = plan_with_vias(db, contract, ent, keep_id, &drop_id, &user, true, Some(&view))?;
-        check_grants(&access::Links::new(db, contract), db, actor, &p)?;
+        if actor.external.is_none() {
+            check_grants(&access::Links::new(db, contract), db, actor, &p)?;
+        }
         Ok::<_, ApiErr>((p, vias))
     };
     let token = b.get("confirm_token").and_then(|t| t.as_str()).unwrap_or("");

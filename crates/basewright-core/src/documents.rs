@@ -150,7 +150,7 @@ fn audience(ddef: &Value) -> &str {
 
 /// Someone with no role at all: what a customer or supplier document may show.
 fn outsider() -> Actor {
-    Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: Scope::Use, roles: vec![], all_data: false }
+    Actor { mailbox: None, send_from: None, external: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: String::new(), scope: Scope::Use, roles: vec![], all_data: false }
 }
 
 /// The fields of `ent` a customer or supplier document leaves out whoever
@@ -905,11 +905,16 @@ fn data_object(db: &Connection, contract: &Value, ent: &str, edef: &Value, ddef:
     let links = access::Links::with_loader(&loader);
     let outside = audience(ddef) != "internal";
     let outside_record = if outside { outside_hidden(contract, ent) } else { BTreeSet::new() };
-    let mut hide = access::record_hidden(&links, edef, viewer, &rec);
-    let mut lhide = BTreeSet::new();
-    for path in crate::blocks::image_paths(ddef) {
-        if document_path_hidden(&links, contract, edef, viewer, &rec, &path) {
-            hide.insert(path.join("."));
+    let (mut hide, mut lhide) = if viewer.external.is_some() {
+        hidden_for(contract, ent, edef, ddef, viewer)
+    } else {
+        (access::record_hidden(&links, edef, viewer, &rec), BTreeSet::new())
+    };
+    if viewer.external.is_none() {
+        for path in crate::blocks::image_paths(ddef) {
+            if document_path_hidden(&links, contract, edef, viewer, &rec, &path) {
+                hide.insert(path.join("."));
+            }
         }
     }
     let mut limited_fields_left_out = outside && hide.iter().any(|key| if key.contains('.') {
@@ -922,6 +927,11 @@ fn data_object(db: &Connection, contract: &Value, ent: &str, edef: &Value, ddef:
         hide.extend(crate::blocks::image_paths(ddef).into_iter()
             .filter(|path| outside_path_hidden(contract, ent, path)).map(|path| path.join(".")));
     }
+    let fields = access::field_rules(contract, edef, viewer, "read").filter(|_| viewer.external.is_some())
+        .and_then(|g| g.allowed(&links, edef, viewer, &rec));
+    if let Some(fields) = &fields {
+        hide.extend(rec.as_object().into_iter().flat_map(|r| r.keys()).filter(|f| *f != "id" && !fields.contains(*f)).cloned());
+    }
     let mut lines_left_out = 0;
     // images read through links (`issuing_company.logo`): the file's
     // description, under the path, for what the viewer may see
@@ -933,13 +943,16 @@ fn data_object(db: &Connection, contract: &Value, ent: &str, edef: &Value, ddef:
         .collect();
     let mut record = crate::fresh_with(&loader, ent, edef, rec);
     access::strip(&mut record, &hide);
+    if let Some(fields) = &fields {
+        access::retain_fields(&mut record, fields);
+    }
     if let Some(o) = record.as_object_mut() {
         o.extend(linked);
     }
     let mut lines: Vec<Value> = vec![];
     if let Some((lent, ldef, via)) = line_entity(contract, ddef) {
         let outside_lines = if outside { outside_hidden(contract, lent) } else { BTreeSet::new() };
-        let limited_lines = has_limited_fields(contract, ldef, viewer);
+        let limited_lines = viewer.external.is_none() && has_limited_fields(contract, ldef, viewer);
         if !limited_lines {
             let hidden = access::hidden(contract, ldef, viewer);
             limited_fields_left_out |= outside && !hidden.is_subset(&outside_lines);
@@ -957,7 +970,6 @@ fn data_object(db: &Connection, contract: &Value, ent: &str, edef: &Value, ddef:
             if let Ok(rows) = st.query_map(params![id], |r| Ok(crate::record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))) {
                 let rows: Vec<Value> = rows.flatten().collect();
                 // what the lines' access rules read through links, for all of them at once
-                let links = access::Links::new(db, contract);
                 links.prefetch(ldef, viewer, "read", &rows);
                 for l in rows {
                     // every document shows the viewer only the lines they may read
@@ -975,8 +987,13 @@ fn data_object(db: &Connection, contract: &Value, ent: &str, edef: &Value, ddef:
                         limited_fields_left_out |= outside && !hidden.is_subset(&outside_lines);
                         line_hide.extend(hidden);
                     }
+                    let fields = line_grants.as_ref().filter(|_| viewer.external.is_some())
+                        .and_then(|g| g.allowed(&links, ldef, viewer, &l));
                     let mut l = crate::fresh_with(&loader, lent, ldef, l);
                     access::strip(&mut l, &line_hide);
+                    if let Some(fields) = &fields {
+                        access::retain_fields(&mut l, fields);
+                    }
                     lines.push(l);
                 }
             }
@@ -1470,7 +1487,7 @@ pub fn keep_import(db: &Connection, contract: &Value, store: Option<&dyn FileSto
     let rec = get_one(db, ent, id).map_err(|e| e.2)?;
     let existing = frozen(db, ent, id, &k.doc, None);
     let next = existing.iter().map(|f| f.version).max().unwrap_or(0) + 1;
-    let issuer = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: k.kept_by.clone(), scope: Scope::Owner, roles: vec![], all_data: true };
+    let issuer = Actor { mailbox: None, send_from: None, external: None, via: crate::auth::Via::Screen, client: None, owner: None, key: false, name: k.kept_by.clone(), scope: Scope::Owner, roles: vec![], all_data: true };
     let given = k.html.is_some() || k.pdf.is_some();
     if !given {
         if let Some(f) = existing.last() {
@@ -1720,7 +1737,8 @@ fn frozen(db: &Connection, ent: &str, id: &str, doc: &str, version: Option<i64>)
 pub(crate) fn newest_kept(app: &crate::App, ent: &str, id: &str, reader: Option<&Actor>, preview: bool) -> Result<(String, &'static str, Vec<u8>, String), String> {
     let edef = &app.contract["entities"][ent];
     let refused = || format!("You cannot read the {} attached by this email", ent);
-    if let Some(reader) = reader {
+    let internal_reader = reader.is_some_and(|reader| reader.external.is_none());
+    if let Some(reader) = reader.filter(|_| preview || internal_reader) {
         readable(&app.contract, &app.db, reader, ent, id).map_err(|_| refused())?;
     }
     let defs = defs(edef);
@@ -1730,10 +1748,13 @@ pub(crate) fn newest_kept(app: &crate::App, ent: &str, id: &str, reader: Option<
     let Some((doc, version)) = kept else { return Err("Not issued yet: there is no kept document to send".into()) };
     let def = &defs[&doc];
     let conditional = def.get("when").is_some();
-    if conditional && !preview && reader.is_none() { return Err(refused()); }
+    if conditional && !preview && !internal_reader {
+        readable(&app.contract, &app.db, reader.ok_or_else(refused)?, ent, id).map_err(|_| refused())?;
+    }
+    let check_reader = reader.filter(|_| preview || conditional || internal_reader);
     let missing = || "The kept document is missing or cannot be read".to_string();
     let f = frozen(&app.db, ent, id, &doc, Some(version)).pop().ok_or_else(missing)?;
-    if reader.is_some_and(|reader| !may_open(&app.db, &app.contract, ent, id, &doc, edef, def, reader, &f)) {
+    if check_reader.is_some_and(|reader| !may_open(&app.db, &app.contract, ent, id, &doc, edef, def, reader, &f)) {
         return Err(refused());
     }
     let read = |fid: &str| {
@@ -1792,7 +1813,7 @@ fn saved_line_with_parent(line: &Value, via: &str, parent: &str) -> Value {
 /// the copy supplies all the rule's inputs from that line.
 #[allow(clippy::too_many_arguments)]
 fn may_open(db: &Connection, contract: &Value, ent: &str, id: &str, name: &str, edef: &Value, ddef: &Value, actor: &Actor, f: &Frozen) -> bool {
-    if actor.all_data {
+    if actor.all_data && actor.external.is_none() {
         return true;
     }
     let names = |value: &Value| -> BTreeSet<String> {
@@ -1816,9 +1837,9 @@ fn may_open(db: &Connection, contract: &Value, ent: &str, id: &str, name: &str, 
                 access::path_has_field_grants(contract, def, actor, &[source.to_owned()]))
     });
     let lines = line_entity(contract, ddef);
-    if template_limited || has_limited_fields(contract, edef, actor)
+    if actor.external.is_none() && (template_limited || has_limited_fields(contract, edef, actor)
         || lines.is_some_and(|(_, def, _)| has_limited_fields(contract, def, actor))
-        || paths.iter().any(|path| access::path_has_field_grants(contract, edef, actor, path))
+        || paths.iter().any(|path| access::path_has_field_grants(contract, edef, actor, path)))
     {
         let links = access::Links::with_loader(&loader);
         let allowed = |links: &access::Links, def: &Value, row: &Value, saved: &Value, hidden: &BTreeSet<String>,
@@ -1928,6 +1949,36 @@ fn may_open(db: &Connection, contract: &Value, ent: &str, id: &str, name: &str, 
         return true;
     }
     let (mut mine, my_lines) = hidden_for(contract, ent, edef, def, actor);
+    if let Some(template) = &f.template {
+        let tdef = &contract["entities"][&template.entity];
+        if access::field_rules(contract, tdef, actor, "read").is_some() {
+            let Some(source) = ddef.pointer("/layout_from/source").and_then(Value::as_str) else { return false };
+            let Ok((tdef, record)) = readable(contract, db, actor, &template.entity, &template.id) else { return false };
+            let links = access::Links::new(db, contract);
+            if record["version"].as_i64() != Some(template.version) || !access::field_visible(&links, tdef, actor, &record, source) {
+                return false;
+            }
+        }
+    }
+    if let Some(grants) = access::field_rules(contract, edef, actor, "read") {
+        let Ok(current) = get_one(db, ent, f.data["record"]["id"].as_str().unwrap_or("")) else { return false };
+        let links = access::Links::new(db, contract);
+        let allowed = |row: &Value| grants.allowed(&links, edef, actor, row);
+        let fields = allowed(&current);
+        let Some(record) = f.data["record"].as_object() else { return false };
+        if !access::can_with(&links, edef, actor, "read", &f.data["record"])
+            || record.keys().any(|key| key != "id" && !key.contains('.')
+                && fields.as_ref().is_some_and(|fields| !fields.contains(key)))
+        {
+            return false;
+        }
+        if record.keys().filter(|key| key.contains('.')).any(|key| {
+            let path = key.split('.').map(String::from).collect::<Vec<_>>();
+            access::lookup_hidden(contract, edef, actor, &path)
+        }) {
+            return false;
+        }
+    }
     if f.template.is_some() || ddef.get("layout_from").is_some() {
         for (key, _) in f.data["record"].as_object().into_iter().flatten().filter(|(k, _)| k.contains('.')) {
             let path = key.split('.').map(String::from).collect::<Vec<_>>();
@@ -1944,12 +1995,19 @@ fn may_open(db: &Connection, contract: &Value, ent: &str, id: &str, name: &str, 
     if let Some((lent, ldef, via)) = line_entity(contract, ddef) {
         // what the lines' access rules read through links, read once for all of them
         let links = access::Links::new(db, contract);
+        let grants = access::field_rules(contract, ldef, actor, "read");
         let line_hidden = shown_hidden("lines");
+        let visible_fields = |row: &Value, shown: &Value| {
+            grants.as_ref().and_then(|g| g.allowed(&links, ldef, actor, row)).is_none_or(|fields|
+                shown.as_object().is_some_and(|line| line.keys().all(|key| key == "id" || fields.contains(key))))
+        };
         for l in f.data.get("lines").and_then(|l| l.as_array()).into_iter().flatten() {
             let Some(lid) = l["id"].as_str().filter(|id| !id.is_empty()) else { return false };
             let readable = match links.get(lent, lid) {
+                Ok(Some(cur)) if grants.is_some() => access::can_with(&links, ldef, actor, "read", &cur)
+                    && access::can_with(&links, ldef, actor, "read", l) && visible_fields(&cur, l),
                 Ok(Some(cur)) => access::can_with(&links, ldef, actor, "read", &cur),
-                Ok(None) => {
+                Ok(None) if actor.external.is_none() => {
                     let row = saved_line_with_parent(l, via, id);
                     let saved_links = access::Links::with_saved_record(&loader, &row, &line_hidden);
                     access::can_with(&saved_links, ldef, actor, "read", &row)
@@ -2143,8 +2201,8 @@ pub fn serve(db: &Connection, contract: &Value, files: Option<&dyn FileStore>, a
     }
     let disclosure = Disclosure::Draw(actor);
     let resolved = resolve_definition(&loader, ent, doc, ddef, template.map(|id| (actor, id.as_str())), &disclosure)?;
-    if resolved.template.as_ref().is_some_and(|t|
-        access::field_rules(contract, &contract["entities"][&t.entity], actor, "read").is_some())
+    if (actor.external.is_some() || resolved.template.as_ref().is_some_and(|t|
+        access::field_rules(contract, &contract["entities"][&t.entity], actor, "read").is_some()))
         && !resolved.source_readable(&loader, actor) {
         return Err(not_found(format!("{ent} `{id}` does not use document `{doc}`")));
     }

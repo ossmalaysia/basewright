@@ -79,6 +79,11 @@ fn change_tools_advertise_field_type_warnings() {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         let description = tool["description"].as_str().unwrap();
         assert!(description.contains("Give new fields a proper type and rules, not text by default; a new text field whose name suggests another type is flagged in `impact`."), "{description}");
+        assert!(description.contains("tests-only") && description.contains("approval on screen"), "{description}");
+        let props = &tool["inputSchema"]["properties"];
+        assert!(props.get("cases").is_some());
+        assert_eq!(props["case_edits"]["properties"]["upsert"]["type"], "array");
+        assert_eq!(props["case_edits"]["properties"]["remove"]["items"]["type"], "string");
     }
 }
 
@@ -198,6 +203,12 @@ fn mcp_app_links_one_static_resource_and_only_describes_returned_fields() {
     assert_eq!(r["isError"], false, "{r}");
     assert_eq!(r["structuredContent"], serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap());
     assert!(!r.to_string().contains("supplier_cost"));
+    let card = |a: &mut App, actor: &Actor, args: &Value| rpc(a, actor, "tools/call", json!({
+        "name":"show_card","arguments":{"tool":"get_record","arguments":args}
+    }))["result"].clone();
+    let shown = card(&mut a, &sam, &args);
+    assert_eq!(shown, r);
+    assert!(!shown.to_string().contains("supplier_cost"));
     let fields = &r["_meta"]["basewright"]["display"]["fields"];
     assert_eq!(fields["title"]["editable"], true);
     assert!(fields["status"].get("editable").is_none());
@@ -206,7 +217,9 @@ fn mcp_app_links_one_static_resource_and_only_describes_returned_fields() {
     let partial = get(&mut a, &sam, &args);
     assert!(!partial.to_string().contains("amount"));
     assert!(!partial.to_string().contains("editable"));
-    let denied = get(&mut a, &who("guest",&[]), &args);
+    let guest = who("guest", &[]);
+    let denied = get(&mut a, &guest, &args);
+    assert_eq!(card(&mut a, &guest, &args), denied);
     assert_eq!(denied["isError"], true);
     assert!(denied.get("_meta").is_none() && denied.get("structuredContent").is_none());
 }
@@ -268,6 +281,9 @@ fn workspace_tools_are_scoped_and_have_no_admin_or_record_write_shortcut() {
     for t in listed {
         let meta = &t["_meta"];
         assert_eq!(meta["ui"]["resourceUri"], meta["ui/resourceUri"], "{}", t["name"]);
+        if t["name"] != "open_workspace" && t["name"] != "show_card" {
+            assert!(meta["ui"]["resourceUri"].is_null(), "{}", t["name"]);
+        }
         if t["name"] == "open_workspace" {
             assert_eq!(meta["openai/ui"]["entrypoints"], json!([{"type":"global"}]));
         } else {

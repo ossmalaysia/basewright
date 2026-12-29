@@ -12,8 +12,14 @@ const plain = v => JSON.parse(JSON.stringify(v));
 const parse = text => plain(mdParse(text));
 const text = text => mdText(mdParse(text));
 
-class Element {
-  constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.attrs = {}; }
+class Element extends EventTarget {
+  constructor(tag) {
+    super();
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.attrs = {};
+    this.dataset = {};
+  }
   append(...children) { this.children.push(...children); }
   prepend(child) { this.children.unshift(child); }
   replaceChildren(...children) { this.children = children; }
@@ -149,7 +155,7 @@ test('HTML stays literal and image syntax creates text or a link', () => {
 
 test('read and edit switches retain the source and preview the current value', () => {
   context.ui = {
-    el(tag, className, children, attrs = {}) {
+    el(tag, className, children = [], attrs = {}) {
       const e = new Element(tag);
       e.className = className;
       e.hidden = 'hidden' in attrs;
@@ -157,6 +163,7 @@ test('read and edit switches retain the source and preview the current value', (
       return e;
     },
     textarea({value}) { return Object.assign(new Element('textarea'), {value, hidden: false}); },
+    button({label}) { return this.el('button', '', label); },
     segmented(options) { return options; },
   };
   const value = '**Relay ready**';
@@ -176,19 +183,25 @@ test('read and edit switches retain the source and preview the current value', (
   assert.equal(source.hidden, true);
 
   const {i, control} = markdownInput({label: 'Runbook notes'}, value);
-  const [mode, ta, preview] = control.el.children;
+  const [header, panes] = control.el.children;
+  const [mode] = header.children;
+  const [ta, preview] = panes.children;
   assert.equal(i, ta);
   assert.equal(control.control, ta);
   assert.equal(mode.value, 'edit');
   assert.equal(preview.hidden, true);
   assert.equal(ta.value, value);
   ta.value = '*New reading*';
+  mode.onChange('split');
+  assert.ok(!ta.hidden && !ta.readOnly && !preview.hidden);
+  assert.equal(find(preview, 'em')[0].textContent, 'New reading');
+  ta.value = '*Final reading*';
   mode.onChange('preview');
   assert.ok(ta.hidden && ta.readOnly);
-  assert.equal(find(preview, 'em')[0].textContent, 'New reading');
+  assert.equal(find(preview, 'em')[0].textContent, 'Final reading');
   mode.onChange('edit');
   assert.ok(!ta.hidden && !ta.readOnly);
-  assert.equal(ta.value, '*New reading*');
+  assert.equal(ta.value, '*Final reading*');
 });
 
 test('long unmatched runs and deeply nested input finish quickly', () => {

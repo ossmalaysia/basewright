@@ -18,7 +18,7 @@ function setup(write) {
     section('function humanEnum(', '\n'),
     section('function keepFocus(', 'function livePageReady('),
     section('const EMP_EFFORT=', 'const empUsd='),
-    section('function empChecks(', 'function providerDialog('),
+    section('function empChecks(', 'const empDockerPath='),
     section('const empAddressKey=', 'function employeeJobDialog('),
     section('function employeeSkillsCard(', 'async function employeesPage('),
     'ui.dialog=({form,body,actions})=>{form.append(...body,...actions);document.body.append(form);return{close(){},result:Promise.resolve(null)}};',

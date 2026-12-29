@@ -207,7 +207,19 @@ basewright user list
       repeats; empty `new` removes it). It is validated and the contract
       tests run first; the report (diff, impact, test results) comes back
       with the change. `validate_change` takes the same arguments and stores
-      nothing: use it only to try something you may not propose.
+      nothing.
+   4. To change the kept tests, include `case_edits`. Put complete cases in
+      `upsert` to add a name or replace the case with that name. Put existing
+      names in `remove` to drop them. Either list may be omitted. The report
+      names the tests added, replaced and removed. Use `cases` instead only
+      when supplying the full replacement list.
+
+   After approval, if kept tests may be out of date, run `run_tests` against
+   the live contract first. Read the cases that need attention with
+   `get_test`, then send a tests-only `propose_change` with `summary`,
+   the current `base_version` from `get_contract`, and `case_edits`.
+   Approval on the Changes page keeps the proposed tests in a new version
+   with the same contract YAML. Each test runs in its own scratch database.
    A `stale_base` refusal means another version went live since you read:
    read the part again and redo the edits. A test that fails in the report may
    already fail on the live contract: `run_tests` without `contract` tells.
@@ -230,8 +242,9 @@ basewright user list
    version still makes it stale.
    Over REST: `GET /api/v1/contract?outline=1`, `?part=<name>`, `?cases=0`
    (the whole contract without its tests); `POST /api/v1/changes` (and
-   `/changes/validate`) with `{summary, base_version, edits}`. Read changes with
-   `GET /api/v1/changes?limit=25` and one report with `GET /api/v1/changes/{id}?contract=0`.
+   `/api/v1/changes/validate`) with the same request fields as MCP. Read changes
+   with `GET /api/v1/changes?limit=25` and one report with
+   `GET /api/v1/changes/{id}?contract=0`.
 
 ## Contract format
 
@@ -274,6 +287,12 @@ entities:
 - Field options: `required`, `default` (`default: now` on a `datetime` field and `default: today` on a `date` field stamp the moment a record is made, in `app.timezone`, also when it is sent empty; a value given is kept, and an update never re-stamps), `unique: true` (refuse writes that would repeat a nonempty value on another record, including on a computed field with `index: true`), `label` (the name used in error messages, e.g. `label: "Quote number"`), `index: true` (add database indexes for stored text, date, datetime, enum, number or money columns people sort or filter on), `code: { from: name, length: 3, drop: [SDN, BHD] }` (a `unique: true` text field left empty on create gets the first free code of exactly `length` characters made from the `from` field: initials, then more letters, the trailing `drop` words left off; a taken one gets 2, 3 ... as `SK2`; a taken code typed in is refused with the next free one named; when every code tried is taken the create is refused with `no_free_code`; such a field is never empty and need not be `required`; `code: { from: title, style: slug }` makes a web address part instead: the title in lowercase ASCII words joined by `-`, accents removed, cut at a word to at most `length` characters (default 80, 10 to 200), the `drop` words left out, a taken slug getting `-2`, `-3` ...; a title with no letters or digits leaves it for the writer to type), `format: html` (text fields, stored or computed: the screen shows the value rendered in a sandboxed frame with a Source button, and edits it as markup with a live preview; REST and MCP read and write the markup as written). A `file` field also takes `accept`, `max_mb`, `multiple` and `reuse` (see Files). On a stored `ref`, `filter_by` maps stored target fields to source fields or constants. A plain string names a source field on the current entity, as in `person: { type: ref, entity: Person, filter_by: { company: company } }`. Paired fields must have the same type, and paired refs must point to the same entity. Write a boolean or number directly, as in `assignee: { type: ref, entity: Employee, filter_by: { active: true } }`, or use an object with just `value` for a string, boolean, or number, such as `{ value: "OPEN" }`. Booleans fit `bool`, numbers fit `number` or `money`, and strings fit `text`, `enum`, `email`, `phone`, `url`, `date`, or `datetime`. Enum constants must be listed in `values`. Ref targets require a source field and `null` is invalid. You can mix field and constant pairs in one map. Constants always apply, field pairs apply when the source has a value, and the picker keeps the selected record.
 - `images: pics` on a markdown field (with `pics: { type: file, multiple: true, accept: [image/jpeg, image/png, image/webp], public: "status == 'Published'" }`) gives the editor **Insert image**; pictures go in `pics` and the text as `![alt](/media/<id>)`.
 - `format: markdown` applies to stored and computed text fields. The record opens on Preview, with a Preview / Source control above the text. The full-width editor opens on Edit and can Preview the current text. Lists and phone cards show plain text. The AI agent reads and writes the Markdown source through REST and MCP.
+- Use `no_overlap` on an entity to reserve date or datetime ranges. Each rule
+  names stored `start` and `end` fields of the same type. Optional `group_by`
+  partitions the schedule and `states` limits which lifecycle states reserve
+  it. Date ranges include the end date. Datetime ranges exclude the end
+  instant. To share a date across distinct slots, use the date rule's
+  `slot` option. See [Non-overlapping ranges](../../docs/spec.md#non-overlapping-ranges).
 - Field option `fill_from: wording.message` fills an empty stored text field on create from the text on a linked record. Use `fill_from: { from: wording.message, when: "use_wording == true" }` to fill only when an expression on the new record returns true. An object with just `from` also works. Defaults are applied before evaluating `when` and filling. Required fields and other rules are checked afterwards. Supply your own nonblank text to keep it verbatim. Updates and imports never fill it.
 
   ```yaml
@@ -415,6 +434,25 @@ entities:
 - A `ref` value must be the id of an existing record of that entity. A record that others refer to cannot be deleted (`409 in_use`).
 - A record is created in the lifecycle's `initial` state; later the field may only move along a transition whose `guard` is true. Give a transition a `message`: it is what the person sees when the guard refuses.
 - Removing a field or entity hides it; stored data is kept.
+
+### Publishing records as MCP skills
+
+Add `skills: { name: slug, description: summary, body: steps, when: "status == 'PUBLISHED'" }`
+to one entity. The three field names point to stored text fields and the name
+field needs `unique: true`. Use names of 1–64 lowercase ASCII letters, digits
+and single hyphens between segments. Descriptions must have 1–1024 characters.
+The body is Markdown.
+
+`when` is optional and uses the same record and `user` bindings as access
+`where`. A skill is available only when the condition returns true, the caller
+can read the record, and all three fields are visible. This applies to direct
+URI reads too. The generated Markdown file must fit within 16 MiB including
+its frontmatter.
+
+Clients that support `io.modelcontextprotocol/skills` use `skills/list` to see
+available skills and `resources/read` to open one. Give the entity a `card`
+with the name and description for clients using `list_records` as a compact
+index and `get_record` to open a record.
 
 ### Choosing the shape of the data
 
@@ -1512,6 +1550,23 @@ entities:
   Read it before proposing a change to access rules, and tell the admin what
   each role gains or loses.
 
+### External subjects and channels
+
+Use the top-level `external` section to name a `subject_entity`, its
+`identities`, and optional `access_flag` and `exclude_where`. Give the channel
+its own role with `external: true`. Each external access rule needs an explicit
+`fields` allowlist. A condition such as `member == user.subject` uses the
+resolved subject record ID. A path such as `user.subject.account` follows a
+field on that record. Only `public: true` rules grant access to an unresolved
+subject. External writes require readable refs and cannot set the access flag.
+
+An owner configures each channel in Settings with its role, allowed identity
+kinds and tools. The channel exchanges its secret and a verified
+`kind:value` subject at `POST /api/v1/external/tokens`. Use the resulting
+short-lived credential at `POST /mcp/external`. See
+[External subjects](../../docs/spec.md#external-subjects) for matching,
+credential lifetimes and audit details.
+
 ### Declaring guarantees
 
 Add a top-level `guarantees` entry whenever the owner says a role must never
@@ -2173,10 +2228,10 @@ tool:
      step it stopped at and the error.
   2. `try_automation` on that rule and record: which step broke and what each
      lookup found. Nothing is kept.
-  3. Change the rule; check it with `validate_change`; add or adjust a test
-     case for it (`save_test`) and `run_tests`.
-  4. `propose_change` for the owner to approve. Never apply a contract
-     yourself.
+  3. Prepare the rule edits and add or update a test for them in
+     `case_edits.upsert`. Use `validate_change` to try the rule and the test
+     together.
+  4. Send both in `propose_change` for the owner to approve.
   5. Once approved, `retry_automation_run` for each failed run, then list the
      failed runs again to confirm none are left.
   Over REST the same steps are `GET /api/v1/automations/runs?status=failed`,
@@ -3263,6 +3318,7 @@ business data in them:
   declared; a wide letterhead logo is not used, and serving it there makes
   that logo public), and always Basewright's own at 192 and 512 px and a
   maskable 512 px one.
+- `GET /assets/icon.png`, `GET /favicon.ico` and `GET /favicon.png` all serve Basewright's built-in 192×192 icon as `image/png`.
 - `GET /sw.js` (`Service-Worker-Allowed: /`, `Cache-Control: no-store`), a
   service worker that keeps only the app shell: the page, its icons and the
   manifest, under a name made of the engine version and a hash of the page

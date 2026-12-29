@@ -69,7 +69,7 @@ pub(crate) fn check(contract: &Value) -> Vec<String> {
                         errors.push(format!("{at}: `{link}.{source}` must be a stored text field"));
                     }
                     Ok(_) => {
-                        if let Some(who) = access::lookup_leak(contract, edef, field, &parts) {
+                        if let Some(who) = access::fill_leak(contract, edef, field, &parts) {
                             errors.push(format!("{at}: {who} can read the filled field but cannot always read `{link}.{source}`"));
                         }
                     }
@@ -189,7 +189,7 @@ impl<'a> Reader<'a> {
         }
         let path: Vec<_> = parts.iter().map(|part| (*part).to_owned()).collect();
         let shared = links.len() == 1 && share.contains(&links[0]);
-        let leak = if shared { access::shared_fill_leak } else { access::lookup_leak };
+        let leak = if shared { access::shared_fill_leak } else { access::fill_leak };
         if leak(contract, def, field, &path).is_some() {
             return Err(unreadable(field));
         }
