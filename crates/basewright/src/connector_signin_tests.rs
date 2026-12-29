@@ -314,6 +314,14 @@ fn a_mailbox_is_a_user_a_shared_or_a_group_and_each_failure_says_why() {
     s.w().denied_users.push(TEAM.into());
     assert_eq!(code(TEAM).0, "needs_admin");
     assert!(code(TEAM).1.contains("Microsoft 365 group") && code(TEAM).1.contains("shared mailbox"), "{}", code(TEAM).1);
+    // An app registration has no one to sign in: the way out is a role in Exchange, never a
+    // company-wide consent.
+    let app = m365::Settings::parse(&s.settings()).unwrap();
+    for address in [TEAM, "boss@example.test"] {
+        let (code, words) = p.detect("Mail", &app, address).unwrap_err();
+        assert_eq!(code, "denied");
+        assert!(words.contains("Application Mail.Read") && words.contains("Exchange Online") && !words.contains("sign in"), "{}", words);
+    }
 }
 
 #[test]
@@ -548,7 +556,7 @@ fn the_sign_in_routes_are_the_owners_and_never_show_a_token() {
             assert_eq!(r.status == 403, !allowed, "{scope:?} {method} {path}: {}", r.status);
             clean(&String::from_utf8(r.body).unwrap());
         }
-        let actor = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
+        let actor = Actor { mailbox: None, send_from: None, external: None, via: basewright_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
         let tools = basewright_core::mcp::handle(&mut server.app, &actor, &json!({"id": 1, "method": "tools/list"})).unwrap();
         assert!(!tools.to_string().contains("connect_") && !tools.to_string().contains("sign_in"), "no MCP tool starts a sign-in");
     }

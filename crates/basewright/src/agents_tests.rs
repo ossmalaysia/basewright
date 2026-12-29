@@ -102,7 +102,12 @@ fn alex() -> Actor {
 
 /// A provider and an employee `pm` managed by alex.
 fn hire(r: &mut Rig, mode: &str, extra: Value) {
-    ok(r, &root(), "PUT", "agents/providers/main", json!({"mode": mode, "kind": "anthropic", "model": "claude-opus-5-5", "api_key": "sk-test-123", "price_in": 4, "price_out": 20}));
+    let mut provider = json!({"mode": mode, "kind": "anthropic", "model": "claude-opus-5-5", "api_key": "sk-test-123", "price_in": 4, "price_out": 20});
+    if mode != "api" {
+        provider["isolation"] = json!("sandbox");
+        provider["native_login_approved"] = json!(true);
+    }
+    ok(r, &root(), "PUT", "agents/providers/main", provider);
     let mut body = json!({"title": "Owner PM", "manager": "alex", "provider": "main", "roles": ["clerk"], "instructions": "Keep tickets tidy.", "must_ask": "Anything about refunds"});
     for (k, v) in extra.as_object().unwrap() {
         body[k] = v.clone();
@@ -118,6 +123,7 @@ entities:
   Account:
     fields:
       name: { type: text }
+      latest_mail: { type: ref, entity: Mail }
     related:
       mail: { entity: Mail, via: account }
   Mail:
@@ -126,9 +132,18 @@ entities:
     fields:
       subject: { type: text, from: subject, searchable: true }
       delivered_to: { type: text, from: mailboxes }
+      files: { type: file, multiple: true, from: attachments }
       account: { type: ref, entity: Account }
+      note: { type: text }
+      status: { type: enum, values: [Open, Filed], default: Open }
+    lifecycle:
+      field: status
+      initial: Open
+      states: [Open, Filed]
+      transitions:
+        - { name: file, from: [Open], to: Filed, roles: [clerk] }
     access:
-      - { roles: [clerk], allow: [read] }
+      - { roles: [clerk], allow: [read, update, delete] }
   EmailProfile:
     fields:
       mailbox: { type: email, required: true }
@@ -308,7 +323,7 @@ fn assigned_mailbox_uses_employee_edit_permission_and_connected_choices() {
     let key_actor = basewright_core::auth::authenticate(&r.app.db, Some(&key)).unwrap();
     assert_eq!(key_actor.mailbox.as_ref().map(|m| m.first()), Some(ASSIGNED_MAILBOX));
     let employee = agents::bot_actor(&r.app.db, "pm").unwrap();
-    for actor in [employee, key_actor, alex(), who("mei", &[])] {
+    for actor in [employee, key_actor, alex(), who("sam", &[])] {
         for mailbox in [json!(OTHER_MAILBOX), Value::Null] {
             assert_eq!(call(&mut r, &actor, "PUT", EMPLOYEE_PATH, json!({ "mailbox": mailbox })).unwrap_err().0, 403);
         }
@@ -339,7 +354,7 @@ fn check_mailbox_scope(addresses: Value, visible: &str) {
     let mut r = mailbox_rig();
     read_choices(&r, "Mail", &[ASSIGNED_MAILBOX, OTHER_MAILBOX, "shared@example.test"]);
     hire(&mut r, "claude_code", json!({"mailboxes": addresses, "send_from": OTHER_MAILBOX}));
-    let person = who("mei", &["clerk"]);
+    let person = who("sam", &["clerk"]);
     let employee = agents::bot_actor(&r.app.db, "pm").unwrap();
     let account = ok(&mut r, &root(), "POST", "records/Account", json!({"name": "Example"}))["id"].as_str().unwrap().to_owned();
     for (id, delivered_to) in [
@@ -370,6 +385,13 @@ fn check_mailbox_scope(addresses: Value, visible: &str) {
     let related = ok(&mut r, &employee, "GET", &format!("records/Account/{account}/related/mail"), Value::Null);
     assert_eq!(related["items"].as_array().unwrap().len(), 1, "{related}");
     assert_eq!(related["items"][0]["id"], "visible");
+    let err = call(&mut r, &employee, "GET", "records/Mail/other/related", Value::Null).unwrap_err();
+    assert_eq!((err.0, err.1), (404, "not_found"));
+    let account_path = format!("records/Account/{account}");
+    ok(&mut r, &root(), "PUT", &account_path, json!({"latest_mail": "other"}));
+    let labels_path = format!("{account_path}?labels=1");
+    assert!(ok(&mut r, &employee, "GET", &labels_path, Value::Null)["_labels"]["Mail"]["other"].is_null());
+    assert_eq!(ok(&mut r, &person, "GET", &labels_path, Value::Null)["_labels"]["Mail"]["other"], "Mail about a ticket");
     assert_eq!(ok(&mut r, &employee, "GET", "views/mail_count", Value::Null)["records"], 1);
     let summary = json!({"entity": "Mail", "group_by": [], "measures": {"count": "count()"}});
     assert_eq!(ok(&mut r, &employee, "POST", "summarize", summary)["records"], 1);
@@ -486,6 +508,72 @@ entities:
     }
 }
 
+#[test]
+fn assigned_mailbox_scopes_record_permissions_for_every_action() {
+    use basewright_core::access::{can_with, Links};
+
+    let mut r = mailbox_rig();
+    configure_mailboxes(&r);
+    hire(&mut r, "api", json!({"mailbox": ASSIGNED_MAILBOX}));
+    let employee = agents::bot_actor(&r.app.db, "pm").unwrap();
+    let person = who("reader", &["clerk"]);
+    let def = &r.app.contract["entities"]["Mail"];
+    let links = Links::new(&r.app.db, &r.app.contract);
+    let visible = json!({"delivered_to": format!("{OTHER_MAILBOX}, {ASSIGNED_MAILBOX}")});
+    let other = json!({"delivered_to": OTHER_MAILBOX});
+    for action in ["read", "update", "delete"] {
+        assert!(!can_with(&links, def, &employee, action, &other), "{action}");
+        assert!(can_with(&links, def, &employee, action, &visible), "{action}");
+        assert!(can_with(&links, def, &person, action, &other), "{action}");
+    }
+}
+
+#[test]
+fn assigned_mailbox_scopes_updates_transitions_and_downloads() {
+    use basewright_core::{assets::base64, connectors, files};
+
+    let mut r = mailbox_rig();
+    configure_mailboxes(&r);
+    hire(&mut r, "api", json!({"mailbox": ASSIGNED_MAILBOX}));
+    let employee = agents::bot_actor(&r.app.db, "pm").unwrap();
+    let person = who("reader", &["clerk"]);
+    r.app.files = Some(std::rc::Rc::new(crate::filestore::LocalDir { dir: r.dir.join("files") }));
+
+    let changes = connectors::parse_changes(&json!([
+        {"id": "shared", "facts": {
+            "mailboxes": format!("{OTHER_MAILBOX}, {ASSIGNED_MAILBOX}"),
+            "attachments": [{"name": "shared.txt", "mime": "text/plain", "data": base64(b"shared")}]
+        }},
+        {"id": "other", "facts": {
+            "mailboxes": OTHER_MAILBOX,
+            "attachments": [{"name": "other.txt", "mime": "text/plain", "data": base64(b"other")}]
+        }}
+    ])).unwrap();
+    let report = connectors::apply(&r.app, "Mail", &changes).unwrap();
+    assert_eq!(report.created, 2, "{:?}", report.failed);
+
+    for (id, allowed) in [("shared", &employee), ("other", &person)] {
+        let mail = connectors::item(&r.app.db, "Mail", id).unwrap().unwrap().record_id.unwrap();
+        let path = format!("records/Mail/{mail}");
+        let record = ok(&mut r, allowed, "GET", &path, Value::Null);
+        let file = record["files"][0]["id"].as_str().unwrap();
+        let update = json!({"note": "Checked"});
+        let transition = json!({"status": "Filed"});
+        if id == "other" {
+            for (method, body) in [("PUT", update.clone()), ("PATCH", transition.clone()), ("DELETE", Value::Null)] {
+                let err = call(&mut r, &employee, method, &path, body).unwrap_err();
+                assert_eq!((err.0, err.1), (404, "not_found"), "{method}");
+            }
+            let err = files::download(&r.app, &employee, file).unwrap_err();
+            assert_eq!((err.0, err.1), (404, "not_found"));
+        }
+        assert_eq!(ok(&mut r, allowed, "PUT", &path, update)["note"], "Checked");
+        assert_eq!(ok(&mut r, allowed, "PATCH", &path, transition)["status"], "Filed");
+        let (_, bytes) = files::download(&r.app, allowed, file).unwrap();
+        assert_eq!(bytes.as_deref(), Some(id.as_bytes()));
+    }
+}
+
 fn task(r: &mut Rig, text: &str) -> String {
     ok(r, &alex(), "POST", "agents/employees/pm/runs", json!({"task": text}))["id"].as_str().unwrap().to_string()
 }
@@ -548,14 +636,14 @@ fn a_provider_keeps_its_key_to_itself() {
     assert_eq!(call(&mut r, &root(), "PUT", "agents/providers/x", json!({"mode": "api", "kind": "openai", "model": "m", "base_url": "http://example.com/v1"})).unwrap_err().1, "invalid_url");
     ok(&mut r, &root(), "PUT", "agents/providers/local", json!({"mode": "api", "kind": "openai", "model": "llama", "base_url": "http://localhost:11434/v1"}));
     // a command-line provider needs no model or address
-    let cli = ok(&mut r, &root(), "PUT", "agents/providers/cc", json!({"mode": "claude_code"}));
+    let cli = ok(&mut r, &root(), "PUT", "agents/providers/cc", json!({"mode": "claude_code", "isolation": "sandbox", "native_login_approved": true}));
     assert_eq!((cli["kind"].as_str(), cli["base_url"].as_str()), (Some("anthropic"), Some("")));
     assert_eq!(cli["cli_sign_in"], json!({"kind": "server_claude_code"}));
     let cli = ok(&mut r, &root(), "PUT", "agents/providers/cc", json!({"api_key": "sk-claude"}));
     let claude_home = r.dir.join("agents/cli/cc/claude");
     assert_eq!(cli["cli_sign_in"], json!({"kind": "own", "path": claude_home}));
     assert!(claude_home.is_dir());
-    let cli = ok(&mut r, &root(), "PUT", "agents/providers/cx", json!({"mode": "codex"}));
+    let cli = ok(&mut r, &root(), "PUT", "agents/providers/cx", json!({"mode": "codex", "isolation": "sandbox", "native_login_approved": true}));
     let codex_home = r.dir.join("agents/cli/cx/codex");
     assert_eq!(cli["cli_sign_in"]["path"], json!(codex_home));
     assert!(cli["cli_sign_in"]["login"].as_str().unwrap().ends_with(" codex login"));
@@ -584,7 +672,7 @@ fn model_suggestions_are_for_admins_and_employee_managers() {
             {"id": "gpt-6-luna", "label": "gpt-6-luna"}
         ], "source": "none", "default": "claude-opus-5-5", "supports_effort": true}));
     }
-    ok(&mut r, &root(), "PUT", "agents/providers/claude", json!({"mode": "claude_code"}));
+    ok(&mut r, &root(), "PUT", "agents/providers/claude", json!({"mode": "claude_code", "isolation": "sandbox", "native_login_approved": true}));
     assert_eq!(ok(&mut r, &alex(), "GET", "agents/providers/claude/models", Value::Null), json!({
         "models": [
             {"id": "claude-opus-5-5", "label": "claude-opus-5-5"},
@@ -674,6 +762,23 @@ fn the_loop_works_through_tools_as_the_employee() {
     // the person who handed the task over hears how it ended
     let told: i64 = r.app.db.query_row("SELECT COUNT(*) FROM _notifications WHERE \"user\" = 'alex' AND title LIKE '%finished a task%'", params![], |x| x.get(0)).unwrap();
     assert_eq!(told, 1);
+}
+
+#[test]
+fn an_employee_cannot_open_a_card() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let run = task(&mut r, "Count the tickets");
+    let asked = work(&mut r, &run, vec![
+        calls("show_card", json!({"tool":"list_records","arguments":{"entity":"Ticket"}})),
+        says("No card available."),
+    ]);
+    let tools = asked[0]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "list_records"));
+    assert!(!tools.iter().any(|t| t["name"] == "show_card"));
+    let refused = asked[1]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(refused["error"], true, "{refused}");
+    assert!(refused["text"].as_str().unwrap().contains("show_card"), "{refused}");
 }
 
 #[test]
@@ -947,22 +1052,24 @@ fn a_command_line_run_is_the_employee_only_while_it_runs() {
     // the token is the employee, with its allowlist and its own tools, over MCP
     let mut server = basewright_core::http::Server::new(std::mem::replace(&mut r.app, App { db: crate::backends::open(":memory:").unwrap(), contract: Value::Null, contract_path: String::new(), throttle: Default::default(), files: None }), "", false, false);
     server.agents = Some(Arc::new(r.mgr.clone()));
-    let mut mcp = |token: &str, body: Value| {
-        let req = basewright_core::http::Request { method: "POST".into(), path: "/mcp".into(), query: String::new(), headers: vec![("Authorization".into(), format!("Bearer {token}")), ("Host".into(), "127.0.0.1".into())], body: body.to_string().into_bytes(), peer_loopback: true, peer_ip: Some("127.0.0.1".into()) };
+    let mut mcp = |path: &str, token: &str, body: Value| {
+        let req = basewright_core::http::Request { method: "POST".into(), path: path.into(), query: String::new(), headers: vec![("Authorization".into(), format!("Bearer {token}")), ("Host".into(), "127.0.0.1".into())], body: body.to_string().into_bytes(), peer_loopback: true, peer_ip: Some("127.0.0.1".into()) };
         let out = server.handle(&req);
         (out.status, serde_json::from_slice::<Value>(&out.body).unwrap_or(Value::Null))
     };
-    let (status, listed) = mcp(&token, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let (status, listed) = mcp("/mcp", &token, list.clone());
     assert_eq!(status, 200);
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(names, ["list_records", "ask_manager", "remember", "forget", "load_skill"]);
-    let (_, refused) = mcp(&token, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_record", "arguments": {"entity": "Ticket", "data": {"title": "x"}}}}));
+    assert_eq!(mcp("/mcp/external", &token, list.clone()).0, 401);
+    let (_, refused) = mcp("/mcp", &token, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_record", "arguments": {"entity": "Ticket", "data": {"title": "x"}}}}));
     assert_eq!(refused["result"]["isError"], true);
-    let (_, asked) = mcp(&token, json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ask_manager", "arguments": {"question": "Open ones only?"}}}));
+    let (_, asked) = mcp("/mcp", &token, json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ask_manager", "arguments": {"question": "Open ones only?"}}}));
     assert_eq!(asked["result"]["isError"], false, "{asked}");
     // a token for a run does not manage employees, and a made-up one is nobody
     let employees = basewright_core::http::Request { method: "GET".into(), path: "/api/v1/agents".into(), query: String::new(), headers: vec![("Authorization".into(), format!("Bearer {token}")), ("Host".into(), "127.0.0.1".into())], body: vec![], peer_loopback: true, peer_ip: Some("127.0.0.1".into()) };
-    assert_eq!(mcp("kae_0000", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).0, 401);
+    assert_eq!(mcp("/mcp", "kae_0000", list).0, 401);
     assert_eq!(server.handle(&employees).status, 403);
     r.app = std::mem::replace(&mut server.app, App { db: crate::backends::open(":memory:").unwrap(), contract: Value::Null, contract_path: String::new(), throttle: Default::default(), files: None });
     agents::set_host(Some(Arc::new(r.mgr.clone())));
@@ -1261,7 +1368,7 @@ echo '{"type":"result","result":"ok","modelUsage":{"claude-test-1":{"outputToken
         agents::set_host(Some(Arc::new(r.mgr.clone())));
     };
 
-    ok(&mut r, &root(), "PUT", provider, json!({"mode": "claude_code", "api_key": "sk-check-123"}));
+    ok(&mut r, &root(), "PUT", provider, json!({"mode": "claude_code", "isolation": "sandbox", "native_login_approved": true, "api_key": "sk-check-123"}));
     assert_eq!(default(&mut r), Value::Null);
     assert_eq!(call(&mut r, &alex(), "POST", check, Value::Null).unwrap_err().0, 403);
     assert!(!file("calls").exists());
@@ -1316,7 +1423,7 @@ echo '{"type":"result","result":"ok","modelUsage":{"claude-test-1":{"outputToken
     assert_eq!(default(&mut r), "configured");
     ok(&mut r, &root(), "PUT", provider, json!({"model": ""}));
     let other = "agents/providers/other";
-    ok(&mut r, &root(), "PUT", other, json!({"mode": "claude_code"}));
+    ok(&mut r, &root(), "PUT", other, json!({"mode": "claude_code", "isolation": "sandbox", "native_login_approved": true}));
     assert_eq!(ok(&mut r, &root(), "GET", "agents/providers/other/models", Value::Null)["default"], Value::Null);
 
     restart(&mut r);
@@ -1329,7 +1436,7 @@ echo '{"type":"result","result":"ok","modelUsage":{"claude-test-1":{"outputToken
     assert_eq!(default(&mut r), "claude-test-1");
     ok(&mut r, &root(), "DELETE", provider, Value::Null);
     restart(&mut r);
-    ok(&mut r, &root(), "PUT", provider, json!({"mode": "claude_code"}));
+    ok(&mut r, &root(), "PUT", provider, json!({"mode": "claude_code", "isolation": "sandbox", "native_login_approved": true}));
     assert_eq!(default(&mut r), Value::Null);
 
     // An existing API row can lack a model even though the save route requires it.
@@ -1337,6 +1444,341 @@ echo '{"type":"result","result":"ok","modelUsage":{"claude-test-1":{"outputToken
     r.app.db.execute("UPDATE _model_providers SET model = '' WHERE name = 'api'", params![]).unwrap();
     let api_models = ok(&mut r, &root(), "GET", "agents/providers/api/models", Value::Null);
     assert_eq!(api_models.get("default"), Some(&Value::Null));
+}
+
+#[cfg(unix)]
+fn fake_docker(r: &Rig, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let docker = r.dir.join("docker");
+    std::fs::write(&docker, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.mgr.set_command("docker", docker.to_str().unwrap());
+    docker
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_provider_defaults_to_container_without_requiring_the_image() {
+    let mut r = rig();
+    let docker = fake_docker(&r, r#"
+printf '%s\n' "$1" >> "$0.calls"
+test "$1" = info
+"#);
+    for (mode, name) in [("claude_code", "claude"), ("codex", "codex")] {
+        let provider = ok(&mut r, &root(), "PUT", &format!("agents/providers/{name}"), json!({"mode": mode}));
+        assert_eq!(provider["isolation"], "container");
+        assert_eq!(provider["native_login_approved"], false);
+    }
+    let status = ok(&mut r, &root(), "GET", "agents/docker", Value::Null);
+    assert_eq!(status, json!({"available": true, "image": false, "building": false}));
+    assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["commands"]["docker"], status);
+    assert_eq!(std::fs::read_to_string(docker.with_extension("calls")).unwrap(), "info\nimage\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_provider_requires_and_audits_native_login_approval() {
+    let mut r = rig();
+    fake_docker(&r, "exit 1");
+    let path = "agents/providers/main";
+    for body in [
+        json!({"mode": "claude_code"}),
+        json!({"mode": "claude_code", "native_login_approved": true}),
+        json!({"mode": "claude_code", "isolation": "sandbox", "native_login_approved": "true"}),
+    ] {
+        assert_eq!(call(&mut r, &root(), "PUT", path, body).unwrap_err(), (
+            409, "native_login_needs_approval",
+            "Docker isn't available on this server. Use this server's own command-line login instead? It runs in a sandbox but shares the login of the account this server runs as.".into(),
+            Some("isolation".into()),
+        ));
+    }
+    assert!(agents::provider(&r.app.db, "main").unwrap().is_none());
+    let approved = ok(&mut r, &root(), "PUT", path, json!({"mode": "claude_code", "isolation": "sandbox", "native_login_approved": true}));
+    assert_eq!(approved["isolation"], "sandbox");
+    assert_eq!(approved["native_login_approved"], true);
+    let action: String = r.app.db.query_row("SELECT action FROM _audit WHERE entity = '_model_provider' AND record_id = 'main'", [], |row| row.get(0)).unwrap();
+    assert!(action.contains("native_login_approved=true"));
+    assert_eq!(ok(&mut r, &root(), "PUT", path, json!({"title": "Edited"}))["native_login_approved"], true);
+    assert_eq!(ok(&mut r, &root(), "PUT", path, json!({"isolation": "container"}))["native_login_approved"], false);
+    let other = ok(&mut r, &root(), "PUT", "agents/providers/other", json!({"mode": "codex", "isolation": "container"}));
+    assert_eq!(other["isolation"], "container");
+    assert_eq!(call(&mut r, &root(), "PUT", path, json!({"isolation": "sandbox"})).unwrap_err().1, "native_login_needs_approval");
+    assert_eq!(ok(&mut r, &root(), "PUT", path, json!({"isolation": "sandbox", "native_login_approved": true}))["native_login_approved"], true);
+}
+
+#[test]
+fn native_login_migration_only_approves_legacy_sandbox_cli_providers() {
+    let mut r = rig();
+    hire(&mut r, "claude_code", json!({}));
+    ok(&mut r, &root(), "PUT", "agents/providers/codex", json!({"mode": "codex", "isolation": "sandbox", "native_login_approved": true}));
+    ok(&mut r, &root(), "PUT", "agents/providers/container", json!({"mode": "codex", "isolation": "container"}));
+    ok(&mut r, &root(), "PUT", "agents/providers/api", json!({"model": "model"}));
+    r.app.db.execute("ALTER TABLE _model_providers DROP COLUMN native_login_approved", []).unwrap();
+    basewright_core::ensure_tables(&r.app.db, &r.app.contract).unwrap();
+    for (name, approved) in [("main", true), ("codex", true), ("container", false), ("api", false)] {
+        assert_eq!(agents::provider(&r.app.db, name).unwrap().unwrap()["native_login_approved"], approved);
+    }
+    assert_eq!(agents::provider(&r.app.db, "container").unwrap().unwrap()["isolation"], "container");
+    ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"native_login_approved": false}));
+    basewright_core::ensure_tables(&r.app.db, &r.app.contract).unwrap();
+    let provider = agents::provider(&r.app.db, "main").unwrap().unwrap();
+    assert_eq!(provider["native_login_approved"], false);
+    let message = "This provider uses this server's own command-line login, which an admin has not approved yet.";
+    let run = task(&mut r, "Count the tickets");
+    r.mgr.work(&mut r.app, None).unwrap();
+    assert_eq!(run_of(&mut r, &run)["problem"], message);
+    training_case(&mut r, json!({"name": "Count tickets", "task": "Count the tickets", "checks": []}));
+    let work = agents::training::claim(&r.app).unwrap().unwrap();
+    let practice = agents::training::execute(work, &r.app.db, |_, _| panic!("expected CLI mode"),
+        |provider, job| r.mgr.delegate(provider, job), || Ok(())).unwrap();
+    assert_eq!(practice["problem"], message);
+}
+
+#[cfg(unix)]
+#[test]
+fn docker_image_endpoint_runs_one_build_and_reports_completion_or_error() {
+    use std::time::{Duration, Instant};
+
+    let mut r = rig();
+    let docker = fake_docker(&r, r#"
+case "$1" in
+    info) exit 0 ;;
+    image) test -f "$0.image"; exit $? ;;
+    build)
+        command -v docker-credential-desktop | grep -Fx "${0%/*}/docker-credential-desktop" || exit 3
+        echo build >> "$0.calls"
+        for context do :; done
+        test -f "$context/Dockerfile" && test -f "$context/relay.js" || exit 2
+        attempts=0
+        while [ ! -f "$0.release" ] && [ "$attempts" -lt 100 ]; do
+            sleep 0.05
+            attempts=$((attempts + 1))
+        done
+        if [ -f "$0.fail" ]; then
+            line=1
+            while [ "$line" -le 44 ]; do
+                printf 'line %s\n' "$line"
+                line=$((line + 1))
+            done
+            printf '\033[31merror getting credentials\033[0m\n' >&2
+            exit 1
+        fi
+        touch "$0.image"
+        ;;
+    *) exit 1 ;;
+esac
+"#);
+    let helper = docker.with_file_name("docker-credential-desktop");
+    std::fs::copy(&docker, helper).unwrap();
+    let status_path = "agents/docker";
+    let build_path = "agents/docker/image";
+    assert_eq!(call(&mut r, &alex(), "GET", status_path, Value::Null).unwrap_err().0, 403);
+    assert_eq!(call(&mut r, &alex(), "POST", build_path, Value::Null).unwrap_err().0, 403);
+    assert_eq!(ok(&mut r, &root(), "GET", status_path, Value::Null), json!({"available": true, "image": false, "building": false}));
+    for _ in 0..2 {
+        assert_eq!(ok(&mut r, &root(), "POST", build_path, Value::Null)["building"], true);
+    }
+    assert_eq!(ok(&mut r, &root(), "GET", status_path, Value::Null)["building"], true);
+    let wait = |r: &mut Rig| {
+        let started = Instant::now();
+        loop {
+            let status = ok(r, &root(), "GET", status_path, Value::Null);
+            if status["building"] == false {
+                return status;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "{status}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    std::fs::write(docker.with_extension("release"), "").unwrap();
+    assert_eq!(wait(&mut r), json!({"available": true, "image": true, "building": false}));
+    assert_eq!(std::fs::read_to_string(docker.with_extension("calls")).unwrap(), "build\n");
+    std::fs::write(docker.with_extension("fail"), "").unwrap();
+    ok(&mut r, &root(), "POST", build_path, Value::Null);
+    let status = wait(&mut r);
+    assert_eq!(status["error"], "Could not build the container image: Docker could not reach its sign-in helper.");
+    let error = status["details"].as_str().unwrap().lines().collect::<Vec<_>>();
+    assert_eq!(error.len(), 40);
+    assert_eq!(error.first(), Some(&"line 6"));
+    assert_eq!(error.last(), Some(&"error getting credentials"));
+    assert_eq!(std::fs::read_to_string(docker.with_extension("calls")).unwrap(), "build\nbuild\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn container_provider_signin_check_and_delegate_use_docker() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    const CLAUDE: &str = "agents/providers/main";
+    const CLAUDE_SIGNIN: &str = "agents/providers/main/cli-signin";
+    const CODEX_SIGNIN: &str = "agents/providers/cx/cli-signin";
+    const OAUTH: &str = "sk-ant-oat01-fixture_only_1234567890";
+    let mut r = rig();
+    r.mgr.set_local_url("http://127.0.0.1:8765");
+    let docker = r.dir.join("docker");
+    std::fs::write(&docker, r#"#!/bin/sh
+printf 'call\n' >> "$0.args"
+printf '%s\n' "$@" >> "$0.args"
+case "$1" in
+    image) test ! -f "$0.missing"; exit $? ;;
+    info) test ! -f "$0.down"; exit $? ;;
+    network) test "$2" != connect || test ! -f "$0.no-connect"; exit $? ;;
+    rm) exit 0 ;;
+esac
+kind=
+for arg do
+    case "$arg" in
+        --version) echo '2.1.353'; exit 0 ;;
+        */relay.js) exit 0 ;;
+        *:/home/agent/.codex) config=${arg%:/home/agent/.codex} ;;
+        *:/work/*) work=${arg%:/work/*} ;;
+        setup-token) kind=claude ;;
+        --device-auth) kind=codex ;;
+    esac
+done
+case "$kind" in
+    claude)
+        printf '\033[36mhttps://claude.ai/oauth/authorize?code=true&state=test\033[0m\n'
+        printf 'Paste code here if prompted >'
+        IFS= read -r code
+        [ "$code" = 'test-pasted-code' ] || exit 1
+        printf '\033[32msk-ant-oat01-fixture_only_1234567890\033[0m\n'
+        ;;
+    codex)
+        printf 'https://auth.openai.com/codex/device\n\033[1mBYER-818RV\033[0m\n'
+        while [ ! -f "$0.continue" ]; do sleep 0.1; done
+        printf '{}\n' > "$config/auth.json"
+        ;;
+    *)
+        [ "$CLAUDE_CODE_OAUTH_TOKEN" = 'sk-ant-oat01-fixture_only_1234567890' ] || exit 1
+        [ -z "$ANTHROPIC_API_KEY" ] || exit 1
+        cp "$work/mcp.json" "$0.mcp"
+        cp "$work/system.txt" "$0.system"
+        cat > "$0.stdin"
+        printf '%s\n' '{"type":"result","result":"Two tickets.","session_id":"docker-session"}'
+        ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.mgr.set_command("docker", docker.to_str().unwrap());
+
+    assert_eq!(call(&mut r, &root(), "PUT", CLAUDE, json!({"mode":"claude_code","isolation":"other"})).unwrap_err().1, "invalid_isolation");
+    let provider = ok(&mut r, &root(), "PUT", CLAUDE, json!({"mode":"claude_code","isolation":"sandbox","native_login_approved":true}));
+    assert_eq!(provider["isolation"], "sandbox");
+    r.app.db.execute("ALTER TABLE _model_providers DROP COLUMN isolation", params![]).unwrap();
+    r.app.db.execute("ALTER TABLE _model_providers DROP COLUMN native_login_approved", params![]).unwrap();
+    basewright_core::ensure_tables(&r.app.db, &r.app.contract).unwrap();
+    assert_eq!(agents::provider(&r.app.db, "main").unwrap().unwrap()["isolation"], "sandbox");
+    assert_eq!(call(&mut r, &root(), "POST", CLAUDE_SIGNIN, Value::Null).unwrap_err().0, 409);
+    let provider = ok(&mut r, &root(), "PUT", CLAUDE, json!({"isolation":"container"}));
+    assert_eq!(provider["cli_sign_in"], json!({"kind":"container","signed_in":false}));
+    assert_eq!(call(&mut r, &alex(), "POST", CLAUDE_SIGNIN, Value::Null).unwrap_err().0, 403);
+    let wait = |r: &mut Rig, path: &str, expected: &str| {
+        let start = Instant::now();
+        loop {
+            let result = ok(r, &root(), "GET", path, Value::Null);
+            if result["status"] == expected {
+                return result;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5) && result["status"] != "failed", "{result}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    ok(&mut r, &root(), "POST", CLAUDE_SIGNIN, Value::Null);
+    assert_eq!(call(&mut r, &root(), "POST", CLAUDE_SIGNIN, Value::Null).unwrap_err().1, "sign_in_running");
+    let prompt = wait(&mut r, CLAUDE_SIGNIN, "awaiting_code");
+    assert_eq!(prompt["url"], "https://claude.ai/oauth/authorize?code=true&state=test");
+    ok(&mut r, &root(), "POST", &format!("{CLAUDE_SIGNIN}/code"), json!({"code":"test-pasted-code"}));
+    let signed_in = wait(&mut r, CLAUDE_SIGNIN, "signed_in");
+    assert_eq!(signed_in["signed_in"], true);
+    assert!(!signed_in.to_string().contains(OAUTH));
+
+    ok(&mut r, &root(), "PUT", "agents/providers/cx", json!({"mode":"codex","isolation":"container"}));
+    ok(&mut r, &root(), "POST", CODEX_SIGNIN, Value::Null);
+    let prompt = wait(&mut r, CODEX_SIGNIN, "awaiting_code");
+    assert_eq!(prompt["url"], "https://auth.openai.com/codex/device");
+    assert_eq!(prompt["code"], "BYER-818RV");
+    assert_eq!(call(&mut r, &root(), "POST", &format!("{CODEX_SIGNIN}/code"), json!({"code":"example"})).unwrap_err().0, 409);
+    std::fs::write(docker.with_extension("continue"), "").unwrap();
+    assert_eq!(wait(&mut r, CODEX_SIGNIN, "signed_in")["signed_in"], true);
+    let check = ok(&mut r, &root(), "POST", &format!("{CLAUDE}/check"), Value::Null);
+    assert_eq!(check["detail"]["version"], "2.1.353");
+    let overview = ok(&mut r, &root(), "GET", "agents", Value::Null);
+    assert_eq!(overview["commands"]["container"], json!({"claude_code":true,"codex":true}));
+    assert!(!overview.to_string().contains(OAUTH));
+
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({
+        "title":"Owner PM","manager":"alex","provider":"main","roles":["clerk"]
+    }));
+    let run = task(&mut r, "Count the tickets");
+    r.mgr.work(&mut r.app, None).unwrap();
+    let done = run_of(&mut r, &run);
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(done["result"], "Two tickets.");
+    let args = std::fs::read_to_string(docker.with_extension("args")).unwrap();
+    let run_call = args.split("call\n").find(|call| call.contains("/work/")).unwrap();
+    let lines: Vec<_> = run_call.lines().collect();
+    let after = |flag: &str| lines[lines.iter().position(|&line| line == flag).unwrap() + 1];
+    let dir = agent_server::run_dir(&r.mgr, &run);
+    let work = format!("/work/{run}");
+    let name = after("--name");
+    let network = after("--network");
+    let outbound_network = format!("{name}-out");
+    let gateway = format!("{name}-gw");
+    let cleanup = |name: &str| {
+        format!(
+            "call\nrm\n-f\n{name}\n\
+             call\nrm\n-f\n{name}-gw\n\
+             call\nnetwork\nrm\n{name}-net\n\
+             call\nnetwork\nrm\n{name}-out\n"
+        )
+    };
+    assert_eq!(after("-w"), work);
+    assert_eq!(after("--mcp-config"), format!("{work}/mcp.json"));
+    assert_eq!(after("--system-prompt-file"), format!("{work}/system.txt"));
+    assert_eq!(after("--tools"), "");
+    assert!(lines.contains(&format!("{}:{work}", dir.display()).as_str()));
+    assert!(lines.contains(&format!("{}:/home/agent/.claude", r.dir.join("agents/cli/main/claude").display()).as_str()));
+    assert!(lines.contains(&"CLAUDE_CODE_OAUTH_TOKEN"));
+    assert!(!lines.contains(&"ANTHROPIC_API_KEY"));
+    assert!(args.contains(&format!("network\ncreate\n--internal\n{network}\n")));
+    assert!(args.contains(&format!("network\ncreate\n{outbound_network}\n")));
+    assert!(args.contains(&format!("--name\n{gateway}\n--network\n{outbound_network}\n")));
+    assert!(args.contains(&format!("network\nconnect\n{network}\n{gateway}\n")));
+    assert!(args.contains(&cleanup(name)));
+    assert!(!args.contains(OAUTH));
+    assert!(!args.contains("test-pasted-code"));
+    assert!(!dir.join("mcp.json").exists());
+    let mcp: Value = serde_json::from_str(&std::fs::read_to_string(docker.with_extension("mcp")).unwrap()).unwrap();
+    assert_eq!(mcp["mcpServers"]["basewright"]["url"], format!("http://{gateway}:8480/mcp"));
+    assert!(std::fs::read_to_string(docker.with_extension("system")).unwrap().contains("Owner PM"));
+    assert_eq!(std::fs::read_to_string(docker.with_extension("stdin")).unwrap(), "Count the tickets");
+
+    let provider = agents::provider(&r.app.db, "main").unwrap().unwrap();
+    let job = json!({"run":"failfixture","token":"test-token"});
+    std::fs::write(docker.with_extension("no-connect"), "").unwrap();
+    assert_eq!(r.mgr.delegate(&provider, &job).unwrap_err(), "Could not connect the Docker relay to the CLI's network.");
+    let args = std::fs::read_to_string(docker.with_extension("args")).unwrap();
+    let failed_cleanup = args.rsplit("network\nconnect\n").next().unwrap();
+    let failed_name = failed_cleanup
+        .lines()
+        .next()
+        .unwrap()
+        .strip_suffix("-net")
+        .unwrap();
+    assert!(failed_name.starts_with("bw-failfixt-"));
+    assert!(failed_cleanup.contains(&cleanup(failed_name)));
+
+    std::fs::write(docker.with_extension("missing"), "").unwrap();
+    let error = r.mgr.delegate(&provider, &job).unwrap_err();
+    assert!(error.contains("basewright cli-image build"));
+    std::fs::write(docker.with_extension("down"), "").unwrap();
+    assert_eq!(r.mgr.delegate(&provider, &job).unwrap_err(),
+        "Docker is not running on this server; start Docker Desktop or switch this provider to the sandbox.");
+    assert_eq!(ok(&mut r, &root(), "GET", "agents/docker", Value::Null)["available"], false);
+    assert_eq!(ok(&mut r, &root(), "PUT", CLAUDE, json!({"isolation":"sandbox","native_login_approved":true}))["isolation"], "sandbox");
 }
 
 #[cfg(unix)]
@@ -1358,8 +1800,8 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     let codex = script("codex", "echo '{\"type\":\"thread.started\",\"thread_id\":\"th-1\"}'\necho '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Three tickets.\"}}'\necho '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}'");
     r.mgr.set_command("claude_code", &claude);
     r.mgr.set_command("codex", &codex);
-    ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"mode": "claude_code", "model": "opus"}));
-    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"title": "Owner PM", "manager": "alex", "provider": "main", "roles": ["clerk"], "max_steps": 7, "effort": "medium"}));
+    ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"mode": "claude_code", "isolation": "sandbox", "native_login_approved": true, "model": "opus"}));
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"title": "Owner PM", "manager": "alex", "provider": "main", "roles": ["clerk"], "effort": "medium", "max_steps": 7}));
     let first = task(&mut r, "Count the tickets");
     r.mgr.work(&mut r.app, None).unwrap();
     let done = run_of(&mut r, &first);
@@ -1377,6 +1819,7 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     assert_eq!(after("--effort"), "medium");
     assert!(lines.contains(&"--disable-slash-commands") && lines.contains(&"--no-chrome"));
     assert!(!lines.contains(&"--no-session-persistence") && !lines.contains(&"--resume"));
+    assert_eq!(after("--effort"), "medium");
     assert!(read(after("--system-prompt-file").to_string()).contains("Owner PM"));
     assert_eq!(read(format!("{claude}.stdin")), "Count the tickets");
     let mcp: Value = serde_json::from_str(&read(format!("{claude}.mcp"))).unwrap();
@@ -1404,7 +1847,7 @@ fn claude_code_and_codex_get_only_basewright_and_their_output_is_read() {
     assert!(read(format!("{claude}.args")).ends_with("--resume\ns-9\n"));
     assert_eq!(read(format!("{claude}.stdin")), "Continue with Claude");
 
-    ok(&mut r, &root(), "PUT", "agents/providers/cx", json!({"mode": "codex", "api_key": "sk-codex-1"}));
+    ok(&mut r, &root(), "PUT", "agents/providers/cx", json!({"mode": "codex", "isolation": "sandbox", "native_login_approved": true, "api_key": "sk-codex-1"}));
     ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"provider": "cx", "effort": "high"}));
     let second = task(&mut r, "Count again");
     r.mgr.work(&mut r.app, None).unwrap();
@@ -1770,7 +2213,7 @@ fn in_a_chat_an_employee_proposes_jobs_and_saves_its_own_skills() {
     let mut r = rig();
     hire(&mut r, "api", json!({}));
     ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug": "house-style", "summary": "How we write", "steps": "Short sentences."}));
-    let chat = ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Greet every new ticket."}));
+    let chat = ok(&mut r, &root(), "POST", "agents/employees/pm/chat", json!({"message": "Greet every new ticket."}));
     let run = chat["run"].as_str().unwrap().to_string();
     let asked = work(&mut r, &run, vec![
         calls("save_skill", json!({"name": "greeting", "description": "How to greet a new ticket", "body": "Thank the customer and say when we will reply."})),
@@ -1796,17 +2239,18 @@ fn in_a_chat_an_employee_proposes_jobs_and_saves_its_own_skills() {
     assert_eq!(wrote, "pm");
     assert!(asked[2]["messages"].to_string().contains("is not yours"));
     assert_eq!(detail["jobs"], json!([]));
-    let chat = ok(&mut r, &alex(), "GET", CHAT, Value::Null);
+    let chat = ok(&mut r, &root(), "GET", CHAT, Value::Null);
     let cards = chat["job_proposals"].as_array().unwrap();
     assert_eq!(cards.len(), 1);
     let card = &cards[0];
     assert_eq!((card["proposal"]["title"].as_str(), card["proposal"]["entity"].as_str()), (Some("Greet"), Some("Ticket")));
-    let job = ok(&mut r, &root(), "POST", "agents/employees/pm/jobs", card["proposal"].clone());
+    let applied = ok(&mut r, &root(), "POST", &proposal_action(card, "apply"), json!({}));
+    assert_eq!(applied["status"], "applied");
     assert!(asked[4]["messages"].to_string().contains("Pick one of the app's entities"));
     assert!(asked[6]["messages"].to_string().contains("Skill name: use 1-64 letters, numbers, - _ or . (no spaces)"));
     // The existing removal tool still operates on the employee’s own jobs.
-    let id = job["id"].as_str().unwrap();
-    ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Drop the greeting job."}));
+    let id = applied["applied_job"].as_str().unwrap();
+    ok(&mut r, &root(), "POST", "agents/employees/pm/chat", json!({"message": "Drop the greeting job."}));
     work(&mut r, &run, vec![
         calls("remove_job", json!({"id": id})),
         calls("remove_job", json!({"id": "nope"})),
@@ -2174,7 +2618,7 @@ fn skills_follow_the_contract() {
 fn agents_overview_describes_skill_versions_and_lifecycle() {
     let contract = CONTRACT.replace(
         "    skills: { name: slug, description: summary, body: steps }",
-        r#"    skills: { name: slug, description: summary, body: steps }
+        r#"    skills: { name: slug, description: summary, body: steps, when: "stage == 'PUBLISHED' && user.name == 'root'" }
     lifecycle:
       field: stage
       initial: DRAFT
@@ -2203,8 +2647,10 @@ fn agents_overview_describes_skill_versions_and_lifecycle() {
     ]));
     assert_eq!(overview["skills"], json!([
         {"id": first, "name": "triage", "description": "Sort items", "body": "Urgent first.", "status": "PUBLISHED", "live": true, "replaces": null},
-        {"id": second, "name": "triage-v2", "description": "Sort items", "body": "Urgent first.", "status": "DRAFT", "live": true, "replaces": first}
+        {"id": second, "name": "triage-v2", "description": "Sort items", "body": "Urgent first.", "status": "DRAFT", "live": false, "replaces": first}
     ]));
+    let other_admin = Actor { name: "sam".into(), ..root() };
+    assert_eq!(ok(&mut r, &other_admin, "GET", "agents", Value::Null)["skills"][0]["live"], false);
 }
 
 #[test]
@@ -2281,10 +2727,12 @@ entities:
     source: { connector: microsoft365.mail }
     fields:
       subject: { type: text, from: subject }
+      inboxes: { type: text, from: mailboxes }
       customer: { type: ref, entity: Customer }
       note: { type: text }
     access:
-      - { roles: [filer], allow: [read, update], where: 'customer.owner.login == user.name' }
+      - { roles: [filer], allow: [read] }
+      - { roles: [filer], allow: [update], where: 'customer.owner.login == user.name && user.mailbox != null' }
 "#;
     for name in ["pm", "test-admin"] {
         let login = if name == "pm" { "login" } else { "account" };
@@ -2295,12 +2743,13 @@ entities:
                 "title":"Filer","manager":"alex","provider":"main","roles":["filer"]
             }));
         }
+        r.app.db.execute("UPDATE _agents SET mailbox=?2 WHERE name=?1", params![name, ASSIGNED_MAILBOX]).unwrap();
         let given = json!({
             "Customer":[{"id":"customer_example","name":"Example","owner":"staff_filer"}],
             "Contact":[{"id":"contact_example","name":"Contact","customer":"customer_example"}],
             "Deal":[{"id":"deal_example","name":"Deal","customer":"customer_example","contact":"contact_example"}],
-            "Mail":[{"id":"inbox","subject":"Inbox","customer":"customer_example"},
-                    {"id":"other","subject":"Other"}]
+            "Mail":[{"id":"inbox","subject":"Inbox","inboxes":ASSIGNED_MAILBOX,"customer":"customer_example"},
+                    {"id":"other","subject":"Other","inboxes":OTHER_MAILBOX,"customer":"customer_example"}]
         });
         let insert = |r: &Rig, entity: &str, id: &str, data: &Value| {
             let at = Some("2026-01-01T00:00:00.000Z");
@@ -2418,7 +2867,7 @@ fn training_practice_isolates_records_memory_meter_sends_and_notifications() {
     let yaml = include_str!("send_contract.yaml").replace("guard: \"user.via == 'screen'\", ", "")
         + "\nautomations:\n  tell_clerk:\n    run_as: clerk\n    when: { entity: OutgoingMail, created: true }\n    do:\n      - notify: { to: clerk, title: 'A draft was created' }\n";
     let mut r = rig_with(&yaml);
-    hire(&mut r, "api", json!({"monthly_tokens":1}));
+    hire(&mut r, "api", json!({"effort":"medium","monthly_tokens":1}));
     users::set_roles(&r.app.db, "alex", &["clerk".into()]).unwrap();
     let manager = who("alex", &["clerk"]);
     let run = training_case_as(&mut r, &manager, json!({
@@ -2436,6 +2885,7 @@ fn training_practice_isolates_records_memory_meter_sends_and_notifications() {
     let work = training::claim(&r.app).unwrap().unwrap();
     let turn = std::sync::atomic::AtomicUsize::new(0);
     let result = training::execute(work, &r.app.db, |_, request| {
+        assert_eq!(request["effort"], "medium");
         assert_eq!(request["model"], "claude-opus-5-5");
         let calls = match turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
             0 => json!([
@@ -2460,7 +2910,7 @@ fn training_practice_isolates_records_memory_meter_sends_and_notifications() {
     assert_eq!(saved["checks_passed"], 5, "{saved:#}");
     assert_eq!(saved["score"], 50);
     assert_eq!(saved["drafts"][0]["email"]["text"], "Practice body!");
-    assert_eq!(saved["model"], "claude-opus-5-5");
+    assert_eq!(saved["model"], "reported-practice-model");
     assert_eq!(saved["tokens_in"], 3000);
     assert!(saved["cost"].as_f64().unwrap() > 0.0);
 }
@@ -2602,7 +3052,7 @@ fn training_live_records() -> (Rig, Actor, Value, Value) {
     let at = "2026-01-01T00:00:00.000Z";
     for id in ["customer-1", "customer-2"] {
         crate::test_support::insert_raw(&r.app.db, "Customer", id, Some(at), Some(at),
-            r#"{"owner":"other-owner"}"#);
+            r#"{"owner":"sam"}"#);
     }
     let ticket = ok(&mut r, &root(), "POST", "records/Ticket", json!({
         "title":"Private example","customer":"customer-1"
@@ -2624,8 +3074,8 @@ fn training_rejects_given_ids_that_collide_with_copied_live_records() {
     let _wake = r.mgr.training_waker();
     let skill_id = skill.as_str().unwrap();
     for (given, entity, id) in [
-        (json!({"Customer":[{"id":"customer-1","owner":manager.name}]}), "Customer", "customer-1"),
-        (json!({"Customer":[{"owner":manager.name}]}), "Customer", "customer-1"),
+        (json!({"Customer":[{"id":"customer-1","owner":"alex"}]}), "Customer", "customer-1"),
+        (json!({"Customer":[{"owner":"alex"}]}), "Customer", "customer-1"),
         (json!({"AgentSkill":[{"id":skill,"slug":"override"}]}), "AgentSkill", skill_id),
     ] {
         let case = ok(&mut r, &manager, "POST", TRAINING, json!({
@@ -2640,12 +3090,12 @@ fn training_rejects_given_ids_that_collide_with_copied_live_records() {
     assert_eq!(call(&mut r, &manager, "POST", &path, Value::Null).unwrap_err().0, 400);
     assert_eq!(training_counts(&r.app.db)["_agent_case_runs"], 0);
 
-    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"skills":[]}));
+    ok(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"skills":[]}));
     let run = training_case_as(&mut r, &manager, json!({
         "name":"Skill changed while queued","task":"Review",
-        "given":{"Customer":[{"id":"customer-1","owner":manager.name}]}
+        "given":{"Customer":[{"id":"customer-1","owner":"alex"}]}
     }));
-    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"skills":["triage"]}));
+    ok(&mut r, &root(), "PUT", EMPLOYEE_PATH, json!({"skills":["triage"]}));
     assert!(training::claim(&r.app).unwrap().is_none());
     let saved = ok(&mut r, &manager, "GET", &format!("{TRAINING}/runs/{run}"), Value::Null);
     assert_eq!(saved["status"], "failed");
@@ -2661,7 +3111,7 @@ fn training_redacts_copied_records_using_live_rows_and_links() {
 
     let run = training_case_as(&mut r, &manager, json!({
         "name":"Edit the practice copy","task":"Review",
-        "given":{"Customer":[{"id":"customer-2","owner":manager.name}],
+        "given":{"Customer":[{"id":"customer-2","owner":"alex"}],
                  "Ticket":[{"id":"practice-ticket","title":"Practice example","customer":"customer-2"}]},
         "checks":[{"Ticket":{"title":"Private edit"}},
                   {"practice-ticket":{"title":"Practice example"}},
@@ -2671,7 +3121,7 @@ fn training_redacts_copied_records_using_live_rows_and_links() {
     let result = training::execute(work, &r.app.db, |_, req| {
         if req["messages"].as_array().unwrap().len() == 1 {
             return Ok(json!({"calls":[
-                {"id":"owner","name":"update_record","args":{"entity":"Customer","id":"customer-1","data":{"owner":manager.name}}},
+                {"id":"owner","name":"update_record","args":{"entity":"Customer","id":"customer-1","data":{"owner":"alex"}}},
                 {"id":"title","name":"update_record","args":{"entity":"Ticket","id":ticket,"data":{"title":"Private edit"}}}
             ]}));
         }
@@ -2694,8 +3144,8 @@ fn training_redacts_copied_records_using_live_rows_and_links() {
     let admin = ok(&mut r, &root(), "GET", &path, Value::Null);
     assert_eq!(admin["checks"][0]["passed"], true);
     assert_eq!(admin["checks"][2]["passed"], true);
-    assert_eq!(ok(&mut r, &root(), "GET", "records/Customer/customer-1", Value::Null)["owner"], "other-owner");
-    ok(&mut r, &root(), "PUT", "records/Customer/customer-2", json!({"owner":manager.name}));
+    assert_eq!(ok(&mut r, &root(), "GET", "records/Customer/customer-1", Value::Null)["owner"], "sam");
+    ok(&mut r, &root(), "PUT", "records/Customer/customer-2", json!({"owner":"alex"}));
     ok(&mut r, &root(), "PUT", &ticket_path, json!({"customer":"customer-2"}));
     let saved = ok(&mut r, &manager, "GET", &path, Value::Null);
     assert_eq!(saved["checks"][0]["check"], json!({"Ticket":{"title":"Private edit"}}));
@@ -2718,14 +3168,17 @@ fn training_practice_token_routes_only_while_registered_and_never_falls_back() {
     use sha2::{Digest, Sha256};
     let mut r = rig();
     basewright_core::auth::ensure(&r.app.db).unwrap();
-    hire(&mut r, "codex", json!({"max_steps": 7}));
+    hire(&mut r, "codex", json!({"effort":"high","max_steps":7}));
+    ok(&mut r, &root(), "PUT", "agents/providers/main", json!({"supports_effort":false}));
     let run = training_case(&mut r, json!({
         "name":"Question","task":"Ask about the ticket","given":{"Ticket":[{"id":"test","title":"Scratch only"}]},
         "checks":[{"asked_manager":true},{"not_called":"remember"}]
     }));
     let work = training::claim(&r.app).unwrap().unwrap();
     let credential = std::sync::Mutex::new(String::new());
-    let result = training::execute(work, &r.app.db, |_, _| panic!("expected CLI mode"), |_, job| {
+    let result = training::execute(work, &r.app.db, |_, _| panic!("expected CLI mode"), |provider, job| {
+        assert_eq!(provider["native_login_approved"], true);
+        assert!(job["effort"].is_null());
         assert_eq!(job["practice"], true);
         assert_eq!(job["max_steps"], 7);
         let token = job["token"].as_str().unwrap();
@@ -2765,7 +3218,7 @@ fn training_practice_token_routes_only_while_registered_and_never_falls_back() {
     });
     let mut server = basewright_core::http::Server::new(live, "", false, false);
     let reads = server.app.db.reads().queries;
-    for (method, path) in [("POST","/mcp"),("GET","/api/v1/meta")] {
+    for (method, path) in [("POST","/mcp"),("GET","/api/v1/meta"),("POST",basewright_core::channels::MCP_PATH)] {
         let req = practice_request(&token, method, path, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
         assert_eq!(server.handle(&req).status, 401);
     }
@@ -2903,7 +3356,7 @@ automations:
     let at = "2026-10-12T15:30:00Z";
     let stored = json!({
         "subject":"Pricing request","body":"Two chairs, please.","sender":"buyer@example.test","at":at,
-        "inboxes":"inbox@example.test","customer":customer["id"],"filing":"Filed","status":"Read",
+        "inboxes":ASSIGNED_MAILBOX,"customer":customer["id"],"filing":"Filed","status":"Read",
         "awaiting_reply":true,"first_reply_at":"2026-10-12T17:30:00Z","response_hours":2
     });
     crate::test_support::insert_raw(&r.app.db, "Mail", "past-mail", Some(at), Some(at), &stored.to_string());
@@ -2912,7 +3365,7 @@ automations:
     assert_eq!(reset["name"], "Pricing request");
     assert_eq!(reset["given"], json!({"Mail":[{
         "id":"past-mail","subject":"Pricing request","body":"Two chairs, please.","sender":"buyer@example.test","at":at,
-        "inboxes":"inbox@example.test","filing":"Open","status":"New","awaiting_reply":false
+        "inboxes":ASSIGNED_MAILBOX,"filing":"Open","status":"New","awaiting_reply":false
     }]}));
     let preserved = ok(&mut r, &root(), "POST", &path, json!({"entity":"Mail","id":"past-mail","as_arrived":false}));
     let mut original = stored;

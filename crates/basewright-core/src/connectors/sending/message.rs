@@ -82,9 +82,14 @@ pub struct Delivery {
     pub redirect: Option<String>,
 }
 
-const NOT_SET_UP: &str = "This server is not set up to send to customers";
+pub const NOT_SET_UP: &str = "This server is not set up to send to customers";
 
 impl Delivery {
+    /// May this server send at all?
+    pub fn ready(&self) -> Result<(), String> {
+        self.target().map(|_| ())
+    }
+
     pub(super) fn target(&self) -> Result<Option<&str>, String> {
         if self.production {
             return Ok(None);
@@ -111,7 +116,7 @@ pub(super) struct Draft<'a> {
 
 impl<'a> Draft<'a> {
     pub fn load(app: &App, entity: &str, edef: &'a Value, id: &str, tag: &str, mut values: Value, reader: Option<&Actor>) -> Result<Self, String> {
-        let allowed = reader.and_then(|reader|
+        let allowed = reader.filter(|reader| reader.external.is_none()).and_then(|reader|
             access::field_rules(&app.contract, edef, reader, "read")
                 .and_then(|g| g.allowed(&access::Links::new(&app.db, &app.contract), edef, reader, &values)));
         let hide = reader.map(|reader| access::record_hidden(&access::Links::new(&app.db, &app.contract), edef, reader, &values))
@@ -211,8 +216,8 @@ impl<'a> Draft<'a> {
             let target = text(def, "entity");
             match text(def, "to") {
                 "attachments" => for fid in files::ids_in(self.values.get(f)) {
-                    match files::download(app, file_reader, &fid) {
-                        Ok((file, Some(bytes))) => msg.attachments.push(Attachment {
+                    match files::read(app, file_reader, &fid) {
+                        Ok((file, bytes)) => msg.attachments.push(Attachment {
                             url: preview.then(|| format!("/api/v1/files/{}", file.id)), name: file.name, mime: file.mime, bytes, from: label(def, f) }),
                         _ if preview => problem("An attachment is missing or cannot be read".into())?,
                         _ => problem(format!("Attachment `{}` is missing or cannot be read", fid))?,
@@ -344,7 +349,7 @@ fn recipients(app: &App, entity: &str, id: &str, send: &Value, values: &Value, r
         } else {
             let links = access::Links::new(&app.db, &app.contract);
             rows = access::readable(&links, def, reader, rows);
-            if let Some(grants) = access::field_rules(&app.contract, def, reader, "read") {
+            if let Some(grants) = access::field_rules(&app.contract, def, reader, "read").filter(|_| reader.external.is_none()) {
                 rows.retain(|row| grants.allowed(&links, def, reader, row).is_none_or(|allowed|
                     [address_field, kind_field].into_iter().all(|f| allowed.contains(f))
                         && fields.iter().any(|f| allowed.contains(f) && row[f] == id)));

@@ -61,7 +61,7 @@ pub(crate) fn get(app: &App, actor: &Actor, entity: &str, id: &str) -> Result<Va
 fn send_owner(app: &App, actor: &Actor, entity: &str, edef: &Value, record: &Value) -> Result<Option<String>, ApiErr> {
     let stage_field = text(&edef["lifecycle"], "field");
     let links = access::Links::new(&app.db, &app.contract);
-    if (access::field_visible(&links, edef, actor, record, stage_field))
+    if (actor.external.is_some() || access::field_visible(&links, edef, actor, record, stage_field))
         && super::contract::on_move(edef).is_some_and(|on| record[stage_field] == on["to"])
     {
         let queued = app.db.query_row(
@@ -75,7 +75,7 @@ fn send_owner(app: &App, actor: &Actor, entity: &str, edef: &Value, record: &Val
 
 fn status(app: &App, actor: &Actor, entity: &str, edef: &Value, record: &Value) -> Result<(Value, Value, Value), ApiErr> {
     let hidden = access::hidden(&app.contract, edef, actor);
-    let grants = access::field_rules(&app.contract, edef, actor, "read");
+    let grants = access::field_rules(&app.contract, edef, actor, "read").filter(|_| actor.external.is_none());
     let allowed = grants.as_ref().and_then(|g| g.allowed(&access::Links::new(&app.db, &app.contract), edef, actor, record));
     let visible = |field: &str| !hidden.contains(field) && allowed.as_ref().is_none_or(|fields| fields.contains(field));
     let stage_field = text(&edef["lifecycle"], "field");

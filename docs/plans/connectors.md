@@ -113,8 +113,8 @@ Contract checks:
 - Changing settings needs the owner scope. Reading status needs build scope or owner. Secrets are never returned after they are saved.
 - Setup guide (UI and `docs/connectors.md`):
   1. Register an app in Microsoft Entra.
-  2. Add the application permission `Mail.Read` and grant admin consent.
-  3. Limit it to the one mailbox (RBAC for Applications, or `New-ApplicationAccessPolicy`).
+  2. Give it the role `Application Mail.Read` for the one mailbox (RBAC for Applications in Exchange Online).
+  3. Do not also consent to `Mail.Read` in Entra: that opens every mailbox, whatever the scope says.
   4. Create a client secret and paste the tenant id, client id, secret and mailbox address.
 
 ## 6. Approaches considered

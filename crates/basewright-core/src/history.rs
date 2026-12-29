@@ -120,7 +120,7 @@ pub fn list(db: &Connection, contract: &Value, actor: &Actor, ent: &str, id: &st
     let offset = num("offset")?.unwrap_or(0).max(0) as usize;
     let one = num("version")?;
     let hidden = access::hidden(contract, edef, actor);
-    let fields = access::field_rules(contract, edef, actor, "read")
+    let fields = access::field_rules(contract, edef, actor, "read").filter(|_| actor.external.is_none())
         .and_then(|grants| grants.allowed(&access::Links::new(db, contract), edef, actor, &cur));
     let total: i64 = match one {
         Some(v) => db.query_row("SELECT COUNT(*) FROM _history WHERE entity = ?1 AND record_id = ?2 AND version = ?3", params![ent, id, v], |r| r.get(0)),

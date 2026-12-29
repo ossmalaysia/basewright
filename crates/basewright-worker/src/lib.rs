@@ -4,6 +4,7 @@
 //! One Durable Object is one workspace: a single, always-consistent instance,
 //! which is exactly the model the native program has with its SQLite file.
 //! The Worker's fetch handler only forwards each request to that object.
+use basewright_core::connectors::sending;
 use basewright_core::db::{Backend, Cell, Db, DbErr, Dialect, Param, Row};
 use basewright_core::files::FileStore;
 use basewright_core::http::{Request as CoreRequest, Server};
@@ -18,6 +19,8 @@ use std::task::Poll;
 use worker::wasm_bindgen::{self, prelude::wasm_bindgen, JsCast, JsValue};
 use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
+
+mod mail;
 
 /// The R2 bucket binding that turns attachments on. Without it, file routes
 /// answer 501 files_not_configured; the contract does not change either way.
@@ -368,6 +371,10 @@ impl Backend for DurableSqlite {
     fn transactional(&self) -> bool {
         true
     }
+    /// By the alarm (`mail`).
+    fn sends(&self) -> bool {
+        true
+    }
     /// A Durable Object refuses `BEGIN` and `ROLLBACK` as SQL. Its own call
     /// keeps what the work wrote unless the work throws.
     fn scoped(&self, work: &mut dyn FnMut() -> bool) -> Option<std::result::Result<(), DbErr>> {
@@ -465,6 +472,7 @@ pub struct Workspace {
     file_ops: Rc<RefCell<Vec<FileOp>>>,
     fetched: Rc<RefCell<Fetched>>,
     body_at: BodyAt,
+    mail: RefCell<Option<Rc<mail::Mail>>>,
 }
 
 impl Workspace {
@@ -514,6 +522,10 @@ impl Workspace {
         if let Some(line) = choice.line {
             console_log!("{}", line);
         }
+        let file_max = if server.app.files.is_some() { (self.max_upload_mb() * 1024.0 * 1024.0) as u64 } else { 0 };
+        let mail = Rc::new(mail::Mail::open(Rc::new(open_db(&self.state, &self.file_ops)), file_max, setting)?);
+        server.connectors = Some(mail::Mail::host(&mail));
+        *self.mail.borrow_mut() = Some(mail);
         Ok(server)
     }
 }
@@ -655,12 +667,18 @@ impl Workspace {
         }
     }
 
-    /// Sets the alarm to when the earliest queued automation run or webhook delivery is due.
+    fn max_upload_mb(&self) -> f64 {
+        basewright_core::env::get_with("BASEWRIGHT_MAX_UPLOAD_MB", |name| self.env.var(name).ok()).and_then(|v| v.to_string().trim().parse::<f64>().ok()).filter(|n| *n > 0.0).unwrap_or(10.0)
+    }
+
+    /// Sets the alarm to when the earliest queued automation run, webhook
+    /// delivery, email, mail sync or sign-in check is due.
     async fn schedule_automations(&self) {
         let next = self.server.borrow().as_ref().and_then(|s| {
             let runs = basewright_core::automations::next_due(&s.app.db, &s.app.contract);
             let hooks = basewright_core::webhooks::next_due(&s.app.db);
-            runs.into_iter().chain(hooks).min()
+            let mail = self.mail.borrow().as_ref().and_then(|m| m.next_due(&s.app.contract));
+            runs.into_iter().chain(hooks).chain(mail).min()
         });
         if let Some(at) = next {
             let offset = (at as i64 - basewright_core::unix_millis() as i64).max(0);
@@ -694,7 +712,7 @@ extern "C" {
 impl DurableObject for Workspace {
     fn new(state: State, env: Env) -> Self {
         end_after_a_crash(state.as_raw());
-        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default() }
+        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default(), mail: RefCell::new(None) }
     }
 
     /// Automations: one slice of the queued runs that are due (about 200 ms or
@@ -724,6 +742,11 @@ impl DurableObject for Workspace {
             }
         }
         self.send_webhooks().await;
+        // last, the emails that are due and a page of mail: slow mail never holds up a run that is due
+        let mail = self.mail.borrow().clone();
+        if let Some(mail) = mail {
+            mail.tick(self).await;
+        }
         self.schedule_automations().await;
         Response::ok("")
     }
@@ -737,7 +760,7 @@ impl DurableObject for Workspace {
         // held once here and once by the runtime, on its way in and then on
         // its way to R2: a 25 MB file is about 50 MB of the Worker's 128 MB.
         let url = req.url()?;
-        let max_mb = basewright_core::env::get_with("BASEWRIGHT_MAX_UPLOAD_MB", |name| self.env.var(name).ok()).and_then(|v| v.to_string().trim().parse::<f64>().ok()).filter(|n| *n > 0.0).unwrap_or(10.0);
+        let max_mb = self.max_upload_mb();
         let host_max = (max_mb * 1024.0 * 1024.0) as u64;
         basewright_core::files::set_upload_max(host_max);
         let limit = self.server.borrow().as_ref().map(|s| basewright_core::assets::body_limit(&s.app.contract, &req.method().to_string(), url.path(), host_max)).unwrap_or(host_max);
@@ -807,11 +830,25 @@ impl DurableObject for Workspace {
         self.body_at.set(NO_BODY);
         let _ = basewright_core::files::take_fetch_refused();
         self.fetched.borrow_mut().wanted.clear();
+        // The request asked something of the mail service (a sign-in, a
+        // check), which can only be waited for here: get the answer, then
+        // run the request again to give it. The core has already checked who asks.
+        let mut wake = false;
+        let mail = self.mail.borrow().clone();
+        if let Some(mail) = mail {
+            if let Some(ask) = mail.asked() {
+                self.file_ops.borrow_mut().clear();
+                let answer = mail.answer(&ask).await;
+                mail.give(ask, answer);
+                out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
+            }
+            wake = mail.take_wake();
+        }
         // No borrow of the server is held from here on: other requests may run
-        // while R2 is awaited.
+        // while something is awaited.
         let ops: Vec<FileOp> = std::mem::take(&mut *self.file_ops.borrow_mut());
-        // a write that queued automation runs: the alarm runs them
-        if basewright_core::automations::take_queued() {
+        // a write that queued automation runs or an email: the alarm sees to them
+        if basewright_core::automations::take_queued() | sending::take_queued() | wake {
             self.schedule_automations().await;
         }
         let body = std::mem::take(&mut request.body);

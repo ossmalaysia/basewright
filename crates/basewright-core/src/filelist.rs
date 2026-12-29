@@ -115,7 +115,7 @@ fn readable_records(
         for chunk in ids.chunks(BATCH) {
             let mut recs = access::readable(&links, edef, actor, access::read_ids(db, &ent, chunk).map_err(crate::dberr)?);
             let names = label.as_deref().map(|t| labels::item_names(db, contract, edef, actor, t, &recs));
-            if let Some(grants) = access::field_rules(contract, edef, actor, "read") {
+            if let Some(grants) = access::field_rules(contract, edef, actor, "read").filter(|_| actor.external.is_none()) {
                 links.prefetch_field_rules(edef, &grants, &recs);
                 for row in &mut recs { grants.project(&links, edef, actor, row); }
             }
@@ -181,7 +181,7 @@ fn all_of(db: &Connection, contract: &Value, actor: &Actor, only: Option<&str>) 
         if edef.get("fields").and_then(|fs| fs.get(&field)).is_none() || hidden.contains(&field) {
             continue;
         }
-        if access::field_rules(contract, edef, actor, "read").is_some() && rec.get(&field).is_none() {
+        if access::field_rules(contract, edef, actor, "read").filter(|_| actor.external.is_none()).is_some() && rec.get(&field).is_none() {
             continue;
         }
         let kind = edef

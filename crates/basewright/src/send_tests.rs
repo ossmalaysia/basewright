@@ -1224,6 +1224,54 @@ fn unknown_found_in_sent_items_moves_to_sent_without_resending() {
     });
 }
 
+/// The steps the Cloudflare Worker takes, which stops here between any two of them.
+#[test]
+fn a_host_that_stops_midway_looks_for_the_email_and_never_sends_it_again() {
+    let mut f = Fixture::production();
+    let delivery = Delivery { production: true, redirect: None };
+    let settings = |_: &str| sending::Settings { send_from: vec![FROM.into()], ..Default::default() };
+    let take = |f: &Fixture, elapsed: u64| {
+        service::set_host(f.server.connectors.clone());
+        sending::take(&f.server.app, &delivery, (AT + elapsed) as i64, settings).unwrap()
+    };
+
+    // the first is sent and saved; the second is claimed, and then the host stops
+    let one = f.queue(json!({}));
+    let Some(sending::Job::Send(claim)) = take(&f, 0) else { panic!("an email is waiting") };
+    let Ok(ready) = sending::prepare(&f.server.app, &claim, &delivery, AT as i64).unwrap() else { panic!("it can be sent") };
+    assert_eq!(ready.message.recipients.to, [TO]);
+    let ended = sending::Ended::of(&ready, sent());
+    assert_eq!(sending::settle(&f.server.app, claim, ended, AT as i64).unwrap(), None);
+    let two = f.queue(json!({}));
+    let Some(sending::Job::Send(claim)) = take(&f, 1) else { panic!("the second is waiting") };
+    let Ok(lost) = sending::prepare(&f.server.app, &claim, &delivery, AT as i64).unwrap() else { panic!("it can be sent") };
+    drop(claim);
+    let stage = |f: &Fixture| [&one, &two].map(|id| f.record(id)["stage"].as_str().unwrap().to_string());
+
+    // while the claim holds, there is nothing to do; then it is looked for, not sent
+    assert!(take(&f, 5 * MINUTE).is_none());
+    assert_eq!(stage(&f), ["Sent", "Sending"]);
+    let mut at = 5 * MINUTE + 1;
+    assert_eq!(sending::next_due(&f.server.app.db), Some(AT + at));
+    let mut looks = 0;
+    while stage(&f)[1] != "Failed" {
+        match take(&f, at) {
+            Some(sending::Job::Look { claim, mailbox, tag, .. }) => {
+                assert_eq!((mailbox.as_str(), &tag), (FROM, &lost.message.tag));
+                sending::looked(&f.server.app, claim, Lookup::NotFound { complete: true }, (AT + at) as i64).unwrap();
+                looks += 1;
+            }
+            Some(sending::Job::Send(_)) => panic!("sent again"),
+            None => {}
+        }
+        at = sending::next_due(&f.server.app.db).map_or(at, |due| at.max(due - AT));
+        assert!(looks < 5 && at < 60 * MINUTE);
+    }
+    assert_eq!(looks, 2);
+    assert!(take(&f, 24 * 60 * MINUTE).is_none());
+    assert_eq!(f.record(&two)["error"], "The email did not leave");
+}
+
 #[test]
 fn unknown_requires_two_complete_empty_lookups_at_the_right_times() {
     let mut f = Fixture::production();

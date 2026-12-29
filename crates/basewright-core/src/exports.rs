@@ -187,7 +187,7 @@ pub fn check(c: &Value) -> Vec<String> {
 fn permitted(c: &Value, actor: &Actor, name: &str) -> Option<Definition> {
     let d = validate(c, name, c["exports"].get(name)?).ok()?;
     let e = &c["entities"][&d.entity];
-    let roles = access::effective(c, &actor.roles);
+    let roles = access::actor_roles(c, actor);
     if (!actor.all_data && d.roles.as_ref().is_some_and(|rs| !rs.iter().any(|r| roles.contains(r))))
         || !access::may_ever(c, e, actor, "read") {
         return None;
@@ -442,8 +442,10 @@ fn resolve_links<'a>(db: &Connection, c: &Value, actor: &Actor, d: &'a Definitio
         for chunk in ids.chunks(100) {
             let found = access::read_ids(db, ent, chunk).map_err(dberr)?;
             for mut r in access::readable(&access_links, &c["entities"][ent], actor, found) {
-                let hidden = access::record_hidden(&access_links, def, actor, &r);
-                access::strip(&mut r, &hidden);
+                if actor.external.is_none() {
+                    let hidden = access::record_hidden(&access_links, def, actor, &r);
+                    access::strip(&mut r, &hidden);
+                }
                 if let Some(id) = r["id"].as_str().map(String::from) {
                     if let Some(obj) = r.as_object_mut() { obj.retain(|k, _| wanted.contains(k.as_str())); }
                     values.insert(id, r);
@@ -609,6 +611,7 @@ mod tests {
         Actor {
             mailbox: None,
             send_from: None,
+            external: None,
             via: auth::Via::Api, owner: Some("alex".into()), client: None,
             name: "alex".into(), scope: Scope::Use, roles: vec!["writer".into()], all_data: false, key: false,
         }

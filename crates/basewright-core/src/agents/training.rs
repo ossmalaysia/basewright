@@ -466,7 +466,11 @@ fn from_record(app: &App, actor: &Actor, agent: &str, body: &Value) -> Result<Va
                 if let Some(source) = source {
                     label = Some(record_label(app, def, actor, &source).unwrap_or_else(|| rid.clone()));
                     if as_arrived {
-                        let hidden = crate::access::record_hidden(&access, def, actor, &source);
+                        let mut hidden = crate::access::record_hidden(&access, def, actor, &source);
+                        if actor.external.is_some() {
+                            hidden.extend(def["fields"].as_object().into_iter().flatten()
+                                .filter(|(field, _)| rec.get(*field).is_none()).map(|(field, _)| field.clone()));
+                        }
                         reset_start(&app.contract, &ent, def, &hidden, &mut row);
                     }
                 }
@@ -620,9 +624,7 @@ fn queue(
             "Practice runs need a scratch database",
         ));
     }
-    if agent["enabled"] != true {
-        return Err(err(409, "paused", "This employee is paused"));
-    }
+    need_ready_for_task(agent)?;
     practice::check_starting_records(app, agent, &items)?;
     let db = &app.db;
     let name = agent["name"].as_str().unwrap_or_default();

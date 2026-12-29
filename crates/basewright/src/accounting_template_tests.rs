@@ -115,6 +115,56 @@ fn templates_with_tax_round_half_a_sen_up() {
     assert_eq!(get(&db, &c, &fina, "SalesInvoice", &invoice)["total"].as_f64(), Some(5.04));
 }
 
+/// The check on what is still owed looks at each line alone, so an invoice or
+/// a bill is on a receipt or a payment once. Lines without one may repeat.
+#[test]
+fn a_document_is_paid_by_one_line_of_a_receipt_or_payment() {
+    for template in ["accounting", "distribution"] {
+        let (db, c) = test_support::open(&template_text(template).unwrap());
+        users::ensure(&db).unwrap();
+        for n in ["fina", "adam", "cindy"] {
+            users::create(&db, n, "a long password 1", Scope::Use).unwrap();
+        }
+        let fina = who("fina", &["finance_manager"]);
+        let adam = who("adam", &["accountant"]);
+        let cindy = who("cindy", &["clerk"]);
+        let fy = post(&db, &c, &fina, "FiscalYear", json!({"code": "FY2026", "starts": "2026-01-01"}));
+        patch(&db, &c, &fina, "FiscalYear", &fy, json!({"status": "OPEN"})).unwrap();
+        let nov = call(&db, &c, &fina, "GET", "records/FiscalPeriod?code=2026-11", Value::Null).unwrap()["items"][0]["id"].as_str().unwrap().to_string();
+        let acc = |code: &str, cat: &str| post(&db, &c, &fina, "Account", json!({"code": code, "name": cat, "category": cat}));
+        let (bank, ar, ap, sales, cost) = (acc("1010", "BANK"), acc("1100", "RECEIVABLE"), acc("2000", "PAYABLE"), acc("4010", "SALES"), acc("6010", "EXPENSE"));
+        let customer = post(&db, &c, &cindy, "Customer", json!({"name": "Kedai Maju", "ar_account": ar}));
+        let supplier = post(&db, &c, &cindy, "Supplier", json!({"name": "Klang Supplies", "ap_account": ap}));
+        let invoice = post(&db, &c, &cindy, "SalesInvoice", json!({"customer": customer, "date": "2026-11-20", "period": nov}));
+        post(&db, &c, &cindy, "SalesInvoiceLine", json!({"invoice": invoice, "description": "Consulting", "qty": 1, "unit_price": 100, "account": sales}));
+        patch(&db, &c, &cindy, "SalesInvoice", &invoice, json!({"status": "ISSUED"})).unwrap();
+        let bill = post(&db, &c, &cindy, "PurchaseBill", json!({"supplier": supplier, "supplier_ref": "B-1", "date": "2026-11-20", "period": nov}));
+        post(&db, &c, &cindy, "PurchaseBillLine", json!({"bill": bill, "description": "Paper", "amount": 100, "account": cost}));
+        patch(&db, &c, &adam, "PurchaseBill", &bill, json!({"status": "POSTED"})).unwrap();
+
+        let receipt = post(&db, &c, &cindy, "Receipt", json!({"customer": customer, "date": "2026-11-25", "bank_account": bank, "period": nov}));
+        let payment = post(&db, &c, &cindy, "Payment", json!({"supplier": supplier, "date": "2026-11-25", "bank_account": bank, "period": nov}));
+        for (line, header, id, kind, link, target) in [
+            ("ReceiptLine", "receipt", &receipt, "INVOICE", "invoice", &invoice),
+            ("PaymentLine", "payment", &payment, "BILL", "bill", &bill),
+        ] {
+            let paid = json!({header: id, "kind": kind, link: target, "amount": 100});
+            post(&db, &c, &cindy, line, paid.clone());
+            let refused = call(&db, &c, &cindy, "POST", &format!("records/{line}"), paid).unwrap_err();
+            assert_eq!((refused.0, refused.1.as_str()), (422, "not_unique"), "{template} {refused:?}");
+            for amount in [5, 5] {
+                post(&db, &c, &cindy, line, json!({header: id, "kind": "ADVANCE", "amount": amount}));
+            }
+        }
+        patch(&db, &c, &cindy, "Receipt", &receipt, json!({"status": "POSTED"})).unwrap();
+        patch(&db, &c, &cindy, "Payment", &payment, json!({"status": "SUBMITTED"})).unwrap();
+        patch(&db, &c, &fina, "Payment", &payment, json!({"status": "POSTED"})).unwrap();
+        for (entity, id) in [("SalesInvoice", &invoice), ("PurchaseBill", &bill)] {
+            assert_eq!(get(&db, &c, &fina, entity, id)["outstanding"].as_f64(), Some(0.0), "{template} {entity}");
+        }
+    }
+}
+
 #[test]
 fn accounting_template_owner_dashboard_reconciles_to_the_reports() {
     let (db, c) = test_support::open(&template_text("accounting").unwrap());

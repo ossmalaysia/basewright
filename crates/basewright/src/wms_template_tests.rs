@@ -424,7 +424,7 @@ fn creates_review_warehouse_approval_postings_are_owned_by_the_moves() {
     assert_eq!(
         (post("Adjustment")["creates"][0]["entity"].as_str(), post("CycleCount")["creates"][0]["for_each"]["entity"].as_str(),
          submit["set"]["requested_by"].as_str(), movement["fields"]["adjustment"]["part_of"].as_bool(),
-         movement["fields"]["count_line"]["part_of"].as_bool(), matching_rules),
+         movement["fields"]["count"]["part_of"].as_bool(), matching_rules),
         (Some("StockMovement"), Some("CountLine"), Some("current_owner"), Some(true), Some(true), 3),
     );
 }
@@ -750,8 +750,8 @@ fn warehouse_approval_is_the_only_way_to_post_an_adjustment_or_count() {
     assert_eq!(duplicate.1, "not_unique", "{duplicate:?}");
     let matched = make(&app, &supervisor, "CountLine", json!({"count": count, "bin_stock": other}));
     change(&app, &picker, &count_path, json!({"status": "COUNTING"})).unwrap();
-    change(&app, &picker, &format!("records/CountLine/{line}"), json!({"counted_qty": 25})).unwrap();
-    change(&app, &picker, &format!("records/CountLine/{matched}"), json!({"counted_qty": 0})).unwrap();
+    change(&app, &picker, &format!("records/CountLine/{line}"), json!({"status": "COUNTED", "counted_qty": 25})).unwrap();
+    change(&app, &picker, &format!("records/CountLine/{matched}"), json!({"status": "COUNTED", "counted_qty": 0})).unwrap();
     assert_eq!(change(&app, &picker, &count_path, json!({"status": "SUBMITTED", "counted_by": "nemi"})).unwrap()["counted_by"], "tavi");
 
     let adj_post = json!({"bin_stock": bin, "qty": 2, "kind": "ADJUSTMENT", "adjustment": adj});
@@ -772,7 +772,18 @@ fn warehouse_approval_is_the_only_way_to_post_an_adjustment_or_count() {
     assert_eq!(on_hand(&app.db, &app.contract, &receiver, &bin), 20.0);
     assert_eq!(change(&app, &supervisor, &adjustment, json!({"status": "POSTED"})).unwrap()["approved_by"], "vesa");
     assert_eq!(on_hand(&app.db, &app.contract, &receiver, &bin), 22.0);
+    // the adjustment may be the difference that was counted, so its line is counted again
+    let refused = change(&app, &supervisor, &count_path, json!({"status": "POSTED"})).unwrap_err();
+    assert_eq!(refused.1, "guard_failed", "{refused:?}");
+    assert!(refused.2.contains("count that line again"), "{refused:?}");
+    assert_eq!(read(&app, &supervisor, &count_path).unwrap()["corrected_lines"], 1);
+    change(&app, &supervisor, &count_path, json!({"status": "COUNTING", "reject_reason": "Adjusted since"})).unwrap();
+    let line_path = format!("records/CountLine/{line}");
+    change(&app, &picker, &line_path, json!({"status": "OPEN"})).unwrap();
+    change(&app, &picker, &line_path, json!({"status": "COUNTED", "counted_qty": 25})).unwrap();
+    change(&app, &picker, &count_path, json!({"status": "SUBMITTED"})).unwrap();
     assert_eq!(change(&app, &supervisor, &count_path, json!({"status": "POSTED"})).unwrap()["approved_by"], "vesa");
+    assert_eq!(read(&app, &supervisor, &count_path).unwrap()["corrected_lines"], 0);
     assert_eq!(on_hand(&app.db, &app.contract, &receiver, &bin), 25.0);
     assert_eq!(on_hand(&app.db, &app.contract, &receiver, &other), 0.0);
     for path in [&adjustment, &count_path] {
@@ -827,9 +838,9 @@ fn warehouse_approval_is_the_only_way_to_post_an_adjustment_or_count() {
         check_stock(&app, "MCP");
     };
     for actor in [&receiver, &picker, &supervisor, &manager, &admin] {
-        refused_write(actor, "POST", None, &zero_variance_post, "CycleCount", "count_line");
+        refused_write(actor, "POST", None, &zero_variance_post, "CycleCount", "count");
         for (kind, body, parent, via) in [
-            ("COUNT", &count_post, "CycleCount", "count_line"),
+            ("COUNT", &count_post, "CycleCount", "count"),
             ("ADJUSTMENT", &adj_post, "Adjustment", "adjustment"),
         ] {
             refused_write(actor, "POST", None, body, parent, via);
@@ -847,7 +858,8 @@ fn warehouse_approval_is_the_only_way_to_post_an_adjustment_or_count() {
     assert_eq!(change(&app, &key, &own, json!({"status": "POSTED"})).unwrap_err().1, "guard_failed");
 
     let own_count = make(&app, &supervisor, "CycleCount", json!({"zone": zone}));
-    make(&app, &supervisor, "CountLine", json!({"count": own_count, "bin_stock": other, "counted_qty": 0}));
+    let own_line = make(&app, &supervisor, "CountLine", json!({"count": own_count, "bin_stock": other}));
+    change(&app, &supervisor, &format!("records/CountLine/{own_line}"), json!({"status": "COUNTED", "counted_qty": 0})).unwrap();
     let own_count = format!("records/CycleCount/{own_count}");
     for status in ["COUNTING", "SUBMITTED"] {
         change(&app, &supervisor, &own_count, json!({"status": status})).unwrap();
@@ -932,8 +944,9 @@ fn warehouse_approval_rolls_back_a_count_with_legacy_duplicate_lines() {
     let supervisor = who("vesa", &["supervisor"]);
     let picker = who("tavi", &["picker"]);
     let count = post(db, c, &supervisor, "CycleCount", json!({"zone": zone}));
-    let data = json!({"count": count, "bin_stock": bin, "counted_qty": 24});
-    post(db, c, &supervisor, "CountLine", data.clone());
+    let line = post(db, c, &supervisor, "CountLine", json!({"count": count, "bin_stock": bin}));
+    call(db, c, &picker, "PATCH", &format!("records/CountLine/{line}"), json!({"status": "COUNTED", "counted_qty": 24})).unwrap();
+    let data = json!({"count": count, "bin_stock": bin, "counted_qty": 24, "stock_when_counted": 20, "corrections_when_counted": 0, "status": "COUNTED"});
     // A count saved before the composite key was added.
     let now = basewright_core::now();
     test_support::insert_raw(db, "CountLine", "legacy-line", Some(&now), Some(&now), &data.to_string());
@@ -945,6 +958,76 @@ fn warehouse_approval_rolls_back_a_count_with_legacy_duplicate_lines() {
     assert_eq!(refused.1, "not_unique", "{refused:?}");
     assert_eq!(on_hand(db, c, &picker, &bin), 20.0);
     assert_eq!(call(db, c, &picker, "GET", &path, Value::Null).unwrap()["status"], "SUBMITTED");
+}
+
+/// Stock that moves between the counting and the approval is not a counting
+/// difference: the approval posts what was found against the stock at that moment.
+#[test]
+fn warehouse_count_ignores_stock_that_moved_after_the_counting() {
+    // (counted against 20, the variance, on hand once 6 are picked and the count is approved)
+    for (counted, variance, after) in [(20, 0.0, 14.0), (18, -2.0, 12.0), (23, 3.0, 17.0)] {
+        let (app, zone, bin, _, seed_line) = approval_stock();
+        let (db, c) = (&app.db, &app.contract);
+        let picker = who("tavi", &["picker"]);
+        let supervisor = who("vesa", &["supervisor"]);
+        let count = format!("records/CycleCount/{}", post(db, c, &supervisor, "CycleCount", json!({"zone": zone})));
+        let line = post(db, c, &supervisor, "CountLine", json!({"count": count.rsplit('/').next(), "bin_stock": bin}));
+        let line = format!("records/CountLine/{line}");
+        let patch = |actor: &Actor, path: &str, body: Value| call(db, c, actor, "PATCH", path, body);
+        patch(&picker, &count, json!({"status": "COUNTING"})).unwrap();
+
+        // a quantity alone is not a count: nothing says which stock it was held against
+        patch(&picker, &line, json!({"counted_qty": counted})).unwrap();
+        assert_eq!(patch(&picker, &count, json!({"status": "SUBMITTED"})).unwrap_err().1, "guard_failed");
+        assert_eq!(patch(&picker, &line, json!({"stock_when_counted": 5})).unwrap_err().1, "not_allowed");
+        assert_eq!(patch(&picker, &line, json!({"status": "COUNTED", "counted_qty": null})).unwrap_err().1, "guard_failed");
+        let entered = patch(&picker, &line, json!({"status": "COUNTED", "counted_qty": counted})).unwrap();
+        assert_eq!((entered["stock_when_counted"].as_f64(), entered["variance"].as_f64()), (Some(20.0), Some(variance)));
+        assert_eq!(patch(&picker, &line, json!({"counted_qty": 1})).unwrap_err().1, "record_locked");
+        patch(&picker, &count, json!({"status": "SUBMITTED"})).unwrap();
+
+        let (order, order_line) = order_for_receipt_product(&app, &supervisor, &seed_line, 6);
+        let task = post(db, c, &supervisor, "PickTask", json!({"order": order, "order_line": order_line, "bin_stock": bin, "qty": 6}));
+        patch(&picker, &format!("records/PickTask/{task}"), json!({"status": "PICKED", "scanned_bin": "A-01", "scanned_item": "SP-1", "picked_qty": 6})).unwrap();
+        let now = call(db, c, &supervisor, "GET", &line, Value::Null).unwrap();
+        assert_eq!((now["system_qty"].as_f64(), now["variance"].as_f64()), (Some(14.0), Some(variance)));
+
+        patch(&supervisor, &count, json!({"status": "POSTED"})).unwrap();
+        assert_eq!(on_hand(db, c, &supervisor, &bin), after);
+        let posted = call(db, c, &supervisor, "GET", &line, Value::Null).unwrap();
+        assert_eq!(posted["posted_variance"].as_f64(), Some(variance), "{posted}");
+    }
+}
+
+/// A count sent back is held against the stock at the moment of the new counting.
+#[test]
+fn warehouse_recount_takes_the_stock_of_the_new_counting() {
+    let (app, zone, bin, _, _) = approval_stock();
+    let (db, c) = (&app.db, &app.contract);
+    let picker = who("tavi", &["picker"]);
+    let supervisor = who("vesa", &["supervisor"]);
+    let id = post(db, c, &supervisor, "CycleCount", json!({"zone": zone}));
+    let line = format!("records/CountLine/{}", post(db, c, &supervisor, "CountLine", json!({"count": id, "bin_stock": bin})));
+    let count = format!("records/CycleCount/{id}");
+    let patch = |actor: &Actor, path: &str, body: Value| call(db, c, actor, "PATCH", path, body);
+    patch(&picker, &count, json!({"status": "COUNTING"})).unwrap();
+    patch(&picker, &line, json!({"status": "COUNTED", "counted_qty": 15})).unwrap();
+    patch(&picker, &count, json!({"status": "SUBMITTED"})).unwrap();
+    assert_eq!(patch(&picker, &line, json!({"status": "OPEN"})).unwrap_err().1, "record_locked");
+    patch(&supervisor, &count, json!({"status": "COUNTING", "reject_reason": "Five short"})).unwrap();
+
+    let adjustment = format!("records/Adjustment/{}", post(db, c, &picker, "Adjustment", json!({"bin_stock": bin, "qty": -4, "reason": "DAMAGED"})));
+    patch(&picker, &adjustment, json!({"status": "SUBMITTED"})).unwrap();
+    patch(&supervisor, &adjustment, json!({"status": "POSTED"})).unwrap();
+
+    let open = patch(&picker, &line, json!({"status": "OPEN"})).unwrap();
+    assert!(open["stock_when_counted"].is_null(), "{open}");
+    assert_eq!(patch(&picker, &count, json!({"status": "SUBMITTED"})).unwrap_err().1, "guard_failed");
+    let again = patch(&picker, &line, json!({"status": "COUNTED", "counted_qty": 16})).unwrap();
+    assert_eq!((again["stock_when_counted"].as_f64(), again["variance"].as_f64()), (Some(16.0), Some(0.0)));
+    patch(&picker, &count, json!({"status": "SUBMITTED"})).unwrap();
+    patch(&supervisor, &count, json!({"status": "POSTED"})).unwrap();
+    assert_eq!(on_hand(db, c, &supervisor, &bin), 16.0);
 }
 
 #[test]

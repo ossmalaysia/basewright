@@ -8,7 +8,7 @@ document.createElement = tag => $(tag);
 document.createTextNode = text => text;
 const context = vm.createContext({
   catalogs: {ms: require('./i18n/ms.json'), 'zh-CN': require('./i18n/zh-CN.json')}, language: 'en',
-  document, $, etitle: entity => entity, Option: function(label,value){return $('option',{value},label)}, meta: {app: {labels: {employee: 'workspace assistant'}}}});
+  document, $, etitle: entity => entity, Option: function(label,value){return $('option',{value},label)}, meta: {app: {labels: {employee: 'AI staff'}}}});
 vm.runInContext([
   'const locale=undefined;',
   section('function uiText(', 'function languagePicker('),
@@ -259,7 +259,7 @@ test('history reopens by ID, sending continues it, and an unchanged poll keeps t
   const newChat = page.querySelector('.emp-chat-header').querySelectorAll('button').find(b => b.textContent === 'New chat');
   newChat.click();
   assert.match(log.textContent, /Chat with Helper/);
-  assert.match(log.textContent, /tell your workspace assistant how you like to work/);
+  assert.match(log.textContent, /tell your AI staff how you like to work/);
   assert.equal(timers.size, 0);
   box.value = 'A fresh start';
   box.dispatch('input');

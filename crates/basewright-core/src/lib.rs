@@ -8,6 +8,7 @@ pub mod app_file;
 pub mod approvals;
 pub mod assets;
 pub mod auth;
+pub mod channels;
 pub mod automations;
 pub mod cases;
 pub mod calendars;
@@ -68,6 +69,7 @@ pub mod backups;
 pub mod performance;
 pub mod search;
 mod starter;
+mod skills;
 pub mod stored_rollups;
 pub mod uploadlink;
 pub mod users;
@@ -357,6 +359,10 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
     if db.background() { export_schedule::ensure(db)?; }
     // audit logs from before the client address was recorded
     let _ = db.execute(if db.is_postgres() { "ALTER TABLE _audit ADD COLUMN IF NOT EXISTS ip TEXT" } else { "ALTER TABLE _audit ADD COLUMN ip TEXT" }, params![]);
+    for column in ["channel", "subject"] {
+        let guard = if db.is_postgres() { "IF NOT EXISTS " } else { "" };
+        let _ = db.execute(&format!("ALTER TABLE _audit ADD COLUMN {guard}{column} TEXT"), params![]);
+    }
     documents::migrate(db);
     connectors::migrate(db).map_err(|e| format!("schema: {}", e))?;
     connectors::sending::migrate(db);
@@ -550,6 +556,15 @@ pub fn ensure_indexes(db: &Connection, contract: &Value) {
         // Individual fields, composite unique keys and range lookups.
         let mut want: Vec<(String, Vec<String>)> = indexed_fields(edef).into_iter().map(|f| (index_name(ent, &f), vec![f])).collect();
         want.extend(unique_keys(edef).into_iter().chain(overlaps::indexes(edef)).map(|k| (index_name(ent, &k.join("+")), k)));
+        if contract["external"]["subject_entity"].as_str() == Some(ent) {
+            for identity in contract["external"]["identities"].as_object().into_iter().flat_map(|m| m.values()) {
+                let Some(field) = auth::identity_field(identity) else { continue };
+                let name = index_name(ent, field);
+                if !want.iter().any(|(index, _)| *index == name) {
+                    want.push((name, vec![field.into()]));
+                }
+            }
+        }
         for (name, cols) in &want {
             let exprs: Vec<String> = cols.iter().map(|f| db.data_field(f)).collect();
             let sql = format!("CREATE INDEX IF NOT EXISTS \"{}\" ON \"{}\" ({})", name, ent, exprs.join(", "));
@@ -567,6 +582,25 @@ pub fn ensure_indexes(db: &Connection, contract: &Value) {
             want.push((name, vec![f]));
         }
         let mut want: Vec<String> = want.into_iter().map(|(n, _)| fit(n)).collect();
+        if contract["external"]["subject_entity"].as_str() == Some(ent) {
+            for identity in contract["external"]["identities"].as_object().into_iter().flat_map(|m| m.values()) {
+                let (Some(field), Some(rule)) = (auth::identity_field(identity), auth::identity_rule(identity)) else { continue };
+                let mut add_index = |suffix: &str, expr: &str, predicate: &str| {
+                    let name = db.sort_index_name(ent, field, suffix);
+                    if let Err(e) = db.execute(&format!("CREATE INDEX IF NOT EXISTS \"{name}\" ON \"{ent}\" ({expr}){predicate}"), params![]) {
+                        crate::log_diagnostic(&format!("could not create index {name}: {e}"));
+                    }
+                    want.push(name);
+                };
+                if rule != "exact" && (rule == "lower" || db.has_identity_normalizer() || db.is_postgres()) {
+                    let expr = auth::identity_sql(db, field, rule);
+                    add_index(&format!("identity_{rule}"), &format!("({expr})"), "");
+                }
+                if let Some(legacy) = auth::identity_legacy_sql(db, field, rule) {
+                    add_index(&format!("identity_legacy_{rule}"), "id", &format!(" WHERE {legacy}"));
+                }
+            }
+        }
         for (name, expr) in db.list_indexes(ent, edef) {
             if let Err(e) = db.execute(&format!("CREATE INDEX IF NOT EXISTS \"{name}\" ON \"{ent}\" ({expr})"), params![]) {
                 crate::log_diagnostic(&format!("could not create index {name}: {e}"));
@@ -788,6 +822,7 @@ pub fn check_contract(c: &Value) -> Vec<String> {
     errs.extend(exports::check(c));
     errs.extend(related::check(c));
     errs.extend(create_from::check(c));
+    errs.extend(skills::check(c));
     errs.extend(parts::check(c));
     errs.extend(check_locks(c));
     errs.extend(users::suspension::check(c));
@@ -1173,6 +1208,27 @@ pub(crate) fn audit_checked(db: &Connection, ent: &str, id: &str, action: &str) 
         "INSERT INTO _audit (entity, record_id, action, at, actor, surface, ip) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![ent, id, action, now(), actor, surface, client_ip()],
     ).map_err(dberr)
+}
+
+/// External record operations always include the verified channel and original subject.
+pub(crate) fn audit_external(db: &Connection, actor: &Actor, ent: &str, id: Option<&str>, action: &str) -> Result<(), ApiErr> {
+    if let Some(external) = &actor.external {
+        db.execute(
+            "INSERT INTO _audit (entity, record_id, action, at, actor, surface, ip, channel, subject)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![ent, id.unwrap_or(""), action, now(), actor.name, actor.via.as_str(), client_ip(), external.channel, external.subject],
+        ).map_err(dberr)?;
+    }
+    Ok(())
+}
+
+fn audit_write(db: &Connection, actor: &Actor, ent: &str, id: &str, action: &str) -> Result<(), ApiErr> {
+    if actor.external.is_some() {
+        audit_external(db, actor, ent, Some(id), action)?;
+    } else {
+        audit_checked(db, ent, id, action)?;
+    }
+    Ok(())
 }
 
 pub fn dberr(e: db::DbErr) -> ApiErr {
@@ -1577,14 +1633,25 @@ fn write_rules(loader: &lookups::Loader, ent: &str, id: Option<&str>, edef: &Val
     }
 }
 
-/// A `ref` field must point at a record that exists; so must each id of a `refs` field.
-pub fn check_refs(db: &Connection, edef: &Value, data: &Map<String, Value>) -> Result<(), ApiErr> {
+/// A `ref` and every id in a `refs` field must point at an existing record.
+/// Channel actors must also be able to read those records.
+pub fn check_refs(db: &Connection, contract: &Value, edef: &Value, actor: &Actor, data: &Map<String, Value>) -> Result<(), ApiErr> {
     let Some(fields) = edef.get("fields").and_then(|f| f.as_object()) else { return Ok(()) };
+    let links = access::Links::new(db, contract);
+    let check_visible = |target: &str, id: &str| {
+        let found = get_one(db, target, id)?;
+        if !contract["entities"].get(target).is_some_and(|def| access::can_with(&links, def, actor, "read", &found)) {
+            return Err((404, "not_found", format!("{target} `{id}` not found"), None));
+        }
+        Ok(())
+    };
     for (name, def) in fields {
         if def.get("type").and_then(|t| t.as_str()) == Some("refs") {
             let target = def.get("entity").and_then(|e| e.as_str()).unwrap_or("");
             for id in data.get(name).and_then(|v| v.as_array()).into_iter().flatten().filter_map(|x| x.as_str()) {
-                if db.query_row(&format!("SELECT 1 FROM \"{}\" WHERE id = ?1", target), params![id], |_| Ok(())).is_err() {
+                if actor.external.is_some() {
+                    check_visible(target, id)?;
+                } else if db.query_row(&format!("SELECT 1 FROM \"{}\" WHERE id = ?1", target), params![id], |_| Ok(())).is_err() {
                     return Err((422, "invalid_reference", format!("`{}` must list ids of existing {} records; `{}` is not one", name, target, id), Some(name.clone())));
                 }
             }
@@ -1596,6 +1663,7 @@ pub fn check_refs(db: &Connection, edef: &Value, data: &Map<String, Value>) -> R
         let target = def.get("entity").and_then(|e| e.as_str()).unwrap_or("");
         match data.get(name) {
             None | Some(Value::Null) => {}
+            Some(Value::String(id)) if actor.external.is_some() => check_visible(target, id)?,
             Some(Value::String(id)) => {
                 let found = db.query_row(&format!("SELECT 1 FROM \"{}\" WHERE id = ?1", target), params![id], |_| Ok(())).is_ok();
                 if !found {
@@ -1867,6 +1935,7 @@ enum WriteSource {
 #[allow(clippy::too_many_arguments)]
 fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, actor: &Actor, input: Map<String, Value>, target: Option<(&str, &Value)>, source: WriteSource) -> Result<Value, ApiErr> {
     let automatic = source == WriteSource::Employee;
+    let external = actor.external.is_some();
     let action = if target.is_some() { "update" } else { "create" };
     let links = access::Links::new(db, contract);
     let grants = access::field_rules(contract, edef, actor, action);
@@ -1879,10 +1948,10 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         Some(std::iter::once(stage).chain(inputs).collect::<BTreeSet<_>>())
     });
     let check_fields = |record: &Value| -> Result<(), ApiErr> {
-        if source == WriteSource::Lifecycle { return Ok(()) }
+        if source == WriteSource::Lifecycle && !external { return Ok(()) }
         let Some(fields) = grants.as_ref().and_then(|rules| rules.allowed(&links, edef, actor, record)) else { return Ok(()) };
         if let Some(field) = input.iter().find_map(|(f, v)| (f != "version" && edef["fields"].get(f).is_some()
-            && !fields.contains(f) && (!move_input.as_ref().is_some_and(|m| m.contains(f.as_str())))
+            && !fields.contains(f) && (external || !move_input.as_ref().is_some_and(|m| m.contains(f.as_str())))
             && !automation_user_default(edef, actor, f, v, target.is_none())).then_some(f)) {
             return Err((403, "field_not_allowed", format!("your role does not allow you to set `{field}`"), Some(field.clone())));
         }
@@ -1890,6 +1959,10 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
     };
     if let Some((_, current)) = target.filter(|_| grants.is_some()) {
         check_fields(current)?;
+    }
+    if external && target.is_some() {
+        // An unreadable input link is reported in the same way as a missing link.
+        check_refs(db, contract, edef, actor, &input)?;
     }
     let mut validated;
     let plan;
@@ -1906,12 +1979,16 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                     if own_connector {
                         continue;
                     }
+                    if actor.external.is_some() {
+                        return Err((422, "invalid_user", format!("{} requires a signed-in person", label(k, d)), Some(k.clone())));
+                    }
                     if actor.key {
                         return Err((422, "invalid_user", format!("{} is filled with the person creating the record, so someone signed in must create it, not an API key", label(k, d)), Some(k.clone())));
                     }
                     input.insert(k.clone(), json!(actor.name));
                 }
             }
+            if external { check_refs(db, contract, edef, actor, &input)?; }
             codes::fill(db, ent, edef, &mut input)?;
             // a hand-set order (`order:`): a new record with no position goes last
             order::fill(db, ent, edef, &mut input)?;
@@ -1969,7 +2046,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                         || old.get(k) == data.get(k) || (empty(old.get(k)) && empty(data.get(k))))
                 }
             });
-            if !access::can(db, contract, edef, actor, if only_move { "read" } else { "update" }, &result) {
+            if !access::can(db, contract, edef, actor, if only_move && !external { "read" } else { "update" }, &result) {
                 return Err(denied(&format!("make this change to the {}", ent)));
             }
             rid.to_string()
@@ -1978,12 +2055,24 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
     if grants.is_some() {
         check_fields(&Value::Object(data.clone()))?;
     }
+    if external {
+        if contract["external"]["subject_entity"].as_str() == Some(ent) {
+            if let Some(flag) = contract["external"]["access_flag"].as_str() {
+                let previous = target.and_then(|(_, record)| record.get(flag));
+                if input.contains_key(flag) || (target.is_some() && previous != data.get(flag))
+                    || (target.is_none() && data.get(flag).and_then(Value::as_bool) == Some(true))
+                {
+                    return Err((403, "field_not_allowed", format!("your role does not allow you to set `{flag}`"), Some(flag.into())));
+                }
+            }
+        }
+    }
     // a part: its parents' locks, and their rules as they will be after this write
     parts::before_write(db, contract, actor, ent, edef, &id, old_rec.as_ref(), Some(&Value::Object(data.clone())))?;
     // the move this write makes decides whether a number is due and which documents are kept
     let mv = basewright_engine::find_move(edef, old_rec.as_ref(), &Value::Object(data.clone())).cloned();
-    if !db.background() && connectors::sending::is_on(edef, mv.as_ref()) {
-        return Err((409, "send_unavailable", "Sending email needs the native Basewright server".into(), None));
+    if !db.sends() && connectors::sending::is_on(edef, mv.as_ref()) {
+        return Err((409, "send_unavailable", "This server cannot send email".into(), None));
     }
     let creating = target.is_none();
     // records the move makes (`creates:`): kept with the move or not at all, so only where a save can be undone
@@ -2021,7 +2110,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
     let done = db.transaction(|| {
         documents::lock_template_writes(db, contract)?;
         let _access = documents::scope_template_write_access(&lookups::Loader::new(db, contract), actor)?;
-        if template_writes {
+        if template_writes || external {
             if let Some((_, cur)) = target {
                 if get_one(db, ent, &id)?["version"] != cur["version"] {
                     return Err((409, "conflict", "this record was changed by someone else; reload and try again".into(), None));
@@ -2041,7 +2130,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
         // then uses none even on a database that cannot undo a failed write
         check_users(db, edef, &data)?;
         users::suspension::on_write(db, ent, &id, contract, actor, old_rec.as_ref(), &data, mv.as_ref())?;
-        check_refs(db, edef, &data)?;
+        check_refs(db, contract, edef, actor, &data)?;
         let own_id = target.map(|t| t.0);
         let check_final_unique = |data: &mut Map<String, Value>| {
             check_unique(db, ent, edef, data, own_id).map_err(|e| {
@@ -2104,7 +2193,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                 .map_err(dberr)?;
                 limits::change(db, ent, 1)?;
                 parts::created();
-                audit_checked(db, ent, &id, "create")?;
+                audit_write(db, actor, ent, &id, "create")?;
                 history::record(db, ent, edef, &id, 1, None, &data)?;
             }
             Some((_, cur)) => {
@@ -2129,7 +2218,7 @@ fn write_record(db: &Connection, contract: &Value, ent: &str, edef: &Value, acto
                 if db.execute(&sql, args).map_err(dberr)? == 0 && check_version {
                     return Err((409, "conflict", "this record was changed by someone else; reload and try again".into(), None));
                 }
-                audit_checked(db, ent, &id, "update")?;
+                audit_write(db, actor, ent, &id, "update")?;
             }
         }
         if let Some(before) = &before {
@@ -2248,11 +2337,12 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
             let columns = ["entity", "record_id", "action", "actor"].map(|column| wanted.sql(db, column, 1));
             let filter = format!("(?1 = '' OR {})", columns.join(" OR "));
             let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM _audit WHERE {}", filter), params![term], |r| r.get(0)).map_err(dberr)?;
-            let mut st = db.prepare(&format!("SELECT entity, record_id, action, at, actor, surface, ip FROM _audit WHERE {} ORDER BY {} DESC LIMIT ?2 OFFSET ?3", filter, db.insertion_order())).map_err(dberr)?;
+            let mut st = db.prepare(&format!("SELECT entity, record_id, action, at, actor, surface, ip, channel, subject FROM _audit WHERE {} ORDER BY {} DESC LIMIT ?2 OFFSET ?3", filter, db.insertion_order())).map_err(dberr)?;
             let items: Vec<Value> = st
                 .query_map(params![term, limit, offset], |r| {
                     Ok(json!({"entity": r.get::<_, String>(0)?, "id": r.get::<_, String>(1)?, "action": r.get::<_, String>(2)?, "at": r.get::<_, String>(3)?,
-                        "actor": r.get::<_, Option<String>>(4)?, "surface": r.get::<_, Option<String>>(5)?, "ip": r.get::<_, Option<String>>(6)?}))
+                        "actor": r.get::<_, Option<String>>(4)?, "surface": r.get::<_, Option<String>>(5)?, "ip": r.get::<_, Option<String>>(6)?,
+                        "channel": r.get::<_, Option<String>>(7)?, "subject": r.get::<_, Option<String>>(8)?}))
                 })
                 .map_err(dberr)?
                 .filter_map(|x| x.ok())
@@ -2311,7 +2401,7 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
     let no_write = access::unwritable(contract, edef, actor);
     // what a caller gets back: current totals, declared fields only, minus what they may not see
     let shown = |rec: Value| -> Value {
-        if !access::has_field_grants(contract, actor) {
+        if actor.external.is_none() && !access::has_field_grants(contract, actor) {
             let mut row = fresh(db, contract, ent, edef, rec);
             access::strip(&mut row, &hide);
             return row;
@@ -2319,7 +2409,7 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
         let links = access::Links::new(db, contract);
         let grants = access::field_rules(contract, edef, actor, "read");
         let write_action = if method == "POST" { "create" } else { "update" };
-        let limited = grants.is_some() || access::field_rules(contract, edef, actor, write_action).is_some();
+        let limited = actor.external.is_none() && (grants.is_some() || access::field_rules(contract, edef, actor, write_action).is_some());
         let allowed = if limited && !access::can_with(&links, edef, actor, "read", &rec) {
             Some(META.into_iter().map(String::from).collect())
         } else {
@@ -2328,8 +2418,10 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
         let mut hide_on_reply = access::record_hidden(&links, edef, actor, &rec);
         // Preserve the ordinary computed exclusions where no field grant
         // participates. Conditional grants use the actual saved inputs.
-        hide_on_reply.extend(hide.iter().filter(|field| edef["computed"].get(*field).is_some()
-            && !access::path_has_field_grants(contract, edef, actor, &[(*field).clone()])).cloned());
+        if actor.external.is_none() {
+            hide_on_reply.extend(hide.iter().filter(|field| edef["computed"].get(*field).is_some()
+                && !access::path_has_field_grants(contract, edef, actor, &[(*field).clone()])).cloned());
+        }
         let mut r = fresh(db, contract, ent, edef, rec);
         access::strip(&mut r, &hide_on_reply);
         if let Some(fields) = &allowed {
@@ -2359,6 +2451,7 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
     if parts.len() == 4 {
         match method {
             "GET" => {
+                audit_external(db, actor, ent, None, "list")?;
                 listing::list(db, contract, actor, ent, edef, query).map(|out| (200, out))
             }
             "POST" => {
@@ -2372,6 +2465,9 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
         }
     } else {
         let id = parts[4];
+        if method == "GET" {
+            audit_external(db, actor, ent, Some(id), "get")?;
+        }
         let cur = get_one(db, ent, id)?;
         // a record you may not read does not exist, as far as you can tell
         if !access::can(db, contract, edef, actor, "read", &cur) {
@@ -2379,7 +2475,7 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
         }
         match method {
             "GET" => {
-                let stall = edef["lifecycle"]["field"].as_str().filter(|field| !hide.contains(*field)
+                let stall = edef["lifecycle"]["field"].as_str().filter(|field| actor.external.is_none() && !hide.contains(*field)
                     && access::field_rules(contract, edef, actor, "read").and_then(|g|
                         g.allowed(&access::Links::new(db, contract), edef, actor, &cur)).is_none_or(|fields| fields.contains(*field)))
                     .and_then(|_| connectors::sending::stalled_record(db, ent, edef, id, &cur));
@@ -2442,7 +2538,7 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
                                     .query_row(&format!("SELECT COUNT(*) FROM \"{}\" WHERE {}", other, cond), params![id], |r| r.get(0))
                                     .map_err(dberr)?;
                                 if n > 0 {
-                                    let limited = access::field_rules(contract, odef, actor, "read").is_some()
+                                    let limited = actor.external.is_none() && access::field_rules(contract, odef, actor, "read").is_some()
                                         && (access::conditional_fields(contract, odef, actor).contains(fname)
                                             || access::hidden(contract, odef, actor).contains(fname));
                                     let message = if limited { format!("This {} can't be deleted. Other records still refer to it.", filelist::entity_title(edef, ent)) }
@@ -2486,6 +2582,9 @@ pub fn roles_from(contract: &Value, body: &Map<String, Value>) -> Result<Vec<Str
         if contract.get("roles").and_then(|d| d.get(r)).is_none() {
             return Err((422, "unknown_role", format!("`{}` is not a role in the contract", r), Some("roles".to_string())));
         }
+        if access::external_role(contract, r) {
+            return Err((422, "invalid_role", format!("external role `{r}` can only be assigned to a channel"), Some("roles".into())));
+        }
     }
     Ok(roles)
 }
@@ -2524,7 +2623,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("GET", ["whoami"]) => Ok((200, json!({
             "has_password": !actor.key && users::has_password(&app.db, &actor.name),
             "actor": actor.name, "scope": actor.scope.as_str(), "is_user": !actor.key && users::exists(&app.db, &actor.name),
-            "roles": access::effective(&app.contract, &actor.roles), "sees_all_data": actor.all_data,
+            "roles": access::actor_roles(&app.contract, actor), "sees_all_data": actor.all_data,
             "setup": setup, "contract_version": changes::current_version(&app.db), "version": env!("CARGO_PKG_VERSION"),
             // the screen's build now served (pwa.rs): an open screen with another one offers a refresh
             "build": http::ui_build(),
@@ -3032,7 +3131,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
 /// `?v=` on its URL in ui/index.html so browsers fetch the new one at once.
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     match path {
-        "/assets/icon.png" | "/favicon.ico" => Some(("image/png", include_bytes!("../../../ui/assets/icon.png"))),
+        "/assets/icon.png" | "/favicon.ico" | "/favicon.png" => Some(("image/png", include_bytes!("../../../ui/assets/icon.png"))),
         // the installed app's icons (pwa.rs)
         "/assets/icon-512.png" => Some(("image/png", include_bytes!("../../../ui/assets/icon-512.png"))),
         "/assets/icon-maskable-512.png" => Some(("image/png", include_bytes!("../../../ui/assets/icon-maskable-512.png"))),
@@ -3072,7 +3171,7 @@ mod contract_label_tests {
         let db = Connection::new(Box::new(db::test_sqlite::Sqlite(rusqlite::Connection::open_in_memory().unwrap())));
         ensure_tables(&db, &contract).unwrap();
         let mut app = App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None };
-        let actor = Actor { mailbox: None, send_from: None, via: auth::Via::Screen, key: false, scope: Scope::Owner, name: "test".into(), owner: None, client: None, roles: vec![], all_data: true };
+        let actor = Actor { mailbox: None, send_from: None, external: None, via: auth::Via::Screen, key: false, scope: Scope::Owner, name: "test".into(), owner: None, client: None, roles: vec![], all_data: true };
         let serialized = serde_yaml::to_string(&app.contract).unwrap();
         assert_eq!(changes::parse_and_check(&serialized).unwrap(), app.contract);
         assert!(!serialized.contains("labels:"));
@@ -3407,3 +3506,6 @@ mod fail_closed_tests {
         assert_eq!(check_unique(&db, "Missing", &edef, &mut pair, None).unwrap_err().1, "db_error");
     }
 }
+
+#[cfg(test)]
+mod external_tests;

@@ -2,7 +2,7 @@
 //! its socket loop and the Cloudflare Worker feeds it from a fetch event, so
 //! sign-in, the API, MCP and the built-in screens are the same code on both.
 use crate::auth::{self, Actor, Scope};
-use crate::{access, asset, assets, documents, files, params, audit, changes, ensure_tables, err_json, live, mcp, oauth, openapi, pct, route_with_write_gate, set_ctx, users, ApiErr, App, WriteGate};
+use crate::{access, asset, assets, audit, changes, channels, documents, ensure_tables, err_json, files, live, mcp, oauth, openapi, params, pct, route_with_write_gate, set_ctx, users, ApiErr, App, WriteGate};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -385,6 +385,7 @@ impl Server {
         crate::performance::set_host(None);
         crate::connectors::service::set_host(None);
         crate::agents::set_host(None);
+        crate::agents::clear_current();
         crate::calendars::service::set_host(None);
         add_security_headers(&mut out.headers, self.base_url(req).starts_with("https://"));
         trace_failure(req, &mut out);
@@ -432,7 +433,10 @@ impl Server {
 
     fn answer(&mut self, req: &Request, accept: Option<AcceptStream<'_>>, message: Option<&Value>, write_gate: Option<WriteGate<'_>>) -> Response {
         crate::set_clock(&self.app.contract);
-        let bearer = req.header("Authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).map(|s| s.trim().to_string()));
+        let bearer = req.header("Authorization").and_then(|value| {
+            let (scheme, secret) = value.split_once(' ')?;
+            scheme.eq_ignore_ascii_case("Bearer").then(|| secret.trim().to_string())
+        });
         let host_hdr = req.header("Host").unwrap_or_default();
         let origin = req.header("Origin");
         let cookie_header = req.header("Cookie").unwrap_or_default();
@@ -477,7 +481,12 @@ impl Server {
         let mut headers: Vec<(String, String)> = vec![];
         let json_out = |c: u16, v: Value| (c, "application/json", v.to_string().into_bytes());
         let accounts_unreadable = || json_out(503, json!({"error": {"code": "unavailable", "message": "The app can't read its database right now. Try again in a minute.", "field": null}}));
-        let protected = req.path == "/mcp" || req.path.starts_with("/api/") || req.path.starts_with("/oauth/");
+        let external_mcp = req.path == channels::MCP_PATH;
+        let exchange = req.path == channels::TOKEN_PATH;
+        let channel_admin = req.path.strip_prefix(channels::ADMIN_PATH)
+            .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'));
+        let external_post = req.method == "POST" && (external_mcp || exchange);
+        let protected = external_mcp || req.path == "/mcp" || req.path.starts_with("/api/") || req.path.starts_with("/oauth/");
         // A browser on another site must not drive this server (CSRF / DNS rebinding).
         // `Origin: null` is what a sandboxed iframe or a data: page on any site
         // sends, so it counts as another site. Sec-Fetch-Site covers browsers
@@ -495,7 +504,13 @@ impl Server {
         let mut dyn_ctype: Option<String> = None;
         let mut serve_file: Option<String> = None;
         let mut serve_width: Option<u32> = None;
-        let (code, ctype, out): (u16, &str, Vec<u8>) = if utf8.is_none() && !is_upload && !screen_report {
+        let api_result = |result: Result<(u16, Value), ApiErr>| match result {
+            Ok((c, v)) => json_out(c, v),
+            Err((c, code, message, field)) => json_out(c, json!({"error": {"code": code, "message": message, "field": field}})),
+        };
+        let (code, ctype, out): (u16, &str, Vec<u8>) = if bearer.as_deref().is_some_and(channels::credential) && !external_post {
+            json_out(401, json!({"error": {"code": "unauthorized", "message": "credential is restricted to its external endpoint"}}))
+        } else if utf8.is_none() && !is_upload && !screen_report {
             json_out(400, json!({"error": {"code": "bad_request", "message": "the request body must be UTF-8 text (JSON or a form)", "field": null}}))
         } else if req.method == "GET" && (req.path == "/" || req.path == "/index.html" || req.path == "/connect/callback") {
             // May be stored, but must be revalidated before reuse by the HTTP cache.
@@ -585,6 +600,18 @@ impl Server {
             json_out(if ok { 200 } else { 503 }, json!({"ok": ok, "version": env!("CARGO_PKG_VERSION")}))
         } else if protected && cross_site && req.method != "GET" {
             json_out(403, json!({"error": {"code": "cross_site", "message": "requests from other web origins are refused", "field": null}}))
+        } else if exchange && req.method == "POST" {
+            api_result(channels::exchange(&self.app, bearer.as_deref(), text))
+        } else if let Some(path) = channel_admin {
+            let result = (|| {
+                let actor = session_actor.as_ref().filter(|_| bearer.is_none())
+                    .ok_or((403, "forbidden", "channel management requires an admin browser session".into(), None))?;
+                set_ctx(&actor.name, "ui");
+                let names: Vec<_> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).map(crate::path_decode).collect();
+                let names: Vec<_> = names.iter().map(String::as_str).collect();
+                channels::manage(&self.app, actor, &req.method, &names, text)
+            })();
+            api_result(result)
         } else if req.method == "GET" && req.path == "/api/v1/auth/state" {
             if let Ok(claimed) = users::claimed(&self.app.db) {
                 let mut state = json!({"claimed": claimed, "setup_code_required": !trusted_local, "signed_in": session_actor.is_some(), "dev": self.dev && trusted_local});
@@ -695,12 +722,21 @@ impl Server {
                     Err((c, code, msg, field)) => json_out(c, json!({"error": {"code": code, "message": msg, "field": field}})),
                 }
             }
-        } else if req.path == "/mcp" || req.path.starts_with("/api/") {
-            // A bearer credential (OAuth token or API key) wins; otherwise the browser session.
-            let actor = match bearer.as_deref() {
-                Some(b) => auth::bearer_actor(&self.app.db, b).ok_or(()),
-                None if self.dev && trusted_local && session_actor.is_none() && !screen_report => Ok(auth::dev_actor()),
-                None => session_actor.clone().ok_or(()),
+        } else if external_mcp || req.path == "/mcp" || req.path.starts_with("/api/") {
+            let mut external_tools = None;
+            // The external endpoint accepts only subject tokens. Elsewhere a bearer wins over the browser session.
+            let actor = if external_mcp {
+                headers.push(("Cache-Control".into(), "no-store".into()));
+                channels::authenticate(&self.app, bearer.as_deref()).map(|(actor, tools)| {
+                    external_tools = Some(tools);
+                    actor
+                }).map_err(|_| ())
+            } else {
+                match bearer.as_deref() {
+                    Some(b) => auth::bearer_actor(&self.app.db, b).ok_or(()),
+                    None if self.dev && trusted_local && session_actor.is_none() && !screen_report => Ok(auth::dev_actor()),
+                    None => session_actor.clone().ok_or(()),
+                }
             };
             // a website's read with a draft preview token is answered as the person who made the link (preview.rs)
             // (only that record and what is part of it; everything else with the key's own access)
@@ -711,6 +747,10 @@ impl Server {
             };
             match actor {
                 _ if cross_site => json_out(403, json!({"error": {"code": "cross_site", "message": "requests from other web origins are refused", "field": null}})),
+                Err(()) if external_mcp => {
+                    headers.push(("WWW-Authenticate".into(), "Bearer realm=\"basewright-external\"".into()));
+                    (401, "application/json", err_json("unauthorized", "an active subject token is required").into_bytes())
+                }
                 Err(()) => {
                     // RFC 9728: tell MCP clients where to start the OAuth flow
                     headers.push(("WWW-Authenticate".into(), format!("Bearer realm=\"basewright\", resource_metadata=\"{}/.well-known/oauth-protected-resource\"", base)));
@@ -778,7 +818,7 @@ impl Server {
                         result.unwrap_or_else(|(c, code, message, field)| json_out(c, json!({"error": {"code": code, "message": message, "field": field}})))
                     }
                 }
-                Ok(actor) if req.path == "/mcp" => {
+                Ok(actor) if external_mcp || req.path == "/mcp" => {
                     set_ctx(&actor.name, "mcp");
                     if req.method != "POST" {
                         headers.push(("Allow".into(), "POST".into()));
@@ -790,10 +830,15 @@ impl Server {
                             None => { parsed = serde_json::from_str::<Value>(text).ok(); parsed.as_ref() }
                         };
                         match message {
-                            Some(msg) if msg.is_object() => match mcp::handle_with_write_gate(&mut self.app, &actor, msg, write_gate) {
-                                Some(resp) => json_out(200, resp),
-                                None => (202, "application/json", Vec::new()),
-                            },
+                            Some(msg) if msg.is_object() => {
+                                let (status, response) = mcp::handle_message(
+                                    &mut self.app, &actor, msg, Some(&req.headers), external_tools.as_deref(), write_gate,
+                                );
+                                match response {
+                                    Some(resp) => json_out(status, resp),
+                                    None => (status, "application/json", Vec::new()),
+                                }
+                            }
                             _ => json_out(400, json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "expected one JSON-RPC message object"}})),
                         }
                     }
@@ -931,7 +976,7 @@ impl Server {
                     match answer {
                         Ok((c, mut v)) => {
                             let meta = req.method == "GET" && req.path == "/api/v1/meta" && c == 200;
-                            if meta && self.connectors.is_none() {
+                            if meta && (self.connectors.is_none() || !self.app.db.background()) {
                                 v["background_jobs"] = json!(false);
                             }
                             let result = json_out(c, v);

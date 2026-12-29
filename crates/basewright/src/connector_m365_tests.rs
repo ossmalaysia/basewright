@@ -1226,7 +1226,7 @@ fn check_connection_says_which_step_failed_and_never_the_secret() {
         said.push(e);
     }
     s.w().token_error = None;
-    for (status, want) in [(404, "was not found. Check the mailbox address"), (403, "Mail.Read")] {
+    for (status, want) in [(404, "was not found. Check the mailbox address"), (403, "the role Application Mail.Read for this mailbox")] {
         s.w().mailbox_status = Some(status);
         let e = s.puller().check_connection("Mail").unwrap_err();
         assert!(e.starts_with("Signed in, but") && e.contains(want), "{}", e);
