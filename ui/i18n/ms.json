@@ -1034,5 +1034,12 @@
   "Open the app from the Dock or Launchpad.": "Buka aplikasi daripada Dock atau Launchpad.",
   "Firefox on a computer cannot install this app. Open this address in Chrome, Edge or Safari and choose Install app there.": "Firefox pada komputer tidak boleh memasang aplikasi ini. Buka alamat ini dalam Chrome, Edge atau Safari dan pilih Pasang aplikasi di situ.",
   "Open the browser menu and look for Install app, Add to Home Screen or Add to Dock.": "Buka menu pelayar dan cari Pasang aplikasi, Tambah ke Skrin Utama atau Tambah ke Dock.",
-  "Nothing matches “{name}”.": "Tiada yang sepadan dengan “{name}”."
+  "Nothing matches “{name}”.": "Tiada yang sepadan dengan “{name}”.",
+  "Password changed. Sign in again.": "Kata laluan ditukar. Log masuk semula.",
+  "{name} is required": "{name} mesti diisi",
+  "{name} must be a number": "{name} mestilah nombor",
+  "{name} must be a date written as YYYY-MM-DD": "{name} mestilah tarikh yang ditulis sebagai YYYY-MM-DD",
+  "{name} must be an email address, such as name@example.com": "{name} mestilah alamat e-mel, contohnya name@example.com",
+  "{name} must be a phone number, such as +60 12-345 6789": "{name} mestilah nombor telefon, contohnya +60 12-345 6789",
+  "{name} must be a web address starting with https://": "{name} mestilah alamat web yang bermula dengan https://"
 }
