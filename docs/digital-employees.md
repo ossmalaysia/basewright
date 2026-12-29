@@ -5,8 +5,9 @@ it, gives it roles and a manager, and hands it work. It does that work with the 
 an AI client gets over MCP, so every rule in the contract applies to it exactly as it does
 to a person: roles, required fields, lifecycle moves, approvals and the audit log.
 
-It runs on a Basewright server you host yourself (the native server). The Cloudflare Worker
-host does not run employees.
+It runs on a Basewright server you host yourself (the native server) and on
+[Cloudflare](deploy-cloudflare-worker.md#digital-employees), where the model is reached with an API
+key only and there are no practice runs.
 
 ## The parts
 
@@ -62,7 +63,8 @@ For an API provider:
 - The address defaults to the service's own. Set it for a compatible service or a local
   model. It must be `https`; `http` is accepted only for this machine or a private network.
 - The key is kept in a private file in the data directory (`agents/`), never in the
-  database, never returned by the API and removed from error messages.
+  database. On Cloudflare it is kept in the database, encrypted. It is never returned by the
+  API and is removed from error messages.
 - Prices (US dollars per million tokens) are used for the monthly budget when the provider
   does not report a cost.
 
@@ -392,7 +394,7 @@ Employees themselves are refused. The shared live feed uses `/api/v1/live`.
 
 | Route | Does |
 | --- | --- |
-| `GET /agents` | Employees you manage, open questions, and for admins providers, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states`. Each provider includes `supports_effort`. Employee cards include `tasks_this_week`, `month.done`, `month.failed`, `last_training` and `drafts_waiting`. |
+| `GET /agents` | Employees you manage, open questions, and for admins providers, the `modes` this server can run, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states`. Each provider includes `supports_effort`. Employee cards include `tasks_this_week`, `month.done`, `month.failed`, `last_training` and `drafts_waiting`. |
 | `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin). For Claude Code, Check probes the CLI's default and returns it in `detail.default_model` when detected. |
 | `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default, supports_effort}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
 | `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen). `name` is the account ID, `title` is the job title, and `display_name` is an optional personal name of 1–40 characters on one line after trimming. Empty or null clears it. Omission on update keeps the saved name. The nullable `effort` setting takes `off`, `low`, `medium`, or `high`. Empty or null uses the provider default. Employee detail includes `default_model`, `provider_title`, `supports_effort`, `tasks_this_week`, `month.done`, `month.failed`, `last_training`, `last_job_at`, and each job’s `last_ran_at`. For the manager on screen, `drafts` lists visible outgoing mail decisions with the originating run and job title when available. |

@@ -4,7 +4,7 @@
 //! ways a model is reached (API, Claude Code, Codex) against stand-ins.
 use crate::agent_server::{self, Manager};
 use crate::test_support::{root, who};
-use basewright_core::agents::{self, Step};
+use basewright_core::agents::{self, wire, Step, Turn};
 use basewright_core::auth::Actor;
 use basewright_core::{params, route, users, App};
 use serde_json::{json, Value};
@@ -996,7 +996,7 @@ fn the_wire_formats_carry_the_conversation() {
              "raw": [{"type": "thinking", "thinking": "", "signature": "sig"}, {"type": "tool_use", "id": "a", "name": "get_record", "input": {"id": "1"}}, {"type": "tool_use", "id": "b", "name": "get_record", "input": {"id": "2"}}], "raw_kind": "anthropic"},
             {"role": "tool", "id": "a", "name": "get_record", "text": "one"},
             {"role": "tool", "id": "b", "name": "get_record", "text": "no such record", "error": true}]});
-    let a = agent_server::anthropic_body(&request);
+    let a = wire::anthropic_body(&request);
     assert_eq!(a["system"], "Be brief.");
     assert_eq!(a["tools"][0]["input_schema"]["type"], "object");
     // the assistant's turn goes back as the API sent it, its thinking block included
@@ -1007,21 +1007,21 @@ fn the_wire_formats_carry_the_conversation() {
         {"type": "tool_result", "tool_use_id": "a", "content": "one", "is_error": false},
         {"type": "tool_result", "tool_use_id": "b", "content": "no such record", "is_error": true}]));
     assert!(a.get("temperature").is_none());
-    let reply = agent_server::anthropic_reply(&json!({"stop_reason": "tool_use", "content": [{"type": "thinking", "thinking": "", "signature": "s"}, {"type": "text", "text": "Checking"}, {"type": "tool_use", "id": "t1", "name": "get_record", "input": {"id": "9"}}],
+    let reply = wire::anthropic_reply(&json!({"stop_reason": "tool_use", "content": [{"type": "thinking", "thinking": "", "signature": "s"}, {"type": "text", "text": "Checking"}, {"type": "tool_use", "id": "t1", "name": "get_record", "input": {"id": "9"}}],
         "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "cache_creation_input_tokens": 5, "output_tokens": 7}})).unwrap();
     assert_eq!((reply["text"].as_str(), reply["calls"][0]["args"]["id"].as_str()), (Some("Checking"), Some("9")));
     assert_eq!(reply["usage"], json!({"in": 105, "out": 7}));
     assert_eq!(reply["raw"].as_array().unwrap().len(), 3);
-    assert!(agent_server::anthropic_reply(&json!({"stop_reason": "refusal", "content": []})).unwrap_err().contains("declined"));
+    assert!(wire::anthropic_reply(&json!({"stop_reason": "refusal", "content": []})).unwrap_err().contains("declined"));
 
-    let o = agent_server::openai_body(&request);
+    let o = wire::openai_body(&request);
     assert_eq!(o["messages"][0], json!({"role": "system", "content": "Be brief."}));
     assert_eq!(o["messages"][2]["tool_calls"][1]["function"], json!({"name": "get_record", "arguments": "{\"id\":\"2\"}"}));
     assert_eq!(o["messages"][4], json!({"role": "tool", "tool_call_id": "b", "content": "no such record"}));
     assert_eq!(o["tools"][0]["function"]["parameters"]["type"], "object");
-    let reply = agent_server::openai_reply(&json!({"choices": [{"finish_reason": "tool_calls", "message": {"content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "get_record", "arguments": "{\"id\":\"3\"}"}}]}}], "usage": {"prompt_tokens": 12, "completion_tokens": 4}})).unwrap();
+    let reply = wire::openai_reply(&json!({"choices": [{"finish_reason": "tool_calls", "message": {"content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "get_record", "arguments": "{\"id\":\"3\"}"}}]}}], "usage": {"prompt_tokens": 12, "completion_tokens": 4}})).unwrap();
     assert_eq!((reply["calls"][0]["args"]["id"].as_str(), reply["usage"]["in"].as_i64()), (Some("3"), Some(12)));
-    assert!(agent_server::openai_reply(&json!({"choices": [{"message": {"tool_calls": [{"id": "c", "function": {"name": "x", "arguments": "{broken"}}]}}]})).is_err());
+    assert!(wire::openai_reply(&json!({"choices": [{"message": {"tool_calls": [{"id": "c", "function": {"name": "x", "arguments": "{broken"}}]}}]})).is_err());
 
     let claude = agent_server::parse_claude(r#"{"type":"result","is_error":false,"result":"Done.","session_id":"abc","total_cost_usd":0.12,"usage":{"input_tokens":5,"cache_read_input_tokens":95,"output_tokens":20}}"#).unwrap();
     assert_eq!(claude, json!({"text": "Done.", "session": "abc", "model": null, "usage": {"in": 100, "out": 20, "cost": 0.12}}));
@@ -1034,33 +1034,41 @@ fn the_wire_formats_carry_the_conversation() {
 
 #[test]
 fn anthropic_model_pages_follow_the_last_id() {
-    let mut cursors = vec![];
-    let models = agent_server::anthropic_models(|after_id| {
-        cursors.push(after_id.map(str::to_string));
-        Ok(match after_id {
-            None => json!({"data": [{"id": "first", "display_name": "First Model"}], "has_more": true, "last_id": "first"}),
-            Some("first") => json!({"data": [{"id": "second"}], "has_more": false, "last_id": "second"}),
-            _ => panic!("unexpected cursor {after_id:?}"),
-        })
+    let provider = json!({"kind": "anthropic", "base_url": "https://models.example"});
+    let list = |get: &mut dyn FnMut(&str) -> Value| wire::models(&provider, Some("k"), |url, headers| {
+        assert_eq!(headers[0], ("x-api-key", "k".to_string()));
+        Ok((200, get(url).to_string()))
+    });
+    let mut asked = vec![];
+    let models = list(&mut |url| {
+        asked.push(url.to_string());
+        if asked.len() == 1 {
+            json!({"data": [{"id": "first", "display_name": "First Model"}], "has_more": true, "last_id": "first"})
+        } else {
+            json!({"data": [{"id": "second"}], "has_more": false, "last_id": "second"})
+        }
     }).unwrap();
-    assert_eq!(cursors, [None, Some("first".into())]);
+    assert_eq!(asked, ["https://models.example/v1/models", "https://models.example/v1/models?after_id=first"]);
     assert_eq!(models, [
         json!({"id": "first", "label": "First Model"}),
         json!({"id": "second", "label": "second"}),
     ]);
-    let capped = agent_server::anthropic_models(|_| Ok(json!({"data": [{"id": "model"}], "has_more": true, "last_id": "model"}))).unwrap();
+    let capped = list(&mut |_| json!({"data": [{"id": "model"}], "has_more": true, "last_id": "model"})).unwrap();
     assert_eq!(capped.len(), 5);
 }
 
 #[test]
 fn model_list_parsers_sort_openai_ids_and_reject_invalid_bodies() {
-    let models = agent_server::parse_openai_models(&json!({"data": [{"id": "z"}, {"id": "a"}]})).unwrap();
+    let list = |kind: &str, status: u16, body: &Value| wire::models(&json!({"kind": kind, "base_url": "https://models.example"}), Some("k"), |_, _| Ok((status, body.to_string())));
+    let models = list("openai", 200, &json!({"data": [{"id": "z"}, {"id": "a"}]})).unwrap();
     assert_eq!(models, [json!({"id": "a", "label": "a"}), json!({"id": "z", "label": "z"})]);
     for body in [json!("not a list"), json!({"data": [{"id": 42}]}), json!({"error": {"message": "upstream error"}})] {
-        assert!(agent_server::parse_openai_models(&body).is_err());
-        assert!(agent_server::anthropic_models(|_| Ok(body.clone())).is_err());
+        assert!(list("openai", 200, &body).is_err());
+        assert!(list("anthropic", 200, &body).is_err());
     }
-    assert!(agent_server::anthropic_models(|_| Ok(json!({"data": [], "has_more": true, "last_id": null}))).is_err());
+    assert!(list("anthropic", 200, &json!({"data": [], "has_more": true, "last_id": null})).is_err());
+    assert!(list("openai", 404, &json!({})).unwrap_err().contains("no model list"));
+    assert!(list("openai", 302, &json!({"data": []})).is_err());
 }
 
 /// A stand-in provider: answers each request with the next scripted body and keeps what it was sent.
@@ -1541,7 +1549,7 @@ fn a_manager_chats_with_an_employee_and_teaches_it() {
     let again = work(&mut r, &run, vec![calls("remember", json!({"subject": "Wording", "fact": "Call tickets cases."})), says("Saved: I will call them cases.")]);
     assert_eq!(again[0]["system"], asked[0]["system"], "the instructions are written once");
     assert_eq!(again[0]["messages"].as_array().unwrap().last().unwrap()["text"], "Always call them cases, not tickets.");
-    for messages in [&again[0]["messages"], &agent_server::anthropic_body(&again[0])["messages"], &agent_server::openai_body(&again[0])["messages"]] {
+    for messages in [&again[0]["messages"], &wire::anthropic_body(&again[0])["messages"], &wire::openai_body(&again[0])["messages"]] {
         assert!(messages.as_array().unwrap().iter().all(|m| m.get("at").is_none()));
     }
     let chat = ok(&mut r, &alex(), "GET", "agents/employees/pm/chat", Value::Null);
@@ -1951,19 +1959,19 @@ fn effort_and_provider_reported_models_belong_to_each_reply() {
 fn api_effort_request_shapes_and_provider_models() {
     for (effort, budget) in [("low", 2_000), ("medium", 8_000), ("high", 24_000)] {
         let request = json!({"model": "requested", "effort": effort, "max_tokens": 16_000});
-        let anthropic = agent_server::anthropic_body(&request);
+        let anthropic = wire::anthropic_body(&request);
         assert_eq!(anthropic["thinking"], json!({"type": "enabled", "budget_tokens": budget}));
         assert!(anthropic["max_tokens"].as_i64().unwrap() > budget);
         assert!(anthropic.get("temperature").is_none());
         assert!(anthropic.get("output_config").is_none());
-        assert_eq!(agent_server::openai_body(&request)["reasoning_effort"], effort);
+        assert_eq!(wire::openai_body(&request)["reasoning_effort"], effort);
         for old in ["claude-haiku-4-5", "claude-opus-4-20250514", "claude-3-5-haiku-20241022", "anthropic/claude-sonnet-4.5"] {
-            let body = agent_server::anthropic_body(&json!({"model": old, "effort": effort}));
+            let body = wire::anthropic_body(&json!({"model": old, "effort": effort}));
             assert_eq!(body["thinking"]["budget_tokens"], budget, "{old}");
         }
         // from Claude 4.7 on a budget is refused
         for new in ["claude-opus-4-6", "claude-opus-4-7", "claude-opus-5", "claude-opus-5-5", "claude-haiku-5-5", "anthropic/claude-sonnet-5.6", "claude-fable-5-20260101"] {
-            let body = agent_server::anthropic_body(&json!({"model": new, "effort": effort, "max_tokens": 16_000}));
+            let body = wire::anthropic_body(&json!({"model": new, "effort": effort, "max_tokens": 16_000}));
             assert_eq!(body["thinking"], json!({"type": "adaptive"}), "{new}");
             assert_eq!(body["output_config"], json!({"effort": effort}), "{new}");
             assert!(body["max_tokens"].as_i64().unwrap() > budget);
@@ -1971,13 +1979,13 @@ fn api_effort_request_shapes_and_provider_models() {
     }
     for effort in [Value::Null, json!("off")] {
         let request = json!({"model": "requested", "effort": effort});
-        let body = agent_server::anthropic_body(&json!({"model": "claude-opus-5-5", "effort": effort}));
+        let body = wire::anthropic_body(&json!({"model": "claude-opus-5-5", "effort": effort}));
         assert!(body.get("thinking").is_none() && body.get("output_config").is_none());
-        assert!(agent_server::anthropic_body(&request).get("thinking").is_none());
-        assert!(agent_server::openai_body(&request).get("reasoning_effort").is_none());
+        assert!(wire::anthropic_body(&request).get("thinking").is_none());
+        assert!(wire::openai_body(&request).get("reasoning_effort").is_none());
     }
-    assert_eq!(agent_server::anthropic_reply(&json!({"model": "anthropic-answer"})).unwrap()["model"], "anthropic-answer");
-    assert_eq!(agent_server::openai_reply(&json!({"model": "openai-answer", "choices": [{"message": {}}]})).unwrap()["model"], "openai-answer");
+    assert_eq!(wire::anthropic_reply(&json!({"model": "anthropic-answer"})).unwrap()["model"], "anthropic-answer");
+    assert_eq!(wire::openai_reply(&json!({"model": "openai-answer", "choices": [{"message": {}}]})).unwrap()["model"], "openai-answer");
     assert_eq!(agent_server::parse_claude(r#"{"type":"result","modelUsage":{"claude-answer":{"outputTokens":10}}}"#).unwrap()["model"], "claude-answer");
     assert_eq!(agent_server::parse_codex(r#"{"type":"turn.completed","model":"codex-answer"}"#).unwrap()["model"], "codex-answer");
 }
@@ -4541,4 +4549,129 @@ fn replacing_a_manager_leaves_the_employee_working() {
     let updated = ok(&mut r, &root(), "GET", "agents", Value::Null)["employees"][0].clone();
     assert_eq!(updated["manager"], "sam");
     assert_eq!(updated["enabled"], true);
+}
+
+// ---- a host that sleeps between its work (Cloudflare) ---------------------
+
+/// API providers only, and no key to protect secrets with.
+struct ApiOnly;
+impl agents::Host for ApiOnly {
+    fn modes(&self) -> &'static [&'static str] { &["api"] }
+    fn keeps_secrets(&self) -> Result<(), String> { Err("Set a key first".into()) }
+    fn set_secret(&self, _: &str, _: Option<&str>) -> Result<(), String> { Ok(()) }
+    fn has_secret(&self, _: &str) -> bool { false }
+    fn check(&self, _: &Value) -> Result<Value, String> { Ok(json!({})) }
+    fn models(&self, _: &Value) -> Result<Value, String> { Ok(json!({"models": []})) }
+    fn commands(&self) -> Value { json!({}) }
+}
+
+#[test]
+fn a_server_offers_only_the_modes_it_can_run() {
+    let mut r = rig();
+    assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["modes"], json!(["api", "claude_code", "codex"]));
+    agents::set_host(Some(Arc::new(ApiOnly)));
+    assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["modes"], json!(["api"]));
+    assert_eq!(call(&mut r, &root(), "PUT", "agents/providers/a", json!({"mode": "codex"})).unwrap_err().1, "mode_unavailable");
+    let refused = call(&mut r, &root(), "PUT", "agents/providers/a", json!({"mode": "api", "model": "m", "api_key": "k"})).unwrap_err();
+    assert_eq!((refused.0, refused.1, refused.2.as_str()), (409, "no_secrets_key", "Set a key first"));
+    // a model that needs no key does not need one here either
+    ok(&mut r, &root(), "PUT", "agents/providers/a", json!({"mode": "api", "kind": "openai", "base_url": "http://127.0.0.1:1", "model": "m"}));
+}
+
+#[test]
+fn it_knows_when_the_staff_next_have_work() {
+    let mut r = rig();
+    let due = |r: &Rig| agents::next_due(&r.app).unwrap();
+    let now = || basewright_core::unix_millis() as i64;
+    assert_eq!(due(&r), None, "nobody works here");
+    hire(&mut r, "api", json!({}));
+    assert_eq!(due(&r), None, "nothing to do");
+    // a job on a schedule
+    ok(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "schedule", "every_minutes": 30, "task": "Chase"}));
+    let at = due(&r).unwrap();
+    assert!((29 * 60_000..=30 * 60_000).contains(&(at - now())), "{at}");
+    // a job for new records: due once there is one, not again once it was looked at
+    ok(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Ticket", "event": "created", "task": "Sort"}));
+    assert_eq!(due(&r), Some(at));
+    ok(&mut r, &who("sam", &["manager"]), "POST", "records/Secret", json!({"code": "1"}));
+    assert_eq!(due(&r), Some(at), "another entity");
+    ok(&mut r, &who("sam", &["clerk"]), "POST", "records/Ticket", json!({"title": "New"}));
+    assert!(due(&r).unwrap() <= now());
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 1);
+    assert!(due(&r).unwrap() <= now(), "the run is queued");
+    // while a runner has it, only the end of its lease matters
+    let run = agents::claim(&r.app.db).unwrap().unwrap();
+    assert!(due(&r).unwrap() > now() + 60_000);
+    // another task of the same employee waits for it
+    task(&mut r, "Later");
+    assert!(due(&r).unwrap() > now() + 60_000);
+    // the runner stopped and a new one starts
+    agents::abandoned(&r.app.db, 5_000).unwrap();
+    let soon = due(&r).unwrap() - now();
+    assert!((1..=5_000).contains(&soon), "{soon}");
+    // or gives it back
+    agents::release(&r.app.db, &run).unwrap();
+    assert!(due(&r).unwrap() <= now());
+    assert_eq!(agents::claim(&r.app.db).unwrap(), Some(run.clone()));
+    ok(&mut r, &alex(), "POST", &format!("agents/runs/{run}/stop"), Value::Null);
+    agents::release(&r.app.db, &run).unwrap();
+    assert_eq!(run_of(&mut r, &run)["status"], "stopped", "giving back revives nothing");
+    // a paused employee has no work
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", json!({"enabled": false}));
+    assert_eq!(due(&r), None);
+}
+
+#[test]
+fn an_unreadable_new_record_is_looked_at_once() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    ok(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Secret", "event": "created", "task": "Look"}));
+    ok(&mut r, &who("sam", &["manager"]), "POST", "records/Secret", json!({"code": "1"}));
+    assert!(agents::next_due(&r.app).unwrap().is_some());
+    assert_eq!(agents::tick(&mut r.app).unwrap(), 0);
+    assert_eq!(agents::next_due(&r.app).unwrap(), None);
+}
+
+/// Files that are elsewhere until the host has fetched them, as in Cloudflare R2.
+#[derive(Default)]
+struct Elsewhere {
+    here: std::sync::atomic::AtomicBool,
+}
+impl basewright_core::files::FileStore for Elsewhere {
+    fn put(&self, _: &str, _: &[u8]) -> Result<(), String> { Ok(()) }
+    fn get(&self, _: &str) -> Result<Option<Vec<u8>>, String> { Ok(None) }
+    fn delete(&self, _: &str) -> Result<(), String> { Ok(()) }
+    fn read(&self, _: &str) -> Result<Vec<u8>, String> {
+        if self.here.load(std::sync::atomic::Ordering::SeqCst) { Ok(b"The code word is heron.".to_vec()) } else { Err("not here".into()) }
+    }
+    fn fetching(&self, _: &str) -> bool { true }
+}
+
+#[test]
+fn a_call_that_needs_a_file_from_elsewhere_is_made_again_once_it_is_here() {
+    let contract = CONTRACT.replace("      note: { type: text }\n", "      note: { type: text }\n      papers: { type: file }\n");
+    for arrives in [true, false] {
+        let mut r = rig_with(&contract);
+        let store = std::rc::Rc::new(Elsewhere::default());
+        r.app.files = Some(store.clone());
+        hire(&mut r, "api", json!({}));
+        let file = basewright_core::files::upload(&r.app, &who("sam", &["clerk"]), "note.txt", "text/plain", b"The code word is heron.").unwrap()["id"].as_str().unwrap().to_string();
+        ok(&mut r, &who("sam", &["clerk"]), "POST", "records/Ticket", json!({"title": "Papers", "papers": file}));
+        let run = task(&mut r, "Read it");
+        agents::claim(&r.app.db).unwrap();
+        agents::prepare(&mut r.app, &run).unwrap();
+        let mut reply = calls("create_record", json!({"entity": "Ticket", "data": {"title": "Made once"}}));
+        reply["calls"].as_array_mut().unwrap().push(json!({"id": "call_read", "name": "read_file", "args": {"id": file}}));
+        assert_eq!(agents::record_turn(&mut r.app, &run, Ok(reply), true).unwrap(), Turn::Fetch);
+        store.here.store(arrives, std::sync::atomic::Ordering::SeqCst);
+        // `false`: the host gives up and the model hears why
+        assert_eq!(agents::continue_calls(&mut r.app, &run, arrives).unwrap(), Turn::Again);
+        assert_eq!(tickets(&r), 2, "the call before it is not made twice");
+        let Step::Chat { request, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
+        let last = request["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!((last["id"].as_str(), last["error"] == true), (Some("call_read"), !arrives), "{last}");
+        assert_eq!(last["text"].as_str().unwrap().contains("heron"), arrives, "{last}");
+        let log = run_of(&mut r, &run)["log"].clone();
+        assert_eq!(log.as_array().unwrap().len(), 2, "each call is logged once: {log}");
+    }
 }

@@ -13,7 +13,7 @@
 //! Keys are kept in `<data dir>/agents/providers.json` (a private folder, the
 //! file 0600 and written atomically) and are never returned.
 use crate::{cli_proxy::Proxy, remote_access};
-use basewright_core::agents::{self, Step};
+use basewright_core::agents::{self, wire, Step};
 use basewright_core::App;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -33,7 +33,6 @@ const DEFAULT_MODEL_UNREADABLE: &str = "Could not read the default model.";
 const DEFAULT_MODEL_UNWRITABLE: &str = "Could not save the default model.";
 /// The runner looks for due jobs this often when nothing wakes it.
 pub const POLL: Duration = Duration::from_secs(10);
-const ANTHROPIC_VERSION: &str = "2026-10-21";
 const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 const MODELS_TTL: Duration = Duration::from_secs(600);
 
@@ -209,32 +208,14 @@ impl Manager {
     }
 
     /// Never show a key, whatever a provider or a command line echoes back.
-    fn scrub(key: Option<&str>, text: &str) -> String {
-        match key {
-            Some(k) if !k.is_empty() => text.replace(k, "[key]"),
-            _ => text.to_string(),
-        }
-    }
-
-    fn scrub_model(reply: &mut Value, secrets: &[Option<&str>]) {
-        if reply["model"].as_str().is_some_and(|m| secrets.iter().flatten().any(|s| !s.is_empty() && m.contains(s))) {
-            reply["model"] = Value::Null;
-        }
-    }
-
     // ---- api mode --------------------------------------------------------
 
     /// Ask the model once. `request`: `{system, messages, tools, model, max_tokens}`
     /// in Basewright's own shape; the answer is `{text, calls, usage: {in, out}, raw}`.
     pub fn chat(&self, provider: &Value, request: &Value) -> Result<Value, String> {
-        let name = provider["name"].as_str().unwrap_or("");
-        let key = self.secret(name);
-        let base = provider["base_url"].as_str().unwrap_or("");
-        let out = if provider["kind"] == "openai" { openai_chat(base, key.as_deref(), request) } else { anthropic_chat(base, key.as_deref(), request) };
-        out.map(|mut reply| {
-            Self::scrub_model(&mut reply, &[key.as_deref()]);
-            reply
-        }).map_err(|e| Self::scrub(key.as_deref(), &e))
+        let key = self.secret(provider["name"].as_str().unwrap_or(""));
+        let (status, text) = post(&wire::chat(provider, key.as_deref(), request)?)?;
+        wire::answered(provider, key.as_deref(), status, &text)
     }
 
     fn list_models(&self, provider: &Value, name: &str) -> Result<Value, String> {
@@ -251,17 +232,8 @@ impl Manager {
             return Ok(json!({"models": [], "source": "none"}));
         }
         let key = self.secret(name);
-        let key = key.as_deref().filter(|k| !k.is_empty());
-        let base = provider["base_url"].as_str().unwrap_or("");
-        let result = api_models(base, key, provider["kind"] == "openai");
-        let mut models = result.map_err(|e| Self::scrub(key, &e))?;
-        if let Some(key) = key {
-            models.retain(|model| !model["id"].as_str().unwrap_or("").contains(key));
-            for model in &mut models {
-                model["label"] = json!(Self::scrub(Some(key), model["label"].as_str().unwrap_or("")));
-            }
-        }
-        Ok(json!({"models": models, "source": "provider"}))
+        let models = wire::models(provider, key.as_deref(), get_models).map_err(|e| wire::scrub(key.as_deref(), &e))?;
+        Ok(wire::models_shown(models, key.as_deref()))
     }
 
     // ---- command-line modes ----------------------------------------------
@@ -287,7 +259,7 @@ impl Manager {
         let dir = std::path::absolute(dir).map_err(|e| format!("cannot resolve run directory: {e}"))?;
         let model = job["model"].as_str().unwrap_or("");
         let session = job["session"].as_str().filter(|s| !s.is_empty());
-        let effort = thinking_effort(job);
+        let effort = wire::thinking_effort(job);
         let key = self.secret(name);
         let key = key.as_deref().filter(|k| !k.is_empty());
         let sign_in = self.prepare_sign_in(mode, name, key.is_some())?;
@@ -359,15 +331,15 @@ impl Manager {
         for f in cleanup {
             let _ = std::fs::remove_file(f);
         }
-        let (stdout, stderr, ok) = out.map_err(|e| Self::scrub(key, &e))?;
+        let (stdout, stderr, ok) = out.map_err(|e| wire::scrub(key, &e))?;
         let parsed = if mode == "codex" { parse_codex(&stdout) } else { parse_claude(&stdout) };
         match parsed {
             Ok(mut v) => {
-                Self::scrub_model(&mut v, &[key, Some(token)]);
+                wire::scrub_model(&mut v, &[key, Some(token)]);
                 Ok(v)
             }
-            Err(e) if e.is_empty() => Err(Self::scrub(key, &format!("The command line {} and said: {}", if ok { "gave no answer" } else { "failed" }, clip(stderr.trim(), 400)))),
-            Err(e) => Err(Self::scrub(key, &e)),
+            Err(e) if e.is_empty() => Err(wire::scrub(key, &format!("The command line {} and said: {}", if ok { "gave no answer" } else { "failed" }, clip(stderr.trim(), 400)))),
+            Err(e) => Err(wire::scrub(key, &e)),
         }
     }
 
@@ -476,28 +448,27 @@ impl agents::Host for Manager {
     fn check(&self, provider: &Value) -> Result<Value, String> {
         let mode = provider["mode"].as_str().unwrap_or("");
         if mode == "api" {
-            let request = json!({"system": "Reply with the single word OK.", "messages": [{"role": "user", "text": "Are you there?"}], "tools": [], "model": provider["model"], "max_tokens": 512});
-            let reply = self.chat(provider, &request)?;
-            return Ok(json!({"model": provider["model"], "said": clip(reply["text"].as_str().unwrap_or(""), 80)}));
+            let reply = self.chat(provider, &wire::check_request(provider))?;
+            return Ok(wire::checked(provider, &reply));
         }
         let name = provider["name"].as_str().unwrap_or("");
         let key = self.secret(name);
         let key = key.as_deref().filter(|k| !k.is_empty());
         let program = self.command(mode);
         let sign_in = self.prepare_sign_in(mode, name, key.is_some())?;
-        let (version, ok) = self.command_version(mode, Some(&sign_in)).map_err(|e| Self::scrub(key, &e))?;
+        let (version, ok) = self.command_version(mode, Some(&sign_in)).map_err(|e| wire::scrub(key, &e))?;
         if !ok {
-            return Err(Self::scrub(key, &format!("`{program} --version` failed on this server")));
+            return Err(wire::scrub(key, &format!("`{program} --version` failed on this server")));
         }
         let mut detail = json!({
-            "command": Self::scrub(key, &program),
-            "version": clip(&Self::scrub(key, version.trim()), 80),
+            "command": wire::scrub(key, &program),
+            "version": clip(&wire::scrub(key, version.trim()), 80),
             "signed_in": key.map(|_| "with the saved key"),
             "cli_sign_in": self.cli_sign_in(provider, key.is_some()),
         });
         if mode == "claude_code" {
             detail["default_model"] = Value::Null;
-            match self.probe_claude_model(&sign_in, key).map_err(|e| Self::scrub(key, &e))? {
+            match self.probe_claude_model(&sign_in, key).map_err(|e| wire::scrub(key, &e))? {
                 Some(model) => {
                     detail["default_model"] = json!(model);
                     if self.set_detected_model(name, Some(&model)).is_ok() {
@@ -562,257 +533,37 @@ impl agents::Host for Manager {
     }
 }
 
-// ---- the two wire formats -------------------------------------------------
+// ---- web calls -------------------------------------------------------------
 
 fn http(timeout: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new().redirects(0).timeout_connect(Duration::from_secs(15).min(timeout)).timeout(timeout).build()
 }
 
-fn post(url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value, String> {
-    let mut req = http(CHAT_TIMEOUT).post(url).set("content-type", "application/json");
-    for (k, v) in headers {
+/// The status and the text of an answer, also of a refusal.
+fn answer(sent: Result<ureq::Response, ureq::Error>) -> Result<(u16, String), Option<ureq::ErrorKind>> {
+    match sent {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => Ok((r.status(), r.into_string().map_err(|_| None)?)),
+        Err(ureq::Error::Transport(t)) => Err(Some(t.kind())),
+    }
+}
+
+fn post(call: &wire::Call) -> Result<(u16, String), String> {
+    let mut req = http(CHAT_TIMEOUT).post(&call.url).set("content-type", "application/json");
+    for (k, v) in &call.headers {
         req = req.set(k, v);
     }
-    match req.send_json(body) {
-        Ok(r) => r.into_json::<Value>().map_err(|_| "the provider's answer was not JSON".to_string()),
-        Err(ureq::Error::Status(code, r)) => {
-            let text = r.into_string().unwrap_or_default();
-            let said = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().or(v["error"].as_str()).or(v["message"].as_str()).map(String::from)).unwrap_or_else(|| clip(text.trim(), 200));
-            Err(match code {
-                401 | 403 => format!("the provider refused the key ({code}): {}", clip(&said, 200)),
-                404 => format!("the provider does not know this address or model (404): {}", clip(&said, 200)),
-                429 => format!("the provider's rate or spending limit was reached (429): {}", clip(&said, 200)),
-                _ => format!("the provider answered {code}: {}", clip(&said, 300)),
-            })
-        }
-        Err(ureq::Error::Transport(t)) => Err(format!("the provider could not be reached ({})", t.kind())),
-    }
-}
-
-const INVALID_MODELS: &str = "The provider returned an invalid model list.";
-
-fn parse_models(body: &Value, label: &str) -> Result<Vec<Value>, String> {
-    if body.get("error").is_some_and(|error| !error.is_null()) {
-        return Err(INVALID_MODELS.into());
-    }
-    body["data"].as_array().ok_or(INVALID_MODELS)?.iter().map(|model| {
-        let id = model["id"].as_str().filter(|id| !id.is_empty()).ok_or(INVALID_MODELS)?;
-        let label = model[label].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
-        Ok(json!({"id": id, "label": label}))
-    }).collect()
-}
-
-pub(crate) fn parse_openai_models(body: &Value) -> Result<Vec<Value>, String> {
-    let mut models = parse_models(body, "id")?;
-    models.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    Ok(models)
-}
-
-fn parse_anthropic_model_page(body: &Value) -> Result<(Vec<Value>, Option<&str>), String> {
-    let models = parse_models(body, "display_name")?;
-    let next = if body["has_more"].as_bool().ok_or(INVALID_MODELS)? {
-        Some(body["last_id"].as_str().filter(|s| !s.is_empty()).ok_or(INVALID_MODELS)?)
-    } else {
-        None
-    };
-    Ok((models, next))
-}
-
-pub(crate) fn anthropic_models(mut get: impl FnMut(Option<&str>) -> Result<Value, String>) -> Result<Vec<Value>, String> {
-    let (mut models, mut after_id) = (vec![], None);
-    for _ in 0..5 {
-        let body = get(after_id.as_deref())?;
-        let (page, next) = parse_anthropic_model_page(&body)?;
-        models.extend(page);
-        let Some(next) = next else { break };
-        after_id = Some(next.to_string());
-    }
-    Ok(models)
-}
-
-fn get_models(req: ureq::Request) -> Result<Value, String> {
-    match req.call() {
-        Ok(r) if (200..300).contains(&r.status()) => r.into_json().map_err(|_| INVALID_MODELS.into()),
-        Err(ureq::Error::Status(404 | 405 | 501, _)) => Err("The provider has no model list endpoint.".into()),
-        Err(ureq::Error::Status(401 | 403, _)) => Err("The provider refused the model list request.".into()),
-        Err(ureq::Error::Transport(_)) => Err("The provider could not be reached.".into()),
-        _ => Err("The provider did not return a model list.".into()),
-    }
-}
-
-fn api_models(base: &str, key: Option<&str>, openai: bool) -> Result<Vec<Value>, String> {
-    let http = http(MODELS_TIMEOUT);
-    if openai {
-        let mut req = http.get(&format!("{base}/models"));
-        if let Some(key) = key {
-            req = req.set("authorization", &format!("Bearer {key}"));
-        }
-        return parse_openai_models(&get_models(req)?);
-    }
-    let key = key.ok_or("This provider has no API key saved.")?;
-    anthropic_models(|after_id| {
-        let mut req = http.get(&format!("{base}/v1/models")).set("x-api-key", key).set("anthropic-version", ANTHROPIC_VERSION);
-        if let Some(after_id) = after_id {
-            req = req.query("after_id", after_id);
-        }
-        get_models(req)
+    answer(req.send_json(&call.body)).map_err(|kind| match kind {
+        Some(kind) => format!("the provider could not be reached ({kind})"),
+        None => "the provider's answer could not be read".into(),
     })
 }
 
-fn thinking_effort(request: &Value) -> Option<&str> {
-    request["effort"].as_str().filter(|e| ["low", "medium", "high"].contains(e))
-}
-
-/// Claude 4.6 and later choose how much to think from an effort level, and
-/// from 4.7 on they refuse a token budget. Claude 4.5 and older, and other
-/// models behind an Anthropic-style endpoint, take the budget.
-fn adaptive_thinking(model: &str) -> bool {
-    let Some((_, name)) = model.split_once("claude-") else { return false };
-    // the version is the short numbers: claude-opus-4-20250514 is 4, claude-3-5-haiku-20241022 is 3.5
-    let mut version = name.split(['-', '.', '@']).filter(|p| p.len() <= 2).filter_map(|p| p.parse::<u32>().ok());
-    let Some(major) = version.next() else { return true };
-    (major, version.next().unwrap_or(0)) >= (4, 6)
-}
-
-/// Basewright's conversation as Anthropic Messages. An assistant turn goes back
-/// exactly as the API sent it (its thinking blocks included), which the
-/// newest models require.
-pub(crate) fn anthropic_body(request: &Value) -> Value {
-    let mut messages: Vec<Value> = vec![];
-    for m in request["messages"].as_array().into_iter().flatten() {
-        match m["role"].as_str() {
-            Some("assistant") => {
-                let content = match m["raw"].as_array().filter(|_| m["raw_kind"] != "openai") {
-                    Some(raw) if !raw.is_empty() => raw.clone(),
-                    _ => {
-                        let mut c = vec![];
-                        if let Some(t) = m["text"].as_str().filter(|t| !t.is_empty()) {
-                            c.push(json!({"type": "text", "text": t}));
-                        }
-                        for call in m["calls"].as_array().into_iter().flatten() {
-                            c.push(json!({"type": "tool_use", "id": call["id"], "name": call["name"], "input": call.get("args").cloned().unwrap_or(json!({}))}));
-                        }
-                        c
-                    }
-                };
-                messages.push(json!({"role": "assistant", "content": content}));
-            }
-            Some("tool") => {
-                let block = json!({"type": "tool_result", "tool_use_id": m["id"], "content": m["text"].as_str().unwrap_or(""), "is_error": m["error"] == true});
-                // every result of one turn goes back in one message
-                match messages.last_mut().filter(|l| l["role"] == "user" && l["content"][0]["type"] == "tool_result") {
-                    Some(last) => last["content"].as_array_mut().unwrap().push(block),
-                    None => messages.push(json!({"role": "user", "content": [block]})),
-                }
-            }
-            _ => messages.push(json!({"role": "user", "content": [{"type": "text", "text": m["text"].as_str().unwrap_or("")}]})),
-        }
+fn get_models(url: &str, headers: &[(&'static str, String)]) -> Result<(u16, String), String> {
+    let mut req = http(MODELS_TIMEOUT).get(url);
+    for (k, v) in headers {
+        req = req.set(k, v);
     }
-    let mut body = json!({
-        "model": request["model"], "max_tokens": request["max_tokens"].as_u64().unwrap_or(16000),
-        "system": request["system"], "messages": messages,
-        // the instructions and the conversation so far are read from the cache on the next step
-        "cache_control": {"type": "ephemeral"},
-    });
-    let budget = match thinking_effort(request) {
-        Some("low") => 2_000,
-        Some("medium") => 8_000,
-        Some("high") => 24_000,
-        _ => 0,
-    };
-    if budget > 0 {
-        let max = body["max_tokens"].as_u64().unwrap_or(16_000).max(budget + 8_000);
-        body["max_tokens"] = json!(max);
-        if adaptive_thinking(request["model"].as_str().unwrap_or("")) {
-            body["thinking"] = json!({"type": "adaptive"});
-            body["output_config"] = json!({"effort": request["effort"]});
-        } else {
-            body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
-        }
-    }
-    let tools: Vec<Value> = request["tools"].as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]})).collect();
-    if !tools.is_empty() {
-        body["tools"] = json!(tools);
-    }
-    body
-}
-
-pub(crate) fn anthropic_reply(v: &Value) -> Result<Value, String> {
-    let content = v["content"].as_array().cloned().unwrap_or_default();
-    match v["stop_reason"].as_str() {
-        Some("refusal") => return Err("the model declined this request".into()),
-        Some("max_tokens") if content.iter().any(|b| b["type"] == "tool_use") => return Err("the model's answer was cut off in the middle of a tool call".into()),
-        _ => {}
-    }
-    let text: Vec<&str> = content.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
-    let calls: Vec<Value> = content.iter().filter(|b| b["type"] == "tool_use").map(|b| json!({"id": b["id"], "name": b["name"], "args": b["input"]})).collect();
-    let u = &v["usage"];
-    let n = |k: &str| u[k].as_i64().unwrap_or(0);
-    Ok(json!({
-        "text": text.join("\n"), "calls": calls, "model": v["model"], "raw": content, "raw_kind": "anthropic",
-        "usage": {"in": n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), "out": n("output_tokens")},
-    }))
-}
-
-fn anthropic_chat(base: &str, key: Option<&str>, request: &Value) -> Result<Value, String> {
-    let key = key.filter(|k| !k.is_empty()).ok_or("this provider has no API key saved")?;
-    let v = post(&format!("{base}/v1/messages"), &[("x-api-key", key.to_string()), ("anthropic-version", ANTHROPIC_VERSION.to_string())], &anthropic_body(request))?;
-    anthropic_reply(&v)
-}
-
-/// Basewright's conversation as OpenAI chat completions, which most other
-/// providers and local model servers also speak.
-pub(crate) fn openai_body(request: &Value) -> Value {
-    let mut messages = vec![json!({"role": "system", "content": request["system"]})];
-    for m in request["messages"].as_array().into_iter().flatten() {
-        match m["role"].as_str() {
-            Some("assistant") => {
-                let mut a = json!({"role": "assistant", "content": m["text"].as_str().filter(|t| !t.is_empty())});
-                let calls: Vec<Value> = m["calls"].as_array().into_iter().flatten().map(|c| json!({"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c.get("args").cloned().unwrap_or(json!({})).to_string()}})).collect();
-                if !calls.is_empty() {
-                    a["tool_calls"] = json!(calls);
-                }
-                messages.push(a);
-            }
-            Some("tool") => messages.push(json!({"role": "tool", "tool_call_id": m["id"], "content": m["text"].as_str().unwrap_or("")})),
-            _ => messages.push(json!({"role": "user", "content": m["text"].as_str().unwrap_or("")})),
-        }
-    }
-    let mut body = json!({"model": request["model"], "messages": messages});
-    if let Some(effort) = thinking_effort(request) {
-        body["reasoning_effort"] = json!(effort);
-    }
-    let tools: Vec<Value> = request["tools"].as_array().into_iter().flatten().map(|t| json!({"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}})).collect();
-    if !tools.is_empty() {
-        body["tools"] = json!(tools);
-    }
-    body
-}
-
-pub(crate) fn openai_reply(v: &Value) -> Result<Value, String> {
-    let choice = v["choices"].get(0).ok_or("the provider's answer had no choices")?;
-    let m = &choice["message"];
-    if let Some(r) = m["refusal"].as_str().filter(|r| !r.is_empty()) {
-        return Err(format!("the model declined this request: {}", clip(r, 200)));
-    }
-    let mut calls = vec![];
-    for c in m["tool_calls"].as_array().into_iter().flatten() {
-        let raw = c["function"]["arguments"].as_str().unwrap_or("{}");
-        let args: Value = serde_json::from_str(if raw.trim().is_empty() { "{}" } else { raw }).map_err(|_| "the model sent a tool call whose arguments were not valid JSON".to_string())?;
-        calls.push(json!({"id": c["id"], "name": c["function"]["name"], "args": args}));
-    }
-    if choice["finish_reason"] == "length" && !calls.is_empty() {
-        return Err("the model's answer was cut off in the middle of a tool call".into());
-    }
-    let n = |k: &str| v["usage"][k].as_i64().unwrap_or(0);
-    Ok(json!({"text": m["content"].as_str().unwrap_or(""), "calls": calls, "model": v["model"], "raw_kind": "openai", "usage": {"in": n("prompt_tokens"), "out": n("completion_tokens")}}))
-}
-
-fn openai_chat(base: &str, key: Option<&str>, request: &Value) -> Result<Value, String> {
-    // a model on this machine or network may need no key
-    let headers: Vec<(&str, String)> = key.filter(|k| !k.is_empty()).map(|k| ("authorization", format!("Bearer {k}"))).into_iter().collect();
-    let v = post(&format!("{base}/chat/completions"), &headers, &openai_body(request))?;
-    openai_reply(&v)
+    answer(req.call()).map_err(|_| "The provider could not be reached.".into())
 }
 
 // ---- the command lines ------------------------------------------------------

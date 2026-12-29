@@ -35,7 +35,7 @@ use std::time::Duration;
 use worker::send::SendWrapper;
 use worker::*;
 
-mod seal;
+pub mod seal;
 
 const DDL: &str = "CREATE TABLE IF NOT EXISTS _connector_private (entity TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (entity, kind));";
 /// Mails read by one alarm: a step short enough for the limits of one Worker run.
@@ -57,16 +57,16 @@ const SEND_MAX: usize = 8 * 1024 * 1024;
 /// How long the queue rests when it could not do what was due.
 const REST_MS: u64 = 30_000;
 
-struct Web;
+pub struct Web;
 
 impl Web {
     async fn send(method: Method, url: &str, headers: &[(&str, &str)], body: Option<String>) -> std::result::Result<Answer, String> {
         // the address may hold a mailbox: it is never part of the words
         let request = Web::request(method, url, headers, body.as_deref()).map_err(|_| "no connection")?;
-        Web::ask(request).await.map(|p| p.answer)
+        Web::ask(request, TIMEOUT).await.map(|p| p.answer)
     }
 
-    fn request(method: Method, url: &str, headers: &[(&str, &str)], body: Option<&str>) -> Result<Request> {
+    pub fn request(method: Method, url: &str, headers: &[(&str, &str)], body: Option<&str>) -> Result<Request> {
         let set = Headers::new();
         for (k, v) in headers {
             set.set(k, v)?;
@@ -76,7 +76,7 @@ impl Web {
         Request::new_with_init(url, &init)
     }
 
-    async fn ask(request: Request) -> std::result::Result<Posted, String> {
+    pub async fn ask(request: Request, timeout: Duration) -> std::result::Result<Posted, String> {
         let stop = AbortController::default();
         let signal = stop.signal();
         let work = std::pin::pin!(async {
@@ -86,7 +86,7 @@ impl Web {
             let authenticate = header("WWW-Authenticate");
             Ok(Posted { answer: Answer { status: answer.status_code(), retry_after, body: read(&mut answer).await }, authenticate })
         });
-        match futures_util::future::select(work, std::pin::pin!(Delay::from(TIMEOUT))).await {
+        match futures_util::future::select(work, std::pin::pin!(Delay::from(timeout))).await {
             futures_util::future::Either::Left((answer, _)) => answer,
             futures_util::future::Either::Right(_) => {
                 stop.abort();
@@ -128,7 +128,7 @@ impl Http for Web {
         let request = Web::request(Method::Post, url, &[("Authorization", &bearer), ("Content-Type", content_type)], Some(body))
             .map_err(|_| NoAnswer::Refused("the request could not be made".into()))?;
         // a Worker is not told whether a broken request had left
-        Web::ask(request).await.map_err(|_| NoAnswer::Unsure)
+        Web::ask(request, TIMEOUT).await.map_err(|_| NoAnswer::Unsure)
     }
     async fn sleep(&self, time: Duration) {
         Delay::from(time).await
@@ -309,7 +309,7 @@ impl Mail {
     /// `file_max`: the largest attachment kept, in bytes; 0 when there is nowhere to keep one.
     pub fn open(db: Rc<Db>, file_max: u64, setting: impl Fn(&str) -> Option<String>) -> std::result::Result<Mail, String> {
         db.execute_batch(DDL).map_err(|e| e.to_string())?;
-        let key = ["BASEWRIGHT_SECRETS_KEY", "BASEWRIGHT_LINK_KEY"].iter().find_map(|name| setting(name)).and_then(|s| Key::new(&s));
+        let key = secrets_key(&setting);
         let local = |name: &str| setting(name).filter(|url| url.starts_with("http://127.0.0.1:"));
         let urls = [("login_url", local("BASEWRIGHT_TEST_LOGIN_URL")), ("graph_url", local("BASEWRIGHT_TEST_GRAPH_URL"))];
         let mut client = Client::new(Web, Private { db, key, urls });
@@ -760,6 +760,11 @@ impl Mail {
         let running = self.running.borrow().as_deref() == Some(ent) || self.runs.borrow().contains_key(ent);
         manage::entity_status(Some(&store.db), contract, ent, connector, Facts { state: store.state(ent), token: store.token(ent), syncs: ours, running, raw, blocked })
     }
+}
+
+/// What this workspace's sign-ins and keys are encrypted with.
+pub fn secrets_key(setting: impl Fn(&str) -> Option<String>) -> Option<Key> {
+    ["BASEWRIGHT_SECRETS_KEY", "BASEWRIGHT_LINK_KEY"].iter().find_map(|name| setting(name)).and_then(|s| Key::new(&s))
 }
 
 /// The entities whose mail is read.

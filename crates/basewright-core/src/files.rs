@@ -67,6 +67,11 @@ pub fn take_fetch_refused() -> bool {
     FETCH_REFUSED.with(|f| f.replace(false))
 }
 
+/// The same, leaving the note for the host.
+pub(crate) fn fetch_refused() -> bool {
+    FETCH_REFUSED.with(|f| f.get())
+}
+
 /// What a file is, when a host could not store its bytes after the core had
 /// already answered (Cloudflare R2, written after the database commit).
 #[derive(Debug, PartialEq, Eq)]

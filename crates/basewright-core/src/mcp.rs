@@ -819,7 +819,10 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
                 if !failed {
                     crate::agents::skill_saved(&app.db, cur, args["name"].as_str().unwrap_or("").trim());
                 }
-                crate::agents::log_call(app, cur, name, &args, !failed, note, None);
+                // refused for the bytes of a file: the call is made again, and noted then
+                if !crate::files::fetch_refused() {
+                    crate::agents::log_call(app, cur, name, &args, !failed, note, None);
+                }
                 return answer;
             }
             if let Some(cur) = &employee {
@@ -845,7 +848,9 @@ pub(crate) fn handle_with_write_gate(app: &mut App, actor: &Actor, msg: &Value, 
                 let saved = answer.as_ref().filter(|_| !failed && matches!(name, "create_record" | "update_record" | "batch_records"))
                     .and_then(|a| a["result"]["content"][0]["text"].as_str())
                     .and_then(|text| serde_json::from_str::<Value>(text).ok());
-                crate::agents::log_call(app, cur, name, &args, !failed, note, saved.as_ref());
+                if !crate::files::fetch_refused() {
+                    crate::agents::log_call(app, cur, name, &args, !failed, note, saved.as_ref());
+                }
                 return answer;
             }
             handle_call(app, actor, name, &args, write_gate, &ok)

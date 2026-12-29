@@ -90,9 +90,10 @@ flowchart TB
 | `crates/basewright` | **The native host.** Command line, socket loop (`tiny_http`), dev mode, stdio MCP, and `backends.rs` with the SQLite and PostgreSQL drivers (TLS modes, reconnects, SQL rewriting for PostgreSQL). |
 | `crates/basewright/src/live_stream.rs` | One watcher with a separate database connection, handing events to bounded queues and socket writers outside the request pool. |
 | `…core/src/agents.rs` | Digital employees: model providers, employee accounts, jobs, tasks with a checkpointed conversation, questions to the manager, memory and skills. It decides each step; the host only makes the model call. An employee acts through the MCP tools as its own account, so the contract's rules apply unchanged. See [digital-employees.md](digital-employees.md). |
-| `crates/basewright/src/agent_server.rs` | The native host's side of digital employees: thin clients for the Anthropic Messages API and OpenAI-compatible chat completions, the Claude Code and Codex command-line modes, private key files and the background runner thread. |
+| `…core/src/agents/wire.rs` | What goes over the wire to a model provider and back, for the Anthropic Messages API and OpenAI-compatible chat completions. Each host only sends it. |
+| `crates/basewright/src/agent_server.rs` | The native host's side of digital employees: the HTTP client, the Claude Code and Codex command-line modes, private key files and the background runner thread. |
 | `crates/basewright/src/service.rs` | Service mode: systemd, launchd, Windows SCM. |
-| `crates/basewright-worker` | **The Cloudflare host.** A Worker fetch handler that forwards to one Durable Object per workspace, and a driver for that object's SQLite storage. |
+| `crates/basewright-worker` | **The Cloudflare host.** A Worker fetch handler that forwards to one Durable Object per workspace, and a driver for that object's SQLite storage. `mail.rs` reads and sends mail there. `staff.rs` runs digital employees: it asks the model with `fetch`, keeps the API key encrypted and works through the tasks on the object's alarm. |
 
 ## Design rules
 
