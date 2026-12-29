@@ -245,15 +245,17 @@ fn walk(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query
     let want = q.offset.saturating_add(q.limit.unwrap_or(usize::MAX));
     // PostgreSQL has its own order of times and ids, so there it is asked
     // for them all at once; it runs on a server, not inside these 128 MB.
-    let batch = if db.is_postgres() { usize::MAX } else { batch_size().min(PAGE_READ) };
+    let part = if db.is_postgres() { i64::MAX as usize } else { batch_size().min(PAGE_READ) };
     let mut found: Vec<Found> = vec![];
     let mut names: std::collections::HashMap<String, Value> = Default::default();
     let (mut total, mut missing, mut open, mut checked) = (0, 0, 0, 0);
     let mut last = -1;
     let mut small: Option<Vec<Value>> = None;
     loop {
+        // one more than may be checked says that there are too many
+        let batch = cap.map_or(part, |cap| part.min(cap + 1 - checked));
         let sql = if db.is_postgres() {
-            format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {predicate} ORDER BY {}", db.order_tail())
+            format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {predicate} ORDER BY {} LIMIT {batch}", db.order_tail())
         } else {
             format!("SELECT id, version, created_at, updated_at, data, rowid FROM \"{ent}\" WHERE ({predicate}) AND rowid > {last} ORDER BY rowid LIMIT {batch}")
         };
@@ -301,11 +303,11 @@ fn walk(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query
             open += 1;
             if let Some(made) = made.remove(&id) { found.push(Found { id, key, made }); }
         }
-        if found.len() >= want.saturating_mul(2).saturating_add(batch) {
+        if found.len() >= want.saturating_mul(2).saturating_add(PAGE_READ) {
             found.sort_unstable_by(order);
             found.truncate(want);
         }
-        if read < batch { break; }
+        if read < batch || db.is_postgres() { break; }
     }
     drop(names);
     found.sort_unstable_by(order);
