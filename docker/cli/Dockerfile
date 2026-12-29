@@ -9,6 +9,6 @@ RUN npm ci --ignore-scripts && npm cache clean --force \
  && ln -s /opt/basewright/node_modules/.bin/claude /opt/basewright/node_modules/.bin/codex /usr/local/bin/ \
  && claude --version && codex --version
 WORKDIR /
-# On Linux the server picks the user, so any user must be able to use this home.
-RUN useradd -m -u 10001 agent && chmod 1777 /home/agent
+# On Linux the server picks the user, so any user must be able to open this folder.
+RUN useradd -m -u 10001 agent && chmod 755 /home/agent
 USER agent

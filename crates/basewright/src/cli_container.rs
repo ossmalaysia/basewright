@@ -662,7 +662,7 @@ pub(crate) fn signin_command(docker: &Docker, cli: Cli, name: &str, config: &Pat
     }
     cmd.args(["-t", "--name", name, "-v"])
         .arg(mount(config, cli.home()))
-        .args(["-e", "HOME=/home/agent", "-e", cli.config_env(), IMAGE, cli.program()]);
+        .args(["-e", "HOME=/tmp", "-e", cli.config_env(), IMAGE, cli.program()]);
     match cli {
         Cli::Claude => cmd.arg("setup-token"),
         Cli::Codex => cmd.args(["login", "--device-auth"]),
