@@ -1425,7 +1425,9 @@ const ui={
  el(tag,cls,children=[],attrs={}){const e=$(tag,{className:cls});e.dataset.ui='';for(const[k,v]of Object.entries(attrs))if(v!=null)e.setAttribute(k,String(v));for(const c of [children].flat())if(c!=null)e.append(c.el||c);return e},
  icon(name,size='md'){const e=document.createElementNS('http://www.w3.org/2000/svg','svg');for(const[k,v]of Object.entries({viewBox:'0 0 24 24',width:'1em',height:'1em','aria-hidden':'true',focusable:'false',fill:'currentColor',class:'icon icon-'+size}))e.setAttribute(k,v);const p=document.createElementNS(e.namespaceURI,'path');if(name.startsWith('erp-'))e.classList.add('erp-icon');p.setAttribute('d',ICONS[name]||ICONS.info);e.append(p);return e},
  button({label,labelName,kind='secondary',size='md',icon,href,type='button',title,disabled=false,onClick}={}){label=uiText(label,labelName);title=uiText(title);const b=ui.el(href?'a':'button','btn btn-'+kind+' btn-'+size,[],{title});if(href){b.href=href;if(disabled)b.setAttribute('aria-disabled','true')}else{b.type=type;b.disabled=disabled}if(icon)b.append(ui.icon(icon));b.append(ui.el('span','btn-label',label));if(onClick)b.onclick=e=>{if(b.disabled||b.getAttribute('aria-disabled')==='true')return;e.preventDefault();return onClick(e)};return b},
- async busy(b,work){if(b.getAttribute('aria-busy')==='true')return;const disabled=b.disabled,aria=b.getAttribute('aria-disabled');b.disabled=true;b.setAttribute('aria-disabled','true');b.setAttribute('aria-busy','true');b.classList.add('is-loading');try{return await(typeof work==='function'?work():work)}finally{b.disabled=disabled;aria===null?b.removeAttribute('aria-disabled'):b.setAttribute('aria-disabled',aria);b.removeAttribute('aria-busy');b.classList.remove('is-loading')}},
+ async busy(b,work){if(b.getAttribute('aria-busy')==='true')return;const back=document.activeElement===b?keepFocus(document.body):null;if(back)ui.pressed=b;const disabled=b.disabled,aria=b.getAttribute('aria-disabled');b.disabled=true;b.setAttribute('aria-disabled','true');b.setAttribute('aria-busy','true');b.classList.add('is-loading');try{return await(typeof work==='function'?work():work)}finally{b.disabled=disabled;aria===null?b.removeAttribute('aria-disabled'):b.setAttribute('aria-disabled',aria);b.removeAttribute('aria-busy');b.classList.remove('is-loading');if(ui.pressed===b)ui.pressed=null;
+  // The browser took the focus from the disabled button. Give it back, unless it is somewhere else by now.
+  if(back&&(!document.activeElement||document.activeElement===document.body)){if(b.isConnected)b.focus({preventScroll:true});else back()}}},
  iconButton({icon,label,onClick,count,kind='ghost'}){label=uiText(label);const b=ui.button({label:'',icon,kind,title:label,onClick});b.classList.add('btn-icon');b.setAttribute('aria-label',label+(count?', '+count+' unread':''));if(count)b.append(ui.counter(count));return b},
  link({href,label,external=false,quiet=false,onClick}){const a=ui.el('a','link'+(quiet?' link-quiet':'')+(external?' link-external':''),label,{href});if(external){a.target='_blank';a.rel='noopener';a.append(ui.icon('external','sm'))}if(onClick)a.onclick=onClick;return a},
  chip({label,tone='neutral',dot=false,title,icon}){const c=ui.el('span','chip chip-'+tone,[],{title});if(icon)c.append(ui.icon(icon,'sm'));if(dot)c.append(ui.el('span','chip-dot',[],{'aria-hidden':true}));c.append(label);return c},
@@ -1527,7 +1529,7 @@ const ui={
  banner({tone='info',title,text='',action,icon,id,onClose}={}){return ui.el('div','banner banner-'+tone,[ui.icon(icon||(tone==='danger'||tone==='warning'?'alert':'info')),ui.el('div','banner-content',[title?ui.el('div','banner-title',title):null,ui.el('p','banner-text',text)]),onClose?ui.el('div','banner-actions',[action,ui.iconButton({icon:'close',label:'Dismiss banner',onClick:onClose})]):action],{id,role:tone==='danger'?'alert':'status'})},
  dialog({title,body=[],actions=[],size='md',dismissible=true,layer='dialog',id,preview=false,beforeClose,initialFocus,form}={}){
   const headingId='ui-dialog-'+(++uiId),heading=ui.el('h3','dialog-title',title,{id:headingId}),pane=form||ui.el('div','');pane.className='dialog '+(size==='email-account'?'dialog-email-account':'dialog-'+size);pane.dataset.ui='';pane.setAttribute('role','dialog');pane.setAttribute('aria-modal','true');pane.setAttribute('aria-labelledby',headingId);pane.tabIndex=-1;
-  const el=ui.el('div','dialog-backdrop',pane,{'data-layer':layer,id}),opener=document.activeElement;let resolve,closed=false,closing=false;const result=new Promise(r=>resolve=r);
+  const el=ui.el('div','dialog-backdrop',pane,{'data-layer':layer,id}),at=document.activeElement,opener=at&&at!==document.body?at:ui.pressed;let resolve,closed=false,closing=false;const result=new Promise(r=>resolve=r);
   const close=v=>{if(closed)return;closed=true;el.remove();const i=overlays.indexOf(handle);if(i>=0)overlays.splice(i,1);syncOverlays();if(opener?.isConnected&&!opener.closest('[inert]'))opener.focus();resolve(v)};
   const dismiss=async()=>{if(!dismissible||closing)return;closing=true;try{if(!beforeClose||await beforeClose())close(null)}finally{closing=false}};
   const content=ui.el('div','dialog-body',body,{id:headingId+'-body'});pane.setAttribute('aria-describedby',content.id);
@@ -3009,6 +3011,11 @@ async function render(failed){const aud=cur==='Audit',e=meta.entities[cur],phone
   catch(e){errors.replaceChildren(loadFailed(e,()=>re(more)))}
   if(!p.active()||!content.isConnected)return false;
   body();return true};
+ const sorted=c=>{
+  const back=keepFocus(content);
+  sort=sort&&sort.c===c?{c,d:-sort.d}:{c,d:1};off=0;
+  re().then(back);
+ };
  const fi=ui.input({type:'search',placeholder:uiText('Search {name}…',aud?uiText('Audit log').toLowerCase():etitle(cur).toLowerCase()),value:filt});
  fi.oninput=()=>{filt=fi.value;listSequence.invalidate();clearTimeout(ftimer);ftimer=setTimeout(()=>{off=0;re()},parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-debounce')))};
  const choices=aud?[]:await filterChoices(),controls=[],n=Object.keys(filters).length;
@@ -3031,10 +3038,10 @@ async function render(failed){const aud=cur==='Audit',e=meta.entities[cur],phone
  function body(){const r=rows;content.replaceChildren();recordCount.textContent=String(total);
   if(typeof embedded!=='undefined'&&embedded&&!aud)chat.list(p,r,cols());
   if(custom&&layout.mode!=='table')content.append(layoutBody(cur,r,layout,empty));
-  else if(directory)directory.render(r,empty,c=>{sort=sort&&sort.c===c?{c,d:-sort.d}:{c,d:1};off=0;re()});
+  else if(directory)directory.render(r,empty,sorted);
   else if(sp&&!custom){const list=ui.el('ul','list card-flush');for(const x of r){const c=cardOf(sp,x),href='#/'+cur+'/'+encodeURIComponent(x.id)+(modernDesign()?'?preview=1':'');list.append(ui.el('li','',ui.listItem({title:c.t,subtitle:c.s,meta:c.m,amount:c.a,chip:c.b?{label:humanEnum(c.b),tone:ui.toneFor(cur,sp.badge,x[sp.badge]),dot:e.lifecycle?.field===sp.badge}:null,href}),{'data-focus-item':href}))}content.append(r.length?list:empty())}
   else{const columns=cols().map(c=>{const f=!aud&&fdef(cur,c);return{key:c,title:colName(c),num:f&&['number','money'].includes(f.type),sortable:!aud&&(!f||f.type!=='file')}});
-   content.append(ui.table({columns,rows:r,cell:(x,c)=>cell(c.key,x[c.key]),onRowHref:aud?null:x=>'#/'+cur+'/'+encodeURIComponent(x.id),sort,onSort:c=>{sort=sort&&sort.c===c?{c,d:-sort.d}:{c,d:1};off=0;re()},empty:empty(),cardsOnPhone:aud,tall:true}).el)}
+   content.append(ui.table({columns,rows:r,cell:(x,c)=>cell(c.key,x[c.key]),onRowHref:aud?null:x=>'#/'+cur+'/'+encodeURIComponent(x.id),sort,onSort:sorted,empty:empty(),cardsOnPhone:aud,tall:true}).el)}
   paging.replaceChildren(phone?ui.loadMore({shown:r.length,total,onMore:async()=>{const shown=rows.length;await re(true);return content.querySelectorAll('.list-item')[shown]}}):ui.pager({offset:off,count:r.length,total,onPrev:()=>{off=Math.max(0,off-ps());return re()},onNext:()=>{off+=ps();return re()}}));paging.hidden=!r.length}
  if(failed)errors.append(loadFailed(failed,()=>re()));
  body();livePageReady(p,async()=>{
@@ -8997,6 +9004,18 @@ function liveInteraction(){
   (sel&&!sel.isCollapsed&&(main.contains(sel.anchorNode)||main.contains(sel.focusNode)));
 }
 function keepView(host,paint){
+ const back=keepFocus(host);
+ const scroll=[window.scrollX,window.scrollY];
+ const mainScroll=[main.scrollLeft,main.scrollTop];
+ const wraps=[...host.querySelectorAll('.table-wrap')].map(w=>[w.scrollLeft,w.scrollTop]);
+ paint();
+ back();
+ host.querySelectorAll('.table-wrap').forEach((w,i)=>{if(wraps[i])[w.scrollLeft,w.scrollTop]=wraps[i]});
+ [main.scrollLeft,main.scrollTop]=mainScroll;
+ if(window.scrollX!==scroll[0]||window.scrollY!==scroll[1])window.scrollTo(...scroll);
+}
+// Remembers what has the focus. The answer gives it back: to the same control, or to the one drawn in its place.
+function keepFocus(host){
  const focus=document.activeElement,controls='a[href],button,input,select,[tabindex]';
  const item=e=>e.closest('[data-focus-item]')?.dataset.focusItem;
  const key=e=>JSON.stringify([item(e),e.tagName,e.getAttribute('href'),e.getAttribute('aria-label')||e.getAttribute('title')||e.textContent]);
@@ -9005,19 +9024,14 @@ function keepView(host,paint){
  const sameControl=e=>key(e)===name,sameLink=e=>e.tagName==='A'&&item(e)===itemId&&e.getAttribute('href')===href;
  const before=within?[...host.querySelectorAll(controls)]:[];
  const unique=before.filter(sameControl).length===1,link=unique&&href&&before.filter(sameLink).length===1;
- const scroll=[window.scrollX,window.scrollY];
- const mainScroll=[main.scrollLeft,main.scrollTop];
- const wraps=[...host.querySelectorAll('.table-wrap')].map(w=>[w.scrollLeft,w.scrollTop]);
- paint();
- if(unique&&!focus.isConnected){
+ return()=>{
+  const now=document.activeElement;
+  if(focus?.isConnected||!unique||(now&&now!==document.body))return;
   const choices=[...host.querySelectorAll(controls)];
   let matches=choices.filter(sameControl);
   if(!matches.length&&link)matches=choices.filter(sameLink);
   if(matches.length===1)matches[0].focus({preventScroll:true});
- }
- host.querySelectorAll('.table-wrap').forEach((w,i)=>{if(wraps[i])[w.scrollLeft,w.scrollTop]=wraps[i]});
- [main.scrollLeft,main.scrollTop]=mainScroll;
- if(window.scrollX!==scroll[0]||window.scrollY!==scroll[1])window.scrollTo(...scroll);
+ };
 }
 function livePageReady(p,refresh,blocked){
  if(!p.active())return;p.refresh=refresh;p.blocked=blocked;p.work.wake();
