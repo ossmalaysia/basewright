@@ -191,4 +191,4 @@ pointing at its `basewright.db`.
 
 - Intended for a small team. Several threads answer requests (one per processor, up to 8; set `BASEWRIGHT_WORKERS` to change it), so a slow list does not hold up the rest. Changes are saved one at a time.
 - SQLite on local disk. Keep the data folder off network drives.
-- Scheduled backups need a running native server; there is no high availability.
+- Scheduled backups need the server to be running (on Cloudflare, [a backup bucket](deploy-cloudflare-worker.md#backups)); there is no high availability.
