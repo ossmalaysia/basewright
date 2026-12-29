@@ -2175,7 +2175,7 @@ function formatToken(sec,i){
  const ch=sec[i];
  if(ch==='\\')return [{lit:sec[i+1]||''},i+2];
  if(ch==='_')return [{lit:' '},i+2];
- if(ch==='*')return [null,i+2];
+ if(ch==='*')return [sec[i+1]===' '?{lit:' '}:null,i+2];
  if(ch!=='"'&&ch!=='[')return [{code:ch},i+1];
  const end=sec.indexOf(ch==='"'?'"':']',i+1),stop=end<0?sec.length:end,inner=sec.slice(i+1,stop);
  if(ch==='"')return [{lit:inner},stop+1];
@@ -2211,30 +2211,50 @@ function sheetDate(v,pattern,date1904){
  const d=new Date(Math.round(((date1904?v+1462:v)-25569)*864e5));
  return Number.isNaN(d.getTime())?String(v):d.toLocaleString(locale,dateOptions(p));
 }
-// The digits of a pattern such as "#,##0.00" or "0.0E+00": decimals, grouping, scaling, exponent.
-function numberPattern(pattern){
- const [int,frac='']=pattern.split(/[eE]/)[0].split('.');
- let trail=0;
- while(int.endsWith(','.repeat(trail+1)))trail++;
- const count=(s,set)=>[...s].filter(c=>set.includes(c)).length;
- return {dec:count(frac,'#0?'),min:count(frac,'0'),group:int.slice(0,int.length-trail).includes(','),scale:1000**trail,exp:/[eE]/.test(pattern)};
-}
 const isPlaceholder=c=>c!==undefined&&'#0?'.includes(c);
-// The end of the digit run that starts at `i`, with any exponent ("0.00E+00").
-function patternEnd(codes,i){
- while(codes[i]!==undefined&&'#0?,.'.includes(codes[i]))i++;
- if((codes[i]==='E'||codes[i]==='e')&&(codes[i+1]==='+'||codes[i+1]==='-')){i+=2;while(isPlaceholder(codes[i]))i++}
- return i;
+// Where a pattern's digits go: the places before and after the decimal point, the end of the
+// number, grouping, scaling ("0.0,," is millions), exponent ("0.00E+00") and fractions ("# ?/?").
+function numberPattern(codes){
+ const at=codes.flatMap((c,i)=>isPlaceholder(c)?[i]:[]),point=codes.findIndex((c,i)=>c==='.'&&(isPlaceholder(codes[i-1])||isPlaceholder(codes[i+1])));
+ const e=codes.findIndex((c,i)=>/^e$/i.test(c||'')&&/^[+-]$/.test(codes[i+1]||'')),before=i=>e<0||i<e;
+ const int=at.filter(i=>before(i)&&(point<0||i<point)),frac=at.filter(i=>before(i)&&point>=0&&i>point);
+ const last=Math.max(point,int.at(-1)??-1,frac.at(-1)??-1);
+ let end=last+1,scale=1;
+ // commas right after the digits, or right before the point, each divide by a thousand
+ while(codes[end]===','){end++;scale*=1000}
+ for(let i=point-1;codes[i]===',';i--)scale*=1000;
+ if(e>=0)end=Math.max(end,at.at(-1)+1);
+ return {int,frac,point,end,scale,exp:e>=0,start:Math.min(...at,point<0?Infinity:point),zeros:int.filter(i=>codes[i]==='0').length,min:frac.filter(i=>codes[i]==='0').length,
+  group:int.length>0&&codes.slice(int[0],int.at(-1)).includes(','),fraction:codes.includes('/')};
 }
-// A number with a numeric format: the literal text around the first run of digit placeholders.
+// The whole part spread from the right over places with text between them, as in "000000-00-0000".
+function spreadDigits(digits,tokens,int){
+ let left=digits,out='';
+ for(let i=int.at(-1);i>=int[0];i--){
+  if(!int.includes(i)){if(tokens[i].code!==',')out=(tokens[i].lit??tokens[i].code)+out;continue}
+  const take=i===int[0]?left:left.slice(-1);
+  left=left.slice(0,left.length-take.length);
+  out=(take||(tokens[i].code==='0'?'0':''))+out;
+ }
+ return out;
+}
+// A number with a numeric format: its digits in the pattern's places, with the text around them.
 function sheetFixed(v,tokens,signed){
  const codes=tokens.map(t=>t.code),text=list=>list.map(t=>t.lit??t.code).join('');
- const start=codes.findIndex((c,i)=>isPlaceholder(c)||c==='.'&&isPlaceholder(codes[i+1]));
- if(start<0)return text(tokens);
- const end=patternEnd(codes,start),f=numberPattern(codes.slice(start,end).join(''));
- const x=Math.abs(v)*(codes.includes('%')?100:1)/f.scale;
- const num=f.exp?x.toExponential(f.dec).toUpperCase():x.toLocaleString(locale,{minimumFractionDigits:f.min,maximumFractionDigits:f.dec,useGrouping:f.group});
- return (v<0&&!signed?'-':'')+text(tokens.slice(0,start))+num+text(tokens.slice(end));
+ if(!codes.some(isPlaceholder))return text(tokens);
+ const f=numberPattern(codes),sign=v<0&&!signed?'-':'';
+ // a fraction shows as a plain decimal
+ if(f.fraction)return sign+String(Number(Math.abs(v).toPrecision(11)));
+ const x=Number((Math.abs(v)*(codes.includes('%')?100:1)/f.scale).toPrecision(15));
+ const around=num=>sign+text(tokens.slice(0,f.start))+num+text(tokens.slice(f.end));
+ if(f.exp)return around(x.toExponential(f.frac.length).toUpperCase());
+ const split=f.int.length>0&&tokens.slice(f.int[0],f.int.at(-1)).some(t=>!isPlaceholder(t.code)&&t.code!==',');
+ const parts=new Intl.NumberFormat(locale,{minimumIntegerDigits:Math.min(21,Math.max(1,f.zeros)),minimumFractionDigits:f.min,maximumFractionDigits:f.frac.length,useGrouping:f.group&&!split}).formatToParts(x);
+ const pick=types=>parts.filter(p=>types.includes(p.type)).map(p=>p.value).join('');
+ let whole=pick(['integer','group']);
+ // "#" and "?" show no zero of their own
+ if(!f.zeros&&whole==='0')whole='';
+ return around((split?spreadDigits(whole,tokens,f.int):whole)+pick(['decimal','fraction']));
 }
 // A number as its format shows it. Dates follow the reader's locale rather than the file's pattern.
 function sheetNumber(v,code,date1904){
@@ -2245,7 +2265,8 @@ function sheetNumber(v,code,date1904){
  const tokens=formatTokens(sec),pattern=tokens.map(t=>t.code||'').join('').trim();
  if(pattern===''||pattern.toLowerCase()==='general'){
   const lits=tokens.map(t=>t.lit||'').join('');
-  return lits&&pattern===''?lits:String(Number(v.toPrecision(11)));
+  // an empty section, as in "0;-0;;@", hides the value
+  return pattern===''&&(lits||secs.length>1)?lits:String(Number(v.toPrecision(11)));
  }
  if(pattern==='@')return String(v);
  if(/[dmyhs]/i.test(pattern.replaceAll(/e[+-]/gi,'')))return sheetDate(v,pattern,date1904);
@@ -2856,8 +2877,10 @@ function layoutBody(ent,items,layout,empty){
  }
  const key=board?layout.group:layout.date,groups=new Map();
  const order=board?fdef(ent,key)?.values||[]:[];
+ // a date with a time is stored in UTC and shown in the reader's own time, so it belongs to that day
+ const day=v=>(fdef(ent,key)?.type==='datetime'?localDT(v):String(v)).slice(0,10);
  for(const x of items){
-  const v=x[key]==null?'':board?x[key]:String(x[key]).slice(0,10);
+  const v=x[key]==null?'':board?x[key]:day(x[key]);
   if(!groups.has(v))groups.set(v,[]);
   groups.get(v).push(x);
  }
