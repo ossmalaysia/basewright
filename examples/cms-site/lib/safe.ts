@@ -8,7 +8,7 @@ export function jsonLd(data: unknown): string {
 /** The path when it stays on this site, else null. Asks the URL parser, so it reads an address the way a browser does. */
 export function sitePath(path: string): string | null {
   if (!path.startsWith("/")) return null;
-  const base = "http://site.invalid";
+  const base = "https://site.invalid";
   const url = URL.canParse(path, base) ? new URL(path, base) : null;
   return url?.origin === base && !url.pathname.startsWith("//") ? path : null;
 }
