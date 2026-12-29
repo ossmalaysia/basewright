@@ -6779,9 +6779,46 @@ function pageAction(er,name){
   }
  };
 }
+// A person's own ChatGPT plan, for the chats and tasks they start with a digital employee.
+// OpenAI ends the sign-in at an address on this computer, which the person pastes here.
+function chatgptCard(){
+ const body=ui.el('div','field-stack'),path='/agents/chatgpt',err=ui.el('div','');
+ const hint=text=>ui.el('p','field-hint',uiText(text));
+ const act=(b,work)=>ui.busy(b,async()=>{err.replaceChildren();try{await work()}catch(e){ui.formError(err).set(e.message)}});
+ const signIn=(label,kind)=>{const b=ui.button({label:uiText(label),kind,onClick:()=>{
+  const win=window.open('about:blank','_blank');
+  act(b,async()=>{try{const r=await api('POST',path+'/start',{});if(win){win.opener=null;win.location=r.url}paste(r.url)}catch(e){win?.close();throw e}})}});return b};
+ const paste=url=>{
+  const at=ui.field({label:uiText('Address of the last page'),control:ui.input({placeholder:'http://127.0.0.1:1455/auth/callback?…',autocomplete:'off'})});
+  const done=ui.button({label:uiText('Finish'),kind:'primary',onClick:()=>act(done,async()=>{
+   let s=await api('POST',path+'/finish',{address:at.control.value});
+   if(!s.model){const m=(await api('GET',path+'/models').catch(()=>null))?.models?.[0];if(m)s=await api('PUT',path,{model:m.id})}
+   paint(s)})});
+  body.replaceChildren(ui.el('p','',uiText('Sign in on the page that opened. It then goes to a page that does not load. That is expected. Copy the address of that page and paste it here.')),
+   ui.link({href:url,label:uiText('Open the sign-in page again')}),at.el,ui.el('div','form-row',[done,ui.button({label:'Cancel',onClick:load})]),err)};
+ const paint=s=>{
+  if(!s.signed_in){body.replaceChildren(ui.el('p','',uiText(s.ended?'Your ChatGPT sign-in has ended.':'Use your own ChatGPT plan when you chat with a digital employee, instead of the app’s API key.')),
+   ui.el('div','form-row',[signIn('Sign in with ChatGPT','primary'),s.ended?out():null].filter(Boolean)),err);return}
+  const save=b=>api('PUT',path,b).then(paint).catch(async e=>{await load();ui.formError(err).set(e.message)});
+  const on=ui.checkbox({label:uiText('Use my plan when I chat with a digital employee'),checked:s.on});
+  const tasks=ui.checkbox({label:uiText('Also for tasks I hand over. They run in the background and count towards my plan'),checked:s.tasks,disabled:!s.on});
+  on.control.onchange=()=>save({on:on.control.checked});tasks.control.onchange=()=>save({tasks:tasks.control.checked});
+  const model=ui.field({label:uiText('Model'),control:ui.select({options:s.model?[[s.model,s.model]]:[],value:s.model||'',blank:!s.model,blankLabel:uiText('Choose…')})});
+  model.control.onchange=()=>save({model:model.control.value});
+  api('GET',path+'/models').then(r=>{const list=(r.models||[]).map(m=>[m.id,m.label]);if(!list.length)return;
+   if(s.model&&!list.some(([id])=>id===s.model))list.unshift([s.model,s.model]);
+   model.control.replaceChildren(...(s.model?[]:[new Option(uiText('Choose…'),'')]),...list.map(([id,label])=>new Option(label,id)));model.control.value=s.model||''}).catch(()=>{});
+  body.replaceChildren(ui.el('p','',s.email?uiText('Signed in as {name}.').replace('{name}',()=>s.email):uiText('Signed in.')),on,tasks,model.el,
+   hint('Jobs and other people never use your plan.'),ui.el('div','form-row',[out()]),err)};
+ const out=()=>{const b=ui.button({label:'Sign out',onClick:()=>act(b,async()=>paint(await api('DELETE',path)))});return b};
+ const load=()=>api('GET',path).then(paint).catch(e=>{body.replaceChildren(err);ui.formError(err).set(e.message)});
+ load();
+ return ui.card({title:'ChatGPT',body});
+}
 async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')});const er=ui.el('div','');main.replaceChildren(bar,er);
  main.append(ui.card({title:uiText('Language'),body:languagePicker()}));
  if(can('owner')&&pageWorks('Employees'))main.append(ui.card({title:uiText('AI models'),body:ui.link({href:employeeModelsHref,label:uiText('Manage AI models')})}));
+ if(meta.chatgpt&&me.is_user&&canSeeEmployees())main.append(chatgptCard());
  if(can('owner')&&me.is_user)main.append(appearanceCard());
  if(can('build')&&pageWorks('Backups'))main.append(ui.card({title:uiText('Backups'),body:ui.link({href:'#/Backups',label:uiText('Manage backups')})}));
  if(can('owner')&&pageWorks('Backups'))main.append(exportCard());

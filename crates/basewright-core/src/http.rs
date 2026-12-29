@@ -935,6 +935,9 @@ impl Server {
                                 v["background_jobs"] = json!(false);
                                 v["employees"] = json!(self.agents.is_some());
                             }
+                            if meta && self.agents.as_ref().is_some_and(|a| a.chatgpt().is_some()) {
+                                v["chatgpt"] = json!(true);
+                            }
                             let result = json_out(c, v);
                             if meta {
                                 // Hash the exact representation plus authenticated context: even

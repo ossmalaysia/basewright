@@ -4603,6 +4603,7 @@ fn it_knows_when_the_staff_next_have_work() {
     let run = agents::claim(&r.app.db).unwrap().unwrap();
     assert!(due(&r).unwrap() > now() + 60_000);
     // another task of the same employee waits for it
+    std::thread::sleep(std::time::Duration::from_millis(5)); // so it is the younger one
     task(&mut r, "Later");
     assert!(due(&r).unwrap() > now() + 60_000);
     // the runner stopped and a new one starts
@@ -4674,4 +4675,91 @@ fn a_call_that_needs_a_file_from_elsewhere_is_made_again_once_it_is_here() {
         let log = run_of(&mut r, &run)["log"].clone();
         assert_eq!(log.as_array().unwrap().len(), 2, "each call is logged once: {log}");
     }
+}
+
+// ---- a person's own ChatGPT plan -------------------------------------------
+
+/// Keeps secrets in memory and answers OpenAI's sign-in.
+struct PlanHost {
+    kept: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    answer: std::sync::Mutex<Value>,
+    on: bool,
+}
+impl agents::Host for PlanHost {
+    fn set_secret(&self, name: &str, key: Option<&str>) -> Result<(), String> {
+        let mut kept = self.kept.lock().unwrap();
+        match key { Some(k) => kept.insert(name.into(), k.into()), None => kept.remove(name) };
+        Ok(())
+    }
+    fn has_secret(&self, name: &str) -> bool { self.kept.lock().unwrap().contains_key(name) }
+    fn secret(&self, name: &str) -> Option<String> { self.kept.lock().unwrap().get(name).cloned() }
+    fn check(&self, _: &Value) -> Result<Value, String> { Ok(json!({})) }
+    fn models(&self, _: &Value) -> Result<Value, String> { Ok(json!({"models": []})) }
+    fn commands(&self) -> Value { json!({}) }
+    fn chatgpt(&self) -> Option<Value> { self.on.then(|| json!({"auth": "https://auth.openai.com", "api": "https://api.openai.com/v1"})) }
+    fn post_form(&self, _: &agents::chatgpt::FormCall) -> Result<(u16, String), String> { Ok((200, self.answer.lock().unwrap().to_string())) }
+}
+
+fn plan_sign_in(r: &mut Rig, host: &PlanHost, person: &Actor, change: impl Fn(&mut Value, &mut Value)) -> Result<Value, basewright_core::ApiErr> {
+    let url = ok(r, person, "POST", "agents/chatgpt/start", Value::Null)["url"].as_str().unwrap().to_string();
+    let q: std::collections::HashMap<String, String> = url::Url::parse(&url).unwrap().query_pairs().into_owned().collect();
+    let mut claims = json!({"iss": "https://auth.openai.com", "aud": "oaiapp_1", "nonce": q["nonce"], "exp": basewright_core::unix_millis() / 1000 + 60, "email": "a@example.com"});
+    let mut answer = json!({"access_token": "at", "refresh_token": "rt", "expires_in": 3600, "scope": "openid chatgpt.tokens.use.direct"});
+    change(&mut claims, &mut answer);
+    answer["id_token"] = json!(format!("e30.{}.x", basewright_core::push::b64url(claims.to_string().as_bytes())));
+    *host.answer.lock().unwrap() = answer;
+    call(r, person, "POST", "agents/chatgpt/finish", json!({"address": format!("http://127.0.0.1:1455/auth/callback?code=c&client_id=oaiapp_1&state={}", q["state"])}))
+}
+
+#[test]
+fn a_chatgpt_plan_serves_only_its_own_person() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let off = Arc::new(PlanHost { kept: Default::default(), answer: Default::default(), on: false });
+    agents::set_host(Some(off));
+    assert_eq!(call(&mut r, &alex(), "GET", "agents/chatgpt", Value::Null).unwrap_err().1, "unavailable", "off unless the owner says so");
+    let host = Arc::new(PlanHost { kept: Default::default(), answer: Default::default(), on: true });
+    agents::set_host(Some(host.clone()));
+    // an answer that is not for this sign-in, or without the permission, is worth nothing
+    for change in [
+        (|c: &mut Value, _: &mut Value| c["nonce"] = json!("other")) as fn(&mut Value, &mut Value),
+        |c, _| c["aud"] = json!("oaiapp_2"),
+        |c, _| c["iss"] = json!("https://evil.example"),
+        |c, _| c["exp"] = json!(1),
+        |_, a| a["scope"] = json!("openid"),
+        |_, a| a["refresh_token"] = Value::Null,
+    ] {
+        assert_eq!(plan_sign_in(&mut r, &host, &alex(), change).unwrap_err().1, "sign_in_failed");
+        assert_eq!(ok(&mut r, &alex(), "GET", "agents/chatgpt", Value::Null)["signed_in"], false);
+    }
+    assert_eq!(plan_sign_in(&mut r, &host, &alex(), |_, _| ()).unwrap()["signed_in"], true);
+    ok(&mut r, &alex(), "PUT", "agents/chatgpt", json!({"model": "gpt-p", "tasks": true}));
+    let kind = |r: &mut Rig, actor: &Actor| {
+        let run = ok(r, actor, "POST", "agents/employees/pm/runs", json!({"task": "x"}))["id"].as_str().unwrap().to_string();
+        assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(run.as_str()));
+        let Step::Chat { provider, request } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
+        ok(r, actor, "POST", &format!("agents/runs/{run}/stop"), Value::Null);
+        (provider["kind"].as_str().unwrap().to_string(), request["model"].as_str().unwrap().to_string())
+    };
+    assert_eq!(kind(&mut r, &alex()), ("chatgpt".into(), "gpt-p".into()));
+    // another admin's task, and a job, use the app's key
+    assert_eq!(kind(&mut r, &root()).0, "anthropic");
+    assert_eq!(ok(&mut r, &root(), "GET", "agents/chatgpt", Value::Null)["signed_in"], false);
+    ok(&mut r, &root(), "POST", "agents/employees/pm/jobs", json!({"kind": "watch", "entity": "Ticket", "event": "created", "task": "Sort"}));
+    ok(&mut r, &who("alex", &["clerk"]), "POST", "records/Ticket", json!({"title": "By alex"}));
+    agents::tick(&mut r.app).unwrap();
+    let run = agents::claim(&r.app.db).unwrap().unwrap();
+    let Step::Chat { provider, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!() };
+    assert_eq!(provider["kind"], "anthropic");
+    agents::record_chat(&mut r.app, &run, Ok(says("ok"))).unwrap();
+    // what the plan answers costs the app nothing
+    let run = task(&mut r, "Free");
+    let mut free = says("done");
+    free["plan"] = json!("chatgpt");
+    work(&mut r, &run, vec![free]);
+    assert_eq!(run_of(&mut r, &run)["cost"].as_f64().unwrap_or(0.0), 0.0);
+    // a later account with the same name does not get it
+    r.app.db.execute("UPDATE _users SET created_at = 'later' WHERE name = 'alex'", params![]).unwrap();
+    assert_eq!(ok(&mut r, &alex(), "GET", "agents/chatgpt", Value::Null)["signed_in"], false);
+    assert_eq!(kind(&mut r, &alex()).0, "anthropic");
 }

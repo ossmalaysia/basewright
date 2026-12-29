@@ -68,6 +68,28 @@ For an API provider:
 - Prices (US dollars per million tokens) are used for the monthly budget when the provider
   does not report a cost.
 
+### Your own ChatGPT plan
+
+The person who runs the server can let people use their own ChatGPT plan, with OpenAI's
+[Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source). Set
+`BASEWRIGHT_CHATGPT_SIGNIN=1` and restart. Each admin and each manager of an employee then finds a
+**ChatGPT** card under **Settings**:
+
+1. Choose **Sign in with ChatGPT** and sign in on the page that opens.
+2. OpenAI then sends the browser to an address on your own computer (`http://127.0.0.1:1455/…`). That page
+   does not load, because nothing answers there. Copy its address and paste it in Basewright.
+3. Choose the model.
+
+From then on, chats that you start run on your plan, while the employee's provider stays as it is. The
+employee needs a provider with mode **API**. Tasks you hand over run in the background, so they use your plan
+only after you tick that box too. Jobs, and chats and tasks of other people, never use it. If your plan reaches
+its limit or the sign-in ends, the chat says so; it does not switch to the app's API key by itself.
+
+- The sign-in is kept like an API key: in the private folder of the server, or encrypted on Cloudflare. It is
+  not in an exported app.
+- OpenAI allows this for a server that its user runs. A paid app or one hosted for others needs
+  [OpenAI's approval](https://openai.com/form/sign-in-with-chatgpt-interest/) first, so leave the setting off there.
+
 For an API provider, **Check** sends one small request and says whether the provider
 answered. For a Claude Code provider, **Check** verifies the CLI version and sends one
 small prompt in a private temporary folder with tools and MCP servers disabled. This
@@ -396,6 +418,7 @@ Employees themselves are refused. The shared live feed uses `/api/v1/live`.
 | --- | --- |
 | `GET /agents` | Employees you manage, open questions, and for admins providers, the `modes` this server can run, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states`. Each provider includes `supports_effort`. Employee cards include `tasks_this_week`, `month.done`, `month.failed`, `last_training` and `drafts_waiting`. |
 | `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin). For Claude Code, Check probes the CLI's default and returns it in `detail.default_model` when detected. |
+| `GET /agents/chatgpt`, `PUT`, `DELETE`, `POST …/start`, `POST …/finish`, `GET …/models` | The caller's own ChatGPT sign-in, when `/meta` has `chatgpt: true`. `start` returns the `url` to open. `finish` takes the `address` the browser ended at. `PUT` takes `on`, `tasks` and `model`. Signed-in screen only. |
 | `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default, supports_effort}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
 | `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen). `name` is the account ID, `title` is the job title, and `display_name` is an optional personal name of 1–40 characters on one line after trimming. Empty or null clears it. Omission on update keeps the saved name. The nullable `effort` setting takes `off`, `low`, `medium`, or `high`. Empty or null uses the provider default. Employee detail includes `default_model`, `provider_title`, `supports_effort`, `tasks_this_week`, `month.done`, `month.failed`, `last_training`, `last_job_at`, and each job’s `last_ran_at`. For the manager on screen, `drafts` lists visible outgoing mail decisions with the originating run and job title when available. |
 | `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }`. Add `conversation` and `turn` to accept an offer from your own chat. Repeating the same choice returns the existing task. |

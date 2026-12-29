@@ -154,6 +154,8 @@ finished step.
 
 What differs from the program:
 
+- People can use [their own ChatGPT plan](digital-employees.md#your-own-chatgpt-plan) here too, on a Worker in your own account.
+  Set `BASEWRIGHT_CHATGPT_SIGNIN = "1"` under `[vars]`.
 - Claude Code and Codex are not offered, because a Worker cannot start a command.
 - There are no practice runs under **Training**.
 - The employees of one app work one task at a time.

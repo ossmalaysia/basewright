@@ -1,6 +1,7 @@
 //! What a model provider is sent and what it answers, for the two services an
 //! `api` provider can be. A host only carries it: it posts a `Call` and gives
 //! `answered` the status and the text that came back.
+use super::chatgpt::KIND;
 use serde_json::{json, Value};
 
 const ANTHROPIC_VERSION: &str = "2026-10-21";
@@ -36,6 +37,10 @@ pub fn scrub_model(reply: &mut Value, secrets: &[Option<&str>]) {
 pub fn chat(provider: &Value, key: Option<&str>, request: &Value) -> Result<Call, String> {
     let base = provider["base_url"].as_str().unwrap_or("");
     let key = key.filter(|k| !k.is_empty());
+    if provider["kind"] == KIND {
+        let key = key.ok_or(super::chatgpt::AGAIN)?;
+        return Ok(Call { url: format!("{base}/responses"), headers: vec![("authorization", format!("Bearer {key}"))], body: responses_body(request) });
+    }
     if provider["kind"] == "openai" {
         // a model on this machine or network may need no key
         let headers = key.map(|k| ("authorization", format!("Bearer {k}"))).into_iter().collect();
@@ -47,7 +52,9 @@ pub fn chat(provider: &Value, key: Option<&str>, request: &Value) -> Result<Call
 
 /// What came back, as `{text, calls, usage: {in, out}, raw}`, or why there is no answer.
 pub fn answered(provider: &Value, key: Option<&str>, status: u16, text: &str) -> Result<Value, String> {
-    let reply = if (200..300).contains(&status) {
+    let reply = if (200..300).contains(&status) && provider["kind"] == KIND {
+        responses_reply(text)
+    } else if (200..300).contains(&status) {
         serde_json::from_str::<Value>(text).map_err(|_| "the provider's answer was not JSON".to_string())
             .and_then(|v| if provider["kind"] == "openai" { openai_reply(&v) } else { anthropic_reply(&v) })
     } else {
@@ -88,7 +95,7 @@ fn anthropic_headers(key: &str) -> Vec<(&'static str, String)> {
 pub fn models_call(provider: &Value, key: Option<&str>, after: Option<&str>) -> Result<(String, Vec<(&'static str, String)>), String> {
     let base = provider["base_url"].as_str().unwrap_or("");
     let key = key.filter(|k| !k.is_empty());
-    if provider["kind"] == "openai" {
+    if provider["kind"] == "openai" || provider["kind"] == KIND {
         return Ok((format!("{base}/models"), key.map(|k| ("authorization", format!("Bearer {k}"))).into_iter().collect()));
     }
     let key = key.ok_or("This provider has no API key saved.")?;
@@ -105,6 +112,10 @@ pub fn models_answered(provider: &Value, status: u16, text: &str) -> Result<(Vec
         _ => return Err("The provider did not return a model list.".into()),
     }
     let body: Value = serde_json::from_str(text).map_err(|_| INVALID_MODELS)?;
+    if provider["kind"] == KIND {
+        return Ok((body["models"].as_array().ok_or(INVALID_MODELS)?.iter().filter(|m| m["visibility"] == "list")
+            .filter_map(|m| m["slug"].as_str().map(|id| json!({"id": id, "label": m["display_name"].as_str().unwrap_or(id)}))).collect(), None));
+    }
     if provider["kind"] == "openai" {
         return Ok((parse_openai_models(&body)?, None));
     }
@@ -309,3 +320,81 @@ pub fn openai_reply(v: &Value) -> Result<Value, String> {
     Ok(json!({"text": m["content"].as_str().unwrap_or(""), "calls": calls, "model": v["model"], "raw_kind": "openai", "usage": {"in": n("prompt_tokens"), "out": n("completion_tokens")}}))
 }
 
+
+// ---- OpenAI Responses, with a person's own ChatGPT plan ------------------
+
+/// This route takes function tools only inside a namespace.
+const NAMESPACE: &str = "app";
+
+pub fn responses_body(request: &Value) -> Value {
+    let mut input = vec![];
+    let message = |role: &str, kind: &str, text: &Value| json!({"type": "message", "role": role, "content": [{"type": kind, "text": text.as_str().unwrap_or("")}]});
+    for m in request["messages"].as_array().into_iter().flatten() {
+        match m["role"].as_str() {
+            Some("assistant") => {
+                if m["text"].as_str().is_some_and(|t| !t.is_empty()) {
+                    input.push(message("assistant", "output_text", &m["text"]));
+                }
+                for c in m["calls"].as_array().into_iter().flatten() {
+                    input.push(json!({"type": "function_call", "call_id": c["id"], "namespace": NAMESPACE, "name": c["name"], "arguments": c.get("args").cloned().unwrap_or(json!({})).to_string()}));
+                }
+            }
+            Some("tool") => input.push(json!({"type": "function_call_output", "call_id": m["id"], "output": m["text"].as_str().unwrap_or("")})),
+            _ => input.push(message("user", "input_text", &m["text"])),
+        }
+    }
+    let mut body = json!({"model": request["model"], "instructions": request["system"], "input": input, "store": false, "stream": true});
+    if let Some(effort) = thinking_effort(request) {
+        body["reasoning"] = json!({"effort": effort});
+    }
+    let tools: Vec<Value> = request["tools"].as_array().into_iter().flatten().map(|t| json!({"type": "function", "name": t["name"], "description": t["description"], "parameters": t["input_schema"], "strict": false})).collect();
+    if !tools.is_empty() {
+        body["tools"] = json!([{"type": "namespace", "name": NAMESPACE, "description": "The tools of the app you work in.", "tools": tools}]);
+    }
+    body
+}
+
+/// The whole stream of events. Only `response.completed` is an answer.
+pub fn responses_reply(stream: &str) -> Result<Value, String> {
+    let (mut done, mut items) = (None, vec![]);
+    for line in stream.lines() {
+        let Some(event) = line.strip_prefix("data:").and_then(|d| serde_json::from_str::<Value>(d.trim()).ok()) else { continue };
+        match event["type"].as_str() {
+            Some("response.output_item.done") => items.push(event["item"].clone()),
+            Some("response.completed") => done = Some(event["response"].clone()),
+            Some("response.incomplete") => return Err("the model's answer was cut off".into()),
+            Some("response.failed" | "error") => {
+                let e = [&event["response"]["error"], &event["error"], &event].into_iter().find(|e| e["message"].is_string() || e["code"].is_string()).unwrap_or(&Value::Null);
+                return Err(match e["code"].as_str() {
+                    Some("subscription_sharing_usage_limit_exceeded") => "your ChatGPT plan has reached its limit for now. Try again later, or turn the plan off under Settings".into(),
+                    Some("subscription_sharing_usage_unavailable") => "your ChatGPT plan can't be used here at the moment. Try again later, or turn the plan off under Settings".into(),
+                    _ => format!("ChatGPT could not answer: {}", clip(e["message"].as_str().unwrap_or("no reason given"), 200)),
+                });
+            }
+            _ => {}
+        }
+    }
+    let done = done.ok_or("the answer from ChatGPT broke off")?;
+    if let Some(output) = done["output"].as_array().filter(|o| !o.is_empty()) {
+        items = output.clone();
+    }
+    let (mut text, mut calls) = (vec![], vec![]);
+    for item in &items {
+        match item["type"].as_str() {
+            Some("message") => for part in item["content"].as_array().into_iter().flatten() {
+                if let Some(why) = part["refusal"].as_str() {
+                    return Err(format!("the model declined this request: {}", clip(why, 200)));
+                }
+                text.extend(part["text"].as_str());
+            },
+            Some("function_call") => {
+                let raw = item["arguments"].as_str().filter(|a| !a.trim().is_empty()).unwrap_or("{}");
+                let args: Value = serde_json::from_str(raw).map_err(|_| "the model sent a tool call whose arguments were not valid JSON".to_string())?;
+                calls.push(json!({"id": item["call_id"], "name": item["name"], "args": args}));
+            }
+            _ => {}
+        }
+    }
+    let n = |k: &str| done["usage"][k].as_i64().unwrap_or(0);
+    Ok(json!({"text": text.join("\n"), "calls": calls, "model": done["model"], "plan": KIND, "usage": {"in": n("input_tokens"), "out": n("output_tokens"), "cost": 0.0}}))
+}

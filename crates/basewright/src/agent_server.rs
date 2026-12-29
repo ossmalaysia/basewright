@@ -13,6 +13,7 @@
 //! Keys are kept in `<data dir>/agents/providers.json` (a private folder, the
 //! file 0600 and written atomically) and are never returned.
 use crate::{cli_proxy::Proxy, remote_access};
+use basewright_core::agents::chatgpt::{self, Access};
 use basewright_core::agents::{self, wire, Step};
 use basewright_core::App;
 use serde_json::{json, Map, Value};
@@ -84,6 +85,8 @@ struct Inner {
     wake: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     training_wake: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     secrets: Mutex<()>,
+    /// Held while a ChatGPT sign-in is renewed.
+    renewing: Mutex<()>,
     model_defaults: Mutex<()>,
     models: Mutex<HashMap<String, Arc<Mutex<Option<CachedModels>>>>>,
     /// Stand-in addresses for tests of the command-line modes.
@@ -100,7 +103,7 @@ fn clip(s: &str, max: usize) -> String {
 impl Manager {
     pub fn new(contract: &str, db: &str) -> Manager {
         let data = remote_access::Paths::for_server(contract, db).dir;
-        Manager(Arc::new(Inner { dir: data.join("agents"), local_url: Mutex::default(), wake: Mutex::default(), training_wake: Mutex::default(), secrets: Mutex::default(), model_defaults: Mutex::default(), models: Mutex::default(), commands: Mutex::default() }))
+        Manager(Arc::new(Inner { dir: data.join("agents"), local_url: Mutex::default(), wake: Mutex::default(), training_wake: Mutex::default(), secrets: Mutex::default(), renewing: Mutex::default(), model_defaults: Mutex::default(), models: Mutex::default(), commands: Mutex::default() }))
     }
 
     pub fn set_local_url(&self, url: &str) {
@@ -181,6 +184,34 @@ impl Manager {
         self.read_secrets().get(provider).and_then(Value::as_str).map(String::from)
     }
 
+    /// What to show the provider: its saved key, or a token of the person whose ChatGPT plan it is.
+    fn key(&self, provider: &Value) -> Result<Option<String>, String> {
+        let name = provider["name"].as_str().unwrap_or("");
+        if provider["kind"] != chatgpt::KIND {
+            return Ok(self.secret(name));
+        }
+        // one at a time: a refresh token works once
+        let _one = self.0.renewing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let kept = self.secret(name);
+        match chatgpt::access(provider, kept.as_deref()) {
+            Access::Ready(token) => Ok(Some(token)),
+            Access::Ended => Err(chatgpt::AGAIN.into()),
+            Access::Renew(call) => {
+                let (status, text) = agents::Host::post_form(self, &call)?;
+                // the person may have signed out or changed something meanwhile
+                let now = self.secret(name);
+                if !chatgpt::same_sign_in(kept.as_deref(), now.as_deref()) {
+                    return Err(chatgpt::AGAIN.into());
+                }
+                let (keep, token) = chatgpt::renewed(now.as_deref(), status, &text);
+                if let Some(keep) = keep {
+                    agents::Host::set_secret(self, name, Some(&keep))?;
+                }
+                token.map(Some)
+            }
+        }
+    }
+
     fn model_defaults_path(&self) -> PathBuf {
         self.0.dir.join("model-defaults.json")
     }
@@ -213,12 +244,12 @@ impl Manager {
     /// Ask the model once. `request`: `{system, messages, tools, model, max_tokens}`
     /// in Basewright's own shape; the answer is `{text, calls, usage: {in, out}, raw}`.
     pub fn chat(&self, provider: &Value, request: &Value) -> Result<Value, String> {
-        let key = self.secret(provider["name"].as_str().unwrap_or(""));
+        let key = self.key(provider)?;
         let (status, text) = post(&wire::chat(provider, key.as_deref(), request)?)?;
         wire::answered(provider, key.as_deref(), status, &text)
     }
 
-    fn list_models(&self, provider: &Value, name: &str) -> Result<Value, String> {
+    fn list_models(&self, provider: &Value) -> Result<Value, String> {
         let known: &[&str] = match provider["mode"].as_str() {
             Some("claude_code") => &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
             Some("codex") => &["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
@@ -231,7 +262,7 @@ impl Manager {
         if provider["mode"] != "api" {
             return Ok(json!({"models": [], "source": "none"}));
         }
-        let key = self.secret(name);
+        let key = self.key(provider)?;
         let models = wire::models(provider, key.as_deref(), get_models).map_err(|e| wire::scrub(key.as_deref(), &e))?;
         Ok(wire::models_shown(models, key.as_deref()))
     }
@@ -413,6 +444,23 @@ impl agents::Host for Manager {
         remote_access::write_private(&self.secrets_path(), &Value::Object(all).to_string()).map_err(|_| "cannot save the provider's key on this server".to_string())
     }
 
+    fn chatgpt(&self) -> Option<Value> {
+        let set = |name: &str| basewright_core::env::get(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        (set("BASEWRIGHT_CHATGPT_SIGNIN")? == "1").then(|| json!({
+            "auth": set("BASEWRIGHT_TEST_CHATGPT_AUTH_URL").unwrap_or_else(|| chatgpt::AUTH.into()),
+            "api": set("BASEWRIGHT_TEST_CHATGPT_API_URL").unwrap_or_else(|| chatgpt::API.into()),
+        }))
+    }
+
+    fn secret(&self, name: &str) -> Option<String> {
+        Manager::secret(self, name)
+    }
+
+    fn post_form(&self, call: &chatgpt::FormCall) -> Result<(u16, String), String> {
+        answer(http(MODELS_TIMEOUT).post(&call.url).set("content-type", "application/x-www-form-urlencoded").send_string(&call.form))
+            .map_err(|_| "ChatGPT could not be reached. Try again".into())
+    }
+
     fn has_secret(&self, provider: &str) -> bool {
         self.secret(provider).is_some_and(|k| !k.is_empty())
     }
@@ -491,7 +539,7 @@ impl agents::Host for Manager {
         if let Some(cached) = entry.as_ref().filter(|c| c.until > Instant::now() && c.provider == *provider) {
             return Ok(cached.result.clone());
         }
-        let mut result = self.list_models(provider, name)
+        let mut result = self.list_models(provider)
             .unwrap_or_else(|error| json!({"models": [], "source": "none", "error": error}));
         result["default"] = json!(agents::effective_default_model(provider, Some(self)));
         *entry = Some(CachedModels { provider: provider.clone(), until: Instant::now() + MODELS_TTL, result: result.clone() });

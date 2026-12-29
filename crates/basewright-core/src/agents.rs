@@ -28,6 +28,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+pub mod chatgpt;
 pub(crate) mod email;
 pub mod training;
 pub mod wire;
@@ -242,6 +243,12 @@ pub trait Host: Send + Sync {
     fn commands(&self) -> Value;
     /// There is work: do not wait for the next tick.
     fn kick(&self) {}
+    /// Where OpenAI is (`{auth, api}`), if the owner lets people use their own ChatGPT plan here.
+    fn chatgpt(&self) -> Option<Value> { None }
+    /// What `set_secret` kept. Only for a person's own ChatGPT sign-in.
+    fn secret(&self, _name: &str) -> Option<String> { None }
+    /// Post a form; the answer's status and text.
+    fn post_form(&self, _call: &chatgpt::FormCall) -> Result<(u16, String), String> { Err("This server cannot reach the service".into()) }
     fn training_available(&self) -> bool { false }
     fn kick_training(&self) {}
 }
@@ -2525,7 +2532,13 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         finish(&app.db, &run, "failed", None, Some("The model provider is turned off or no longer exists"))?;
         return Ok(Step::Idle);
     };
-    if p["supports_effort"] != true && run.effort.take().is_some() {
+    // the person who started it may use their own ChatGPT plan instead of the app's key
+    let own = if p["mode"] == "api" && !training::practice_active() { chatgpt::provider_for(&app.db, &run) } else { None };
+    if own.is_some() && own.as_ref().is_some_and(|o| !o["model"].is_string()) {
+        finish(&app.db, &run, "failed", None, Some("Choose a model for your ChatGPT plan under Settings first"))?;
+        return Ok(Step::Idle);
+    }
+    if p["supports_effort"] != true && own.is_none() && run.effort.take().is_some() {
         app.db.execute("UPDATE _agent_runs SET effort = NULL WHERE id = ?1", params![run.id]).map_err(dberr)?;
     }
     let limit = if training::practice_active() { None } else { over_limit(&app.db, &agent)? };
@@ -2533,7 +2546,8 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         finish(&app.db, &run, "stopped", None, Some(&why))?;
         return Ok(Step::Idle);
     }
-    let model = if training::practice_active() { run.model.as_str() } else { run.requested_model.as_deref().unwrap_or(&run.model) };
+    let own_model = own.as_ref().and_then(|o| o["model"].as_str()).map(String::from);
+    let model = if let Some(m) = &own_model { m.as_str() } else if training::practice_active() { run.model.as_str() } else { run.requested_model.as_deref().unwrap_or(&run.model) };
     app.db.execute("UPDATE _agent_runs SET lease = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64 + LEASE_MS]).map_err(dberr)?;
     if p["mode"] != "api" {
         let mut system = system_prompt(app, &agent)?;
@@ -2619,7 +2633,7 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         if let Some(fields) = m.as_object_mut() { fields.remove("at"); }
         m
     }).collect();
-    Ok(Step::Chat { provider: p, request: json!({"system": system, "messages": messages, "tools": tools, "model": model, "effort": run.effort, "max_tokens": 16000}) })
+    Ok(Step::Chat { provider: own.unwrap_or(p), request: json!({"system": system, "messages": messages, "tools": tools, "model": model, "effort": run.effort, "max_tokens": 16000}) })
 }
 
 fn save_transcript(db: &Connection, run: &Run, active: Option<i64>) -> Result<(), ApiErr> {
@@ -2700,7 +2714,7 @@ pub fn record_turn(app: &mut App, run_id: &str, reply: Result<Value, String>, ma
             return Ok(Turn::Over);
         }
     };
-    let p = provider(&app.db, &run.provider)?.unwrap_or(Value::Null);
+    let p = if reply["plan"] == chatgpt::KIND { chatgpt::answered_by() } else { provider(&app.db, &run.provider)?.unwrap_or(Value::Null) };
     add_usage(&app.db, &mut run, &p, &reply)?;
     let raw_text = reply["text"].as_str().unwrap_or("");
     let calls = reply["calls"].as_array().cloned().unwrap_or_default();
@@ -3016,6 +3030,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
     match (method, path) {
         ("GET", []) => ok(overview(app, actor, query)?),
         ("GET" | "PUT", ["training-judge"]) => ok(training::settings(&app.db, actor, method, &Value::Object(b()?))?),
+        (_, ["chatgpt", rest @ ..]) => ok(chatgpt::route(app, actor, method, rest, &b()?)?),
         ("PUT", ["providers", name]) => ok(put_provider(app, actor, name, &b()?)?),
         ("DELETE", ["providers", name]) => ok(delete_provider(app, actor, name)?),
         ("POST", ["providers", name, "check"]) => ok(check_provider(app, actor, name)?),

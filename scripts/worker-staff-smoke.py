@@ -5,7 +5,7 @@ Nothing leaves this machine.
 Usage, from crates/basewright-worker after `worker-build --release`:
   python3 ../../scripts/worker-staff-smoke.py <wrangler> [PORT]
 It starts and stops wrangler itself: one test ends the server in the middle of a task."""
-import base64, json, os, pathlib, re, signal, sqlite3, subprocess, sys, tempfile, time, urllib.parse
+import base64, hashlib, json, os, pathlib, re, signal, sqlite3, subprocess, sys, tempfile, time, urllib.parse
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
@@ -34,6 +34,9 @@ class Model:
     held = Event()   # a request is being held
     go = Event()     # lets it go
 
+class Plan:
+    n, refresh, nonce, lasts, forms = 0, None, None, 3600, []
+
 def reply(openai, what):
     usage = {"prompt_tokens": 100, "completion_tokens": 10} if openai else {"input_tokens": 100, "output_tokens": 10}
     text, call = (what[1], None) if what[0] == "say" else (None, what)
@@ -54,10 +57,32 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+    def token(self):
+        form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode()))
+        Plan.forms.append(form)
+        if form["grant_type"] == "refresh_token" and form["refresh_token"] != Plan.refresh:
+            return self.out(400, {"error": "invalid_grant"})
+        Plan.n += 1; Plan.refresh = f"plan-refresh-{Plan.n}"
+        claims = {"iss": "https://auth.openai.com", "aud": form["client_id"], "nonce": Plan.nonce, "exp": int(time.time()) + 600, "email": "jo@example.com"}
+        part = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        self.out(200, {"access_token": f"plan-access-{Plan.n}", "refresh_token": Plan.refresh, "id_token": f"e30.{part}.c2ln", "expires_in": Plan.lasts, "scope": "openid email chatgpt.tokens.use.direct"})
+    def plan(self, what):
+        events = [{"type": "response.created"}]
+        if what[0] == "fail": events.append({"type": "response.failed", "response": {"error": {"code": what[1], "message": "limit"}}})
+        else:
+            item = {"type": "message", "content": [{"type": "output_text", "text": what[1]}]} if what[0] == "say" else \
+                {"type": "function_call", "call_id": f"p{len(Model.seen)}", "namespace": "app", "name": what[1], "arguments": json.dumps(what[2])}
+            events += [{"type": "response.output_item.done", "item": item}, {"type": "response.completed", "response": {"model": "plan-1", "output": [item], "usage": {"input_tokens": 50, "output_tokens": 5}}}]
+        data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Content-Length", str(len(data))); self.end_headers()
+        self.wfile.write(data)
     def do_GET(self):
+        if self.path == "/plan/models":
+            return self.out(200, {"models": [{"slug": "plan-1", "display_name": "Plan 1", "visibility": "list"}, {"slug": "secret", "visibility": "hide"}]})
         Model.seen.append((self.path, dict(self.headers), None))
         self.out(200, {"data": [{"id": "stand-in-2"}, {"id": "stand-in-1"}]})
     def do_POST(self):
+        if self.path == "/api/accounts/oauth/token": return self.token()
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         Model.seen.append((self.path, dict(self.headers), body))
         what = Model.script.pop(0) if Model.script else ("say", "Nothing to do.")
@@ -65,6 +90,8 @@ class Handler(BaseHTTPRequestHandler):
             if what[0] == "hold":
                 Model.held.set(); Model.go.wait(60); Model.go.clear()
                 what = what[1]
+            if self.path == "/plan/responses":
+                return self.plan(what)
             if what[0] == "fail":
                 return self.out(what[1], what[2])
             self.out(200, reply(self.path.startswith("/v1/chat"), what))
@@ -85,6 +112,7 @@ BASE = re.sub(r"^\[build\]\n.*?\n\n", "", BASE, flags=re.S | re.M)
 def start(secrets_key=True):
     global server
     CONFIG.write_text(BASE + '\n[[r2_buckets]]\nbinding = "FILES"\nbucket_name = "basewright-files-ci"\n\n[vars]\nBASEWRIGHT_SETUP_CODE = "STAFF-TEST"\n'
+                      + f'BASEWRIGHT_CHATGPT_SIGNIN = "1"\nBASEWRIGHT_TEST_CHATGPT_AUTH_URL = "{MODEL}"\nBASEWRIGHT_TEST_CHATGPT_API_URL = "{MODEL}/plan"\n'
                       + ('BASEWRIGHT_SECRETS_KEY = "made-up-secrets-key-for-this-test-only"\n' if secrets_key else ""))
     server = subprocess.Popen([WRANGLER, "dev", "-c", str(CONFIG), "--port", str(PORT), "--inspector-port", str(PORT + 1000), "--ip", "127.0.0.1", "--persist-to", str(STATE)],
                               stdout=LOG.open("a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env={**os.environ, "CI": "1", "WRANGLER_SEND_METRICS": "false"})
@@ -247,6 +275,46 @@ try:
     Model.seen.clear(); Model.script = [("call", "list_records", {"entity": "Ticket"}), ("say", "Two kinds.")]
     ends("a task with the other kind of provider", task("Count")); check("at its own address", {s[0] for s in Model.seen} == {"/v1/messages"}, Model.seen)
 
+    # ---- a person's own ChatGPT plan
+    C = "/agents/chatgpt"
+    check("the app says a ChatGPT plan can be used", http("GET", "/meta")[1]["chatgpt"] is True)
+    def sign_in():
+        c, r = http("POST", C + "/start", {}); assert c == 200, r
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(r["url"]).query)); Plan.nonce = q["nonce"]
+        return q, f"http://127.0.0.1:1455/auth/callback?code=code-1&client_id=oaiapp_1&state={q['state']}"
+    q, address = sign_in(); check("the first sign-in registers this server", q["client_id"] == "dynamic_agent_client" and q["ext_agent_host_id"].startswith("urn:uuid:") and q["agent_name_hint"] == "Basewright", q)
+    c, r = http("POST", C + "/finish", {"address": address.replace(q["state"], "other")}); check("the address of another sign-in is refused", c == 422 and not Plan.forms, r)
+    c, r = http("POST", C + "/finish", {"address": address}); check("signed in with ChatGPT", c == 200 and r["signed_in"] and r["on"] and not r["tasks"] and r["email"] == "jo@example.com", r)
+    check("the code was used once, with its proof", len(Plan.forms) == 1 and Plan.forms[0]["client_id"] == "oaiapp_1" and
+          base64.urlsafe_b64encode(hashlib.sha256(Plan.forms[0]["code_verifier"].encode()).digest()).decode().rstrip("=") == q["code_challenge"], Plan.forms)
+    c, r = http("POST", C + "/finish", {"address": address}); check("the address works once", c == 409, r)
+    c, r = http("GET", C + "/models"); check("the plan's models", [m["id"] for m in r["models"]] == ["plan-1"], r)
+    c, r = http("PUT", C, {"model": "plan-1"}); assert c == 200, r
+    def say(text):
+        c, r = http("POST", "/agents/employees/joey/chat", {"message": text, "new": True}); assert c == 200, r
+    def chat(): return http("GET", "/agents/employees/joey/chat")[1]
+    Model.seen.clear(); Model.script = [("call", "list_records", {"entity": "Ticket"}), ("say", "On your plan.")]
+    say("What is open?"); wait("a chat runs on the plan", lambda: "On your plan." in json.dumps(chat()))
+    a, b = Model.seen[0], Model.seen[-1]
+    check("at OpenAI's own address, with the person's token", {s[0] for s in Model.seen} == {"/plan/responses"} and {k.lower(): v for k, v in a[1].items()}["authorization"] == "Bearer plan-access-1", Model.seen)
+    check("as the plan wants it", a[2]["store"] is False and a[2]["stream"] is True and a[2]["model"] == "plan-1" and a[2]["tools"][0]["type"] == "namespace" and "max_output_tokens" not in a[2], a)
+    check("with the tool's result", [i["type"] for i in b[2]["input"]][-2:] == ["function_call", "function_call_output"], b)
+    check("and says so", "ChatGPT" in json.dumps(chat()), chat())
+    Model.seen.clear(); Model.script = [("say", "On the key.")]; ends("a task does not, without the person's yes", task("Count")); check("it uses the app's key", Model.seen[0][0] == "/v1/messages", Model.seen)
+    http("PUT", C, {"tasks": True}); Model.seen.clear(); Model.script = [("say", "On the plan.")]; ends("with it, a task does too", task("Count")); check("through the plan", Model.seen[0][0] == "/plan/responses", Model.seen)
+    Model.seen.clear(); Model.script = [("say", "Looked.")]; before = len(runs("watch")); http("POST", "/records/Order", {"title": "For the job"})
+    wait("a job still works", lambda: len([x for x in runs("watch") if x["status"] == "done"]) > before); check("and never uses a person's plan", {s[0] for s in Model.seen} == {"/v1/messages"}, Model.seen)
+    Model.script = [("fail", "subscription_sharing_usage_limit_exceeded")]; id = task("Too much"); r = ends("a plan at its limit fails the task", id, "failed"); check("and says so", "reached its limit" in r["problem"], r)
+    Plan.lasts = 1; q, address = sign_in(); check("signing in again keeps the registration", q["client_id"] == "oaiapp_1" and "agent_name_hint" not in q, q)
+    c, r = http("POST", C + "/finish", {"address": address}); assert c == 200 and r["tasks"], r
+    Plan.lasts = 3600; Plan.forms.clear(); Model.seen.clear(); ends("a token that ran out is renewed", task("Later")); check("once", [f["grant_type"] for f in Plan.forms] == ["refresh_token"] and "plan-access-3" in json.dumps(Model.seen[0][1]), (Plan.forms, Model.seen))
+    everything = json.dumps([http("GET", p)[1] for p in (C, "/agents", "/agents/runs", "/meta")]); check("no token is ever shown", "plan-access" not in everything and "plan-refresh" not in everything)
+    Plan.lasts = 1; q, address = sign_in(); http("POST", C + "/finish", {"address": address}); Plan.refresh = "revoked"
+    Model.seen.clear(); r = ends("a sign-in that was revoked fails the task", task("Gone"), "failed"); check("asks to sign in again, and does not use the app's key", "Sign in again" in r["problem"] and not Model.seen, r)
+    check("the page says it ended", http("GET", C)[1]["ended"] is True)
+    c, r = http("DELETE", C); check("signed out", c == 200 and not r["signed_in"], r)
+    Model.script = [("say", "Back on the key.")]; ends("then the app's key is used again", task("Back"))
+
     # ---- the key stays where it is
     everything = json.dumps([http("GET", p)[1] for p in ("/agents", "/agents/employees/joey", "/agents/runs", "/meta")])
     check("the key is never shown", KEY not in everything)
@@ -258,6 +326,6 @@ finally:
     stop()
     CONFIG.unlink(missing_ok=True)
 stored = [p.read_bytes() for p in STATE.rglob("*") if p.is_file()]
-check("nor stored in the clear", any(b"_agent_private" in b for b in stored) and not any(KEY.encode() in b for b in stored))
+check("nor stored in the clear", any(b"_agent_private" in b for b in stored) and not any(x in b for b in stored for x in (KEY.encode(), b"plan-access", b"plan-refresh")))
 check("no error in the log", not re.search(r"basewright: (?!no admin account yet)", LOG.read_text()), LOG.read_text()[-2000:])
 print(f"\nall {passed} checks passed")
