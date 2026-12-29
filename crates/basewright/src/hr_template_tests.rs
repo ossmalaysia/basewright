@@ -69,6 +69,8 @@ fn staff_leave_and_claims(t: T) {
     for invalid in [request("2026-12-02", "2026-12-01"), request("2026-12-31", "2027-01-01")] {
         assert!(call(&staff, "POST", "LeaveRequest", invalid).is_err());
     }
+    let mixed_up = call(&staff, "POST", "LeaveRequest", request("2026-12-02", "2026-12-01")).unwrap_err();
+    assert_eq!(mixed_up.2, "End date must be on or after start date");
     let days = request("2026-12-01", "2026-12-02");
     assert!(call(&other, "POST", "LeaveRequest", days.clone()).is_err());
     let leave = format!("LeaveRequest/{}", create(&staff, "LeaveRequest", days));
@@ -125,7 +127,9 @@ fn staff_leave_and_claims(t: T) {
     let claim = create(&staff, "ExpenseClaim", json!({"employee":employee, "purpose":"Taxi", "category":"Travel", "amount":48, "spent_on":"2026-10-01"}));
     let claim = format!("ExpenseClaim/{claim}");
     assert!(patch(&staff, &claim, json!({"payment_ref":"Fake payment"})).is_err());
-    assert!(patch(&staff, &claim, json!({"status":"Pending"})).is_err());
+    let refused = |data| patch(&staff, &claim, data).unwrap_err().2;
+    assert_eq!(refused(json!({"status":"Pending"})), "Attach the receipt, and enter its issuer and number");
+    assert_eq!(refused(json!({"vendor":"City|Taxi"})), "Leave the sign | out of the receipt issuer and number");
     let receipt = basewright_core::files::upload(app, &staff, "taxi.pdf", "application/pdf", b"%PDF-1.4 test %%EOF").unwrap();
     patch(&staff, &claim, json!({"receipt":receipt["id"],"receipt_no":"A-01","vendor":"City Taxi"})).unwrap();
     submit(&claim);

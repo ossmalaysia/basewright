@@ -852,5 +852,7 @@
   "Choose one of these: {name}.": "Pilih salah satu daripada ini: {name}.",
   "{name} is empty.": "{name} kosong.",
   "{name} is too large.": "{name} terlalu besar.",
-  "Choose a file of up to {name} MB.": "Pilih fail sehingga {name} MB."
+  "Choose a file of up to {name} MB.": "Pilih fail sehingga {name} MB.",
+  "Nothing matches “{name}”.": "Tiada yang sepadan dengan “{name}”.",
+  "Choose {name}": "Pilih {name}"
 }
