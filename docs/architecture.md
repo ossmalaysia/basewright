@@ -329,6 +329,9 @@ request. See [the skill](../skills/basewright/SKILL.md).
 - A parent's rules are re-checked when a child changes only through a
   `part_of` link (`parts.rs`), before the child is stored, against a loader
   that sees the pending write.
+- A crash of the Worker's program (a panic, no memory or stack left) ends its Durable Object too. The requests that
+  were under way get an error at once, and the next request opens the object again. Without that they would wait
+  for an answer that never comes. The log names the place before `basewright: the program crashed`.
 - Transactions on the Cloudflare Worker go through the Durable Object's
   `transactionSync`, because its SQLite rejects `BEGIN`, `SAVEPOINT` and
   `ROLLBACK` as SQL. The backend runs the work itself (`Backend::scoped`) and
