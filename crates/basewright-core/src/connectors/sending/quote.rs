@@ -113,25 +113,7 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
         } else { None };
         let subject = fields.subject(&original);
         let sender = nonempty(fields.get(&original, "from")).map(|s| s.trim().to_string());
-        let mut readers: Vec<&str> = audience.recipients.to.iter().chain(&audience.recipients.cc).map(String::as_str).collect();
-        // A reply with no To goes to the sender of the answered mail.
-        let known = !audience.recipients.to.is_empty() || match sender.as_deref().filter(|a| address_ok(a)) {
-            Some(sender) => { readers.push(sender); true }
-            None => false,
-        };
-        let ids = match reader {
-            Some(reader) if known => older_ids(app, reader, entity, &fields, &original, &readers)?,
-            _ => vec![],
-        };
-        // A person picks the mail they answer and who gets it. A digital employee can send with
-        // nobody looking, so its answered mail follows the rule too, except for the fixed copies.
-        let show_answered = match audience.employee {
-            None => true,
-            Some(copied) => {
-                readers.retain(|a| !copied.iter().any(|c| c.eq_ignore_ascii_case(a)));
-                known && all_on(&participants(&app.db, entity, &fields, id, None)?, &readers)
-            }
-        };
+        let (show_answered, ids) = shared_mail(app, reader, entity, &fields, &original, sender.as_deref(), audience)?;
         let mut rows = vec![original];
         if !ids.is_empty() {
             let mut older: HashMap<_, _> = access::read_ids(&app.db, entity, &ids).map_err(|_| READ_ERROR)?
@@ -143,15 +125,7 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
         let (answered, older) = rows.split_at(1);
         let mut rows = if show_answered { answered.to_vec() } else { vec![] };
         if let Some(reader) = reader {
-            let links = access::Links::new(&app.db, &app.contract);
-            let mut older = access::readable(&links, def, reader, older.to_vec());
-            if preview || grants.is_some() {
-                let hidden = access::hidden(&app.contract, def, reader);
-                for row in &mut older {
-                    if let Some(grants) = &grants { grants.project(&links, def, reader, row); }
-                    access::strip(row, &hidden);
-                }
-            }
+            let older = visible_mail(app, def, reader, grants.as_ref(), preview, older.to_vec());
             rows.extend(older);
         }
         Ok::<_, String>((reply, subject, sender, rows))
@@ -162,6 +136,44 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
         quote.append(&fields, &row, mailbox, offset, audience.employee.is_some());
     }
     Ok(quote)
+}
+
+/// Whether the answered mail is quoted, and which older mails are.
+fn shared_mail(app: &App, reader: Option<&Actor>, entity: &str, fields: &MailFields<'_>, original: &Value, sender: Option<&str>, audience: &Audience<'_>) -> Result<(bool, Vec<String>), String> {
+    let mut readers: Vec<&str> = audience.recipients.to.iter().chain(&audience.recipients.cc).map(String::as_str).collect();
+    // A reply with no To goes to the sender of the answered mail.
+    let known = !audience.recipients.to.is_empty() || match sender.filter(|a| address_ok(a)) {
+        Some(sender) => { readers.push(sender); true }
+        None => false,
+    };
+    let ids = match reader {
+        Some(reader) if known => older_ids(app, reader, entity, fields, original, &readers)?,
+        _ => vec![],
+    };
+    // A person picks the mail they answer and who gets it. A digital employee can send with
+    // nobody looking, so its answered mail follows the rule too, except for the fixed copies.
+    let show_answered = match audience.employee {
+        None => true,
+        Some(copied) => {
+            readers.retain(|a| !copied.iter().any(|c| c.eq_ignore_ascii_case(a)));
+            known && all_on(&participants(&app.db, entity, fields, text(original, "id"), None)?, &readers)
+        }
+    };
+    Ok((show_answered, ids))
+}
+
+/// The mails this person may read, without the fields hidden from them.
+fn visible_mail(app: &App, def: &Value, reader: &Actor, grants: Option<&access::FieldRules>, preview: bool, mails: Vec<Value>) -> Vec<Value> {
+    let links = access::Links::new(&app.db, &app.contract);
+    let mut mails = access::readable(&links, def, reader, mails);
+    if preview || grants.is_some() {
+        let hidden = access::hidden(&app.contract, def, reader);
+        for row in &mut mails {
+            if let Some(grants) = grants { grants.project(&links, def, reader, row); }
+            access::strip(row, &hidden);
+        }
+    }
+    mails
 }
 
 /// The addresses a filed mail is known to have reached or come from: From, To, Cc and the
