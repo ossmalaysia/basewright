@@ -17,7 +17,9 @@
       "A task done through Codex no longer shows as failed because the connection dropped for a moment.",
       "A sent email that you file in another folder stays a sent one. Before, it turned into a received one. Emails that already turned are put right at the next syncs, if they were sent from the mailbox's own address.",
       "A backup that is cut off when the server stops no longer leaves an unencrypted copy of the app in the temporary folder. The next start deletes it, and a copy from an older version goes once it is a day old.",
-      "Encrypted backups work for databases of 8 GB and more. Restore such a backup with this version or a newer one."
+      "Encrypted backups work for databases of 8 GB and more. Restore such a backup with this version or a newer one.",
+      "**A key made with someone's API key belongs to that person too.** It stops when they are suspended and goes when they are removed, like the keys they make in Settings. Until now it belonged to nobody and kept working. Keys made this way earlier stay as they are: look through **Settings > API keys** and revoke the ones you don't need. Keys from the command line don't change.",
+      "**An admin whose access your sign-in site ended comes back with the role the site sends.** They stayed an admin before, even when the site sent less. See [Accounts and removal](https://github.com/ossmalaysia/basewright/blob/main/docs/sign-in-links.md#accounts-and-removal)."
     ]
   },
   "releases": [
