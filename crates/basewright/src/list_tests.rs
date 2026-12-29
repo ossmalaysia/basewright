@@ -395,6 +395,9 @@ entities:
 fn search_patterns_cover_every_match() {
     assert_eq!(listing::search_pattern("kit"),Some("%__t%".into()));
     assert_eq!(listing::search_pattern("50%_off"),Some(r"%50\%\_off%".into()));
+    // Cloudflare takes 50 bytes
+    assert_eq!(listing::search_pattern(&"a".repeat(80)),Some(format!("%{}%","a".repeat(47))));
+    assert_eq!(listing::search_pattern(&"%".repeat(80)),Some(format!("%{}%",r"\%".repeat(24))));
     for s in ["café","a\"b","a\\b","tab\t",""] { assert_eq!(listing::search_pattern(s),None); }
 }
 #[test]

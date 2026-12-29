@@ -24,8 +24,8 @@
 //!   person may not read are left out. Entities come in menu order; within
 //!   one, records whose name starts with the text first, then the most
 //!   recently changed.
-//! - The cost is bounded: each entity is one indexed-or-not `LIKE` query that
-//!   reads at most `SCAN` rows, at most `per_entity` (default 5, at most 20)
+//! - The cost is bounded: each entity is one query that reads at most `SCAN`
+//!   rows, at most `per_entity` (default 5, at most 20)
 //!   come back from each, `limit` (default 20, at most 50) in all, and once
 //!   `BUDGET_MS` have passed no further entity is read. Any of these cutting
 //!   the answer short sets `truncated: true`.
@@ -41,6 +41,7 @@
 //!   found in the body fields (the name when only it matched), with Markdown
 //!   marks taken out. Each entity reads up to `WORDS_SCAN` rows.
 use crate::auth::Actor;
+use crate::wanted::Wanted;
 use crate::{access, db, display, labels, pct, record, ApiErr, Connection};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -191,12 +192,18 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
     }
     let needle = q.to_lowercase();
     let mut words: Vec<String> = vec![];
+    // what the database looks for, from the text as it was typed
+    let mut wanted: Vec<Wanted> = vec![];
     if words_mode {
-        for w in needle.split_whitespace() {
-            if !words.iter().any(|x| x == w) && words.len() < MAX_WORDS {
-                words.push(w.to_string());
+        for w in q.split_whitespace() {
+            let small = w.to_lowercase();
+            if !words.contains(&small) && words.len() < MAX_WORDS {
+                words.push(small);
+                wanted.push(Wanted::new(w));
             }
         }
+    } else {
+        wanted.push(Wanted::new(&q));
     }
     if needle.is_empty() {
         return Ok(json!({"items": [], "truncated": false}));
@@ -215,7 +222,6 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
             order.push(n.clone());
         }
     }
-    let like = format!("%{}%", needle.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
     let started = crate::unix_millis();
     let mut items: Vec<Value> = vec![];
     let mut truncated = false;
@@ -250,21 +256,25 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
             _ => access::mailbox_read_sql(db, edef, actor)
                 .map_or_else(|| (String::new(), vec![]), |(sql, binds)| (format!(" AND ({sql})"), binds)),
         };
-        let terms: Vec<String> = if words_mode { words.iter().map(|w| format!("%{}%", w.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))).collect() } else { vec![like.clone()] };
         let mut ands: Vec<String> = vec![];
-        for t in terms.iter().filter(|_| !scan_visible) {
+        for text in wanted.iter().filter(|_| !scan_visible) {
             let mark = binds.len() + 1;
-            binds.push(db::ToParam::to_param(t));
-            let ors: Vec<String> = fields.iter().map(|f| format!("LOWER(CAST({} AS TEXT)) LIKE ?{mark} ESCAPE '\\'", db.data_field(f))).collect();
+            binds.push(db::ToParam::to_param(&text.term));
+            let ors: Vec<String> = fields.iter().map(|f| text.sql(db, &db.data_field(f), mark)).collect();
             ands.push(format!("({})", ors.join(" OR ")));
         }
         let predicate = format!("({}){access_predicate}", if ands.is_empty() { "1 = 1".into() } else { ands.join(" AND ") });
         let scan = if words_mode { WORDS_SCAN } else { SCAN };
         let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {predicate} ORDER BY updated_at DESC LIMIT {scan}");
-        let Ok(mut st) = db.prepare(&sql) else { continue };
-        let rows: Vec<Value> = match st.query_map(binds, |r| Ok(record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?))) {
-            Ok(rows) => rows.flatten().collect(),
-            Err(_) => continue,
+        let read = db.prepare(&sql).and_then(|mut st| {
+            let rows = st.query_map(binds, |r| Ok(record(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?)))?;
+            Ok(rows.flatten().collect::<Vec<Value>>())
+        });
+        let Ok(rows) = read else {
+            // Without the database's own words: they can hold stored data.
+            crate::log_diagnostic(&format!("the search could not read {ent}"));
+            truncated = true;
+            continue;
         };
         if rows.len() >= scan {
             truncated = true;

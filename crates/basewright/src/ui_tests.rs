@@ -299,7 +299,7 @@ fn ui_overlay_navigation_and_layers() {
 fn ui_open_in_app_uses_the_banner_stack_and_a_native_link() {
     let open_app = UI.split_once("function syncOpenAppBanner(){").unwrap().1
         .split_once("\nfunction rememberAppWindow(").unwrap().0;
-    assert!(UI.contains("me=await api('GET','/whoami');meta=await api('GET','/meta');syncOpenAppBanner()"));
+    assert!(UI.contains("[me,meta]=await Promise.all([api('GET','/whoami'),api('GET','/meta')]);\n  syncOpenAppBanner()"));
     assert!(UI.contains("installEvt=e;ls.remove(appFlag);syncOpenAppBanner()"));
     assert!(UI.contains("ui.appBanner('update-bar',updateBanner())"));
     assert!(open_app.contains("ui.appBanner(openAppBar,{tone:'info'"));
@@ -645,7 +645,7 @@ fn ui_live_checks_resume_quietly_and_keep_open_page_state() {
     let quiet = UI.split_once("async function quietGet(").unwrap().1.split_once("function liveScreen(").unwrap().0;
     assert!(quiet.contains("redirect:'manual'") && quiet.contains("r.status===401"));
     assert!(!quiet.contains("await api(") && !quiet.contains("gateSignIn()"));
-    assert!(UI.contains("await startLive();") && UI.contains("keepView(main,body)") &&
+    assert!(UI.contains("await Promise.all([loadViews(),startLive()]);") && UI.contains("keepView(main,body)") &&
         UI.contains("This record was changed by someone else") && UI.contains("This record has new information"));
     assert!(UI.contains("locked=true;syncOpenAppBanner();ui.appBanner('live-signin',null);a.remove()"));
     assert!(UI.contains("if(locked)return;\n ui.appBanner('live-signin',"));
@@ -724,7 +724,7 @@ fn ui_admin_tables_and_key_disclosure() {
         .split_once("let people=null;").unwrap().0;
     for required in ["cardsOnPhone:true", "ui.fileInput(", "ui.field(",
         "can('owner')&&a.declared", "a.use!=='documents'", "tone:'warning',icon:'alert'",
-        "'/restore'", "method:'PUT'"] {
+        "'/restore'", "api('PUT','/assets/'"] {
         assert!(assets.contains(required), "missing assets behavior: {required}");
     }
     assert!(!assets.contains("kind:'primary'"));

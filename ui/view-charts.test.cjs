@@ -796,3 +796,49 @@ test('Malay calendar spans keep their existing order and punctuation',()=>{
   assert.equal(ms.calDateSpan(range.from,range.to),'1 – '+end);
   assert.equal(ms.dashboardRange({date:range}),'1–'+end);
 });
+
+test('the records behind a summary line can be asked for again after a failed request',async()=>{
+  const c=chartDom(),failures=[],ids=Array.from({length:45},(_,i)=>'d'+i);
+  const view={name:'stages',label:'Deals by stage',on:'Deal',group_by:['stage']};
+  Object.assign(c,{
+    labs:{},locale:'en',cardSpec:()=>null,isPhone:()=>true,listFields:()=>['title'],
+    summaryRecordFields:()=>'id,title',summaryFieldName:(e,k)=>k,humanEnum:String,ftitle:(e,k)=>k,
+    when:String,liveEqual:()=>false,location:{hash:'#/Summaries'},
+    api:async(method,url)=>{
+      if(url.startsWith('/views/'))return {records:ids};
+      if(failures.shift())throw Error('You\u2019re offline: this was not loaded.');
+      return {items:new URLSearchParams(url.split('?')[1]).get('id.in').split(',').map(id=>({id,title:'Deal '+id}))};
+    }
+  });
+  vm.runInContext([section('function loadFailed(', '// One record on its own page'),
+    section('const periodField=', 'async function summariesPage('),
+    section('function summaryCards(', '// mcp-shared:end'),
+  ].join('\n'),c);
+  c.ui.sheet=({body})=>{
+    c.main.replaceChildren(body);
+    return {el:body,close(){}};
+  };
+  const cards=c.summaryCards({active:()=>true,params:()=>new URLSearchParams(),colours:new Map()});
+  const summary=cards(view);
+  summary.paint({group_by:['stage'],measures:[{name:'deals',of:'count()'}],rows:[{stage:'Open',deals:45,_records:45}],records:45});
+  const press=async name=>{
+    c.main.querySelectorAll('button').find(b=>b.textContent===name).click();
+    await new Promise(setImmediate);
+  };
+  failures.push(true,true);
+  summary.content.querySelector('.list-item').click();
+  await new Promise(setImmediate);
+  assert.equal(c.main.textContent,'You\u2019re offline: this was not loaded.Try again','nothing still looks as if it were loading');
+  assert.equal(c.main.querySelectorAll('.skeleton').length,0);
+  await press('Try again');
+  assert.equal(c.main.querySelectorAll('button').length,1,'one message, however often it fails');
+  await press('Try again');
+  assert.match(c.main.textContent,/Deal d0.*Deal d19/);
+  assert.doesNotMatch(c.main.textContent,/offline/);
+  failures.push(true);
+  await press('Next');
+  assert.match(c.main.textContent,/Deal d0.*offline.*Try again/,'the page that was shown stays');
+  await press('Try again');
+  assert.match(c.main.textContent,/Deal d20.*Deal d39/);
+  assert.doesNotMatch(c.main.textContent,/offline|Deal d0/);
+});

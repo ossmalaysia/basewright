@@ -42,6 +42,7 @@ function recordDom() {
     removeAttribute(key) { delete this.attrs[key]; }
     get parentElement() { return this.parent; }
     get isConnected() { return this === document.body || !!this.parent?.isConnected; }
+    get childNodes() { return this.children; }
     get firstChild() { return this.children[0]; }
     get options() { return this.children; }
     get textContent() { return this.children.map(n => n instanceof Element ? n.textContent : n).join(''); }
@@ -99,7 +100,8 @@ function recordDom() {
       }
       let result;
       for (let n = this; n && !event.stopped; n = n.parent) {
-        if (n['on' + type]) result = n['on' + type](event);
+        // Browsers have no onfocusin and no onfocusout.
+        if (n['on' + type] && !/^focus(in|out)$/.test(type)) result = n['on' + type](event);
         for (const fn of n.events.get(type) || []) fn(event);
       }
       if (type === 'keydown' && this.tagName === 'TEXTAREA' && event.key === 'Enter' &&

@@ -71,6 +71,7 @@ mod starter;
 pub mod stored_rollups;
 pub mod uploadlink;
 pub mod users;
+mod wanted;
 pub mod workflows;
 
 use auth::{Actor, Scope};
@@ -99,7 +100,14 @@ pub struct App {
 }
 
 thread_local! {
-    static LOGGER: std::cell::Cell<fn(&str)> = std::cell::Cell::new(|message| eprintln!("basewright: {message}"));
+    static LOGGER: std::cell::Cell<fn(&str)> = std::cell::Cell::new(to_stderr);
+}
+
+/// The log sink of a program with a terminal. A closed window can't take the line,
+/// and that must not end the thread (`eprintln!` would panic).
+fn to_stderr(message: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "basewright: {message}");
 }
 
 /// Install the host's log sink on this thread (the Worker uses console.error).
@@ -546,7 +554,7 @@ pub fn ensure_indexes(db: &Connection, contract: &Value) {
             let exprs: Vec<String> = cols.iter().map(|f| db.data_field(f)).collect();
             let sql = format!("CREATE INDEX IF NOT EXISTS \"{}\" ON \"{}\" ({})", name, ent, exprs.join(", "));
             if let Err(e) = db.execute(&sql, params![]) {
-                eprintln!("basewright: could not create index on {}.{}: {}", ent, cols.join("+"), e);
+                crate::log_diagnostic(&format!("could not create index on {}.{}: {}", ent, cols.join("+"), e));
             }
         }
         // an indexed email field is also found ignoring case and spaces (`find` in automations)
@@ -554,14 +562,14 @@ pub fn ensure_indexes(db: &Connection, contract: &Value) {
             let name = format!("{}_ci", index_name(ent, &f));
             let sql = format!("CREATE INDEX IF NOT EXISTS \"{}\" ON \"{}\" ({})", name, ent, lookups::match_sql(db, edef, &f));
             if let Err(e) = db.execute(&sql, params![]) {
-                eprintln!("basewright: could not create index on {}.{}: {}", ent, f, e);
+                crate::log_diagnostic(&format!("could not create index on {}.{}: {}", ent, f, e));
             }
             want.push((name, vec![f]));
         }
         let mut want: Vec<String> = want.into_iter().map(|(n, _)| fit(n)).collect();
         for (name, expr) in db.list_indexes(ent, edef) {
             if let Err(e) = db.execute(&format!("CREATE INDEX IF NOT EXISTS \"{name}\" ON \"{ent}\" ({expr})"), params![]) {
-                eprintln!("basewright: could not create index {name}: {e}");
+                crate::log_diagnostic(&format!("could not create index {name}: {e}"));
             }
             want.push(name);
         }
@@ -2211,16 +2219,18 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
                 match pct(k).as_str() {
                     "limit" => limit = num("limit")?.clamp(1, 1000),
                     "offset" => offset = num("offset")?,
-                    "q" => q = pct(v).trim().to_lowercase(),
+                    "q" => q = pct(v).trim().to_string(),
                     other => return Err((400, "unknown_filter", format!("the audit log takes limit, offset and q, not `{}`", other), Some(other.to_string()))),
                 }
             }
-            let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-            let filter = "(?1 = '%%' OR LOWER(COALESCE(entity,'')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(record_id,'')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(action,'')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(actor,'')) LIKE ?1 ESCAPE '\\')";
-            let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM _audit WHERE {}", filter), params![like], |r| r.get(0)).map_err(dberr)?;
+            let wanted = wanted::Wanted::new(&q);
+            let term = &wanted.term;
+            let columns = ["entity", "record_id", "action", "actor"].map(|column| wanted.sql(db, column, 1));
+            let filter = format!("(?1 = '' OR {})", columns.join(" OR "));
+            let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM _audit WHERE {}", filter), params![term], |r| r.get(0)).map_err(dberr)?;
             let mut st = db.prepare(&format!("SELECT entity, record_id, action, at, actor, surface, ip FROM _audit WHERE {} ORDER BY {} DESC LIMIT ?2 OFFSET ?3", filter, db.insertion_order())).map_err(dberr)?;
             let items: Vec<Value> = st
-                .query_map(params![like, limit, offset], |r| {
+                .query_map(params![term, limit, offset], |r| {
                     Ok(json!({"entity": r.get::<_, String>(0)?, "id": r.get::<_, String>(1)?, "action": r.get::<_, String>(2)?, "at": r.get::<_, String>(3)?,
                         "actor": r.get::<_, Option<String>>(4)?, "surface": r.get::<_, Option<String>>(5)?, "ip": r.get::<_, Option<String>>(6)?}))
                 })
@@ -2857,6 +2867,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             m["background_exports"] = json!(jobs::supported(&app.db, actor));
             // Without a queue, every export is made in its request, whatever its `execution`.
             m["export_queue"] = json!(app.db.background());
+            // so that a file field can refuse a file this server would not take before it is sent
+            m["max_upload_mb"] = json!(files::upload_max() as f64 / (1024.0 * 1024.0));
             if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
                 entities.values().any(|e| e.get("calendar_push").is_some())) {
                 m["has_calendar_push"] = json!(true);
@@ -3186,6 +3198,20 @@ mod field_type_tests {
         let items = template_list()["items"].as_array().unwrap().clone();
         assert_eq!(items.iter().find(|t| t["id"] == "crm").unwrap()["version"], "1.1.0");
     }
+
+    /// Without a message people read the rule's id or its expression.
+    #[test]
+    fn every_rule_of_a_template_says_what_is_wrong() {
+        for id in template_ids() {
+            let c: Value = serde_yaml::from_str(&template_text(&id).unwrap()).unwrap();
+            for (name, entity) in c["entities"].as_object().into_iter().flatten() {
+                let guarded = entity["lifecycle"]["transitions"].as_array().into_iter().flatten().filter(|t| t.get("guard").is_some());
+                for rule in entity["invariants"].as_array().into_iter().flatten().chain(guarded) {
+                    assert!(rule["message"].is_string(), "{id}: {name}: {rule}");
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3335,6 +3361,9 @@ mod field_access_tests;
 
 #[cfg(test)]
 mod field_access_query_tests;
+
+#[cfg(test)]
+mod log_tests;
 
 #[cfg(test)]
 mod fail_closed_tests {

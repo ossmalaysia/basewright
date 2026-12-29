@@ -3620,7 +3620,8 @@ Map `thread`, `direction`, and `at` on the source entity to include up to 20
 messages, newest first, with one copy per Message-ID or record id. The worker
 includes the answered mail and earlier incoming mail in that thread that the
 person who made the send move may read (with no person known, only the answered
-mail). The send move checks that the person can read the answered mail. Quote blocks show From, Sent in `app.timezone`, To,
+mail). The send move checks that the person can read the answered mail. An earlier message is
+quoted only when every To and Cc address of the reply was already on it. Quote blocks show From, Sent in `app.timezone`, To,
 and Subject. The worker trims older quoted history, keeps all-quote bodies, and
 caps each quoted body at 8,000 characters. Redirected replies keep the quote and
 omit the threading headers. The quote counts toward the MIME size limit.

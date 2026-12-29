@@ -1808,13 +1808,13 @@ pub fn version_page(db: &Connection, query: &str) -> Result<Value, ApiErr> {
     }
     let exact = q.strip_prefix(['v', 'V', '#']).and_then(|s| s.parse::<i64>().ok());
     let (filter, mut args) = if q.is_empty() {
-        ("", params![])
+        (String::new(), params![])
     } else if let Some(n) = exact {
-        (" WHERE version = ?1", params![n])
+        (" WHERE version = ?1".to_string(), params![n])
     } else {
-        let pattern = format!("%{}%", q.replace('!', "!!").replace('%', "!%").replace('_', "!_"));
-        (" WHERE version = ?1 OR lower(applied_by) LIKE lower(?2) ESCAPE '!' OR lower(note) LIKE lower(?2) ESCAPE '!'",
-            params![q.parse::<i64>().unwrap_or(-1), pattern])
+        let wanted = crate::wanted::Wanted::new(&q);
+        (format!(" WHERE version = ?1 OR {} OR {}", wanted.sql(db, "applied_by", 2), wanted.sql(db, "note", 2)),
+            params![q.parse::<i64>().unwrap_or(-1), wanted.term])
     };
     db.read_snapshot(|| {
         let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM _contract_versions{filter}"),
