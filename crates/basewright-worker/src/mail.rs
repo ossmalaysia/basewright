@@ -568,7 +568,7 @@ impl Mail {
             (done, std::mem::take(&mut *workspace.file_ops.borrow_mut()))
         };
         if let (false, Ok(bucket)) = (ops.is_empty(), workspace.env.bucket(FILES_BINDING)) {
-            if let Some(e) = workspace.apply_file_ops(&bucket, ops).await {
+            if let Some(e) = workspace.apply_file_ops(&bucket, ops, vec![]).await {
                 console_error!("basewright: a file made after sending an email was not stored: {}", e);
             }
         }
@@ -801,7 +801,7 @@ impl Sink for Keep<'_> {
             return Ok(());
         }
         let bucket = self.workspace.env.bucket(FILES_BINDING).map_err(|_| "file storage (R2) is not set up")?;
-        if let Some(error) = self.workspace.apply_file_ops(&bucket, ops).await {
+        if let Some(error) = self.workspace.apply_file_ops(&bucket, ops, vec![]).await {
             // the mail is kept, and read again in full by the next run
             let server = self.workspace.server.borrow();
             let app = &server.as_ref().ok_or("the workspace is not open")?.app;

@@ -25,3 +25,8 @@ npx wrangler deploy
 
 To change the form's key: `npx wrangler secret put WEB3FORMS_ACCESS_KEY`, and
 type the key at the prompt.
+
+## Testing
+
+`node --test site/contact-form.test.cjs site/video.test.mjs` covers the contact form, the copy buttons and the
+videos, which the Worker sends in parts because Safari plays them no other way. Nothing is sent to the mail service.

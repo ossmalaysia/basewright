@@ -516,6 +516,16 @@ The send move checks that the person can read the answered mail. The worker read
 the thread as the person who made the send move: an older message they may not read (filed on a
 customer they cannot see, or not filed at all when their role sees only filed mail) is left out.
 When no person is known (an API key with no creator), only the answered mail is quoted.
+
+An older message is quoted only when every To and Cc address of the reply was already on it: in
+its From, To or Cc, or a mailbox it was read from. So a side mail between colleagues, or one
+forwarded to a supplier, stays out of a reply to the customer, and adding a new address to a reply
+leaves out the older messages. This uses the addresses the connector recorded, whether or not
+the entity maps them. A group post counts only its sender and its group, because its To and Cc are the
+thread's. A person's reply always quotes the answered mail. A digital employee's reply quotes it
+only under the same rule, not counting the addresses its settings always copy. The preview shows
+the same quote.
+
 The quote includes the answered mail even when it is `OUT`, plus incoming mail dated at or before
 it. If the answered mail has no thread value, or the entity does not map `thread`, only the answered
 mail is quoted. The worker quotes up to 20 messages, newest first, with one copy per

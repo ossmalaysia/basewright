@@ -13,9 +13,10 @@ use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::{poll_fn, Future};
+use std::ops::Range;
 use std::rc::Rc;
 use std::task::Poll;
-use worker::wasm_bindgen::{self, JsCast, JsValue};
+use worker::wasm_bindgen::{self, prelude::wasm_bindgen, JsCast, JsValue};
 use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
 
@@ -31,6 +32,9 @@ const FILES_BINDING: &str = "FILES";
 #[cfg_attr(test, derive(Debug, PartialEq))]
 enum FileOp {
     Put(String, Vec<u8>),
+    /// These bytes of the request's own body. A file may be a fifth of the
+    /// Worker's 128 MB, so an upload is not copied, only pointed at.
+    Body(String, Range<usize>),
     Delete(String),
 }
 
@@ -48,9 +52,50 @@ fn settle_files(queue: &mut Vec<FileOp>, mut before: Vec<FileOp>, kept: bool) {
     *queue = before;
 }
 
+/// The bytes of one upload. A body that is a single file is handed over, not copied.
+fn from_body(body: &mut Vec<u8>, part: Range<usize>, only: bool) -> Vec<u8> {
+    if only && part == (0..body.len()) {
+        return std::mem::take(body);
+    }
+    body[part].to_vec()
+}
+
+#[test]
+fn an_upload_is_pointed_at_and_not_copied() {
+    let ops = Rc::new(RefCell::new(vec![]));
+    let mut body = b"--one--two".to_vec();
+    let at = Rc::new(std::cell::Cell::new(place(&body)));
+    let store = R2Store(ops.clone(), Rc::default(), at.clone());
+    store.put("whole", &body).unwrap();
+    store.put("part", &body[2..5]).unwrap();
+    store.put("made", b"document").unwrap();
+    store.put("empty", b"").unwrap();
+    store.put("dropped", &body[7..]).unwrap();
+    store.delete("dropped").unwrap();
+    store.delete("old").unwrap();
+    let expected = [
+        FileOp::Body("whole".into(), 0..10),
+        FileOp::Body("part".into(), 2..5),
+        FileOp::Put("made".into(), b"document".to_vec()),
+        FileOp::Put("empty".into(), vec![]),
+        FileOp::Delete("old".into()),
+    ];
+    assert_eq!(*ops.borrow(), expected);
+    // the next request's body may lie in the same place
+    at.set(NO_BODY);
+    store.put("later", &body).unwrap();
+    assert_eq!(ops.borrow().last(), Some(&FileOp::Put("later".into(), body.clone())));
+
+    assert_eq!(from_body(&mut body, 2..5, true), b"one");
+    assert_eq!(from_body(&mut body, 0..10, false), b"--one--two");
+    let place = body.as_ptr();
+    let whole = from_body(&mut body, 0..10, true);
+    assert_eq!((whole.as_ptr(), whole.len(), body.len()), (place, 10, 0));
+}
+
 #[test]
 fn files_of_an_undone_transaction_are_forgotten() {
-    let earlier = || vec![FileOp::Put("upload".into(), vec![1])];
+    let earlier = || vec![FileOp::Body("upload".into(), 0..1)];
     let inside = || vec![FileOp::Put("invoice".into(), vec![2]), FileOp::Delete("old".into())];
     let mut queue = inside();
     settle_files(&mut queue, earlier(), false);
@@ -79,8 +124,18 @@ struct Fetched {
 /// Keep at most this much in memory; past it the copies are dropped and fetched again when needed.
 const FETCHED_MAX: usize = 32 * 1024 * 1024;
 
+/// Where the body of the request lies that the core is working on: its first
+/// address and the one after its last. Only compared with, never read.
+type BodyAt = Rc<std::cell::Cell<(usize, usize)>>;
+const NO_BODY: (usize, usize) = (0, 0);
+
+fn place(bytes: &[u8]) -> (usize, usize) {
+    let start = bytes.as_ptr() as usize;
+    (start, start + bytes.len())
+}
+
 /// Uploaded files in R2, one object per file, named by the file's id.
-struct R2Store(Rc<RefCell<Vec<FileOp>>>, Rc<RefCell<Fetched>>);
+struct R2Store(Rc<RefCell<Vec<FileOp>>>, Rc<RefCell<Fetched>>, BodyAt);
 
 impl FileStore for R2Store {
     /// Bytes the core needs itself. Only what is already fetched can be
@@ -103,7 +158,13 @@ impl FileStore for R2Store {
         self.1.borrow().wanted.iter().any(|w| w == id)
     }
     fn put(&self, id: &str, bytes: &[u8]) -> std::result::Result<(), String> {
-        self.0.borrow_mut().push(FileOp::Put(id.to_string(), bytes.to_vec()));
+        let ((first, last), (start, end)) = (self.2.get(), place(bytes));
+        let op = if !bytes.is_empty() && first <= start && end <= last {
+            FileOp::Body(id.to_string(), start - first..end - first)
+        } else {
+            FileOp::Put(id.to_string(), bytes.to_vec())
+        };
+        self.0.borrow_mut().push(op);
         Ok(())
     }
     /// Served by the Durable Object from R2, after the core's checks.
@@ -115,7 +176,7 @@ impl FileStore for R2Store {
         // a put this request queued (a kept document of a write that was then
         // refused) is simply dropped: nothing reaches R2
         let before = ops.len();
-        ops.retain(|op| !matches!(op, FileOp::Put(p, _) if p == id));
+        ops.retain(|op| !matches!(op, FileOp::Put(p, _) | FileOp::Body(p, _) if p == id));
         if ops.len() == before {
             ops.push(FileOp::Delete(id.to_string()));
         }
@@ -410,6 +471,7 @@ pub struct Workspace {
     version_checked: Rc<std::cell::Cell<bool>>,
     file_ops: Rc<RefCell<Vec<FileOp>>>,
     fetched: Rc<RefCell<Fetched>>,
+    body_at: BodyAt,
     mail: RefCell<Option<Rc<mail::Mail>>>,
 }
 
@@ -434,7 +496,7 @@ impl Workspace {
         });
         let public_url = setting("BASEWRIGHT_PUBLIC_URL").unwrap_or_default();
         // attachments are on when the Worker has an R2 bucket bound as FILES
-        let files: Option<Rc<dyn FileStore>> = self.env.bucket(FILES_BINDING).ok().map(|_| Rc::new(R2Store(self.file_ops.clone(), self.fetched.clone())) as Rc<dyn FileStore>);
+        let files: Option<Rc<dyn FileStore>> = self.env.bucket(FILES_BINDING).ok().map(|_| Rc::new(R2Store(self.file_ops.clone(), self.fetched.clone(), self.body_at.clone())) as Rc<dyn FileStore>);
         let app = App { db, contract, contract_path: "contract.yaml".to_string(), throttle: users::Throttle::default(), files };
         let mut server = Server::new(app, &public_url, false, true);
         server.links = users::links::Settings::load(setting)
@@ -552,21 +614,25 @@ impl Workspace {
     /// (`forget_unstored`) so no row points at a missing object. Returns the
     /// error to report when an upload or asset version had to be removed; a
     /// kept document is moved into its database row and the write stands.
-    async fn apply_file_ops(&self, bucket: &Bucket, ops: Vec<FileOp>) -> Option<String> {
+    /// `body` is the request's, for the uploads in it.
+    async fn apply_file_ops(&self, bucket: &Bucket, ops: Vec<FileOp>, mut body: Vec<u8>) -> Option<String> {
         let mut failed: Option<String> = None;
+        let only = ops.iter().filter(|op| matches!(op, FileOp::Body(..))).count() == 1;
         for op in ops {
-            match op {
-                FileOp::Put(id, bytes) => {
-                    if let Err(e) = bucket.put(&id, bytes.clone()).execute().await {
-                        let what = self.server.borrow().as_ref().map(|s| basewright_core::files::forget_unstored(&s.app.db, &id, &bytes));
-                        console_error!("basewright: could not store object {} in R2 ({}): {:?}", id, e, what);
-                        if !matches!(what, Some(basewright_core::files::Unstored::Document)) && failed.is_none() {
-                            failed = Some(format!("could not store the file: {}", e));
-                        }
-                    }
-                }
+            // Only a document made here is needed again when it can't be stored.
+            let (id, bytes, kept) = match op {
+                FileOp::Put(id, bytes) => (id, bytes.clone(), bytes),
+                FileOp::Body(id, part) => (id, from_body(&mut body, part, only), vec![]),
                 FileOp::Delete(id) => {
                     let _ = bucket.delete(&id).await;
+                    continue;
+                }
+            };
+            if let Err(e) = bucket.put(&id, bytes).execute().await {
+                let what = self.server.borrow().as_ref().map(|s| basewright_core::files::forget_unstored(&s.app.db, &id, &kept));
+                console_error!("basewright: could not store object {} in R2 ({}): {:?}", id, e, what);
+                if !matches!(what, Some(basewright_core::files::Unstored::Document)) && failed.is_none() {
+                    failed = Some(format!("could not store the file: {}", e));
                 }
             }
         }
@@ -623,9 +689,30 @@ impl Workspace {
     }
 }
 
+// A crash (a panic, no memory or stack left) ends the program, but not the object it ran for: every request that was
+// under way would wait for an answer that never comes, for as long as its caller does. Ending the object too answers
+// them all with an error at once, and the next request opens a new one. In JavaScript, because after a crash nothing
+// of the program itself can run. The runtime library listens first: it logs the crash and starts the program again.
+#[wasm_bindgen(inline_js = "
+let object;
+function crashed({ error }) {
+    // The last is the library's own word for a call to JavaScript that failed where the program can't go on.
+    if (error instanceof WebAssembly.RuntimeError || error instanceof RangeError || error?.message === 'Critical error')
+        object.abort('basewright: the program crashed; the lines before this one say where');
+}
+export function end_after_a_crash(state) {
+    if (!object) addEventListener('error', crashed);
+    object = state;
+}
+")]
+extern "C" {
+    fn end_after_a_crash(state: &JsValue);
+}
+
 impl DurableObject for Workspace {
     fn new(state: State, env: Env) -> Self {
-        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), mail: RefCell::new(None) }
+        end_after_a_crash(state.as_raw());
+        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default(), mail: RefCell::new(None) }
     }
 
     /// Automations: one slice of the queued runs that are due (about 200 ms or
@@ -650,7 +737,7 @@ impl DurableObject for Workspace {
             self.fetch_into_memory(wanted).await;
         }
         if let (false, Ok(bucket)) = (ops.is_empty(), self.env.bucket(FILES_BINDING)) {
-            if let Some(e) = self.apply_file_ops(&bucket, ops).await {
+            if let Some(e) = self.apply_file_ops(&bucket, ops, vec![]).await {
                 console_error!("basewright: an automation's file was not stored: {}", e);
             }
         }
@@ -669,9 +756,9 @@ impl DurableObject for Workspace {
             return not_open(&e);
         }
         // the same cap on request bodies, uploads included, as the native
-        // program; a font asset may be larger (`assets::body_limit`). The
-        // body, the core's copy and the R2 put each hold it once: a 20 MB
-        // font is about 60 MB of the Worker's 128 MB while it is uploaded.
+        // program; a font asset may be larger (`assets::body_limit`). It is
+        // held once here and once by the runtime, on its way in and then on
+        // its way to R2: a 25 MB file is about 50 MB of the Worker's 128 MB.
         let url = req.url()?;
         let max_mb = self.max_upload_mb();
         let host_max = (max_mb * 1024.0 * 1024.0) as u64;
@@ -703,7 +790,7 @@ impl DurableObject for Workspace {
         if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("x-forwarded-proto")) {
             headers.push(("X-Forwarded-Proto".to_string(), url.scheme().to_string()));
         }
-        let request = CoreRequest {
+        let mut request = CoreRequest {
             method: req.method().to_string(),
             path: url.path().to_string(),
             query: url.query().unwrap_or("").to_string(),
@@ -722,6 +809,7 @@ impl DurableObject for Workspace {
             self.fetch_into_memory(ids).await;
         }
         let _ = basewright_core::files::take_fetch_refused();
+        self.body_at.set(place(&request.body));
         let mut out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
         // The core needed bytes it did not have (a document's images) and
         // refused the request with `fetch_needed`, keeping nothing it wrote, a
@@ -734,14 +822,18 @@ impl DurableObject for Workspace {
                 break;
             }
             self.file_ops.borrow_mut().clear();
+            self.body_at.set(NO_BODY);
             self.fetch_into_memory(wanted).await;
+            self.body_at.set(place(&request.body));
             out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
         }
+        self.body_at.set(NO_BODY);
         let _ = basewright_core::files::take_fetch_refused();
         self.fetched.borrow_mut().wanted.clear();
         // The request asked something of the mail service (a sign-in, a
         // check), which can only be waited for here: get the answer, then
         // run the request again to give it. The core has already checked who asks.
+        let mut wake = false;
         let mail = self.mail.borrow().clone();
         if let Some(mail) = mail {
             if let Some(ask) = mail.asked() {
@@ -750,20 +842,20 @@ impl DurableObject for Workspace {
                 mail.give(ask, answer);
                 out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
             }
-            if mail.take_wake() {
-                self.schedule_automations().await;
-            }
+            wake = mail.take_wake();
         }
         // No borrow of the server is held from here on: other requests may run
-        // while R2 is awaited.
+        // while something is awaited.
         let ops: Vec<FileOp> = std::mem::take(&mut *self.file_ops.borrow_mut());
         // a write that queued automation runs or an email: the alarm sees to them
-        if basewright_core::automations::take_queued() | sending::take_queued() {
+        if basewright_core::automations::take_queued() | sending::take_queued() | wake {
             self.schedule_automations().await;
         }
+        let body = std::mem::take(&mut request.body);
+        let mut stored = None;
         if !ops.is_empty() || out.serve_file.is_some() {
             let bucket = self.env.bucket(FILES_BINDING)?;
-            if let Some(msg) = self.apply_file_ops(&bucket, ops).await {
+            if let Some(msg) = self.apply_file_ops(&bucket, ops, body).await {
                 return json_error(500, "file_store_error", &msg);
             }
             // a public image at one of its `sizes`: the kept copy, else scaled now and kept
@@ -806,20 +898,22 @@ impl DurableObject for Workspace {
                 }
             }
             if let Some(id) = out.serve_file.take() {
-                let body = match bucket.get(&id).execute().await? {
-                    Some(obj) => match obj.body() {
-                        Some(b) => b.bytes().await?,
-                        None => Vec::new(),
-                    },
+                // straight from R2 to the browser: a page with twenty photos asks for all of them at once
+                stored = match bucket.get(&id).execute().await? {
+                    Some(obj) => obj.body().map(|b| b.response_body()).transpose()?,
                     None => {
                         console_error!("basewright: object {} is recorded but missing from the R2 bucket", id);
                         return json_error(500, "file_missing", &format!("the stored copy of `{}` is missing from file storage (R2); it may not have been stored. See the Worker's logs.", id));
                     }
                 };
-                out.body = body;
             }
         }
-        let mut resp = if out.body.is_empty() { Response::empty()? } else { Response::from_bytes(out.body)? }.with_status(out.status);
+        let mut resp = match stored {
+            Some(file) => Response::from_body(file)?,
+            None if out.body.is_empty() => Response::empty()?,
+            None => Response::from_bytes(out.body)?,
+        }
+        .with_status(out.status);
         let h = resp.headers_mut();
         h.set("Content-Type", &out.content_type)?;
         for (k, v) in out.headers {
@@ -835,27 +929,43 @@ fn not_open(why: &str) -> Result<Response> {
     Response::error(format!("Basewright could not open its workspace: {}", why), 500)
 }
 
+async fn ask_workspace(env: &Env, req: Request) -> Result<Response> {
+    let namespace = env.durable_object("WORKSPACE")?;
+    let id = namespace.id_from_name("workspace")?;
+    let setting = env.var("BASEWRIGHT_LOCATION_HINT").ok().map(|v| v.to_string());
+    let stub = match basewright_core::env::worker_location_hint(setting.as_deref()) {
+        Some(hint) => id.get_stub_with_location_hint(hint)?,
+        None => id.get_stub()?,
+    };
+    stub.fetch_with_request(req).await
+}
+
 /// Every request goes to the one Durable Object that is this workspace.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let namespace = env.durable_object("WORKSPACE")?;
-    let id = namespace.id_from_name("workspace")?;
-    let setting = env
-        .var("BASEWRIGHT_LOCATION_HINT")
-        .ok()
-        .map(|v| v.to_string());
-    let Some(hint) = basewright_core::env::worker_location_hint(setting.as_deref()) else {
-        return id.get_stub()?.fetch_with_request(req).await;
-    };
-    let Ok(workspace) = id.get_stub_with_location_hint(hint) else {
-        console_error!("basewright: Cloudflare rejected BASEWRIGHT_LOCATION_HINT");
-        return Response::error("Could not reach the workspace", 500);
-    };
-    let response = workspace.fetch_with_request(req).await;
-    if response.is_err() {
-        console_error!("basewright: workspace did not answer. If this app has never been opened, check BASEWRIGHT_LOCATION_HINT");
+    let (path, reads) = (req.path(), matches!(req.method(), Method::Get | Method::Head));
+    let again = if reads { Some(req.clone()?) } else { None };
+    let mut answer = ask_workspace(&env, req).await;
+    // The object ended, after a crash or for an update. The next request opens it again, and to read twice is safe.
+    if let (Err(why), Some(again)) = (&answer, again) {
+        if !why.to_string().contains("overloaded") {
+            answer = ask_workspace(&env, again).await;
+        }
     }
-    response
+    answer.or_else(|why| {
+        console_error!("basewright: workspace did not answer: {}. If this app has never been opened, check BASEWRIGHT_LOCATION_HINT", why);
+        no_answer(&path, reads)
+    })
+}
+
+/// What someone reads when the workspace ended while it worked on their request. A change may have been saved by then.
+fn no_answer(path: &str, reads: bool) -> Result<Response> {
+    let message = if reads { "This app didn’t answer. Try again in a moment" } else { "This app didn’t answer. Check if your change was saved before you try again" };
+    let body = match path {
+        "/mcp" => json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": message}}),
+        _ => json!({"error": {"code": "no_answer", "message": message, "field": null}}),
+    };
+    Ok(Response::from_json(&body)?.with_status(503))
 }
 
 /// One webhook POST from the Worker; answers the status code, or why there was none.

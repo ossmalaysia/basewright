@@ -137,6 +137,11 @@ fn revalidate(req: &Request, out: &mut Response) {
     }
 }
 
+/// What anyone may read without signing in, and what stays as it is when it is read.
+fn open_page(path: &str) -> bool {
+    matches!(path, "/" | "/index.html" | "/healthz" | "/manifest.webmanifest" | "/sw.js" | "/app-icon.png") || asset(path).is_some()
+}
+
 /// The id a proxy in front gave this request (`X-Request-Id`), when it is safe to log and send back.
 fn request_id(req: &Request) -> Option<String> {
     req.header("X-Request-Id").filter(|id| (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
@@ -320,6 +325,16 @@ impl Server {
     }
 
     fn handle_request(&mut self, req: &Request, accept: Option<AcceptStream<'_>>, message: Option<&Value>, write_gate: Option<WriteGate<'_>>) -> Response {
+        // Uptime monitors and link checks ask with HEAD, and a 404 tells them that the app is down.
+        // They get what GET answers; both hosts leave the content out. Other addresses keep to GET:
+        // reading a sign-in link, for example, uses it up.
+        if req.method == "HEAD" && open_page(&req.path) {
+            let get = Request {
+                method: "GET".into(), path: req.path.clone(), query: req.query.clone(), body: vec![], headers: req.headers.clone(),
+                peer_loopback: req.peer_loopback, peer_ip: req.peer_ip.clone(),
+            };
+            return self.handle_request(&get, accept, message, write_gate);
+        }
         crate::agents::clear_current();
         if let Some(response) = crate::agents::training::http(req) { return response; }
         let (ip, reliable) = client_ip(req, self.trust_proxy);
@@ -353,7 +368,13 @@ impl Server {
             }
         } else if req.method == "GET" && out.status == 200
             && (matches!(req.path.as_str(), "/" | "/index.html" | "/connect/callback" | "/manifest.webmanifest" | "/app-icon.png") || asset(&req.path).is_some()) {
-            out.headers.push(("ETag".into(), format!("\"{}\"", crate::auth::hex(&Sha256::digest(&out.body)))));
+            let tag = format!("\"{}\"", crate::auth::hex(&Sha256::digest(&out.body)));
+            // Cloudflare can take the ETag off an HTML page. The service worker reads this one then and sends it back
+            // as If-None-Match, so an unchanged page isn't loaded again at every opening.
+            if matches!(req.path.as_str(), "/" | "/index.html") {
+                out.headers.push(("X-Page-Tag".into(), tag.clone()));
+            }
+            out.headers.push(("ETag".into(), tag));
             revalidate(req, &mut out);
         }
         // threads are reused: nothing after this request is done for its client
@@ -957,7 +978,7 @@ mod failure_log_tests {
         let mut out = Response { status, content_type: "application/json".into(), headers: vec![], body: body.to_string().into_bytes(), serve_file: None, serve_width: None };
         crate::set_logger(|message| LOG.with(|lines| lines.borrow_mut().push(message.into())));
         trace_failure(&req, &mut out);
-        crate::set_logger(|message| eprintln!("basewright: {message}"));
+        crate::set_logger(crate::to_stderr);
         (LOG.with(|lines| lines.take()), out.headers.into_iter().find(|(k, _)| k == "X-Request-Id").map(|(_, v)| v))
     }
 

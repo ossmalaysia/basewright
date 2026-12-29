@@ -71,6 +71,7 @@ mod starter;
 pub mod stored_rollups;
 pub mod uploadlink;
 pub mod users;
+mod wanted;
 pub mod workflows;
 
 use auth::{Actor, Scope};
@@ -99,7 +100,14 @@ pub struct App {
 }
 
 thread_local! {
-    static LOGGER: std::cell::Cell<fn(&str)> = std::cell::Cell::new(|message| eprintln!("basewright: {message}"));
+    static LOGGER: std::cell::Cell<fn(&str)> = std::cell::Cell::new(to_stderr);
+}
+
+/// The log sink of a program with a terminal. A closed window can't take the line,
+/// and that must not end the thread (`eprintln!` would panic).
+fn to_stderr(message: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "basewright: {message}");
 }
 
 /// Install the host's log sink on this thread (the Worker uses console.error).
@@ -546,7 +554,7 @@ pub fn ensure_indexes(db: &Connection, contract: &Value) {
             let exprs: Vec<String> = cols.iter().map(|f| db.data_field(f)).collect();
             let sql = format!("CREATE INDEX IF NOT EXISTS \"{}\" ON \"{}\" ({})", name, ent, exprs.join(", "));
             if let Err(e) = db.execute(&sql, params![]) {
-                eprintln!("basewright: could not create index on {}.{}: {}", ent, cols.join("+"), e);
+                crate::log_diagnostic(&format!("could not create index on {}.{}: {}", ent, cols.join("+"), e));
             }
         }
         // an indexed email field is also found ignoring case and spaces (`find` in automations)
@@ -554,14 +562,14 @@ pub fn ensure_indexes(db: &Connection, contract: &Value) {
             let name = format!("{}_ci", index_name(ent, &f));
             let sql = format!("CREATE INDEX IF NOT EXISTS \"{}\" ON \"{}\" ({})", name, ent, lookups::match_sql(db, edef, &f));
             if let Err(e) = db.execute(&sql, params![]) {
-                eprintln!("basewright: could not create index on {}.{}: {}", ent, f, e);
+                crate::log_diagnostic(&format!("could not create index on {}.{}: {}", ent, f, e));
             }
             want.push((name, vec![f]));
         }
         let mut want: Vec<String> = want.into_iter().map(|(n, _)| fit(n)).collect();
         for (name, expr) in db.list_indexes(ent, edef) {
             if let Err(e) = db.execute(&format!("CREATE INDEX IF NOT EXISTS \"{name}\" ON \"{ent}\" ({expr})"), params![]) {
-                eprintln!("basewright: could not create index {name}: {e}");
+                crate::log_diagnostic(&format!("could not create index {name}: {e}"));
             }
             want.push(name);
         }
@@ -1667,15 +1675,35 @@ pub fn apply_query(edef: &Value, query: &str, items: Vec<Value>) -> Result<(Vec<
 }
 
 // Numbers by value, everything else as text.
-fn value_cmp(x: &Value, y: &Value) -> std::cmp::Ordering {
-    match (x.as_f64(), y.as_f64()) {
-        (Some(p), Some(q)) => p.partial_cmp(&q).unwrap_or(std::cmp::Ordering::Equal),
-        _ if x.is_string() && y.is_string() => x.as_str().cmp(&y.as_str()),
-        _ => {
-            let text = |value: &Value| value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
-            text(x).cmp(&text(y))
-        }
+/// How a list puts two values of this field in order. A field can hold both
+/// numbers and text once its type was changed. A text field compares all of it
+/// as text; a number field reads "12" as 12 and puts what isn't a number after
+/// the numbers. Mixing the two ways (5 < 10, but "10" < "5x" < "7") is no order
+/// at all, and Rust's sort stops the program when it notices.
+pub(crate) fn field_cmp(edef: &Value, field: &str) -> fn(&Value, &Value) -> std::cmp::Ordering {
+    match listing::filter_type(edef, field) {
+        "number" | "money" => |x, y| {
+            let number = |v: &Value| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok().filter(|n: &f64| n.is_finite()));
+            numbers_first(number(x), number(y), x, y)
+        },
+        "" => |x, y| numbers_first(x.as_f64(), y.as_f64(), x, y),
+        _ => text_cmp,
     }
+}
+
+fn numbers_first(p: Option<f64>, q: Option<f64>, x: &Value, y: &Value) -> std::cmp::Ordering {
+    match (p, q) {
+        (Some(p), Some(q)) => p.partial_cmp(&q).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => text_cmp(x, y),
+    }
+}
+
+fn text_cmp(x: &Value, y: &Value) -> std::cmp::Ordering {
+    if let (Some(x), Some(y)) = (x.as_str(), y.as_str()) { return x.cmp(y); }
+    let text = |value: &Value| value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
+    text(x).cmp(&text(y))
 }
 
 /// `apply_query`, plus how many records matched before paging.
@@ -1738,6 +1766,7 @@ pub(crate) fn query_page_at(edef: &Value, query: &str, items: Vec<Value>, offset
     }
     let missing = before - items.len();
     if let Some((field, desc)) = &sort {
+        let value_cmp = field_cmp(edef, field);
         // Records with no value go last either way.
         items.sort_by(|a, b| {
             let (x, y) = (a.get(field).filter(|v| !v.is_null()), b.get(field).filter(|v| !v.is_null()));
@@ -1754,7 +1783,7 @@ pub(crate) fn query_page_at(edef: &Value, query: &str, items: Vec<Value>, offset
     let total = items.len();
     if let (Some(listing::Seek { after: Some((v, after)), .. }), Some((field, desc))) = (seek, &sort) {
         items.retain(|r| {
-            let ord = value_cmp(&r[field.as_str()], v).then_with(|| id_of(r).as_str().cmp(after.as_str()));
+            let ord = field_cmp(edef, field)(&r[field.as_str()], v).then_with(|| id_of(r).as_str().cmp(after.as_str()));
             if *desc { ord.is_lt() } else { ord.is_gt() }
         });
     }
@@ -2211,16 +2240,18 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
                 match pct(k).as_str() {
                     "limit" => limit = num("limit")?.clamp(1, 1000),
                     "offset" => offset = num("offset")?,
-                    "q" => q = pct(v).trim().to_lowercase(),
+                    "q" => q = pct(v).trim().to_string(),
                     other => return Err((400, "unknown_filter", format!("the audit log takes limit, offset and q, not `{}`", other), Some(other.to_string()))),
                 }
             }
-            let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-            let filter = "(?1 = '%%' OR LOWER(COALESCE(entity,'')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(record_id,'')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(action,'')) LIKE ?1 ESCAPE '\\' OR LOWER(COALESCE(actor,'')) LIKE ?1 ESCAPE '\\')";
-            let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM _audit WHERE {}", filter), params![like], |r| r.get(0)).map_err(dberr)?;
+            let wanted = wanted::Wanted::new(&q);
+            let term = &wanted.term;
+            let columns = ["entity", "record_id", "action", "actor"].map(|column| wanted.sql(db, column, 1));
+            let filter = format!("(?1 = '' OR {})", columns.join(" OR "));
+            let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM _audit WHERE {}", filter), params![term], |r| r.get(0)).map_err(dberr)?;
             let mut st = db.prepare(&format!("SELECT entity, record_id, action, at, actor, surface, ip FROM _audit WHERE {} ORDER BY {} DESC LIMIT ?2 OFFSET ?3", filter, db.insertion_order())).map_err(dberr)?;
             let items: Vec<Value> = st
-                .query_map(params![like, limit, offset], |r| {
+                .query_map(params![term, limit, offset], |r| {
                     Ok(json!({"entity": r.get::<_, String>(0)?, "id": r.get::<_, String>(1)?, "action": r.get::<_, String>(2)?, "at": r.get::<_, String>(3)?,
                         "actor": r.get::<_, Option<String>>(4)?, "surface": r.get::<_, Option<String>>(5)?, "ip": r.get::<_, Option<String>>(6)?}))
                 })
@@ -2725,7 +2756,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             need(actor, Scope::Owner)?;
             let b = parse_body(body)?;
             let mut case = b.get("case").cloned().ok_or((422, "bad_request", "give `case`".to_string(), Some("case".to_string())))?;
-            case["name"] = json!(name);
+            // anything else is refused by the check
+            if let Some(case) = case.as_object_mut() { case.insert("name".into(), json!(name)); }
             let errs = cases::check(&app.contract, &case);
             if !errs.is_empty() {
                 return Err((422, "invalid_case", errs.join("; "), Some("case".to_string())));
@@ -2835,6 +2867,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("POST", ["records", ent, id, "preview"]) if !setup => { need(actor, Scope::Use)?; Ok((201, preview::create(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "history"]) if !setup => { need(actor, Scope::Use)?; Ok((200, history::list(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
         ("GET", ["records", ent, id, "related"]) if !setup => { need(actor, Scope::Use)?; Ok((200, related::run_all(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
+        ("GET", ["records", ent, id, "moves"]) if !setup => { need(actor, Scope::Use)?; Ok((200, inbox::ruled_out(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "create_from"]) if !setup => { need(actor, Scope::Use)?; Ok((200, create_from::run_all(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "create_from", name]) if !setup => { need(actor, Scope::Use)?; Ok((200, create_from::run_one(&app.db, &app.contract, actor, ent, id, name)?)) }
         ("GET", ["records", ent, id, "related", section]) if !setup => { need(actor, Scope::Use)?; Ok((200, related::run_one(&app.db, &app.contract, actor, ent, id, section, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
@@ -2856,6 +2889,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             m["background_exports"] = json!(jobs::supported(&app.db, actor));
             // Without a queue, every export is made in its request, whatever its `execution`.
             m["export_queue"] = json!(app.db.background());
+            // so that a file field can refuse a file this server would not take before it is sent
+            m["max_upload_mb"] = json!(files::upload_max() as f64 / (1024.0 * 1024.0));
             if actor.scope >= Scope::Build && app.contract["entities"].as_object().is_some_and(|entities|
                 entities.values().any(|e| e.get("calendar_push").is_some())) {
                 m["has_calendar_push"] = json!(true);
@@ -3185,6 +3220,20 @@ mod field_type_tests {
         let items = template_list()["items"].as_array().unwrap().clone();
         assert_eq!(items.iter().find(|t| t["id"] == "crm").unwrap()["version"], "1.1.0");
     }
+
+    /// Without a message people read the rule's id or its expression.
+    #[test]
+    fn every_rule_of_a_template_says_what_is_wrong() {
+        for id in template_ids() {
+            let c: Value = serde_yaml::from_str(&template_text(&id).unwrap()).unwrap();
+            for (name, entity) in c["entities"].as_object().into_iter().flatten() {
+                let guarded = entity["lifecycle"]["transitions"].as_array().into_iter().flatten().filter(|t| t.get("guard").is_some());
+                for rule in entity["invariants"].as_array().into_iter().flatten().chain(guarded) {
+                    assert!(rule["message"].is_string(), "{id}: {name}: {rule}");
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3334,6 +3383,9 @@ mod field_access_tests;
 
 #[cfg(test)]
 mod field_access_query_tests;
+
+#[cfg(test)]
+mod log_tests;
 
 #[cfg(test)]
 mod fail_closed_tests {

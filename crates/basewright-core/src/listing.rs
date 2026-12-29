@@ -95,14 +95,25 @@ fn seek_parse(edef: &Value, q: &mut ListQuery, seek: Option<&Seek>) -> Result<()
 
 /// `list`, with keyset paging when `seek` is given (see `Seek`).
 pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query: &str, seek: Option<&Seek>) -> Result<Value, ApiErr> {
+    run(db, contract, actor, ent, edef, query, seek, &Map::new())
+}
+
+/// `list`, only records that hold exactly these JSON values as the caller
+/// sees them: `true` is not `"true"`, as a filter in the query would have it.
+pub fn list_typed(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query: &str, typed: &Map<String, Value>) -> Result<Value, ApiErr> {
+    run(db, contract, actor, ent, edef, query, None, typed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query: &str, seek: Option<&Seek>, typed: &Map<String, Value>) -> Result<Value, ApiErr> {
     let query = &with_starting_order(contract, actor, edef, query, seek.is_some());
     #[cfg(feature = "test-hooks")]
-    if STRATEGY.with(|s| s.get()) == Strategy::Reference { return reference_with(db, contract, actor, ent, edef, query, seek); }
+    if STRATEGY.with(|s| s.get()) == Strategy::Reference && typed.is_empty() { return reference_with(db, contract, actor, ent, edef, query, seek); }
     let mut q = parse(contract, edef, actor, query)?;
     seek_parse(edef, &mut q, seek)?;
     let mut wheres = vec![];
     let mut binds = vec![];
-    let mut exact = q.needles.is_empty();
+    let mut exact = q.needles.is_empty() && typed.is_empty();
     let access = access::read_sql(db, contract, edef, actor);
     #[cfg(feature = "test-hooks")]
     let access = if STRATEGY.with(|s| s.get()) == Strategy::CorruptAccess && !matches!(access, access::AccessSql::All) { access::AccessSql::Pred("1 = 1".into(), vec![]) } else { access };
@@ -115,7 +126,8 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
     let conditional = access::conditional_fields(contract, edef, actor);
     let scan_cap = field_grant_scan_cap(contract, edef, actor, &q);
     exact &= q.sort.as_ref().is_none_or(|(f, _)| !conditional.contains(f));
-    exact &= push_filters(db, edef, &q, &conditional, &mut wheres, &mut binds);
+    exact &= push_filters(db, edef, &q.filters, &conditional, &mut wheres, &mut binds);
+    push_filters(db, edef, &typed_hints(edef, typed), &conditional, &mut wheres, &mut binds);
     let hide = list_hidden(contract, edef, actor);
     let (filters, _, _) = list_flags(edef, query);
     exact &= !needs_computed_for(edef, &fields_param(&filters).0, &hide);
@@ -142,26 +154,197 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
             Ok(Ok(None)) => {},
             _ => {
                 // Do not include the database error: it can contain stored data.
-                eprintln!("basewright: exact list query failed; using reference");
-                note_path(2);
-                return reference_with(db, contract, actor, ent, edef, query, seek);
+                crate::log_diagnostic(&format!("list of {ent}: the exact query failed; answered from the full check"));
+                return full(db, contract, actor, ent, edef, query, seek, typed);
             }
         }
     }
-    let sql = format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {predicate} ORDER BY {}", db.order_tail());
     match db.read_snapshot(|| {
-        let items = read_candidates(db, &sql, binds, scan_cap)?;
+        let out = walk(db, contract, actor, ent, edef, query, &q, typed, &predicate, &binds, scan_cap)?;
         note_path(1);
-        render(db, contract, actor, ent, edef, query, &q, items, Page::Candidates)
+        Ok::<_, ApiErr>(out)
     }) {
         Ok(Ok(out)) => Ok(out),
         Ok(Err(e)) if e.1 == "too_many_records" => Err(e),
         _ => {
-            eprintln!("basewright: narrowed list query failed; using reference");
-            note_path(2);
-            reference_with(db, contract, actor, ent, edef, query, seek)
+            crate::log_diagnostic(&format!("list of {ent}: the narrowed query failed; answered from the full check"));
+            full(db, contract, actor, ent, edef, query, seek, typed)
         }
     }
+}
+
+/// The answer from every record and the access rules alone, with nothing
+/// decided in SQL: the same as `reference_with`, a batch of records at a time.
+#[allow(clippy::too_many_arguments)]
+fn full(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query: &str, seek: Option<&Seek>, typed: &Map<String, Value>) -> Result<Value, ApiErr> {
+    note_path(2);
+    every(db, contract, actor, ent, edef, query, seek, typed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn every(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query: &str, seek: Option<&Seek>, typed: &Map<String, Value>) -> Result<Value, ApiErr> {
+    let query = &with_starting_order(contract, actor, edef, query, seek.is_some());
+    let mut q = parse(contract, edef, actor, query)?;
+    seek_parse(edef, &mut q, seek)?;
+    let cap = field_grant_scan_cap(contract, edef, actor, &q);
+    db.read_snapshot(|| walk(db, contract, actor, ent, edef, query, &q, typed, "1 = 1", &[], cap)).map_err(dberr)?
+}
+
+/// Filters every record with these typed values also passes, for SQL to leave
+/// records out early; `walk` compares the values themselves.
+fn typed_hints(edef: &Value, typed: &Map<String, Value>) -> Vec<(String, String)> {
+    typed.iter().filter(|(k, _)| !k.contains('.') && (matches!(k.as_str(), "id" | "created_at" | "updated_at") || edef["fields"].get(k.as_str()).is_some_and(|f| !matches!(f["type"].as_str(), Some("refs" | "file" | "lines")))))
+        .filter_map(|(k, v)| Some((k.clone(), match v {
+            Value::String(s) => s.clone(),
+            Value::Bool(b) => b.to_string(),
+            _ => return None,
+        })))
+        .collect()
+}
+
+/// A record that belongs in the list: where it was made, for ties, and what
+/// the list is sorted by. Its other values are read again for the page.
+struct Found { id: String, key: Value, made: (String, i64) }
+
+/// One page of a list that SQL alone can't answer. Every candidate is checked
+/// as this person sees it, a batch at a time, and only the places in the order
+/// are kept: an app on Cloudflare has 128 MB, and 75,000 small records held
+/// at once took 150 MB.
+#[allow(clippy::too_many_arguments)]
+fn walk(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query: &str, q: &ListQuery, typed: &Map<String, Value>, predicate: &str, binds: &[crate::db::Param], cap: Option<usize>) -> Result<Value, ApiErr> {
+    let sort = q.sort.as_ref().map(|(f, desc)| (f.as_str(), *desc));
+    // A link sorts by the name of the record it points at, as this person
+    // may see it (a name they may not read counts as none and goes last),
+    // never by its id. Keyset paging keeps the id order.
+    let by_name = q.seek.is_none() && sort.is_some_and(|(f, _)| edef["fields"][f]["type"] == "ref");
+    let hide = list_hidden(contract, edef, actor);
+    let slim = ListQuery {
+        filters: q.filters.clone(), needles: q.needles.clone(), sort: q.sort.clone(), limit: None, offset: 0,
+        fields: Some(sort.iter().map(|(f, _)| f.to_string()).chain(typed.keys().filter(|k| declared(edef, k) && !hide.contains(*k)).cloned()).collect()),
+        labels: false, quick_total: false, seek: q.seek.clone(),
+    };
+    let filters = query.split('&').filter(|p| !matches!(pct(p.split('=').next().unwrap_or("")).as_str(), "sort" | "limit" | "offset")).collect::<Vec<_>>().join("&");
+    let value_cmp = sort.map_or(text_cmp as fn(&Value, &Value) -> _, |(f, _)| field_cmp(edef, f));
+    let order = |a: &Found, b: &Found| {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let Some((_, desc)) = sort else { return a.made.cmp(&b.made) };
+        let turn = |ord: std::cmp::Ordering| if desc { ord.reverse() } else { ord };
+        // records with no value go last either way
+        match (a.key.is_null(), b.key.is_null()) {
+            (true, true) => a.made.cmp(&b.made),
+            (true, false) => Greater,
+            (false, true) => Less,
+            (false, false) => match value_cmp(&a.key, &b.key) {
+                Equal if q.seek.is_some() => turn(a.id.cmp(&b.id)),
+                Equal if by_name => turn(a.made.cmp(&b.made)),
+                Equal => a.made.cmp(&b.made),
+                ord => turn(ord),
+            },
+        }
+    };
+    let want = q.offset.saturating_add(q.limit.unwrap_or(usize::MAX));
+    // PostgreSQL has its own order of times and ids, so there it is asked
+    // for them all at once; it runs on a server, not inside these 128 MB.
+    let part = if db.is_postgres() { i64::MAX as usize } else { batch_size().min(PAGE_READ) };
+    let mut found: Vec<Found> = vec![];
+    let mut names: std::collections::HashMap<String, Value> = Default::default();
+    let (mut total, mut missing, mut open, mut checked) = (0, 0, 0, 0);
+    let mut last = -1;
+    let mut small: Option<Vec<Value>> = None;
+    loop {
+        // one more than may be checked says that there are too many
+        let batch = cap.map_or(part, |cap| part.min(cap + 1 - checked));
+        let sql = if db.is_postgres() {
+            format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE {predicate} ORDER BY {} LIMIT {batch}", db.order_tail())
+        } else {
+            format!("SELECT id, version, created_at, updated_at, data, rowid FROM \"{ent}\" WHERE ({predicate}) AND rowid > {last} ORDER BY rowid LIMIT {batch}")
+        };
+        let mut read = 0;
+        let mut made: std::collections::HashMap<String, (String, i64)> = Default::default();
+        let mut rows = vec![];
+        for row in db.prepare(&sql).map_err(dberr)?.query_map(binds.to_vec(), |r| {
+            read += 1;
+            last = if db.is_postgres() { last + 1 } else { r.get(5)? };
+            // As in exact pages, omit imported records with unreadable columns.
+            Ok(r.get::<_, String>(0).and_then(|id| stored_row(r, &id)).ok().map(|row| (row, last)))
+        }).map_err(dberr)? {
+            let Some((row, at)) = row.map_err(dberr)? else { continue };
+            let time = if db.is_postgres() { "" } else { row["created_at"].as_str().unwrap_or("") };
+            if want > 0 { made.insert(row["id"].as_str().unwrap_or("").into(), (time.into(), at)); }
+            rows.push(row);
+        }
+        checked += rows.len();
+        // A small table is read once: the page is taken from what is here.
+        if checked == rows.len() && read < batch.min(PAGE_READ) { small = Some(rows.clone()); }
+        if let Some(cap) = cap.filter(|cap| checked > *cap) { return Err(too_many(cap)); }
+        let Value::Array(rows) = render(db, contract, actor, ent, edef, &filters, &slim, rows, Page::Scan)? else { unreachable!() };
+        let mut rows: Vec<Value> = rows.into_iter().filter(|r| typed.iter().all(|(k, v)| r.get(k) == Some(v))).collect();
+        if let (true, Some((f, _))) = (by_name, sort) {
+            let ids: BTreeSet<&str> = rows.iter().filter_map(|r| r[f].as_str()).filter(|id| !names.contains_key(*id)).collect();
+            let links: Vec<Value> = ids.iter().map(|id| json!({ f: id })).collect();
+            let known = sort_names(db, contract, actor, ent, &links, f);
+            names.extend(ids.into_iter().map(|id| (id.to_string(), json!(ref_name(&known, &json!(id))))));
+        }
+        for row in &mut rows {
+            let id = row["id"].as_str().unwrap_or("").to_string();
+            let key = match sort {
+                Some((f, _)) if by_name => row[f].as_str().and_then(|to| names.get(to)).cloned().unwrap_or_default(),
+                Some((f, _)) => row.get_mut(f).map(Value::take).unwrap_or_default(),
+                None => Value::Null,
+            };
+            if let (Some(seek), Some((_, desc))) = (&q.seek, sort) {
+                if key.is_null() || key.as_str() == Some("") { missing += 1; continue; }
+                total += 1;
+                if let Some((v, after)) = &seek.after {
+                    let ord = value_cmp(&key, v).then_with(|| id.as_str().cmp(after));
+                    if if desc { !ord.is_lt() } else { !ord.is_gt() } { continue; }
+                }
+            } else { total += 1; }
+            open += 1;
+            if let Some(made) = made.remove(&id) { found.push(Found { id, key, made }); }
+        }
+        if found.len() >= want.saturating_mul(2).saturating_add(PAGE_READ) {
+            found.sort_unstable_by(order);
+            found.truncate(want);
+        }
+        if read < batch || db.is_postgres() { break; }
+    }
+    drop(names);
+    found.sort_unstable_by(order);
+    let page: Vec<String> = found.into_iter().skip(q.offset).take(q.limit.unwrap_or(usize::MAX)).map(|f| f.id).collect();
+    let end = q.offset.saturating_add(page.len());
+    let next = (q.limit.is_some() && end < open).then_some(end);
+    let mut out = Value::Null;
+    let mut chunks = page.chunks(PAGE_READ);
+    loop {
+        let ids = chunks.next().unwrap_or(&[]);
+        if ids.is_empty() && !out.is_null() { return Ok(out); }
+        let raw = match small.take() {
+            Some(rows) => rows,
+            None if ids.is_empty() => vec![],
+            None => {
+                let mut params = vec![];
+                let marks = ids.iter().map(|id| bind(&mut params, id)).collect::<Vec<_>>().join(",");
+                read_rows(db, &format!("SELECT id, version, created_at, updated_at, data FROM \"{ent}\" WHERE id IN ({marks})"), params)?
+            }
+        };
+        let mut rows: std::collections::HashMap<String, Value> = raw.into_iter().filter_map(|r| Some((r["id"].as_str()?.to_string(), r))).collect();
+        let rows = ids.iter().filter_map(|id| rows.remove(id)).collect();
+        let mut part = render(db, contract, actor, ent, edef, query, q, rows, Page::Exact(Some(total), next, missing))?;
+        if out.is_null() { out = part; continue; }
+        if let (Some(all), Some(more)) = (out["items"].as_array_mut(), part["items"].as_array_mut()) { all.append(more); }
+        for (to, more) in part["_labels"].as_object_mut().into_iter().flatten() {
+            match (out["_labels"].get_mut(to), more) {
+                (Some(Value::Object(all)), Value::Object(more)) => all.append(more),
+                (_, more) => out["_labels"][to.as_str()] = more.take(),
+            }
+        }
+        if let Some(after) = part.get_mut("next_after") { out["next_after"] = after.take(); }
+    }
+}
+
+fn too_many(cap: usize) -> ApiErr {
+    (422, "too_many_records", format!("this list requires checking field access on more than {cap} records: narrow it with a filter"), None)
 }
 
 pub fn reference(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query: &str) -> Result<Value, ApiErr> {
@@ -182,6 +365,8 @@ pub fn reference_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef:
 }
 
 const SCAN_BATCH: usize = 2_000;
+/// Whole records `walk` holds at a time.
+const PAGE_READ: usize = 500;
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static BATCH: std::cell::Cell<usize> = const { std::cell::Cell::new(SCAN_BATCH) };
@@ -189,6 +374,13 @@ thread_local! {
 #[cfg(feature = "test-hooks")]
 pub fn set_scan_batch(size: usize) {
     BATCH.with(|n| n.set(size.clamp(1, SCAN_BATCH)));
+}
+
+fn batch_size() -> usize {
+    #[cfg(feature = "test-hooks")]
+    return BATCH.with(|v| v.get());
+    #[cfg(not(feature = "test-hooks"))]
+    SCAN_BATCH
 }
 
 pub(crate) fn scan_error(_: crate::db::DbErr) -> ApiErr {
@@ -225,11 +417,8 @@ pub(crate) fn scan<T: Default>(
     let conditional = access::conditional_fields(contract, edef, actor);
     let mut binds = vec![];
     let mut clauses = vec![];
-    push_filters(db, edef, &parsed, &conditional, &mut clauses, &mut binds);
-    #[cfg(feature = "test-hooks")]
-    let size = BATCH.with(|v| v.get());
-    #[cfg(not(feature = "test-hooks"))]
-    let size = SCAN_BATCH;
+    push_filters(db, edef, &parsed.filters, &conditional, &mut clauses, &mut binds);
+    let size = batch_size();
     let start = *candidates;
     let mut narrowed = !clauses.is_empty();
     'retry: loop {
@@ -337,7 +526,7 @@ fn read_candidates(db: &Db, sql: &str, binds: Vec<crate::db::Param>, cap: Option
     let Some(cap) = cap else { return read_rows(db, sql, binds) };
     let rows = read_rows(db, &format!("{sql} LIMIT {}", cap + 1), binds)?;
     if rows.len() > cap {
-        return Err((422, "too_many_records", format!("this list requires checking field access on more than {cap} records: narrow it with a filter"), None));
+        return Err(too_many(cap));
     }
     Ok(rows)
 }
@@ -669,7 +858,7 @@ pub fn filter_key(key: &str) -> (&str, &str) {
     key.split_once('.').unwrap_or((key, "eq"))
 }
 
-fn filter_type<'a>(edef: &'a Value, field: &str) -> &'a str {
+pub(crate) fn filter_type<'a>(edef: &'a Value, field: &str) -> &'a str {
     if matches!(field, "created_at" | "updated_at") { return "stamp"; }
     if field == "id" { return "id"; }
     edef["fields"].get(field).or_else(|| edef["computed"].get(field))
@@ -757,16 +946,22 @@ fn bind(binds: &mut Vec<crate::db::Param>, v: &str) -> String {
     binds.push(crate::db::Param::Text(v.into())); format!("?{}", binds.len())
 }
 
+/// A number bound as text. PostgreSQL must be told that it is text: from
+/// the cast alone it expects a number, and refuses the value.
+fn as_number(db: &Db, mark: &str) -> String {
+    if db.is_postgres() { format!("CAST(CAST({mark} AS TEXT) AS DOUBLE PRECISION)") } else { format!("CAST({mark} AS REAL)") }
+}
+
 fn push_filters(
     db: &Db,
     edef: &Value,
-    query: &ListQuery,
+    filters: &[(String, String)],
     conditional: &BTreeSet<String>,
     clauses: &mut Vec<String>,
     binds: &mut Vec<crate::db::Param>,
 ) -> bool {
     let mut exact = true;
-    for (key, value) in &query.filters {
+    for (key, value) in filters {
         if conditional.contains(filter_key(key).0) {
             exact = false;
             continue;
@@ -800,8 +995,7 @@ fn filter_sql(db: &Db, edef: &Value, f: &str, v: &str, binds: &mut Vec<crate::db
         if ty == "stamp" { return Some(format!("\"{f}\" {cmp} {mark}")); }
         if matches!(ty, "number" | "money") {
             let e = db.sort_key(f, crate::db::SortKind::Number);
-            let cast = if db.is_postgres() { "DOUBLE PRECISION" } else { "REAL" };
-            return Some(format!("{e} {cmp} CAST({mark} AS {cast})"));
+            return Some(format!("{e} {cmp} {}", as_number(db, &mark)));
         }
         let text = if db.is_postgres() { "string" } else { "text" };
         return Some(format!("({kind} = '{text}' AND {e} {cmp} {mark})"));
@@ -880,7 +1074,7 @@ fn exact_page(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value,
         if let Some((v, after)) = &seek.after {
             let text = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
             let mark = bind(&mut params, &text);
-            let mark = if matches!(k, crate::db::SortKind::Number) { format!("CAST({mark} AS {})", if db.is_postgres() { "DOUBLE PRECISION" } else { "REAL" }) } else { mark };
+            let mark = if matches!(k, crate::db::SortKind::Number) { as_number(db, &mark) } else { mark };
             let after = bind(&mut params, after);
             sql.push_str(&format!(" AND ({key} {op} {mark} OR ({key} = {mark} AND {id} {op} {after}))"));
         }
@@ -935,20 +1129,18 @@ fn exact_page(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value,
         // S6: SQL is an optimization, never the authority for visibility.
         // The reference count also detects under-inclusive translations.
         let count_query = format!("{query}&limit=0&offset=0");
-        let checked = reference_with(db, contract, actor, ent, edef, &count_query, q.seek.as_ref())?;
+        let checked = every(db, contract, actor, ent, edef, &count_query, q.seek.as_ref(), &Map::new())?;
         if checked["total"].as_u64() != Some(total as u64) || (q.seek.is_some() && checked["missing"].as_u64() != Some(missing as u64)) {
-            eprintln!("basewright: list access count disagreed; using reference");
+            crate::log_diagnostic(&format!("list of {ent}: SQL and access rules count differently; answered from the full check"));
             note_disagreement();
-            note_path(2);
-            return reference_with(db, contract, actor, ent, edef, query, q.seek.as_ref()).map(Some);
+            return full(db, contract, actor, ent, edef, query, q.seek.as_ref(), &Map::new()).map(Some);
         }
     }
     let readable = access::readable(&access::Links::new(db, contract), edef, actor, items.clone());
     if readable.len() != items.len() {
-        eprintln!("basewright: list of {ent}: SQL and access rules disagreed; answered from the full check");
+        crate::log_diagnostic(&format!("list of {ent}: SQL and access rules disagreed; answered from the full check"));
         note_disagreement();
-        note_path(2);
-        return reference(db, contract, actor, ent, edef, query).map(Some);
+        return full(db, contract, actor, ent, edef, query, q.seek.as_ref(), &Map::new()).map(Some);
     }
     // The extra row must also be readable before we report another page.
     if let (true, Some(n)) = (quick, q.limit) { items.truncate(n); }
@@ -969,10 +1161,14 @@ thread_local! { static STRATEGY: std::cell::Cell<Strategy> = const { std::cell::
 pub fn set_strategy(s: Strategy) { STRATEGY.with(|v| v.set(s)); }
 
 
+/// A `LIKE` pattern that every value with `needle` in it fits; it may fit
+/// others too. At most 50 bytes: Cloudflare refuses a longer one, and the list
+/// then read every record.
 pub fn search_pattern(needle: &str) -> Option<String> {
     if needle.is_empty() || needle.chars().any(|c| !(' '..='~').contains(&c) || c == '"' || c == '\\') { return None; }
     let mut out = String::from("%");
     for c in needle.chars() {
+        if out.len() > 47 { break; }
         match c { '%' | '_' => { out.push('\\'); out.push(c); }, 'k' | 'i' => out.push('_'), _ => out.push(c) }
     }
     out.push('%'); Some(out)

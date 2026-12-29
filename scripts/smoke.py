@@ -544,6 +544,7 @@ def dj(method, path, body=None):
     return st, json.loads(text) if text else None
 c, q = dj("POST", "/api/v1/records/Quotation", {"number": "Q-001"}); check("rollup: empty parent totals zero", c == 201 and q["subtotal"] == 0 and q["line_count"] == 0 and q["largest_line"] is None, str(q))
 QP = f"/api/v1/records/Quotation/{q['id']}"
+c, r = dj("GET", QP + "/moves"); check("a record says which moves its guards rule out", c == 200 and r["ruled_out"] == ["Sent"], str(r))
 c, r = dj("PATCH", QP, {"status": "Sent"}); check("rollup usable in a guard", c == 422 and r["error"]["message"] == "Add at least one line before sending")
 dj("POST", "/api/v1/records/QuotationLine", {"quotation": q["id"], "description": "Laptop", "quantity": 2, "unit_price": 3500})
 c, l2 = dj("POST", "/api/v1/records/QuotationLine", {"quotation": q["id"], "description": "Setup", "quantity": 1, "unit_price": 500})
@@ -559,6 +560,7 @@ c, r = dj("PATCH", f"/api/v1/records/Receipt/{r1['id']}", {"ref": "R-999"}); che
 c, r = dj("GET", "/api/v1/sequences"); check("numbering: the series is listed for admins", c == 200 and any(x["series"] == "R-{seq}" and x["last"] == 2 for x in r["items"]), str(r))
 c, r = dj("POST", "/api/v1/records/QuotationLine", {"quotation": q["id"], "description": "Extra", "quantity": 1, "unit_price": 2500})
 check("parts: a line that breaks its quotation's rule is refused", c == 422 and r["error"]["code"] == "invariant_failed" and "cannot be over 10,000" in r["error"]["message"], str(r))
+c, r = dj("GET", QP + "/moves"); check("a record rules out no move once its guard passes", c == 200 and r["ruled_out"] == [], str(r))
 c, r = dj("PATCH", QP, {"status": "Sent"}); check("guard passes once there are lines", c == 200)
 c, r = dj("PATCH", QP, {"status": "Accepted"}); check("accept", c == 200 and r["status"] == "Accepted")
 c, r = dj("PATCH", QP, {"number": "Q-999"}); check("final record is locked against edits", c == 409 and r["error"]["code"] == "record_locked")
@@ -983,6 +985,8 @@ r = cli("validate", bad); check("numbering: a map that misses an enum value is r
 bad = os.path.join(dev_dir, "bad-pattern.yaml"); open(bad, "w").write(PAT.replace("berhad)", "berhad"))
 r = cli("validate", bad); check("matches: a pattern that is not valid is rejected", r.returncode == 1 and "pattern is not valid" in r.stderr, r.stderr)
 st, h, text = raw("GET", "/healthz"); check("health endpoint", st == 200 and json.loads(text)["ok"] is True)
+for path in ("/", "/healthz"):
+    st, h, text = raw("HEAD", path); check(f"a monitor that asks {path} with HEAD hears that the app is up", st == 200 and text == "", f"{st} {text[:80]}")
 open(DEVC, "w").write(NEW)
 raw("GET", "/api/v1/meta")
 srv.terminate()
@@ -1068,6 +1072,10 @@ c, r = http("GET", "/api/v1/search?q=deal%20sam&match=words", session=sam); chec
 c, r = http("GET", "/api/v1/inbox", session=sam); check("the approval inbox answers, empty without approval moves", c == 200 and r["count"] == 0 and r["can_approve"] is False, str(r))
 err, r = tool("my_pending_approvals", {}); check("MCP my_pending_approvals", not err and r["items"] == [], str(r))
 err, r = tool("search_records", {"q": co["name"]}); check("MCP search_records", not err and any(x["entity"] == "Company" and x["id"] == co["id"] for x in r["items"]), str(r))
+long_name = "Công ty Đại Phát, Persatuan Kebajikan Pekerja-Pekerja Malaysia"
+c, named = http("POST", "/api/v1/records/Company", {"name": long_name}, session=sam)
+for text in (long_name, "ĐẠI PHÁT", "công ty đại"):
+    c, r = http("GET", "/api/v1/search?q=" + urllib.parse.quote(text), session=sam); check(f"search finds {text!r}, in any letters", c == 200 and [x["id"] for x in r["items"]] == [named["id"]], str(r))
 c, r = http("GET", "/api/v1/meta", session=sam); check("/meta gives entities and fields the titles people see", r["entities"]["Deal"]["title"] == "Deal" and r["entities"]["Company"]["fields"]["name"]["title"] == "Company name", str(r["entities"]["Deal"].get("title")))
 check("/meta describes the menu (shown, no group, by default)", r["entities"]["Deal"]["menu"] == {"show": True, "group": None, "path": [], "order": None} and any(x.get("entity") == "Deal" for x in r["menu"]), str(r["entities"]["Deal"].get("menu")))
 check("/meta gives no list columns unless the contract chooses them", r["entities"]["Deal"]["list"] is None, str(r["entities"]["Deal"].get("list")))
@@ -1610,5 +1618,67 @@ r = cli("export", "--app", "--contract", os.path.join(d3, "contract.yaml"), *dba
 check("an export never writes over a file", r.returncode == 1 and "cannot create" in r.stderr, r.stderr)
 srv.terminate()
 srv.wait(timeout=10)
+
+# --- started by hand: the server ends with its window, unless nohup keeps it
+import pty, select, signal
+def answers(port):
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2).read()
+        return True
+    except Exception:
+        return False
+def until(what, seconds=20):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if what():
+            return True
+        time.sleep(0.1)
+    return False
+def in_a_window(port, *before):
+    """Start a server in a terminal of its own and close that window once the server has said all it says at the start."""
+    folder = tempfile.mkdtemp(prefix="basewright-window-")
+    pid, window = pty.fork()
+    if pid == 0:
+        os.chdir(folder)
+        os.environ["BASEWRIGHT_WORKERS"] = "2"
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)  # this script itself may run under nohup
+        args = [*before, BIN, "serve", "--port", str(port)]
+        os.execvp(args[0], args)
+    said = b""
+    def ready():
+        nonlocal said
+        if select.select([window], [], [], 0)[0]:
+            try:
+                said += os.read(window, 65536)
+            except OSError:  # it has ended
+                return False
+        nohup = os.path.join(folder, "nohup.out")  # nohup writes there instead
+        if os.path.exists(nohup):
+            with open(nohup, "rb") as f:
+                said = f.read()
+        return b"answering on 2 threads" in said and answers(port)
+    started = until(ready)
+    os.close(window)
+    return pid, started
+def ended(pid):
+    return os.waitpid(pid, os.WNOHANG)[0] == pid
+if not PG:
+    left, started = in_a_window(PORT + 2)
+    gone = started and until(lambda: not answers(PORT + 2), 10)
+    if not gone:
+        os.kill(left, 9)
+    os.waitpid(left, 0)
+    check("closing the terminal window stops the server", started and gone)
+    kept, started = in_a_window(PORT + 3, "nohup")
+    # three seconds: the first server was gone within one
+    dead = until(lambda: ended(kept), 3)
+    alive = not dead and answers(PORT + 3)
+    if not dead:
+        os.kill(kept, 15)
+        stopped = until(lambda: not answers(PORT + 3), 10)
+        if not stopped:
+            os.kill(kept, 9)
+        os.waitpid(kept, 0)
+    check("nohup keeps the server after the window is closed, and it can still be stopped", started and alive and stopped)
 
 print(f"\nall {passed} checks passed" + (" on PostgreSQL" if PG else ""))

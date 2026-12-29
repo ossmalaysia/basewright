@@ -408,6 +408,11 @@ fn the_mcp_tools_follow_the_same_scopes() {
     let r = call(&mut app, &build(), "run_tests", json!({}));
     let text: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(text["passed"], 1, "{}", r);
+    // assistants also send an object as its text: refused in words, and nothing is saved
+    for odd in [json!(case.to_string()), json!("{}"), json!(-1), json!(false), json!([case.clone()]), Value::Null] {
+        let r = call(&mut app, &root(), "save_test", json!({"name": "odd", "case": odd}));
+        assert!(r["result"]["isError"] == json!(true) && r.to_string().contains("a case is a map with name, given, when and expect"), "{odd}: {r}");
+    }
     let r = call(&mut app, &build(), "save_test", json!({"name": "no", "case": case}));
     assert!(r["error"]["message"].as_str().unwrap_or("").contains("unknown tool `save_test`"), "a build key does not have it: {}", r);
 }

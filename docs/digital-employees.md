@@ -91,8 +91,8 @@ provider endpoint or CLI that does not accept them. The employee's **Thinking ef
 defaults to the provider setting. Choose **Off**, **Low**, **Medium** or **High** to
 override it. A chat message can override the employee's setting for its reply.
 **Off** and **Provider default** both omit the effort parameter on the provider
-request. Anthropic uses extended thinking with budgets of 2,000, 8,000 and 24,000
-tokens. OpenAI-compatible APIs receive `reasoning_effort`. Claude Code receives
+request. Claude 4.6 and later receive adaptive thinking with that effort level. Claude 4.5
+and older receive extended thinking with a budget of 2,000, 8,000 or 24,000 tokens. OpenAI-compatible APIs receive `reasoning_effort`. Claude Code receives
 `--effort` and Codex receives `-c model_reasoning_effort=<level>`.
 
 The commands are found on the server's `PATH`. To point at another location, set

@@ -227,3 +227,23 @@ fn impact_of_a_change_waiting_from_before_is_worked_out_again_once() {
     assert_eq!(listed["items"][0]["report"], got["report"]);
     assert_eq!(changes::get(&db, &id).unwrap()["report"], got["report"]);
 }
+
+/// A long table is read a part at a time, and every record counts once.
+#[test]
+fn impact_counts_every_record_of_a_long_table() {
+    let (db, c) = open(CONTRACT);
+    let at = Some("2026-01-01T00:00:00.000Z");
+    let report = || {
+        let before = db.reads().queries;
+        let all = texts(&changes::report(&db, &Value::Null, &c), "impact").join("\n");
+        (all, db.reads().queries - before)
+    };
+    let mut short = 0;
+    for i in 0..1_100 {
+        insert_raw(&db, "Line", &format!("{}{i}", ["l", "L", "é"][i % 3]), at, at, &json!({"status": if i % 11 == 0 { "ISSUED" } else { "DRAFT" }}).to_string());
+        if i == 0 { short = report().1; }
+    }
+    let (all, reads) = report();
+    assert!(all.contains("100 of 1100 existing Line records do not satisfy"), "{all}");
+    assert_eq!(reads, short + 2, "three parts of at most 500 instead of one");
+}

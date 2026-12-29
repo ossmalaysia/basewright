@@ -173,13 +173,24 @@ pub fn row(db: &Connection, id: &str) -> Option<FileRow> {
 /// A file name safe to store and show: no folders, no control characters, at most 200 characters.
 pub fn clean_name(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
-    let s: String = base.chars().filter(|c| !c.is_control() && *c != '"').take(200).collect();
-    let s = s.trim().trim_start_matches('.').to_string();
+    let s: String = base.chars().filter(|c| !c.is_control() && *c != '"').collect();
+    let s = s.trim().trim_start_matches('.');
     if s.is_empty() {
         "file".to_string()
     } else {
-        s
+        shortened(s, 200)
     }
+}
+
+/// A name of at most `max` characters. A longer one loses the end of its stem and keeps its
+/// extension: without it the file no longer opens, and a field that takes `pdf` refuses it.
+fn shortened(name: &str, max: usize) -> String {
+    if name.chars().count() <= max {
+        return name.to_string();
+    }
+    let ending = name.rfind('.').map(|at| &name[at..]).filter(|e| (2..=12).contains(&e.chars().count())).unwrap_or("");
+    let stem: String = name.chars().take(max - ending.chars().count()).collect();
+    stem + ending
 }
 
 /// `type/subtype` in lower case, without parameters; anything odd becomes `application/octet-stream`.
@@ -648,6 +659,9 @@ mod tests {
         assert_eq!(clean_name("../../etc/passwd"), "passwd");
         assert_eq!(clean_name(".hidden"), "hidden");
         assert_eq!(clean_name(""), "file");
+        assert_eq!(clean_name(&format!("{}.pdf", "票".repeat(240))), format!("{}.pdf", "票".repeat(196)));
+        assert_eq!(clean_name(&"x".repeat(240)), "x".repeat(200));
+        assert_eq!(clean_name(&format!("a.{}", "x".repeat(240))).len(), 200);
         assert_eq!(clean_mime("application/PDF; charset=x"), "application/pdf");
         assert_eq!(clean_mime("text/html<script>"), "application/octet-stream");
         assert_eq!(clean_mime(""), "application/octet-stream");

@@ -663,6 +663,17 @@ fn thinking_effort(request: &Value) -> Option<&str> {
     request["effort"].as_str().filter(|e| ["low", "medium", "high"].contains(e))
 }
 
+/// Claude 4.6 and later choose how much to think from an effort level, and
+/// from 4.7 on they refuse a token budget. Claude 4.5 and older, and other
+/// models behind an Anthropic-style endpoint, take the budget.
+fn adaptive_thinking(model: &str) -> bool {
+    let Some((_, name)) = model.split_once("claude-") else { return false };
+    // the version is the short numbers: claude-opus-4-20250514 is 4, claude-3-5-haiku-20241022 is 3.5
+    let mut version = name.split(['-', '.', '@']).filter(|p| p.len() <= 2).filter_map(|p| p.parse::<u32>().ok());
+    let Some(major) = version.next() else { return true };
+    (major, version.next().unwrap_or(0)) >= (4, 6)
+}
+
 /// Basewright's conversation as Anthropic Messages. An assistant turn goes back
 /// exactly as the API sent it (its thinking blocks included), which the
 /// newest models require.
@@ -712,7 +723,12 @@ pub(crate) fn anthropic_body(request: &Value) -> Value {
     if budget > 0 {
         let max = body["max_tokens"].as_u64().unwrap_or(16_000).max(budget + 8_000);
         body["max_tokens"] = json!(max);
-        body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+        if adaptive_thinking(request["model"].as_str().unwrap_or("")) {
+            body["thinking"] = json!({"type": "adaptive"});
+            body["output_config"] = json!({"effort": request["effort"]});
+        } else {
+            body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+        }
     }
     let tools: Vec<Value> = request["tools"].as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]})).collect();
     if !tools.is_empty() {

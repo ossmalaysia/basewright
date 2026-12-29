@@ -547,7 +547,7 @@ fn refusal(error: Refusal, url: &str) -> (u16, &'static str, String) {
     let (status, message): (u16, String) = match error {
         Refusal::Removed => (403, "Your access was removed. Ask an admin of this app.".into()),
         Refusal::Taken(name) => (403, format!("This app already has an account named {name}. Ask an admin of this app to remove it, then try again.")),
-        Refusal::Invalid | Refusal::InvalidLimits(_) => (403, "This link did not work or was used already.".into()),
+        Refusal::Invalid | Refusal::InvalidLimits(_) => (403, "This link did not work or was used already. If this happens again, allow cookies for this site in your browser.".into()),
         Refusal::Failed(reason) => {
             log_failure(&reason);
             (500, "Something went wrong. Try again.".into())

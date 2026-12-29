@@ -21,7 +21,7 @@ function fixture({rec = null, phone = false, filterBy = {company: 'company'}} = 
     $, document: Object.assign(document, {getElementById: () => null}), main,
     window: {getSelection: () => ''}, ICONS: {}, ttl: {}, cur: 'Order', labs: {},
     ResizeObserver: class { observe() {} disconnect() {} },
-    meta: {entities: {Order: {fields}, Person: {fields: {}}, Company: {fields: {}}}},
+    meta: {entities: {Order: {fields}, Person: {title: 'Sales contact', fields: {}}, Company: {fields: {}}}},
     screenTiming: {cancel() {}}, listState: {}, NEG: /^cancel/i, isPhone: () => phone,
     refs, refMore: {}, Event, URLSearchParams, queueMicrotask, setTimeout, clearTimeout,
     Option: function (text, value) { return $('option', {value}, text); },
@@ -84,6 +84,30 @@ test('the create picker browses and searches with exact filters without using th
   assert.equal(form.queries()[1].get('q'), 'ben');
   assert.deepEqual(form.choices(), []);
   assert.deepEqual(form.refs.Person, [{id: 'cached'}]);
+});
+
+test('a press on the empty field shows the choices, and words say when there are none', async () => {
+  const form = fixture();
+  await form.open();
+  const input = form.field('person');
+  const press = async () => { input.dispatch('click'); await new Promise(setImmediate); };
+  const says = () => input.parentElement.querySelector('.ref-list').textContent;
+  assert.equal(input.value, 'Ava');
+  await press();
+  assert.deepEqual(form.choices(), []);
+  input.value = '';
+  await press();
+  assert.deepEqual(form.choices(), ['Ava', 'Cal']);
+  input.value = 'zoe';
+  input.dispatch('input');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(says(), 'Nothing matches “zoe”.');
+  input.dispatch('keydown', {key: 'Escape'});
+  input.value = '';
+  await form.changeCompany('Nowhere');
+  await press();
+  assert.equal(says(), 'No sales contact');
+  assert.equal(input.parentElement.querySelector('.ref-browse').getAttribute('aria-label'), 'Choose sales contact');
 });
 
 test('the picker sends a constant with no source field and keeps the current selection', async () => {

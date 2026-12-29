@@ -186,6 +186,13 @@ impl Fixture {
         connectors::item(&self.server.app.db, "IncomingMail", provider_id).unwrap().unwrap().record_id.unwrap()
     }
 
+    /// A mail of the thread that everyone `draft` writes to was on.
+    fn shared(&self, provider_id: &str, facts: Value) -> String {
+        let mut all = json!({"thread": "thread", "direction": "IN", "from": TO, "to": FROM, "cc": format!("line@example.net, {CC}")});
+        all.as_object_mut().unwrap().extend(facts.as_object().unwrap().clone());
+        self.incoming(provider_id, all)
+    }
+
     fn record(&self, id: &str) -> Value {
         get_one(&self.server.app.db, "OutgoingMail", id).unwrap()
     }
@@ -433,21 +440,21 @@ fn a_reply_quotes_the_customer_side_newest_first_after_the_signature() {
     let yaml = CONTRACT.replace("received: { type: datetime, from: at }", "received: { type: text, from: at }")
         .replace("name: send, from:", "name: send, approval: true, from:");
     let mut f = Fixture::with_contract(Delivery { production: true, redirect: None }, &yaml);
-    let first = f.incoming("first", json!({"thread": "thread", "direction": "IN", "at": "2026-12-04T22:00:00Z",
-        "from": TO, "subject": "First", "text": "First words\r\nFrom: Dana\r\nDate: Friday\r\nOld headers quote"}));
-    let other = f.incoming("second", json!({"thread": "thread", "direction": "IN", "at": "2026-12-05T01:00:00Z",
+    let first = f.shared("first", json!({"at": "2026-12-04T22:00:00Z",
+        "to": null, "subject": "First", "text": "First words\r\nFrom: Dana\r\nDate: Friday\r\nOld headers quote"}));
+    let other = f.shared("second", json!({"at": "2026-12-05T01:00:00Z",
         "from": TO, "subject": "Second", "internet_message_id": "<second@example.net>",
         "text": "Second words\nOn Mon, Dana wrote:\nOld Gmail quote"}));
-    let answered = f.incoming("answered", json!({"thread": "thread", "direction": "IN", "at": "2026-12-05T02:12:00.100Z",
+    let answered = f.shared("answered", json!({"at": "2026-12-05T02:12:00.100Z",
         "from": TO, "from_name": "Dana & Co", "to": "inbox@example.com", "subject": "<Order>",
         "internet_message_id": "<answered@example.net>", "text": "New <script>\r\nNext line\r\n-----oRIGINAL Message-----\r\nOld Outlook quote"}));
-    f.incoming("copy", json!({"thread": "thread", "direction": "IN", "at": "2026-12-05T10:12:00.1+08:00",
+    f.shared("copy", json!({"at": "2026-12-05T10:12:00.1+08:00",
         "internet_message_id": "<answered@example.net>", "text": "Copy of answered"}));
-    f.incoming("older-copy", json!({"thread": "thread", "direction": "IN", "at": "2026-12-05T00:30:00Z",
+    f.shared("older-copy", json!({"at": "2026-12-05T00:30:00Z",
         "internet_message_id": "<second@example.net>", "text": "Copy of second"}));
-    f.incoming("own", json!({"thread": "thread", "direction": "OUT", "at": "2026-12-05T01:30:00Z", "text": "Our own words"}));
-    f.incoming("later", json!({"thread": "thread", "direction": "IN", "at": "2026-12-05T01:12:00.2-01:00", "text": "Later words"}));
-    f.incoming("unrelated", json!({"thread": "another", "direction": "IN", "at": "2026-12-05T01:30:00Z", "text": "Unrelated words"}));
+    f.shared("own", json!({"thread": "thread", "direction": "OUT", "at": "2026-12-05T01:30:00Z", "text": "Our own words"}));
+    f.shared("later", json!({"at": "2026-12-05T01:12:00.2-01:00", "text": "Later words"}));
+    f.shared("unrelated", json!({"thread": "another", "direction": "IN", "at": "2026-12-05T01:30:00Z", "text": "Unrelated words"}));
     for (id, customer) in [(&answered, "ours"), (&first, "ours"), (&other, "other")] {
         f.call("PATCH", &format!("/api/v1/records/IncomingMail/{id}"), json!({"customer": customer}));
     }
@@ -491,8 +498,8 @@ fn the_answered_out_mail_is_kept_and_a_missing_thread_quotes_it_alone() {
             CONTRACT.replace("      conversation: { type: text, from: thread }\n", "")
         };
         let mut f = Fixture::with_contract(Delivery { production: true, redirect: None }, &yaml);
-        f.incoming("older", json!({"thread": "thread", "direction": "IN", "at": "2026-12-05T01:00:00Z", "text": "Earlier question"}));
-        let answered = f.incoming("answered", json!({"thread": thread, "direction": "OUT", "at": "2026-12-05T02:00:00Z", "text": "Our answer"}));
+        f.shared("older", json!({"at": "2026-12-05T01:00:00Z", "text": "Earlier question"}));
+        let answered = f.shared("answered", json!({"thread": thread, "direction": "OUT", "at": "2026-12-05T02:00:00Z", "text": "Our answer"}));
         f.queue(json!({"reply": answered}));
         MAIL.with_borrow_mut(|m| m.sends.push_back(sent()));
         f.tick(0);
@@ -507,17 +514,64 @@ fn the_answered_out_mail_is_kept_and_a_missing_thread_quotes_it_alone() {
 }
 
 #[test]
+fn a_reply_quotes_only_mail_that_every_recipient_was_on() {
+    const INSIDE: &str = "colleague@example.com";
+    let mut f = Fixture::production();
+    let at = |minute: u32| format!("2026-12-05T01:{minute:02}:00Z");
+    f.shared("all", json!({"at": at(1), "text": "Seen by all", "from": TO.to_uppercase()}));
+    f.shared("inside", json!({"at": at(2), "from": INSIDE, "cc": null, "text": "Inside words"}));
+    f.shared("forward", json!({"at": at(3), "from": INSIDE, "to": "supplier@example.org", "cc": FROM, "text": "Supplier words"}));
+    f.shared("part", json!({"at": at(4), "cc": CC, "text": "Seen by some"}));
+    f.shared("lookalike", json!({"at": at(5), "from": format!("x{TO}"), "text": "Similar address"}));
+    f.shared("group@example.com|thread|post", json!({"at": at(6), "from": INSIDE, "to": TO, "text": "Group words"}));
+    // filed before the connector kept the addresses: the mapped fields decide
+    let old = f.shared("old", json!({"at": at(7), "text": "Older record"}));
+    let old_inside = f.shared("old-inside", json!({"at": at(8), "from": INSIDE, "text": "Older inside record"}));
+    for id in [&old, &old_inside] {
+        f.server.app.db.execute("UPDATE _connector_items SET mail_context = NULL WHERE record_id = ?1", params![id]).unwrap();
+    }
+    let answered = f.shared("answered", json!({"at": at(9), "text": "Answered words"}));
+    let send = |f: &mut Fixture, id: String| {
+        let preview = f.call("GET", &email_path(&id), Value::Null);
+        f.call("PATCH", &path(&id), json!({"stage": "Sending"}));
+        MAIL.with_borrow_mut(|m| m.sends.push_back(sent()));
+        f.tick(0);
+        MAIL.with_borrow(|m| {
+            let msg = m.messages.last().unwrap();
+            assert_message(&preview, msg);
+            let mut words = vec![];
+            for word in ["Seen by all", "Inside words", "Supplier words", "Seen by some", "Similar address", "Group words",
+                "Older record", "Older inside record", "Answered words"] {
+                assert_eq!(msg.text.contains(word), msg.html.contains(word), "{word}");
+                if msg.text.contains(word) { words.push(word); }
+            }
+            words
+        })
+    };
+    let id = f.draft(json!({"reply": answered}));
+    assert_eq!(send(&mut f, id), ["Seen by all", "Answered words"]);
+    // with no To line, the reply goes to the sender of the answered mail
+    let mail = json!({"mailbox": FROM, "subject": "x", "draft": "Hello", "reply": answered});
+    let id = f.create("OutgoingMail", mail.clone());
+    assert_eq!(send(&mut f, id), ["Seen by all", "Seen by some", "Older record", "Answered words"]);
+    // one new address hides the older mail from everyone; the answered mail stays
+    let id = f.create("OutgoingMail", mail);
+    f.create("Recipient", json!({"mail": id, "kind": "CC", "email": "new@example.net"}));
+    assert_eq!(send(&mut f, id), ["Answered words"]);
+}
+
+#[test]
 fn a_quote_keeps_a_bare_forward_and_caps_the_body_and_thread() {
     let mut f = Fixture::production();
     for minute in 0..25 {
-        f.incoming(&format!("older-{minute}"), json!({"thread": "thread", "direction": "IN",
+        f.shared(&format!("older-{minute}"), json!({"thread": "thread", "direction": "IN",
             "at": format!("2026-12-05T01:{minute:02}:00Z"), "text": format!("Words from minute {minute:02}\n_____\nOld text")}));
     }
     let forward = "-----Original Message-----\nFrom: Dana\nSent: Friday\n\nWords of the forward\n";
     let long = "好".repeat(8000);
-    f.incoming("long", json!({"thread": "thread", "direction": "IN", "at": "2026-12-05T02:00:00Z",
+    f.shared("long", json!({"at": "2026-12-05T02:00:00Z",
         "text": format!("{long}EXCESS")}));
-    let answered = f.incoming("answered", json!({"thread": "thread", "direction": "IN", "at": "2026-12-05T02:01:00Z", "text": forward}));
+    let answered = f.shared("answered", json!({"at": "2026-12-05T02:01:00Z", "text": forward}));
     f.queue(json!({"reply": answered}));
     MAIL.with_borrow_mut(|m| m.sends.push_back(sent()));
     f.tick(0);

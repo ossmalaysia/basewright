@@ -55,6 +55,8 @@ def tool(name, args=None, **kw):
 
 J = {"Content-Type": "application/json"}
 c, r = http("GET", "/healthz", anon=True); check("health", c == 200 and r["ok"] is True)
+for path in ("/", "/healthz"):
+    st, h, text = raw("HEAD", path); check(f"a monitor that asks {path} with HEAD hears that the app is up", st == 200 and text == "", f"{st} {text[:80]}")
 c, r = http("GET", "/api/v1/auth/state", anon=True); check("new workspace: unclaimed, setup code needed", r["claimed"] is False and r["setup_code_required"] is True)
 c, r = http("GET", "/api/v1/meta", anon=True); check("nothing readable before sign-in", c == 401)
 c, r = http("POST", "/api/v1/auth/setup", {"name": "jazz", "password": "correct horse battery"}, anon=True); check("admin cannot be created without the setup code", c == 403)
@@ -163,6 +165,7 @@ if FILES:
     check("file attached to a record", c == 201 and q3["pdf"]["name"] == "sebut harga.pdf", str(q3))
     st, hd, body = raw("GET", "/api/v1/files/" + f["id"], None, {"Cookie": cookie})
     check("download returns the same bytes from R2", st == 200 and body.encode("latin-1") == PDF and hd.get("content-disposition", "").startswith("attachment"), str(hd))
+    check("and says how long it is, so a browser notices when a part is missing", hd.get("content-length") == str(len(PDF)), str(hd))
     c, other = upload("other.pdf", b"%PDF other")
     st, _, _ = raw("GET", "/api/v1/files/" + other["id"], None, {"Cookie": mei}); check("someone else's pending upload looks absent", st == 404)
     c, r = http("PATCH", f"/api/v1/records/Quote/{q3['id']}", {"pdf": other["id"]}, session=mei); check("and cannot be attached by them", c == 422 and r["error"]["code"] == "invalid_file", str(r))
@@ -207,6 +210,16 @@ c, r = http("GET", "/api/v1/audit"); acts = [(a["actor"], a["surface"]) for a in
 check("audit names the person and the surface", ("sam", "mcp") in acts or ("sam", "ui") in acts and ("jazz", "ui") in acts)
 check("audit is newest first", r["items"][0]["at"] >= r["items"][-1]["at"])
 
+# text in any letters, and longer than the 50 bytes that D1 and Durable Objects allow a LIKE pattern
+LONG = "Công ty Đại Phát, Persatuan Kebajikan Pekerja-Pekerja Malaysia"
+c, named = http("POST", "/api/v1/records/Company", {"name": LONG})
+for text in (LONG, "ĐẠI PHÁT", "đại phát", "công ty đại"):
+    for words in ("", "&match=words"):
+        c, r = http("GET", "/api/v1/search?q=" + urllib.parse.quote(text) + words); check(f"search finds {text!r}{words}", c == 200 and named["id"] in [x["id"] for x in r["items"]], str(r))
+c, r = http("GET", "/api/v1/audit?q=" + urllib.parse.quote(named["id"] + " " * 60 + "x")); check("a long text in the audit log's search", c == 200 and r["items"] == [], str(r))
+c, r = http("GET", "/api/v1/versions?q=" + urllib.parse.quote(LONG)); check("a long text in the version list's search", c == 200 and r["items"] == [], str(r))
+c, r = http("DELETE", f"/api/v1/records/Company/{named['id']}"); check("the company with the long name is gone again", c in (200, 204), str(r))
+
 def check_automations(receiver, posts):
     contract = NEW + """  Batch:
     fields:
@@ -223,7 +236,7 @@ def check_automations(receiver, posts):
 webhooks:
   receipt: { url: "http://127.0.0.1:PORT/hook" }
 automations:
-  revisit:
+  look_again_at_earlier_companies:
     run_as: manager
     when: { entity: Company, created: true }
     do:
@@ -261,12 +274,14 @@ automations:
             time.sleep(.1)
         return runs["items"]
 
-    existing = "/api/v1/automations/revisit/existing"
+    existing = "/api/v1/automations/look_again_at_earlier_companies/existing"
     c, first = http("POST", existing, {})
     c2, again = http("POST", existing, {})
     check("one existing record queued once", c == c2 == 200 and first["seen"] == first["queued"] == 1
           and again["queued"] == 0, (first, again))
-    failed = wait_for_run("revisit")
+    # the name is long on purpose: with its hash it was over the 50 bytes of a LIKE pattern
+    check("runs on existing records are counted", sum(first["runs"].values()) == sum(again["runs"].values()) == 1, (first, again))
+    failed = wait_for_run("look_again_at_earlier_companies")
     c, alerts = http("GET", "/api/v1/notifications")
     check("invalid reference fails once and alerts the admin", c == 200 and len(failed) == 1
           and failed[0]["status"] == "failed" and failed[0]["attempts"] == 1

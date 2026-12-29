@@ -1,5 +1,29 @@
 //! The native Basewright program: command line, socket loop, service mode and the
 //! SQLite and PostgreSQL drivers. Everything else lives in `basewright-core`.
+
+/// Like std's, but a line that nobody can read any more is dropped. Std's panics once
+/// the terminal window is closed (or `| head` has ended): that would end the thread
+/// that answers requests, or the one that stops the server. Tests keep std's, which cargo can hide.
+#[cfg(not(test))]
+macro_rules! eprintln {
+    ($($text:tt)*) => {{
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", format_args!($($text)*)));
+    }};
+}
+/// See `eprintln!` above.
+#[cfg(not(test))]
+macro_rules! println {
+    () => { print!("\n") };
+    ($($text:tt)*) => { print!("{}\n", format_args!($($text)*)) };
+}
+/// See `eprintln!` above.
+#[cfg(not(test))]
+macro_rules! print {
+    ($($text:tt)*) => {{
+        let _ = std::io::Write::write_fmt(&mut std::io::stdout(), format_args!($($text)*));
+    }};
+}
+
 #[cfg(test)]
 #[path = "../../../scripts/list-bench/bridge.rs"]
 mod list_bench_bridge;
@@ -9,6 +33,8 @@ mod ui_tests;
 mod people_tests;
 #[cfg(test)]
 mod list_tests;
+#[cfg(test)]
+mod list_walk_tests;
 #[cfg(test)]
 mod view_tests;
 #[cfg(test)]
@@ -189,6 +215,7 @@ mod webhook_send;
 mod performance;
 mod filestore;
 mod help;
+mod options;
 mod connector_cli;
 mod connector_m365;
 mod connector_m365_calendar;
@@ -394,7 +421,8 @@ fn serve(contract_path: &str, db_path: &str, (host, port): (&str, u16), public_u
     let server = match tiny_http::Server::http_with_handoff((host, port), basewright_core::live::STREAM_PATH) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: cannot bind {}:{}: {}", host, port, e);
+            let kind = e.downcast_ref::<std::io::Error>().map(std::io::Error::kind);
+            eprintln!("{}", options::cannot_listen(host, port, if dev { "dev" } else { "serve" }, kind, &e.to_string()));
             return 1;
         }
     };
@@ -1650,7 +1678,7 @@ pub fn serve_from_args(rest: &[String]) -> i32 {
     if let Some(d) = &dir {
         let _ = std::fs::create_dir_all(d);
     }
-    let port = opt(rest, "--port", &env("BASEWRIGHT_PORT").or_else(|| env("PORT")).unwrap_or_else(|| "8080".into())).parse().unwrap_or(8080);
+    let port = options::port(rest, env("BASEWRIGHT_PORT").or_else(|| env("PORT")));
     let remote = match tunnel::Remote::from_args(rest, env) {
         Ok(r) => r,
         Err(e) => {
@@ -1716,6 +1744,7 @@ fn main() {
         std::process::exit(0);
     }
     let code = match args.first().map(|s| s.as_str()) {
+        Some(command) if options::stop(command, rest) => 2,
         Some("init") => {
             let tpl = opt(rest, "--template", "crm");
             let dir = positional(rest).unwrap_or_else(|| ".".to_string());
@@ -1784,7 +1813,7 @@ fn main() {
                     }
                 }
             }
-            let port = opt(rest, "--port", "8080").parse().unwrap_or(8080);
+            let port = options::port(rest, None);
             // a tunnel (flag or BASEWRIGHT_TUNNEL) is refused in dev mode by `serve`
             match tunnel::Remote::from_args(rest, |k| basewright_core::env::get(k).filter(|v| !v.is_empty())) {
                 Ok(remote) => serve(&contract, &database_target(rest, "basewright-dev.db"), ("127.0.0.1", port), "", true, &remote, basewright_core::connectors::sending::Delivery { production: false, redirect: basewright_core::env::get("BASEWRIGHT_SEND_REDIRECT") }),
@@ -1907,7 +1936,11 @@ fn main() {
         Some("key") => key_cmd(rest),
         Some("user") => user_cmd(rest),
         Some("remote-access") => remote_access_cli::main(rest),
-        _ => {
+        Some(typed) => {
+            eprintln!("{}", options::no_command(typed));
+            2
+        }
+        None => {
             eprintln!("{}", help::OVERVIEW);
             2
         }

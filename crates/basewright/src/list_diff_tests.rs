@@ -71,6 +71,13 @@ fn lists_equal_the_reference_on_sqlite() {
     let (db, c) = open(include_str!("list_diff_contract.yaml")); compare(db, c, 1, 40, 60);
 }
 
+/// The same with a table far longer than what is read at once.
+#[test]
+fn lists_equal_the_reference_a_few_records_at_a_time() {
+    listing::set_scan_batch(7);
+    let (db, c) = open(include_str!("list_diff_contract.yaml")); compare(db, c, 2, 40, 60);
+}
+
 #[test]
 fn lists_equal_the_reference_on_postgres() {
     let Some((db, c)) = pg(include_str!("list_diff_contract.yaml")) else { return }; compare(db, c, 1, 40, 60);
@@ -171,8 +178,8 @@ fn lists_clean_randomized_sql_paths_postgres() {
 }
 
 fn page_reload_is_batched(db: Db, mut c: Value) {
-    // Numeric filtering forces in-memory paging; scalar computation needs raw
-    // page inputs without introducing any link/rollup queries.
+    // Numeric filtering forces paging here; scalar computation needs raw page
+    // inputs without introducing any link/rollup queries.
     c["entities"]["Deal"]["computed"] = json!({"weighted": {"type":"money", "expr":"amount * 2"}});
     for i in 0..220 {
         insert_raw(&db, "Deal", &format!("d'{i:03}"), Some("x"), Some("x"),
@@ -185,7 +192,7 @@ fn page_reload_is_batched(db: Db, mut c: Value) {
             let before = db.reads();
             let out = listing::list(&db, &c, &root(), "Deal", e, &q).unwrap();
             let queries = db.reads().queries - before.queries;
-            assert_eq!(queries, if prefix == "amount=2" { 2 } else { 1 }, "{q}");
+            assert_eq!(queries, 1, "a small table is read once: {q}");
             assert_eq!(out["items"].as_array().unwrap().len(), limit);
             assert_eq!(out["total"], 220);
             assert_eq!(out, listing::reference(&db, &c, &root(), "Deal", e, &q).unwrap());

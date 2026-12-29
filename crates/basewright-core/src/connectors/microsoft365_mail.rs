@@ -41,6 +41,12 @@ static FACTS: [Fact; 21] = [
     Fact { name: REMOVED, kind: FactType::Bool, always: true },
 ];
 
+/// Whether a provider id names a group post (`<group>|<thread>|<post>`) and not a mailbox's
+/// message (`<mailbox>|<message>`, or the message id alone).
+pub(crate) fn is_group_post(provider_id: &str) -> bool {
+    provider_id.matches('|').count() >= 2
+}
+
 pub struct Description;
 
 pub static DESCRIPTION: Description = Description;

@@ -267,14 +267,16 @@ pub fn apply(loader: &Loader, ent: &str, edef: &Value, id: Option<&str>, old: Op
     Ok(())
 }
 
-/// For `/meta`: mark each move `allowed` for this caller (from its roles; a
-/// guard can only be known when the move is tried), and leave out of `set`
-/// any field the caller may not see.
+/// For `/meta`: mark each move `allowed` for this caller (from its roles and
+/// from access, because a move is a change to the record; a guard can only be
+/// known when the move is tried), and leave out of `set` any field the caller
+/// may not see.
 pub fn annotate(contract: &Value, actor: &Actor, meta: &mut Value) {
     let Some(ents) = meta.get_mut("entities").and_then(|e| e.as_object_mut()) else { return };
     for (ename, e) in ents.iter_mut() {
         let Some(edef) = contract.pointer(&format!("/entities/{}", ename)) else { continue };
         let hide = access::hidden(contract, edef, actor);
+        let may_update = access::may_ever(contract, edef, actor, "update");
         let originals = transitions(edef);
         for (i, t) in e.pointer_mut("/lifecycle/transitions").and_then(|t| t.as_array_mut()).into_iter().flatten().enumerate() {
             let Some(orig) = originals.get(i) else { continue };
@@ -282,7 +284,7 @@ pub fn annotate(contract: &Value, actor: &Actor, meta: &mut Value) {
                 s.retain(|k, _| !hide.contains(k));
             }
             if t.is_object() {
-                t["allowed"] = json!(may_move_for(contract, edef, actor, orig));
+                t["allowed"] = json!(may_update && may_move_for(contract, edef, actor, orig));
             }
         }
     }
@@ -565,6 +567,25 @@ mod tests {
         let mut m = access::contract_for(&c, &dan);
         annotate(&c, &dan, &mut m);
         assert_eq!(m["entities"]["PurchaseRequest"]["lifecycle"]["transitions"][1]["allowed"], true);
+    }
+
+    #[test]
+    fn meta_offers_no_move_to_someone_who_may_only_read() {
+        let mut c = contract();
+        c["entities"]["PurchaseRequest"]["access"] = json!([
+            {"roles": ["staff"], "allow": ["read"]},
+            {"roles": ["director"], "allow": ["update"], "where": "status != 'Approved'"},
+        ]);
+        let allowed = |actor: &Actor| {
+            let mut m = access::contract_for(&c, actor);
+            annotate(&c, actor, &mut m);
+            let ts = &m["entities"]["PurchaseRequest"]["lifecycle"]["transitions"];
+            [ts[0]["allowed"] == true, ts[1]["allowed"] == true]
+        };
+        assert_eq!(allowed(&who("sam", &["staff"])), [false, false]);
+        assert_eq!(allowed(&who("mei", &["manager"])), [false, false], "the move's role alone is not enough: the server refuses the change");
+        assert_eq!(allowed(&who("dan", &["director"])), [true, true]);
+        assert_eq!(allowed(&Actor { all_data: true, ..who("root", &[]) }), [true, true]);
     }
 
     #[test]

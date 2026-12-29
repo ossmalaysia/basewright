@@ -186,8 +186,12 @@ tables are the same on both. Tables starting with `_` belong to the engine.
 
 Storing records as JSON documents is what makes contract changes cheap and
 non-destructive: adding a field needs no migration, and removing one loses
-nothing. The cost is no SQL-level typing, indexing or filtering yet; lists are
-read whole and filtered in memory.
+nothing. A changed field type keeps the old values too, so a number field can
+hold the text "12". Lists filter, sort and page in the database where SQL gives
+exactly the answer the access rules do. The rest (a text search, a sort by a
+link's name, a worked-out value or a field without an index) is checked here,
+500 records at a time, and only the page is held in memory: an app on
+Cloudflare has 128 MB.
 
 ## Contract changes
 
@@ -316,7 +320,7 @@ request. See [the skill](../skills/basewright/SKILL.md).
 - Lists filter, count and page in SQL when every clause and access rule has an exact translation. Searches (`q`), computed sorts/filters, number-, list- or object-like filter values, unindexed sorts, mixed stored JSON kinds, and access rules outside equality/AND/OR over stored fields and up to three links use the permanent in-memory reference pipeline, narrowed only by safe SQL predicates. Deep offsets still cost the database the rows it skips.
 - Search preserves Unicode lowercase matching over every visible value, including ids and timestamps. PostgreSQL search narrowing uses a sequential `ILIKE` over stored JSON; there is no trigram index. Narrowing assumes all data was written by Basewright's compact JSON serializer; direct database writes from other software are outside this guarantee.
 - SQLite keeps separate base count and creation-order indexes: `(created_at, updated_at)` covers counts; `(created_at)` preserves rowid ties without a temporary sort. Indexed text/date/datetime/enum/number/money columns get ascending, descending and JSON-kind guard indexes.
-- File attachments are stored in a `files/` folder (program, container) or an R2 bucket bound as `FILES` (Cloudflare Worker); a Worker without the binding answers 501. Uploads are capped by `BASEWRIGHT_MAX_UPLOAD_MB` (default 10 MB). A file removed from a record, or left unattached after an upload, is kept on disk and is not cleaned up yet.
+- File attachments are stored in a `files/` folder (program, container) or an R2 bucket bound as `FILES` (Cloudflare Worker); a Worker without the binding answers 501. A Worker holds an upload once on its way to R2 and sends a download straight from R2, because all requests share its 128 MB. Uploads are capped by `BASEWRIGHT_MAX_UPLOAD_MB` (default 10 MB). `/meta` names the cap as `max_upload_mb`, so that a file field refuses a larger file before it is sent. A file removed from a record, or left unattached after an upload, is kept on disk and is not cleaned up yet.
 - List rollups read children in chunks of 100 parents per child entity and link. Rollups over the same children share their worked values.
 - Lookups (`customer.credit_limit`, `lookups.rs`) prefetch linked records in chunks and read each record once
   per operation (a read, a write, or a whole list), with its own totals and
@@ -325,6 +329,9 @@ request. See [the skill](../skills/basewright/SKILL.md).
 - A parent's rules are re-checked when a child changes only through a
   `part_of` link (`parts.rs`), before the child is stored, against a loader
   that sees the pending write.
+- A crash of the Worker's program (a panic, no memory or stack left) ends its Durable Object too. The requests that
+  were under way get an error at once, and the next request opens the object again. Without that they would wait
+  for an answer that never comes. The log names the place before `basewright: the program crashed`.
 - Transactions on the Cloudflare Worker go through the Durable Object's
   `transactionSync`, because its SQLite rejects `BEGIN`, `SAVEPOINT` and
   `ROLLBACK` as SQL. The backend runs the work itself (`Backend::scoped`) and
