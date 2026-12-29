@@ -2922,7 +2922,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
             let scope = Scope::parse(b.get("scope").and_then(|v| v.as_str()).unwrap_or("use")).ok_or((422, "invalid_scope", "scope must be use, build or owner".to_string(), Some("scope".to_string())))?;
             let roles = roles_from(&app.contract, &b)?;
-            let key = auth::create_for(&app.db, name, scope, &roles, actor.owner.as_deref().filter(|_| !actor.key)).map_err(|e| (422, "invalid_key", e, Some("name".to_string())))?;
+            // A key made with a person's key is that person's too.
+            let key = auth::create_for(&app.db, name, scope, &roles, actor.owner.as_deref()).map_err(|e| (422, "invalid_key", e, Some("name".to_string())))?;
             audit(&app.db, "_key", name, &format!("create with scope {}", scope.as_str()));
             Ok((201, json!({"name": name, "scope": scope.as_str(), "key": key})))
         }

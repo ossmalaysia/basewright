@@ -405,6 +405,14 @@ check("and their browser session", http("GET", "/api/v1/whoami", session=member_
 c, r = http("POST", "/api/v1/users", {"name": "test-member", "password": MEMBER_OTHER_PW, "role": "use"})
 check("a new person with the same name does not inherit the old AI client", c == 201 and token(grant_type="refresh_token", refresh_token=t5["refresh_token"], client_id=cl["client_id"])[0] == 400 and mcp("tools/list", key=t5["access_token"])[0] == 401)
 http("DELETE", "/api/v1/users/test-member")
+# a key made with a person's key goes with that person
+c, r = http("POST", "/api/v1/users", {"name": "test-admin", "password": MEMBER_OTHER_PW, "role": "owner"})
+st, hd, _ = raw("POST", "/api/v1/auth/login", json.dumps({"name": "test-admin", "password": MEMBER_OTHER_PW}), {"Content-Type": "application/json"})
+c, r = http("POST", "/api/v1/keys", {"name": "own-key", "scope": "owner"}, session=hd["set-cookie"].split(";")[0]); own_key = r["key"]
+c, r = http("POST", "/api/v1/keys", {"name": "key-of-key", "scope": "owner"}, key=own_key); key_of_key = r["key"]
+check("a key made with a key works", http("GET", "/api/v1/keys", key=key_of_key)[0] == 200)
+c, r = http("DELETE", "/api/v1/users/test-admin")
+check("removing the person ends their keys and the keys made with them", c == 200 and [http("GET", "/api/v1/keys", key=k)[0] for k in (own_key, key_of_key)] == [401, 401])
 
 # --- digital employees: a model provider, an employee, and a task through the command-line mode
 AG = "/api/v1/agents"
