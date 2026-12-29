@@ -103,7 +103,7 @@ impl Files {
     }
 
     fn flows(&self) -> std::sync::MutexGuard<'_, HashMap<String, Flow>> {
-        self.flows.lock().unwrap_or_else(|e| e.into_inner())
+        self.flows.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 

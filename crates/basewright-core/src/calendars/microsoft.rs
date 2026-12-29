@@ -144,7 +144,7 @@ impl<W: Web, V: Vault> Microsoft<W, V> {
     }
 
     fn forget_token(&self, id: &str) {
-        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.tokens.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
     }
 
     // ---- signing in
@@ -283,7 +283,7 @@ impl<W: Web, V: Vault> Microsoft<W, V> {
         }
         let refresh = nonempty(&saved["refresh_token"]).ok_or(Outcome::SignInRefused)?;
         {
-            let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+            let mut tokens = self.tokens.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(token) = tokens.get(&account.id).filter(|t| {
                 t.refresh == refresh
                     && unix_millis() < t.until
@@ -316,7 +316,7 @@ impl<W: Web, V: Vault> Microsoft<W, V> {
         };
         self.tokens
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(account.id.clone(), token);
         Ok(access)
     }
