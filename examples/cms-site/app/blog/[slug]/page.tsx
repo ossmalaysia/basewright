@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { articleBySlug, articles, md, media, responsive, settings, tags } from "@/lib/content";
+import { jsonLd } from "@/lib/safe";
 
 export const revalidate = 300;
 type Props = { params: Promise<{ slug: string }> };
@@ -31,7 +32,7 @@ export default async function ArticlePage({ params }: Props) {
   const ld = { "@context": "https://schema.org", "@type": "Article", headline: a.title, datePublished: a.published_on, description: a.excerpt, publisher: { "@type": "Organization", name: s?.name } };
   return (
     <article className="wrap block narrow">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(ld) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(ld) }} />
       <p className="tag">{a.kind}{a.published_on ? ` · ${new Date(a.published_on).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}` : ""}</p>
       <h1>{a.title}</h1>
       <p className="lead">{a.excerpt}</p>

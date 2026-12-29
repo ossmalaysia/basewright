@@ -131,6 +131,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>New in rules: <code>round_exact(amount, 2)</code> rounds half a sen up every time; <code>round</code> can be one sen too low, for example with 6% SST on RM 4.75. New apps from the Accounting and Distribution templates use it. <code>round</code> itself is unchanged, so an app you already have, and the invoices it issued, stay as they are.</li>
         <li><b>Phone photos stand upright in PDF documents.</b> They lay on their side, although the screen showed them right.</li>
         <li>A training case shows the manager of an AI staff member only the records and fields that they may read themselves. What is left out stays in the case when they save it.</li>
+        <li><b>The example company website is safer to copy.</b> Text from a record can no longer run as a script in an article or event page, and preview links stay on the site. If you already made a site from <code>examples/cms-site</code>, copy <code>lib/safe.ts</code> and the four files that use it: the pages in <code>app/blog/[slug]</code> and <code>app/events/[slug]</code>, and both <code>route.ts</code> files under <code>app/api/preview</code>.</li>
       </ul>
     </section>
 
