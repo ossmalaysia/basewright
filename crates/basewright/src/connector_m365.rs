@@ -357,6 +357,9 @@ impl Puller for MailPuller {
     fn connector(&self) -> &'static str {
         mail::NAME
     }
+    fn mailboxes(&self, entity: &str) -> Vec<String> {
+        self.client.user_mailboxes(entity)
+    }
     fn next(&self, entity: &str, options: &Map<String, Value>, position: &BTreeMap<String, String>, filed: Filed) -> Result<Batch, String> {
         let mut changes = vec![];
         let page = block_on(self.client.next(entity, options, position, filed, &mut changes))?;

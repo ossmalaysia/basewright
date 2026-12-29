@@ -699,7 +699,7 @@ impl Mail {
     async fn page(&self, workspace: &Workspace, ent: &str, contract: &Value) -> std::result::Result<(), Refusal> {
         let (started, pages, mut report) = self.runs.borrow_mut().remove(ent).unwrap_or_else(|| (unix_millis(), 0, Report::default()));
         let sign_in = self.private().token(ent);
-        let read = self.read(workspace, ent, &mut report).await;
+        let read = self.read(workspace, ent, contract, &mut report).await;
         let token = self.private().token(ent);
         if manage::sign_in_id(sign_in.as_ref()) != manage::sign_in_id(token.as_ref()) {
             return Ok(());
@@ -724,13 +724,14 @@ impl Mail {
         Ok(())
     }
 
-    async fn read(&self, workspace: &Workspace, ent: &str, report: &mut Report) -> std::result::Result<bool, String> {
+    async fn read(&self, workspace: &Workspace, ent: &str, contract: &Value, report: &mut Report) -> std::result::Result<bool, String> {
         let words = |e: basewright_core::ApiErr| e.2;
-        let plan = workspace.server.borrow().as_ref().map(|s| PagePlan::new(&s.app, ent)).ok_or("the workspace is not open")?.map_err(words)?;
+        let own = self.client.user_mailboxes(ent);
+        let plan = workspace.server.borrow().as_ref().map(|s| PagePlan::new(&s.app, ent, &own)).ok_or("the workspace is not open")?.map_err(words)?;
         // copies of documents' images are not worth their memory now
         *workspace.fetched.borrow_mut() = Default::default();
         let db = self.private().db.clone();
-        let filed = |id: &str| connectors::is_filed(&db, ent, id);
+        let filed = connectors::Stored { db: &db, contract, entity: ent };
         let mut keep = Keep { workspace, ent, applier: Applier::default(), report };
         if !plan.retry.is_empty() {
             self.client.fetch(ent, &plan.options, &plan.retry, &filed, &mut keep).await?;

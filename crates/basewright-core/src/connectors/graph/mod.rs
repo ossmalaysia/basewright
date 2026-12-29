@@ -663,6 +663,14 @@ pub fn cut(text: &str, max: usize) -> String {
     text[..end].to_string()
 }
 
+/// Is this the mailbox's own copy of a mail it sent, wherever it lies now? It
+/// is from this address and was never delivered: a mail to oneself has a
+/// second copy that was, and that one names the servers it came through.
+pub fn sent_copy(m: &Value, address: &str) -> bool {
+    let delivered = m["internetMessageHeaders"].as_array().into_iter().flatten().any(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("Received")));
+    !delivered && email(m.pointer("/from/emailAddress/address")).is_some_and(|from| from.eq_ignore_ascii_case(address))
+}
+
 /// The facts of a message (without its attachments), as found in `folder`.
 pub fn facts_of(folder: &str, m: &Value) -> Map<String, Value> {
     let s = |p: &str| m.pointer(p).and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(|v| json!(v)).unwrap_or(Value::Null);

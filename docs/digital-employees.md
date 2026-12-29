@@ -201,7 +201,8 @@ Only an admin signed in on the screen can create one (the same rule as adding a 
 - **Instructions** describe the job. **Always ask first** lists what it must check with its
   manager before doing.
 - **Tools** can be narrowed further. It always keeps `ask_manager`, `remember`, `forget`
-  and `load_skill`.
+  and `load_skill`. A tool you take away is refused at once. In a chat, a tool you add
+  is there from the next message.
 - **Steps per task** (default 20, at most 100), **tokens per month** and **budget per
   month** are enforced by the engine. When a limit is reached the task stops and the
   manager is told.
