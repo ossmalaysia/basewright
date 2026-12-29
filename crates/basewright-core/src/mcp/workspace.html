@@ -44,9 +44,9 @@ svg { width:17px; height:17px; flex:none; stroke:currentColor; stroke-width:1.8;
 .filter { display:flex; gap:7px; align-items:center; border:1px solid var(--rule); padding:0 10px; border-radius:9px; color:var(--muted); margin-top:14px }
 .filter:focus-within { border-color:var(--accent) }
 .filter input { border:none; flex:1; padding:8px 0; outline:none; color:var(--ink); font-size:13px }
-.scroller { overflow:auto; max-height:380px; margin-top:14px; border:1px solid var(--rule); border-radius:10px }
+.scroller { overflow-x:auto; overflow-y:hidden; margin-top:14px; border:1px solid var(--rule); border-radius:10px }
 table { width:100%; font-size:13px; text-align:left; border-collapse:separate; border-spacing:0 }
-th { position:sticky; z-index:1; top:0; background:var(--soft); color:var(--muted); font-size:12px; font-weight:550 }
+th { background:var(--soft); color:var(--muted); font-size:12px; font-weight:550 }
 th,td { padding:11px 12px; vertical-align:middle; white-space:nowrap }
 td { border-top:1px solid var(--rule); max-width:245px; text-overflow:ellipsis; overflow:hidden }
 td button { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
@@ -58,12 +58,14 @@ td button { display:block; overflow:hidden; text-overflow:ellipsis; white-space:
 .row small { display:block; margin-top:4px }
 .row .line { gap:7px }
 .row .link { font-weight:620 }
+#answer [hidden] { display:none }
 footer { margin-top:13px }
 footer button { padding:5px 10px }
 .empty { text-align:center; padding:28px 12px; color:var(--muted) }
-.details { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; margin:16px 0; padding:16px; background:var(--soft); border-radius:10px; max-height:340px; overflow:auto }
+.details { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; margin:16px 0; padding:16px; background:var(--soft); border-radius:10px }
 dt { font-size:12px; color:var(--muted); margin-bottom:3px }
 dd { margin:0; white-space:pre-wrap; font-weight:500 }
+.clamped { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:6; overflow:hidden }
 .wide { grid-column:1 / -1 }
 label { display:grid; gap:5px; margin:12px 0; font-weight:550; font-size:13px }
 label > * { width:100%; font-weight:400; font-size:14px }
@@ -83,7 +85,7 @@ textarea { resize:vertical; min-height:70px }
   .details { gap:13px; padding:12px }
   button { min-height:34px }
   .link { min-height:unset }
-  .scroller { max-height:355px }
+  dd .link { min-height:44px }
 }
 </style>
 </head>
@@ -278,10 +280,10 @@ async function run(fn, progress='Loading…') {
   finally { busy = false; document.querySelector('main').inert = false; }
 }
 function navigate(name,args,mode='push') {
-  run(async () => {
+  return run(async () => {
     const target = state(name,args,await call(name,args));
-    if (mode === 'push') stack.push({name:screen.name,args:screen.args});
-    if (mode === 'back') stack.pop();
+    if (mode === 'push') stack.push({name:screen.name,args:screen.args,first:screen.first});
+    if (mode === 'back') target.first = stack.pop().first;
     render(target);
   });
 }
@@ -293,15 +295,70 @@ function back() {
 function openRecord(entity,id) {
   navigate('get_record',{entity,id,labels:true});
 }
-function footer(text) {
-  const {name,args,data} = screen;
-  const foot = el('footer','',text,space());
-  if (canCall && data.next_offset != null)
-    foot.append(button('Next page',()=>navigate(name,{...args,offset:data.next_offset})));
-  else if (canCall && data.next_cursor)
-    foot.append(button('Next page',()=>navigate(name,{...args,cursor:data.next_cursor})));
-  else if (data.truncated) foot.append('Showing a partial result');
-  view.append(foot);
+const phone = matchMedia('(max-width:490px)');
+let redraw;
+phone.onchange = () => redraw?.();
+function pager(area,rows,draw,caption='',fields=false) {
+  const current = screen, {name,args,data} = current;
+  const more = fields ? null : data.next_offset != null ? {...args,offset:data.next_offset}
+    : data.next_cursor ? {...args,cursor:data.next_cursor} : null;
+  const loaded = rows.length;
+  const partial = name === 'list_records' && (more || data.total > loaded);
+  const status = el('span');
+  status.setAttribute('aria-live','polite');
+  status.tabIndex = -1;
+  const foot = el('footer','',status,space());
+  if (!fields && !(canCall && more) && data.truncated) foot.append('Showing a partial result');
+  view.append(area,foot);
+  let previous, next, size, first = current.first || 0, filtered = false;
+  function show(start,pressed) {
+    if (!area.isConnected) return;
+    size = fields ? 12 : phone.matches ? 5 : 8;
+    first = Math.floor(Math.min(start,Math.max(0,rows.length-1))/size)*size;
+    current.first = filtered ? 0 : first;
+    const end = Math.min(first+size,rows.length);
+    area.replaceChildren();
+    draw(rows.slice(first,end),partial,canCall && more);
+    const offset = filtered || fields ? 0 : args.offset || 0;
+    let total = (offset+rows.length)+(more?' loaded':'');
+    if (filtered) total = rows.length+(rows.length === 1?' match':' matches');
+    else if (fields) total = rows.length+' fields';
+    else if (name === 'list_records' && data.total != null) total = data.total;
+    let range = rows.length ? (offset+first+1)+'–'+(offset+end)+' of '+total : '0 results';
+    if (filtered && partial) range = (rows.length ? range : total)+' in '+loaded+' loaded';
+    status.textContent = caption ? range+' · '+caption : range;
+    const server = !filtered && canCall && more;
+    if (rows.length <= size && !server) {
+      previous?.remove();
+      next?.remove();
+      previous = next = null;
+      return;
+    }
+    if (!previous) {
+      previous = button('Previous page',()=>show(first-size,previous));
+      next = button('Next page',async()=>{
+        if (first+size < rows.length) return show(first+size,next);
+        await navigate(name,more);
+        const target = view.querySelector('footer button[aria-label="Next page"]:not([hidden])');
+        (target || view.querySelector('footer [aria-live]'))?.focus();
+      });
+      foot.append(previous,next);
+    }
+    previous.hidden = !first;
+    next.hidden = end === rows.length && !server;
+    if (pressed) {
+      const other = pressed === previous ? next : previous;
+      (pressed.hidden ? other : pressed).focus();
+    }
+  }
+  redraw = ()=>show(first);
+  redraw();
+  function update(matches,active) {
+    rows = matches;
+    filtered = active;
+    show(0);
+  }
+  return {foot,update};
 }
 function row(container, title, subtitle, action, tail) {
   const open = canCall && action;
@@ -334,18 +391,20 @@ function records() {
     .filter(k => !['id','created_at','updated_at','version','_labels'].includes(k));
   if (!columns.length) columns.push('id');
   const area = el('div','scroller');
-  function draw(query) {
-    area.replaceChildren();
+  const loaded = data.items.map(r=>({r,values:columns.map(k=>format(r[k],fields[k],r))}));
+  function filter(query) {
+    const matches = loaded.filter(({values})=>values.some(v=>v.toLowerCase().includes(query)));
+    update(matches,!!query);
+  }
+  function draw(page,partial,nextPage) {
     const table = el('table');
     const head = el('tr');
     for (const k of columns) head.append(el('th',numeric(k),fields[k]?.title || human(k)));
     table.append(el('thead','',head));
     const body = el('tbody');
-    for (const r of data.items) {
-      const values = columns.map(k=>format(r[k],fields[k],r));
-      if (!values.some(v=>v.toLowerCase().includes(query))) continue;
+    for (const {r,values} of page) {
       const go = () => openRecord(entity,r.id);
-      if (matchMedia('(max-width:490px)').matches) {
+      if (phone.matches) {
         row(area,values[0],values.slice(1,4).join(' · '),go);
         continue;
       }
@@ -361,17 +420,17 @@ function records() {
       body.append(tr);
     }
     if (body.childElementCount) { table.append(body); area.append(table); }
-    if (!area.childElementCount) area.append(el('div','empty',query?'No matches on this page':'No records found'));
+    if (!page.length) {
+      const hint = nextPage ? 'Clear the filter to load more, or ask in the chat.' : 'Ask in the chat.';
+      area.append(el('div','empty',!loaded.length ? 'No records found' : partial
+        ? 'No matches in the '+loaded.length+' loaded records. '+hint : 'No matches in these records'));
+    }
   }
   function numeric(k) { return ['money','number'].includes(fields[k]?.type) ? 'num' : ''; }
-  if (data.items.length) searchBox('Filter this page',draw);
-  view.append(area);
-  draw('');
-  const start = args.offset || 0;
-  footer(data.items.length ? [start+1,'–',start+data.items.length,' of ',data.total].join('') : '0 results');
+  if (data.items.length) searchBox('Filter these records',filter);
+  const {update} = pager(area,loaded,draw);
 }
-function details(entries) {
-  const dl = el('dl','details');
+function details(entries,dl=el('dl','details')) {
   for (const [label,value] of entries) {
     dl.append(el('div',String(value).length > 40 ? 'wide' : '',el('dt','',label),el('dd','',value)));
   }
@@ -400,13 +459,18 @@ function read(field) {
   if (field.type === 'number') return field.valueAsNumber;
   return field.value;
 }
+function reviewActions(buttons) {
+  const dl = view.querySelector('dl');
+  if (dl.getBoundingClientRect().height > 480) dl.before(buttons());
+  view.append(buttons());
+}
 // All writes originate from the confirmation button and carry the version
 // that the user reviewed. A failed refresh must never replay a successful write.
 function confirmChange(target,title,changes,entries,cancel) {
   view.replaceChildren();
   heading(title);
   view.append(el('p','note',target.label || target.id),details(entries));
-  const save = button('Confirm',()=>run(async () => {
+  const save = () => run(async () => {
     const {entity,id,version} = target;
     unpack(await call('update_record',{entity,id,data:{...changes,version}}));
     view.replaceChildren();
@@ -415,9 +479,12 @@ function confirmChange(target,title,changes,entries,cancel) {
     const fresh = await call(screen.name,screen.args);
     render(state(screen.name,screen.args,fresh));
     notice('Saved · '+title);
-  },'Saving…'),'primary');
-  save.dataset.review='';
-  view.append(el('div','actions',button('Cancel',cancel),save));
+  },'Saving…');
+  reviewActions(()=>{
+    const confirm = button('Confirm',save,'primary');
+    confirm.dataset.review='';
+    return el('div','actions',button('Cancel',cancel),confirm);
+  });
 }
 function formActions(cancel,review) {
   // Sandboxed hosts can forbid form submission even with preventDefault.
@@ -469,7 +536,22 @@ function detail() {
   const keys = Object.keys(data).filter(k=>!['id','version','_labels','created_at','updated_at'].includes(k));
   const entries = keys.map(k=>[fields[k]?.title || human(k),format(data[k],fields[k])]);
   entries.push(['Record ID',data.id],['Updated',format(data.updated_at)]);
-  view.append(details(entries));
+  const area = el('dl','details');
+  pager(area,entries,page=>{
+    details(page,area);
+    for (const dd of area.querySelectorAll('dd')) {
+      if (dd.offsetHeight <= 6*parseFloat(getComputedStyle(dd).lineHeight)+1) continue;
+      const value = el('div','clamped',...dd.childNodes);
+      const toggle = button('Show all',()=>{
+        const collapsed = value.classList.toggle('clamped');
+        toggle.textContent = collapsed ? 'Show all' : 'Show less';
+        toggle.setAttribute('aria-label',toggle.textContent);
+        toggle.setAttribute('aria-expanded',!collapsed);
+      },'link');
+      toggle.setAttribute('aria-expanded','false');
+      dd.append(value,toggle);
+    }
+  },'',true);
   const editable = keys.filter(k=>fields[k]?.editable && supported(fields[k]));
   if (canCall && editable.length && Number.isSafeInteger(data.version)) {
     const target = {entity,id:data.id,label,version:data.version};
@@ -508,12 +590,14 @@ function approval(item) {
   view.append(el('p','note',human(item.entity)+' · '+item.state));
   const summary = summaryFields(item);
   view.append(details(summary));
-  const actions = el('div','actions',button('Back to list',()=>render(screen)),space());
   if (item.decisions.some(m=>m.guard_hidden)) view.append(el('p','note',"This approval has a rule that uses details you can't see. It is checked when you decide."));
   const moves = item.decisions.filter(m=>m.inputs.every(supported));
   if (moves.length < item.decisions.length) view.append(el('p','note','Some actions need a specialised input. Open the full record in Basewright for those actions.'));
-  for (const move of moves) actions.append(button(move.title,()=>decision(item,move)));
-  view.append(actions);
+  reviewActions(()=>{
+    const actions = el('div','actions',button('Back to list',()=>render(screen)),space());
+    for (const move of moves) actions.append(button(move.title,()=>decision(item,move)));
+    return actions;
+  });
 }
 function items() {
   const {name,data,args} = screen;
@@ -521,53 +605,63 @@ function items() {
   heading(inbox?'Pending approvals':'Search results',data.items.length);
   if (!inbox) view.append(el('p','note',args.q));
   const area = el('div','scroller');
-  for (const item of data.items) {
-    const label = item.label || item.id;
-    const go = ()=>openRecord(item.entity,item.id);
-    if (inbox) {
-      const info = summaryFields(item).map(([,v])=>v).filter(v=>v !== '—').slice(0,3).join(' · ');
-      const review = canCall && Number.isSafeInteger(item.version) ? button('Review',()=>approval(item)) : null;
-      const body = row(area,label,info,go,review);
-      body.prepend(el('small','',human(item.entity)+' · '+item.state));
-    } else row(area,label,[human(item.entity),item.match?.value].filter(Boolean).join(' · '),go);
-  }
-  if (!data.items.length) area.append(el('div','empty',data.next_cursor?'No decisions in this batch':inbox?'Nothing waiting for your approval':'No matches found'));
-  view.append(area);
-  footer(inbox?'Your decisions':'Matching records');
+  pager(area,data.items,page=>{
+    for (const item of page) {
+      const label = item.label || item.id;
+      const go = ()=>openRecord(item.entity,item.id);
+      if (inbox) {
+        const info = summaryFields(item).map(([,v])=>v).filter(v=>v !== '—').slice(0,3).join(' · ');
+        const review = canCall && Number.isSafeInteger(item.version) ? button('Review',()=>approval(item)) : null;
+        const body = row(area,label,info,go,review);
+        body.prepend(el('small','',human(item.entity)+' · '+item.state));
+      } else row(area,label,[human(item.entity),item.match?.value].filter(Boolean).join(' · '),go);
+    }
+    if (!page.length) area.append(el('div','empty',data.next_cursor?'No decisions in this batch':inbox?'Nothing waiting for your approval':'No matches found'));
+  },inbox?'Your decisions':'Matching records');
 }
 function report() {
   const {name,data,args,meta} = screen;
   const area = el('div','scroller');
   const next = screen;
+  let caption, rows, draw;
   async function charts() {
     try {
       if (canCall && name === 'run_view') await workspace().charts(next,area,()=>screen===next && area.isConnected);
     } catch {}
+    if (screen===next && !area.isConnected && foot.isConnected) {
+      redraw = null;
+      foot.replaceChildren(caption,space());
+      if (data.truncated) foot.append('Showing a partial result');
+    }
   }
   if (data.layout === 'dashboard') {
     heading(data.label);
+    caption = 'Dashboard';
+    rows = [];
     for (const tile of data.tiles) {
-      area.append(el('h3','tile',tile.label));
-      if (tile.error) {
-        area.append(el('p','tile note',tile.error.message));
-        continue;
-      }
-      const result = tile.result;
-      const measures = result.measures.filter(m=>!m.hidden);
-      for (const item of result.rows) {
+      if (tile.error || !tile.result.rows.length) rows.push({tile});
+      else for (const item of tile.result.rows) rows.push({tile,item});
+    }
+    draw = page=>{
+      let last;
+      for (const {tile,item} of page) {
+        if (last !== tile) area.append(el('h3','tile',tile.label));
+        last = tile;
+        if (!item) {
+          area.append(el('p','tile note',tile.error ? tile.error.message : 'Nothing to show.'));
+          continue;
+        }
+        const result = tile.result;
         const label = result.group_by.map(k=>item._other_by?.[k]?'Other':format(item[k+'_label'] ?? item[k])).join(' · ');
-        const metrics = measures.map(m=>human(m.name)+' '+format(item[m.name],m,item));
+        const metrics = result.measures.filter(m=>!m.hidden).map(m=>human(m.name)+' '+format(item[m.name],m,item));
         row(area,label || 'Total',metrics.join(' · '));
       }
-      if (!result.rows.length) area.append(el('p','tile note','Nothing to show.'));
-    }
-    view.append(area);
-    footer('Dashboard');
-    return charts();
-  }
-  if (Array.isArray(data.records)) {
+    };
+  } else if (Array.isArray(data.records)) {
     heading('Matching records',data.records.length);
-    for (const id of data.records) row(area,id,'',meta.entity && (()=>openRecord(meta.entity,id)));
+    caption = 'Records';
+    rows = data.records;
+    draw = page=>page.forEach(id=>row(area,id,'',meta.entity && (()=>openRecord(meta.entity,id))));
   } else {
     const groups = data.group_by || [], measures = (data.measures || []).filter(m=>!m.hidden);
     const count = measures.find(m=>m.of === 'count()')?.name;
@@ -585,30 +679,35 @@ function report() {
       view.append(el('p','note',description,notes));
     }
     if (data.where) view.append(el('details','note',el('summary','','View condition'),el('code','',data.where)));
-    for (const r of data.rows) {
-      if (data.layout === 'calendar') {
-        const period = r.day === r.end_day ? r.date : r.date+' – '+r.end;
-        row(area,r.label || r.id,[period,r.lane_label].filter(Boolean).join(' · '),()=>openRecord(data.on,r.id),
-          r.colour && el('span','pill',format(r.colour)));
-        continue;
+    caption = data.layout === 'calendar'?'Agenda':data.groups_total != null?data.rows.length+' of '+data.groups_total+' groups':'Records';
+    rows = data.rows;
+    draw = page=>{
+      for (const r of page) {
+        if (data.layout === 'calendar') {
+          const period = r.day === r.end_day ? r.date : r.date+' – '+r.end;
+          row(area,r.label || r.id,[period,r.lane_label].filter(Boolean).join(' · '),()=>openRecord(data.on,r.id),
+            r.colour && el('span','pill',format(r.colour)));
+          continue;
+        }
+        const label = groups.map(g=>r._other_by?.[g]?'Other':format(r[g+'_label'] ?? r[g])).join(' · ') || 'Total';
+        const metrics = measures.map(m=>human(m.name)+' '+format(r[m.name],meta.measures?.[m.name],r)+
+          (r[m.name+'_empty'] ? ' ('+r[m.name+'_empty']+' empty)' : ''));
+        const group = Object.fromEntries(groups.map(g=>[g,r[g]]));
+        const go = name === 'run_view' && !r._other ? ()=>navigate(name,{...args,group}) : null;
+        const body = row(area,label,metrics.join(' · '),go);
+        if (count && groups.length) {
+          const fill = el('span');
+          fill.style.width = (100*r[count]/top)+'%';
+          body.append(el('div','bar',fill));
+        }
       }
-      const label = groups.map(g=>r._other_by?.[g]?'Other':format(r[g+'_label'] ?? r[g])).join(' · ') || 'Total';
-      const metrics = measures.map(m=>human(m.name)+' '+format(r[m.name],meta.measures?.[m.name],r)+
-        (r[m.name+'_empty'] ? ' ('+r[m.name+'_empty']+' empty)' : ''));
-      const group = Object.fromEntries(groups.map(g=>[g,r[g]]));
-      const go = name === 'run_view' && !r._other ? ()=>navigate(name,{...args,group}) : null;
-      const body = row(area,label,metrics.join(' · '),go);
-      if (count && groups.length) {
-        const fill = el('span');
-        fill.style.width = (100*r[count]/top)+'%';
-        body.append(el('div','bar',fill));
-      }
-    }
+    };
   }
-  if (!area.childElementCount) area.append(el('div','empty','No matching records'));
-  view.append(area);
-  footer(data.layout === 'calendar'?'Agenda':data.groups_total != null?data.rows.length+' of '+data.groups_total+' groups':'Records');
-  if (!Array.isArray(data.records) && ['number','bar','line','donut','pivot'].includes(data.layout)) charts();
+  const {foot} = pager(area,rows,page=>{
+    draw(page);
+    if (!area.childElementCount) area.append(el('div','empty','No matching records'));
+  },caption);
+  if (data.layout === 'dashboard' || (!Array.isArray(data.records) && ['number','bar','line','donut','pivot'].includes(data.layout))) charts();
 }
 function workspace() {
   return full ??= mountWorkspace(rpc,()=>hostCaps,unpack,hostContext);
@@ -616,6 +715,7 @@ function workspace() {
 function expand(next) { return workspace().open(next); }
 function render(next) {
   full?.plain();
+  redraw = null;
   screen = next;
   notice();
   view.replaceChildren();
