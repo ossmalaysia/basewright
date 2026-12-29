@@ -99,7 +99,7 @@ Changing the hint later cannot move the database.
 - `oc` (Oceania), `afr` (Africa), `me` (Middle East)
 
 Cloudflare currently places `sam`, `afr` and `me` objects in nearby supported
-regions. If Cloudflare rejects a hint, the request fails with HTTP 500 and the
+regions. If Cloudflare rejects a hint, the request fails with HTTP 503 and the
 Worker logs `BASEWRIGHT_LOCATION_HINT`. Correct the setting and redeploy.
 
 ## Going back after an upgrade

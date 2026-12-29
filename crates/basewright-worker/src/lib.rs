@@ -892,27 +892,43 @@ fn not_open(why: &str) -> Result<Response> {
     Response::error(format!("Basewright could not open its workspace: {}", why), 500)
 }
 
+async fn ask_workspace(env: &Env, req: Request) -> Result<Response> {
+    let namespace = env.durable_object("WORKSPACE")?;
+    let id = namespace.id_from_name("workspace")?;
+    let setting = env.var("BASEWRIGHT_LOCATION_HINT").ok().map(|v| v.to_string());
+    let stub = match basewright_core::env::worker_location_hint(setting.as_deref()) {
+        Some(hint) => id.get_stub_with_location_hint(hint)?,
+        None => id.get_stub()?,
+    };
+    stub.fetch_with_request(req).await
+}
+
 /// Every request goes to the one Durable Object that is this workspace.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let namespace = env.durable_object("WORKSPACE")?;
-    let id = namespace.id_from_name("workspace")?;
-    let setting = env
-        .var("BASEWRIGHT_LOCATION_HINT")
-        .ok()
-        .map(|v| v.to_string());
-    let Some(hint) = basewright_core::env::worker_location_hint(setting.as_deref()) else {
-        return id.get_stub()?.fetch_with_request(req).await;
-    };
-    let Ok(workspace) = id.get_stub_with_location_hint(hint) else {
-        console_error!("basewright: Cloudflare rejected BASEWRIGHT_LOCATION_HINT");
-        return Response::error("Could not reach the workspace", 500);
-    };
-    let response = workspace.fetch_with_request(req).await;
-    if response.is_err() {
-        console_error!("basewright: workspace did not answer. If this app has never been opened, check BASEWRIGHT_LOCATION_HINT");
+    let (path, reads) = (req.path(), matches!(req.method(), Method::Get | Method::Head));
+    let again = if reads { Some(req.clone()?) } else { None };
+    let mut answer = ask_workspace(&env, req).await;
+    // The object ended, after a crash or for an update. The next request opens it again, and to read twice is safe.
+    if let (Err(why), Some(again)) = (&answer, again) {
+        if !why.to_string().contains("overloaded") {
+            answer = ask_workspace(&env, again).await;
+        }
     }
-    response
+    answer.or_else(|why| {
+        console_error!("basewright: workspace did not answer: {}. If this app has never been opened, check BASEWRIGHT_LOCATION_HINT", why);
+        no_answer(&path, reads)
+    })
+}
+
+/// What someone reads when the workspace ended while it worked on their request. A change may have been saved by then.
+fn no_answer(path: &str, reads: bool) -> Result<Response> {
+    let message = if reads { "This app didn’t answer. Try again in a moment" } else { "This app didn’t answer. Check if your change was saved before you try again" };
+    let body = match path {
+        "/mcp" => json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": message}}),
+        _ => json!({"error": {"code": "no_answer", "message": message, "field": null}}),
+    };
+    Ok(Response::from_json(&body)?.with_status(503))
 }
 
 /// One webhook POST from the Worker; answers the status code, or why there was none.
