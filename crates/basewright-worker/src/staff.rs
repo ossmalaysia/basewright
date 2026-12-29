@@ -344,7 +344,7 @@ impl agents::Host for Desk {
     fn invalidate_models(&self, provider: &str) {
         self.0.models.borrow_mut().remove(provider);
     }
-    fn commands(&self) -> Value {
+    fn commands(&self, _providers: &[Value]) -> Value {
         json!({})
     }
     fn kick(&self) {

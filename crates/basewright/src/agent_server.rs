@@ -12,7 +12,7 @@
 //!
 //! Keys are kept in `<data dir>/agents/providers.json` (a private folder, the
 //! file 0600 and written atomically) and are never returned.
-use crate::{cli_proxy::Proxy, remote_access};
+use crate::{cli_container::{self, Cli, Docker}, cli_proxy::Proxy, cli_signin::SignIns, remote_access};
 use basewright_core::agents::chatgpt::{self, Access};
 use basewright_core::agents::{self, wire, Step};
 use basewright_core::App;
@@ -36,6 +36,8 @@ const DEFAULT_MODEL_UNWRITABLE: &str = "Could not save the default model.";
 pub const POLL: Duration = Duration::from_secs(10);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 const MODELS_TTL: Duration = Duration::from_secs(600);
+const DOCKER_TTL: Duration = Duration::from_secs(30);
+const NATIVE_LOGIN_UNAPPROVED: &str = "This provider uses this server's own command-line login, which an admin has not approved yet.";
 
 const CLAUDE_LOCKDOWN: &[&str] = &[
     "--setting-sources", "",
@@ -64,6 +66,19 @@ struct CachedModels {
     result: Value,
 }
 
+struct DockerProbe {
+    available: bool,
+    image: bool,
+    until: Instant,
+}
+
+#[derive(Default)]
+struct DockerState {
+    probe: Option<DockerProbe>,
+    building: bool,
+    error: Option<cli_container::BuildError>,
+}
+
 enum CliSignIn {
     ServerClaude,
     Own(PathBuf),
@@ -87,8 +102,10 @@ struct Inner {
     secrets: Mutex<()>,
     /// Held while a ChatGPT sign-in is renewed.
     renewing: Mutex<()>,
+    signins: SignIns,
     model_defaults: Mutex<()>,
     models: Mutex<HashMap<String, Arc<Mutex<Option<CachedModels>>>>>,
+    docker: Mutex<DockerState>,
     /// Stand-in addresses for tests of the command-line modes.
     commands: Mutex<Map<String, Value>>,
 }
@@ -103,7 +120,7 @@ fn clip(s: &str, max: usize) -> String {
 impl Manager {
     pub fn new(contract: &str, db: &str) -> Manager {
         let data = remote_access::Paths::for_server(contract, db).dir;
-        Manager(Arc::new(Inner { dir: data.join("agents"), local_url: Mutex::default(), wake: Mutex::default(), training_wake: Mutex::default(), secrets: Mutex::default(), renewing: Mutex::default(), model_defaults: Mutex::default(), models: Mutex::default(), commands: Mutex::default() }))
+        Manager(Arc::new(Inner { dir: data.join("agents"), local_url: Mutex::default(), wake: Mutex::default(), training_wake: Mutex::default(), secrets: Mutex::default(), signins: SignIns::default(), renewing: Mutex::default(), model_defaults: Mutex::default(), models: Mutex::default(), docker: Mutex::default(), commands: Mutex::default() }))
     }
 
     pub fn set_local_url(&self, url: &str) {
@@ -131,8 +148,41 @@ impl Manager {
         self.0.commands.lock().unwrap().insert(mode.into(), json!(program));
     }
 
-    fn provider_sign_in(&self, mode: &str, name: &str, has_key: bool) -> Result<CliSignIn, String> {
-        if mode == "claude_code" && !has_key {
+    fn docker(&self) -> Docker {
+        #[cfg(test)]
+        if let Some(path) = self.0.commands.lock().unwrap().get("docker").and_then(Value::as_str) {
+            return Docker::stand_in(path);
+        }
+        Docker::configured()
+    }
+
+    pub fn docker_status(&self) -> Value {
+        let mut state = self.0.docker.lock().unwrap();
+        if state.probe.as_ref().is_none_or(|probe| probe.until <= Instant::now()) {
+            let docker = self.docker();
+            let available = docker.daemon_running();
+            let image = available && docker.has_image();
+            state.probe = Some(DockerProbe { available, image, until: Instant::now() + DOCKER_TTL });
+        }
+        let probe = state.probe.as_ref().unwrap();
+        let mut status = json!({"available": probe.available, "image": probe.image, "building": state.building});
+        if let Some(error) = &state.error {
+            status["error"] = json!(error.message);
+            if let Some(details) = &error.details {
+                status["details"] = json!(details);
+            }
+        }
+        status
+    }
+
+    fn refresh_docker_on_failure(&self, error: &str) {
+        if error == cli_container::DOCKER_DOWN {
+            self.0.docker.lock().unwrap().probe = None;
+        }
+    }
+
+    fn provider_sign_in(&self, mode: &str, name: &str, own_folder: bool) -> Result<CliSignIn, String> {
+        if mode == "claude_code" && !own_folder {
             return Ok(CliSignIn::ServerClaude);
         }
         let mut components = Path::new(name).components();
@@ -144,8 +194,8 @@ impl Manager {
         Ok(CliSignIn::Own(dir.join("cli").join(name).join(cli)))
     }
 
-    fn prepare_sign_in(&self, mode: &str, name: &str, has_key: bool) -> Result<CliSignIn, String> {
-        let sign_in = self.provider_sign_in(mode, name, has_key)?;
+    fn prepare_sign_in(&self, mode: &str, name: &str, own_folder: bool) -> Result<CliSignIn, String> {
+        let sign_in = self.provider_sign_in(mode, name, own_folder)?;
         if let Some(home) = sign_in.home() {
             let root = home.ancestors().nth(2).unwrap();
             let provider = root.join(name);
@@ -188,7 +238,7 @@ impl Manager {
     fn key(&self, provider: &Value) -> Result<Option<String>, String> {
         let name = provider["name"].as_str().unwrap_or("");
         if provider["kind"] != chatgpt::KIND {
-            return Ok(self.secret(name));
+            return Ok(self.secret(name).filter(|k| !crate::cli_signin::is_oauth_token(k)));
         }
         // one at a time: a refresh token works once
         let _one = self.0.renewing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -210,6 +260,15 @@ impl Manager {
                 token.map(Some)
             }
         }
+    }
+
+    fn container_signed_in(&self, mode: &str, name: &str) -> bool {
+        if mode == "claude_code" {
+            return self.secret(name).as_deref().is_some_and(crate::cli_signin::is_oauth_token);
+        }
+        self.provider_sign_in(mode, name, true).ok().and_then(|sign_in| {
+            sign_in.home().map(|home| home.join("auth.json").is_file())
+        }).unwrap_or(false)
     }
 
     fn model_defaults_path(&self) -> PathBuf {
@@ -278,7 +337,11 @@ impl Manager {
         let url = self.local_url();
         let practice = job["practice"] == true;
         let token = job["token"].as_str().unwrap_or("");
-        if url.is_empty() && (!practice || !token.is_empty()) {
+        let in_container = provider["isolation"] == "container";
+        if !in_container && provider["native_login_approved"] != true {
+            return Err(NATIVE_LOGIN_UNAPPROVED.into());
+        }
+        if url.is_empty() && (in_container || !practice || !token.is_empty()) {
             return Err("This server has no address of its own for the command line to call back".into());
         }
         let run = job["run"].as_str().unwrap_or("run");
@@ -291,21 +354,42 @@ impl Manager {
         let model = job["model"].as_str().unwrap_or("");
         let session = job["session"].as_str().filter(|s| !s.is_empty());
         let effort = wire::thinking_effort(job);
-        let key = self.secret(name);
-        let key = key.as_deref().filter(|k| !k.is_empty());
-        let sign_in = self.prepare_sign_in(mode, name, key.is_some())?;
-        let (mut cmd, proxy) = self.cli_command(mode, &dir, &sign_in, &url)?;
-        cmd.current_dir(&dir);
-        if mode == "codex" || !practice {
-            cmd.env("BASEWRIGHT_AGENT_TOKEN", token);
+        let key = self.secret(name).filter(|key| {
+            !key.is_empty() && (!crate::cli_signin::is_oauth_token(key) || (in_container && mode == "claude_code"))
+        });
+        let key = key.as_deref();
+        let sign_in = self.prepare_sign_in(mode, name, in_container || key.is_some())?;
+        let cli = Cli::from_mode(mode);
+        let mut env = Vec::new();
+        if cli == Cli::Codex || !practice {
+            env.push(("BASEWRIGHT_AGENT_TOKEN", token));
         }
+        if let Some(key) = key {
+            let var = match cli {
+                Cli::Codex => "CODEX_API_KEY",
+                Cli::Claude if crate::cli_signin::is_oauth_token(key) => "CLAUDE_CODE_OAUTH_TOKEN",
+                Cli::Claude => "ANTHROPIC_API_KEY",
+            };
+            env.push((var, key));
+        }
+
+        let container = in_container.then(|| cli_container::Run::start(self.docker(), cli, run, &url))
+            .transpose().inspect_err(|error| self.refresh_docker_on_failure(error))?;
+        let (mut cmd, mcp_url, proxy) = if let Some(container) = &container {
+            let home = sign_in.home().ok_or("Could not prepare the CLI sign-in folder.")?;
+            (container.command(cli, &dir, home, &env), container.mcp_base(), None)
+        } else {
+            let (mut cmd, proxy) = self.cli_command(mode, &dir, &sign_in, &url)?;
+            cmd.current_dir(&dir).envs(env);
+            (cmd, url, Some(proxy))
+        };
         let mut cleanup = vec![];
         let input = if mode == "codex" {
             if practice {
                 cmd.args(["-c", "mcp_servers={}"]);
             }
             if !token.is_empty() || !practice {
-                for (k, v) in codex_config(&url) {
+                for (k, v) in codex_config(&mcp_url) {
                     cmd.arg("-c").arg(format!("{k}={v}"));
                 }
             }
@@ -325,17 +409,19 @@ impl Manager {
                 cmd.arg("-m").arg(model);
             }
             cmd.arg("-");
-            if let Some(k) = key {
-                cmd.env("CODEX_API_KEY", k);
-            }
             // Codex has no separate place for instructions: they lead the task
             if session.is_some() { job["prompt"].as_str().unwrap_or("").to_string() } else { format!("{}\n\n# Your task\n\n{}", job["system"].as_str().unwrap_or(""), job["prompt"].as_str().unwrap_or("")) }
         } else {
             let (config, system) = (dir.join("mcp.json"), dir.join("system.txt"));
-            let mcp = if practice && token.is_empty() { json!({"mcpServers":{}}) } else { claude_mcp_config(&url, token) };
-            remote_access::write_private(&config, &mcp.to_string())?;
+            let mcp = if practice && token.is_empty() { json!({"mcpServers":{}}) } else { claude_mcp_config(&mcp_url, token) };
             remote_access::write_private(&system, job["system"].as_str().unwrap_or(""))?;
-            configure_claude(&mut cmd, &config, &system, key);
+            remote_access::write_private(&config, &mcp.to_string())?;
+            if let Some(container) = &container {
+                let work = container.work();
+                configure_claude(&mut cmd, Path::new(&format!("{work}/mcp.json")), Path::new(&format!("{work}/system.txt")));
+            } else {
+                configure_claude(&mut cmd, &config, &system);
+            }
             if practice {
                 cmd.arg("--no-session-persistence");
             }
@@ -358,19 +444,31 @@ impl Manager {
             job["prompt"].as_str().unwrap_or("").to_string()
         };
         let out = run_command(cmd, &input, COMMAND_TIMEOUT);
+        let daemon_down = out.as_ref().map_or(true, |(_, _, ok)| !ok)
+            && container.as_ref().is_some_and(|container| !container.daemon_running());
+        drop(container);
         drop(proxy);
         for f in cleanup {
             let _ = std::fs::remove_file(f);
         }
-        let (stdout, stderr, ok) = out.map_err(|e| wire::scrub(key, &e))?;
+        if daemon_down {
+            self.refresh_docker_on_failure(cli_container::DOCKER_DOWN);
+            return Err(cli_container::daemon_error());
+        }
+        let scrub = |s: &str| wire::scrub(Some(token), &wire::scrub(key, s));
+        let (stdout, stderr, ok) = out.map_err(|e| scrub(&e))?;
+        let stdout = scrub(&stdout);
         let parsed = if mode == "codex" { parse_codex(&stdout) } else { parse_claude(&stdout) };
         match parsed {
             Ok(mut v) => {
-                wire::scrub_model(&mut v, &[key, Some(token)]);
+                wire::scrub_model(&mut v, &[key.map(|_| "[key]"), (!token.is_empty()).then_some("[key]")]);
                 Ok(v)
             }
-            Err(e) if e.is_empty() => Err(wire::scrub(key, &format!("The command line {} and said: {}", if ok { "gave no answer" } else { "failed" }, clip(stderr.trim(), 400)))),
-            Err(e) => Err(wire::scrub(key, &e)),
+            Err(e) if e.is_empty() => {
+                let action = if ok { "gave no answer" } else { "failed" };
+                Err(format!("The command line {action} and said: {}", clip(scrub(stderr.trim()).as_str(), 400)))
+            }
+            Err(e) => Err(e),
         }
     }
 
@@ -462,7 +560,7 @@ impl agents::Host for Manager {
     }
 
     fn has_secret(&self, provider: &str) -> bool {
-        self.secret(provider).is_some_and(|k| !k.is_empty())
+        self.secret(provider).is_some_and(|k| !k.is_empty() && !crate::cli_signin::is_oauth_token(&k))
     }
 
     fn prepare_cli_sign_in(&self, mode: &str, name: &str, has_key: bool) -> Result<(), String> {
@@ -475,6 +573,9 @@ impl agents::Host for Manager {
             return None;
         }
         let name = provider["name"].as_str()?;
+        if provider["isolation"] == "container" {
+            return Some(json!({"kind": "container", "signed_in": self.container_signed_in(mode, name)}));
+        }
         Some(match self.provider_sign_in(mode, name, has_key).ok()? {
             CliSignIn::ServerClaude => json!({"kind": "server_claude_code"}),
             CliSignIn::Own(path) => {
@@ -493,6 +594,53 @@ impl agents::Host for Manager {
         })
     }
 
+    fn cli_signin(&self, provider: &Value, action: agents::CliSignInAction<'_>) -> Result<Value, basewright_core::ApiErr> {
+        use agents::CliSignInAction;
+        let mode = provider["mode"].as_str().unwrap_or("");
+        let name = provider["name"].as_str().unwrap_or("");
+        let cli = Cli::from_mode(mode);
+        let signins = &self.0.signins;
+        match action {
+            CliSignInAction::Start => {
+                let home = self.prepare_sign_in(mode, name, true)
+                    .and_then(|sign_in| sign_in.home().map(Path::to_path_buf).ok_or("Could not prepare the CLI sign-in folder.".into()))
+                    .map_err(|e| (500, "state_unwritable", e, None))?;
+                let (manager, provider) = (self.clone(), name.to_string());
+                signins.start(name, cli, self.docker(), home, move |token| manager.set_secret(&provider, Some(token)))?;
+            }
+            CliSignInAction::Code(code) => signins.code(name, cli, code)?,
+            CliSignInAction::Status => {}
+            CliSignInAction::Cancel => signins.cancel(name),
+        }
+        Ok(signins.status(name, || self.container_signed_in(mode, name)))
+    }
+
+    fn cancel_cli_signin(&self, provider: &str) {
+        self.0.signins.cancel(provider);
+    }
+
+    fn docker_status(&self) -> Value {
+        Manager::docker_status(self)
+    }
+
+    fn build_docker_image(&self) -> Result<Value, basewright_core::ApiErr> {
+        let mut state = self.0.docker.lock().unwrap();
+        if !state.building {
+            let manager = self.clone();
+            let docker = self.docker();
+            std::thread::Builder::new().name("cli-image-build".into()).spawn(move || {
+                let result = docker.build_image(true);
+                let mut state = manager.0.docker.lock().unwrap();
+                state.building = false;
+                state.error = result.err();
+                state.probe = None;
+            }).map_err(|_| (500, "build_unavailable", "Could not start the Docker image build.".into(), None))?;
+            state.building = true;
+            state.error = None;
+        }
+        Ok(json!({"building": true}))
+    }
+
     fn check(&self, provider: &Value) -> Result<Value, String> {
         let mode = provider["mode"].as_str().unwrap_or("");
         if mode == "api" {
@@ -500,8 +648,20 @@ impl agents::Host for Manager {
             return Ok(wire::checked(provider, &reply));
         }
         let name = provider["name"].as_str().unwrap_or("");
+        if provider["isolation"] == "container" {
+            let cli = Cli::from_mode(mode);
+            let version = self.docker().version(cli).inspect_err(|error| self.refresh_docker_on_failure(error))?;
+            return Ok(json!({
+                "command": cli.program(), "version": clip(version.trim(), 80),
+                "signed_in": self.container_signed_in(mode, name),
+                "cli_sign_in": self.cli_sign_in(provider, self.has_secret(name)),
+            }));
+        }
+        if provider["native_login_approved"] != true {
+            return Err(NATIVE_LOGIN_UNAPPROVED.into());
+        }
         let key = self.secret(name);
-        let key = key.as_deref().filter(|k| !k.is_empty());
+        let key = key.as_deref().filter(|k| !k.is_empty() && !crate::cli_signin::is_oauth_token(k));
         let program = self.command(mode);
         let sign_in = self.prepare_sign_in(mode, name, key.is_some())?;
         let (version, ok) = self.command_version(mode, Some(&sign_in)).map_err(|e| wire::scrub(key, &e))?;
@@ -559,9 +719,18 @@ impl agents::Host for Manager {
         self.0.models.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(provider);
     }
 
-    fn commands(&self) -> Value {
+    fn commands(&self, providers: &[Value]) -> Value {
         let found = |mode: &str| self.command_version(mode, None).is_ok_and(|(_, ok)| ok);
-        json!({"claude_code": found("claude_code"), "codex": found("codex")})
+        let status = self.docker_status();
+        let docker = self.docker();
+        let mut containers = Map::new();
+        for mode in ["claude_code", "codex"] {
+            if providers.iter().any(|p| p["mode"] == mode && p["isolation"] == "container") {
+                let available = status["image"] == true && docker.version(Cli::from_mode(mode)).is_ok();
+                containers.insert(mode.into(), json!(available));
+            }
+        }
+        json!({"claude_code": found("claude_code"), "codex": found("codex"), "container": containers, "docker": status})
     }
 
     fn training_available(&self) -> bool {
@@ -616,10 +785,10 @@ fn get_models(url: &str, headers: &[(&'static str, String)]) -> Result<(u16, Str
 
 // ---- the command lines ------------------------------------------------------
 
-struct CliScratchDir(PathBuf);
+pub(crate) struct CliScratchDir(pub(crate) PathBuf);
 
 impl CliScratchDir {
-    fn new(purpose: &str) -> Result<Self, String> {
+    pub(crate) fn new(purpose: &str) -> Result<Self, String> {
         let path = std::path::absolute(std::env::temp_dir()).map_err(|e| format!("cannot resolve temporary directory: {e}"))?
             .join(format!("basewright-{purpose}-{}", basewright_core::new_id()));
         let mut builder = std::fs::DirBuilder::new();
@@ -698,7 +867,10 @@ impl Manager {
         let (config, system) = (dir.join("mcp.json"), dir.join("system.txt"));
         remote_access::write_private(&config, r#"{"mcpServers":{}}"#)?;
         remote_access::write_private(&system, "Reply ok.")?;
-        configure_claude(&mut cmd, &config, &system, key);
+        configure_claude(&mut cmd, &config, &system);
+        if let Some(key) = key {
+            cmd.env("ANTHROPIC_API_KEY", key);
+        }
         let Ok((stdout, _, true)) = run_command(cmd, "reply ok", CLAUDE_CHECK_TIMEOUT) else {
             return Ok(None);
         };
@@ -706,12 +878,9 @@ impl Manager {
     }
 }
 
-fn configure_claude(cmd: &mut Command, config: &Path, system: &Path, key: Option<&str>) {
+fn configure_claude(cmd: &mut Command, config: &Path, system: &Path) {
     cmd.args(["-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config"]).arg(config)
         .args(["--tools", "", "--system-prompt-file"]).arg(system).args(CLAUDE_LOCKDOWN);
-    if let Some(key) = key {
-        cmd.env("ANTHROPIC_API_KEY", key);
-    }
 }
 
 /// Claude Code's only MCP server for the run: Basewright, as the employee.
@@ -801,7 +970,7 @@ pub(crate) fn parse_codex(stdout: &str) -> Result<Value, String> {
 }
 
 /// Runs a program with `input` on its standard input. `(stdout, stderr, succeeded)`.
-fn run_command(mut cmd: std::process::Command, input: &str, limit: Duration) -> Result<(String, String, bool), String> {
+pub(crate) fn run_command(mut cmd: std::process::Command, input: &str, limit: Duration) -> Result<(String, String, bool), String> {
     let program = cmd.get_program().to_string_lossy().to_string();
     let mut child = cmd.spawn().map_err(|_| format!("`{program}` is not installed on this server, or not on the server's PATH"))?;
     if let Some(mut stdin) = child.stdin.take() {

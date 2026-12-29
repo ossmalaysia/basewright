@@ -116,7 +116,7 @@ fn lines(db: &Connection, contract: &Value, id: &str, fe: &Value, actor: &Actor,
     }
     let mut out = vec![];
     for mut l in rows {
-        if (access::field_rules(contract, ldef, actor, "read").is_some()
+        if (actor.external.is_none() && access::field_rules(contract, ldef, actor, "read").is_some()
             && !access::field_visible(&links, ldef, actor, &l, via))
             || filter.is_some_and(|w| reveals(&links, ldef, actor, &l, w))
         {

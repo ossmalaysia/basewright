@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS _model_providers (
     name TEXT PRIMARY KEY, title TEXT NOT NULL, mode TEXT NOT NULL, kind TEXT NOT NULL,
     base_url TEXT NOT NULL, model TEXT NOT NULL, price_in BIGINT NOT NULL DEFAULT 0,
     price_out BIGINT NOT NULL DEFAULT 0, enabled BIGINT NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL, created_by TEXT NOT NULL, supports_effort BIGINT NOT NULL DEFAULT 1
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, supports_effort BIGINT NOT NULL DEFAULT 1,
+    isolation TEXT NOT NULL DEFAULT 'sandbox', native_login_approved BIGINT NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS _agents (
     name TEXT PRIMARY KEY, title TEXT NOT NULL, manager TEXT NOT NULL, provider TEXT NOT NULL,
@@ -105,6 +106,13 @@ pub(crate) fn migrate(db: &Connection, contract: &Value) -> Result<(), crate::db
         Ok(true)
     };
     add("_model_providers", "supports_effort BIGINT NOT NULL DEFAULT 1")?;
+    db.transaction(|| {
+        add("_model_providers", "isolation TEXT NOT NULL DEFAULT 'sandbox'")?;
+        if add("_model_providers", "native_login_approved BIGINT NOT NULL DEFAULT 0")? {
+            db.execute("UPDATE _model_providers SET native_login_approved = 1 WHERE mode IN ('claude_code', 'codex') AND isolation = 'sandbox'", params![])?;
+        }
+        Ok::<(), crate::db::DbErr>(())
+    })??;
     add("_agents", "effort TEXT")?;
     add("_agents", "display_name TEXT")?;
     add("_agents", "mailbox TEXT")?;
@@ -157,6 +165,7 @@ pub(crate) fn migrate(db: &Connection, contract: &Value) -> Result<(), crate::db
 
 pub const MODES: [&str; 3] = ["api", "claude_code", "codex"];
 pub const KINDS: [&str; 2] = ["anthropic", "openai"];
+const NATIVE_LOGIN_PROMPT: &str = "Docker isn't available on this server. Use this server's own command-line login instead? It runs in a sandbox but shares the login of the account this server runs as.";
 /// A run that is working is given up as lost after this long without a step.
 pub const LEASE_MS: i64 = 15 * 60 * 1000;
 /// The longest a tool result is kept in the conversation.
@@ -219,6 +228,13 @@ fn acting(run: &str, agent: &str) -> Acting {
 
 // ---- the host ------------------------------------------------------------
 
+pub enum CliSignInAction<'a> {
+    Start,
+    Code(&'a str),
+    Status,
+    Cancel,
+}
+
 /// What a server does for digital employees.
 pub trait Host: Send + Sync {
     /// The modes of `MODES` this server can run.
@@ -230,6 +246,16 @@ pub trait Host: Send + Sync {
     fn has_secret(&self, provider: &str) -> bool;
     fn prepare_cli_sign_in(&self, _mode: &str, _name: &str, _has_key: bool) -> Result<(), String> { Ok(()) }
     fn cli_sign_in(&self, _provider: &Value, _has_key: bool) -> Option<Value> { None }
+    fn cli_signin(&self, _provider: &Value, _action: CliSignInAction<'_>) -> Result<Value, ApiErr> {
+        Err(err(409, "unavailable", "CLI sign-in needs the native Basewright server"))
+    }
+    fn cancel_cli_signin(&self, _provider: &str) {}
+    fn docker_status(&self) -> Value {
+        json!({"available": false, "image": false, "building": false})
+    }
+    fn build_docker_image(&self) -> Result<Value, ApiErr> {
+        Err(err(409, "unavailable", "Building the CLI image needs the native Basewright server"))
+    }
     /// One small call to the provider; `Ok` says what answered.
     fn check(&self, provider: &Value) -> Result<Value, String>;
     fn models(&self, _provider: &Value) -> Result<Value, String> {
@@ -239,8 +265,8 @@ pub trait Host: Send + Sync {
     fn detected_model(&self, _provider: &str) -> Option<String> { None }
     fn clear_detected_model(&self, _provider: &str) -> Result<(), String> { Ok(()) }
     fn invalidate_models(&self, _provider: &str) {}
-    /// Which command lines this server can run: `{claude_code, codex}`.
-    fn commands(&self) -> Value;
+    /// Which command lines this server can run on the host and in containers.
+    fn commands(&self, providers: &[Value]) -> Value;
     /// There is work: do not wait for the next tick.
     fn kick(&self) {}
     /// Where OpenAI is (`{auth, api}`), if the owner lets people use their own ChatGPT plan here.
@@ -350,9 +376,11 @@ fn provider_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
         "kind": r.get::<_, String>(3)?, "base_url": r.get::<_, String>(4)?, "model": r.get::<_, String>(5)?,
         "price_in": dollars(r.get(6)?), "price_out": dollars(r.get(7)?), "enabled": r.get::<_, i64>(8)? != 0,
         "created_at": r.get::<_, String>(9)?, "supports_effort": r.get::<_, i64>(10)? != 0,
+        "isolation": r.get::<_, String>(11)?,
+        "native_login_approved": r.get::<_, i64>(12)? != 0,
     }))
 }
-const PROVIDER_COLS: &str = "name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,supports_effort";
+const PROVIDER_COLS: &str = "name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,supports_effort,isolation,native_login_approved";
 
 pub fn provider(db: &Connection, name: &str) -> Result<Option<Value>, ApiErr> {
     db.query_row(&format!("SELECT {PROVIDER_COLS} FROM _model_providers WHERE name = ?1"), params![name], provider_from).optional().map_err(dberr)
@@ -415,6 +443,22 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     if !host.modes().contains(&mode.as_str()) {
         return Err(field_err("mode_unavailable", "This server can't run a command line. Use an API key", "mode"));
     }
+    let isolation = match b.get("isolation") {
+        None if old.is_none() && mode != "api" && host.docker_status()["available"] == true => "container".to_string(),
+        None => get("isolation", "sandbox"),
+        Some(Value::String(s)) if matches!(s.as_str(), "sandbox" | "container") => s.clone(),
+        _ => return Err(field_err("invalid_isolation", "Choose sandbox or container", "isolation")),
+    };
+    let isolation = if mode == "api" { "sandbox" } else { &isolation };
+    let sandbox = mode != "api" && isolation == "sandbox";
+    let was_sandbox = old.as_ref().is_some_and(|p| p["mode"] != "api" && p["isolation"] == "sandbox");
+    let approval = b.get("native_login_approved").and_then(Value::as_bool);
+    if sandbox && !was_sandbox && (!b.contains_key("isolation") || approval != Some(true)) {
+        return Err((409, "native_login_needs_approval", NATIVE_LOGIN_PROMPT.into(), Some("isolation".into())));
+    }
+    let native_login_approved = sandbox && approval.unwrap_or_else(|| {
+        was_sandbox && old.as_ref().is_some_and(|p| p["native_login_approved"] == true)
+    });
     let kind = match mode.as_str() {
         "claude_code" => "anthropic".to_string(),
         "codex" => "openai".to_string(),
@@ -460,6 +504,9 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
         let has_key = key_update.map_or_else(|| host.has_secret(name), |key| key.is_some());
         host.prepare_cli_sign_in(&mode, name, has_key).map_err(|e| err(500, "state_unwritable", e))?;
     }
+    if key_update.is_some() || old.as_ref().is_some_and(|p| p["mode"] != mode.as_str() || p["isolation"] != isolation) {
+        host.cancel_cli_signin(name);
+    }
     if let Some(key) = key_update {
         if key.is_some() {
             host.keeps_secrets().map_err(|why| (409, "no_secrets_key", why, Some("api_key".into())))?;
@@ -470,15 +517,19 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
         host.clear_detected_model(name).map_err(|e| err(500, "state_unwritable", e))?;
     }
     let changed = app.db.execute(
-        "UPDATE _model_providers SET title=?2, mode=?3, kind=?4, base_url=?5, model=?6, price_in=?7, price_out=?8, enabled=?9, supports_effort=?10 WHERE name=?1",
-        params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64, supports_effort as i64]).map_err(dberr)?;
+        "UPDATE _model_providers SET title=?2, mode=?3, kind=?4, base_url=?5, model=?6, price_in=?7, price_out=?8, enabled=?9, supports_effort=?10, isolation=?11, native_login_approved=?12 WHERE name=?1",
+        params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64, supports_effort as i64, isolation, native_login_approved as i64]).map_err(dberr)?;
     if changed == 0 {
         app.db.execute(
-            "INSERT INTO _model_providers (name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,created_by,supports_effort) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64, now(), actor.name, supports_effort as i64]).map_err(dberr)?;
+            "INSERT INTO _model_providers (name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,created_by,supports_effort,isolation,native_login_approved) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64, now(), actor.name, supports_effort as i64, isolation, native_login_approved as i64]).map_err(dberr)?;
     }
     host.invalidate_models(name);
-    audit(&app.db, "_model_provider", name, &format!("{} ({mode})", if old.is_some() { "update" } else { "create" }));
+    let action = if old.is_some() { "update" } else { "create" };
+    let action = if mode == "api" { format!("{action} ({mode})") } else {
+        format!("{action} ({mode}, isolation={isolation}, native_login_approved={native_login_approved})")
+    };
+    audit(&app.db, "_model_provider", name, &action);
     let mut out = provider(&app.db, name)?.ok_or_else(|| missing("model provider"))?;
     provider_status(&mut out, Some(host.as_ref()));
     Ok(out)
@@ -498,6 +549,7 @@ fn delete_provider(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr
         return Err(missing("model provider"));
     }
     if let Some(h) = host {
+        h.cancel_cli_signin(name);
         let _ = h.set_secret(name, None);
         h.invalidate_models(name);
     }
@@ -513,6 +565,15 @@ fn check_provider(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr>
         Ok(v) => json!({"ok": true, "detail": v}),
         Err(e) => json!({"ok": false, "error": e}),
     })
+}
+
+fn provider_cli_signin(app: &App, actor: &Actor, name: &str, action: CliSignInAction<'_>) -> Result<Value, ApiErr> {
+    crate::need(actor, Scope::Owner)?;
+    let p = provider(&app.db, name)?.ok_or_else(|| missing("model provider"))?;
+    if p["isolation"] != "container" || p["mode"] == "api" {
+        return Err(err(409, "invalid_isolation", "Choose container isolation for this CLI provider first"));
+    }
+    need_host()?.cli_signin(&p, action)
 }
 
 fn provider_models(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
@@ -845,7 +906,7 @@ fn delete_employee(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr
 }
 
 fn bot_actor_with(name: &str, roles: &[String]) -> Actor {
-    Actor { mailbox: None, send_from: None, via: Via::Mcp, client: Some("digital employee".into()), owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.to_vec(), all_data: false }
+    Actor { mailbox: None, send_from: None, external: None, via: Via::Mcp, client: Some("digital employee".into()), owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.to_vec(), all_data: false }
 }
 
 /// The employee as it acts: its own roles, never more than use scope.
@@ -1267,6 +1328,9 @@ fn skill_records(contract: &Value, db: &Connection, map: &SkillMap, reader: Opti
     let mut self_refs = def["fields"].as_object().into_iter().flatten()
         .filter(|(_, field)| field["type"] == "ref" && field["entity"].as_str() == Some(map.entity.as_str()));
     let replaces = self_refs.next().filter(|_| self_refs.next().is_none()).map(|(name, _)| name);
+    let when = def["skills"]["when"].as_str();
+    let live = admin.and_then(|actor| when.map(|when| links.condition(def, actor, when)));
+    let limited_live = admin.is_some_and(|actor| crate::access::has_field_grants(contract, actor));
     let mut out = vec![];
     for row in rows {
         let rec = row.map_err(dberr)?;
@@ -1277,10 +1341,11 @@ fn skill_records(contract: &Value, db: &Connection, map: &SkillMap, reader: Opti
         }
         if let Some(name) = rec[&map.name].as_str().filter(|n| !n.is_empty()) {
             let mut item = json!({"id": rec["id"], "name": name, "description": rec[&map.description].as_str().unwrap_or(""), "body": rec[&map.body].as_str().unwrap_or("")});
-            if admin.is_some() {
+            if let Some(actor) = admin {
                 item["status"] = status.filter(|field| visible(field)).map_or(Value::Null, |field| rec[field].clone());
-                // every readable skill is in use; `live` lets a client tell apart skills held back from AI agents
-                item["live"] = json!(true);
+                if !limited_live || when.is_none_or(|src| crate::access::expression_visible(&links, def, actor, &rec, src)) {
+                    item["live"] = json!(live.as_ref().is_none_or(|test| test(&rec)));
+                }
                 // A null value marks a root; an absent key means version links are unavailable.
                 if let Some(field) = replaces.filter(|field| visible(field)) {
                     item["replaces"] = json!(rec[field].as_str());
@@ -1923,8 +1988,6 @@ fn chat_say(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Res
     Ok(response)
 }
 
-const CHAT_JOB_GUIDE: &str = "When they ask for recurring work (such as every time a record changes or each morning), use propose_job to show a job card instead of describing the job in chat. Tell them to use the card to create or update the job.";
-
 const CHAT_TASK_MARKER: &str = "[[OFFER_TASK]] ";
 const CHAT_TASK_GUIDE: &str = "For a one-off request that needs app tools or records, explain briefly what would need doing and leave it for the person to choose Run as a task. Do not do that work in chat. End your reply with one standalone line starting with [[OFFER_TASK]] followed by a space and a short, self-contained task brief. Do not include the marker when answering directly or when the person chooses Just answer here.";
 
@@ -1936,6 +1999,8 @@ fn task_offer(text: &str) -> (&str, Option<&str>) {
         _ => (text, None),
     }
 }
+
+const CHAT_JOB_GUIDE: &str = "When they ask for recurring work (such as every time a record changes or each morning), use propose_job to show a job card instead of describing the job in chat. Tell them to use the card to create or update the job.";
 
 /// What an employee is told about a chat, on top of its usual instructions.
 fn chat_note(run: &Run) -> String {
@@ -2268,7 +2333,8 @@ fn step_record_name(db: &Connection, contract: &Value, actor: &Actor, step: &Val
     let entity = step["record"]["entity"].as_str()?;
     let id = step["record"]["id"].as_str()?;
     let edef = contract["entities"].get(entity)?;
-    let template = crate::labels::item_template(contract, edef, actor)?;
+    let template = if actor.external.is_some() { crate::labels::template_for(contract, edef, actor) }
+        else { crate::labels::item_template(contract, edef, actor) }?;
     let fields = crate::labels::fields_of(&template);
     // Progress names use local display fields. A record key or a sensitive field
     // should never be used as a fallback.
@@ -2547,7 +2613,7 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         return Ok(Step::Idle);
     }
     let own_model = own.as_ref().and_then(|o| o["model"].as_str()).map(String::from);
-    let model = if let Some(m) = &own_model { m.as_str() } else if training::practice_active() { run.model.as_str() } else { run.requested_model.as_deref().unwrap_or(&run.model) };
+    let model = if let Some(m) = &own_model { m.as_str() } else { run.requested_model.as_deref().unwrap_or(&run.model) };
     app.db.execute("UPDATE _agent_runs SET lease = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64 + LEASE_MS]).map_err(dberr)?;
     if p["mode"] != "api" {
         let mut system = system_prompt(app, &agent)?;
@@ -2576,7 +2642,7 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         if chatting && p["mode"] == "codex" && run.session.is_some() {
             prompt.push_str("\n\n");
             prompt.push_str(CHAT_JOB_GUIDE);
-            prompt.push(' ' );
+            prompt.push(' ');
             prompt.push_str(CHAT_TASK_GUIDE);
         }
         app.db.execute("UPDATE _agent_questions SET delivered = 1 WHERE run = ?1 AND answer IS NOT NULL", params![run.id]).map_err(dberr)?;
@@ -2670,7 +2736,9 @@ fn add_usage(db: &Connection, run: &mut Run, p: &Value, reply: &Value) -> Result
     if let Some(model) = reply["model"].as_str().map(str::trim).filter(|model| !model.is_empty()) {
         run.model = clip(model, 200);
     }
-    if !training::accumulate_usage(tin, tout, cost) {
+    if training::accumulate_usage(tin, tout, cost) {
+        db.execute("UPDATE _agent_runs SET model = ?2 WHERE id = ?1", params![run.id, run.model]).map_err(dberr)?;
+    } else {
         db.execute("UPDATE _agent_runs SET model = ?5, tokens_in = tokens_in + ?2, tokens_out = tokens_out + ?3, cost = cost + ?4 WHERE id = ?1",
             params![run.id, tin, tout, cost, run.model]).map_err(dberr)?;
     }
@@ -2997,7 +3065,9 @@ fn overview(app: &App, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
         "questions": questions(db, actor, None, true)?,
     });
     if admin {
-        out["providers"] = json!(providers(db)?);
+        let providers = providers(db)?;
+        out["commands"] = host.as_ref().map(|h| h.commands(&providers)).unwrap_or(json!({}));
+        out["providers"] = json!(providers);
         out["training_judge"] = training::judge(db)?;
         let map = skill_map(&app.contract);
         let skills = map.as_ref().map(|m| skill_records(&app.contract, db, m, None, Some(actor))).transpose()?.unwrap_or_default();
@@ -3005,7 +3075,6 @@ fn overview(app: &App, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
         out["skill_states"] = json!(map.as_ref().map(|m| skill_states(app, &m.entity, query)).unwrap_or_default());
         out["skill_entity"] = json!(map.map(|m| m.entity));
         out["modes"] = json!(host.as_ref().map_or(&[][..], |h| h.modes()));
-        out["commands"] = host.map(|h| h.commands()).unwrap_or(json!({}));
         out["roles"] = json!(app.contract["roles"].as_object().map(|r| r.iter().map(|(k, v)| json!({"name": k, "title": v["title"].as_str().unwrap_or(k)})).collect::<Vec<_>>()).unwrap_or_default());
         out["entities"] = json!(app.contract["entities"].as_object().map(|e| e.keys().cloned().collect::<Vec<_>>()).unwrap_or_default());
         out["people"] = json!(users::list(db).into_iter().map(|u| u.0).filter(|n| !is_bot(db, n)).collect::<Vec<_>>());
@@ -3029,11 +3098,27 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
     let ok = |v: Value| Ok((200, v));
     match (method, path) {
         ("GET", []) => ok(overview(app, actor, query)?),
+        ("GET", ["docker"]) => {
+            crate::need(actor, Scope::Owner)?;
+            ok(need_host()?.docker_status())
+        }
+        ("POST", ["docker", "image"]) => {
+            crate::need(actor, Scope::Owner)?;
+            Ok((202, need_host()?.build_docker_image()?))
+        }
         ("GET" | "PUT", ["training-judge"]) => ok(training::settings(&app.db, actor, method, &Value::Object(b()?))?),
         (_, ["chatgpt", rest @ ..]) => ok(chatgpt::route(app, actor, method, rest, &b()?)?),
         ("PUT", ["providers", name]) => ok(put_provider(app, actor, name, &b()?)?),
         ("DELETE", ["providers", name]) => ok(delete_provider(app, actor, name)?),
         ("POST", ["providers", name, "check"]) => ok(check_provider(app, actor, name)?),
+        ("POST", ["providers", name, "cli-signin"]) => ok(provider_cli_signin(app, actor, name, CliSignInAction::Start)?),
+        ("GET", ["providers", name, "cli-signin"]) => ok(provider_cli_signin(app, actor, name, CliSignInAction::Status)?),
+        ("DELETE", ["providers", name, "cli-signin"]) => ok(provider_cli_signin(app, actor, name, CliSignInAction::Cancel)?),
+        ("POST", ["providers", name, "cli-signin", "code"]) => {
+            crate::need(actor, Scope::Owner)?;
+            let body = b()?;
+            ok(provider_cli_signin(app, actor, name, CliSignInAction::Code(text(&body, "code").unwrap_or("")))?)
+        }
         ("GET", ["providers", name, "models"]) => ok(provider_models(app, actor, name)?),
         ("GET", ["employees", name]) => ok(detail(app, actor, name)?),
         ("PUT", ["employees", name]) => ok(put_employee(app, actor, name, &b()?)?),

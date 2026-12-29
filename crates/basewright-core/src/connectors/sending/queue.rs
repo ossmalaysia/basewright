@@ -964,7 +964,7 @@ pub(crate) fn list(app: &App, actor: &Actor, entity: &str, query: &str) -> Resul
     // a line shows recipients and mailbox: only for an email record the caller may read
     // (the page may then hold fewer lines than `limit`; `next_offset` still pages the log)
     let template = crate::labels::item_template(&app.contract, def, actor);
-    let grants = crate::access::field_rules(&app.contract, def, actor, "read");
+    let grants = crate::access::field_rules(&app.contract, def, actor, "read").filter(|_| actor.external.is_none());
     let links = crate::access::Links::new(&app.db, &app.contract);
     let items: Vec<Value> = items.into_iter().take(limit as usize).filter_map(|mut item| {
         let record = get_one(&app.db, entity, text(&item, "record")).ok();

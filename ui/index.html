@@ -68,6 +68,7 @@ try {
  --space-0:0;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:20px;--space-6:24px;--space-7:32px;--space-8:48px;
  --font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,Menlo,Consolas,monospace;
  --text-xs:12px;--text-sm:13px;--text-md:14px;--text-lg:16px;--text-xl:20px;--text-2xl:24px;
+ --text-tracking-wide:.05em;
  --leading-tight:1.25;--leading-normal:1.45;--leading-relaxed:1.6;
  --weight-regular:400;--weight-medium:500;--weight-semibold:600;--weight-bold:700;
  --radius-sm:4px;--radius-md:8px;--radius-lg:12px;--radius-full:999px;
@@ -83,6 +84,7 @@ try {
  --measure-record-details:760px;--measure-record-column-min:340px;--measure-record-details-max:640px;--measure-property-label:140px;
  --measure-training-score:8rem;--measure-training-trend:80px;--measure-training-status:9rem;
  --measure-training-score-percent:19%;--measure-training-trend-percent:16%;--measure-training-status-percent:20%;--measure-training-actions:28%;
+ --measure-build-details:12rem;
  --measure-employee-work-min:600px;--emp-col-status:120px;--emp-col-origin:100px;--emp-col-when:90px;--emp-col-cost:60px;--emp-col-actions:96px;
  --size-employee-chat-min:22rem;
  /* component sizes (section 3 names these; never write the number) */
@@ -373,21 +375,45 @@ form.page .page-header-title{overflow-wrap:anywhere}
 /* Phones: a page title with two or more controls gets its own line, so the controls stay together and no word is cut. */
 @media (max-width:768px){.page-header:not(.record-header)>.page-header-row:has(>.page-header-title+*+*)>.page-header-title{flex-basis:100%}.page-header-row>.select-wrap{flex:1}}
 /* Sidebar / Drawer component layout. */
-#side>.user .avatar{flex-shrink:0}#side>.user{flex-wrap:wrap;flex-shrink:0;margin:0 var(--space-4) var(--space-2);font-size:var(--text-sm);min-width:0;overflow-wrap:anywhere}#side>.user>small{flex-basis:100%;color:var(--color-text-muted);font-size:var(--text-xs)}.nav-footer{margin-top:auto;padding:var(--space-3) var(--space-4) 0;display:flex;flex-direction:column;gap:var(--space-2)}.nav-footer .segmented .btn{flex:1;padding-inline:var(--space-2)}.nav-footer>.link{font-size:var(--text-xs)}.nav-search{margin:0 var(--space-3) var(--space-2);flex-shrink:0}.nav-search .btn-label{flex:1;text-align:left}.nav-item{flex-shrink:0}.nav-item-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nav-tile{flex-shrink:0;font-size:var(--text-xs);font-weight:var(--weight-semibold)}.nav-tile.nav-tile-icon{background:transparent}.nav-item:focus-visible{outline-offset:calc(-1*var(--focus-offset))}.nav-group-label{width:calc(100% - 2*var(--space-2));margin-inline:var(--space-2);text-align:left}.nav-group-label .icon{flex-shrink:0}
-@media (min-width:769px){
- html.rail #side{width:var(--rail-w)}html.rail #side h1{flex-direction:column;margin:0 0 var(--space-2);gap:var(--space-2)}
- html.rail #side h1>span,html.rail .nav-item-label,html.rail .nav-group-label,html.rail #side>.user,html.rail .nav-search .btn-label,html.rail .nav-search kbd,html.rail .nav-footer{display:none}
- html.rail .nav-item{justify-content:center;padding:0}html.rail .nav-group{border-top:var(--border-w) solid var(--color-border);margin:var(--space-2) 0 0;padding-top:var(--space-2)}html.rail .nav-group-items[hidden]{display:block!important}html.rail .nav-search{margin:0 var(--space-2) var(--space-2);padding:0}
-}
+#side>.user{flex-shrink:0;margin:0 var(--space-3) var(--space-3);padding:var(--space-2);border-radius:var(--radius-sm);background:var(--color-surface-sunken);font-size:var(--text-sm);line-height:var(--leading-tight)}
+#side>.user .avatar{flex:none}
+.nav-user-details{min-width:0}
+.nav-user-name{font-weight:var(--weight-semibold)}
+.nav-user-roles{color:var(--color-text-muted);font-size:var(--text-xs)}
+.nav-user-name,.nav-user-roles{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-footer{margin-top:auto;padding:var(--space-3) var(--space-4) 0;display:flex;flex-direction:column;gap:var(--space-2)}.nav-footer .segmented .btn{flex:1;padding-inline:var(--space-2)}.nav-footer>.link{font-size:var(--text-xs)}.nav-search{margin:0 var(--space-3) var(--space-2);flex-shrink:0}.nav-search .btn-label{flex:1;text-align:left}
 @media (max-width:768px){.btn.nav-collapse,.btn.cbtn{display:none}.nav-footer>.link{min-height:var(--tap)}}
 /* NavItem, NavGroup, Segmented, Avatar and Pager */
-.nav-item{display:flex;align-items:center;gap:var(--space-2);height:var(--control-h-md);padding:0 var(--space-4);margin:0 var(--space-2);border-radius:var(--radius-sm);color:var(--color-text);text-decoration:none}.nav-item[aria-current=page]{background:var(--color-selected);color:var(--color-accent-subtle-text);font-weight:var(--weight-semibold);box-shadow:inset var(--bar-w) 0 0 var(--color-accent)}.nav-tile{position:relative;display:inline-flex;align-items:center;justify-content:center;width:var(--size-rail-tile);height:var(--size-rail-tile);border-radius:var(--radius-sm);background:var(--color-surface-sunken)}.nav-tile .counter{position:absolute;top:calc(-1*var(--space-1));right:calc(-1*var(--space-1))}
-html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:contents;font-size:0}html:not(.rail) #side .nav-tile>svg{display:none}html:not(.rail) #side .nav-tile .counter{position:static;order:2;margin-left:auto;font-size:var(--text-xs)}
-@media (max-width:768px){#side .nav-item{gap:0}#side .nav-tile{display:contents;font-size:0}#side .nav-tile>svg{display:none}#side .nav-tile .counter{position:static;order:2;margin-left:auto;font-size:var(--text-xs)}}.nav-group-label[data-ui]{display:flex;align-items:center;gap:var(--space-1);border:0;background:transparent;color:var(--color-text-muted);font-size:var(--text-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.05em;min-height:var(--control-h-md);padding:0 var(--space-4)}.nav-group .nav-group{margin-left:var(--space-4)}
+.nav-item{display:flex;flex-shrink:0;align-items:center;gap:var(--space-2);height:var(--control-h-md);padding:0 var(--space-4);margin:0 var(--space-2);border-radius:var(--radius-sm);color:var(--color-text);text-decoration:none}
+.nav-item[aria-current=page]{background:var(--color-selected);color:var(--color-accent-subtle-text);font-weight:var(--weight-semibold);box-shadow:inset var(--bar-w) 0 0 var(--color-accent)}
+.nav-item-label,.nav-group-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-tile{position:relative;display:inline-flex;flex-shrink:0;align-items:center;justify-content:center;width:var(--size-rail-tile);height:var(--size-rail-tile);border-radius:var(--radius-sm);background:var(--color-surface-sunken);font-size:var(--text-xs);font-weight:var(--weight-semibold)}
+.nav-tile.nav-tile-icon{background:transparent}.nav-tile .counter{position:absolute;top:calc(-1*var(--space-1));right:calc(-1*var(--space-1))}
+html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:contents;font-size:0}html:not(.rail) #side .nav-tile>svg{display:none}html:not(.rail) #side .nav-tile .counter{position:static;order:2;margin-left:auto;min-width:var(--space-6);flex:none}
+@media (max-width:768px){#side .nav-item{gap:0}#side .nav-tile{display:contents;font-size:0}#side .nav-tile>svg{display:none}#side .nav-tile .counter{position:static;order:2;margin-left:auto;min-width:var(--space-6);flex:none}}
+#side .nav-item-label{margin-right:var(--space-2)}
+#side>.nav-group{border-top:var(--border-w) solid var(--color-border);margin-top:var(--space-4);padding-top:var(--space-1)}
+#side>.nav-group+.nav-group{margin-top:var(--space-2)}
+.nav-group-label[data-ui]{display:flex;align-items:center;gap:var(--space-2);width:calc(100% - 2*var(--space-2));margin-inline:var(--space-2);padding:0 var(--space-4);min-height:var(--control-h-md);border:0;border-radius:var(--radius-sm);background:transparent;color:var(--color-text-muted);cursor:pointer;text-align:left;font-size:var(--text-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:var(--text-tracking-wide)}
+.nav-group-label .icon{margin-left:auto}
+.nav-item:focus-visible,.nav-group-label:focus-visible{outline-offset:calc(-1*var(--focus-offset))}
+.nav-group-items{margin-left:calc(var(--space-2) + var(--space-4));border-left:var(--border-w) solid var(--color-border)}
+/* Put the row's selected bar and the next group's origin on the guide. */
+.nav-group-items>.nav-item,.nav-group-items>.nav-group{margin-left:calc(-1*var(--border-w))}
+.nav-group-items>.nav-group>.nav-group-label{width:calc(100% - var(--space-2));margin-left:0}
+.nav-group-items .nav-group-items{margin-left:var(--space-4)}
+@media (min-width:769px){
+ html.rail #side{width:var(--rail-w)}html.rail #side h1{flex-direction:column;margin:0 0 var(--space-2);gap:var(--space-2)}
+ html.rail #side h1>span,html.rail .nav-item-label,html.rail .nav-group-label[data-ui],html.rail #side>.user,html.rail .nav-search .btn-label,html.rail .nav-search kbd,html.rail .nav-footer{display:none}
+ html.rail .nav-item{justify-content:center;padding:0}
+ html.rail #side>.nav-group,html.rail .nav-group{border-top:var(--border-w) solid var(--color-border);margin:var(--space-2) 0 0;padding-top:var(--space-2)}
+ html.rail .nav-group-items{margin-left:0;border-left:0}html.rail .nav-group-items>.nav-item{margin-left:var(--space-2)}
+ html.rail .nav-group-items[hidden]{display:block!important}html.rail .nav-search{margin:0 var(--space-2) var(--space-2);padding:0}
+}
 .segmented{display:inline-flex;border:var(--border-w) solid var(--color-border-input);border-radius:var(--radius-sm);overflow:hidden}.segmented .btn{border:0;border-radius:0}.segmented [aria-checked=true]{background:var(--color-accent-subtle);color:var(--color-accent-subtle-text);font-weight:var(--weight-semibold)}.segmented :focus-visible{outline-offset:calc(-1*var(--focus-offset))}.user{display:inline-flex;align-items:center;gap:var(--space-2)}.avatar,.avatar-md{display:inline-flex;align-items:center;justify-content:center;width:var(--size-avatar-md);height:var(--size-avatar-md);border-radius:var(--radius-full);background:var(--color-neutral-subtle);color:var(--color-neutral-text);font-size:var(--text-xs);font-weight:var(--weight-semibold)}.avatar-sm{width:var(--size-avatar-sm);height:var(--size-avatar-sm)}.pager{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;color:var(--color-text-muted)}.pager-range{margin-right:auto}.load-more{display:flex;flex-direction:column;gap:var(--space-2);color:var(--color-text-muted)}
 @media (hover:hover){
  .btn[data-ui]:hover:not(:disabled){background:var(--color-hover)}.btn.btn-primary:hover:not(:disabled){background:var(--color-accent-hover)}.btn.btn-danger:hover:not(:disabled){background:var(--color-danger-hover)}
- .link[data-ui]:hover{text-decoration:underline;text-decoration-thickness:var(--focus-w)}.input[data-ui]:hover:not(:disabled){border-color:var(--color-text-muted)}.card.card-action:hover{border-color:var(--color-accent)}.list-item[data-ui]:hover,.table[data-ui] tbody tr:hover,.nav-item:hover,.menu-item[data-ui]:hover{background:var(--color-hover)}
+ .link[data-ui]:hover{text-decoration:underline;text-decoration-thickness:var(--focus-w)}.input[data-ui]:hover:not(:disabled){border-color:var(--color-text-muted)}.card.card-action:hover{border-color:var(--color-accent)}.list-item[data-ui]:hover,.table[data-ui] tbody tr:hover,.nav-item:not([aria-current=page]):hover,.nav-group-label[data-ui]:hover,.menu-item[data-ui]:hover{background:var(--color-hover)}
 }
 @media (max-width:768px){
  .btn[data-ui],.btn.btn-sm,.input[data-ui],.check-label,.toggle-label,.nav-item,.nav-group-label[data-ui],.menu-item[data-ui],.th-sort[data-ui]{min-height:var(--tap)}.btn[data-ui],.btn.btn-sm,.input[data-ui],.nav-item{height:var(--tap)}.btn.btn-icon{width:var(--tap)}.input[data-ui]{font-size:var(--text-lg)}.input.textarea{height:auto}.input.textarea-code{height:52vh}.field-grid{grid-template-columns:1fr}.card[data-ui]{padding:var(--space-3)}.card.card-flush{padding:0}.toolbar>.input,.toolbar>.field:first-child{flex:1;min-width:0}.link[data-ui]{display:inline-flex;align-items:center;min-height:var(--tap)}.breadcrumbs a{min-height:0;padding:var(--space-2) 0}.breadcrumbs a::after{content:'';position:absolute;inset:calc(-1*var(--space-1)) 0;min-height:var(--tap)}
@@ -658,9 +684,13 @@ html:not(.rail) #side .nav-item{gap:0}html:not(.rail) #side .nav-tile{display:co
 .emp-always-ask{background:var(--color-warning-subtle);color:var(--color-warning-text);border-radius:var(--radius-md);padding:var(--space-2)}
 .emp-setup-row{display:grid;justify-items:start;grid-template-columns:minmax(0,1fr);gap:var(--space-1);overflow-wrap:anywhere}
 .emp-setup-row+.emp-setup-row{border-top:var(--border-w) solid var(--color-border);padding-block-start:var(--space-2)}
-.emp-form fieldset{border:0;min-inline-size:0;margin:0;padding:0}
+.emp-form fieldset,.channel-form fieldset{border:0;min-inline-size:0;margin:0;padding:0}
 .emp-form legend{padding:0;margin-block-end:var(--space-2)}
 .emp-form fieldset.field>.field-stack{gap:0}
+.channel-actions,.channel-form .channel-choices{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.channel-form .channel-choices{column-gap:var(--space-4)}
+.channel-form{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-4);margin-top:var(--space-4)}
+.channel-form>.form-row{width:100%}
 .emp-form>.dialog-body>:first-child>.banner{margin-block-end:var(--space-3)}
 .emp-form .check-label,.emp-form .field-hint,.emp-form .field-label{overflow-wrap:anywhere;min-width:0}
 .emp-form .check-label>.check{flex:none}
@@ -917,6 +947,13 @@ body:has(.save-bar:not([hidden])) .toast-stack{bottom:calc(var(--save-bar-h) + m
 .card-body>.table-wrap,.card-body>div>.table-wrap{border:0;box-shadow:none}.dialog-footer>.action-bar{width:100%;margin:0}.action-bar-group:nth-child(3){margin-left:auto}
 /* primitives:end */
 @media (max-width:768px){#main .action-bar{padding-bottom:calc(var(--space-3) + max(0px, env(safe-area-inset-bottom) - var(--banner-stack-h)))}}
+/* Let the list table shrink to fit between the controls and pager. */
+@media (min-width:769px){
+ .list-page{height:100%;display:flex;flex-direction:column}
+ .list-page>*{flex:none}
+ .list-content{display:contents}
+ .list-content>.table-wrap[data-ui].tall{flex:0 1 auto;max-height:none}
+}
 /* Changes page */
 .changes-page>.field-hint,.changes-page>div>.banner{margin-bottom:var(--space-4)}
 .changes-page .card-body>.read-section:not([open]),.changes-page .card-body>.read-section:not([open])>summary{margin-bottom:var(--space-0)}
@@ -1172,7 +1209,7 @@ pre{font:var(--text-xs)/1.5 var(--mono);background:var(--color-surface-sunken);b
 [data-design=modern] #side{background:var(--color-nav);color:var(--color-nav-text);padding-top:0;--color-text-muted:var(--color-nav-muted)}
 [data-design=modern] #side h1{min-height:var(--size-top-desktop);margin:0 0 var(--space-2);padding:var(--space-2) var(--space-4);color:var(--color-text);font-size:var(--text-xl);letter-spacing:-.03em}
 [data-design=modern] #side h1 img{width:var(--size-avatar-md);height:var(--size-avatar-md);border-radius:var(--radius-sm)}
-[data-design=modern] #side .nav-group-label{letter-spacing:.08em;justify-content:space-between;flex-direction:row-reverse;padding:0 var(--space-3);margin-top:var(--space-2)}
+[data-design=modern] #side .nav-group-label{letter-spacing:.08em;justify-content:space-between;padding:0 var(--space-3);margin-top:var(--space-2)}
 [data-design=modern] #side .nav-item{min-height:var(--control-h-md);margin-block:var(--border-w)}
 [data-design=modern] #side .nav-item-label{font-weight:var(--weight-medium)}
 [data-design=modern] #side .nav-item[aria-current=page]{box-shadow:none}
@@ -1356,6 +1393,8 @@ html[lang=ms] .workspace-directory .toolbar-actions{flex-wrap:wrap}
 .lane-card:hover,.record-cards .rc:hover{border-color:var(--color-accent)}
 .lane-meta{margin-top:var(--space-2);font-weight:600;color:var(--color-accent)}
 .record-timeline .record-lane{margin-bottom:var(--space-3);border-inline-start:var(--space-1) solid var(--color-accent)}
+.build-failure{overflow-wrap:anywhere}
+.build-details{max-height:var(--measure-build-details);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .grid-review{white-space:pre-line;overflow-wrap:anywhere;line-height:var(--leading-normal)}
 .edit-grid td:first-child{white-space:nowrap}
 </style></head><body>
@@ -1379,6 +1418,8 @@ for(const type of ['pointerdown','pointerup','focusin'])document.addEventListene
 // primitives:start — shared components used by screen renderers.
 // Original geometric paths; no external icon set.
 const ICONS={
+ workflows:'M3 3h7v6H3zm11 0h7v6h-7zm-5 12h7v6H9zM6 9h1v3h11V9h1v4h-6v2h-2v-2H6z',
+ calendar:'M6 2h2v3h8V2h2v3h4v17H2V5h4zm-2 9v9h16v-9zm0-4v2h16V7zm3 6h3v3H7zm7 0h3v3h-3z',
  // Tabler Icons 3.34.1 (MIT, see ui/tabler-icons-LICENSE).
  'erp-grid':'M4 4m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z M14 4m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z M4 14m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z M14 14m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z',
  'erp-next':'M9 6l6 6l-6 6',
@@ -1620,7 +1661,12 @@ const ui={
  actionBar({moves=[],tools=[],destructive=[],close,closeOnPhone=true}={}){const all=[...moves,...tools,...destructive,closeOnPhone?close:null].filter(Boolean),first=all[0],trigger=ui.button({label:'More',icon:'more'}),menu=ui.menu({trigger,items:all.slice(1).map(b=>({label:b.textContent,danger:b.classList.contains('btn-danger-secondary'),onClick:()=>b.click()}))}),mobile=ui.el('div','action-bar-more');if(first){const copy=first.cloneNode(true);copy.type='button';copy.onclick=()=>first.click();new MutationObserver(()=>{copy.disabled=first.disabled;copy.className=first.className;copy.setAttribute('aria-busy',first.getAttribute('aria-busy')||'false')}).observe(first,{attributes:true});mobile.append(copy)}if(all.length>1)mobile.append(menu);return ui.el('div','action-bar',[ui.el('div','action-bar-group',moves),ui.el('div','action-bar-group',tools),ui.el('div','action-bar-group',[...destructive,close]),mobile])},
  menu({trigger,items}){const list=ui.el('div','menu',[],{role:'menu',hidden:''}),wrap=ui.el('div','menu-wrap',[trigger,list]);trigger.setAttribute('aria-haspopup','menu');trigger.setAttribute('aria-expanded','false');const close=()=>{list.hidden=true;trigger.setAttribute('aria-expanded','false')};for(const item of items){const b=ui.el('button','menu-item'+(item.danger?' menu-item-danger':'')+(item.phone?' header-item-phone':''),[item.icon?ui.icon(item.icon):null,item.label],{type:'button',role:'menuitem',tabindex:-1});b.disabled=!!item.disabled;b.onclick=()=>{close();trigger.focus();item.onClick?.()};list.append(b)}const buttons=()=>[...list.children].filter(b=>!b.disabled&&(!b.classList.contains('header-item-phone')||isPhone()));const open=()=>{list.hidden=false;trigger.setAttribute('aria-expanded','true');buttons()[0]?.focus()};trigger.onclick=()=>list.hidden?open():close();trigger.onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();open()}};wrap.onleave=()=>{if(!list.hidden)close()};list.onkeydown=e=>{const bs=buttons(),i=bs.indexOf(document.activeElement);if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();trigger.focus()}else if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();bs[e.key==='Home'?0:e.key==='End'?bs.length-1:(i+(e.key==='ArrowDown'?1:bs.length-1))%bs.length]?.focus()}};return wrap},
  navItem({label,href,icon,current=false,count,onClick}){const words=label.split(/[\s_-]+/).filter(Boolean),initials=(words.length>1?words[0][0]+words[1][0]:label.slice(0,2)).toUpperCase(),tile=ui.el('span','nav-tile',icon?ui.icon(icon):initials,{title:label,'aria-label':label});if(icon)tile.classList.add('nav-tile-icon');if(count!==undefined)tile.append(ui.counter(count));const e=ui.el('a','nav-item',[tile,ui.el('span','nav-item-label',label)],{href,title:label,'aria-label':label,'aria-current':current?'page':null});if(onClick)e.onclick=onClick;return e},
- navGroup({key,label,open=true,children=[],onChange}){const id='ui-nav-'+(++uiId),items=ui.el('div','nav-group-items',children,{id}),b=ui.el('button','nav-group-label',[],{type:'button','aria-controls':id}),e=ui.el('div','nav-group',[b,items]);e.dataset.key=key||'';const paint=()=>{b.replaceChildren(ui.icon(open?'chevron-down':'chevron-right','sm'),label);b.setAttribute('aria-expanded',String(open));items.hidden=!open};b.onclick=()=>{open=!open;paint();onChange?.(open)};paint();return e},
+ navGroup({key,label,open=true,children=[],onChange}){
+  const id='ui-nav-'+(++uiId),title=ui.el('span','nav-group-title',label),items=ui.el('div','nav-group-items',children,{id});
+  const b=ui.el('button','nav-group-label',[],{type:'button','aria-controls':id}),e=ui.el('div','nav-group',[b,items]);e.dataset.key=key||'';
+  const paint=()=>{b.replaceChildren(title,ui.icon(open?'chevron-down':'chevron-right','sm'));b.setAttribute('aria-expanded',String(open));items.hidden=!open};
+  b.onclick=()=>{open=!open;paint();onChange?.(open)};paint();return e
+ },
  segmented({label,options,value,onChange}){const e=ui.el('div','segmented',[],{role:'radiogroup','aria-label':label});const select=v=>{for(const b of e.children){const yes=b.dataset.value===v;b.setAttribute('aria-checked',String(yes));b.tabIndex=yes?0:-1}};for(const[v,l]of options){const b=ui.button({label:l,size:'sm',kind:'ghost',onClick:()=>{select(v);onChange?.(v)}});b.dataset.value=v;b.setAttribute('role','radio');e.append(b)}select(value);e.onkeydown=ev=>{if(!['ArrowRight','ArrowLeft','ArrowUp','ArrowDown','Home','End'].includes(ev.key))return;ev.preventDefault();const bs=[...e.children],i=bs.indexOf(document.activeElement),b=bs[ev.key==='Home'?0:ev.key==='End'?bs.length-1:(i+(['ArrowRight','ArrowDown'].includes(ev.key)?1:bs.length-1))%bs.length];b.click();b.focus()};return e},
  user(name,{size='md',role}={}){return ui.el('span','user',[ui.el('span','avatar avatar-'+size,name.split(/\s+/).map(s=>s[0]).join('').slice(0,2).toUpperCase(),{'aria-hidden':true}),name,role?ui.chip({label:role}):null])},
  pager({offset,count,total,onPrev,onNext,pageSize}){const prev=ui.button({label:'Previous',size:'sm',icon:'chevron-left',disabled:offset<=0,onClick:()=>ui.busy(prev,onPrev)}),next=ui.button({label:'Next',size:'sm',icon:'chevron-right',disabled:offset+count>=total,onClick:()=>ui.busy(next,onNext)});
@@ -2016,7 +2062,9 @@ function pageWorks(name){
  if(name==='Employees')return meta.employees===true;
  return !['Backups','Performance','Remote'].includes(name);
 }
-function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});person.title='Signed in';if((me.roles||[]).length)person.append($('small',0,me.roles.join(', ')));
+function nav(){const person=ui.user(me.actor),roles=[uiText(ROLE[me.scope]||me.scope),(me.roles||[]).join(', ')].filter(Boolean).join(' · ');person.title=uiText('Signed in');
+ const name=ui.el('span','nav-user-name',me.actor,{title:me.actor}),roleLine=ui.el('small','nav-user-roles',roles,{title:roles});
+ person.replaceChildren(person.firstElementChild,ui.el('span','nav-user-details',[name,roleLine]));
  side.replaceChildren(head(modernDesign()?'Basewright':(meta.app&&(meta.app.title||meta.app.name))||'Basewright'),person);
  const {item:entry,grp}=workspaceNavigation(side);
  const item=(name,...rest)=>pageWorks(name)&&entry(name,...rest);
@@ -2026,7 +2074,7 @@ function nav(){const person=ui.user(me.actor,{role:ROLE[me.scope]||me.scope});pe
   item('Sign out',b,async()=>{if(!await leaveOk())return;dirty=false;screenTiming.session(false);stopLive();
    // this device stops getting this person's notifications: the next person here must not see them
    try{const r='serviceWorker' in navigator&&await navigator.serviceWorker.getRegistration(),s=r&&r.pushManager&&await r.pushManager.getSubscription();if(s){await api('DELETE','/push/subscriptions',{endpoint:s.endpoint});await s.unsubscribe()}}catch(e){}
-   try{await post('/auth/logout',{})}catch(e){}location.hash='';location.reload()})},null,cur==='Settings'||cur==='Remote'||cur==='Backups'||cur==='Connectors'||cur==='Calendars'||cur==='Performance');
+   try{await post('/auth/logout',{})}catch(e){}location.hash='';location.reload()})},null,cur==='Settings'||cur==='Remote'||cur==='Backups'||cur==='Connectors'||cur==='Calendars'||cur==='Employees'||cur==='Performance');
  side.append(foot(me.version,me.contract_version));workspaceHeader()}
 // mcp-shared:start
 // Lists come one page at a time; search and sort run on the server, so they cover every record.
@@ -2570,15 +2618,14 @@ function filterOptions(f){
 async function filterChoices(){const e=meta.entities[cur],lc=e.lifecycle,out=[];const ks=[...new Set([...(lc?[lc.field]:[]),...cols()])];
  for(const k of ks){const f=(e.fields||{})[k];if(!f)continue;
   if(f.type==='enum'||f.type==='bool')out.push([k,filterOptions(f)]);
-  else if(f.type==='user')out.push([k,[],null,peopleFilter]);
-  else if(f.type==='ref')out.push([k,filters[k]?[[filters[k],lab(f.entity,filters[k])]]:[],async()=>{await refList(f.entity);const opts=refs[f.entity].map(r=>[r.id,lab(f.entity,r.id)]).sort((a,b)=>a[1].localeCompare(b[1]));if(refMore[f.entity])opts.push(['','First 200 shown',true]);return opts},{entity:f.entity}])}
+  else if(f.type==='user')out.push([k,filters[k]?[[filters[k],empAccountLabel(filters[k])]]:[],peopleFilter]);
+  else if(f.type==='ref')out.push([k,filters[k]?[[filters[k],lab(f.entity,filters[k])]]:[],{entity:f.entity,labelFor:id=>lab(f.entity,id)}])}
  return out}
 // One list filter's control. A person or a linked record is a box you type in to search, so a long
 // customer list does not mean scrolling a dropdown; a choice or yes/no stays a plain dropdown.
-function filterControl(k,opts,loadOpts,search,value=filters[k]||'',blankLabel='All',apply=v=>{if(v)filters[k]=v;else delete filters[k];off=0;relist()}){
- if(search){if(loadOpts&&value&&!search.searchRecords&&!(labs[search.entity]||{})[value])(labs[search.entity]??={})[value]=opts.find(o=>o[0]===value)?.[1]||value;
-  return ui.refPicker({...search,value,placeholder:blankLabel,filter:true,searchable:true,browseAll:true,onChange:apply})}
- const sl=ui.select({options:opts,value,blank:true,blankLabel});lazyOptions(sl.control,loadOpts);sl.control.onchange=()=>apply(sl.control.value);return sl}
+function filterControl(k,opts,search,value=filters[k]||'',blankLabel='All',apply=v=>{if(v)filters[k]=v;else delete filters[k];off=0;relist()}){
+ if(search){return ui.refPicker({...search,value,placeholder:blankLabel,filter:true,searchable:true,browseAll:true,onChange:apply})}
+ const sl=ui.select({options:opts,value,blank:true,blankLabel});sl.control.onchange=()=>apply(sl.control.value);return sl}
 const refLoads={};
 async function refList(E){if(refs[E])return;if(refLoads[E])return refLoads[E];refLoads[E]=(async()=>{const j=await api('GET','/records/'+E+'?labels=1&limit=200&fields=id&quick_total=1');refs[E]=j.items||[];refMore[E]=j.next_offset!=null;for(const[e,m]of Object.entries(j._labels||{}))labs[e]=Object.assign(labs[e]||{},m)})();try{await refLoads[E]}finally{delete refLoads[E]}}
 async function loadRecordLabels(entity,id){
@@ -2621,7 +2668,7 @@ function cardEl(sp,x,href){const c=cardOf(sp,x),a=$(href?'a':'div',{className:'r
  a.append(m);if(r.children.length)a.append(r);return a}
 // Filters and sorting on a phone: one sheet from the "Filter" button (each choice applies at once).
 function filterSheet(choices){const fm=$('form'),close=()=>dialog.close();fm.onsubmit=e=>e.preventDefault();
- for(const[k,opts,loadOpts,search]of choices)fm.append(ui.field({id:'sf_'+k,label:ftitle(cur,k),control:filterControl(k,opts,loadOpts,search)}).el);
+ for(const[k,opts,search]of choices)fm.append(ui.field({id:'sf_'+k,label:ftitle(cur,k),control:filterControl(k,opts,search)}).el);
  const options=[['',uiText('Newest first')]];for(const c of cols()){const f=fdef(cur,c);if(f&&f.type==='file')continue;options.push([c,colName(c)+' (A to Z)'],['-'+c,colName(c)+' (Z to A)'])}
  const so=ui.select({options,value:sort?(sort.d<0?'-':'')+sort.c:''});so.control.onchange=()=>{const v=so.control.value;sort=v?{c:v.replace(/^-/,''),d:v[0]==='-'?-1:1}:null;off=0;relist()};
  fm.append(ui.field({id:'sf_sort',label:'Sort by',control:so}).el);
@@ -3055,7 +3102,7 @@ async function render(failed){const aud=cur==='Audit',e=meta.entities[cur],phone
  const layout=!aud&&layoutOptions(cur),custom=layout&&layout.mode!=='auto';
  const p=screen,hash=location.hash,workspace=modernDesign()&&!phone&&!aud&&!custom;
  let directory;
- const content=$('div'),paging=$('div'),errors=$('div'),clear=()=>{filters={};filt='';off=0;relist()};
+ const content=ui.el('div','list-content'),paging=$('div'),errors=$('div'),clear=()=>{filters={};filt='';off=0;relist()};
  const re=async(more=false)=>{
   clearTimeout(ftimer);ftimer=null;errors.replaceChildren();keepHash();
   if(!more){directory?.clear();content.replaceChildren(ui.skeleton({kind:sp?'cards':'rows'}))}
@@ -3073,7 +3120,7 @@ async function render(failed){const aud=cur==='Audit',e=meta.entities[cur],phone
  const choices=aud?[]:await filterChoices(),controls=[],n=Object.keys(filters).length;
  if(!p.active()||hash!==location.hash)return false;
  if((phone||workspace)&&!aud){const fbt=ui.button({label:workspace?'Filters':'Filter',icon:workspace?'erp-settings':'filter',onClick:()=>filterSheet(choices)});fbt.classList.add('fbtn');fbt.append(ui.counter(n,{tone:'accent'}));fbt.setAttribute('aria-label',uiText('Filter')+(n?', '+n+' active':''));controls.push(fbt)}
- else if(!phone){for(const[k,opts,loadOpts,search]of choices)controls.push(ui.field({label:ftitle(cur,k),control:filterControl(k,opts,loadOpts,search)}).el);if(n)controls.push(ui.chip({label:n+(n===1?' filter':' filters'),tone:'accent'}))}
+ else if(!phone){for(const[k,opts,search]of choices)controls.push(ui.field({label:ftitle(cur,k),control:filterControl(k,opts,search)}).el);if(n)controls.push(ui.chip({label:n+(n===1?' filter':' filters'),tone:'accent'}))}
  const active=Object.entries(filters).map(([k,v])=>{const opts=choices.find(c=>c[0]===k)?.[1]||[],label=ftitle(cur,k)+': '+(opts.find(o=>o[0]===v)?.[1]||v),chip=ui.chip({label,tone:'accent'});chip.append(ui.iconButton({icon:'close',label:'Remove '+label,onClick:()=>{delete filters[k];off=0;relist()}}));return chip});
  const actions=aud?[]:[layoutPicker(cur,layout)],definitions=aud?[]:exportDefinitions('entity_list',cur);
  if(definitions.length)actions.push(ui.button({label:'Export',icon:modernDesign()&&!phone?'erp-download':null,onClick:()=>exportDialog(cur,definitions)}));
@@ -3085,7 +3132,11 @@ async function render(failed){const aud=cur==='Audit',e=meta.entities[cur],phone
   if(!phone)header.querySelector('h2').append(recordCount);
   toolbar.classList.add('list-tools');const icon=ui.icon('search','sm');icon.classList.add('list-search-icon');toolbar.firstElementChild.append(icon)}
  if(workspace)directory=workspaceDirectory({header,toolbar,errors,content,paging,active,choices,redraw:body});
- else{main.replaceChildren(header,toolbar);if(active.length)main.append(ui.toolbar({filters:active}));main.append(errors,content,paging)}
+ else{
+  const page=ui.el('div',modernDesign()?'':'list-page',[header,toolbar]);
+  if(active.length)page.append(ui.toolbar({filters:active}));
+  page.append(errors,content,paging);main.replaceChildren(page);
+ }
  function empty(){return ui.empty({title:filt||Object.keys(filters).length?'Nothing matches.':aud?'The log is empty.':'No '+etitle(cur).toLowerCase()+' yet.',action:filt||Object.keys(filters).length?ui.button({label:'Clear search and filters',onClick:clear}):canNew?ui.button({label:'New '+etitle(cur).toLowerCase(),href:'#/'+cur+'/new'}):null})}
  function body(){const r=rows;content.replaceChildren();recordCount.textContent=String(total);
   if(typeof embedded!=='undefined'&&embedded&&!aud)chat.list(p,r,cols());
@@ -4364,7 +4415,7 @@ function dashboardFilter(k,{field,label},value,change){
  const search=field.type==='ref'?{entity:field.entity}:field.type==='user'?peopleFilter:null;
  const options=search?[]:filterOptions(field);
  if(!search&&value&&!options.some(([id])=>id===value))options.push([value,value]);
- const control=filterControl(k,options,null,search&&{...search,inline:true},value,uiText('All'),change);
+ const control=filterControl(k,options,search&&{...search,inline:true},value,uiText('All'),change);
  return ui.field({label,control}).el
 }
 async function dashboardPage(board,q){
@@ -6834,7 +6885,7 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
  if(!can('owner')){main.append(ui.el('p','field-hint',uiText('People and API keys are managed by an admin.')));return}
  const us=await api('GET','/users'),ks=await api('GET','/keys');
  if(!er.isConnected)return false;
- const croles=Object.keys(meta.roles||{});
+ const croles=Object.keys(meta.roles||{}).filter(role=>!meta.roles[role].external);
  const ubCard=ui.card({title:uiText('People')}),ub=ubCard.querySelector('.card-body');ub.append(ui.el('p','field-hint','Everyone signs in with their own account. The same sign-in is used when they connect Claude or another AI client.'));
  const inPeople=change=>run(change,ubCard);
  const peopleRows=[];
@@ -6891,7 +6942,55 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
   ui.formError(er).set(e.message);
  };
  ka.onclick=()=>ui.busy(ka,async()=>{er.replaceChildren();try{const k=await api('POST','/keys',{name:kn.value.trim(),scope:ksc.control.value,roles:kr.value.split(',').map(x=>x.trim()).filter(Boolean)});kn.value='';const banner=ui.banner({tone:'warning',title:'Copy this key now',text:'It is not shown again.'}),copy=ui.button({label:'Copy',onClick:()=>ui.busy(copy,async()=>{try{await navigator.clipboard.writeText(k.key)}catch(e){keyFailed(e)}})});banner.querySelector('.banner-content').append($('pre',0,k.key),copy);shown.replaceChildren(banner)}catch(e){keyFailed(e)}});
- r2.append(ui.field({label:'Key name',control:kn}).el,ui.field({label:'Access',control:ksc}).el);if(croles.length)r2.append(ui.field({label:'Contract roles',control:kr}).el);r2.append(ka);kb.append(ui.table({columns:['Name','Access','Actions'].map((title,key)=>({title,key})),rows:keyRows,cell:(r,c)=>r[c.key],cardsOnPhone:true,empty:ui.empty({title:'No API keys'})}).el,r2,shown);main.append(kbCard);if(location.hash==='#/Settings/people')ubCard.scrollIntoView({block:'start'})}
+ r2.append(ui.field({label:'Key name',control:kn}).el,ui.field({label:'Access',control:ksc}).el);if(croles.length)r2.append(ui.field({label:'Contract roles',control:kr}).el);r2.append(ka);kb.append(ui.table({columns:['Name','Access','Actions'].map((title,key)=>({title,key})),rows:keyRows,cell:(r,c)=>r[c.key],cardsOnPhone:true,empty:ui.empty({title:'No API keys'})}).el,r2,shown);main.append(kbCard);if(me.is_user)await externalChannels(main);if(location.hash==='#/Settings/people')ubCard.scrollIntoView({block:'start'})}
+async function externalChannels(parent){
+ const path='/external/channels',card=ui.card({title:'External channels'}),body=card.querySelector('.card-body');
+ const shown=$('div'),er=$('div');
+ const choices=(label,values)=>{
+  const options=values.map(value=>[value,ui.checkbox({label:value})]);
+  const group=ui.el('fieldset','field',[ui.el('legend','field-label',label),ui.el('div','channel-choices',options.map(([,control])=>control))]);
+  return {group,selected:()=>options.filter(([,control])=>control.control.checked).map(([value])=>value)};
+ };
+ const rowsFor=items=>ui.table({columns:['Name','External role','Subject kinds','Tools','Status','Actions'].map((title,key)=>({title,key})),
+  rows:items.map(item=>{
+   const actions=$('div',{className:'channel-actions'}),url=path+'/'+encodeURIComponent(item.name);
+   for(const [label,method,suffix] of (item.enabled?[['Disable','POST','/disable'],['Delete','DELETE','']]:[['Delete','DELETE','']])){
+    const button=ui.button({label,kind:'danger-secondary',size:'md'});
+    button.onclick=()=>ui.busy(button,async()=>{
+     if(!await ui.confirm({title:label+' channel '+item.name+'?',message:'Any active subject tokens for this channel will stop working.',tone:'danger'}))return;
+     try{await api(method,url+suffix);await refresh()}catch(e){ui.formError(er).set(e.message)}
+    });
+    actions.append(button);
+   }
+   return [item.name,item.role,item.subject_kinds.join(', '),item.tools.join(', '),item.enabled?'Enabled':'Disabled',actions];
+  }),cell:(row,col)=>row[col.key],cardsOnPhone:true,empty:ui.empty({title:'No external channels'})}).el;
+ const rows=$('div');
+ const refresh=async()=>rows.replaceChildren(rowsFor((await api('GET',path)).items));
+ try{
+  const config=await api('GET',path);
+  if(!config.roles.length&&!config.items.length)return;
+  rows.append(rowsFor(config.items));body.append(rows,er,shown);
+  if(config.roles.length&&config.subject_kinds.length){
+   const name=ui.input({placeholder:'Channel name'}),role=ui.select({options:config.roles.map(value=>[value,value]),value:config.roles[0]});
+   const kinds=choices('Subject kinds',config.subject_kinds),tools=choices('Allowed tools',config.tools);
+   const add=ui.button({label:'Create channel'});
+   add.onclick=()=>ui.busy(add,async()=>{
+    er.replaceChildren();
+    try{
+     const result=await api('POST',path,{name:name.value.trim(),role:role.control.value,subject_kinds:kinds.selected(),tools:tools.selected()});
+     const banner=ui.banner({tone:'warning',title:'Copy this channel secret now',text:'It is shown only once.'});
+     const copy=ui.button({label:'Copy',onClick:()=>ui.busy(copy,async()=>{try{await navigator.clipboard.writeText(result.secret)}catch(e){ui.formError(er).set(e.message)}})});
+     banner.querySelector('.banner-content').append($('pre',0,result.secret),copy);
+     shown.replaceChildren(banner);name.value='';await refresh();
+    }catch(e){ui.formError(er).set(e.message)}
+   });
+   const row=ui.el('div','form-row',[ui.field({label:'Channel name',control:name}).el,ui.field({label:'External role',control:role}).el]);
+   const form=ui.el('div','channel-form',[row,kinds.group,tools.group,add]);
+   body.append(form);
+  }
+ }catch(e){body.append(ui.banner({tone:'danger',text:e.message}))}
+ parent.append(card);
+}
 function connectPage(){const u=location.origin+'/mcp';const bar=ui.pageHeader({title:'Connect an AI client'});
  main.replaceChildren(bar,ui.el('p','field-hint','Basewright speaks MCP. An AI client connected here works with your data through the same rules, permissions and audit log as this screen, and acts as the person who connected it.'),
   ui.card({title:'MCP endpoint',body:$('pre',0,u)}),
@@ -9418,7 +9517,7 @@ function empChecks(label,names,chosen,hint,labelOf=n=>n){
  const boxes=names.map(n=>ui.checkbox({label:labelOf(n),checked:chosen.includes(n)}));
  const el=ui.el('fieldset','field',[ui.el('legend','field-label',uiText(label)),hint?ui.el('p','field-hint',uiText(hint)):null,ui.el('div','field-stack',boxes.length?boxes:ui.el('p','field-hint',uiText('None yet.')))]);
  return{el,value:()=>names.filter((n,i)=>boxes[i].control.checked)}}
-function empForm({title,titleName,fields,save,validate,onError,saveLabel='Save',size='md',id,initialFocus,noValidate=false}){
+function empForm({title,titleName,fields,save,validate,onError,saveLabel='Save',size='md',lockWhileSaving=false,id,initialFocus,noValidate=false}){
  const form=$('form',{noValidate}),errors=ui.el('div',''),error=ui.formError(errors);
  const ok=ui.button({label:saveLabel,kind:'primary',type:'submit'}),cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>d.close(null)});
  const render=f=>f.el||f;
@@ -9435,9 +9534,14 @@ function empForm({title,titleName,fields,save,validate,onError,saveLabel='Save',
  };
  if(fields.some(f=>f?.fold))form.addEventListener('invalid',e=>{const fold=e.target.closest('details');if(fold)fold.open=true},true);
  const nested=overlays.some(d=>d.el.id==='employee-setup'||d.pane?.classList.contains('emp-form'));
- const d=ui.dialog({id,initialFocus,layer:nested?'nested':undefined,title:uiText(title,titleName),body:[errors,ui.el('div','field-stack',fields.filter(Boolean).map(group))],actions:[cancel,ok],form,size});
+ const d=ui.dialog({id,initialFocus,layer:nested?'nested':undefined,title:uiText(title,titleName),body:[errors,ui.el('div','field-stack',fields.filter(Boolean).map(group))],actions:[cancel,ok],form,size,
+  beforeClose:()=>!lockWhileSaving||!ok.disabled});
  form.classList.add('emp-form');
- form.onsubmit=e=>{e.preventDefault();error.clear();if(validate&&!validate())return;return ui.busy(ok,async()=>{try{d.close((await save())??true)}catch(x){if(!onError?.(x))error.set(uiText(x.message))}})};
+ form.onsubmit=e=>{e.preventDefault();if(ok.disabled)return;error.clear();if(validate&&!validate())return;return ui.busy(ok,async()=>{
+  if(lockWhileSaving)cancel.disabled=true;
+  try{const saved=await save();if(saved!==false)d.close(saved??true)}catch(x){if(!onError?.(x))error.set(uiText(x.message))}
+  finally{if(lockWhileSaving)cancel.disabled=false}
+ })};
  return d.result}
 const empText=(label,value,o={})=>{const control=o.rows?ui.textarea({value:value??'',rows:o.rows}):ui.input({value:value??'',type:o.type||'text',placeholder:o.placeholder,autocomplete:'off'});if(o.type==='number'){control.min=o.min??0;control.step=o.step||'1'}return ui.field({label:uiText(label),hint:o.hint&&uiText(o.hint),required:!!o.required,control})};
 const empPick=(label,options,value,o={})=>ui.field({label:uiText(label),hint:o.hint&&uiText(o.hint),control:ui.select({options,value})});
@@ -9624,10 +9728,90 @@ function empLoadModel(field,provider){
  field.known(empKnownModels(provider?.mode,provider?.kind));
  return field.load(provider?.name);
 }
-function providerDialog(o,old){
+const empDockerPath='/agents/docker';
+const empNativeLoginPrompt="Use this server's own command-line login instead? It runs in a sandbox but shares the login of the account this server runs as.";
+const empDockerUnavailablePrompt="Docker isn't available on this server. "+empNativeLoginPrompt;
+
+function empBuildFailure(error,details){
+ const summary=ui.el('p','build-failure',uiText(error));
+ if(!details)return summary;
+ const log=ui.el('pre','build-details',details,{hidden:''});
+ const toggle=ui.el('button','btn btn-secondary btn-sm',uiText('Show details'),{type:'button','aria-expanded':'false'});
+ toggle.onclick=()=>{
+  log.hidden=!log.hidden;
+  toggle.textContent=uiText(log.hidden?'Show details':'Hide details');
+  toggle.setAttribute('aria-expanded',String(!log.hidden));
+ };
+ return ui.el('div','',[summary,toggle,log]);
+}
+
+function empConfirmNativeLogin({unavailable=false,error,details}={}){
+ const message=uiText(unavailable?empDockerUnavailablePrompt:empNativeLoginPrompt);
+ return ui.confirm({title:uiText("Use this server's login?"),confirmLabel:"Use this server's login",
+  message:error?ui.el('div','',[empBuildFailure(error,details),ui.el('p','',message)]):message});
+}
+
+async function empPrepareCliImage(){
+ const cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>dialog.close()});
+ const dialog=ui.dialog({title:uiText('Docker'),layer:'nested',size:'sm',initialFocus:cancel,actions:[cancel],
+  body:ui.el('p','',uiText('Preparing the container image (1–2 minutes)…'),{role:'status'})});
+ const view={open:true};
+ dialog.result.then(()=>{view.open=false});
+ const prepare=async()=>{
+  try{
+   let status=await api('POST',empDockerPath+'/image',{});
+   while(view.open&&status.building){
+    await new Promise(resolve=>setTimeout(resolve,1000));
+    if(view.open)status=await api('GET',empDockerPath);
+   }
+   if(view.open)dialog.close({details:status.details,error:status.error||(!status.image?'Could not prepare the container image.':null)});
+  }catch(e){if(view.open)dialog.close({error:e.message})}
+ };
+ prepare();
+ return dialog.result;
+}
+
+async function empSaveProvider(name,body,old){
+ const mode=body.mode||old?.mode;
+ let signIn=false;
+ if(mode!=='api'){
+  const wantsContainer=old&&body.isolation==='container'&&(old.isolation!=='container'||old.mode!==mode);
+  if(!old||wantsContainer){
+   const docker=await api('GET',empDockerPath);
+   let error,details;
+   if(docker.available){
+    const prepared=docker.image?{}:await empPrepareCliImage();
+    if(!prepared)return false;
+    ({error,details}=prepared);
+    if(!error){
+     body={...body,isolation:'container'};
+     signIn=true;
+    }
+   }
+   if(old&&error){
+    const close=ui.button({label:'Close',onClick:()=>dialog.close()});
+    const dialog=ui.dialog({title:uiText('Docker'),body:empBuildFailure(error,details),actions:[close],layer:'nested',size:'sm'});
+    await dialog.result;
+    return false;
+   }
+   if(!old&&!signIn){
+    if(!await empConfirmNativeLogin({unavailable:!docker.available,error,details}))return false;
+    body={...body,isolation:'sandbox',native_login_approved:true};
+   }
+  }else if(body.isolation==='sandbox'&&(old.mode==='api'||old.isolation!=='sandbox'||old.native_login_approved===false)){
+   if(!await empConfirmNativeLogin({unavailable:old.isolation==='container'&&old.dockerUnavailable}))return false;
+   body={...body,native_login_approved:true};
+  }
+ }
+ const provider=await api('PUT','/agents/providers/'+encodeURIComponent(name),body);
+ return {provider,signIn};
+}
+
+async function providerDialog(o,old){
  const name=old?empText('Name',old.name,{hint:'The name cannot be changed.'}):empText('Name','',{required:true,hint:'A short name such as main or local. It cannot be changed later.'});
  if(old)name.control.readOnly=true;
  const title=empText('Title',old?.title),mode=empPick('Runs with',Object.entries(EMP_MODE).filter(([m])=>m===old?.mode||!o.modes||o.modes.includes(m)),old?.mode||'api');
+ const isolation=old?empPick('Where it runs',[['sandbox',uiText('On this server, in a sandbox')],['container',uiText('In its own container (Docker)')]],old.isolation||'sandbox'):null;
  if(old)title.control.placeholder=old.name;
  const kind=empPick('Service',Object.entries(EMP_KIND),old?.kind||'anthropic',{hint:'OpenAI-compatible covers OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others that speak the same API.'});
  const base=empText('Address',old?.base_url,{placeholder:'https://',hint:'Leave empty for the service’s own address. Use https, or http only for a model on this server or your private network.'});
@@ -9637,15 +9821,24 @@ function providerDialog(o,old){
  key.control.autocomplete='new-password';empNoAutofill(key.control);
  const pin=empText('Price in',old?.price_in||'',{type:'number',step:'any',hint:'US dollars per million tokens. Used for the spend limit when the provider does not report a cost.'}),pout=empText('Price out',old?.price_out||'',{type:'number',step:'any'});
  const note=ui.el('p','field-hint','');
- const paint=()=>{const m=mode.control.value,cli=m!=='api';kind.el.hidden=base.el.hidden=cli;model.known(empKnownModels(mode.control.value,kind.control.value));
+ const paint=()=>{const m=mode.control.value,cli=m!=='api';kind.el.hidden=base.el.hidden=cli;if(isolation)isolation.el.hidden=!cli;note.hidden=cli&&!old;model.known(empKnownModels(mode.control.value,kind.control.value));
+  if(cli&&isolation?.control.value==='container'){
+   note.textContent=uiText('After saving, choose Sign in on the provider to use your account.');
+   return;
+  }
   const found=o.commands?.[m];
   note.textContent=cli?uiText(m==='codex'?'Basewright starts the codex command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.':'Basewright starts the claude command on this server for each task and gives it only this app’s tools. Sign the command in on the server, or save an API key here.')+(found===false?' '+uiText('The command was not found on this server.'):''):uiText('Basewright calls the model itself and runs every step.')};
- mode.control.onchange=kind.control.onchange=paint;paint();
+ mode.control.onchange=kind.control.onchange=paint;if(isolation)isolation.control.onchange=paint;paint();
  const effort=ui.checkbox({label:uiText('Supports thinking settings'),checked:old?.supports_effort!==false});
- return empForm({title:old?uiText('Edit model provider · {name}').replace('{name}',()=>old.name):'Add model provider',fields:[name,title,mode,note,kind,base,model,effort,key,pin,pout],save:()=>{
+ const saved=await empForm({title:old?uiText('Edit model provider · {name}').replace('{name}',()=>old.name):'Add model provider',fields:[name,title,mode,isolation,note,kind,base,model,effort,key,pin,pout],lockWhileSaving:true,save:()=>{
   const b={title:title.control.value.trim(),mode:mode.control.value,kind:kind.control.value,base_url:base.control.value.trim(),model:model.control.value.trim(),supports_effort:effort.control.checked,price_in:Number(pin.control.value)||0,price_out:Number(pout.control.value)||0};
+  if(isolation&&b.mode!=='api')b.isolation=isolation.control.value;
   if(key.control.value)b.api_key=key.control.value;
-  return api('PUT','/agents/providers/'+encodeURIComponent(old?old.name:name.control.value.trim()),b)}})}
+  const existing=old&&{...old,dockerUnavailable:o.commands?.docker?.available===false};
+  return empSaveProvider(old?old.name:name.control.value.trim(),b,existing)}});
+ if(saved?.signIn)await providerSignInDialog(saved.provider);
+ return saved?.provider;
+}
 
 
 const empAddressKey=address=>address.replace(/[A-Z]/g,c=>c.toLowerCase());
@@ -9892,11 +10085,87 @@ function trainingJudge(o,again){
   body:j?empFacts([['Provider',j.provider],['Model',j.model]]):ui.el('p','field-hint',uiText('Set a judge to score the rubric'))});
 }
 
+async function providerSignInDialog(provider){
+ const path='/agents/providers/'+encodeURIComponent(provider.name)+'/cli-signin';
+ const form=$('form'),status=ui.el('p','',{role:'status'}),errors=ui.el('div',''),error=ui.formError(errors);
+ const instructions=ui.el('p',''),link=ui.link({label:uiText('Open sign-in page'),href:'#',external:true});
+ const code=empText('Sign-in code','',{type:provider.mode==='claude_code'?'password':'text'});
+ code.control.autocomplete='off';
+ code.control.readOnly=provider.mode==='codex';
+ const submit=ui.button({label:'Submit code',kind:'primary',type:'submit'});
+ const cancel=ui.button({label:'Cancel',kind:'ghost',onClick:()=>ui.busy(cancel,async()=>{
+  try{
+   await starting;
+   if(active)await api('DELETE',path);
+   dialog.close();
+  }catch(e){error.set(uiText(e.message))}
+ })});
+ const dialog=ui.dialog({title:uiText('Sign in')+' · '+(provider.title||provider.name),form,dismissible:false,
+  body:[errors,status,link,instructions,code.el],actions:[cancel,submit],size:'sm',initialFocus:cancel});
+ let active=true,closed=false,timer,pollRevision=0;
+ dialog.result.then(()=>{closed=true;clearTimeout(timer);code.control.value=''});
+ const paint=v=>{
+  if(closed)return;
+  active=['waiting','awaiting_code','verifying'].includes(v.status);
+  link.hidden=!v.url;
+  if(v.url)link.href=v.url;
+  const codex=provider.mode==='codex';
+  instructions.hidden=v.status!=='awaiting_code';
+  if(!instructions.hidden)instructions.textContent=uiText(codex?'Enter this code on the sign-in page.':'Paste the code shown on the sign-in page.');
+  code.el.hidden=v.status!=='awaiting_code';
+  if(codex)code.control.value=v.code||'';
+  submit.hidden=code.el.hidden||codex;
+  if(!active)cancel.querySelector('.btn-label').textContent=uiText('Close');
+  const labels={waiting:'Starting sign-in…',awaiting_code:'Waiting for sign-in…',verifying:'Checking the code…',signed_in:'Signed in',
+   not_signed_in:'Not signed in',failed:'Sign-in failed.',timed_out:'Sign-in expired.',cancelled:'Sign-in cancelled.'};
+  status.textContent=uiText(labels[v.status]||'Not signed in');
+  if(v.error)error.set(uiText(v.error));
+  else if(!active)error.clear();
+  clearTimeout(timer);
+  if(active)timer=setTimeout(poll,1000);
+ };
+ const poll=async()=>{
+  const revision=++pollRevision;
+  try{
+   const result=await api('GET',path);
+   if(revision===pollRevision)paint(result);
+  }catch(e){
+   if(!closed&&revision===pollRevision){error.set(uiText(e.message));timer=setTimeout(poll,2000)}
+  }
+ };
+ paint({status:'waiting'});clearTimeout(timer);
+ const starting=(async()=>{
+  try{paint(await api('POST',path,{}))}
+  catch(e){
+   if(e.err?.code==='sign_in_running'){await poll();return}
+   paint({status:'failed',error:e.message});
+  }
+ })();
+ form.onsubmit=e=>{
+  e.preventDefault();
+  if(submit.hidden||submit.disabled||!code.control.value.trim())return;
+  ++pollRevision;clearTimeout(timer);error.clear();
+  return ui.busy(submit,async()=>{
+   try{paint(await api('POST',path+'/code',{code:code.control.value.trim()}));code.control.value=''}
+   catch(e){error.set(uiText(e.message));timer=setTimeout(poll,1000)}
+  });
+ };
+ return dialog.result;
+}
+
 function empCliSignIn(signIn){
+ if(signIn?.kind==='container')return [uiText(signIn.signed_in?'Signed in':'Not signed in')];
  if(signIn?.kind==='server_claude_code')return [uiText("Uses this server's Claude Code sign-in")];
  if(signIn?.kind==='own')return [uiText('Own sign-in folder: {name}',signIn.path),
   signIn.login&&uiText('To sign in on the server, run {name}',signIn.login)].filter(Boolean);
  return [];
+}
+
+function empProviderLocation(provider,docker){
+ if(provider.mode==='api')return [];
+ if(provider.isolation==='container')return [uiText('Runs in its own container'),...empCliSignIn(provider.cli_sign_in||{kind:'container'}),
+  ...(docker?.available===false?[uiText('Docker is not running')]:[])];
+ return [uiText("Uses this server's own login (sandbox)")];
 }
 
 const employeeModelsHref='#/Settings/ai-models';
@@ -9961,31 +10230,42 @@ async function employeeModelsPage(id){
  const subtitle=r=>r.title&&r.title!==r.name?r.name:'';
  const titleCell=r=>[r.title||r.name,subtitle(r)?[' ',ui.el('span','field-hint',subtitle(r))]:null].flat();
  const parts=[ui.pageHeader({title:uiText('AI models'),crumbs:[{href:'#/Settings',label:uiText('Settings')},{label:uiText('AI models')}]})];
- const run=(b,work)=>ui.busy(b,async()=>{try{await work()}catch(e){ui.toast(e.message,{tone:'danger'})}});
+ const docker=o.commands?.docker;
+ const run=(b,work)=>ui.busy(b,async()=>{try{await work()}catch(e){ui.toast(uiText(e.message),{tone:'danger'})}});
  const missingKey=r=>r.mode==='api'&&!r.has_key?ui.chip({label:uiText('Missing'),tone:'warning'}):null;
- const providerMode=r=>EMP_MODE[r.mode]+(r.mode==='api'?' · '+EMP_KIND[r.kind]:o.commands?.[r.mode]===false?' · '+uiText('command not found'):'');
- const providerSignIn=r=>empCliSignIn(r.cli_sign_in).map(text=>ui.el('span','field-hint emp-cli-sign-in',text));
+ const ownSignIn=r=>r.isolation==='container'?[]:empCliSignIn(r.cli_sign_in);
+ const providerMode=r=>{
+  const cliStatus=r.isolation==='container'?docker?.available!==false&&o.commands?.container?.[r.mode]===false&&uiText('unavailable')
+   :o.commands?.[r.mode]===false&&uiText('command not found');
+  return [EMP_MODE[r.mode],r.mode==='api'?EMP_KIND[r.kind]:cliStatus].filter(Boolean).join(' · ');
+ };
  const providerActions=(r,kind='ghost')=>{
   const check=ui.button({label:'Check',size:'sm',onClick:()=>run(check,async()=>{
     const v=await api('POST','/agents/providers/'+encodeURIComponent(r.name)+'/check',{});
-    if(!v.ok){ui.toast(v.error||uiText('The provider did not answer.'),{tone:'danger'});return}
+    if(!v.ok){ui.toast(uiText(v.error||'The provider did not answer.'),{tone:'danger'});if(r.isolation==='container')again();return}
     const model=r.mode==='claude_code'?v.detail?.default_model:null;
-    const message=[uiText('The provider answered.'),model&&uiText('Default model: {model}').replace('{model}',()=>model),v.detail?.note&&uiText(v.detail.note),...empCliSignIn(v.detail?.cli_sign_in)];
+    const message=[uiText(r.isolation==='container'?'The CLI is available.':'The provider answered.'),model&&uiText('Default model: {model}').replace('{model}',()=>model),v.detail?.note&&uiText(v.detail.note),...empCliSignIn(v.detail?.cli_sign_in)];
     ui.toast(message.filter(Boolean).join(' '))
    })});
-  return [check,ui.button({label:'Edit',size:'sm',kind,onClick:async()=>{if(await providerDialog(o,r))again()}}),ui.button({label:'Remove',size:'sm',kind,onClick:async()=>{if(await ui.confirm({title:uiText('Remove this model provider?'),message:r.title||r.name,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE','/agents/providers/'+encodeURIComponent(r.name));again()}catch(e){ui.toast(e.message,{tone:'danger'})}}})];
+  const signin=r.isolation==='container'?ui.button({label:'Sign in',size:'sm',kind,onClick:async()=>{await providerSignInDialog(r);again()}}):null;
+  const target=r.mode==='api'?null:r.isolation==='container'?(docker?.available===false?'sandbox':null):(docker?.available?'container':null);
+  const move=target?ui.button({label:target==='container'?'Move to a container':"Use this server's login",size:'sm',kind,onClick:()=>run(move,async()=>{
+   const saved=await empSaveProvider(r.name,{isolation:target},{...r,dockerUnavailable:docker?.available===false});
+   if(saved?.signIn)await providerSignInDialog(saved.provider);
+   if(saved)again();
+  })}):null;
+  return [check,signin,move,ui.button({label:'Edit',size:'sm',kind,onClick:async()=>{if(await providerDialog(o,r))again()}}),ui.button({label:'Remove',size:'sm',kind,onClick:async()=>{if(await ui.confirm({title:uiText('Remove this model provider?'),message:r.title||r.name,confirmLabel:'Remove',tone:'danger'}))try{await api('DELETE','/agents/providers/'+encodeURIComponent(r.name));again()}catch(e){ui.toast(uiText(e.message),{tone:'danger'})}}})];
  };
  const providers=ui.table({cardsOnPhone:true,columns:[['title','Provider'],['mode','Runs with'],['model','Model'],['key','API key'],['actions','']].map(([key,title])=>({key,title:uiText(title)})),rows:o.providers,
-  phoneCard:r=>({title:r.title||r.name,sub:subtitle(r),chip:missingKey(r),
-   meta:[[providerMode(r),r.model].filter(Boolean).join(' · '),...providerSignIn(r)],actions:providerActions(r,'secondary')}),
+  phoneCard:r=>({title:r.title||r.name,sub:subtitle(r),chip:missingKey(r),meta:[[providerMode(r),r.model,...empProviderLocation(r,docker)].filter(Boolean).join(' · '),...ownSignIn(r)],actions:providerActions(r,'secondary').filter(Boolean)}),
   empty:ui.empty({title:uiText('No model providers yet'),text:uiText(empCliOffered(o)?'A provider supplies the model for {name}. It can use a model API, Claude Code or Codex.':'A provider supplies the model for {name}, with an API key of your own.',empLabel(true,true))}),
   cell:(r,c)=>{
    if(c.key==='title')return titleCell(r);
-   if(c.key==='mode')return providerMode(r);
+   if(c.key==='mode')return [providerMode(r),...empProviderLocation(r,docker)].join(' · ');
    if(c.key==='key'){
-    const signIn=providerSignIn(r);
-    const key=r.has_key?uiText('Saved'):missingKey(r)||(signIn.length?null:uiText('Uses the command’s sign-in'));
-    return [key,...signIn];
+    const signIn=ownSignIn(r);
+    const key=r.has_key?uiText('Saved'):missingKey(r)||(signIn.length||r.isolation==='container'?null:uiText('Uses the command’s sign-in'));
+    return [key,...signIn.map(text=>ui.el('span','field-hint emp-cli-sign-in',text))];
    }
    if(c.key==='actions')return empActions(providerActions(r));
    return r[c.key]||'—'}});
@@ -10050,6 +10330,7 @@ function employeeSetup(a,o,actions){
  ]));
  const jobs=(a.jobs||[]).map(j=>ui.el('div','emp-setup-row',[
   ui.el('div','',[employeeScheduleWords(j,j.next_at&&j.enabled&&a.enabled),' · ',ui.el('strong','',j.title)]),
+  j.task?ui.el('p','field-hint emp-setup-fact',j.task):null,
   j.enabled?null:ui.chip({label:uiText('Off'),tone:'neutral'}),
   j.next_at&&j.enabled&&a.enabled?ui.el('div','field-hint',uiText('Next: {name}',employeeNextTime(j.next_at))):null,
   j.last_ran_at?ui.el('div','field-hint',uiText('Last ran {name}',employeeAge(j.last_ran_at))):null,
@@ -10061,7 +10342,7 @@ function employeeSetup(a,o,actions){
  const schedule=receiveJob?[...jobs,ui.el('div','emp-setup-row',[
   ui.el('div','',[uiText('When email arrives at {name}',readNames),' · ',ui.el('strong','',receiveJob.title)]),
  ])]:jobs;
- const skills=[...new Set((a.skills||[]).map(s=>s.replace(/(?:-v|@)\d+$/i,'').split('-').map(word=>word.charAt(0).toLocaleUpperCase(locale)+word.slice(1)).join(' ')))];
+ const skills=[...new Map((a.skills||[]).map(s=>[s.replace(/(?:-v|@)\d+$/i,'').split('-').map(word=>word.charAt(0).toLocaleUpperCase(locale)+word.slice(1)).join(' '),a.skill_links?.[s]]))];
  return [
   card('month',uiText('This month'),[ui.button({label:'Work >',href:empHref(a.name,'work'),kind:'ghost',size:'sm'})],
    empFacts([['Tasks',employeeMonthTasks(a)],['Spend',employeeBudget(a)],
@@ -10085,8 +10366,10 @@ function employeeSetup(a,o,actions){
     ui.button({label:'Add a WhatsApp number',icon:'plus',size:'sm',kind:'ghost',disabled:true})]),
   ]),
   card('role',uiText('Role and access'),edit(),empFacts([
+   ['Account',a.name],
+   ['Steps per task',a.max_steps==null?null:String(a.max_steps)],
    ['Role',[a.title,...(a.roles||[]).map(r=>meta.roles?.[r]?.title||r)].filter(Boolean).join(' · ')||uiText('None')],
-   ['Skills',skills.join(', ')||uiText('None')],
+   ['Skills',skills.length?ui.el('span','',skills.flatMap(([label,href],i)=>[i?', ':'',href?ui.link({href:'#/'+href,label}):label])):uiText('None')],
    ['Tools',a.tools?a.tools.join(', ')||uiText('None'):uiText('Everything its roles allow')],
    ['Budget',[a.monthly_budget?empMoney(a.monthly_budget):null,a.monthly_tokens?uiText('{name} tokens',a.monthly_tokens.toLocaleString(locale)):null].filter(Boolean).join(' · ')||'—'],
    ['Model',a.model||a.default_model||a.provider_title||a.provider||'—'],
@@ -10383,9 +10666,10 @@ async function employeePage(p,name,tab='chat',caseId,practiceId){
   livePageReady(p,()=>refresh(),()=>deciding.size>0||liveInteraction());
  }
  if(jobsQuery&&tab!=='training'){
-  if(typeof isPhone==='function'&&isPhone()&&!setup.getClientRects().length)openSetup();
+  if(!setup.getClientRects().length)openSetup();
   const target=[...(sheetBody||setup).querySelectorAll('[data-employee-job]')].find(el=>el.dataset.employeeJob===jobsQuery);
   if(target){target.tabIndex=-1;target.focus()}
+  else (sheetBody||setup).scrollIntoView();
  }
  if(training)await employeeTraining(p,name,a,training,caseId,practiceId).catch(e=>{
   if(p.active())training.replaceChildren(ui.banner({tone:'danger',text:e.message}));

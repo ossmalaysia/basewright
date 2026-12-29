@@ -116,7 +116,7 @@ pub(super) struct Draft<'a> {
 
 impl<'a> Draft<'a> {
     pub fn load(app: &App, entity: &str, edef: &'a Value, id: &str, tag: &str, mut values: Value, reader: Option<&Actor>) -> Result<Self, String> {
-        let allowed = reader.and_then(|reader|
+        let allowed = reader.filter(|reader| reader.external.is_none()).and_then(|reader|
             access::field_rules(&app.contract, edef, reader, "read")
                 .and_then(|g| g.allowed(&access::Links::new(&app.db, &app.contract), edef, reader, &values)));
         let hide = reader.map(|reader| access::record_hidden(&access::Links::new(&app.db, &app.contract), edef, reader, &values))
@@ -349,7 +349,7 @@ fn recipients(app: &App, entity: &str, id: &str, send: &Value, values: &Value, r
         } else {
             let links = access::Links::new(&app.db, &app.contract);
             rows = access::readable(&links, def, reader, rows);
-            if let Some(grants) = access::field_rules(&app.contract, def, reader, "read") {
+            if let Some(grants) = access::field_rules(&app.contract, def, reader, "read").filter(|_| reader.external.is_none()) {
                 rows.retain(|row| grants.allowed(&links, def, reader, row).is_none_or(|allowed|
                     [address_field, kind_field].into_iter().all(|f| allowed.contains(f))
                         && fields.iter().any(|f| allowed.contains(f) && row[f] == id)));

@@ -1,0 +1,8 @@
+{
+  "name": "basewright-cli",
+  "private": true,
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358",
+    "@openai/codex": "0.180.0"
+  }
+}

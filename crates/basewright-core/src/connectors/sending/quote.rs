@@ -77,7 +77,9 @@ pub(super) fn readable_answer(db: &Connection, contract: &Value, reader: &Actor,
     if !access::can(db, contract, def, reader, "read", &row) {
         return Err(refused());
     }
-    access::project_fields(&access::Links::new(db, contract), def, reader, &mut row);
+    if reader.external.is_none() {
+        access::project_fields(&access::Links::new(db, contract), def, reader, &mut row);
+    }
     access::strip(&mut row, &access::hidden(contract, def, reader));
     Ok(row)
 }
@@ -92,7 +94,7 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
     let Some(source) = connectors::source_of(def) else { return Ok(Quote::default()) };
     let fields = MailFields(connectors::from_fields(def));
     let (reply, subject, sender, rows) = app.db.read_snapshot(|| {
-        let grants = reader
+        let grants = reader.filter(|r| r.external.is_none())
             .and_then(|reader| access::field_rules(&app.contract, def, reader, "read"));
         let original = match reader.filter(|_| preview || grants.is_some()) {
             Some(reader) => readable_answer(&app.db, &app.contract, reader, entity, id)?,
