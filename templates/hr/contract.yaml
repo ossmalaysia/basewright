@@ -220,9 +220,9 @@ entities:
         message: "This time overlaps another pending or approved leave request."
     invariants:
       - { id: assigned_calendar, expr: "coalesce(calendar, '') == coalesce(balance.calendar, '')", message: "Choose the work calendar assigned to this leave balance" }
+      - { id: date_order, expr: "ends_on >= starts_on", message: "End date must be on or after start date" }
       - { id: working_period, expr: "days != null && days > 0", message: "Include at least one working day" }
       - { id: single_half_day, expr: "portion == 'Full' || starts_on == ends_on", message: "Select one date for a half day" }
-      - { id: date_order, expr: "ends_on >= starts_on", message: "End date must be on or after start date" }
       - { id: same_year, expr: "date(starts_on, 'YYYY') == balance.year && date(ends_on, 'YYYY') == balance.year", message: "Use dates within the selected balance year" }
     lifecycle:
       field: status
@@ -318,9 +318,11 @@ entities:
       - id: proof_of_expense
         expr: >-
           !(status in ['Pending','Approved','Paid']) ||
-          (receipt != null && trim(coalesce(vendor, '')) != '' && trim(coalesce(receipt_no, '')) != ''
-          && matches(vendor, '^[^|]+$') && matches(receipt_no, '^[^|]+$'))
-        message: "Attach a receipt and enter its issuer and number without vertical bars"
+          (receipt != null && trim(coalesce(vendor, '')) != '' && trim(coalesce(receipt_no, '')) != '')
+        message: "Attach the receipt, and enter its issuer and number"
+      - id: receipt_without_bars
+        expr: "matches(coalesce(vendor, ''), '^[^|]*$') && matches(coalesce(receipt_no, ''), '^[^|]*$')"
+        message: "Leave the sign | out of the receipt issuer and number"
       - { id: positive_amount, expr: "amount > 0", message: "Enter an amount above zero" }
     lifecycle:
       field: status
