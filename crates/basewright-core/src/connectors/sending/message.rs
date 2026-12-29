@@ -105,6 +105,8 @@ pub(super) struct Draft<'a> {
     pub(super) values: Value,
     pub(super) bad_recipient: bool,
     employee_signature: Option<(&'static str, String)>,
+    /// Added from a digital employee's settings, not chosen for this email.
+    always_cc: Vec<String>,
 }
 
 impl<'a> Draft<'a> {
@@ -138,7 +140,7 @@ impl<'a> Draft<'a> {
             reply_to: None,
             attachments: vec![],
         };
-        Ok(Self { message, signature: get("signature_html"), inputs, values, bad_recipient, employee_signature: None })
+        Ok(Self { message, signature: get("signature_html"), inputs, values, bad_recipient, employee_signature: None, always_cc: vec![] })
     }
 
     pub(super) fn employee_account(&mut self, mailbox: &str, settings: &email::Settings, checked: bool) {
@@ -154,6 +156,7 @@ impl<'a> Draft<'a> {
         for address in &settings.always_cc {
             if !self.message.recipients.cc.iter().chain(&self.message.recipients.to).any(|a| a.eq_ignore_ascii_case(address)) {
                 self.message.recipients.cc.push(address.clone());
+                self.always_cc.push(address.clone());
             }
         }
     }
@@ -223,7 +226,11 @@ impl<'a> Draft<'a> {
                     }
                 }
                 "reply_to" if !text(&self.values, f).is_empty() => {
-                    match quote::load(app, quote_reader, target, text(&self.values, f), &msg.from, redirect.is_none(), preview, self.employee_signature.is_some()) {
+                    let audience = quote::Audience {
+                        recipients: &msg.recipients,
+                        employee: self.employee_signature.is_some().then_some(self.always_cc.as_slice()),
+                    };
+                    match quote::load(app, quote_reader, target, text(&self.values, f), &msg.from, redirect.is_none(), preview, &audience) {
                         Ok(quote) => history = quote,
                         Err(error) => problem(error)?,
                     }

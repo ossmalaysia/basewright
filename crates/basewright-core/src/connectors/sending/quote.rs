@@ -1,9 +1,9 @@
-use super::{message::{escape_lines, strip_ai_line}, text, Reply};
+use super::{message::{address_ok, escape_lines, strip_ai_line, Recipients}, text, Reply};
 use crate::auth::Actor;
 use crate::db::OptionalExtension;
 use crate::{access, connectors, dberr, get_one, params, timezone_offset, ApiErr, App, Connection};
 use regex_lite::Regex;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::LazyLock;
@@ -43,6 +43,13 @@ pub(super) struct Quote {
     pub html: String,
 }
 
+/// Who gets the reply. Mail they were not on stays out of the quote.
+pub(super) struct Audience<'a> {
+    pub recipients: &'a Recipients,
+    /// Set on a digital employee's email: the addresses its settings copy on everything it sends.
+    pub employee: Option<&'a [String]>,
+}
+
 struct MailFields<'a>(Vec<(&'a String, &'a Value, &'a str)>);
 
 impl MailFields<'_> {
@@ -80,11 +87,11 @@ pub(super) fn subject(def: &Value, record: &Value) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, mailbox: &str, threaded: bool, preview: bool, employee: bool) -> Result<Quote, String> {
+pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, mailbox: &str, threaded: bool, preview: bool, audience: &Audience<'_>) -> Result<Quote, String> {
     let def = &app.contract["entities"][entity];
     let Some(source) = connectors::source_of(def) else { return Ok(Quote::default()) };
     let fields = MailFields(connectors::from_fields(def));
-    let (reply, rows) = app.db.read_snapshot(|| {
+    let (reply, subject, sender, rows) = app.db.read_snapshot(|| {
         let grants = reader
             .and_then(|reader| access::field_rules(&app.contract, def, reader, "read"));
         let original = match reader.filter(|_| preview || grants.is_some()) {
@@ -104,9 +111,26 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
             Some(Reply { entity: entity.into(), record: id.into(), connector: source.into(),
                 internet_message_id: message_id.map(String::from), provider_id })
         } else { None };
+        let subject = fields.subject(&original);
+        let sender = nonempty(fields.get(&original, "from")).map(|s| s.trim().to_string());
+        let mut readers: Vec<&str> = audience.recipients.to.iter().chain(&audience.recipients.cc).map(String::as_str).collect();
+        // A reply with no To goes to the sender of the answered mail.
+        let known = !audience.recipients.to.is_empty() || match sender.as_deref().filter(|a| address_ok(a)) {
+            Some(sender) => { readers.push(sender); true }
+            None => false,
+        };
         let ids = match reader {
-            Some(reader) => older_ids(app, reader, entity, &fields, &original)?,
-            None => vec![],
+            Some(reader) if known => older_ids(app, reader, entity, &fields, &original, &readers)?,
+            _ => vec![],
+        };
+        // A person picks the mail they answer and who gets it. A digital employee can send with
+        // nobody looking, so its answered mail follows the rule too, except for the fixed copies.
+        let show_answered = match audience.employee {
+            None => true,
+            Some(copied) => {
+                readers.retain(|a| !copied.iter().any(|c| c.eq_ignore_ascii_case(a)));
+                known && all_on(&participants(&app.db, entity, &fields, id, None)?, &readers)
+            }
         };
         let mut rows = vec![original];
         if !ids.is_empty() {
@@ -117,7 +141,7 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
         // The send move already checked the person's access to the answered mail; the older ones
         // are kept only when that person may read them too.
         let (answered, older) = rows.split_at(1);
-        let mut rows = answered.to_vec();
+        let mut rows = if show_answered { answered.to_vec() } else { vec![] };
         if let Some(reader) = reader {
             let links = access::Links::new(&app.db, &app.contract);
             let mut older = access::readable(&links, def, reader, older.to_vec());
@@ -130,19 +154,58 @@ pub(super) fn load(app: &App, reader: Option<&Actor>, entity: &str, id: &str, ma
             }
             rows.extend(older);
         }
-        Ok::<_, String>((reply, rows))
+        Ok::<_, String>((reply, subject, sender, rows))
     }).map_err(|_| READ_ERROR)??;
-    let subject = rows.first().and_then(|r| fields.subject(r));
-    let sender = rows.first().map(|r| fields.get(r, "from").trim().to_string()).filter(|s| !s.is_empty());
     let mut quote = Quote { reply, subject, sender, ..Quote::default() };
     let offset = timezone_offset(&app.contract).unwrap_or(0);
     for row in rows {
-        quote.append(&fields, &row, mailbox, offset, employee);
+        quote.append(&fields, &row, mailbox, offset, audience.employee.is_some());
     }
     Ok(quote)
 }
 
-fn older_ids(app: &App, reader: &Actor, entity: &str, fields: &MailFields<'_>, original: &Value) -> Result<Vec<String>, String> {
+/// The addresses a filed mail is known to have reached or come from: From, To, Cc and the
+/// mailboxes it was read from. It uses what the connector recorded for each copy, or the mapped
+/// fields for mail filed before that was kept. `record` saves reading the mail again.
+fn participants(db: &Connection, entity: &str, fields: &MailFields<'_>, id: &str, record: Option<&Value>) -> Result<HashSet<String>, String> {
+    let mut stmt = db.prepare("SELECT provider_id, place, mail_context FROM _connector_items WHERE entity = ?1 AND record_id = ?2")
+        .map_err(|_| READ_ERROR)?;
+    let copies = stmt.query_map(params![entity, id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?))
+    }).map_err(|_| READ_ERROR)?.collect::<Result<Vec<_>, _>>().map_err(|_| READ_ERROR)?;
+    // A group post carries its thread's To and Cc, which do not show who got this post.
+    let named = |sender_only: bool| if sender_only { &["from"][..] } else { &["from", "to", "cc"][..] };
+    let is_group = |provider_id: &str| connectors::microsoft365_mail::is_group_post(provider_id);
+    let mut on = HashSet::new();
+    let mut add = |list: &str| on.extend(list.split(',').map(str::trim).filter(|a| !a.is_empty()).map(str::to_lowercase));
+    let mut recorded = !copies.is_empty();
+    for (provider_id, place, context) in &copies {
+        add(place.as_deref().unwrap_or_default());
+        match context.as_deref().and_then(|raw| serde_json::from_str::<Map<String, Value>>(raw).ok()) {
+            Some(facts) => for fact in named(is_group(provider_id)) {
+                add(facts.get(*fact).and_then(Value::as_str).unwrap_or_default());
+            },
+            None => recorded = false,
+        }
+    }
+    if !recorded {
+        let stored;
+        let record = match record {
+            Some(record) => record,
+            None => { stored = get_one(db, entity, id).map_err(|e| e.2)?; &stored }
+        };
+        for fact in named(copies.is_empty() || copies.iter().any(|(provider_id, ..)| is_group(provider_id))) {
+            add(fields.get(record, fact));
+        }
+    }
+    Ok(on)
+}
+
+fn all_on(on: &HashSet<String>, readers: &[&str]) -> bool {
+    readers.iter().all(|a| on.contains(&a.trim().to_lowercase()))
+}
+
+fn older_ids(app: &App, reader: &Actor, entity: &str, fields: &MailFields<'_>, original: &Value, readers: &[&str]) -> Result<Vec<String>, String> {
     let Some((thread, thread_field, direction, at)) = fields.thread(original) else { return Ok(vec![]) };
     let Some(through) = time_key(fields.get(original, "at")) else { return Ok(vec![]) };
     let column = |name| app.db.data_field(name);
@@ -164,6 +227,7 @@ fn older_ids(app: &App, reader: &Actor, entity: &str, fields: &MailFields<'_>, o
             continue;
         }
         if let Some(at) = row[at].as_str().and_then(time_key).filter(|at| at <= &through) {
+            if !all_on(&participants(&app.db, entity, fields, text(&row, "id"), Some(&row))?, readers) { continue; }
             let message_id = nonempty(fields.get(&row, "internet_message_id")).map(String::from);
             older.push((at, text(&row, "id").to_string(), message_id));
         }
