@@ -19,7 +19,10 @@
       "On Cloudflare, opening an app loaded its whole page again each time, about 300 KB. Now it is loaded once and kept until there is a new one.",
       "**A mistyped command or option is named, with the right one beside it, before anything is written.** `basewright update --chek` really updated, and `--port=9000` was dropped without a word. When the port is in use, Basewright says what to type instead.",
       "Closing the terminal window stops the server. It ran on unseen and kept its port. With `nohup` in front it now stays, as it should.",
-      "Uptime monitors that only ask for the headers (HEAD) see that the app is up. They were told \"not found\", on `/healthz` too."
+      "Uptime monitors that only ask for the headers (HEAD) see that the app is up. They were told \"not found\", on `/healthz` too.",
+      "**Thinking effort works on current Claude models again.** With an Anthropic API key and Claude 4.7 or later, an AI staff member set to **Low**, **Medium** or **High** failed every task.",
+      "**The spreadsheet preview shows IC numbers, phone numbers and postcodes as Excel does.** Formats with dashes or leading zeros, such as `000000-00-0000`, used to show the wrong text. A zero in accounting formats shows as a dash.",
+      "The **Timeline** layout puts a record under the day it has in your own time. In Malaysia, records from midnight to 7:59 AM were under the day before."
     ]
   },
   "releases": [
