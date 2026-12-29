@@ -166,6 +166,7 @@ pub enum Dialect {
 pub trait Backend {
     fn size(&self) -> Option<i64> { None }
     fn dialect(&self) -> Dialect;
+    fn has_identity_normalizer(&self) -> bool { false }
     fn execute(&self, sql: &str, params: &[Param]) -> Result<usize, DbErr>;
     fn execute_batch(&self, sql: &str) -> Result<(), DbErr>;
     fn query(&self, sql: &str, params: &[Param]) -> Result<Vec<Row>, DbErr>;
@@ -259,6 +260,10 @@ impl Db {
     pub(crate) fn is_practice(&self) -> bool { self.practice }
 
     /// What has been read so far (see `Reads`).
+    pub(crate) fn has_identity_normalizer(&self) -> bool {
+        self.backend.has_identity_normalizer()
+    }
+
     pub fn reads(&self) -> Reads {
         self.reads.get()
     }

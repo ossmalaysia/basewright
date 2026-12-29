@@ -285,8 +285,21 @@ pub fn build(contract: &Value, base: &str, version: i64) -> Value {
                 "workflows": {"type": "array", "items": {"type": "object"}}}})), "403": err.clone()}
     }}));
 
-    // contract tests and the dry run (cases.rs, automations/run.rs)
     let body = |props: Value, req: &[&str]| json!({"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": props, "required": req}}}});
+    let change_body = body(crate::changes::request_properties(), &[]);
+    paths.insert("/api/v1/changes".into(), json!({"post": {
+        "operationId": "proposeChange", "tags": ["changes"],
+        "description": "Propose changes to the contract, its kept tests, or both. Build scope. The new version goes live after an owner approves.",
+        "requestBody": change_body.clone(),
+        "responses": {"201": ok_json(obj.clone()), "403": err.clone(), "409": err.clone(), "422": err.clone()}
+    }}));
+    paths.insert("/api/v1/changes/validate".into(), json!({"post": {
+        "operationId": "validateChange", "tags": ["changes"],
+        "description": "Validate the proposed change, run its tests in scratch databases and return the report. Stores nothing. Build scope.",
+        "requestBody": change_body,
+        "responses": {"200": ok_json(obj.clone()), "403": err.clone(), "409": err.clone(), "422": err.clone()}
+    }}));
+    // contract tests and the dry run (cases.rs, automations/run.rs)
     let name_param = json!([{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}]);
     let results = json!({"type": "object", "properties": {"passed": {"type": "integer"}, "failed": {"type": "integer"}, "results": {"type": "array", "items": {"type": "object", "properties": {
         "name": {"type": "string"}, "passed": {"type": "boolean"}, "failures": {"type": "array", "items": {"type": "string"}}, "refused": {"type": ["object", "null"]}, "runs": {"type": "array", "items": obj.clone()}}}}}});

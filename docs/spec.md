@@ -383,6 +383,35 @@ System columns added by the compiler (not declared): `id uuid v7`, `created_at`,
 
 **Reserved identifiers:** names starting with `_` or `keelson_`, and SQL reserved words are rejected by the validator.
 
+#### Publishing records as MCP skills
+
+One entity per contract may declare `skills` to publish records over the MCP
+Skills extension (`io.modelcontextprotocol/skills`, SEP-2640).
+
+```yaml
+skills: { name: slug, description: summary, body: steps, when: "status == 'PUBLISHED'" }
+```
+
+`name`, `description`, and `body` name stored `text` fields. The name field
+requires `unique: true` so a single URI identifies each skill. `when` is an
+optional expression evaluated with the same record and caller bindings as an
+access rule's `where`. When present it must return true, including for admins.
+The caller also needs read access to the record and all three mapped fields.
+
+Each skill exposes one Markdown file at `skill://<name>/SKILL.md`. Its YAML
+frontmatter contains `name` and `description`, followed by the stored body.
+Names must be 1–64 lowercase ASCII letters, digits and single hyphens between
+segments. Descriptions must have 1–1024 characters. Files over 16 MiB and
+ambiguous names among otherwise eligible records are omitted.
+
+The extension capability is advertised when the contract declares `skills`.
+At Use scope and above, `skills/list` lists the caller's visible skills and
+`skills/get` returns one entry by URI. Both return manifests with the byte
+length and SHA-256 digest of the Markdown text served by `resources/read`.
+An unknown or unavailable skill URI returns `-32602` from either direct lookup
+method. Skill results use private caching with `ttlMs: 0`. Skills are discovered
+via `skills/list`. `resources/list` lists the guides.
+
 ### 4.4 Relations
 
 `ref(Entity)` declares many-to-one. One-to-many is the inverse and is exposed automatically (`Company.deals`). Many-to-many requires an explicit join entity (keeps the model explicit and migration-safe).
@@ -1584,6 +1613,7 @@ What Basewright builds on top (the crate does not provide these):
 | fields of the current record (bare names), `self` | computed, invariants, guards, preconditions, effects |
 | `input` | commands |
 | `user.name`, `user.roles`, `user.via`, `user.mailbox`, `user.mailboxes`, `user.send_from` | move guards and access conditions |
+| `user.subject`, `user.subject.<path>` | external subject identity and linked values in access conditions (§8.3) |
 | `principal` (`user_id`, `roles`, `team_ids`, `managed_team_member_ids`) | everywhere except stored computed |
 | `now`, `today` | everywhere except stored computed; fixed once per request |
 | `event`, `item` | automations |
@@ -1965,6 +1995,63 @@ The access summary describes field grants alongside their conditions.
   ties); runtime access evaluation is unchanged. An optional link is written
   `quotation == null || customer == quotation.customer` (the null test names
   the link the longer way starts with).
+
+#### External subjects
+
+```yaml
+external:
+  subject_entity: Member
+  identities:
+    mobile: { field: phone, match: phone }
+    mailbox: { field: email, match: lower }
+    handle: username
+  access_flag: enabled
+  exclude_where: "account.status == 'CLOSED'"
+roles:
+  subscriber: { external: true }
+entities:
+  Order:
+    access:
+      - roles: [subscriber]
+        allow: [read]
+        where: "member == user.subject"
+        fields: [reference, status, amount]
+```
+
+A subject such as `mobile:+60123456789` resolves only when exactly one
+enabled subject record matches the configured identity and passes the optional
+exclusion. The contract defines the kind names. The short form `kind: field`
+uses `exact` matching. The other match rules are `lower` (lowercase), `phone`
+(ASCII digits prefixed with `+`), and `lid` (ASCII digits before the first
+colon, followed by `@lid`). The same rule applies to presented and stored
+values. Identity fields should store normalized values for indexed matching.
+The access flag must be a stored boolean.
+
+An external access rule uses external roles only and declares its field
+allowlist. `user.subject` is the resolved record ID, and a path such as
+`user.subject.account` reads a value through the subject record's fields and
+refs. Equality with a missing subject never matches. Only `public: true` rules
+can grant access without a resolved subject. External actors need an explicit
+access rule on each entity. They get the record ID and the union of fields
+from the rules that grant the action on that record. External writes require
+readable refs and cannot set the access flag.
+
+An admin can create, disable or delete channels in Settings. A channel has
+one external role, allowed subject kinds and an explicit tool allowlist. Its
+secret is shown once. Send it as a bearer credential to
+`POST /api/v1/external/tokens` with `{"subject":"kind:value"}` to obtain an
+opaque token valid for 900 seconds. A channel should only submit identifiers
+its upstream service has verified. Exchange limits are 10 requests per
+normalized subject and 120 per channel per minute.
+
+Send the subject token as a bearer credential to `POST /mcp/external`. The
+available tools are the channel's subset of `describe_app`, `list_records`,
+`get_record`, `search_records`, `create_record` and `update_record`.
+`get_record` accepts `related: true` for the first page of each readable
+related section. The engine resolves the subject on every request. Disabling
+or deleting the channel invalidates its tokens. Channel credentials only work
+at their respective endpoints. The audit log includes the channel name and
+subject string for record reads and writes.
 
 ### 8.4 Enforcement design
 
@@ -2483,22 +2570,27 @@ commands:
 
 ### 9.2 MCP
 
-**Protocol target [VERIFY in M0]:** MCP revision **2026-07-28** (sessionless; no initialize handshake; server-to-client questions are multi round-trip `input_required` results instead of server-initiated elicitation; change notifications only to clients that open a `subscriptions/listen` stream; `tools/list` carries `ttlMs` and `cacheScope`). Fallback: **2025-11-25** for clients that haven't upgraded. Implemented with `rmcp` (supports 2025-06-18, 2025-11-25 and 2026-07-28 as of v3.12).
+Basewright serves MCP **2026-07-28**, **2025-06-18**, **2025-03-26** and **2024-11-05** over stdio and JSON-only Streamable HTTP. `initialize` negotiates a legacy revision and defaults to `2025-06-18`. Other requests that carry modern protocol metadata select the modern era per request. Requests without modern protocol metadata follow the legacy path.
 
-- **Transports:** stdio (local) and streamable HTTP (cloud).
-- **Capabilities:** `tools`, `resources` (contract docs, glossary). Prompts deferred.
+- **Modern requests** carry `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` in `params._meta`. `io.modelcontextprotocol/clientInfo` is optional and recommended. HTTP POST also mirrors the body in `MCP-Protocol-Version` and `Mcp-Method`. `tools/call`, `prompts/get` and `resources/read` mirror the name or URI in `Mcp-Name`, using `=?base64?...?=` for values that cannot travel as plain ASCII.
+- **Discovery and caching.** `server/discover` reports the supported versions, tool, resource and prompt capabilities, server identity and the same caller-specific instructions as `initialize`. Modern results carry `resultType: "complete"`. Discovery, tools, prompts and resource lists, resource templates and reads, and `skills/list` and `skills/get` carry `ttlMs: 0` and `cacheScope: "private"`.
+- `initialize` lists Basewright's public 1024×1024 PNG first in `serverInfo.icons`, followed by its embedded 192×192 PNG `data:` URI. `server/discover` returns the same list under `_meta["io.modelcontextprotocol/serverInfo"].icons`.
+  Basewright reads `BASEWRIGHT_MCP_ICON_URL` on the first `initialize` or `server/discover` request and falls back to `KEELSON_MCP_ICON_URL` if the new variable is unset. An empty or whitespace-only value omits the public URL. A trimmed value starting with `https://` overrides the default. An unset value or any other value uses the [default Basewright icon](https://raw.githubusercontent.com/ossmalaysia/basewright/main/brand/basewright-icon.png).
+- **HTTP errors.** Missing modern request metadata returns `400` / `-32602`. Header failures return `400` / `-32020`. Unsupported versions return `400` / `-32022` with `data.supported` and `data.requested`. Unknown modern methods, including `ping`, return `404` / `-32601`. An unknown guide resource returns `-32602` for modern callers and `-32002` for legacy callers.
+- **HTTP sessions.** Basewright ignores `Mcp-Session-Id` and generates no session IDs. For authenticated callers in either era, `GET` and `DELETE` on `/mcp` return `405` with `Allow: POST`. The `2024-11-05` negotiation option uses Basewright's existing JSON endpoint.
+- **Skills.** A contract that declares skills advertises `io.modelcontextprotocol/skills` in both eras. Clients can list and fetch visible skills with `skills/list` and `skills/get`, and read their Markdown with `resources/read` on a `skill://` URI.
+- **Deferred MCP features.** `subscriptions/listen`, multi round-trip requests (including elicitation and sampling), the tasks extension, `x-mcp-header` custom headers, and per-request `logLevel` notifications.
 - **Change requests** (build scope): `list_changes {limit?, offset?}` returns a light page when either argument is given. Give `limit` to keep the answer small and pass `next_offset` to read the next page. With no arguments it returns up to 200 changes with their reports. `get_change {id, contract?}` returns one change and its report, with the proposed contract and its test cases included when `contract` is true. Reports are redacted for the viewer.
 - **Tool generation (use level):** one tool per command (`close_deal`), per view (`view_pipeline_by_stage`), plus generic `search_<entity>`, `get_<entity>`, `explain_value`, `explain_access`, `describe_entity`. Input schemas are JSON Schema from the contract; descriptions come from `description`/`why`.
-- **Tool list varies by authorisation, never by connection:** the list is computed from (token scopes ∩ user policies ∩ client allowlist keyed on the token's `client_id`) and the active bundle. `cacheScope` is per-principal; `ttlMs` short (default 60 s) so swaps propagate even to clients not listening.
+- **Tool list varies by authorisation.** Both eras use the same actor, scopes and tool registry. Tools are listed in deterministic order. Record and field policies apply to tool results in both eras.
 - **Tool annotations:** reads `readOnlyHint: true`; delete or `confirm: true` commands `destructiveHint: true`; `idempotent: true` → `idempotentHint: true`; all `openWorldHint: false`. Annotations are hints for clients; the server never relies on them for safety.
 - **Workflows** (Build scope): `describe_workflows` reads `GET /api/v1/workflows` with no arguments. It returns the live version, lifecycle states and moves, automation effects and links between entities.
 - **Tool budget:** v1 uses the per-client tool allowlist (§8.7) and MUST keep generic tools available so clients with tool limits still work; selectable toolsets in v1.1. **[VERIFY]** practical tool-count limits in major clients.
 - **Files** (use scope, the caller's own rights): `upload_file {name, mime, content_base64}` is `POST /api/v1/files` from base64 (same checks, same pending file only its uploader can see or attach, same storage and answer `{id, name, mime, size, sha256}`); the file is attached by setting a `file` field to its id with `create_record`/`update_record`, where the field's `accept` and `max_mb` are checked. A field with `reuse: true` also takes the id of a file attached to another record that the caller may read now (record and field): it is linked in `_file_links`, never copied or moved; removing it from the field, clearing the field or deleting the record removes only the link; the file is readable through any live link by whoever may read that record field; links already in the field pass later writes unchecked (one whose owner let go of the file reads as missing). Any other borrowed id is `invalid_file`, identical to an unknown id. `create_upload_link {name, mime?}` is `POST /api/v1/uploads`: a one-time url the caller's own code tool sends the raw bytes to, so a file need not pass through the model as base64. `list_files {q?, type?, kind?, entity?, sort?, limit?, offset?}` is `GET /api/v1/files` (same answer, same checks; an unknown argument is refused): a listed `file_id` can go into a `reuse` field; a kept document version (`source: document`) is attached through its `attach_document` ref. `reuse` must be true or false and is refused on a connector field (`from`). The decoded file must be within `BASEWRIGHT_MAX_UPLOAD_MB` (`too_large`); the whole request stays within the same request-body limit, so over HTTP a file can be about 3/4 of it (the limit is not raised for `/mcp`: the body is read before sign-in). Refusals: `invalid_base64`, `empty_file`, `required`, `files_not_configured`. `read_file {id}` passes exactly the check of `GET /api/v1/files/{id}` (record and field readable, or the caller's own pending file), refusing anything else as `not_found` like a missing id; it returns the description as text, then an `image` block for PNG/JPEG/GIF/WebP (sniffed from the bytes), a text resource for text, JSON, XML and CSV, else a `blob` resource; over 5 MB, only the description and a note to use REST. On a host that fetches bytes asynchronously (R2) it refuses with `fetch_needed` and the host runs it again. `get_document {entity, id, document, version?, preview?, template?}` is `GET /api/v1/documents/{Entity}/{id}/{doc}?format=pdf` (same checks and refusals: record readable, `may_open` for a kept version, `pdf_not_available` for a template): the description as text (`name`, `size`, `version`, `draft`, `warnings`), then the PDF as a `blob` resource; over 5 MB, only the description and the REST address; `fetch_needed` on an asynchronous host as for `read_file`.
 - **Merge** (use scope): `preview_merge {entity, keep, drop}` (read-only) and `merge_records {entity, keep, drop, confirm_token}` (destructive) are the two steps of §4.12.2; a key may preview but not confirm.
 - **Build tools** (only with build scopes): `explain_contract`, `propose_change`, `propose_ui_change`, `validate_change`, `simulate_impact`, `preview_change`, `generate_tests`, `generate_sample_data`, `check_policy`, `get_change_request`, `list_change_requests`. There is **no** `apply_change` tool.
-- **Approval is never completed over MCP (C5).** Elicitation responses are produced by the client and can be automated, so they don't prove a human. `request_approval(cr_id)` returns an `input_required` result in **URL mode** pointing to the Basewright UI approval page for that CR; the human approves there (authenticated session, typed confirmation where required), and the server verifies the approval record. The MCP client only learns the outcome.
-- **Swaps:** on bundle swap the server emits `notifications/tools/list_changed` on open `subscriptions/listen` streams. Each tool call is pinned to the bundle active when it starts. A call to a tool removed by a swap returns a retryable error telling the client to refresh the tool list (deprecated aliases avoid this for renames, §9.1).
-- **Confirmations for `confirm: true` commands:** first call returns an `input_required` result with a preview of the effects; the client re-calls with the confirmation. This is a UX safeguard, not a security control; policies are the control.
+- **Approval (C5).** A person approves contract changes in the Basewright UI. Clients can use `get_change` to check the outcome.
+- **Confirmations for destructive commands.** Tools that require confirmation take `confirm: true` or use the operation's existing preview and confirmation flow. Access policies apply to each call.
 
 ### 9.2.1 Digital employee training
 
@@ -2540,7 +2632,7 @@ employee memory endpoint `POST /api/v1/agents/employees/{name}/memory` or
 
 The native training worker claims one run at a time. States are `queued`,
 `running`, `done`, `asked`, `failed`, and `stopped`. It snapshots the
-employee, its provider, jobs, account roles, readable staff records
+employee, its provider, jobs, account roles, mailbox, readable staff records
 linked to the account, memory and published skills and creates
 a new SQLite scratch App with the contract-test factory. Its database is
 loaded from `given` and the snapshot. API model calls run without a live
@@ -2643,7 +2735,7 @@ Rules:
   "env": "production",
   "base_hash": "sha256:9f2c…",
   "title": "Add deal probability and stale big-deal follow-up",
-  "author": { "principal": "ai_client:claude", "acting_for": "user:jazz" },
+  "author": { "principal": "ai_client:builder", "acting_for": "user:alex" },
   "diff": { "...": "JSON Patch on normalised effective contract (layer-scoped)" },
   "layer": "acme",
   "class": "additive",
@@ -2657,14 +2749,41 @@ Rules:
 }
 ```
 
+#### Proposing changes to kept tests
+
+`POST /api/v1/changes` and `POST /api/v1/changes/validate` accept the same
+change fields as the MCP tools `propose_change` and `validate_change`. Both
+require build scope. To change tests by name, send `base_version` with
+`case_edits`. Each complete case in `upsert` adds a name or replaces the
+case of that name while preserving the others. Each name in `remove` must
+exist in the base version's kept cases and is dropped from the result. Both
+lists are optional. Unknown removal names and duplicate upsert names return
+`422 invalid_cases`. The `cases` field instead supplies the full proposed
+list. Sending both fields returns `422 invalid_cases`.
+
+For a tests-only proposal, send `summary`, `base_version` and `case_edits`
+(or `cases`). Omit `contract` and `edits` to use the base version's YAML
+unchanged. A proposal with identical contract and tests returns
+`422 no_change`. Both routes report the names in `tests_added`,
+`tests_replaced` and `tests_removed` when those lists are nonempty, and set
+`cases_changed` when the list changes. Tests run against the proposed contract
+in scratch databases. Case shape errors and failed assertions appear in the
+test results. Validation stores nothing. An owner approves the proposal on
+the Changes screen to create a version with the proposed tests.
+
+If kept tests may be out of date after approval, the AI agent runs
+`run_tests` against the live contract first, reads the affected cases, then
+proposes a tests-only change using the current `base_version`.
+
 ### 11.2 Lifecycle
 
 `draft → validating → (invalid | awaiting_approval) → approved → deploying(expand → swap → backfill) → live → (contract_pending → contracted) | rolled_back | rejected | stale`
 
 - A proposed change records its `base_version`. On native servers, when a new
   version goes live, a background job merges the change from that base to the
-  newest contract, merges any carried tests by name, validates the result,
-  and runs the tests again. The API shows `updating: true` while it waits for
+  newest contract, applies the proposed test changes by name to the latest
+  kept tests, validates the result and runs the tests again. The API shows
+  `updating: true` while it waits for
   this work. Approval waits for the new report, which records its first and
   latest base versions in `report.rebased`. After reviewing the updated
   report, the owner must send the change's `base_version` from that response

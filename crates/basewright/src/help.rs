@@ -26,6 +26,7 @@ Change a live app
   basewright pull | diff | propose --url <server> --key <build key>
 
 Run and maintain
+  basewright cli-image build               build the Docker image for CLI providers
   basewright service install|start|stop|status|uninstall
   basewright backup --out <new folder>
   basewright backup --to settings [--db basewright.db] [--contract contract.yaml]
@@ -68,6 +69,7 @@ Requests from this machine need no sign-in. Not for real data.
 
 Check the contract loaded after each edit:
   curl -s http://localhost:8080/api/v1/dev/status",
+        "cli-image" => "basewright cli-image build\n\nBuilds the Docker image for container-based CLI providers.",
         "serve" => "\
 basewright serve [--production] [--contract contract.yaml] [--db basewright.db | --database-url postgres://...]
               [--host 127.0.0.1] [--port 8080] [--public-url https://...]

@@ -283,7 +283,8 @@ fn poll(db: &Db, contract: &mut live::Contract, clients: &mut HashMap<u64, Subsc
                 if let Some(actor) = actor {
                     let types = delta.visible_types(contract, &actor);
                     let same_access = actor.scope == sub.actor.scope && actor.key == sub.actor.key
-                        && actor.roles == sub.actor.roles && actor.all_data == sub.actor.all_data;
+                        && actor.roles == sub.actor.roles && actor.all_data == sub.actor.all_data
+                        && actor.external.is_none() && sub.actor.external.is_none();
                     let runs = if same_access { runs } else { live::agent_runs(db, contract, &actor)? };
                     if changed || delta.reset || !types.is_empty() || runs != client.agent_runs {
                         let build = build.get_or_insert_with(http::ui_build);
