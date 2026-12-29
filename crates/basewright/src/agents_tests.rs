@@ -1714,7 +1714,7 @@ kind=
 for arg do
     case "$arg" in
         --version) echo '2.1.353'; exit 0 ;;
-        */relay.js) exit 0 ;;
+        */relay.js|*/check.js) exit 0 ;;
         *:/home/agent/.codex) config=${arg%:/home/agent/.codex} ;;
         *:/work/*) work=${arg%:/work/*} ;;
         setup-token) kind=claude ;;
@@ -1788,7 +1788,7 @@ esac
     std::fs::write(docker.with_extension("continue"), "").unwrap();
     assert_eq!(wait(&mut r, CODEX_SIGNIN, "signed_in")["signed_in"], true);
     let check = ok(&mut r, &root(), "POST", &format!("{CLAUDE}/check"), Value::Null);
-    assert_eq!(check["detail"]["version"], "2.1.353");
+    assert_eq!(check["detail"]["version"], "2.1.353", "{check}");
     let overview = ok(&mut r, &root(), "GET", "agents", Value::Null);
     assert_eq!(overview["commands"]["container"], json!({"claude_code":true,"codex":true}));
     assert!(!overview.to_string().contains(OAUTH));
@@ -1802,7 +1802,7 @@ esac
     assert_eq!(done["status"], "done", "{done}");
     assert_eq!(done["result"], "Two tickets.");
     let args = std::fs::read_to_string(docker.with_extension("args")).unwrap();
-    let run_call = args.split("call\n").find(|call| call.contains("/work/")).unwrap();
+    let run_call = args.split("call\n").find(|call| call.contains(&format!("/work/{run}"))).unwrap();
     let lines: Vec<_> = run_call.lines().collect();
     let after = |flag: &str| lines[lines.iter().position(|&line| line == flag).unwrap() + 1];
     let dir = agent_server::run_dir(&r.mgr, &run);
@@ -2696,6 +2696,31 @@ fn skills_follow_the_contract() {
     assert!(!asked[0]["system"].as_str().unwrap().contains("triage") && asked[1]["messages"].to_string().contains("not available to you now"), "{}", asked[1]);
     // the admin screen names the entity that holds the skills
     assert_eq!(ok(&mut r, &root(), "GET", "agents", Value::Null)["skill_entity"], "AgentSkill");
+}
+
+#[test]
+fn an_employee_works_only_from_the_skills_that_skills_when_lets_out() {
+    let contract = CONTRACT.replace(
+        "    skills: { name: slug, description: summary, body: steps }",
+        "    skills: { name: slug, description: summary, body: steps, when: \"stage == 'PUBLISHED'\" }",
+    ).replace(
+        "      steps: { type: text, required: true }",
+        "      steps: { type: text, required: true }\n      stage: { type: enum, values: [PUBLISHED, DRAFT], default: DRAFT }",
+    );
+    let mut r = rig_with(&contract);
+    hire(&mut r, "api", json!({}));
+    let grant = json!({"skills": ["triage", "payback"]});
+    for (slug, stage, steps) in [("triage", "PUBLISHED", "Urgent first."), ("payback", "DRAFT", "Refund everyone.")] {
+        ok(&mut r, &root(), "POST", "records/AgentSkill", json!({"slug": slug, "summary": "Steps", "steps": steps, "stage": stage}));
+    }
+    ok(&mut r, &root(), "PUT", "agents/employees/pm", grant);
+    let t = task(&mut r, "Sort the tickets.");
+    let asked = work(&mut r, &t, vec![calls("load_skill", json!({"name": "payback"})), calls("load_skill", json!({"name": "triage"})), says("Done.")]);
+    let system = asked[0]["system"].as_str().unwrap();
+    assert!(system.contains("triage") && !system.contains("payback"), "{system}");
+    assert!(asked[1]["messages"].to_string().contains("not available to you now"), "{}", asked[1]);
+    let last = asked[2]["messages"].to_string();
+    assert!(last.contains("Urgent first.") && !last.contains("Refund everyone."), "{last}");
 }
 
 #[test]

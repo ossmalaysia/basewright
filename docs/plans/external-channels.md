@@ -101,8 +101,10 @@ entities:
    related lists, labels/display, documents, totals. Several granting rules → union of fields
    of the rules that match the record.
 3. Rollups/totals/related counts computed over records the actor cannot read must not leak.
-4. Writes: every ref value in the written data must point at a record the actor can read;
-   otherwise `not_found` (same as an unreadable get). Writes also obey the allowlist.
+4. Writes: every ref value the write sets must point at a record the actor can read;
+   otherwise `not_found` (same as an unreadable get). A link already on the record and left
+   alone is not checked. An error never names an id the actor did not send. Writes also obey
+   the allowlist.
 5. Audit: every read (list/get/search/related) and write by an external actor is logged with
    channel name and subject string.
 
