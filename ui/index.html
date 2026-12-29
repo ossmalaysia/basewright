@@ -2060,7 +2060,8 @@ function pageWorks(name){
  if(name==='Connectors')return connectorEntities().length>0;
  if(name==='Calendars')return !!meta.has_calendar_push;
  if(name==='Employees')return meta.employees===true;
- return !['Backups','Performance','Remote'].includes(name);
+ if(name==='Backups')return !!meta.hosted_backups;
+ return !['Performance','Remote'].includes(name);
 }
 function nav(){const person=ui.user(me.actor),roles=[uiText(ROLE[me.scope]||me.scope),(me.roles||[]).join(', ')].filter(Boolean).join(' · ');person.title=uiText('Signed in');
  const name=ui.el('span','nav-user-name',me.actor,{title:me.actor}),roleLine=ui.el('small','nav-user-roles',roles,{title:roles});
@@ -4754,6 +4755,7 @@ async function backupsPage(runError){
   return}
  if(!active())return;
  if(!s.available){page.append(ui.banner({tone:'info',text:s.note}));return}
+ if(s.hosted)return hostedBackups(s,{active,box,runError});
  const status=box('Status'),st=s.status||{};if(s.running)status.append(ui.banner({tone:'info',text:'Backup in progress.'}));
  status.append(ui.el('p','field-hint',st.last_success?'Last backup: '+when(st.last_success)+' · '+bytes(st.size||0)+' · took '+Math.max(1,Math.round((st.duration_ms||0)/1000))+' s':'Never backed up yet.'),ui.el('p','field-hint','Next backup: '+(st.next_run?when(st.next_run):'daily backups are off')));
  const statusError=ui.formError(status),statusMessage=st.last_error||runError||s.list_error;
@@ -4807,6 +4809,27 @@ async function backupsPage(runError){
  }
  const archives=box('Backups at the provider');archives.append(ui.table({columns:[{key:'name',title:'Backup'},{key:'created_at',title:'Date'},{key:'size',title:'Size'}],rows:s.backups||[],cell:(r,c)=>c.key==='size'?bytes(r.size||0):c.key==='created_at'?when(r.created_at):String(r[c.key]),empty:ui.el('p','field-hint','No backups yet.'),cardsOnPhone:true}).el);
  const history=box('Recent runs');history.append(ui.table({columns:[{key:'created_at',title:'Attempt'},{key:'error',title:'Result'}],rows:st.runs||[],cell:(r,c)=>c.key==='error'?(r.error||'Succeeded'):when(r.created_at),empty:ui.el('p','field-hint','No runs yet.'),cardsOnPhone:true}).el);
+}
+
+// Where the host keeps the backups (a Cloudflare Worker with a bucket for them): nothing to set up, and each can be downloaded.
+function hostedBackups(s,{active,box,runError}){
+ const status=box('Status'),st=s.status||{},error=runError||st.last_error||s.list_error;
+ if(s.running)status.append(ui.banner({tone:'info',text:uiText('Backup in progress.')}));
+ status.append(ui.el('p','field-hint',st.last_success?uiText('Last backup: {name}',when(st.last_success)):uiText('Never backed up yet.')));
+ if(st.next_run&&!s.running)status.append(ui.el('p','field-hint',uiText('Next backup: {name}',when(st.next_run))));
+ status.append(ui.el('p','field-hint',uiText('Made every day by itself. The last backup of each day is kept for {name} days.',String(s.settings.keep))));
+ if(error)ui.formError(status).set(uiText(error));
+ if(can('owner')){
+  const now=ui.button({label:uiText('Back up now'),kind:'primary'});now.disabled=s.running;status.append(ui.el('div','form-row',[now]));
+  now.onclick=()=>ui.busy(now,async()=>{let problem;try{await api('POST','/backups/run',{})}catch(e){problem=e.message}if(active())await backupsPage(problem)});
+ }
+ const list=box('Backups');
+ if(can('owner')&&me.is_user)list.append(ui.el('p','field-hint',uiText('To restore one, download it and import it on the start page of a new, empty app. It holds all your records and files, so keep it safe. Passwords and keys are not in it.')));
+ list.append(ui.table({columns:[{key:'created_at',title:uiText('Date')},{key:'records',title:uiText('Records')},{key:'files',title:uiText('Files')},{key:'size',title:uiText('Size')},...(can('owner')&&me.is_user?[{key:'name',title:''}]:[])],rows:s.backups||[],
+  cell:(r,c)=>c.key==='created_at'?when(r.created_at):c.key==='size'?bytes(r.size||0):c.key==='name'?ui.link({href:A+'/backups/download?name='+encodeURIComponent(r.name),label:uiText('Download')}):String(r[c.key]),
+  empty:ui.el('p','field-hint',uiText('No backups yet.')),cardsOnPhone:true}).el);
+ // follow one that is being made
+ if(s.running)setTimeout(()=>{if(active())backupsPage()},5000);
 }
 
 async function performancePage(){
@@ -6889,7 +6912,7 @@ async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')}
  if(meta.chatgpt&&me.is_user&&canSeeEmployees())main.append(chatgptCard());
  if(can('owner')&&me.is_user)main.append(appearanceCard());
  if(can('build')&&pageWorks('Backups'))main.append(ui.card({title:uiText('Backups'),body:ui.link({href:'#/Backups',label:uiText('Manage backups')})}));
- if(can('owner')&&pageWorks('Backups'))main.append(exportCard());
+ if(can('owner')&&pageWorks('Performance'))main.append(exportCard());
  if(canSeeConnectors()&&pageWorks('Connectors'))main.append(ui.card({title:uiText('Connectors'),body:ui.link({href:'#/Connectors',label:uiText('Manage connectors')})}));
  if(canSeeCalendars()&&pageWorks('Calendars'))main.append(ui.card({title:uiText('Calendars'),body:ui.link({href:'#/Calendars',label:uiText('Manage calendars')})}));
  const run=pageAction(er,'Settings');

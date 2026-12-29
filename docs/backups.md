@@ -2,11 +2,11 @@
 
 Settings → Backups stores encrypted copies in Cloudflare R2, any S3-compatible
 store, or a local/network folder. Configure backups before real data goes in.
-PostgreSQL needs its database tools. Cloudflare Workers have neither local
-files nor a long-running scheduler; the page explains this instead of offering
-setup. Backups for a Worker through an R2 binding are on the
-[roadmap](roadmap.md) (item 18); until then Cloudflare's 30-day point-in-time
-recovery of the Durable Object is the safety net there.
+PostgreSQL needs its database tools.
+
+This page is about the program and the container. An app that runs as a
+Cloudflare Worker backs itself up to an R2 bucket without keys or setup here:
+see [backups on Cloudflare](deploy-cloudflare-worker.md#backups).
 
 ## Setup
 
