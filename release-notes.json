@@ -3,6 +3,11 @@
   "next": {
     "summary": "Merged and tested; included in the next release.",
     "changes": [
+      "**An app opens faster, and says that it is loading.** On a slow connection the page stayed empty for seconds, because the app asked for one thing after another. It now asks for them together. If the server has a fault at that moment, the page offers **Try again**.",
+      "People who can only read a record no longer see buttons for moves, such as **Ship** on an order. The server refused them after they had confirmed.",
+      "Leaving **Settings**, **Contract** or **Assets** before it has loaded no longer puts its content on the page you opened next.",
+      "The records behind a line of a summary offer **Try again** when they didn't load. Before, the error stood below a list that looked as if it were still loading.",
+      "In the Warehouse, Accounting and Distribution templates, every rule now says in words what is wrong. Five showed a name or a formula. A workspace that already uses a template keeps its own text.",
       "**Thinking effort works on current Claude models again.** With an Anthropic API key and Claude 4.7 or later, an AI staff member set to **Low**, **Medium** or **High** failed every task.",
       "**The spreadsheet preview shows IC numbers, phone numbers and postcodes as Excel does.** Formats with dashes or leading zeros, such as `000000-00-0000`, used to show the wrong text. A zero in accounting formats shows as a dash.",
       "The **Timeline** layout puts a record under the day it has in your own time. In Malaysia, records from midnight to 7:59 AM were under the day before."

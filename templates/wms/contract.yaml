@@ -575,7 +575,7 @@ entities:
       oldest_first: { type: bool, label: Oldest lot first, expr: "bin_stock.product.pick_rule == 'ANY' || bin_stock.product.next_pick_date == null || bin_stock.pick_date <= bin_stock.product.next_pick_date" }
     invariants:
       - { id: qty_positive, expr: "qty > 0", message: "Quantity must be more than zero" }
-      - { id: order_matches_line, expr: "order == order_line.order" }
+      - { id: order_matches_line, expr: "order == order_line.order", message: "This order line belongs to another order" }
       - { id: product_matches_line, expr: "bin_stock.product == order_line.product", message: "The bin holds a different product from the order line" }
       - { id: posting_limit, expr: "posted >= -if(status == 'PICKED', picked_qty, qty)", message: "This pick already has all its stock posted" }
       - { id: lot_not_expired, expr: "status == 'CANCELLED' || !expired", message: "This lot has expired, so it cannot be picked. Pick another lot, and take the expired stock out with an adjustment (reason: Expired)" }
@@ -663,6 +663,7 @@ entities:
           roles: [supervisor]
           inputs: [reject_reason]
           guard: "trim(reject_reason) != ''"
+          message: "Say why it must be counted again"
           approval: { title: Recount }
         - { name: cancel, from: [PLANNED, COUNTING], to: CANCELLED }
     list: [number, zone, planned_on, line_count, uncounted, variance_units, status]
@@ -744,6 +745,7 @@ entities:
           roles: [supervisor]
           inputs: [reject_reason]
           guard: "trim(reject_reason) != ''"
+          message: "Say why it is rejected"
           approval: { title: Reject }
     list: [number, sku, bin_code, qty, reason, requested_by, status]
     access:

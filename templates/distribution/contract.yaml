@@ -620,6 +620,7 @@ entities:
           from: [DRAFT]
           to: OPEN
           guard: "period_count == 0"
+          message: "This year has its periods already"
           creates:
             - { entity: FiscalPeriod, data: { fiscal_year: "id", code: "date(starts, 'YYYY-MM')", no: "1" } }
             - { entity: FiscalPeriod, data: { fiscal_year: "id", code: "date(add_days(starts, 31), 'YYYY-MM')", no: "2" } }
