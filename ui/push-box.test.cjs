@@ -35,7 +35,7 @@ async function pushCard(permission, {subscribed = false, failPost = false} = {})
     getSubscription: async () => sub,
     subscribe: async options => {subscriptions.push(options);return sub = subscription}
   };
-  const context = vm.createContext({ui, document, $: node, atob,
+  const context = vm.createContext({ui, document, $: node, atob, uiText: text => text,
     navigator: {userAgent: '', serviceWorker: {ready: Promise.resolve({pushManager})}},
     Notification: {permission, async requestPermission() {return this.permission = 'granted'}},
     window: {PushManager: {}, isSecureContext: true}, matchMedia: () => ({matches: false}),

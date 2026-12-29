@@ -466,7 +466,7 @@ fn ui_template_preview_uses_its_record_form_and_pdf_components() {
     assert!(!preview.contains("ui.el('p','field-label',first.document_title)"));
     assert!(form.contains("typeof f.fill_from==='string'?f.fill_from:f.fill_from?.from"));
     assert!(form.contains("conditional=f.fill_from?.when!=null,ref=!rec&&!i.disabled&&from?.split('.')[0]"));
-    assert!(form.contains("'Left empty, this '+(conditional?'can be filled':'is filled')+' from the '"));
+    assert!(form.contains("uiText(conditional?'Left empty, this can be filled from the {name}.':'Left empty, this is filled from the {name}.',ftitle(ent,ref))"));
     assert!(form.contains("fillHints.push([ref,field,id,!!f.required&&!conditional])"));
     assert!(form.contains("def.required||hasFormValue(initialValue(key))"));
     assert!(form.contains("className:'read-section edit-section',open"));
@@ -663,7 +663,7 @@ fn ui_notifications_unread_and_push_toggle() {
     let notices = UI.split_once("async function notificationsPage()").unwrap().1
         .split_once("// The approval inbox").unwrap().0;
     for required in ["ui.pageHeader(", "ui.card({flush:true,body:[list,none,more]})", "'notice-item'",
-        "if(!n.read_at)", "it.dataset.unread=''", "'field-label is-sr','Unread'", "ui.empty(",
+        "if(!n.read_at)", "it.dataset.unread=''", "'field-label is-sr',uiText('Unread')", "ui.empty(",
         "'/notifications/read-all'", "'/notifications/clear-read'", "encodeURIComponent(id)+'/'+how", "openUrl(n.url)",
         "group=1&limit='+limit", "'unread=1':'read=1'", "label:'Clear read'", "'Show earlier'", "n.read_at?'clear':'read'",
         "ui.iconButton({icon:'close'", "swipeAside(it,dismiss)"] {

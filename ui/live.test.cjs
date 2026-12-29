@@ -12,7 +12,7 @@ function harness(globals={}){
   let now = 0, id = 0;
   const timers = new Map();
   const ctx = vm.createContext({
-    uiText:key=>key,
+    uiText:(key,name)=>name===undefined?key:key.replace('{name}',()=>name),
     AbortController,
     ResizeObserver: class { observe() {} disconnect() {} },
     Date: {now: () => now},
