@@ -3538,6 +3538,33 @@ fn employee_email_known_threads_checks_the_rendered_reply_and_stored_participant
 }
 
 #[test]
+fn employee_email_quotes_only_mail_that_every_recipient_was_on() {
+    const INSIDE: &str = "colleague@example.test";
+    for approval in ["known_threads", "auto"] {
+        // always_cc is on none of the mails, so older mail needs it gone and the answered mail does not
+        for (extra, shows_older) in [(json!({}), false), (json!({"always_cc":[]}), true)] {
+            let mut r = employee_email_rig("api", approval, extra);
+            sync_employee_mail(&r, "first", json!({"text":"First words","at":"2026-12-05T01:00:00Z"}));
+            let inside = sync_employee_mail(&r, "inside", json!({"from":INSIDE,"text":"Inside words","at":"2026-12-05T02:00:00Z"}));
+            let reply = sync_employee_mail(&r, "chase", json!({"text":"Chasing words","at":"2026-12-05T03:00:00Z"}));
+            for (answered, chasing) in [(&reply, true), (&inside, false)] {
+                let id = create_and_submit_email(&mut r, json!({"reply":answered,"extra_to":RILEY_MAIL}));
+                let preview = ok(&mut r, &mail_manager(), "GET", &format!("{}/email", email_record(&id)), Value::Null);
+                fake_email_success();
+                employee_email_tick(&r);
+                assert_eq!(message_status(&r, &id), "Sent", "{:?}", employee_review_reasons(&r));
+                let messages = crate::send_tests::employee_messages();
+                let text = &messages.last().unwrap().text;
+                assert_eq!(preview["text"], text.as_str());
+                assert!(!text.contains("Inside words"), "{text}");
+                assert_eq!(text.contains("Chasing words"), chasing, "{text}");
+                assert_eq!(text.contains("First words"), shows_older, "{text}");
+            }
+        }
+    }
+}
+
+#[test]
 fn employee_email_known_threads_sends_scheduling_replies_and_holds_amounts() {
     let mut r = employee_email_rig("api", "known_threads", json!({}));
     let reply = sync_employee_mail(&r, "scheduling-message", json!({}));

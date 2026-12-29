@@ -3,6 +3,7 @@
   "next": {
     "summary": "Merged and tested; included in the next release.",
     "changes": [
+      "**A reply quotes an older email only when everyone who gets the reply was already on it.** The preview shows the same. Adding someone new to a reply leaves the older emails out; the email you answer is still quoted.",
       "**An app opens faster, and says that it is loading.** On a slow connection the page stayed empty for seconds, because the app asked for one thing after another. It now asks for them together. If the server has a fault at that moment, the page offers **Try again**.",
       "People who can only read a record no longer see buttons for moves, such as **Ship** on an order. The server refused them after they had confirmed.",
       "Leaving **Settings**, **Contract** or **Assets** before it has loaded no longer puts its content on the page you opened next.",
