@@ -365,7 +365,8 @@ impl WorkWeek {
                     week.open[index] = true;
                 } else {
                     let Some(day) = parse(item).filter(|p| p.secs.is_none()) else {
-                        return err(format!("working_days(): argument {} needs dates in YYYY-MM-DD form", i + 3));
+                        let what = if i == 1 { "holidays" } else { "extra working days" };
+                        return err(format!("working_days(): write {what} as YYYY-MM-DD dates"));
                     };
                     if i == 1 {
                         week.closed.insert(day.days);

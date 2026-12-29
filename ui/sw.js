@@ -14,6 +14,9 @@ self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('keelson-shell-') || (k.startsWith('basewright-shell-') && k !== SHELL)).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
+// A server in between, such as Cloudflare, can take the ETag off the page. The app sends the same value a second time.
+const tagOf = r => r.headers.get('X-Page-Tag') || r.headers.get('ETag');
+
 self.addEventListener('fetch', e => {
   const r = e.request, u = new URL(r.url);
   if (r.method !== 'GET' || u.origin !== location.origin || NETWORK_ONLY.some(p => u.pathname.startsWith(p))) return;
@@ -26,13 +29,14 @@ self.addEventListener('fetch', e => {
       // Cache Storage does not perform HTTP revalidation itself. Send its
       // validator explicitly; the browser may also merge an HTTP-cache 304.
       const headers = new Headers(r.headers);
-      if (old && old.headers.get('ETag')) headers.set('If-None-Match', old.headers.get('ETag'));
+      if (old && tagOf(old)) headers.set('If-None-Match', tagOf(old));
       const res = await fetch(new Request(r, { headers, cache: 'no-cache' }));
       if (res.status === 304 && old) return old;
       if (res.ok) {
-        const changed = old && (old.headers.get('ETag') && res.headers.get('ETag')
-          ? old.headers.get('ETag') !== res.headers.get('ETag')
-          : await old.clone().text() !== await res.clone().text());
+        // `old` itself is being read by the browser already, so its text comes from a second copy.
+        const changed = old && (tagOf(old) && tagOf(res)
+          ? tagOf(old) !== tagOf(res)
+          : await (await (await caches.open(SHELL)).match('/')).text() !== await res.clone().text());
         await (await caches.open(SHELL)).put('/', res.clone());
         if (changed) {
           const clients = await self.clients.matchAll({ type: 'window' });

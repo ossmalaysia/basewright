@@ -64,7 +64,9 @@ h1 { font: 600 clamp(30px, 4.4vw, 44px)/1.1 var(--display); margin: 28px 0 12px;
 .release h3 { font: 600 14px var(--display); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 6px; }
 .links-row { margin: 14px 0 0; font-size: 14px; }
 footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-@media (max-width: 700px) { nav.links { display: none; } }
+@media (max-width: 700px) {
+  header.top { flex-wrap: wrap; } nav.links { width: 100%; flex-wrap: nowrap; overflow-x: auto; padding: 4px 0 8px; } nav.links a { flex: 0 0 auto; white-space: nowrap; }
+}
 </style>
 </head>
 <body>
@@ -85,7 +87,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     <h1>Release notes</h1>
     <p class="lede">What changed in each Basewright release, newest first. Basewright is an early release: each version is small, and none of them changes or deletes your data when you update.</p>
     <div class="update">
-      <b>Updating.</b> Run the install command from the <a href="/#start">Get started</a> section again (stop Basewright first on Windows), or <code>npm install -g @ossmalaysia/basewright@latest</code>, or <code>docker pull ghcr.io/ossmalaysia/basewright</code>. Your database and contract stay as they are. From the next release, <code>basewright update</code> does it for you.
+      <b>Updating.</b> Run the install command from the <a href="/#start">Get started</a> section again (stop Basewright first on Windows), or <code>npm install -g @ossmalaysia/basewright@latest</code>, or <code>docker pull ghcr.io/ossmalaysia/basewright</code>. Your database and contract stay as they are. If you used the install command, <code>basewright update</code> does it for you.
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
@@ -98,6 +100,17 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>Leaving <b>Settings</b>, <b>Contract</b> or <b>Assets</b> before it has loaded no longer puts its content on the page you opened next.</li>
         <li>The records behind a line of a summary offer <b>Try again</b> when they didn't load. Before, the error stood below a list that looked as if it were still loading.</li>
         <li>In the Warehouse, Accounting and Distribution templates, every rule now says in words what is wrong. Five showed a name or a formula. A workspace that already uses a template keeps its own text.</li>
+        <li><b>Menus and lists of choices close when you press elsewhere.</b> They stayed open over the fields and buttons below them. A name that was typed but not chosen no longer stays in the field as if it counted.</li>
+        <li><b>Search finds names in any letters.</b> &quot;Đại Phát&quot; or &quot;Élan&quot; was not found, not even as it is written, and on Cloudflare a name of more than about 48 letters wasn't either. The same goes for the audit log and the version list.</li>
+        <li>Someone who writes Chinese or Japanese on a Mac can take the characters with Enter. In the search and in lists of choices, Enter opened or picked a record at the same moment.</li>
+        <li><b>A file field says at once when a file can't be used</b>: of another kind, empty or too large. Before, it was sent first and the answer was technical. Several photos chosen one after the other are all kept, and a form can be saved again when the connection was cut while a file was sent.</li>
+        <li><b>Names in any letters open right in Excel.</b> A list saved as CSV showed a Chinese or Vietnamese name as other signs.</li>
+        <li><b>With the keyboard, you stay where you were</b> after Explain, Save, Next or a sorted column, and after closing a dialog. Tab started at the top of the page again.</li>
+        <li>When a value can't be read, such as a holiday written &quot;1 Jan 2027&quot; in the HR app, the message starts with what to check, in the app's own words.</li>
+        <li>On Cloudflare, opening an app loaded its whole page again each time, about 300 KB. Now it is loaded once and kept until there is a new one.</li>
+        <li><b>A mistyped command or option is named, with the right one beside it, before anything is written.</b> <code>basewright update --chek</code> really updated, and <code>--port=9000</code> was dropped without a word. When the port is in use, Basewright says what to type instead.</li>
+        <li>Closing the terminal window stops the server. It ran on unseen and kept its port. With <code>nohup</code> in front it now stays, as it should.</li>
+        <li>Uptime monitors that only ask for the headers (HEAD) see that the app is up. They were told &quot;not found&quot;, on <code>/healthz</code> too.</li>
         <li><b>More of the app is in Malay and Chinese.</b> On records, lists, files, notifications, documents and downloads, headings and messages such as <b>Details</b>, <b>Worked out</b> and <b>No files yet</b> used to stay in English. <b>Settings</b> and other pages for admins still show some English text.</li>
       </ul>
     </section>

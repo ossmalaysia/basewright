@@ -50,9 +50,18 @@ test('only declared nonblank filters are posted, UTF-8 and CRLF survive download
   await h.submit();
   assert.deepEqual(calls,[['POST','/exports/text',{state:'Open'}]]);
   assert.equal(h.downloads[0].filename,'rows.csv');
-  assert.equal(await h.downloads[0].blob.text(),content);
+  // the mark Excel needs to read the letters right (`text()` would hide it)
+  assert.equal(Buffer.from(await h.downloads[0].blob.arrayBuffer()).toString('utf8'),'\ufeff'+content);
   assert.deepEqual(h.revoked,['blob:fake']);
   assert.equal(h.dialog.el.isConnected,false);
+});
+
+test('a list in plain letters and other text formats are saved as the server wrote them',async()=>{
+  for(const [content,mime] of [['A,B\r\n','text/csv'],['{"name":"陈美玲"}','application/json'],['\ufeff陈','text/plain']]){
+    const h=harness(async()=>({content,filename:'rows.txt',mime,rows:1}));
+    await h.submit();
+    assert.equal(Buffer.from(await h.downloads[0].blob.arrayBuffer()).toString('utf8'),content);
+  }
 });
 
 test('changing export discards old filters and binary files are decoded',async()=>{

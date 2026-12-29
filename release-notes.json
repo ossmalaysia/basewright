@@ -8,6 +8,17 @@
       "Leaving **Settings**, **Contract** or **Assets** before it has loaded no longer puts its content on the page you opened next.",
       "The records behind a line of a summary offer **Try again** when they didn't load. Before, the error stood below a list that looked as if it were still loading.",
       "In the Warehouse, Accounting and Distribution templates, every rule now says in words what is wrong. Five showed a name or a formula. A workspace that already uses a template keeps its own text.",
+      "**Menus and lists of choices close when you press elsewhere.** They stayed open over the fields and buttons below them. A name that was typed but not chosen no longer stays in the field as if it counted.",
+      "**Search finds names in any letters.** \"Đại Phát\" or \"Élan\" was not found, not even as it is written, and on Cloudflare a name of more than about 48 letters wasn't either. The same goes for the audit log and the version list.",
+      "Someone who writes Chinese or Japanese on a Mac can take the characters with Enter. In the search and in lists of choices, Enter opened or picked a record at the same moment.",
+      "**A file field says at once when a file can't be used**: of another kind, empty or too large. Before, it was sent first and the answer was technical. Several photos chosen one after the other are all kept, and a form can be saved again when the connection was cut while a file was sent.",
+      "**Names in any letters open right in Excel.** A list saved as CSV showed a Chinese or Vietnamese name as other signs.",
+      "**With the keyboard, you stay where you were** after Explain, Save, Next or a sorted column, and after closing a dialog. Tab started at the top of the page again.",
+      "When a value can't be read, such as a holiday written \"1 Jan 2027\" in the HR app, the message starts with what to check, in the app's own words.",
+      "On Cloudflare, opening an app loaded its whole page again each time, about 300 KB. Now it is loaded once and kept until there is a new one.",
+      "**A mistyped command or option is named, with the right one beside it, before anything is written.** `basewright update --chek` really updated, and `--port=9000` was dropped without a word. When the port is in use, Basewright says what to type instead.",
+      "Closing the terminal window stops the server. It ran on unseen and kept its port. With `nohup` in front it now stays, as it should.",
+      "Uptime monitors that only ask for the headers (HEAD) see that the app is up. They were told \"not found\", on `/healthz` too.",
       "**More of the app is in Malay and Chinese.** On records, lists, files, notifications, documents and downloads, headings and messages such as **Details**, **Worked out** and **No files yet** used to stay in English. **Settings** and other pages for admins still show some English text."
     ]
   },

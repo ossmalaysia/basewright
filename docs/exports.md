@@ -68,7 +68,7 @@ Basewright chooses the delivery mode from the contract. The request body can sup
 
 | Format | Output |
 |---|---|
-| `csv`, `tsv` | Comma or tab separated UTF-8 with CRLF endings. All cells are quoted. Internal quotes are doubled. Formula-like text starts with a protective apostrophe. Use JSON for lossless interchange of strings that may look like formulas. |
+| `csv`, `tsv` | Comma or tab separated UTF-8 with CRLF endings. All cells are quoted. Internal quotes are doubled. Formula-like text starts with a protective apostrophe. Use JSON for lossless interchange of strings that may look like formulas. A file saved from the screen starts with a byte order mark when it holds letters outside ASCII, because Excel needs it to show them. The API and MCP return the content without it. |
 | `xlsx` | A single worksheet named Export. Text remains literal, including leading zeros and formula-like strings. Numbers with more than 15 digits use text to avoid losing precision. The maximum cell text length is 32,767 UTF-16 code units. |
 | `fixed` | UTF-8 text with CRLF endings. Each column needs a byte width from 1 to 4,096. Content aligns left by default. Set `align: right` to align right. Use a space or the string `"0"` for `pad`. Overlong values and control characters stop the export. |
 | `json` | An array of objects keyed by column label. JSON scalar types and nulls are preserved. |

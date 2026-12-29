@@ -64,7 +64,9 @@ h1 { font: 600 clamp(30px, 4.4vw, 44px)/1.1 var(--display); margin: 28px 0 12px;
 .release h3 { font: 600 14px var(--display); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 6px; }
 .links-row { margin: 14px 0 0; font-size: 14px; }
 footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-@media (max-width: 700px) { nav.links { display: none; } }
+@media (max-width: 700px) {
+  header.top { flex-wrap: wrap; } nav.links { width: 100%; flex-wrap: nowrap; overflow-x: auto; padding: 4px 0 8px; } nav.links a { flex: 0 0 auto; white-space: nowrap; }
+}
 
 .tpl { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 22px; margin: 22px 0; }
 .tpl h2 { margin: 0 0 4px; font: 600 24px var(--display); }
