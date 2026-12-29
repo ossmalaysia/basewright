@@ -1,7 +1,7 @@
-//! Calendar settings and permissions, shared by REST and MCP. The native
-//! host registers one instance around requests, as it does for connectors.
-use super::{contract, storage, worker, Account, Calendar, Outcome, Provider, Resolution, Settings, SettingsStore};
-use crate::{auth::{Actor, Scope, Via}, dberr, params, remote_access::is_admin, ApiErr, App};
+//! Calendar settings and permissions, shared by REST and MCP. The host
+//! registers one instance around requests, as it does for connectors.
+use super::{contract, storage, worker, Account, Blocking, Calendar, Outcome, Provider, Remote, Resolution, Settings, SettingsStore};
+use crate::{auth::{Actor, Scope, Via}, connectors::graph::block_on, dberr, params, remote_access::is_admin, ApiErr, App};
 use serde_json::{json, Map, Value};
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, sync::Arc};
 
@@ -16,6 +16,49 @@ pub enum SignIn {
     Expired,
 }
 
+/// What a request reaches. Every `Host` below is one.
+pub trait Desk: Send + Sync {
+    fn settings(&self) -> &SettingsStore;
+    fn clock(&self) -> i64;
+    /// Does what was asked (`perform`). The core has checked who asks. A host
+    /// that cannot wait here notes it, refuses, and has the answer ready when
+    /// it runs the request again.
+    fn answer(&self, app: &App, ask: Ask) -> Result<Value, ApiErr>;
+}
+
+/// A request that may need the provider or the settings claim.
+#[derive(Clone)]
+pub struct Ask {
+    action: Action,
+    id: String,
+    body: String,
+    actor: Actor,
+}
+
+impl Ask {
+    /// The same request, run again.
+    pub fn is(&self, other: &Ask) -> bool {
+        self.action == other.action && self.id == other.id && self.body == other.body
+            && self.actor.name == other.actor.name && self.actor.key == other.actor.key
+    }
+
+    pub fn starts_sign_in(&self) -> bool {
+        matches!(self.action, Action::Add | Action::Connect)
+    }
+}
+
+/// A host that waits for its provider.
+#[allow(async_fn_in_trait)] // every host runs it on one thread
+pub trait Waiting {
+    fn settings(&self) -> &SettingsStore;
+    fn remote(&self) -> impl Remote + '_;
+    /// As `Host::sign_in`.
+    async fn sign_in(&self, account: &Account, start: bool) -> Outcome<SignIn>;
+    async fn remove_sign_in(&self, account: &Account) -> Outcome<()>;
+    fn clock(&self) -> i64 { crate::unix_millis() as i64 }
+}
+
+/// A host whose calls block.
 pub trait Host: Send + Sync {
     fn settings(&self) -> &SettingsStore;
     fn provider(&self) -> &dyn Provider;
@@ -26,16 +69,32 @@ pub trait Host: Send + Sync {
     fn clock(&self) -> i64 { crate::unix_millis() as i64 }
 }
 
-thread_local! {
-    static HOST: RefCell<Option<Arc<dyn Host>>> = const { RefCell::new(None) };
+impl<T: Host> Desk for T {
+    fn settings(&self) -> &SettingsStore { Host::settings(self) }
+    fn clock(&self) -> i64 { Host::clock(self) }
+    fn answer(&self, app: &App, ask: Ask) -> Result<Value, ApiErr> { block_on(perform(app, &BlockingHost(self), &ask)) }
 }
 
-pub fn set_host(host: Option<Arc<dyn Host>>) {
+struct BlockingHost<'a>(&'a dyn Host);
+
+impl Waiting for BlockingHost<'_> {
+    fn settings(&self) -> &SettingsStore { self.0.settings() }
+    fn remote(&self) -> impl Remote + '_ { Blocking(self.0.provider()) }
+    async fn sign_in(&self, account: &Account, start: bool) -> Outcome<SignIn> { self.0.sign_in(account, start) }
+    async fn remove_sign_in(&self, account: &Account) -> Outcome<()> { self.0.remove_sign_in(account) }
+    fn clock(&self) -> i64 { self.0.clock() }
+}
+
+thread_local! {
+    static HOST: RefCell<Option<Arc<dyn Desk>>> = const { RefCell::new(None) };
+}
+
+pub fn set_host(host: Option<Arc<dyn Desk>>) {
     HOST.with(|slot| *slot.borrow_mut() = host);
 }
 
 pub(super) fn unavailable() -> ApiErr {
-    (409, "unavailable", "Calendar push is available on the native SQLite server".into(), None)
+    (409, "unavailable", "Calendar push is available on the native SQLite server and on Cloudflare".into(), None)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,33 +148,42 @@ pub(crate) fn route(app: &App, actor: &Actor, method: &str, path: &[&str], query
     let Some(host) = host else {
         return if action == Status { Ok(json!({"available": false, "production": false, "accounts": [], "calendars": [], "unset": unset(app, &Settings::default())})) } else { Err(unavailable()) };
     };
-    let store = host.settings();
-    let clock = || host.clock();
     match action {
-        Status => return status(app, actor, store, clock()),
+        Status => status(app, actor, host.settings(), host.clock()),
         Events => {
             let q = crate::views::query_args(query)?;
             let limit = number(&q, "limit", 50)?.clamp(1, 500);
             let offset = number(&q, "offset", 0)?;
-            return storage::list(app, actor, q["calendar"].as_str(), q["state"].as_str(), limit, offset);
+            storage::list(app, actor, q["calendar"].as_str(), q["state"].as_str(), limit, offset)
         }
-        Preview => return worker::preview_as(app, host.provider(), store, clock, id, Some(actor)),
-        _ => {}
+        _ => host.answer(app, Ask { action, id: id.into(), body: body.into(), actor: actor.clone() }),
+    }
+}
+
+/// Carries out what `route` allowed.
+pub async fn perform<H: Waiting>(app: &App, host: &H, ask: &Ask) -> Result<Value, ApiErr> {
+    use Action::*;
+    let Ask { action, id, body, actor } = ask;
+    let (action, id) = (*action, id.as_str());
+    let store = host.settings();
+    let clock = || host.clock();
+    if action == Preview {
+        return worker::preview_as(app, &host.remote(), store, clock, id, Some(actor)).await;
     }
     let body = crate::parse_body(if body.trim().is_empty() { "{}" } else { body })?;
     match action {
         Send => {
             let expected = body.get("expected_event").and_then(|v| serde_json::from_value(v.clone()).ok())
                 .ok_or_else(|| bad("Open the preview to get the event to send"))?;
-            return worker::send_one_as(app, host.provider(), store, clock, id, required(&body, "entity")?, required(&body, "record")?,
-                required(&body, "account")?, required(&body, "calendar_id")?, expected, Some(actor));
+            return worker::send_one_as(app, &host.remote(), store, clock, id, required(&body, "entity")?, required(&body, "record")?,
+                required(&body, "account")?, required(&body, "calendar_id")?, expected, Some(actor)).await;
         }
         Resolve => {
             let decision = match required(&body, "action")? {
                 "keep" => Resolution::Keep, "approve" => Resolution::Approve, "recreate" => Resolution::Recreate,
                 _ => return Err(bad("Choose keep, approve or recreate")),
             };
-            return worker::resolve_as(app, host.provider(), store, clock, id, decision, Some(actor));
+            return worker::resolve_as(app, &host.remote(), store, clock, id, decision, Some(actor)).await;
         }
         _ => {}
     }
@@ -137,13 +205,13 @@ pub(crate) fn route(app: &App, actor: &Actor, method: &str, path: &[&str], query
     let _claim = store.claim_request()?;
     let mut settings = store.load()?;
     match action {
-        Add | Connect | Poll => sign_in(host.as_ref(), &mut settings, action, id, &body),
+        Add | Connect | Poll => sign_in(host, &mut settings, action, id, &body).await,
         Choices => {
             let account = account(&settings, id)?.clone();
-            choices(app, host.as_ref(), &mut settings, &account).map(|items| json!({"items":items.into_iter().map(|c| json!({"id":c.id,"name":c.name})).collect::<Vec<_>>()}))
+            choices(app, host, &mut settings, &account).await.map(|items| json!({"items":items.into_iter().map(|c| json!({"id":c.id,"name":c.name})).collect::<Vec<_>>()}))
         }
-        Set => set(app, host.as_ref(), &mut settings, id, &body, enabled),
-        Remove | RemoveAccount => remove(app, host.as_ref(), &mut settings, id, action == RemoveAccount, boolean(&body, "confirm")? == Some(true)),
+        Set => set(app, host, &mut settings, id, &body, enabled).await,
+        Remove | RemoveAccount => remove(app, host, &mut settings, id, action == RemoveAccount, boolean(&body, "confirm")? == Some(true)).await,
         _ => unreachable!(),
     }
 }
@@ -222,13 +290,13 @@ fn status(app: &App, actor: &Actor, store: &SettingsStore, now: i64) -> Result<V
     Ok(json!({"available":true,"production":store.production,"accounts":accounts,"calendars":calendars,"unset":unset(app, &settings)}))
 }
 
-fn sign_in(host: &dyn Host, settings: &mut Settings, action: Action, id: &str, body: &Map<String, Value>) -> Result<Value, ApiErr> {
+async fn sign_in(host: &impl Waiting, settings: &mut Settings, action: Action, id: &str, body: &Map<String, Value>) -> Result<Value, ApiErr> {
     let mut account = if action == Action::Add {
         Account { id: storage::random_id()?, provider: optional(body, "provider")?.unwrap_or("microsoft365").into(),
             user_id: None, address: None, signed_in: false, sign_in: None }
     } else { account(settings, id)?.clone() };
     let before = account.clone();
-    let answer = match host.sign_in(&account, action != Action::Poll) {
+    let answer = match host.sign_in(&account, action != Action::Poll).await {
         Outcome::Done(SignIn::Pending { verification_uri, user_code, expires_at }) => {
             json!({"id":account.id,"state":"pending","verification_uri":verification_uri,"user_code":user_code,"expires_at":expires_at})
         }
@@ -268,9 +336,9 @@ fn different_user() -> ApiErr {
 
 fn provider_error(words: &'static str) -> ApiErr { (409, "provider_unavailable", words.into(), None) }
 
-fn choices(app: &App, host: &dyn Host, settings: &mut Settings, account: &Account) -> Result<Vec<super::Choice>, ApiErr> {
+async fn choices(app: &App, host: &impl Waiting, settings: &mut Settings, account: &Account) -> Result<Vec<super::Choice>, ApiErr> {
     if !account.signed_in { return Err(provider_error("The calendar account needs to sign in")); }
-    match host.provider().list_calendars(account) {
+    match host.remote().list_calendars(account).await {
         Outcome::Done(choices) => Ok(choices),
         Outcome::SignInRefused => {
             sign_in_refused(app, host.settings(), settings, account)?;
@@ -280,7 +348,7 @@ fn choices(app: &App, host: &dyn Host, settings: &mut Settings, account: &Accoun
     }
 }
 
-fn set(app: &App, host: &dyn Host, settings: &mut Settings, name: &str, body: &Map<String, Value>, enabled: Option<bool>) -> Result<Value, ApiErr> {
+async fn set(app: &App, host: &impl Waiting, settings: &mut Settings, name: &str, body: &Map<String, Value>, enabled: Option<bool>) -> Result<Value, ApiErr> {
     if !contract::valid_name(name) { return Err(bad("Use a lower-case calendar name starting with a letter, up to 40 characters")); }
     if enabled == Some(true) {
         let account = required(body, "account")?;
@@ -299,26 +367,29 @@ fn set(app: &App, host: &dyn Host, settings: &mut Settings, name: &str, body: &M
     let repointed = old.is_some_and(|c| c.account != account.id || c.calendar_id != calendar_id);
     let choosing = body.contains_key("calendar_id") && body.get("enabled").is_none() && account.signed_in;
     let calendar_name = if old.is_none() || repointed || choosing {
-        let choice = choices(app, host, settings, &account)?.into_iter().find(|c| c.id == calendar_id)
+        let choice = choices(app, host, settings, &account).await?.into_iter().find(|c| c.id == calendar_id)
             .ok_or_else(|| bad("Choose a calendar the account owns and can edit"))?;
         Some(choice.name)
     } else {
         old.and_then(|c| c.calendar_name.clone())
     };
-    host.settings().edit(|current| {
+    let to = Calendar { account: account.id.clone(), calendar_id: calendar_id.clone(), calendar_name: None, enabled: false };
+    let value = host.settings().edit(|current| {
         let enabled = !repointed && enabled.unwrap_or_else(|| current.calendars.get(name).is_some_and(|c| c.enabled));
         let calendar = Calendar { account: account.id, calendar_id, calendar_name, enabled };
         let value = calendar_value(name, &calendar);
         current.calendars.insert(name.into(), calendar);
         Ok(value)
-    })
+    })?;
+    storage::take_over(&app.db, settings, name, &to)?;
+    Ok(value)
 }
 
 fn calendar_value(name: &str, calendar: &Calendar) -> Value {
     json!({"name":name,"account":calendar.account,"calendar_id":calendar.calendar_id,"calendar_name":calendar.calendar_name,"enabled":calendar.enabled})
 }
 
-fn remove(app: &App, host: &dyn Host, settings: &mut Settings, id: &str, remove_account: bool, confirm: bool) -> Result<Value, ApiErr> {
+async fn remove(app: &App, host: &impl Waiting, settings: &mut Settings, id: &str, remove_account: bool, confirm: bool) -> Result<Value, ApiErr> {
     let (account, names) = if remove_account {
         (Some(account(settings, id)?.clone()), settings.calendars.iter().filter(|(_, c)| c.account == id).map(|(n, _)| n.clone()).collect::<BTreeSet<_>>())
     } else {
@@ -334,7 +405,7 @@ fn remove(app: &App, host: &dyn Host, settings: &mut Settings, id: &str, remove_
         return Err((409, "confirm_required", message, None));
     }
     if let Some(account) = account {
-        if !matches!(host.remove_sign_in(&account), Outcome::Done(()) | Outcome::Gone) {
+        if !matches!(host.remove_sign_in(&account).await, Outcome::Done(()) | Outcome::Gone) {
             return Err(provider_error("The calendar sign-in could not be removed"));
         }
     }

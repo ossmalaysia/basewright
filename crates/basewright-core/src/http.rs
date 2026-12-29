@@ -255,7 +255,7 @@ pub struct Server {
     /// Backups stored and scheduled by the native host.
     pub backups: Option<std::sync::Arc<dyn crate::backups::Host>>,
     /// Calendar push settings, sign-in and provider calls on the native host.
-    pub calendars: Option<std::sync::Arc<dyn crate::calendars::service::Host>>,
+    pub calendars: Option<std::sync::Arc<dyn crate::calendars::service::Desk>>,
     pub performance: Option<std::sync::Arc<dyn crate::performance::Host>>,
     /// Connector settings, status and sync, kept and run by the native host.
     pub connectors: Option<std::sync::Arc<dyn crate::connectors::service::Host>>,

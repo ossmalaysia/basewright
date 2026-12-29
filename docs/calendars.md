@@ -1,14 +1,16 @@
 # Push app records to a calendar
 
 Calendar push puts app records on an outside calendar. The app remains the
-place to change or cancel an event. The native SQLite server checks the
-records on its 30-second tick and picks up changes on linked records as well.
+place to change or cancel an event. Changes on linked records are picked up
+as well.
 
-Microsoft 365 calendar push is available on the native SQLite server.
-Calendar writes require `basewright serve --production`. Dev mode blocks
-calendar writes even if that flag is present. The contract can use
-`calendar_push` on other servers, including the Worker.
-Only one production server may push to a given calendar.
+Microsoft 365 calendar push is available on the native SQLite server and on
+[Cloudflare](#on-cloudflare). The contract can use `calendar_push` on other
+servers too; nothing is pushed there.
+
+The native server checks the records on its 30-second tick. Calendar writes
+require `basewright serve --production`. Dev mode blocks calendar writes even
+if that flag is present. Only one production server may push to a given calendar.
 
 ## Set up a destination
 
@@ -108,6 +110,36 @@ Removing a calendar name or account requires confirmation when it has
 upcoming events. The confirmation gives the count and leaves those events
 under manual control.
 
+## On Cloudflare
+
+Set it up on the same screen. Two settings of the Worker come first:
+
+- `BASEWRIGHT_SECRETS_KEY`, the key that [protects sign-ins](deploy-cloudflare-worker.md#reading-mail).
+  Without it (or `BASEWRIGHT_LINK_KEY`), signing in is refused.
+- `BASEWRIGHT_PRODUCTION = "1"`, which says that this is the app in use. Until then no
+  event is created, changed or deleted, so a copy stays silent. You can sign in,
+  choose a calendar and open the preview before. With `BASEWRIGHT_SEND_REDIRECT`
+  set, the calendars stay silent too, because an event may invite people.
+
+`BASEWRIGHT_CALENDAR_CLIENT_ID` and `BASEWRIGHT_CALENDAR_TENANT` work as above.
+
+A change to a record is pushed a few seconds later. All records are compared
+again about every 5 minutes, which also finds what only time has changed. One
+run makes at most 12 calls to the calendar and the next follows at once, so a
+first push of many events takes some minutes.
+
+## Moving an app
+
+[A moved app](move-app.md) knows the events it made before, but not the
+account. To go on with the same events:
+
+1. Switch the calendar off in the old app, or stop that app. Two apps would
+   both write to the calendar.
+2. In the new app, sign in as the same person and choose the **same calendar**
+   for the same name. The events then belong to the new sign-in. Any other
+   calendar leaves them unmanaged.
+3. Open **Preview**, then **Switch on**.
+
 ## REST and MCP
 
 REST paths below are relative to `/api/v1/calendars`. APIs that need a
@@ -142,7 +174,8 @@ Screen-only actions require a signed-in browser session.
 The database tracks events in `_calendar_events`. The private data
 folder stores account and calendar settings in
 `connectors/calendars.settings.json` and each account's sign-in in
-`connectors/calendar-account-<id>.token.json`. Both files use mode
+`connectors/calendar-account-<id>.token.json`. On Cloudflare both are in the
+app's database, the sign-ins encrypted. Both files use mode
 `0600` on Unix. Keep the sign-in files private. Reading Outlook may renew
 and save credentials, including during a preview. Pending device sign-ins
 expire and are held in memory until completed.

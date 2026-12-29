@@ -20,6 +20,7 @@ use worker::wasm_bindgen::{self, prelude::wasm_bindgen, JsCast, JsValue};
 use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
 
+mod calendars;
 mod mail;
 
 /// The R2 bucket binding that turns attachments on. Without it, file routes
@@ -371,6 +372,10 @@ impl Backend for DurableSqlite {
     fn transactional(&self) -> bool {
         true
     }
+    /// By the alarm (`calendars`).
+    fn calendars(&self) -> bool {
+        true
+    }
     /// By the alarm (`mail`).
     fn sends(&self) -> bool {
         true
@@ -473,6 +478,7 @@ pub struct Workspace {
     fetched: Rc<RefCell<Fetched>>,
     body_at: BodyAt,
     mail: RefCell<Option<Rc<mail::Mail>>>,
+    calendars: RefCell<Option<Rc<calendars::Calendars>>>,
 }
 
 impl Workspace {
@@ -523,9 +529,13 @@ impl Workspace {
             console_log!("{}", line);
         }
         let file_max = if server.app.files.is_some() { (self.max_upload_mb() * 1024.0 * 1024.0) as u64 } else { 0 };
-        let mail = Rc::new(mail::Mail::open(Rc::new(open_db(&self.state, &self.file_ops)), file_max, setting)?);
+        let private = Rc::new(mail::Private::open(Rc::new(open_db(&self.state, &self.file_ops)), setting)?);
+        let mail = Rc::new(mail::Mail::open(private.clone(), file_max, setting)?);
         server.connectors = Some(mail::Mail::host(&mail));
+        let calendars = Rc::new(calendars::Calendars::open(private, mail.in_use(), setting)?);
+        server.calendars = Some(calendars::Calendars::desk(&calendars));
         *self.mail.borrow_mut() = Some(mail);
+        *self.calendars.borrow_mut() = Some(calendars);
         Ok(server)
     }
 }
@@ -672,13 +682,14 @@ impl Workspace {
     }
 
     /// Sets the alarm to when the earliest queued automation run, webhook
-    /// delivery, email, mail sync or sign-in check is due.
+    /// delivery, email, mail sync, sign-in check or calendar push is due.
     async fn schedule_automations(&self) {
         let next = self.server.borrow().as_ref().and_then(|s| {
             let runs = basewright_core::automations::next_due(&s.app.db, &s.app.contract);
             let hooks = basewright_core::webhooks::next_due(&s.app.db);
             let mail = self.mail.borrow().as_ref().and_then(|m| m.next_due(&s.app.contract));
-            runs.into_iter().chain(hooks).chain(mail).min()
+            let calendars = self.calendars.borrow().as_ref().and_then(|c| c.next_due());
+            runs.into_iter().chain(hooks).chain(mail).chain(calendars).min()
         });
         if let Some(at) = next {
             let offset = (at as i64 - basewright_core::unix_millis() as i64).max(0);
@@ -712,7 +723,7 @@ extern "C" {
 impl DurableObject for Workspace {
     fn new(state: State, env: Env) -> Self {
         end_after_a_crash(state.as_raw());
-        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default(), mail: RefCell::new(None) }
+        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default(), mail: RefCell::new(None), calendars: RefCell::new(None) }
     }
 
     /// Automations: one slice of the queued runs that are due (about 200 ms or
@@ -746,6 +757,11 @@ impl DurableObject for Workspace {
         let mail = self.mail.borrow().clone();
         if let Some(mail) = mail {
             mail.tick(self).await;
+        }
+        let calendars = self.calendars.borrow().clone();
+        if let Some(calendars) = calendars {
+            calendars.tick(self).await;
+            calendars.look();
         }
         self.schedule_automations().await;
         Response::ok("")
@@ -843,6 +859,19 @@ impl DurableObject for Workspace {
                 out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
             }
             wake = mail.take_wake();
+        }
+        // the same for a calendar
+        let calendars = self.calendars.borrow().clone();
+        if let Some(calendars) = calendars {
+            let asked = calendars.asked();
+            let look = asked.is_some() || (request.method != "GET" && request.method != "HEAD");
+            if let Some(ask) = asked {
+                self.file_ops.borrow_mut().clear();
+                calendars.answer(self, ask).await;
+                out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
+            }
+            // a record may have changed
+            wake |= look && calendars.look();
         }
         // No borrow of the server is held from here on: other requests may run
         // while something is awaited.
