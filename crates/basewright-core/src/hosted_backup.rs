@@ -164,6 +164,49 @@ fn run(db: &Connection) -> Result<Option<Run>, String> {
     }).optional().map_err(err)
 }
 
+/// The start of a backup's name: `2026-12-29T050000Z`.
+fn moment(at: &str) -> String {
+    format!("{}T{}Z", &at[..10], at[11..19].replace(':', ""))
+}
+fn some_letters() -> String {
+    let id = crate::new_id();
+    id[id.len() - 6..].into()
+}
+
+/// Which backups in the bucket this app made. Another app may use the bucket
+/// too: someone whose app no longer opens gets at its backups that way.
+pub struct Owner {
+    /// Between the time and the last letters of the names.
+    mark: String,
+    /// The times of backups this app made before names had a mark.
+    before: Vec<String>,
+}
+
+impl Owner {
+    pub fn of(db: &Connection) -> Result<Owner, String> {
+        ensure(db)?;
+        if let Some(mark) = meta(db, "mark")? {
+            let before = meta(db, "before_mark")?.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            return Ok(Owner { mark, before });
+        }
+        let runs: Vec<Value> = meta(db, "runs")?.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let made = runs.iter().filter(|r| r["error"].is_null()).filter_map(|r| r["created_at"].as_str()).map(moment);
+        let unfinished = run(db)?.map(|r| moment(&crate::iso(r.started as u64)));
+        let owner = Owner { mark: some_letters(), before: made.chain(unfinished).collect() };
+        set(db, "before_mark", json!(owner.before))?;
+        set(db, "mark", &owner.mark)?;
+        Ok(owner)
+    }
+    pub fn made(&self, name: &str) -> bool {
+        let mut parts = name.splitn(2, "Z-");
+        let (at, rest) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        match rest.split_once('-') {
+            Some((mark, _)) => mark == self.mark,
+            None => self.before.iter().any(|b| b.strip_suffix('Z') == Some(at)),
+        }
+    }
+}
+
 /// The next time the daily backup is due after `now`.
 fn next_slot(contract: &Value, minute: i64, now: i64) -> i64 {
     let shift = crate::timezone_offset(contract).unwrap_or(0) as i64 * 60_000 - minute * 60_000;
@@ -248,6 +291,8 @@ fn unwatch(db: &Connection, table: &str) -> Result<(), String> {
 /// Begins a backup of the app as it is now.
 fn begin(db: &Connection, settings: Settings, now: i64) -> Result<(), String> {
     in_one(db, || {
+        // before the run it may claim is gone
+        let owner = Owner::of(db)?;
         drop_run(db)?;
         db.execute_batch(RUN_DDL).map_err(err)?;
         let yaml = changes::read_current_yaml(db).map_err(err)?.ok_or("this app has nothing in it yet")?;
@@ -263,10 +308,8 @@ fn begin(db: &Connection, settings: Settings, now: i64) -> Result<(), String> {
             }
         }
         let warnings = app_file::warnings_of(db, &contract, &present)?;
-        // sorted by time, and nobody can guess the name of another app's backup
-        let id = crate::new_id();
-        let at = crate::iso(now as u64);
-        let name = format!("{}T{}Z-{}", &at[..10], at[11..19].replace(':', ""), &id[id.len() - 6..]);
+        // sorted by time, then whose it is, and nobody can guess the name of another app's backup
+        let name = format!("{}-{}-{}", moment(&crate::iso(now as u64)), owner.mark, some_letters());
         db.execute("INSERT INTO _backup_run (singleton, name, engine, started, contract, warnings) VALUES (1, ?1, ?2, ?3, ?4, ?5)",
             params![name, ENGINE, now, yaml, json!(warnings).to_string()]).map_err(err)?;
         set(db, "next_at", next_slot(&contract, settings.minute, now))?;
@@ -284,7 +327,7 @@ pub enum Step {
     Put { key: String, bytes: Vec<u8>, then: Then },
     /// List every object under `files/`, for `looked`.
     Look,
-    /// Copy this stored file to `files/<id>`, for `copied`.
+    /// Copy this stored file to `files/<id>` if it is `sound`, then say `copied`.
     Copy { id: String },
     /// Write the manifest with these facts beside it. Then the backup exists: call `finished`.
     Finish { key: String, bytes: Vec<u8>, facts: Kept },
@@ -494,10 +537,10 @@ pub fn looked(db: &Connection, stored: &HashMap<String, i64>) -> Result<(), Stri
     })
 }
 
-/// A file was copied, or (`None`) the app's own storage doesn't have it.
-/// Answers false when what was copied isn't what the app noted about the file.
-pub fn copied(db: &Connection, id: &str, bytes: Option<&[u8]>) -> Result<bool, String> {
-    let run = run(db)?.ok_or("the backup is gone")?;
+/// Is this what the app noted about the file? If not, or if (`None`) the app's
+/// own storage doesn't have it, the backup goes on without it. Asked before
+/// the file is written.
+pub fn sound(db: &Connection, id: &str, bytes: Option<&[u8]>) -> Result<bool, String> {
     // An import refuses a file of another size, so such a one is better reported as missing.
     let wrong = |b: &[u8]| -> Result<bool, String> {
         db.query_row("SELECT EXISTS (SELECT 1 FROM _files WHERE id = ?1 AND (size <> ?2 OR sha256 <> ?3))
@@ -506,15 +549,19 @@ pub fn copied(db: &Connection, id: &str, bytes: Option<&[u8]>) -> Result<bool, S
             params![id, b.len(), sha(b)], |r| r.get::<_, i64>(0)).map(|n| n != 0).map_err(err)
     };
     match bytes {
-        Some(b) if !wrong(b)? => {
-            db.execute("INSERT INTO _backup_files (id, sha256, size, last) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO NOTHING", params![id, sha(b), b.len(), run.name]).map_err(err)?;
-            Ok(true)
-        }
+        Some(b) if !wrong(b)? => Ok(true),
         _ => {
             db.execute("UPDATE _backup_wanted SET missing = 1 WHERE id = ?1", params![id]).map_err(err)?;
             Ok(false)
         }
     }
+}
+
+/// The file is in the bucket. Never said before it is: after a crash the backup
+/// goes on from here, and would take a file for copied that never arrived.
+pub fn copied(db: &Connection, id: &str, bytes: &[u8]) -> Result<(), String> {
+    let run = run(db)?.ok_or("the backup is gone")?;
+    db.execute("INSERT INTO _backup_files (id, sha256, size, last) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO NOTHING", params![id, sha(bytes), bytes.len(), run.name]).map(|_| ()).map_err(err)
 }
 
 /// The manifest is in the bucket: the backup exists.
@@ -567,7 +614,7 @@ fn tell(db: &Connection, title: &str, now: u64) -> Result<(), String> {
         params![format!("backup-{now}-"), title, crate::iso(now)]).map(|_| ()).map_err(err)
 }
 
-/// Which of the backups in the bucket stay: all of the newest day, and of each
+/// Which of the app's own backups stay: all of the newest day, and of each
 /// day before it the last one, for as many days as are kept. So pressing
 /// "Back up now" often never pushes the older days out.
 pub fn kept(all: &[Kept]) -> HashSet<String> {
@@ -628,7 +675,7 @@ pub fn route(app: &App, actor: &Actor, method: &str, rest: &[&str], query: &str)
             let found = LISTED.with(|l| l.borrow().iter().flatten().find(|k| Some(k.name.as_str()) == value("name")).cloned());
             let k = found.ok_or_else(|| refusal(404, "not_found", "This backup does not exist any more."))?;
             // the host fetches a large one in several requests
-            if value("from").is_none() {
+            if value("from").and_then(|n| n.parse::<usize>().ok()).unwrap_or(0) == 0 {
                 crate::audit_checked(db, "_workspace", app.contract["app"]["name"].as_str().unwrap_or("app"), "download a backup")?;
             }
             Ok(json!({"name": k.name, "file": app_file::file_name(&app.contract).replace(&crate::now()[..10], &k.name)}))

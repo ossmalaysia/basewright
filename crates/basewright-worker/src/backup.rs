@@ -20,6 +20,8 @@ const PIECES: usize = 200;
 /// On the answer with some pieces: where the next ones begin, and the size of the whole file.
 const NEXT: &str = "X-Backup-Next";
 const SIZE: &str = "X-Backup-Size";
+/// In the query of the requests for the pieces after the first.
+const FROM: &str = "from";
 
 type Fault = std::result::Result<(), String>;
 
@@ -138,12 +140,10 @@ impl Workspace {
             Step::Copy { id } => {
                 let files = self.env.bucket(FILES_BINDING).map_err(text)?;
                 let bytes = bytes_of(&files, &id).await?;
-                // noted before it is written: `looked` finds one that never arrived
-                if self.backup_core(|a| core::copied(&a.db, &id, bytes.as_deref()))? {
-                    if let Err(e) = bucket.put(format!("files/{id}"), bytes.unwrap_or_default()).execute().await {
-                        self.backup_core(|a| core::forget(&a.db, &[id]))?;
-                        return Err(text(e));
-                    }
+                let sound = self.backup_core(|a| core::sound(&a.db, &id, bytes.as_deref()))?;
+                if let Some(bytes) = bytes.filter(|_| sound) {
+                    bucket.put(format!("files/{id}"), bytes.clone()).execute().await.map_err(text)?;
+                    self.backup_core(|a| core::copied(&a.db, &id, &bytes))?;
                 } else {
                     console_error!("basewright: file {} is missing or damaged in the app's own storage, so the backup goes on without it", id);
                 }
@@ -169,20 +169,27 @@ impl Workspace {
         if !all.iter().any(|k| k.name == newest) {
             return Err("the bucket does not list the new backup".into());
         }
-        let stay = core::kept(&all);
-        for k in all.iter().filter(|k| !stay.contains(&k.name)) {
+        // another app's backups are not this one's to remove
+        let owner = self.backup_core(|a| core::Owner::of(&a.db))?;
+        let (own, others): (Vec<Kept>, Vec<Kept>) = all.into_iter().partition(|k| owner.made(&k.name));
+        let stay = core::kept(&own);
+        for k in own.iter().filter(|k| !stay.contains(&k.name)) {
             bucket.delete(format!("manifests/{}.json", k.name)).await.map_err(text)?;
         }
         // with them the pieces of a backup that was never finished
         let mut pieces = vec![];
         every_object(bucket, "backups/", false, |o| {
-            if o.key().split('/').nth(1).is_some_and(|name| !stay.contains(name) && name <= newest) {
+            if o.key().split('/').nth(1).is_some_and(|name| owner.made(name) && !stay.contains(name) && name <= newest) {
                 pieces.push(o.key());
             }
             Ok(())
         }).await?;
         for some in pieces.chunks(1000) {
             bucket.delete_multiple(some.to_vec()).await.map_err(text)?;
+        }
+        // an app made from another's backup has the same files, so they stay while the other's backups do
+        if !others.is_empty() {
+            return Ok(());
         }
         let Some(oldest) = stay.iter().min() else { return Ok(()) };
         let ids = self.backup_core(|a| core::unneeded(&a.db, oldest))?;
@@ -285,6 +292,11 @@ async fn pieces_of(bucket: &Bucket, name: &str) -> std::result::Result<Vec<Piece
     Ok(out)
 }
 
+/// Does the query ask for later pieces? Only `whole_download` may: such a request is not in the audit log.
+pub fn asks_for_pieces(url: &Url) -> bool {
+    url.query_pairs().any(|(k, _)| k == FROM)
+}
+
 /// Puts a download together from as many requests to the Durable Object as it
 /// takes: each may only read so many objects.
 pub async fn whole_download(env: Env, again: Request, mut first: Response) -> Result<Response> {
@@ -302,7 +314,7 @@ pub async fn whole_download(env: Env, again: Request, mut first: Response) -> Re
             let Some(at) = at else { return Ok::<_, Error>(None) };
             let again = again?;
             let mut url = again.url()?;
-            url.query_pairs_mut().append_pair("from", &at);
+            url.query_pairs_mut().append_pair(FROM, &at);
             let mut init = RequestInit::new();
             init.with_headers(again.headers().clone());
             let mut answer = crate::ask_workspace(&env, Request::new_with_init(url.as_str(), &init)?).await?;

@@ -94,3 +94,34 @@ fn history_must_be_true_or_left_out() {
     let errs = basewright_core::changes::parse_and_check(&bad).unwrap_err();
     assert!(errs.iter().any(|e| e.contains("Article.history")), "{errs:?}");
 }
+
+#[test]
+fn a_version_in_any_writing_is_compared_before_a_record_changes() {
+    let mut t = workspace(APP);
+    let root = crate::test_support::root();
+    let mut call = |method: &str, path: &str, data: Value| basewright_core::route(&mut t.s.app, &root, method, &format!("/api/v1/{path}"), &data.to_string()).map(|(_, r)| r).map_err(|e| (e.0, e.1.to_string()));
+    let id = call("POST", "records/Article", json!({"title": "Draft"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let path = format!("records/Article/{id}");
+    call("PATCH", &path, json!({"title": "Theirs"})).unwrap();
+    for stale in [json!(1), json!("1"), json!(1.0)] {
+        for method in ["PATCH", "DELETE"] {
+            assert_eq!(call(method, &path, json!({"title": "Mine", "version": stale})).unwrap_err(), (409, "conflict".into()), "{method} {stale}");
+        }
+        let op = json!({"operations": [{"method": "PATCH", "path": format!("/api/v1/{path}"), "body": {"title": "Mine", "version": stale}}]});
+        assert_eq!(call("POST", "batch", op).unwrap()["error"]["code"], "conflict", "batch {stale}");
+    }
+    for wrong in [json!("one"), json!(""), json!(1.5), json!(1e300), json!(true), json!([2])] {
+        for method in ["PATCH", "DELETE"] {
+            assert_eq!(call(method, &path, json!({"title": "Mine", "version": wrong})).unwrap_err(), (422, "invalid_version".into()), "{method} {wrong}");
+        }
+    }
+    assert_eq!(call("GET", &path, json!(null)).unwrap()["title"], "Theirs");
+    let mcp = basewright_core::mcp::handle(&mut t.s.app, &root, &json!({"id": 1, "method": "tools/call", "params": {"name": "update_record",
+        "arguments": {"entity": "Article", "id": id, "data": {"title": "Mine", "version": "1"}}}})).unwrap();
+    assert!(mcp["result"]["isError"] == true && mcp.to_string().contains("conflict"), "{mcp}");
+    let mut call = |method: &str, path: &str, data: Value| basewright_core::route(&mut t.s.app, &root, method, &format!("/api/v1/{path}"), &data.to_string()).map(|(_, r)| r).map_err(|e| (e.0, e.1.to_string()));
+    for (n, right) in [json!("2"), json!(3.0), json!(4), json!(null)].into_iter().enumerate() {
+        assert_eq!(call("PATCH", &path, json!({"title": format!("Mine {n}"), "version": right})).unwrap()["version"], n + 3);
+    }
+    call("DELETE", &path, json!({"version": "6"})).unwrap();
+}

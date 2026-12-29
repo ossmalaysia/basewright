@@ -1771,6 +1771,15 @@ fn opt(args: &[String], name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
+/// Writes a new contract. One that is there already is only replaced with `force`.
+fn write_contract(path: &std::path::Path, text: &str, force: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true);
+    if force { how.create(true).truncate(true) } else { how.create_new(true) };
+    how.open(path)?.write_all(text.as_bytes())
+}
+
 fn positional(args: &[String]) -> Option<String> {
     let mut i = 0;
     while i < args.len() {
@@ -1810,7 +1819,10 @@ fn main() {
         Some(command) if options::stop(command, rest) => 2,
         Some("init") => {
             let tpl = opt(rest, "--template", "crm");
-            let dir = positional(rest).unwrap_or_else(|| ".".to_string());
+            let force = rest.iter().any(|a| a == "--force");
+            // `positional` takes the word after an option for its value
+            let words: Vec<String> = rest.iter().filter(|a| *a != "--force").cloned().collect();
+            let dir = positional(&words).unwrap_or_else(|| ".".to_string());
             let text = template_text(&tpl);
             match text {
                 None => {
@@ -1819,10 +1831,14 @@ fn main() {
                 }
                 Some(t) => {
                     let dest = std::path::Path::new(&dir).join("contract.yaml");
-                    match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&dest, t)) {
-                        Ok(_) => {
+                    match std::fs::create_dir_all(&dir).and_then(|_| write_contract(&dest, &t, force)) {
+                        Ok(()) => {
                             println!("created {}", dest.display());
                             0
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                            eprintln!("error: {} already exists; pass --force to replace it", dest.display());
+                            1
                         }
                         Err(e) => {
                             eprintln!("error: {}", e);

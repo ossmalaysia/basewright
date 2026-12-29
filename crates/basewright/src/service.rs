@@ -170,7 +170,7 @@ mod os {
         let exec = std::iter::once(s.exe.to_string_lossy().to_string()).chain(std::iter::once("serve".to_string())).chain(s.serve_args.iter().cloned()).map(|a| q(&a)).collect::<Vec<_>>().join(" ");
         let user = run_as().map(|u| format!("User={}\n", u)).unwrap_or_default();
         let text = format!(
-            "[Unit]\nDescription=Basewright ({name})\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={exec}\nWorkingDirectory={dir}\n{user}Restart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n",
+            "[Unit]\nDescription=Basewright ({name})\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={exec}\nWorkingDirectory={dir}\n{user}Restart=on-failure\nRestartSec=3\nSuccessExitStatus=143\n\n[Install]\nWantedBy=multi-user.target\n",
             name = s.name,
             exec = exec,
             dir = s.dir.display(),
@@ -178,7 +178,10 @@ mod os {
         );
         std::fs::write(unit(&s.name), text).map_err(|e| format!("cannot write {}: {}", unit(&s.name).display(), e))?;
         run("systemctl", &["daemon-reload"])?;
-        run("systemctl", &["enable", "--now", &format!("{}.service", s.name)]).map(|_| ())
+        let service = format!("{}.service", s.name);
+        run("systemctl", &["enable", &service])?;
+        // `enable --now` leaves a service that runs already on its old settings
+        run("systemctl", &["restart", &service]).map(|_| ())
     }
     pub fn uninstall(name: &str) -> Result<(), String> {
         if !unit(name).exists() {

@@ -168,9 +168,10 @@ An API key acts as a key, not a person: rules such as owner == user.name
 cannot apply to it. For an app where each person sees their own records,
 sign the people in instead (see basewright skills print).",
         "init" => "\
-basewright init [--template crm] [dir]
+basewright init [--template crm] [--force] [dir]
 
-Writes <dir>/contract.yaml from a template. See  basewright templates.",
+Writes <dir>/contract.yaml from a template. See  basewright templates.
+A contract.yaml that is there already stays as it is; --force replaces it.",
         "templates" => "basewright templates\n\nLists the starter templates for  basewright init  and  basewright dev --template.",
         "validate" => "\
 basewright validate [contract.yaml]

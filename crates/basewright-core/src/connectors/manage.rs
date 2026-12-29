@@ -192,9 +192,27 @@ pub fn send_only(edef: &Value) -> bool {
     sending::connector_of(edef) == Some(m365::NAME) && super::source_of(edef).is_none()
 }
 
+/// Does this entity use a person's sign-in, not an app registration?
+pub fn uses_sign_in(raw: Option<&Value>) -> bool {
+    m365::auth_mode(raw.unwrap_or(&Value::Null)) == "signin"
+}
+
+/// An entity that now uses an app registration needs no one to sign in again.
+/// What an entity that only sends could not send for that reason is sent
+/// again. Answers whether the state changed.
+pub fn left_sign_in(st: &mut State, raw: Option<&Value>, send_only: bool) -> bool {
+    if !st.reconnect_needed || uses_sign_in(raw) { return false; }
+    st.reconnect_needed = false;
+    if send_only {
+        st.last_error = None;
+        st.resend_pending = true;
+    }
+    true
+}
+
 /// Why an entity that only sends cannot send now, if it cannot. `ready`: what the client says.
-pub fn send_blocked(st: &State, ready: Result<(), String>) -> Option<String> {
-    if !st.reconnect_needed { return ready.err(); }
+pub fn send_blocked(st: &State, raw: Option<&Value>, ready: Result<(), String>) -> Option<String> {
+    if !st.reconnect_needed || !uses_sign_in(raw) { return ready.err(); }
     let why = signin_reason(st.last_error.as_deref()).map(|why| format!(" ({})", why)).unwrap_or_default();
     Some(format!("Microsoft no longer accepts the saved sign-in{}. Sign in again so emails can be sent.", why))
 }
@@ -317,7 +335,7 @@ pub fn entity_status(db: Option<&Connection>, contract: &Value, ent: &str, conne
         "connected": token.is_some(),
         "signin_ready": m365::target_of(raw.as_ref().unwrap_or(&json!({}))).is_ok(),
         "group_access": token.as_ref().and_then(|t| t.get("scopes")).and_then(|x| x.as_str()).map(|x| x.contains("Group-Conversation.Read.All")).unwrap_or(false),
-        "reconnect_needed": st.reconnect_needed,
+        "reconnect_needed": st.reconnect_needed && uses_sign_in(raw.as_ref()),
         "mailboxes": mailboxes,
         "mail_folders": allowed_folders,
         "known_available": mail_source.is_some_and(|source| source.contains_key("known")),

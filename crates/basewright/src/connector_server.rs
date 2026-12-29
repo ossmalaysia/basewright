@@ -206,7 +206,7 @@ impl Manager {
         let raw = self.raw(ent).ok().flatten();
         let state = self.state(ent);
         let blocked = if send_only(&contract["entities"][ent]) && connector == m365::NAME {
-            manage::send_blocked(&state, sending::Sender::ready(self.mail(), ent, &Map::new()))
+            manage::send_blocked(&state, raw.as_ref(), sending::Sender::ready(self.mail(), ent, &Map::new()))
         } else {
             self.blocked(ent, connector, &raw)
         };
@@ -244,9 +244,10 @@ impl Manager {
         }
         let raw = Value::Object(raw);
         manage::check_senders(edef, &raw, self.mail().signed_in(ent).ok().flatten().as_ref())?;
-        self.write_settings(ent, raw)?;
         // a change of settings is tried at once (on the loop's next turn)
         let mut st = self.state(ent);
+        manage::left_sign_in(&mut st, Some(&raw), send_only(edef));
+        self.write_settings(ent, raw)?;
         st.next_run = Some(basewright_core::unix_millis());
         self.save_state(ent, &st)?;
         drop(one);
@@ -506,7 +507,11 @@ impl Manager {
             .and_then(|store| store.tick(app, self.mail(), clock().max(0) as u64).err());
         let mut checked = HashMap::new();
         for (ent, def) in app.contract["entities"].as_object().into_iter().flatten() {
-            if !send_only(def) || !self.signin_mode(ent) { continue; }
+            if !send_only(def) { continue; }
+            if !self.signin_mode(ent) {
+                if let Err(e) = self.resend_without_sign_in(app, ent, clock()) { error.get_or_insert(e); }
+                continue;
+            }
             let token = match self.mail().signed_in(ent) {
                 Ok(token) => token,
                 Err(e) => { error.get_or_insert((500, "state_unreadable", e, None)); continue; }
@@ -556,10 +561,24 @@ impl Manager {
         result
     }
 
+    /// The entity uses an app registration: what failed because of the sign-in it had before goes out now.
+    fn resend_without_sign_in(&self, app: &App, ent: &str, now: i64) -> Result<(), basewright_core::ApiErr> {
+        {
+            let _one = self.0.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let raw = self.raw(ent).map_err(|e| (e.0, e.1, e.2, None))?;
+            let mut st = self.state(ent);
+            // switched before a change of settings noted it
+            if manage::left_sign_in(&mut st, raw.as_ref(), true) {
+                self.save_state(ent, &st).map_err(|e| (e.0, e.1, e.2, None))?;
+            }
+        }
+        self.resend_pending(app, ent, now)
+    }
+
     fn resend_pending(&self, app: &App, ent: &str, now: i64) -> Result<(), basewright_core::ApiErr> {
         let _one = self.0.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = self.state(ent);
-        if !st.resend_pending || st.reconnect_needed || !self.signin_mode(ent) { return Ok(()); }
+        if !st.resend_pending || st.reconnect_needed { return Ok(()); }
         let def = &app.contract["entities"][ent];
         let Some(options) = def["send"].as_object() else { return Ok(()) };
         if sending::Sender::ready(self.mail(), ent, options).is_err() { return Ok(()); }

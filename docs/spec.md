@@ -2972,7 +2972,7 @@ Environments: `local`, `preview/*`, `staging`, `production`.
 ### 15.3 CLI
 
 ```
-basewright init [--template crm]       create contract + local env
+basewright init [--template crm] [--force] create contract + local env
 basewright dev                         run local server with hot reload
 basewright validate                    schema + compile + tests
 basewright diff [--env production]     effective contract diff + classification

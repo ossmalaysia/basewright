@@ -9,7 +9,7 @@ const OPTIONS: &[(&str, &[&str], &[&str])] = &[
     ("dev", &["--template", "--contract", "--db", "--database-url", "--port", "--tunnel", "--cloudflared"], &["--trust-proxy"]),
     ("serve", &["--contract", "--db", "--database-url", "--host", "--port", "--public-url", "--tunnel", "--cloudflared"], &["--trust-proxy", "--production", "--dev"]),
     ("service", &["--name", "--dir", "--host", "--port", "--public-url", "--tunnel", "--cloudflared"], &["--trust-proxy"]),
-    ("init", &["--template"], &[]),
+    ("init", &["--template"], &["--force"]),
     ("validate", &[], &[]),
     ("skills", &["--for"], &[]),
     ("claude-skill", &["--for"], &[]),

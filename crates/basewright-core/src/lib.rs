@@ -1169,6 +1169,24 @@ pub fn get_one(db: &Connection, ent: &str, id: &str) -> Result<Value, ApiErr> {
     .map_err(|_| (404, "not_found", format!("{} `{}` not found", ent, id), None))
 }
 
+/// Compares the `version` a client sends with the record's. AI clients also
+/// send it as text or as 1.0. What is no whole number is refused: dropped, it
+/// would let the write go over someone else's change.
+fn check_version(sent: &Value, cur: &Value) -> Result<(), ApiErr> {
+    let whole = |f: &f64| f.fract() == 0.0 && f.abs() <= 9_007_199_254_740_992.0;
+    let number = match sent {
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        v => v.as_i64().or_else(|| v.as_f64().filter(whole).map(|f| f as i64)),
+    };
+    let Some(number) = number else {
+        return Err((422, "invalid_version", "version must be a whole number: the `version` of the record as you read it".into(), Some("version".into())));
+    };
+    if Some(number) != cur["version"].as_i64() {
+        return Err((409, "conflict", "this record was changed by someone else; reload and try again".into(), None));
+    }
+    Ok(())
+}
+
 pub const META: [&str; 4] = ["id", "version", "created_at", "updated_at"];
 
 pub fn declared(edef: &Value, k: &str) -> bool {
@@ -2510,10 +2528,9 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
                 let engine_set = approvals::set_fields(edef, &cur, &input);
                 input.retain(|k, _| !engine_set.contains(k));
                 writes_blocked(&input)?;
-                if let Some(v) = input.get("version").and_then(|v| v.as_i64()) {
-                    if Some(v) != cur.get("version").and_then(|x| x.as_i64()) {
-                        return Err((409, "conflict", "this record was changed by someone else; reload and try again".to_string(), None));
-                    }
+                // `null` is no version: some forms send every field
+                if let Some(v) = input.get("version").filter(|v| !v.is_null()) {
+                    check_version(v, &cur)?;
                 }
                 Ok((200, shown(write_record(db, contract, ent, edef, actor, input, Some((id, &cur)), source)?)))
             }
@@ -2521,8 +2538,10 @@ fn handle_with_source(db: &Connection, contract: &Value, actor: &Actor, method: 
                 if !access::can(db, contract, edef, actor, "delete", &cur) {
                     return Err(denied(&format!("delete this {}", ent)));
                 }
-                if !matches!(body.trim(), "" | "null") && parse_body(body)?.get("version").is_some_and(|v| *v != cur["version"]) {
-                    return Err((409, "conflict", "this record was changed by someone else; reload and try again".into(), None));
+                if !matches!(body.trim(), "" | "null") {
+                    if let Some(v) = parse_body(body)?.get("version") {
+                        check_version(v, &cur)?;
+                    }
                 }
                 connectors::check_delete(ent, edef, actor)?;
                 check_lock(&cur)?;
