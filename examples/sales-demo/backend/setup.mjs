@@ -83,7 +83,8 @@ export async function run(command, env = process.env, request = fetch) {
 
   async function call(step, path, body, { method = body ? "POST" : "GET", query } = {}) {
     const register = path === "/oauth/register";
-    const url = new URL(register ? path : "/api/v1" + path, origin);
+    // The origin is fixed first, so a path can never pick the host.
+    const url = new URL(origin + (register ? path : "/api/v1" + path));
     if (url.origin !== origin || !(url.pathname.startsWith("/api/v1/") || url.pathname === "/oauth/register")) {
       throw new Error("Invalid request address");
     }

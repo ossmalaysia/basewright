@@ -4,6 +4,7 @@
 //! checks, change flow, MCP and sign-in behave identically on each.
 pub mod access;
 pub mod agents;
+pub mod app_file;
 pub mod approvals;
 pub mod assets;
 pub mod auth;
@@ -2501,6 +2502,10 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             "manages_employees": !setup && agents::manages_any(&app.db, actor),
         }))),
         ("GET", ["templates"]) => Ok((200, template_list())),
+        // ---- a whole app in one file (app_file.rs)
+        ("GET", ["app-export"]) => Ok((200, app_file::may_export(app, actor, full.split_once('?').is_some_and(|q| q.1 == app_file::DOWNLOAD))?)),
+        (method, ["app-import", rest @ ..]) => app_file::route(app, actor, method, rest, body),
+        ("POST", ["workspace"] | ["changes", _, "approve"]) if setup && app_file::running(&app.db) => Err(app_file::busy()),
         // ---- remote access: the status, read only on this surface (MCP, batch). Changes are
         // answered by http.rs, only for an admin's UI session on this machine (remote_access.rs).
         ("GET", ["remote-access"]) => Ok((200, remote_access::status(actor, false).map_err(|(c, code, m)| (c, code, m, None))?)),
@@ -2830,6 +2835,7 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
         ("POST", ["records", ent, id, "preview"]) if !setup => { need(actor, Scope::Use)?; Ok((201, preview::create(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "history"]) if !setup => { need(actor, Scope::Use)?; Ok((200, history::list(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
         ("GET", ["records", ent, id, "related"]) if !setup => { need(actor, Scope::Use)?; Ok((200, related::run_all(&app.db, &app.contract, actor, ent, id, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }
+        ("GET", ["records", ent, id, "moves"]) if !setup => { need(actor, Scope::Use)?; Ok((200, inbox::ruled_out(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "create_from"]) if !setup => { need(actor, Scope::Use)?; Ok((200, create_from::run_all(&app.db, &app.contract, actor, ent, id)?)) }
         ("GET", ["records", ent, id, "create_from", name]) if !setup => { need(actor, Scope::Use)?; Ok((200, create_from::run_one(&app.db, &app.contract, actor, ent, id, name)?)) }
         ("GET", ["records", ent, id, "related", section]) if !setup => { need(actor, Scope::Use)?; Ok((200, related::run_one(&app.db, &app.contract, actor, ent, id, section, full.split_once('?').map(|x| x.1).unwrap_or(""))?)) }

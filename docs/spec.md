@@ -515,6 +515,13 @@ lifecycle:
 
 The lifecycle field can only change along a transition: an update writes the new state, and the engine checks that a transition allows it. Guards are CEL. Failed guard returns a structured error with trace (§13).
 
+Two moves out of one state may share a title when their guards tell them apart, such as **Approve** to
+`Approved`, or to a second approval above a limit. The record page then shows one button: `GET
+/api/v1/records/{entity}/{id}/moves` answers `{entity, id, state, ruled_out}`, the states whose move the
+guard already refuses, and the page leaves those out. Moves with a title of their own always show, so a
+refused one can say why. A guard that depends on the move's inputs, on what the move changes or on
+details the caller can't see is not ruled out; the save checks every rule.
+
 Basewright move guards can use `user.name`, `user.roles`, `user.mailbox`, `user.mailboxes`, `user.send_from` and `user.via`. `user.via` is
 `screen` for a browser session, `mcp` for any MCP request, `api` for REST using a key or an
 OAuth token, or `system` for automations and connectors.
