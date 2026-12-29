@@ -335,7 +335,11 @@ fn ui_list_uses_components_and_keeps_typed_cells() {
     assert!(table.contains("a.tabIndex=-1"));
     assert!(table.contains("if(!td.title)td.title=td.textContent"));
     assert!(!table.contains("row.tabIndex"));
-    assert!(list.contains("cardsOnPhone:aud"));
+    assert!(list.contains("cardsOnPhone:aud,tall:true"));
+    assert!(list.contains("page.append(errors,content,paging);main.replaceChildren(page)"));
+    assert!(UI.contains(".list-content>.table-wrap[data-ui].tall{flex:0 1 auto;max-height:none}"));
+    assert!(UI.contains("min-height:var(--size-table-min)"));
+    assert!(UI.contains(".table-wrap[data-ui].tall{max-height:none;min-height:0}"));
     assert!(list.contains("list.append(ui.el('li','',ui.listItem("));
     assert!(list.contains("['number','money'].includes(f.type)"));
     let cell = UI.split_once("function cell(c,v)").unwrap().1.split_once("function fileLink(").unwrap().0;
@@ -550,8 +554,12 @@ fn ui_navigation_uses_components_and_keeps_state() {
     }
     assert!(UI.contains("items.hidden=!open"));
     assert!(UI.contains("onChange?.(open)"));
+    assert!(UI.contains("#side>.nav-group+.nav-group{margin-top:var(--space-2)}"));
     assert!(UI.contains("html.rail .nav-group-items[hidden]{display:block!important}"));
-    assert!(UI.contains(".nav-group .nav-group{margin-left:var(--space-4)}"));
+    assert!(UI.contains(".nav-group-items{margin-left:calc(var(--space-2) + var(--space-4));border-left:var(--border-w) solid var(--color-border)}"));
+    assert!(UI.contains(".nav-group-items .nav-group-items{margin-left:var(--space-4)}"));
+    assert!(UI.contains(".nav-group-items>.nav-item,.nav-group-items>.nav-group{margin-left:calc(-1*var(--border-w))}"));
+    assert!(UI.contains("html.rail .nav-group-items{margin-left:0;border-left:0}"));
     assert!(UI.contains(".nav-item[aria-current=page]{background:var(--color-selected)"));
     assert!(UI.contains("box-shadow:inset var(--bar-w) 0 0 var(--color-accent)"));
     assert!(UI.contains("top:calc(-1*var(--space-1));right:calc(-1*var(--space-1))"));

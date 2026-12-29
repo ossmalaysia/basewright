@@ -6,7 +6,7 @@ use crate::{guarantees, now, ApiErr, WriteGate};
 use crate::auth::{Actor, Scope, Via};
 use crate::db::{Db as Connection, OptionalExtension};
 use crate::params;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 const LIST_ORDER: &str = "(CASE WHEN status = 'proposed' THEN 0 ELSE 1 END), created_at DESC, id DESC";
 
@@ -52,17 +52,20 @@ pub fn set_cases(db: &Connection, cases: &[Value]) -> Result<(), ApiErr> {
 /// kept case of the same name; kept cases with other names stay.
 pub fn merge_cases(db: &Connection, from_files: &[Value]) -> Result<(), ApiErr> {
     let mut kept = current_cases(db);
-    for c in from_files {
-        let name = c.get("name");
-        match kept.iter_mut().find(|k| k.get("name") == name) {
-            Some(k) => *k = c.clone(),
-            None => kept.push(c.clone()),
-        }
-    }
+    upsert_cases(&mut kept, from_files.iter().cloned());
     if kept != current_cases(db) {
         set_cases(db, &kept)?;
     }
     Ok(())
+}
+
+fn upsert_cases(kept: &mut Vec<Value>, cases: impl IntoIterator<Item = Value>) {
+    for case in cases {
+        match kept.iter_mut().find(|kept| kept.get("name") == case.get("name")) {
+            Some(existing) => *existing = case,
+            None => kept.push(case),
+        }
+    }
 }
 
 pub fn current_version(db: &Connection) -> i64 {
@@ -679,7 +682,7 @@ fn report_with_guarantees(db: &Connection, old: &Value, new: &Value, review: gua
             push(kind, format!("{verb} view {name} on {}", v["on"].as_str().unwrap_or("")), &mut lines);
         }
         for role in nr.keys() {
-            let actor = Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
+            let actor = Actor { mailbox: None, send_from: None, external: None, via: crate::auth::Via::Screen, client: None, owner: None, name: format!("{role}-user"), roles: vec![role.clone()], scope: Scope::Use, all_data: false, key: false };
             if v["layout"] == "dashboard" {
                 let total = v["tiles"].as_array().map_or(0, Vec::len);
                 let count = crate::views::dashboard::visible(new, &actor, v)
@@ -1002,15 +1005,15 @@ pub fn change_for(mut chg: Value, all_data: bool) -> Value {
 }
 
 /// The contract a change request names, from its body: `contract` (the whole
-/// YAML), or `edits` applied to the live contract's text, each `{old, new}`
-/// with `old` found exactly once. `base_version` is the version the caller
-/// read: when given (required with `edits`) and no longer live, it is refused,
+/// YAML), `edits` applied to the live text, or the unchanged base YAML for a
+/// tests-only change. `base_version` is the version the caller read: when
+/// given and no longer live, it is refused,
 /// so a change made on an older contract never undoes a newer one.
 ///
 /// Edits keep a change small to send. Repeating a large app's full contract
 /// (about 150 KB or 45,000 tokens in one example) can take an AI agent minutes
 /// per call, even for a one-field change.
-pub fn proposed_text(db: &Connection, b: &serde_json::Map<String, Value>) -> Result<String, ApiErr> {
+pub fn proposed_text(db: &Connection, b: &Map<String, Value>) -> Result<String, ApiErr> {
     let base = proposal_base(db)?;
     edits_on(b, base.version, base.yaml.as_deref())
 }
@@ -1034,7 +1037,7 @@ fn proposal_base(db: &Connection) -> Result<ProposalBase, ApiErr> {
         .optional().map_err(crate::dberr).map(Option::unwrap_or_default)
 }
 
-fn edits_on(b: &serde_json::Map<String, Value>, live: i64, live_yaml: Option<&str>) -> Result<String, ApiErr> {
+fn edits_on(b: &Map<String, Value>, live: i64, live_yaml: Option<&str>) -> Result<String, ApiErr> {
     let base = match b.get("base_version") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_i64().ok_or((422, "invalid_base_version", "base_version: the contract version you read (a number, from get_contract)".to_string(), Some("base_version".to_string())))?),
@@ -1048,7 +1051,20 @@ fn edits_on(b: &serde_json::Map<String, Value>, live: i64, live_yaml: Option<&st
         Some(_) => return Err((422, "invalid_edits", "edits: a list of {old, new}".to_string(), Some("edits".into()))),
     };
     let whole = b.get("contract").and_then(|c| c.as_str()).filter(|c| !c.is_empty());
+    let has_case_edits = b.get("case_edits").is_some_and(|v| !v.is_null());
+    let has_contract = b.get("contract").is_some_and(|v| !v.is_null());
+    let tests_only = !has_contract && edits.is_none()
+        && (has_case_edits || b.get("cases").is_some_and(|v| !v.is_null()));
+    if (tests_only || has_case_edits) && base.is_none() {
+        return Err((422, "base_version_required", "test edits and tests-only changes need base_version: the contract version you read (get_contract gives it)".into(), Some("base_version".into())));
+    }
+    if tests_only {
+        return live_yaml.map(str::to_owned).ok_or((409, "no_contract", "there is no live contract to propose tests for".into(), None));
+    }
     let Some(edits) = edits else {
+        if !has_contract {
+            return Err((422, "no_change", "send contract, edits, cases or case_edits to describe the change".into(), None));
+        }
         return Ok(whole.unwrap_or("").to_string());
     };
     if whole.is_some() {
@@ -1078,6 +1094,69 @@ fn edits_on(b: &serde_json::Map<String, Value>, live: i64, live_yaml: Option<&st
         }
     }
     Ok(text)
+}
+
+/// The request properties shared by the REST and MCP change tools.
+pub(crate) fn request_properties() -> Value {
+    let case = json!({
+        "type": "object", "required": ["name", "when", "expect"],
+        "properties": {
+            "name": {"type": "string"}, "given": {"type": "object"},
+            "when": {"type": ["object", "array"]}, "expect": {"type": "object"}
+        }
+    });
+    json!({
+        "summary": {"type": "string", "description": "One plain-language sentence on what changes and why."},
+        "base_version": {"type": "integer", "description": "The live contract version you read. Required for edits, case_edits and tests-only changes."},
+        "contract": {"type": "string", "description": "The complete new contract as YAML. Prefer edits for a small change. Omit both for a tests-only change."},
+        "edits": {"type": "array", "description": "Text edits applied in order. Copy old exactly from get_contract so it occurs once. Empty new text removes old.",
+            "items": {"type": "object", "properties": {"old": {"type": "string"}, "new": {"type": "string"}}, "required": ["old", "new"]}},
+        "cases": {"description": "The full replacement list of kept tests, as objects or YAML text. Use either cases or case_edits.",
+            "type": ["array", "string"], "items": case.clone()},
+        "case_edits": {"type": "object", "description": "Change tests by name on base_version. Use either case_edits or cases.", "additionalProperties": false,
+            "properties": {
+                "upsert": {"type": "array", "description": "Add these cases or replace kept cases of the same name.", "items": case},
+                "remove": {"type": "array", "description": "Remove these kept case names. Every name must exist on the base version.", "items": {"type": "string"}}
+            }}
+    })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseEdits {
+    #[serde(default)]
+    upsert: Vec<Value>,
+    #[serde(default)]
+    remove: Vec<String>,
+}
+
+fn cases_on(body: &Map<String, Value>, base: &ProposalBase) -> Result<Option<Vec<Value>>, ApiErr> {
+    let cases = crate::cases_in(body)?;
+    let Some(raw) = body.get("case_edits").filter(|v| !v.is_null()) else { return Ok(cases) };
+    let invalid = |message| (422, "invalid_cases", message, Some("case_edits".into()));
+    if cases.is_some() {
+        return Err(invalid("send either cases or case_edits, not both".into()));
+    }
+    if !raw.is_object() {
+        return Err(invalid("case_edits must be an object with upsert and remove lists".into()));
+    }
+    let edits: CaseEdits = serde::Deserialize::deserialize(raw).map_err(|e| invalid(format!("case_edits: {e}")))?;
+    for (i, case) in edits.upsert.iter().enumerate() {
+        if case_name(case).trim().is_empty() {
+            return Err(invalid(format!("case_edits.upsert[{}] needs a case with a name", i)));
+        }
+    }
+    check_case_names(&edits.upsert, "case_edits")?;
+    let mut kept = read_cases(base.cases.as_deref())?;
+    for name in &edits.remove {
+        if !kept.iter().any(|case| case_name(case) == name) {
+            return Err(invalid(format!("cannot remove unknown contract test `{name}`")));
+        }
+    }
+    upsert_cases(&mut kept, edits.upsert);
+    kept.retain(|case| !edits.remove.iter().any(|name| name == case_name(case)));
+    check_case_names(&kept, "case_edits")?;
+    Ok(Some(kept))
 }
 
 /// The top-level sections of a contract's text and each entity under
@@ -1141,7 +1220,7 @@ pub fn part(yaml: &str, name: &str) -> Option<(String, [usize; 2])> {
 
 // The library validation entry points have no signed-in actor.
 fn validation_viewer(all_data: bool) -> Actor {
-    Actor { mailbox: None, send_from: None, via: Via::System, owner: None, client: None, name: String::new(),
+    Actor { mailbox: None, send_from: None, external: None, via: Via::System, owner: None, client: None, name: String::new(),
         scope: Scope::Build, roles: vec![], all_data, key: false }
 }
 
@@ -1258,7 +1337,12 @@ fn refresh_waiting_reports(db: &Connection) {
             let pos = guarantee_impact_count(impact);
             impact.splice(pos..pos, tests);
         }
-        for key in ["tests", "tests_removed", "cases_changed", "rebased", "_template_check"] {
+        if let Some(lines) = rep["changes"].as_array_mut() {
+            lines.extend(old_rep["changes"].as_array().into_iter().flatten()
+                .filter(|line| matches!(line["kind"].as_str(), Some("test_added" | "test_replaced" | "test_removed")))
+                .cloned());
+        }
+        for key in ["tests", "tests_added", "tests_replaced", "tests_removed", "cases_changed", "rebased", "_template_check"] {
             if let Some(v) = old_rep.get(key) {
                 rep[key] = v.clone();
             }
@@ -1324,10 +1408,10 @@ pub fn validate_with_tests(db: &Connection, cur: &Value, yaml: &str, cases: Opti
     validate_on_base(db, cur, yaml, cases, &proposal_base(db)?, &viewer)
 }
 
-pub(crate) fn validate_request(db: &Connection, cur: &Value, body: &serde_json::Map<String, Value>, actor: &Actor) -> Result<Value, ApiErr> {
+pub(crate) fn validate_request(db: &Connection, cur: &Value, body: &Map<String, Value>, actor: &Actor) -> Result<Value, ApiErr> {
     let base = proposal_base(db)?;
-    let cases = crate::cases_in(body)?;
     let yaml = edits_on(body, base.version, base.yaml.as_deref())?;
+    let cases = cases_on(body, &base)?;
     validate_on_base(db, cur, &yaml, cases.as_deref(), &base, actor)
 }
 
@@ -1361,19 +1445,45 @@ fn guarantee_impact_count(impact: &[Value]) -> usize {
     })).count()
 }
 
+fn check_case_names(cases: &[Value], field: &str) -> Result<(), ApiErr> {
+    let dup = crate::cases::duplicates(cases);
+    if !dup.is_empty() {
+        return Err((422, "invalid_cases", format!("two contract tests have the same name: {}", dup.join(", ")), Some(field.into())));
+    }
+    Ok(())
+}
+
 fn report_with_tests(mut rep: Value, new: &Value, cases: Option<&[Value]>, kept: &[Value]) -> Result<Value, ApiErr> {
     if let Some(given) = cases {
-        let dup = crate::cases::duplicates(given);
-        if !dup.is_empty() {
-            return Err((422, "invalid_cases", format!("two contract tests have the same name: {}", dup.join(", ")), Some("cases".into())));
+        check_case_names(given, "cases")?;
+        let mut added = vec![];
+        let mut replaced = vec![];
+        for case in given {
+            let name = case_name(case);
+            match kept.iter().find(|k| case_name(k) == name) {
+                None => added.push(name),
+                Some(old) if old != case => replaced.push(name),
+                Some(_) => {}
+            }
         }
-        // a change's tests replace the kept ones: say which would go
-        let gone: Vec<&str> = kept.iter().filter_map(|k| k.get("name").and_then(|n| n.as_str())).filter(|n| !given.iter().any(|g| g.get("name").and_then(|x| x.as_str()) == Some(*n))).collect();
+        let gone: Vec<&str> = kept.iter().filter_map(|k| k.get("name").and_then(Value::as_str)).filter(|n| !given.iter().any(|g| case_name(g) == *n)).collect();
         if !gone.is_empty() {
             if let Some(i) = rep.get_mut("impact").and_then(|i| i.as_array_mut()) {
                 i.push(json!(format!("{} kept contract tests are not in this change and would be removed: {}", gone.len(), gone.join("; "))));
             }
-            rep["tests_removed"] = json!(gone);
+        }
+        for (key, kind, verb, names) in [
+            ("tests_added", "test_added", "Add", added),
+            ("tests_replaced", "test_replaced", "Replace", replaced),
+            ("tests_removed", "test_removed", "Remove", gone),
+        ] {
+            if names.is_empty() {
+                continue;
+            }
+            if let Some(lines) = rep["changes"].as_array_mut() {
+                lines.extend(names.iter().map(|name| json!({"kind": kind, "text": format!("{verb} contract test `{name}`")})));
+            }
+            rep[key] = json!(names);
         }
     }
     let cases = cases.unwrap_or(kept);
@@ -1407,10 +1517,10 @@ pub fn propose_with_cases(db: &Connection, cur: &Value, yaml: &str, summary: &st
     Ok(change_for(get_stored(db, &id, true)?, true))
 }
 
-pub(crate) fn propose_request(db: &Connection, cur: &Value, body: &serde_json::Map<String, Value>, actor: &Actor, surface: &str, write_gate: Option<WriteGate<'_>>) -> Result<Value, ApiErr> {
+pub(crate) fn propose_request(db: &Connection, cur: &Value, body: &Map<String, Value>, actor: &Actor, surface: &str, write_gate: Option<WriteGate<'_>>) -> Result<Value, ApiErr> {
     let base = proposal_base(db)?;
     let yaml = edits_on(body, base.version, base.yaml.as_deref())?;
-    let cases = crate::cases_in(body)?;
+    let cases = cases_on(body, &base)?;
     let summary = body.get("summary").and_then(Value::as_str).unwrap_or("");
     let prepared = prepare_proposal(db, cur, &yaml, cases, base, Some(actor))?;
     let id = {
@@ -1434,10 +1544,10 @@ fn prepare_proposal(db: &Connection, cur: &Value, yaml: &str, cases: Option<Vec<
     let live = live.as_ref().unwrap_or(cur);
     let errors = proposed_template_errors(db, live, &new, viewer)?;
     let rep = report_with_tests(proposal_report(db, live, &new, errors)?, &new, cases.as_deref(), &kept)?;
-    if rep["class"] == "none" && rep.get("cases_changed").is_none() {
-        return Err((422, "no_change", "the proposed contract is identical to the live contract".to_string(), None));
+    if &new == live && rep.get("cases_changed").is_none() {
+        return Err((422, "no_change", "the proposal changes neither the contract nor its kept tests".into(), None));
     }
-    // Rebasing uses this snapshot to apply test changes by name.
+    // A later rebase uses this snapshot to apply only the test changes by name.
     let base_cases = cases.as_ref().map(|_| Value::Array(kept).to_string());
     Ok(PreparedProposal {
         base_version: base.version,

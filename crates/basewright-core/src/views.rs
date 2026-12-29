@@ -76,14 +76,14 @@ fn unknown_group(entry: &str) -> ApiErr {
 }
 
 // Older tables have no type or currency keys.
-fn new_settings(v: &Value, measures: &[Measure]) -> bool {
+fn new_settings<'a>(v: &Value, mut measures: impl Iterator<Item = &'a Measure>) -> bool {
     v.get("chart").is_some()
         || v.get("layout").is_some()
         || periods::configured(v)
         || strings(v, "group_by")
             .iter()
             .any(|g| g.contains('.') || buckets::parse(g).is_some_and(|(b, _)| b.new_setting()))
-        || measures.iter().any(|m| !m.legacy())
+        || measures.any(|m| !m.legacy())
 }
 
 fn readable_group(c: &Value, e: &Value, actor: &Actor, hidden: &BTreeSet<String>, g: &str) -> bool {
@@ -196,6 +196,9 @@ fn visible_with(
         .map(|m| m.name.clone())
         .collect();
     measures::hide_parts(parsed, &mut measures);
+    if actor.external.is_some() && measures.len() == parsed.len() {
+        return None;
+    }
     // Every summary has a limit, including the default of 100.
     if v["sort"]
         .as_str()
@@ -243,7 +246,7 @@ pub fn list(c: &Value, actor: &Actor) -> Vec<Value> {
             return Some(item);
         }
         let (parsed, chart, hidden) = prepare(c, actor, v)?;
-        let mut item = json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"], "on": v["on"], "date": v["date"], "filters": strings(v,"filters"), "group_by": strings(v,"group_by"), "measures": measures::meta(v, &parsed, &hidden)});
+        let mut item = json!({"name": name, "label": v.get("label").unwrap_or(&json!(name)), "description": v["description"], "on": v["on"], "date": v["date"], "filters": strings(v,"filters"), "group_by": strings(v,"group_by"), "measures": measures::meta(v, &parsed, &hidden, actor)});
         if chart.layout == Layout::Calendar {
             item["layout"] = json!("calendar");
             item["calendar"] = calendar_meta(c, actor, v, false);

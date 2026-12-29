@@ -146,7 +146,8 @@ pub fn check_locks(db: &Connection, contract: &Value, actor: &Actor, ent: &str, 
         let (Some(pdef), Ok(prec)) = (entity(contract, &p.entity), get_one(db, &p.entity, &p.id)) else { continue };
         if crate::check_locked(&p.entity, pdef, &prec).is_err() {
             let field = pdef["lifecycle"]["field"].as_str().unwrap_or("");
-            let msg = if access::can(db, contract, pdef, actor, "read", &prec) && access::field_visible(&access::Links::new(db, contract), pdef, actor, &prec, field) {
+            let msg = if access::can(db, contract, pdef, actor, "read", &prec) && (if actor.external.is_some() { !access::hidden(contract, pdef, actor).contains(field) }
+                else { access::field_visible(&access::Links::new(db, contract), pdef, actor, &prec, field) }) {
                 format!("this {} is {} and its {} records can no longer be changed", p.entity, prec.get(field).and_then(|s| s.as_str()).unwrap_or("final"), ent)
             } else {
                 format!("the {} this {} belongs to can no longer be changed", p.entity, ent)

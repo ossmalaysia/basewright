@@ -414,7 +414,11 @@ check("employees: a model on the open internet must use https", c == 422, str(r)
 c, r = http("PUT", AG + "/providers/main", {"mode": "api", "kind": "anthropic", "model": "claude-opus-5-5", "api_key": "sk-smoke-secret"})
 check("employees: provider saved and its key is not returned", c == 200 and r["has_key"] is True and "sk-smoke-secret" not in json.dumps(r), str(r))
 c, r = http("GET", AG); check("employees: the list never shows a key", c == 200 and "sk-smoke-secret" not in json.dumps(r) and r["available"] is True)
-c, r = http("PUT", AG + "/providers/cli", {"mode": "claude_code"}); check("employees: Claude Code provider saved", c == 200 and r["mode"] == "claude_code", str(r))
+# Use the stand-in Claude command on this server.
+c, r = http("PUT", AG + "/providers/cli", {"mode": "claude_code", "isolation": "sandbox", "native_login_approved": True})
+check("employees: Claude Code provider saved", c == 200 and r["mode"] == "claude_code", str(r))
+c, r = http("PUT", AG + "/providers/cli-unapproved", {"mode": "claude_code", "isolation": "sandbox"})
+check("employees: sandbox provider requires native login approval", c == 409 and r["error"]["code"] == "native_login_needs_approval", str(r))
 c, r = http("PUT", AG + "/employees/owner-pm", {"title": "Owner PM", "manager": "jazz", "provider": "cli"})
 check("employees: created with a manager", c == 200 and r["manager"] == "jazz", str(r))
 c, r = http("POST", "/api/v1/auth/login", {"name": "owner-pm", "password": "any password at all"}, anon=True); check("employees: its account cannot sign in", c == 401)
@@ -1616,6 +1620,56 @@ r = cli("export", "--app", "--contract", os.path.join(d3, "contract.yaml"), *dba
 check("the whole app goes into one file", r.returncode == 0 and json.loads(r.stdout)["records"] == every and os.path.getsize(app_file) > 0, r.stdout + r.stderr)
 r = cli("export", "--app", "--contract", os.path.join(d3, "contract.yaml"), *dbargs("starter", os.path.join(d3, "k.db")), "--out", app_file)
 check("an export never writes over a file", r.returncode == 1 and "cannot create" in r.stderr, r.stderr)
+srv.terminate()
+srv.wait(timeout=10)
+
+# --- external channels: exchange a credential and read only the matching record
+external_dir = tempfile.mkdtemp(prefix="basewright-external-")
+external_contract = os.path.join(external_dir, "external.yaml")
+external_db = os.path.join(external_dir, "external.db")
+with open(external_contract, "w") as contract_file:
+    contract_file.write("""app: { name: membership }
+external:
+  subject_entity: Member
+  identities:
+    email: { field: email, match: lower }
+  access_flag: external_access
+roles:
+  member_agent: { external: true }
+entities:
+  Member:
+    fields:
+      name: { type: text }
+      email: { type: email }
+      external_access: { type: bool }
+    access:
+      - { roles: [member_agent], allow: [read], where: "id == user.subject", fields: [name] }
+""")
+srv = start(["serve", "--contract", external_contract, *dbargs("external", external_db), "--port", str(PORT)])
+st, hd, _ = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "owner", "password": ADMIN_PW}), {"Content-Type": "application/json"})
+check("external: owner signs in", st == 201 and "set-cookie" in hd, st)
+owner_session = hd["set-cookie"].split(";", 1)[0]
+for name, email in [("First", "first@example.com"), ("Second", "second@example.com")]:
+    c, r = http("POST", "/api/v1/records/Member", {"name": name, "email": email, "external_access": True}, session=owner_session)
+    check(f"external: create member {name}", c == 201, r)
+    if name == "First":
+        first_id = r["id"]
+c, r = http("POST", "/api/v1/external/channels", {
+    "name": "chat", "role": "member_agent", "subject_kinds": ["email"], "tools": ["list_records"],
+}, session=owner_session)
+check("external: create channel", c == 201, r)
+c, r = http("POST", "/api/v1/external/tokens", {"subject": "email:FIRST@example.com"}, key=r["secret"])
+check("external: exchange channel secret", c == 200 and r["expires_in"] == 900, c)
+subject_token = r["token"]
+c, r = http("POST", "/mcp/external", {
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {"name": "list_records", "arguments": {"entity": "Member"}},
+}, key=subject_token)
+check("external: list records over MCP", c == 200 and r.get("result", {}).get("isError") is False, r)
+items = json.loads(r["result"]["content"][0]["text"])["items"]
+check("external: list returns only the subject and allowed fields", items == [{"id": first_id, "name": "First"}], items)
+c, _ = mcp("tools/list", key=subject_token)
+check("external: subject token is refused on internal MCP", c == 401)
 srv.terminate()
 srv.wait(timeout=10)
 

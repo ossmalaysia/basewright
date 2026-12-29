@@ -9,7 +9,7 @@ function setup() {
     childNodes: {get() { return this.children; }},
     innerHTML: {set() { assert.fail('Table content must use text or DOM nodes'); }},
   });
-  const context = vm.createContext({document, main, $, clearTimeout, setTimeout, meta: {app: {labels: {employee: 'workspace assistant', employees: 'Workspace assistants'}}}});
+  const context = vm.createContext({document, main, $, clearTimeout, setTimeout, meta: {app: {labels: {employee: 'AI staff', employees: 'AI Staff'}}}});
   vm.runInContext([
     "const catalogs={}, language='en', locale='en-US';",
     section('function uiText(', 'function languagePicker('),
@@ -33,10 +33,10 @@ const columns = [{key: 'title', title: 'Name'}];
 
 test('phone cards use plain text and omit empty or repeated detail lines', () => {
   const {ui} = setup();
-  const title = '<b>Support assistant</b>';
+  const title = '<b>Sales Executive</b>';
   const chip = ui.chip({label: 'On', tone: 'success'});
   const {el} = ui.table({columns,
-    rows: [{title, sub: title, chip, details: ['alex', '', 'Claude', '12K tokens']},
+    rows: [{title, sub: title, chip, details: ['Morgan', '', 'Claude', '12K tokens']},
       {title: 'Assistant', sub: 'helper', details: []}],
     phoneCard: r => ({title: r.title, sub: r.sub, chip: r.chip, meta: r.details.filter(Boolean).join(' · ')}),
   });
@@ -45,7 +45,7 @@ test('phone cards use plain text and omit empty or repeated detail lines', () =>
   assert.equal(first.querySelector('b'), null);
   assert.equal(first.querySelector('.table-phone-card-head').querySelector('.chip'), chip);
   assert.equal(first.querySelector('.table-phone-card-sub'), null);
-  assert.equal(first.querySelector('.table-phone-card-meta').textContent, 'alex · Claude · 12K tokens');
+  assert.equal(first.querySelector('.table-phone-card-meta').textContent, 'Morgan · Claude · 12K tokens');
   assert.equal(second.querySelector('.table-phone-card-sub').textContent, 'helper');
   assert.equal(second.querySelector('.table-phone-card-meta'), null);
 });
@@ -79,23 +79,23 @@ test('the employee grid shows the personal name, mailbox and stats, and provider
   const context = setup();
   context.meta.app.currency = 'MYR';
   const overview = {available: true, admin: true, questions: [], skills: [],
-    employees: [{name: 'ticket-helper', display_name: 'Riley', title: 'Support assistant', manager: 'Sam',
+    employees: [{name: 'ticket-helper', display_name: 'Riley', title: 'Support assistant', manager: 'Morgan',
       mailbox: 'support@example.test', provider: 'claude-code-main', enabled: true, waiting: 2, drafts_waiting: 1,
       month: {tokens: 12000, cost: 0.25}, monthly_budget: 10, tasks_this_week: 6, last_training: {score: 92}}],
-    providers: [{name: 'claude-code-main', title: 'Claude', mode: 'claude_code', model: 'Sonnet'},
+    providers: [{name: 'claude-code-main', title: 'Claude', mode: 'claude_code', model: 'Sonnet', isolation: 'sandbox', cli_sign_in: {kind: 'server_claude_code'}},
       {name: 'main-api', title: 'main-api', mode: 'api', kind: 'anthropic', has_key: false},
-      {name: 'untitled', title: '', mode: 'codex'}]};
+      {name: 'untitled', title: '', mode: 'codex', isolation: 'sandbox', cli_sign_in: {kind: 'own', path: '/data/agents/cli/untitled/codex', login: 'CODEX_HOME=/data/agents/cli/untitled/codex codex login'}}]};
   const calls = [];
   Object.assign(context, {screen: {active: () => true}, can: () => true,
     api: async (method, path) => { calls.push([method, path]); return method === 'GET' ? overview : {ok: true}; }});
   context.ui.toast = () => {};
   await context.employeesPage();
   const {main} = context;
-  assert.equal(main.querySelector('.page-header-title').textContent, 'Workspace assistants');
+  assert.equal(main.querySelector('.page-header-title').textContent, 'AI Staff');
   const employee = main.querySelector('.emp-list-card');
   assert.equal(employee.querySelector('h3').textContent, 'Riley');
   assert.equal(employee.querySelector('.emp-chat-avatar').textContent, 'R');
-  assert.match(employee.textContent, /Reports to Sam · support@example[.]test/);
+  assert.match(employee.textContent, /Reports to Morgan · support@example[.]test/);
   assert.match(employee.textContent, /3 need you/);
   assert.match(employee.textContent, /6 tasks this week · MYR\s*0[.]25 of MYR\s*10[.]00 · Training 92/);
   assert.equal(main.querySelector('table'), null);
@@ -106,13 +106,46 @@ test('the employee grid shows the personal name, mailbox and stats, and provider
   await context.employeeModelsPage();
   assert.equal(main.querySelector('.page-header-title').textContent, 'AI models');
   const [claude, api, untitled] = main.querySelectorAll('.table-phone-card');
-  assert.equal(claude.querySelector('.table-phone-card-meta').textContent, 'Claude Code · Sonnet');
+  assert.equal(claude.querySelector('.table-phone-card-meta').textContent, "Claude Code · Sonnet · Uses this server's own login (sandbox)Uses this server's Claude Code sign-in");
+  assert.match(untitled.querySelector('.table-phone-card-meta').textContent, /CODEX_HOME=\/data\/agents\/cli\/untitled\/codex codex login/);
+  const providerTable = main.querySelector('table');
+  assert.deepEqual(providerTable.querySelector('tbody').children.map(row => row.firstChild.textContent),
+    ['Claude claude-code-main', 'main-api', 'untitled']);
+  for (const row of [claude, api, untitled]) {
+    assert.ok(row.querySelectorAll('button').every(button => button.classList.contains('btn-sm') && button.classList.contains('btn-secondary')));
+  }
   assert.equal(api.querySelector('.chip').textContent, 'Missing');
   assert.equal(untitled.querySelector('.table-phone-card-title').textContent, 'untitled');
   const buttons = claude.querySelector('.table-phone-card-actions').querySelectorAll('button');
   assert.deepEqual(buttons.map(button => button.textContent), ['Check', 'Edit', 'Remove']);
   await buttons[0].click();
   assert.deepEqual(calls.at(-1), ['POST', '/agents/providers/claude-code-main/check']);
+});
+
+test('provider rows offer execution changes based on Docker availability', async () => {
+  const context = setup();
+  const providers = [
+    {name: 'sandbox', mode: 'claude_code', isolation: 'sandbox'},
+    {name: 'container', mode: 'codex', isolation: 'container', cli_sign_in: {kind: 'container', signed_in: true}},
+  ];
+  const overview = {available: true, admin: true, questions: [], employees: [], skills: [], providers,
+    commands: {docker: {available: true, image: true}}};
+  Object.assign(context, {screen: {active: () => true}, can: () => true, api: async () => overview});
+  const details = row => row.querySelector('.table-phone-card-meta').textContent;
+  const buttons = row => row.querySelectorAll('button').map(button => button.textContent);
+  await context.employeeModelsPage();
+  let [sandbox, container] = context.main.querySelectorAll('.table-phone-card');
+  assert.match(details(sandbox), /Uses this server's own login \(sandbox\)/);
+  assert.ok(buttons(sandbox).includes('Move to a container'));
+  assert.match(details(container), /Runs in its own container.*Signed in/s);
+  assert.ok(!buttons(container).includes("Use this server's login"));
+
+  overview.commands.docker = {available: false, image: false};
+  await context.employeeModelsPage();
+  [sandbox, container] = context.main.querySelectorAll('.table-phone-card');
+  assert.ok(!buttons(sandbox).includes('Move to a container'));
+  assert.match(details(container), /Docker is not running/);
+  assert.ok(buttons(container).includes("Use this server's login"));
 });
 
 test('staff tabs share the phone stats row and keep Pause and Resume in sync', async () => {
@@ -181,9 +214,9 @@ test('Work filters tasks and the setup cards show plain-text instructions, jobs 
   const context = setup();
   const task = '<img src=x> Review the open tickets';
   const base = '/agents/employees/helper';
-  const agent = {name: 'helper', manager: 'Sam', title: 'Assistant', enabled: true, instructions: '<b>No markup</b>', roles: [], skills: [],
+  const agent = {name: 'helper', manager: 'Morgan', title: 'Assistant', enabled: true, instructions: '<b>No markup</b>', roles: [], skills: [],
     jobs: [{id: 'job-1', title: 'Daily review', kind: 'schedule', every_minutes: 1440, enabled: false, task}],
-    runs: [{id: 'run-1', origin: 'task', from_chat: true, requested_by: 'Sam', status: 'done', task, cost: 0.25, result: 'Draft prepared'},
+    runs: [{id: 'run-1', origin: 'task', from_chat: true, requested_by: 'Morgan', status: 'done', task, cost: 0.25, result: 'Draft prepared'},
       {id: 'run-2', origin: 'schedule', job: 'job-1', status: 'failed', task: 'Check tickets', problem: 'The model could not be reached'}],
     memory: [{id: 'memory-1', subject: 'Training material', fact: '<b>Keep it short</b>', from_chat: true, created_at: '2026-12-12'}],
     can_hand_over_task: true};
@@ -195,7 +228,7 @@ test('Work filters tasks and the setup cards show plain-text instructions, jobs 
 
   let rows = main.querySelector('.emp-work').querySelector('tbody').children;
   assert.equal(rows[0].querySelector('strong').textContent, task);
-  assert.match(rows[0].textContent, /Draft prepared.*Done.*Sam, in chat.*yesterday.*\$0.25/);
+  assert.match(rows[0].textContent, /Draft prepared.*Done.*Morgan, in chat.*yesterday.*\$0.25/);
   assert.match(rows[1].textContent, /Daily review/);
   assert.equal(rows[1].querySelector('button').textContent, 'Retry');
   const fromChat = main.querySelector('.emp-work-filters').querySelectorAll('button').find(b => b.textContent === 'From chat');
@@ -210,6 +243,12 @@ test('Work filters tasks and the setup cards show plain-text instructions, jobs 
   assert.equal(setupPanel.querySelector('b,img'), null);
   await setupPanel.querySelectorAll('button').find(b => b.textContent === 'Forget').click();
   assert.ok(calls.some(([method, path]) => method === 'DELETE' && path === base + '/memory/memory-1'));
+
+  const schedule = setupPanel.querySelectorAll('.card').find(card => card.dataset.employeeSetup === 'schedule');
+  assert.deepEqual(schedule.querySelectorAll('button').map(b => b.textContent), ['Add', 'Edit', 'Remove']);
+  agent.runs = [];
+  await context.employeePage({active: () => true}, 'helper', 'work');
+  assert.match(main.querySelector('.emp-work').querySelector('.table-empty').textContent, /No work matches this filter/);
 });
 
 test('a failed task shows compact details and retries as a new task when permitted', async () => {

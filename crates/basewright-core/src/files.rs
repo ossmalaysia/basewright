@@ -299,7 +299,7 @@ pub(crate) fn field_reads(db: &Connection, contract: &Value, actor: &Actor, ent:
         return false;
     }
     let links = access::Links::new(db, contract);
-    let grants = access::field_rules(contract, edef, actor, "read");
+    let grants = access::field_rules(contract, edef, actor, "read").filter(|_| actor.external.is_none());
     get_one(db, ent, rid).is_ok_and(|rec| access::can_with(&links, edef, actor, "read", &rec)
         && grants.as_ref().and_then(|g| g.allowed(&links, edef, actor, &rec))
             .is_none_or(|fields| fields.contains(field)))

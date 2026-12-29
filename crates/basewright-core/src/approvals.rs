@@ -103,7 +103,7 @@ pub fn may_move(contract: &Value, actor: &Actor, t: &Value) -> bool {
     if t.get("roles").is_none() || actor.all_data {
         return true;
     }
-    let mine = access::effective(contract, &actor.roles);
+    let mine = access::actor_roles(contract, actor);
     names(t.get("roles")).iter().any(|r| mine.contains(*r))
 }
 
@@ -115,7 +115,7 @@ pub(crate) fn may_move_for(contract: &Value, edef: &Value, actor: &Actor, t: &Va
     if crate::connectors::is_connector(actor) {
         return actor.name == format!("connector:{}", connector);
     }
-    let mine = access::effective(contract, &actor.roles);
+    let mine = access::actor_roles(contract, actor);
     (actor.all_data && roles != ["connector"]) || roles.iter().any(|r| *r != "connector" && mine.contains(*r))
 }
 
@@ -508,7 +508,7 @@ mod tests {
     }
 
     fn who(name: &str, roles: &[&str]) -> Actor {
-        Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
+        Actor { mailbox: None, send_from: None, external: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.iter().map(|r| r.to_string()).collect(), all_data: false }
     }
 
     fn approve(c: &Value) -> &Value {

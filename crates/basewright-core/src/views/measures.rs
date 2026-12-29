@@ -267,14 +267,14 @@ pub(super) fn hide_parts(measures: &[Measure], hidden: &mut BTreeSet<String>) {
     }
 }
 
-pub(super) fn meta(v: &Value, measures: &[Measure], hidden: &BTreeSet<String>) -> Vec<Value> {
-    let typed = new_settings(v, measures);
+pub(super) fn meta(v: &Value, measures: &[Measure], hidden: &BTreeSet<String>, actor: &Actor) -> Vec<Value> {
+    let visible = measures.iter().filter(|m| actor.external.is_none() || !hidden.contains(&m.name));
+    let typed = new_settings(v, visible.clone());
     let condition = v["layout"]
         .as_str()
         .and_then(|_| v["where"].as_str())
         .and_then(|s| basewright_expr::parse(s).ok());
-    measures
-        .iter()
+    visible
         .map(|m| {
             let mut item = json!({"name":m.name});
             if hidden.contains(&m.name) {
