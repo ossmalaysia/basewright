@@ -112,6 +112,9 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>Encrypted backups work for databases of 8 GB and more. Restore such a backup with this version or a newer one.</li>
         <li><b>A key made with someone's API key belongs to that person too.</b> It stops when they are suspended and goes when they are removed, like the keys they make in Settings. Until now it belonged to nobody and kept working. Keys made this way earlier stay as they are: look through <b>Settings &gt; API keys</b> and revoke the ones you don't need. Keys from the command line don't change.</li>
         <li><b>An admin whose access your sign-in site ended comes back with the role the site sends.</b> They stayed an admin before, even when the site sent less. See <a href="https://github.com/ossmalaysia/basewright/blob/main/docs/sign-in-links.md#accounts-and-removal">Accounts and removal</a>.</li>
+        <li><b>Sign-ins are in the audit log.</b> It now shows when someone signed in with a password, and when a wrong password or too many tries were refused.</li>
+        <li><b>The app's page runs only its own scripts.</b> The browser refuses any other script, so text that someone saved in a record can't become one.</li>
+        <li>A webhook or a form can no longer name one of Basewright's own secret settings, such as <code>BASEWRIGHT_SECRETS_KEY</code>. A delivery that fails names the setting and never shows what it holds.</li>
       </ul>
     </section>
 

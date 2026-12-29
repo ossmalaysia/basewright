@@ -1,10 +1,18 @@
 version: 2
+# A new version waits a week before it is proposed, so a bad release has time to
+# be found and withdrawn. Security updates do not wait.
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     open-pull-requests-limit: 5
   - package-ecosystem: npm
-    directory: /examples/nextjs
+    directories:
+      - /examples/nextjs
+      - /examples/cms-site
+      - /examples/sales-demo
+      - /docker/cli
     schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
     open-pull-requests-limit: 3

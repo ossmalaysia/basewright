@@ -105,6 +105,23 @@ pub fn page(page: &str) -> String {
     page.replace("__BUILD__", &build_tag(page)).replace("/*__BASEWRIGHT_I18N__*/{}", &catalogs)
 }
 
+/// What the page as served may load and run: its own inline scripts, known by
+/// their hash, and this server's files. Text from a record or an email that
+/// ever got into the page as HTML could then still run nothing. Pictures may
+/// come from elsewhere, because emails and articles link to them; styles are
+/// inline throughout the UI. `wasm-unsafe-eval` is for the PDF viewer.
+pub fn content_policy(page: &str) -> String {
+    use sha2::{Digest, Sha256};
+    // a browser hashes the text after it has made every line end a single \n
+    let page = page.replace("\r\n", "\n");
+    let scripts: String = page.split("<script>").skip(1).filter_map(|rest| rest.split_once("</script>"))
+        .map(|(script, _)| crate::push::b64url(&Sha256::digest(script)).replace('-', "+").replace('_', "/"))
+        .map(|hash| format!(" 'sha256-{hash}='")).collect();
+    format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'{scripts}; style-src 'self' 'unsafe-inline'; \
+        img-src * data: blob:; font-src 'self' data:; media-src 'self' blob:; frame-src 'self' blob:; worker-src 'self' blob:; \
+        object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+}
+
 /// The service worker, with its cache named by the build (see `build_tag`).
 pub fn service_worker(page: &str) -> String {
     include_str!("../../../ui/sw.js").replace("__VERSION__", &build_tag(page))
@@ -142,6 +159,17 @@ mod tests {
         assert_eq!(logo_icon_size(&png(600, 200)), None, "a wide letterhead logo");
         assert_eq!(logo_icon_size(&png(64, 64)), None, "too small");
         assert_eq!(logo_icon_size(b"\xFF\xD8\xFF\xE0 jpeg"), None);
+    }
+
+    #[test]
+    fn the_page_runs_only_its_own_scripts() {
+        let served = page(include_str!("../../../ui/index.html"));
+        assert_eq!(served.matches("<script").count(), served.matches("<script>").count(), "scripts without attributes, or their hash is missing");
+        let policy = content_policy(&served);
+        assert_eq!(policy.matches("'sha256-").count(), served.matches("<script>").count());
+        assert!(!policy.split("style-src").next().unwrap().contains("unsafe-inline"));
+        // whichever line ends the file was checked out with
+        assert_eq!(content_policy("<script>a\r\nb</script>"), content_policy("<script>a\nb</script>"));
     }
 
     #[test]

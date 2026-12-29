@@ -238,6 +238,31 @@ fn sign_in_through_the_tunnel_uses_the_per_address_brake() {
 }
 
 #[test]
+fn sign_ins_are_in_the_audit_log() {
+    let mut s = server("https://crm.example.com", false, true);
+    s.trust_proxy = true;
+    let h = [("Host", "crm.example.com"), ("Cf-Connecting-Ip", "203.0.113.66")];
+    let mut try_with = |name: &str, password: &str| {
+        let body = serde_json::json!({"name": name, "password": password}).to_string();
+        send(&mut s, "POST", "/api/v1/auth/login", &body, "127.0.0.1", &h).status
+    };
+    assert_eq!(try_with("aisha", "aisha long password"), 200);
+    // a name nobody has may be a password typed in the wrong place
+    assert_eq!(try_with("my secret password", "x"), 401);
+    for _ in 0..5 {
+        assert_eq!(try_with("aisha", "wrong"), 401);
+    }
+    assert_eq!(try_with("aisha", "wrong"), 429);
+    let mut st = s.app.db.prepare("SELECT record_id, action, actor, surface, ip FROM _audit WHERE entity = '_user' AND action LIKE 'sign%' ORDER BY rowid").unwrap();
+    let rows: Vec<[String; 5]> = st.query_map([], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])).unwrap().map(|r| r.unwrap()).collect();
+    let line = |action: &str, actor: &str| ["aisha", action, actor, "ui", "203.0.113.66"].map(String::from);
+    let mut expected = vec![line("sign in", "aisha")];
+    expected.extend(vec![line("sign-in refused, wrong password", ""); 4]);
+    expected.push(line("sign-in refused, too many wrong passwords", ""));
+    assert_eq!(rows, expected);
+}
+
+#[test]
 fn audit_entries_record_the_client_address() {
     let mut s = server("https://crm.example.com", false, false);
     s.trust_proxy = true;

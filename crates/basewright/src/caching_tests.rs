@@ -18,7 +18,8 @@ fn caching_shell_validators_and_security_headers() {
             let r = t.call("", "GET", path, vec![], &[("If-None-Match", &value)]);
             assert_eq!(r.status, 304, "{path}: {value}");
             assert!(r.body.is_empty() && r.serve_file.is_none());
-            for h in ["ETag", "Cache-Control", "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "Strict-Transport-Security"] {
+            for h in ["ETag", "Cache-Control", "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "Strict-Transport-Security", "Content-Security-Policy"] {
+                if h == "Content-Security-Policy" && !page { continue; }
                 assert!(!T::header(&first, h).is_empty());
                 assert_eq!(T::header(&r, h), T::header(&first, h));
             }
