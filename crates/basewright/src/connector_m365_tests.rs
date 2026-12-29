@@ -91,6 +91,8 @@ impl Seen {
 pub(crate) struct World {
     /// Delta pages: `inbox:initial`, `sentitems:initial`, or the path and query of a link.
     pub(crate) pages: HashMap<String, Value>,
+    /// Links Microsoft no longer knows, by path: the status and code they get.
+    pub(crate) lost_links: HashMap<String, (u16, &'static str)>,
     /// Messages by id, as a GET by id returns them (body, headers, parentFolderId).
     pub(crate) messages: HashMap<String, Value>,
     /// Attachments by message id, with their contentBytes.
@@ -323,6 +325,9 @@ fn reply(w: &mut World, rq: &Seen) -> (u16, Vec<(&'static str, String)>, Value) 
     }
     let Some(rest) = path.strip_prefix(&format!("/v1.0/users/{}", MB)) else {
         // a next or delta link
+        if let Some((status, code)) = w.lost_links.get(&rq.url) {
+            return (*status, vec![], json!({"error": {"code": code}}));
+        }
         return w.pages.get(&rq.url).map(|p| (200, vec![], p.clone())).unwrap_or(not_found);
     };
     let parts: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
@@ -764,6 +769,53 @@ fn a_first_sync_reads_both_folders_page_by_page_and_a_second_writes_nothing() {
 }
 
 #[test]
+fn a_folder_whose_link_was_lost_is_read_afresh() {
+    for (status, code) in [(410, ""), (410, "SyncStateNotFound"), (400, "syncStateNotFound"), (404, "resyncRequired")] {
+        let s = stub();
+        mailbox(&s);
+        let app = app();
+        let p = s.puller();
+        basewright_core::set_time(Some(1_796_000_000_000)); // 2026-11-30T00:53:20Z
+        sync(&app, &p).unwrap();
+        // a new mail, and the inbox link is gone
+        let (old, new) = (s.message("m-1", "inbox", "Quote request"), s.message("m-9", "inbox", "New order"));
+        s.page("inbox:initial", vec![old, new], None, Some("inbox-e1"));
+        s.page("inbox-e1", vec![], None, Some("inbox-e2"));
+        let lost = s.link("inbox-d1").1;
+        s.w().lost_links.insert(lost.clone(), (status, code));
+        let asked = s.seen().len();
+        let r = sync(&app, &p).unwrap();
+        assert_eq!((r.created, r.failed.len()), (1, 0), "{status} {code}: {r:?}");
+        let pos = connectors::position(&app.db, "Mail").unwrap();
+        assert_eq!((pos["inbox"].as_str(), pos[&format!("{MAILBOX}.error")].as_str()), (s.link("inbox-e1").0.as_str(), ""));
+        // from a week before the last complete read, not from the start date
+        let again: Vec<_> = s.seen()[asked..].iter().filter(|r| r.url.contains("/inbox/messages/delta")).map(|r| r.url.clone()).collect();
+        assert!(again.len() == 1 && again[0].contains("receivedDateTime%20ge%202026-11-23T"), "{again:?}");
+        assert_eq!(s.seen()[asked..].iter().filter(|r| r.url == lost).count(), 1);
+        basewright_core::set_time(None);
+    }
+}
+
+#[test]
+fn a_fresh_read_that_fails_too_is_noted_and_tried_on_the_next_run() {
+    let s = stub();
+    mailbox(&s);
+    let app = app();
+    let p = s.puller();
+    sync(&app, &p).unwrap();
+    s.w().lost_links.insert(s.link("inbox-d1").1, (410, ""));
+    s.w().pages.remove("inbox:initial");
+    sync(&app, &p).unwrap();
+    let error = |app: &basewright_core::App| connectors::position(&app.db, "Mail").unwrap()[&format!("{MAILBOX}.error")].clone();
+    assert!(error(&app).contains("404"), "Sent Items was read after it and must not hide it: {}", error(&app));
+    let m9 = s.message("m-9", "inbox", "New order");
+    s.page("inbox:initial", vec![m9], None, Some("inbox-e1"));
+    s.page("sent-d2", vec![], None, Some("sent-d3"));
+    assert_eq!(sync(&app, &p).unwrap().created, 1);
+    assert_eq!(error(&app), "");
+}
+
+#[test]
 fn a_changed_message_updates_only_from_fields_and_a_removed_one_is_kept() {
     let s = stub();
     mailbox(&s);
@@ -936,7 +988,7 @@ fn a_group_post_in_two_mailboxes_is_filed_once() {
     assert_eq!(rec["inboxes"], "general@example.test, billing@example.test");
     assert_eq!(rec["thread"], "general");
     assert_eq!(rec["files"][0]["name"], "order.txt");
-    let changes = p.fetch("Mail", &Default::default(), &[primary.into()], &|id| connectors::is_filed(&app.db, "Mail", id)).unwrap();
+    let changes = p.fetch("Mail", &Default::default(), &[primary.into()], &|id: &str| connectors::is_filed(&app.db, "Mail", id)).unwrap();
     let connectors::Change::Upsert { facts, .. } = &changes[0] else { panic!("expected an upsert") };
     assert_eq!(facts["mailboxes"], "general@example.test");
     assert!(!facts.contains_key("attachment_names"));
@@ -1026,7 +1078,7 @@ fn attachments_are_kept_named_or_retried() {
     s.page("sent-d1", vec![], None, Some("sent-d2"));
     let r = sync(&app, &p).unwrap();
     assert_eq!((r.created, r.failed.len()), (0, 1), "{:?}", r);
-    assert!(r.failed[0].1.contains("500"), "{:?}", r.failed);
+    assert!(r.failed[0].1.contains("500"), "{:?}", r.failed.len());
     let it = connectors::item(&app.db, "Mail", "m-2").unwrap().unwrap();
     assert!(it.record_id.is_none() && it.error.is_some());
     // the next pull asks for it again, by id, before the next batch
@@ -1122,6 +1174,81 @@ fn throttling_is_waited_out_and_a_401_gets_a_new_token_once() {
     assert!(e.2.contains("401"), "{}", e.2);
     assert_eq!(s.w().tokens_issued, issued + 1, "one new token, once");
     assert_eq!(connectors::position(&app.db, "Mail").unwrap(), before);
+}
+
+fn read_again(app: &App, id: &str) {
+    app.db.execute("UPDATE _connector_items SET reread = 1 WHERE provider_id = ?1", params![id]).unwrap();
+}
+
+#[test]
+fn a_sent_mail_filed_in_a_folder_stays_sent() {
+    let s = stub();
+    mailbox(&s);
+    let app = app();
+    let p = s.puller();
+    sync(&app, &p).unwrap();
+    let sent = mail(&app, "m-3");
+    assert_eq!(sent["direction"], "OUT");
+    // the sent m-3 and the received m-1 are both filed in the customer's folder
+    s.message("m-3", "customer-acme", "Our quotation");
+    s.message("m-1", "customer-acme", "Quote request");
+    s.page("sent-d1", vec![removed_entry("m-3")], None, Some("sent-d2"));
+    s.page("inbox-d1", vec![removed_entry("m-1")], None, Some("inbox-d2"));
+    let r = sync(&app, &p).unwrap();
+    assert_eq!((r.created, r.updated, r.removed, r.failed.len()), (0, 0, 0, 0), "{:?}", r);
+    assert_eq!((&mail(&app, "m-3")["direction"], &mail(&app, "m-3")["at"]), (&sent["direction"], &sent["at"]));
+    assert_eq!(mail(&app, "m-1")["direction"], "IN");
+    // "Read all again" finds them there and keeps both, although m-3's sender is not this mailbox's own address
+    s.page("sent-d2", vec![], None, Some("sent-d3"));
+    s.page("inbox-d2", vec![], None, Some("inbox-d3"));
+    read_again(&app, "m-3");
+    read_again(&app, "m-1");
+    let r = sync(&app, &p).unwrap();
+    assert_eq!((r.updated, r.failed.len()), (0, 0), "{:?}", r);
+    // and so for mail filed before its envelope was kept
+    app.db.execute("UPDATE _connector_items SET mail_context = NULL", params![]).unwrap();
+    read_again(&app, "m-3");
+    assert_eq!(sync(&app, &p).unwrap().updated, 0);
+    assert_eq!(mail(&app, "m-3")["direction"], "OUT");
+}
+
+#[test]
+fn a_sent_mail_already_turned_into_a_received_one_is_put_right_once() {
+    for envelope in [true, false] {
+        let s = stub();
+        let app = app();
+        let p = s.puller();
+        // as the old release left them: our own mail kept as IN
+        for id in ["m-1", "m-3", "note"] { s.message(id, "inbox", id); }
+        for id in ["m-3", "note"] {
+            s.w().messages.get_mut(id).unwrap()["from"] = json!({"emailAddress": {"address": MAILBOX}});
+        }
+        s.page("inbox:initial", ["m-1", "m-3", "note"].map(|id| json!({"id": id})).to_vec(), None, Some("inbox-d1"));
+        s.page("sentitems:initial", vec![], None, Some("sent-d1"));
+        s.page("inbox-d1", vec![], None, Some("inbox-d1"));
+        s.page("sent-d1", vec![], None, Some("sent-d1"));
+        sync(&app, &p).unwrap();
+        assert_eq!(mail(&app, "m-3")["direction"], "IN");
+        {
+            let mut w = s.w();
+            for id in ["m-1", "m-3", "note"] { w.messages.get_mut(id).unwrap()["parentFolderId"] = json!("fold-customer-acme"); }
+            // the delivered copy of a mail to oneself is a received one
+            w.messages.get_mut("note").unwrap()["internetMessageHeaders"].as_array_mut().unwrap().push(json!({"name": "Received", "value": "from mail.example.test"}));
+        }
+        app.db.execute("DELETE FROM _connector_state WHERE key = '~sent'", params![]).unwrap();
+        if !envelope { app.db.execute("UPDATE _connector_items SET mail_context = NULL", params![]).unwrap(); }
+        let r = sync(&app, &p).unwrap();
+        assert_eq!((r.updated, r.failed.len()), (1, 0), "{:?}", r);
+        assert_eq!(mail(&app, "m-3")["direction"], "OUT");
+        assert_eq!(mail(&app, "m-3")["at"], "2026-11-30T00:59:00Z");
+        assert_eq!(mail(&app, "note")["direction"], "IN");
+        assert_eq!(mail(&app, "m-1")["direction"], "IN");
+        // once only
+        let asked = s.seen().len();
+        assert_eq!(sync(&app, &p).unwrap().updated, 0);
+        assert!(s.seen()[asked..].iter().all(|q| !q.url.contains("/messages/m-3")));
+        assert!(!connectors::position(&app.db, "Mail").unwrap().contains_key("~sent"));
+    }
 }
 
 #[test]

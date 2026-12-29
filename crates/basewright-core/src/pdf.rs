@@ -248,8 +248,9 @@ struct Picture {
 enum PicKind {
     /// Raw samples (compressed), 1 or 3 components, and an alpha channel.
     Raw { data: Vec<u8>, gray: bool, alpha: Option<Vec<u8>> },
-    /// JPEG bytes as they are, with their number of components.
-    Jpeg { data: Vec<u8>, comps: u8 },
+    /// JPEG bytes as they are, with their number of components and how to turn
+    /// them (EXIF orientation; `w` and `h` are those of the turned picture).
+    Jpeg { data: Vec<u8>, comps: u8, turn: u8 },
 }
 
 fn deflate(b: &[u8]) -> Vec<u8> {
@@ -475,9 +476,11 @@ fn too_many_pixels(w: u32, h: u32) -> String {
     format!("{}x{} pixels is not a size Basewright draws in a PDF (at most {} million pixels; scale it down)", w, h, MAX_PIXELS / 1_000_000)
 }
 
-/// A JPEG's size and components, from its frame header.
-fn jpeg_info(b: &[u8]) -> Option<(u32, u32, u8)> {
+/// A JPEG's size and components, from its frame header, and how to turn it
+/// (EXIF orientation, 1 to 8): a phone saves a portrait photo lying on its side.
+fn jpeg_info(b: &[u8]) -> Option<(u32, u32, u8, u8)> {
     let mut i = 2;
+    let mut turn = None;
     while i + 9 < b.len() {
         if b[i] != 0xFF {
             i += 1;
@@ -492,19 +495,50 @@ fn jpeg_info(b: &[u8]) -> Option<(u32, u32, u8)> {
         if (0xC0..=0xCF).contains(&m) && m != 0xC4 && m != 0xC8 && m != 0xCC {
             let h = u16::from_be_bytes([b[i + 5], b[i + 6]]) as u32;
             let w = u16::from_be_bytes([b[i + 7], b[i + 8]]) as u32;
-            return (w > 0 && h > 0).then_some((w, h, b[i + 9]));
+            return (w > 0 && h > 0).then_some((w, h, b[i + 9], turn.unwrap_or(1)));
+        }
+        if m == 0xE1 && turn.is_none() {
+            turn = b.get(i + 4..i + 2 + len).and_then(|app| app.strip_prefix(b"Exif\0\0"))
+                .and_then(image::metadata::Orientation::from_exif_chunk).map(image::metadata::Orientation::to_exif);
         }
         i += 2 + len;
     }
     None
 }
 
+impl Picture {
+    fn turn(&self) -> u8 {
+        match self.kind {
+            PicKind::Jpeg { turn, .. } => turn,
+            PicKind::Raw { .. } => 1,
+        }
+    }
+}
+
+/// The matrix that draws a picture in the box at `x`, `y` (its lower left
+/// corner), turned or mirrored as its EXIF orientation says.
+fn place(turn: u8, x: f32, y: f32, w: f32, h: f32) -> [f32; 6] {
+    match turn {
+        2 => [-w, 0.0, 0.0, h, x + w, y],
+        3 => [-w, 0.0, 0.0, -h, x + w, y + h],
+        4 => [w, 0.0, 0.0, -h, x, y + h],
+        5 => [0.0, -h, -w, 0.0, x + w, y + h],
+        6 => [0.0, -h, w, 0.0, x, y + h],
+        7 => [0.0, h, w, 0.0, x, y],
+        8 => [0.0, h, -w, 0.0, x + w, y],
+        _ => [w, 0.0, 0.0, h, x, y],
+    }
+}
+
 fn decode(img: &Img) -> Result<Picture, String> {
     match img.mime.as_str() {
         "image/png" => decode_png(&img.bytes),
         "image/jpeg" => match jpeg_info(&img.bytes) {
-            Some((w, h, _)) if w as u64 * h as u64 > MAX_PIXELS => Err(too_many_pixels(w, h)),
-            Some((w, h, comps)) if [1, 3, 4].contains(&comps) => Ok(Picture { w, h, kind: PicKind::Jpeg { data: img.bytes.to_vec(), comps } }),
+            Some((w, h, ..)) if w as u64 * h as u64 > MAX_PIXELS => Err(too_many_pixels(w, h)),
+            Some((w, h, comps, turn)) if [1, 3, 4].contains(&comps) => {
+                let (w, h) = if turn >= 5 { (h, w) } else { (w, h) };
+                Ok(Picture { w, h, kind: PicKind::Jpeg { data: img.bytes.to_vec(), comps, turn } })
+            }
             _ => Err("not a JPEG Basewright can read".into()),
         },
         "image/webp" => Err("WebP images cannot go in a PDF; upload it as PNG or JPEG".into()),
@@ -2123,7 +2157,7 @@ fn write(fonts: &Fonts, pages: &[Vec<Op>], heights: &[f32], pics: &[Picture], pw
                 Op::Image { idx, x, y, w, h } => {
                     used_pics.insert(*idx);
                     c.save_state();
-                    c.transform([*w, 0.0, 0.0, *h, *x, ph - y - h]);
+                    c.transform(place(pics[*idx].turn(), *x, ph - y - h, *w, *h));
                     c.x_object(Name(format!("Im{}", idx).as_bytes()));
                     c.restore_state();
                 }
@@ -2272,10 +2306,12 @@ fn write(fonts: &Fonts, pages: &[Vec<Op>], heights: &[f32], pics: &[Picture], pw
         let id = refs.next();
         pic_refs.insert(i, id);
         match &p.kind {
-            PicKind::Jpeg { data, comps } => {
+            PicKind::Jpeg { data, comps, turn } => {
+                // the size as saved, before turning
+                let (w, h) = if *turn >= 5 { (p.h, p.w) } else { (p.w, p.h) };
                 let mut im = pdf.image_xobject(id, data);
                 im.filter(Filter::DctDecode);
-                im.width(p.w as i32).height(p.h as i32).bits_per_component(8);
+                im.width(w as i32).height(h as i32).bits_per_component(8);
                 match comps {
                     1 => im.color_space().device_gray(),
                     4 => {
@@ -2827,6 +2863,35 @@ mod tests {
     fn jpeg_frame_header() {
         let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 30, 3, 0, 0, 0, 0];
         b.extend([0; 8]);
-        assert_eq!(jpeg_info(&b), Some((30, 20, 3)));
+        assert_eq!(jpeg_info(&b), Some((30, 20, 3, 1)));
+        // a phone's note on how to turn it, big and little endian
+        let exif = |tiff: &[u8]| {
+            let mut app = vec![0xFF, 0xD8, 0xFF, 0xE1, 0, 8 + tiff.len() as u8];
+            app.extend(b"Exif\0\0");
+            app.extend(tiff);
+            app.extend(&b[2..]);
+            app
+        };
+        let big = exif(b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0");
+        assert_eq!(jpeg_info(&big), Some((30, 20, 3, 6)));
+        let little = exif(b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x08\0\0\0\0\0\0\0");
+        assert_eq!(jpeg_info(&little), Some((30, 20, 3, 8)));
+        assert_eq!(jpeg_info(&exif(b"MM\0\x2a\xff\xff\xff\xff")), Some((30, 20, 3, 1)), "a broken note is ignored");
+        let p = decode(&Img { name: String::new(), placeholder: None, bytes: big.into(), mime: "image/jpeg".into() }).unwrap();
+        assert_eq!((p.w, p.h, p.turn()), (20, 30, 6));
+    }
+
+    #[test]
+    fn a_turned_picture_fills_the_same_box() {
+        // where the saved picture's top left and top right corners must land,
+        // for each orientation (EXIF: which side row 0 and column 0 are)
+        let (l, r, t, b) = (10.0, 14.0, 27.0, 20.0);
+        let corners = [((l, t), (r, t)), ((r, t), (l, t)), ((r, b), (l, b)), ((l, b), (r, b)),
+            ((l, t), (l, b)), ((r, t), (r, b)), ((r, b), (r, t)), ((l, b), (l, t))];
+        for (turn, (left, right)) in (1..=8).zip(corners) {
+            let m = place(turn, l, b, r - l, t - b);
+            let at = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+            assert_eq!((at(0.0, 1.0), at(1.0, 1.0)), (left, right), "orientation {turn}");
+        }
     }
 }

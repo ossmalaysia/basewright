@@ -1,5 +1,10 @@
-// Keelson: vendored tiny_http 0.12.0 with a thread-pool fix (src/util/task_pool.rs).
-// Upstream code is otherwise unchanged; its two unused items only cause warnings.
+// Basewright: vendored tiny_http 0.12.0 with these changes; upstream code is otherwise unchanged,
+// and its unused items only cause warnings.
+// - src/util/task_pool.rs: connections that arrive together all get a thread at once.
+// - src/limits.rs, client.rs, request.rs: time and size limits for each client. The connection's
+//   own thread reads the body and writes the answer; requests on one connection run one by one.
+// - lib.rs: a failed accept no longer ends the server.
+// - `http_with_handoff` for live streams; `upgrade()` (websockets) is gone.
 #![allow(unused_imports, dead_code)]
 //! # Simple usage
 //!
@@ -104,24 +109,26 @@ use std::io::Result as IoResult;
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use client::ClientConnection;
 use connection::Connection;
+use limits::Pool;
 use util::MessagesQueue;
 
 pub use common::{HTTPVersion, Header, HeaderField, Method, StatusCode};
 pub use connection::{ConfigListenAddr, ListenAddr, Listener};
-pub use request::{ReadWrite, Request};
+pub use limits::Limits;
+pub use request::Request;
 pub use response::{date_header, Response, ResponseBox};
 pub use test::TestRequest;
 
 mod client;
 mod common;
 mod connection;
+mod limits;
 mod request;
 mod response;
 mod ssl;
@@ -210,8 +217,9 @@ impl Server {
     pub fn http_with_handoff<A: ToSocketAddrs>(
         addr: A,
         path: &'static str,
+        limits: Limits,
     ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
-        Self::from_listener_inner(ConfigListenAddr::from_socket_addrs(addr)?.bind()?, None, Some(path))
+        Self::from_listener_inner(ConfigListenAddr::from_socket_addrs(addr)?.bind()?, None, Some(path), limits)
     }
 
     /// Shortcut for an HTTPS server on a specific address.
@@ -256,13 +264,14 @@ impl Server {
         listener: L,
         ssl_config: Option<SslConfig>,
     ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
-        Self::from_listener_inner(listener.into(), ssl_config, None)
+        Self::from_listener_inner(listener.into(), ssl_config, None, Limits::default())
     }
 
     fn from_listener_inner(
         listener: Listener,
         ssl_config: Option<SslConfig>,
         handoff: Option<&'static str>,
+        limits: Limits,
     ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
         // building the "close" variable
         let close_trigger = Arc::new(AtomicBool::new(false));
@@ -310,60 +319,50 @@ impl Server {
             let tasks_pool = util::TaskPool::new();
 
             log::debug!("Running accept thread");
+            let connections = Pool::new(limits.connections.max(1));
+            let bodies = Pool::new(limits.bodies);
+            let mut reported: Option<Instant> = None;
             while !inside_close_trigger.load(Relaxed) {
-                let new_client = match server.accept() {
-                    Ok((sock, _)) => {
-                        use util::RefinedTcpStream;
-                        let (read_closable, write_closable) = match ssl {
-                            None => RefinedTcpStream::new(sock),
-                            #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
-                            Some(ref ssl) => {
-                                // trying to apply SSL over the connection
-                                // if an error occurs, we just close the socket and resume listening
-                                let sock = match ssl.accept(sock) {
-                                    Ok(s) => s,
-                                    Err(_) => continue,
-                                };
-
-                                RefinedTcpStream::new(sock)
-                            }
-                            #[cfg(not(any(feature = "ssl-openssl", feature = "ssl-rustls")))]
-                            Some(ref _ssl) => unreachable!(),
-                        };
-
-                        Ok(ClientConnection::new(write_closable, read_closable, handoff))
-                    }
-                    Err(e) => Err(e),
-                };
-
-                match new_client {
-                    Ok(client) => {
-                        let messages = inside_messages.clone();
-                        let mut client = Some(client);
-                        tasks_pool.spawn(Box::new(move || {
-                            if let Some(client) = client.take() {
-                                // Synchronization is needed for HTTPS requests to avoid a deadlock
-                                if client.secure() {
-                                    let (sender, receiver) = mpsc::channel();
-                                    for rq in client {
-                                        messages.push(rq.with_notify_sender(sender.clone()).into());
-                                        receiver.recv().unwrap();
-                                    }
-                                } else {
-                                    for rq in client {
-                                        messages.push(rq.into());
-                                    }
-                                }
-                            }
-                        }));
-                    }
-
-                    Err(e) => {
-                        log::error!("Error accepting new client: {}", e);
-                        inside_messages.push(e.into());
-                        break;
-                    }
+                // new clients wait in the system's queue until there is a place
+                let mut slot = connections.share();
+                if !slot.grow(1, limits::TICK) {
+                    continue;
                 }
+                let accepted = server.accept().and_then(|(sock, _)| {
+                    sock.set_timeouts(limits::TICK, limits.stall)?;
+                    Ok(sock)
+                });
+                let sock = match accepted {
+                    Ok(sock) => sock,
+                    Err(e) => {
+                        // Out of open files, or a client that left at once. Neither
+                        // may end the server: wait a moment and go on.
+                        if reported.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
+                            eprintln!("warning: could not accept a connection: {}", e);
+                            reported = Some(Instant::now());
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                };
+                use util::RefinedTcpStream;
+                let (read_closable, write_closable) = match ssl {
+                    None => RefinedTcpStream::new(sock, Some(slot)),
+                    #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
+                    Some(ref ssl) => match ssl.accept(sock) {
+                        Ok(s) => RefinedTcpStream::new(s, Some(slot)),
+                        Err(_) => continue,
+                    },
+                    #[cfg(not(any(feature = "ssl-openssl", feature = "ssl-rustls")))]
+                    Some(ref _ssl) => unreachable!(),
+                };
+                let mut client = Some(ClientConnection::new(write_closable, read_closable, handoff, limits.clone(), connections.clone(), bodies.clone()));
+                let messages = inside_messages.clone();
+                tasks_pool.spawn(Box::new(move || {
+                    if let Some(client) = client.take() {
+                        client.serve(|rq| messages.push(rq.into()));
+                    }
+                }));
             }
             log::debug!("Terminating accept thread");
         });

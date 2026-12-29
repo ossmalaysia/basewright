@@ -410,6 +410,15 @@ impl GErr {
             _ => false,
         }
     }
+    /// Microsoft no longer knows the saved place in a folder (a delta link has
+    /// no promised lifetime): the folder must be read afresh.
+    pub fn place_lost(&self) -> bool {
+        match self {
+            GErr::Status(410, _) => true,
+            GErr::Status(400..=409, code) => ["syncstatenotfound", "resyncrequired"].contains(&code.to_lowercase().as_str()),
+            _ => false,
+        }
+    }
     /// Does it stop the whole pull (rather than only the item it was about)?
     pub fn stops_pull(&self) -> bool {
         // a 403 on one message or attachment is that message's; lost permission shows on the page request
@@ -661,6 +670,14 @@ pub fn cut(text: &str, max: usize) -> String {
         end -= 1;
     }
     text[..end].to_string()
+}
+
+/// Is this the mailbox's own copy of a mail it sent, wherever it lies now? It
+/// is from this address and was never delivered: a mail to oneself has a
+/// second copy that was, and that one names the servers it came through.
+pub fn sent_copy(m: &Value, address: &str) -> bool {
+    let delivered = m["internetMessageHeaders"].as_array().into_iter().flatten().any(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("Received")));
+    !delivered && email(m.pointer("/from/emailAddress/address")).is_some_and(|from| from.eq_ignore_ascii_case(address))
 }
 
 /// The facts of a message (without its attachments), as found in `folder`.

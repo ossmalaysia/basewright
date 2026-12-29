@@ -1371,11 +1371,10 @@ fn rollups_at(loader: &lookups::Loader, ent: &str, edef: &Value, id: Option<&str
         let out = match op {
             "latest" | "earliest" => pick.map(|p| p.2).unwrap_or(Value::Null),
             "count" => json!(count),
-            // `Sum` for f64 starts at -0.0, so a total of nothing would show as "-0"
-            "sum" => json!(values.iter().fold(0.0, |a, b| a + b)),
+            "sum" => json!(stored_rollups::sum(&values)),
             "min" => values.iter().cloned().reduce(f64::min).map(|v| json!(v)).unwrap_or(Value::Null),
             "max" => values.iter().cloned().reduce(f64::max).map(|v| json!(v)).unwrap_or(Value::Null),
-            "avg" if !values.is_empty() => json!(values.iter().sum::<f64>() / values.len() as f64),
+            "avg" if !values.is_empty() => json!(stored_rollups::sum(&values) / values.len() as f64),
             _ => Value::Null,
         };
         if let Some(o) = rec.as_object_mut() {
@@ -2934,7 +2933,8 @@ fn route_with_write_gate(app: &mut App, actor: &Actor, method: &str, path: &str,
             let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
             let scope = Scope::parse(b.get("scope").and_then(|v| v.as_str()).unwrap_or("use")).ok_or((422, "invalid_scope", "scope must be use, build or owner".to_string(), Some("scope".to_string())))?;
             let roles = roles_from(&app.contract, &b)?;
-            let key = auth::create_for(&app.db, name, scope, &roles, actor.owner.as_deref().filter(|_| !actor.key)).map_err(|e| (422, "invalid_key", e, Some("name".to_string())))?;
+            // A key made with a person's key is that person's too.
+            let key = auth::create_for(&app.db, name, scope, &roles, actor.owner.as_deref()).map_err(|e| (422, "invalid_key", e, Some("name".to_string())))?;
             audit(&app.db, "_key", name, &format!("create with scope {}", scope.as_str()));
             Ok((201, json!({"name": name, "scope": scope.as_str(), "key": key})))
         }

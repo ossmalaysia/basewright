@@ -83,7 +83,7 @@ copy that matches an existing record still adds its mailbox to that record.
 | `to` | text | Recipient addresses, comma separated |
 | `cc` | text | Cc addresses, comma separated |
 | `at` | datetime | When it was received (Inbox) or sent (Sent Items). Always set |
-| `direction` | enum `IN`, `OUT` | By folder: Inbox is `IN`, Sent Items is `OUT`. Always set |
+| `direction` | enum `IN`, `OUT` | By folder: Inbox is `IN`, Sent Items is `OUT`. A mail filed in another folder keeps what it was. Always set |
 | `thread` | text | The conversation id |
 | `internet_message_id` | text | The standard `Message-ID` header |
 | `keelson_send` | text | The send attempt tag of a tagged copy in Sent Items |
@@ -292,7 +292,9 @@ notifications on (linking to `#/Connectors`), when:
   A sync already stopped this way when the server starts is told by the loop, once;
 - any other error has made the sync fail for 15 minutes (once), with the last error and when it
   last read;
-- it works again after either (once), with how many new items came in;
+- one mailbox could not be read for 15 minutes while the others are (once per mailbox), and when
+  it is read again (once);
+- it works again after either of the first two (once), with how many new items came in;
 - items fail for the first time (once, until none fail).
 
 Sending tells the admins too, once per stretch (see "Sending email" below).

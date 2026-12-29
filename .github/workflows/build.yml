@@ -47,6 +47,8 @@ jobs:
           node scripts/release-notes.mjs --check
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then node scripts/release-notes.mjs --github "$GITHUB_REF_NAME"; fi
       - run: cargo test --workspace --locked
+      - name: Our copy of tiny_http (slow and silent clients)
+        run: CARGO_TARGET_DIR=target/tiny_http cargo test --manifest-path vendor/tiny_http/Cargo.toml --lib
       - run: cargo build --locked -p basewright
       - name: End-to-end smoke test (REST, MCP, OAuth, accounts, changes, dev/propose)
         run: python3 scripts/smoke.py target/debug/basewright
@@ -219,6 +221,9 @@ jobs:
             kill %%
             wait %% 2>/dev/null || true
           done
+      - name: Digital employees, in the same runtime, against a stand-in for the model
+        working-directory: crates/basewright-worker
+        run: python3 ../../scripts/worker-staff-smoke.py "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler"
       - name: Pushing records to a calendar, in the same runtime, against a stand-in for Microsoft
         working-directory: crates/basewright-worker
         env:

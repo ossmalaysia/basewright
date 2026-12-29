@@ -287,7 +287,7 @@ fn enter(db: &Connection, v: &Value, first: bool, cookies: [Option<&str>; 2]) ->
         if state.existing.is_none() {
             create_account(db, name, &sub, v, first, owner)?;
         } else {
-            prepare_account(db, name, &sub, owner, &state)?;
+            prepare_account(db, name, &sub, v, owner, &state)?;
         }
         open_account(db, name, &sub, v, owner, cookies)
     })?
@@ -374,7 +374,14 @@ fn create_account(db: &Connection, name: &str, sub: &str, v: &Value, first: bool
     Ok(())
 }
 
-fn prepare_account(db: &Connection, name: &str, sub: &str, owner: bool, state: &EntryState) -> Result<(), Refusal> {
+fn prepare_account(
+    db: &Connection,
+    name: &str,
+    sub: &str,
+    v: &Value,
+    owner: bool,
+    state: &EntryState,
+) -> Result<(), Refusal> {
     if db.is_postgres() {
         account_for_update(db, name).map_err(Refusal::Failed)?;
     }
@@ -393,6 +400,15 @@ fn prepare_account(db: &Connection, name: &str, sub: &str, owner: bool, state: &
             != 0
     {
         audit(db, name, "promote to owner by link")?;
+    }
+    // The trusted site ended this person's access. Admin access comes back
+    // only when it sends owner again, even if that leaves the app without an
+    // admin for now: an owner link always restores one.
+    if state.closed != 0 && !owner {
+        let role = v["role"].as_str().ok_or(Refusal::Invalid)?;
+        if db.execute("UPDATE _users SET role=?2 WHERE link_subject=?1 AND role='owner'", params![sub, role])? != 0 {
+            audit(db, name, &format!("change role from owner to {role} by link"))?;
+        }
     }
     Ok(())
 }

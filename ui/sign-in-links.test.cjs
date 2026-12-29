@@ -135,7 +135,7 @@ test('Your apps is optional and uses the same unsaved-change check',async()=>{
 test('My password explains how to get a first password and keeps the old form for password accounts',async()=>{
  for(const has_password of [true,false]){
   const {document,main,$}=recordDom();
-  const ctx=vm.createContext({document,main,$,language:'en',catalogs:{},uiId:0,me:{is_user:true,has_password},
+  const ctx=vm.createContext({document,main,$,language:'en',catalogs:{},uiId:0,meta:{},me:{is_user:true,has_password},
    can:()=>false,canSeeConnectors:()=>false,canSeeCalendars:()=>false,pageWorks:()=>true,languagePicker:()=>$('select')});
   vm.runInContext([section('function uiText(', 'function languagePicker('),
    section('const ui={','// Optional records/searchRecords'),

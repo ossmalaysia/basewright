@@ -259,7 +259,7 @@ pub struct Server {
     pub performance: Option<std::sync::Arc<dyn crate::performance::Host>>,
     /// Connector settings, status and sync, kept and run by the native host.
     pub connectors: Option<std::sync::Arc<dyn crate::connectors::service::Host>>,
-    /// Digital employees: the native host's model providers and runner (agents.rs).
+    /// Digital employees: the host's model providers and runner (agents.rs).
     pub agents: Option<std::sync::Arc<dyn crate::agents::Host>>,
     /// Remote access (a tunnel run beside the server), when the host has it.
     pub remote_access: Option<std::sync::Arc<dyn crate::remote_access::Host>>,
@@ -980,6 +980,10 @@ impl Server {
                             let meta = req.method == "GET" && req.path == "/api/v1/meta" && c == 200;
                             if meta && (self.connectors.is_none() || !self.app.db.background()) {
                                 v["background_jobs"] = json!(false);
+                                v["employees"] = json!(self.agents.is_some());
+                            }
+                            if meta && self.agents.as_ref().is_some_and(|a| a.chatgpt().is_some()) {
+                                v["chatgpt"] = json!(true);
                             }
                             let result = json_out(c, v);
                             if meta {

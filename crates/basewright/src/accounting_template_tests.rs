@@ -94,6 +94,27 @@ fn ledger_balances(open: fn(&str) -> (Db, Value)) {
     assert_eq!(patch(&db, &c, &adam, "JournalEntry", &jv, json!({"status": "POSTED"})).unwrap_err().1, "guard_failed");
 }
 
+/// 6% of 4.75 is 0.285: half a sen goes up. `round` gave 0.28.
+#[test]
+fn templates_with_tax_round_half_a_sen_up() {
+    for name in ["accounting", "distribution"] {
+        let text = template_text(name).unwrap();
+        assert!(text.contains("round_exact(") && !text.contains("round("), "{name}: amounts use round_exact");
+    }
+    let (db, c) = test_support::open(&template_text("accounting").unwrap());
+    users::ensure(&db).unwrap();
+    users::create(&db, "fina", "a long password 1", Scope::Use).unwrap();
+    let fina = who("fina", &["finance_manager", "accountant", "clerk"]);
+    let acc = |code: &str, cat: &str| post(&db, &c, &fina, "Account", json!({"code": code, "name": code, "category": cat}));
+    let (ar, sst, sales) = (acc("1100", "RECEIVABLE"), acc("2200", "TAX_PAYABLE"), acc("4010", "SALES"));
+    let sv6 = post(&db, &c, &fina, "TaxCode", json!({"code": "SV-6", "description": "Service tax 6%", "usage": "SUPPLY", "tax_type": "SERVICE_TAX", "rate": 6, "account": sst}));
+    let customer = post(&db, &c, &fina, "Customer", json!({"name": "Kedai Maju", "ar_account": ar}));
+    let invoice = post(&db, &c, &fina, "SalesInvoice", json!({"customer": customer, "date": "2026-11-20"}));
+    let line = post(&db, &c, &fina, "SalesInvoiceLine", json!({"invoice": invoice, "description": "Delivery", "qty": 1, "unit_price": 4.75, "account": sales, "tax_code": sv6}));
+    assert_eq!(get(&db, &c, &fina, "SalesInvoiceLine", &line)["tax"].as_f64(), Some(0.29));
+    assert_eq!(get(&db, &c, &fina, "SalesInvoice", &invoice)["total"].as_f64(), Some(5.04));
+}
+
 /// The check on what is still owed looks at each line alone, so an invoice or
 /// a bill is on a receipt or a payment once. Lines without one may repeat.
 #[test]

@@ -183,7 +183,41 @@ pub trait Connector: Send + Sync {
 /// Is this provider id already filed (it made its record and its last change
 /// did not fail, and it is not marked to be read again)? A puller may then leave out facts that never change once an
 /// item exists (a mail's attachments), and their fields stay as they are.
-pub type Filed<'a> = &'a dyn Fn(&str) -> bool;
+pub type Filed<'a> = &'a dyn FiledItems;
+
+/// What a puller may ask about an item that came before.
+pub trait FiledItems {
+    /// See `Filed`.
+    fn filed(&self, provider_id: &str) -> bool;
+    /// For mail: is it kept as one we sent? The folder it lies in now may no longer tell.
+    fn sent(&self, _provider_id: &str) -> bool { false }
+}
+
+impl<F: Fn(&str) -> bool> FiledItems for F {
+    fn filed(&self, provider_id: &str) -> bool { self(provider_id) }
+}
+
+/// The items an entity already has.
+pub struct Stored<'a> {
+    pub db: &'a Connection,
+    pub contract: &'a Value,
+    pub entity: &'a str,
+}
+
+impl FiledItems for Stored<'_> {
+    fn filed(&self, provider_id: &str) -> bool { is_filed(self.db, self.entity, provider_id) }
+    fn sent(&self, provider_id: &str) -> bool {
+        let Ok((context, record)) = self.db.query_row("SELECT mail_context, record_id FROM _connector_items WHERE entity = ?1 AND provider_id = ?2",
+            params![self.entity, provider_id], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))) else { return false };
+        if let Some(context) = context.and_then(|c| serde_json::from_str::<Value>(&c).ok()) {
+            return context["direction"] == "OUT";
+        }
+        // filed before the envelope was kept: the mapped field, if there is one
+        let def = &self.contract["entities"][self.entity];
+        let field = from_fields(def).into_iter().find(|(_, _, fact)| *fact == "direction").map(|(name, _, _)| name.clone());
+        field.zip(record).is_some_and(|(field, id)| crate::get_one(self.db, self.entity, &id).is_ok_and(|rec| rec[&field] == "OUT"))
+    }
+}
 
 /// The part that talks to the source, supplied by the host (only it has an
 /// HTTP client and the private settings). `entity` says which entity is being
@@ -191,6 +225,8 @@ pub type Filed<'a> = &'a dyn Fn(&str) -> bool;
 pub trait Puller: Send + Sync {
     /// The connector it pulls for.
     fn connector(&self) -> &'static str;
+    /// The addresses of the mailboxes it reads for `entity`, if it reads mail.
+    fn mailboxes(&self, _entity: &str) -> Vec<String> { vec![] }
     /// The next batch of changes since `position` (empty the first time).
     fn next(&self, entity: &str, options: &Map<String, Value>, position: &BTreeMap<String, String>, filed: Filed) -> Result<Batch, String>;
     /// These items again, by provider id (the ones that failed before, or
@@ -510,11 +546,14 @@ fn target<'a>(app: &'a App, ent: &str) -> Result<(&'a Value, &'static dyn Connec
 /// The framework's own note in the state table: the last batch said more
 /// was waiting (so the run is still going). Not part of the position.
 const MORE_KEY: &str = "~more";
+/// Set once `recheck_sent` has looked through an entity's mail.
+const SENT_KEY: &str = "~sent";
 
 /// The saved position of an entity's connector.
 pub fn position(db: &Connection, ent: &str) -> Result<BTreeMap<String, String>, ApiErr> {
     let mut rows = all_state(db, ent)?;
     rows.remove(MORE_KEY);
+    rows.remove(SENT_KEY);
     Ok(rows)
 }
 
@@ -595,6 +634,28 @@ pub fn mark_reread(db: &Connection, ent: &str, since: Option<&str>) -> Result<us
     }
     .map_err(crate::dberr)?;
     Ok(n as usize)
+}
+
+/// Once per entity: a sent mail moved to another folder used to turn into a
+/// received one. Marks received mail that comes from one of our own mailboxes
+/// to be read again, and reading it settles which it is.
+fn recheck_sent(app: &App, ent: &str, own: &[String]) -> Result<(), ApiErr> {
+    let db = &app.db;
+    let fields = from_fields(&app.contract["entities"][ent]);
+    let column = |fact: &str| fields.iter().find(|(_, _, f)| *f == fact).map(|(name, _, _)| db.data_field(name));
+    db.transaction(|| {
+        for address in own.iter().map(|a| a.to_lowercase()) {
+            db.execute("UPDATE _connector_items SET reread = 1 WHERE entity = ?1 AND error IS NULL AND removed = 0 AND record_id IS NOT NULL
+                AND mail_context LIKE '%\"direction\":\"IN\"%' AND LOWER(mail_context) LIKE ?2",
+                params![ent, format!("%\"from\":{}%", json!(address))]).map_err(crate::dberr)?;
+            // mail filed before its envelope was kept
+            if let (Some(direction), Some(from)) = (column("direction"), column("from")) {
+                db.execute(&format!("UPDATE _connector_items SET reread = 1 WHERE entity = ?1 AND error IS NULL AND removed = 0 AND mail_context IS NULL
+                    AND record_id IN (SELECT id FROM \"{ent}\" WHERE {direction} = 'IN' AND LOWER({from}) = ?2)"), params![ent, address]).map_err(crate::dberr)?;
+            }
+        }
+        save_position(db, ent, &BTreeMap::from([(SENT_KEY.to_string(), "1".to_string())]))
+    }).map_err(crate::dberr)?
 }
 
 /// How many items of an entity are still waiting to be read again.
@@ -816,19 +877,20 @@ impl<'a> PullRun<'a> {
 }
 
 fn pull_page(app: &App, ent: &str, p: &dyn Puller, addresses: &mut Option<KnownAddresses>) -> Result<(Report, bool), ApiErr> {
-    let plan = PagePlan::new(app, ent)?;
+    let plan = PagePlan::new(app, ent, &p.mailboxes(ent))?;
+    let filed = Stored { db: &app.db, contract: &app.contract, entity: ent };
     let failed = |e: String| (502, "connector_failed", e, None);
     let mut report = Report::default();
     if !plan.retry.is_empty() {
-        let again = p.fetch(ent, &plan.options, &plan.retry, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
+        let again = p.fetch(ent, &plan.options, &plan.retry, &filed).map_err(failed)?;
         report.add(apply_with_known(app, ent, &again, addresses)?);
     }
     if !plan.reread.is_empty() {
-        let again = p.fetch(ent, &plan.options, &plan.reread, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
+        let again = p.fetch(ent, &plan.options, &plan.reread, &filed).map_err(failed)?;
         report.add(apply_with_known(app, ent, &again, addresses)?);
         plan.reread_done(&app.db, ent)?;
     }
-    let batch = p.next(ent, &plan.options, &plan.position, &|id: &str| is_filed(&app.db, ent, id)).map_err(failed)?;
+    let batch = p.next(ent, &plan.options, &plan.position, &filed).map_err(failed)?;
     report.add(apply_with_known(app, ent, &batch.changes, addresses)?);
     save_page(&app.db, ent, batch.position, batch.more)?;
     Ok((report, batch.more))
@@ -847,12 +909,16 @@ pub struct PagePlan {
 }
 
 impl PagePlan {
-    pub fn new(app: &App, ent: &str) -> Result<PagePlan, ApiErr> {
+    /// `own`: the addresses of the mailboxes that are read (`Puller::mailboxes`).
+    pub fn new(app: &App, ent: &str, own: &[String]) -> Result<PagePlan, ApiErr> {
         let (edef, _) = target(app, ent)?;
         let mut options = edef.get("source").and_then(|s| s.as_object()).cloned().unwrap_or_default();
         options.remove("connector");
         let mut position = all_state(&app.db, ent)?;
         let run_going = position.remove(MORE_KEY).is_some_and(|m| m == "1");
+        if position.remove(SENT_KEY).is_none() && !run_going && !own.is_empty() {
+            recheck_sent(app, ent, own)?;
+        }
         let (retry, reread) = if run_going { (vec![], vec![]) } else { (failed_ids(&app.db, ent, RETRY_PER_PULL)?, reread_ids(&app.db, ent, REREAD_PER_RUN)?) };
         Ok(PagePlan { options, retry, reread, position })
     }
