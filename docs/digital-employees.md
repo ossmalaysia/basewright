@@ -148,12 +148,22 @@ system does not enforce its use.
 #### Container
 
 Keep Docker running on the Basewright server. **Check** verifies that the image
-is installed and that the CLI reports its version.
+is installed and that the CLI reports its version. It then starts the container a
+task gets, and tries to write in its folders and to reach Basewright and the
+filtering proxy.
 
 Each task gets a container with a read-only root filesystem, a writable run
 folder, temporary space and its provider's sign-in folder. Its private Docker
 network reaches Basewright's MCP endpoint and the provider's approved HTTPS
 hosts through a relay and the server's filtering proxy.
+
+With Docker Engine on Linux, the container runs with the user and group numbers of
+the account that runs Basewright, so run Basewright as an ordinary user that may
+use Docker. The relay reaches the server through private Unix sockets, and nothing
+extra listens on the network. A server run by root gives the container root's
+number, without any of root's capabilities. If the system blocks containers from
+opening those sockets, as SELinux can, **Check** says that the container cannot
+reach the server.
 
 On a Unix server, choose **Sign in** on the saved provider. For Codex, open the
 sign-in page and enter the code shown in Basewright. For Claude Code, open the sign-in page and

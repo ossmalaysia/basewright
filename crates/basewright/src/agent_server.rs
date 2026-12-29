@@ -632,6 +632,12 @@ impl agents::Host for Manager {
         if provider["isolation"] == "container" {
             let cli = Cli::from_mode(mode);
             let version = self.docker().version(cli).inspect_err(|error| self.refresh_docker_on_failure(error))?;
+            let sign_in = self.prepare_sign_in(mode, name, true)?;
+            let home = sign_in.home().ok_or("Could not prepare the CLI sign-in folder.")?;
+            let scratch = CliScratchDir::new("check")?;
+            cli_container::Run::start(self.docker(), cli, "check", &self.local_url())
+                .and_then(|run| run.check(cli, &scratch.0, home))
+                .inspect_err(|error| self.refresh_docker_on_failure(error))?;
             return Ok(json!({
                 "command": cli.program(), "version": clip(version.trim(), 80),
                 "signed_in": self.container_signed_in(mode, name),
