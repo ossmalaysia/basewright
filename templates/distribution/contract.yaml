@@ -1023,6 +1023,8 @@ entities:
   ReceiptLine:
     title: Receipt line
     menu: false
+    # one line per invoice: the check on what is still owed looks at each line alone
+    unique: [receipt, invoice]
     fields:
       receipt: { type: ref, entity: Receipt, required: true, part_of: true }
       kind: { type: enum, values: [INVOICE, ADVANCE, INCOME], default: INVOICE, hint: "INVOICE: pays an invoice. ADVANCE: a deposit kept on the customer's account. INCOME: other money received, to an income account" }
@@ -1333,6 +1335,8 @@ entities:
   PaymentLine:
     title: Payment line
     menu: false
+    # one line per bill: the check on what is still owed looks at each line alone
+    unique: [payment, bill]
     fields:
       payment: { type: ref, entity: Payment, required: true, part_of: true }
       kind: { type: enum, values: [BILL, ADVANCE, EXPENSE], default: BILL, hint: "BILL: pays a supplier bill. ADVANCE: a deposit kept on the supplier's account. EXPENSE: paid straight to an expense or asset account" }

@@ -223,7 +223,7 @@ def wms():
     count = add("sam", "CycleCount", zone=picking, planned_on=today)
     counted = add("sam", "CountLine", count=count, bin_stock=face)
     change("rina", "CycleCount/" + count, status="COUNTING")
-    change("rina", "CountLine/" + counted, counted_qty=22)
+    change("rina", "CountLine/" + counted, status="COUNTED", counted_qty=22)
     change("rina", "CycleCount/" + count, status="SUBMITTED")
     change("sam", "CycleCount/" + count, status="POSTED")
     check("an adjustment and a stock count post their difference", stock() == [20, 22], stock())

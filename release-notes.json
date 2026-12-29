@@ -32,7 +32,9 @@
       "**A press on an empty field shows what there is to choose.** In a field for another record, such as **Balance** in a leave request, only the small arrow beside it did. When there is nothing to choose, the list says so in words and no longer with a name from the code.",
       "**A request that an app can't handle no longer stops it for everybody.** An AI assistant that saved a contract test in the wrong form made the app start again; now it is told what is wrong. If an app on Cloudflare does fail in the middle of a request, people get an answer at once; before, none came. Reading is tried again by itself, and for a change they read that they should check if it was saved.",
       "With PostgreSQL, a list filtered by a range of numbers no longer reads every record.",
-      "When a sign-in link is refused again and again, the message names a cause you can fix: a browser that blocks cookies."
+      "When a sign-in link is refused again and again, the message names a cause you can fix: a browser that blocks cookies.",
+      "In the Accounting and Distribution templates, **a receipt or payment takes an invoice or bill only once**. Two lines for the same bill passed the check on what is still owed, so it could be paid twice. A workspace that already uses a template keeps its own contract; the template's README says what to add.",
+      "In the Warehouse template, **a stock count keeps the system quantity of the moment you count**. Units picked between the counting and the approval were put back into stock. Staff now select **Enter count** on each line; a script or agent sends `status: COUNTED` with the quantity. A workspace that already uses the template keeps its own contract; its README says what to copy."
     ]
   },
   "releases": [
