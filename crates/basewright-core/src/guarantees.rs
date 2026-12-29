@@ -334,6 +334,7 @@ fn actor(roles: &[String], via: Via) -> Actor {
     Actor {
         mailbox: None,
         send_from: None,
+        external: None,
         via,
         owner: None,
         name: String::new(),
@@ -343,6 +344,16 @@ fn actor(roles: &[String], via: Via) -> Actor {
         all_data: false,
         key: false,
     }
+}
+
+fn channel_actor(roles: &[String]) -> Actor {
+    let mut actor = actor(roles, Via::Mcp);
+    actor.external = Some(crate::auth::ExternalActor {
+        channel: String::new(),
+        subject: String::new(),
+        subject_id: Some(String::new()),
+    });
+    actor
 }
 
 struct Permissions<'a> {
@@ -356,7 +367,7 @@ struct Permissions<'a> {
 
 impl<'a> Permissions<'a> {
     fn new(contract: &'a Value, actor: &'a Actor, combined: bool) -> Self {
-        Self { contract, actor, roles: access::effective(contract, &actor.roles), combined }
+        Self { contract, actor, roles: access::actor_roles(contract, actor), combined }
     }
 
     fn actor_condition(&self, source: &str) -> Option<bool> {
@@ -384,12 +395,12 @@ impl<'a> Permissions<'a> {
                 self.actor.name
             ))];
         }
-        let Some(rules) = access::granting(def, &self.roles, action) else {
+        let Some(rules) = access::granting(def, &self.roles, self.actor, action) else {
             return vec![Proof::step(format!("{entity} has no access list and allows {action}"))];
         };
         rules
             .into_iter()
-            .filter(|rule| field.is_none_or(|field| access::rule_grants_field(rule, field)))
+            .filter(|rule| field.is_none_or(|f| access::rule_grants_field(rule, self.actor, f)))
             .filter_map(|rule| {
                 let rule_id = rule["id"].as_str().map(|id| format!(" `{id}`")).unwrap_or_default();
                 let mut proof = Proof::step(format!(
@@ -412,6 +423,9 @@ impl<'a> Permissions<'a> {
     }
 
     fn direct_field(&self, entity: &str, def: &Value, action: &str, field: Option<&str>) -> Proofs {
+        if self.actor.external.is_some() && action == "delete" {
+            return vec![];
+        }
         // Connector privileges are used by its own sync/fold, or by its
         // sending worker. The connector does not expose a general record API.
         if connectors::is_connector(self.actor) && self.actor.all_data {
@@ -463,7 +477,7 @@ impl<'a> Permissions<'a> {
             return vec![];
         }
         let update = after(
-            self.direct(entity, def, "update"),
+            self.direct_field(entity, def, "update", self.actor.external.as_ref().map(|_| stage)),
             &format!("Set {entity}.{stage} to make the move {name}"),
         );
         let Some(guard) = mv["guard"].as_str() else {
@@ -546,7 +560,7 @@ impl<'a> Permissions<'a> {
             return vec![];
         }
         let mut proofs = self.direct_field(entity, def, "read", Some(field));
-        if !(connectors::is_connector(self.actor) && self.actor.all_data)
+        if self.actor.external.is_none() && !(connectors::is_connector(self.actor) && self.actor.all_data)
             && access::field_rules(self.contract, def, self.actor, "read").is_none()
             && access::field_rules(self.contract, def, self.actor, "create").is_none()
         {
@@ -560,7 +574,7 @@ impl<'a> Permissions<'a> {
     }
 
     fn merge(&self, entity: &str, def: &Value) -> Proofs {
-        if !merge::may_merge(self.contract, def, self.actor) {
+        if self.actor.external.is_some() || !merge::may_merge(self.contract, def, self.actor) {
             return vec![];
         }
         let proofs = after(
@@ -1054,8 +1068,10 @@ fn role_searches(
         return Ok(vec![]);
     }
     let inherited: Vec<_> = entries(&contract["roles"])
+        .filter(|(role, _)| !access::external_role(contract, role))
         .map(|(role, _)| (role, access::effective(contract, std::slice::from_ref(role))))
         .collect();
+    let channel_roles = entries(&contract["roles"]).filter(|(role, _)| access::external_role(contract, role)).count();
     let system_actors =
         connector_actors(contract).len() + entries(&contract["automations"]).count();
     let mut inspections = 0usize;
@@ -1096,6 +1112,9 @@ fn role_searches(
         };
         let vias = VIAS.into_iter().filter(|&via| guarantee.includes_via(via)).count();
         inspections = inspections.saturating_add(sets.saturating_add(scope_sets).saturating_mul(vias));
+        if guarantee.includes_via(Via::Mcp) {
+            inspections = inspections.saturating_add(channel_roles);
+        }
         if guarantee.includes_via(Via::System) {
             inspections = inspections.saturating_add(system_actors);
         }
@@ -1189,6 +1208,13 @@ fn evaluate(
         role_sets(&search.roles, size, &mut Vec::new(), &mut |roles| inspect(roles, false));
         if let Some(roles) = search.union.as_ref().filter(|roles| roles.len() > size) {
             inspect(roles, true);
+        }
+    }
+    if guarantee.includes_via(Via::Mcp) {
+        for (role, _) in entries(&contract["roles"]).filter(|(role, _)| access::external_role(contract, role)) {
+            let channel = channel_actor(std::slice::from_ref(role));
+            let p = Permissions::new(contract, &channel, false);
+            inspect_actor(guarantee, graph, &p, &mut out);
         }
     }
     for internal in connector_actors(contract).into_iter().chain(
@@ -1430,9 +1456,17 @@ pub(crate) fn review(old: &Value, new: &Value) -> Review {
                     if let (Some(index), Audience::Roles(roles)) = (old_index, &route.audience) {
                         let checked = rechecked.entry((roles, route.via)).or_insert_with(|| {
                             let via = VIAS.into_iter().find(|v| v.as_str() == route.via).unwrap();
-                            let shape = actor(&roles.iter().cloned().collect::<Vec<_>>(), via);
-                            let p = Permissions::new(old, &shape, false);
+                            let roles: Vec<_> = roles.iter().cloned().collect();
                             let mut checked = Findings::new();
+                            let shape = if roles.iter().any(|r| access::external_role(old, r)) {
+                                if roles.len() != 1 || via != Via::Mcp {
+                                    return checked;
+                                }
+                                channel_actor(&roles)
+                            } else {
+                                actor(&roles, via)
+                            };
+                            let p = Permissions::new(old, &shape, false);
                             inspect_actor(&old_defs[index], &old_graph, &p, &mut checked);
                             checked
                         });

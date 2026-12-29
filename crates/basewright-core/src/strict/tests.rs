@@ -1146,6 +1146,8 @@ fn numeric_calls_and_multiple_files() {
 fn setting_owners() {
     for (level, owner) in [
         ("contract", "the contract"),
+        ("external", "`external`"),
+        ("identity", "an external identity"),
         ("app", "the app"),
         ("role", "a role"),
         ("entity", "an entity"),
@@ -1230,4 +1232,63 @@ fn file_assignments_in_creates() {
     c["entities"]["Booking"]["computed"]["same"] =
         serde_json::json!({"type": "bool", "expr": "photos == quote"});
     assert_eq!(check(&c).len(), 1);
+}
+
+#[test]
+fn external_settings_and_subject_paths() {
+    let c = crate::changes::parse_and_check(r#"
+app: { title: Entries }
+external:
+  subject_entity: Member
+  identities:
+    alias: code
+    mailbox: { field: address, match: lower }
+  access_flag: enabled
+  exclude_where: "!enabled"
+roles:
+  guest: { external: true }
+entities:
+  Member:
+    fields:
+      code: { type: text }
+      address: { type: text }
+      enabled: { type: bool }
+    access:
+      - { roles: [guest], allow: [read], where: "id == user.subject", fields: [code] }
+  Entry:
+    fields:
+      owner: { type: ref, entity: Member }
+      token: { type: text, unique: true }
+      published: { type: bool }
+    access:
+      - { roles: [guest], allow: [read], public: true, fields: [token] }
+      - { roles: [guest], allow: [read], where: "token == user.subject", fields: [token] }
+      - { roles: [guest], allow: [read], where: "owner == user.subject && owner.code == user.subject.code", fields: [owner, token] }
+    skills: { name: token, description: token, body: token, when: "published && user.via == 'mcp' && 'guest' in user.roles" }
+"#).unwrap();
+    assert_eq!(check(&c), vec![]);
+    for (path, typo) in [
+        ("", "externl"),
+        ("/roles/guest", "externl"),
+        ("/entities/Entry/access/0", "publc"),
+        ("/entities/Entry/skills", "whn"),
+        ("/external", "exclude_wher"),
+        ("/external/identities/mailbox", "mach"),
+    ] {
+        let mut bad = c.clone();
+        bad.pointer_mut(path).unwrap()[typo] = true.into();
+        let findings = check(&bad);
+        assert_eq!(findings.len(), 1, "{path}: {findings:?}");
+        assert!(findings[0].key.ends_with(&format!(":{typo}")));
+    }
+    for (path, field) in [
+        ("/external/exclude_where", "address"),
+        ("/entities/Entry/skills/when", "token"),
+    ] {
+        let mut bad = c.clone();
+        *bad.pointer_mut(path).unwrap() = field.into();
+        let findings = check(&bad);
+        assert_eq!(findings.len(), 1, "{path}: {findings:?}");
+        assert!(findings[0].at.ends_with(path.rsplit('/').next().unwrap()));
+    }
 }

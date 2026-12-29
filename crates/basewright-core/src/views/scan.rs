@@ -228,7 +228,7 @@ pub(super) fn execute(
             "description": v["description"], "on": ent, "where": v["where"],
             "date": date, "filters_applied": applied,
             "timezone": c["app"].get("timezone").unwrap_or(&json!("+00:00")),
-            "as_of": now(), "group_by": groups, "measures": measures::meta(v, parsed, &hidden),
+            "as_of": now(), "group_by": groups, "measures": measures::meta(v, parsed, &hidden, actor),
             "rows": rows, "records": records, "groups_total": groups_total, "truncated": extra["truncated"]
         });
         result.as_object_mut().unwrap().append(extra.as_object_mut().unwrap());

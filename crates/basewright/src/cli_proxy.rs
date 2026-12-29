@@ -89,7 +89,11 @@ impl Proxy {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(test)]
+    pub(crate) fn stand_in(port: u16) -> Self {
+        Self { port, stop: None, worker: None }
+    }
+
     pub(crate) fn port(&self) -> u16 {
         self.port
     }

@@ -11,9 +11,11 @@ pub(super) fn allowed(level: &str) -> (&'static str, &'static str) {
         "tile" => ("a tile", "view label width period"),
         "chart" => ("a chart", "show better stacked order columns"),
         "calendar" => ("a calendar", "date end lane colour_by label"),
-        "contract" => ("the contract", "keelson basewright app roles entities automations assets connectors exports forms guarantees menu_groups views webhooks settings format layers policies"),
+        "contract" => ("the contract", "keelson basewright app roles entities automations assets connectors exports forms guarantees menu_groups views webhooks settings format layers policies external"),
+        "external" => ("`external`", "subject_entity identities access_flag exclude_where"),
+        "identity" => ("an external identity", "field match"),
         "app" => ("the app", "name title description version timezone theme_color labels currency currency_symbol"),
-        "role" => ("a role", "title description inherits"),
+        "role" => ("a role", "title description inherits external"),
         // Entity metadata and fields: lib, display, files, agents, engine and ui/index.html.
         "entity" => ("an entity", "fields computed access calendar_push card create_from description documents file_kind history invariants label lifecycle list menu merge no_overlap order page_size preview related search sections send sort source title unique skills form"),
         "field" => ("a field", "type title label hint description required unique index searchable default values entity part_of max min pattern format currency read write numbering code fill_from filter_by public from accept images sizes max_mb multiple input was compute to reuse pii sensitive multiline readonly read_only computed"),
@@ -23,12 +25,12 @@ pub(super) fn allowed(level: &str) -> (&'static str, &'static str) {
         "invariant" => ("an invariant", "id expr message"),
         "lifecycle" => ("a lifecycle", "field initial states terminal transitions lock_states lock_terminal"),
         "transition" => ("a transition", "name title description from to guard message roles set inputs approval creates suspend_user"),
-        "access rule" => ("an access rule", "roles allow fields where id"),
+        "access rule" => ("an access rule", "roles allow fields where id public"),
         "numbering" => ("`numbering`", "pattern on"),
         "creation" => ("`creates`", "entity data for_each"),
         "creation loop" => ("`for_each` of `creates`", "entity via where"),
         "connector" => ("a connector", "run_as"),
-        "skills" => ("`skills`", "name description body"),
+        "skills" => ("`skills`", "name description body when"),
         "guarantee" => ("a guarantee", "id says never only"),
         "merge refusal" => ("`merge.refuse`", "when message"),
         "merge collapse" => ("`merge.collapse`", "entity via key"),
@@ -142,6 +144,7 @@ impl Scan<'_> {
                 }
             }
             let child = match (level, k.as_str()) {
+                ("contract", "external") => "external",
                 ("contract", "app") => "app",
                 ("entity", "send") => "sender",
                 ("entity", "skills") => "skills",
@@ -155,6 +158,7 @@ impl Scan<'_> {
                 self.settings(val, &sub, child);
             }
             let named = match (level, k.as_str()) {
+                ("external", "identities") => "identity",
                 ("contract", "roles") => "role",
                 ("contract", "connectors") => "connector",
                 _ => "",

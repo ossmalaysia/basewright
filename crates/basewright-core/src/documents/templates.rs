@@ -401,9 +401,9 @@ pub(super) fn resolve_definition<'a>(
     let selection_readable = |actor: &Actor, record: &Value| {
         let edef = &loader.contract["entities"][selector.entity];
         let links = access::Links::with_loader(loader);
-        access::field_visible(&links, edef, actor, record, selector.sort)
+        actor.external.is_some() || (access::field_visible(&links, edef, actor, record, selector.sort)
             && basewright_expr::paths(&selector.condition).iter()
-                .all(|path| access::path_visible(&links, edef, actor, record, path))
+                .all(|path| access::path_visible(&links, edef, actor, record, path)))
     };
     let (record, suppress_assets) = if let Some((actor, id)) = preview {
         let (edef, record) = readable(loader.contract, loader.db, actor, selector.entity, id)?;
@@ -427,7 +427,7 @@ pub(super) fn resolve_definition<'a>(
             Disclosure::Draw(actor) if !selection_readable(actor, &record) => {
                 return Err(not_found(format!("no readable template for {ent}.{name}")));
             }
-            Disclosure::Write(actor) => {
+            Disclosure::Write(actor) if actor.external.is_none() => {
                 let def = &loader.contract["entities"][selector.entity];
                 let links = access::Links::with_loader(loader);
                 if (access::field_rules(loader.contract, def, actor, "read").is_some()
@@ -472,8 +472,11 @@ pub(super) fn uses_of(loader: &Loader, actor: &Actor, entity: &str, id: &str) ->
     let mut bindings = documents(loader.contract).filter(|(_, _, def)| {
         let from = &def["layout_from"];
         from["entity"].as_str() == Some(entity)
-            && from["source"].as_str().is_some_and(|source|
-                access::field_visible(&links, template_def, actor, &record, source))
+            && from["source"].as_str().is_some_and(|source| if actor.external.is_some() {
+                !access::hidden(loader.contract, template_def, actor).contains(source)
+            } else {
+                access::field_visible(&links, template_def, actor, &record, source)
+            })
     }).peekable();
     if bindings.peek().is_none() {
         return Err(not_found(format!("template {entity} `{id}` not found")));
@@ -485,6 +488,11 @@ pub(super) fn uses_of(loader: &Loader, actor: &Actor, entity: &str, id: &str) ->
     let bindings = bindings.iter().map(|(ent, doc, def)| Ok((*ent, doc, def, Selector::new(def)?.expect("template binding"))))
         .collect::<Result<Vec<_>, ApiErr>>()?;
     let selection_readable = |selector: &Selector, record: &Value| {
+        if actor.external.is_some() {
+            let hide = access::hidden(loader.contract, template_def, actor);
+            return !hide.contains(selector.sort)
+                && basewright_expr::paths(&selector.condition).iter().all(|path| !hide.contains(&path[0]));
+        }
         access::field_visible(&links, template_def, actor, record, selector.sort)
             && basewright_expr::paths(&selector.condition).iter()
                 .all(|path| access::path_visible(&links, template_def, actor, record, path))
@@ -601,7 +609,7 @@ impl WriteAccess {
                 };
                 Some(rows.into_iter().map(|record| {
                     let may_read = access::can_with(&links, edef, actor, "read", &record)
-                        && access::field_visible(&links, edef, actor, &record, selector.source);
+                        && (actor.external.is_some() || access::field_visible(&links, edef, actor, &record, selector.source));
                     (record_id(&record).into(), may_read)
                 }).collect())
             };

@@ -1,9 +1,10 @@
 //! Compare per-role capabilities for change review.
 use super::{
-    actions_for, actor, entries, move_name, transitions, Action, Dependencies, Permissions, Routes,
+    actions_for, actor, channel_actor, entries, move_name, transitions, Action, Dependencies, Permissions, Routes,
     VIAS,
 };
 use crate::access;
+use crate::auth::Via;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,7 +51,15 @@ fn snapshot(contract: &Value) -> Snapshot<'_> {
     access::with_shared_memo(contract, || {
         for (role, _) in entries(&contract["roles"]) {
             for (via_ix, via) in VIAS.into_iter().enumerate() {
-                let actor = actor(std::slice::from_ref(role), via);
+                let roles = std::slice::from_ref(role);
+                let actor = if access::external_role(contract, role) {
+                    if via != Via::Mcp {
+                        continue;
+                    }
+                    channel_actor(roles)
+                } else {
+                    actor(roles, via)
+                };
                 let p = Permissions::new(contract, &actor, false);
                 for action in snapshot_actions(contract) {
                     let grants = conditions(actions_for(&p, action, &graph, false));

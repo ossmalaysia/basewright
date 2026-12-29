@@ -2,7 +2,9 @@
 //! file, the default) and PostgreSQL (Supabase, Render, Neon, or any other),
 //! chosen by a `postgres://` URL.
 use basewright_core::db::{fail, Backend, Cell, Db, DbErr, Dialect, Param, Row};
+use rusqlite::OpenFlags;
 use std::cell::RefCell;
+use std::path::Path;
 use std::sync::Arc;
 
 /// PostgreSQL's own message, not just "db error".
@@ -146,16 +148,43 @@ fn open_target(target: &str, read_only: bool) -> Result<Db, DbErr> {
     if is_postgres_url(target) {
         return Ok(Db::new(Box::new(Postgres { client: RefCell::new(pg_connect(target)?), url: target.to_string(), in_tx: std::cell::Cell::new(false), tx_failed: std::cell::Cell::new(false) })));
     }
-    let c = if read_only {
-        rusqlite::Connection::open_with_flags(target, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI)
+    let flags = if read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI
     } else {
-        rusqlite::Connection::open(target)
-    }.or_else(fail)?;
+        OpenFlags::default()
+    };
+    let c = open_sqlite(target, flags)?;
     let _ = c.busy_timeout(std::time::Duration::from_secs(5));
     if !read_only {
         let _ = c.pragma_update(None, "journal_mode", "WAL");
     }
     Ok(Db::new(Box::new(Sqlite(c))))
+}
+
+pub(crate) fn open_sqlite(path: impl AsRef<Path>, flags: OpenFlags) -> Result<rusqlite::Connection, DbErr> {
+    let db = rusqlite::Connection::open_with_flags(path, flags).or_else(fail)?;
+    register_identity_normalizer(&db)?;
+    Ok(db)
+}
+
+fn register_identity_normalizer(db: &rusqlite::Connection) -> Result<(), DbErr> {
+    use rusqlite::functions::{Context, FunctionFlags};
+
+    fn normalize(ctx: &mut Context<'_>) -> rusqlite::Result<Option<String>> {
+        let rule = ctx.get::<String>(0)?;
+        Ok(match ctx.get_raw(1) {
+            rusqlite::types::ValueRef::Text(text) => std::str::from_utf8(text).ok()
+                .and_then(|value| basewright_core::auth::normalize_identity(&rule, value)),
+            _ => None,
+        })
+    }
+
+    let flags = FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
+    // The legacy name keeps expression indexes built by Keelson binaries working.
+    for name in ["basewright_identity", "keelson_identity"] {
+        db.create_scalar_function(name, 2, flags, normalize).or_else(fail)?;
+    }
+    Ok(())
 }
 
 struct Sqlite(rusqlite::Connection);
@@ -167,6 +196,7 @@ struct Sqlite(rusqlite::Connection);
 pub fn open_without_transactions(target: &str) -> Result<Db, DbErr> {
     struct NoTx(Sqlite);
     impl Backend for NoTx {
+        fn has_identity_normalizer(&self) -> bool { true }
         fn dialect(&self) -> Dialect {
             self.0.dialect()
         }
@@ -180,7 +210,7 @@ pub fn open_without_transactions(target: &str) -> Result<Db, DbErr> {
             self.0.query(sql, params)
         }
     }
-    let c = rusqlite::Connection::open(target).or_else(fail)?;
+    let c = open_sqlite(target, OpenFlags::default())?;
     Ok(Db::new(Box::new(NoTx(Sqlite(c)))))
 }
 
@@ -232,6 +262,7 @@ impl Backend for Sqlite {
         let bytes: i64 = self.0.query_row("PRAGMA page_size", [], |r| r.get(0)).ok()?;
         pages.checked_mul(bytes)
     }
+    fn has_identity_normalizer(&self) -> bool { true }
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
     }
@@ -491,6 +522,78 @@ mod tests {
     fn plan(db: &Db, sql: &str) -> String {
         let mut st = db.prepare(&format!("EXPLAIN QUERY PLAN {}", sql)).unwrap();
         st.query_map(params![], |r| r.get::<_, String>(3)).unwrap().flatten().collect::<Vec<_>>().join(" | ")
+    }
+
+    #[test]
+    fn backup_and_writes_preserve_keelson_identity_index() {
+        use crate::backup::{restore, Folder, Scratch, ARCHIVE_DB};
+        use rusqlite::functions::FunctionFlags;
+        use std::fs;
+
+        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+        let path = scratch.0.join("live.db");
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        let flags = FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
+        legacy.create_scalar_function("keelson_identity", 2, flags, |ctx| {
+            let rule: String = ctx.get(0)?;
+            let value: Option<String> = ctx.get(1)?;
+            Ok(value.and_then(|v| basewright_core::auth::normalize_identity(&rule, &v)))
+        }).unwrap();
+        legacy.execute_batch(r#"
+            CREATE TABLE "Contact" (id TEXT PRIMARY KEY, data TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, created_at TEXT, updated_at TEXT);
+            CREATE INDEX "kx_Contact_phone~identity_phone" ON "Contact" ((keelson_identity('phone', json_extract(data, '$."phone"'))));
+            INSERT INTO "Contact" (id, data) VALUES ('legacy', '{"phone": "+60 12-345 6789"}');
+        "#).unwrap();
+        drop(legacy);
+
+        let contract_yaml = r#"
+app: {name: contacts}
+external:
+  subject_entity: Contact
+  identities: {phone: {field: phone, match: phone}}
+  access_flag: enabled
+entities:
+  Contact:
+    fields:
+      phone: {type: phone}
+      enabled: {type: bool}
+"#;
+        let contract_path = scratch.0.join("contract.yaml");
+        fs::write(&contract_path, contract_yaml).unwrap();
+        let path = path.to_str().unwrap();
+        let db = open(path).unwrap();
+        let folder = Folder(scratch.0.join("backups"));
+        let key = [9; 32];
+        let (name, size, _) = crate::backup_cli::publish(path, contract_path.to_str().unwrap(), &folder, &key).unwrap();
+        assert!(size > 0);
+
+        let restored = scratch.0.join("restored");
+        restore(&folder.0.join(name), &key, &restored).unwrap();
+        let copy = restored.join(ARCHIVE_DB);
+        assert!(fs::metadata(&copy).unwrap().len() > 0);
+        let copy = open_reader(copy.to_str().unwrap()).unwrap();
+        let integrity = |db: &Db| db.query_row("PRAGMA integrity_check", params![], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(integrity(&copy), "ok");
+        let normalized: String = copy.query_row("SELECT basewright_identity('phone', '+60 12-345 6789')", params![], |r| r.get(0)).unwrap();
+        assert_eq!(normalized, "+60123456789");
+
+        let lookup = r#"SELECT id FROM "Contact" WHERE keelson_identity('phone', json_extract(data, '$."phone"')) ="#;
+        let find = |db: &Db, phone: &str| db.query_row(&format!("{lookup} ?1"), params![phone], |r| r.get::<_, String>(0)).optional().unwrap();
+        assert_eq!(find(&copy, "+60123456789").as_deref(), Some("legacy"));
+
+        let contract = serde_yaml::from_str(contract_yaml).unwrap();
+        basewright_core::ensure_tables(&db, &contract).unwrap();
+        let actor = crate::test_support::root();
+        let endpoint = "/api/v1/records/Contact";
+        let (_, created) = basewright_core::handle(&db, &contract, &actor, "POST", endpoint, r#"{"phone":"+60111111111"}"#).unwrap();
+        let id = created["id"].as_str().unwrap();
+        assert_eq!(find(&db, "+60111111111").as_deref(), Some(id));
+        basewright_core::handle(&db, &contract, &actor, "PATCH", &format!("{endpoint}/{id}"), r#"{"phone":"+60222222222"}"#).unwrap();
+        assert_eq!(find(&db, "+60111111111"), None);
+        assert_eq!(find(&db, "+60222222222").as_deref(), Some(id));
+        let query_plan = plan(&db, &format!("{lookup} '+60222222222'"));
+        assert!(query_plan.contains("kx_Contact_phone~identity_phone"), "{query_plan}");
+        assert_eq!(integrity(&db), "ok");
     }
 
     #[test]
