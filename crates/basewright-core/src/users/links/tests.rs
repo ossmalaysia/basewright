@@ -863,7 +863,7 @@ fn plus_in_people_paths() {
 #[test]
 fn sign_in_by_link_returns_to_the_original_consent_request() {
     let mut s = fresh();
-    let (status, client) = oauth::register(&s.app.db, r#"{"client_name":"Assistant","redirect_uris":["https://example.com/cb"]}"#);
+    let (status, client) = oauth::register(&s.app.db, r#"{"client_name":"Assistant","redirect_uris":["https://example.com/cb"]}"#, None);
     assert_eq!(status, 201);
     let query = format!("response_type=code&client_id={}&redirect_uri=https%3A%2F%2Fexample.com%2Fcb&state=a%2Bb%26c&code_challenge={}&code_challenge_method=S256",
         client["client_id"].as_str().unwrap(), "z".repeat(43));
