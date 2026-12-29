@@ -69,7 +69,7 @@ pub fn take_fetch_refused() -> bool {
 
 /// The same, leaving the note for the host.
 pub(crate) fn fetch_refused() -> bool {
-    FETCH_REFUSED.with(|f| f.get())
+    FETCH_REFUSED.with(std::cell::Cell::get)
 }
 
 /// What a file is, when a host could not store its bytes after the core had
