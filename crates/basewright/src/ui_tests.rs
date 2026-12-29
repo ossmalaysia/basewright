@@ -126,7 +126,8 @@ fn ui_tokens_defined() {
     for theme in themes() {
         for usage in UI.split("var(").skip(1) {
             let name = usage.split(|c: char| c == ')' || c == ',' || c.is_whitespace()).next().unwrap();
-            assert!(name == "--banner-stack-h" || theme.contains_key(name), "undefined {name}");
+            // The page measures these two itself.
+            assert!(["--banner-stack-h", "--page-length"].contains(&name) || theme.contains_key(name), "undefined {name}");
         }
     }
 }

@@ -862,7 +862,6 @@
   "OK": "确定",
   "Loading": "正在加载",
   "Breadcrumb": "页面路径",
-  "Nothing matches “{name}”": "没有与“{name}”匹配的内容",
   "Choose {name}": "选择{name}",
   "Release notes": "版本说明",
   "screen {name}": "界面 {name}",
@@ -1034,5 +1033,6 @@
   "In the menu bar choose File, then Add to Dock (Safari 17 or later).": "在菜单栏中选择“文件”，然后选择“添加到程序坞”（Safari 17 或更高版本）。",
   "Open the app from the Dock or Launchpad.": "从程序坞或启动台打开应用。",
   "Firefox on a computer cannot install this app. Open this address in Chrome, Edge or Safari and choose Install app there.": "电脑版 Firefox 无法安装此应用。请在 Chrome、Edge 或 Safari 中打开此地址，并选择“安装应用”。",
-  "Open the browser menu and look for Install app, Add to Home Screen or Add to Dock.": "打开浏览器菜单，查找“安装应用”、“添加到主屏幕”或“添加到程序坞”。"
+  "Open the browser menu and look for Install app, Add to Home Screen or Add to Dock.": "打开浏览器菜单，查找“安装应用”、“添加到主屏幕”或“添加到程序坞”。",
+  "Nothing matches “{name}”.": "没有与“{name}”匹配的内容。"
 }

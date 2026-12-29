@@ -862,7 +862,6 @@
   "OK": "OK",
   "Loading": "Sedang memuatkan",
   "Breadcrumb": "Laluan halaman",
-  "Nothing matches “{name}”": "Tiada yang sepadan dengan “{name}”",
   "Choose {name}": "Pilih {name}",
   "Release notes": "Nota keluaran",
   "screen {name}": "skrin {name}",
@@ -1034,5 +1033,6 @@
   "In the menu bar choose File, then Add to Dock (Safari 17 or later).": "Pada bar menu, pilih Fail, kemudian Tambah ke Dock (Safari 17 atau lebih baharu).",
   "Open the app from the Dock or Launchpad.": "Buka aplikasi daripada Dock atau Launchpad.",
   "Firefox on a computer cannot install this app. Open this address in Chrome, Edge or Safari and choose Install app there.": "Firefox pada komputer tidak boleh memasang aplikasi ini. Buka alamat ini dalam Chrome, Edge atau Safari dan pilih Pasang aplikasi di situ.",
-  "Open the browser menu and look for Install app, Add to Home Screen or Add to Dock.": "Buka menu pelayar dan cari Pasang aplikasi, Tambah ke Skrin Utama atau Tambah ke Dock."
+  "Open the browser menu and look for Install app, Add to Home Screen or Add to Dock.": "Buka menu pelayar dan cari Pasang aplikasi, Tambah ke Skrin Utama atau Tambah ke Dock.",
+  "Nothing matches “{name}”.": "Tiada yang sepadan dengan “{name}”."
 }

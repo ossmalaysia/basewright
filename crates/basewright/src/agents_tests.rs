@@ -1955,10 +1955,24 @@ fn api_effort_request_shapes_and_provider_models() {
         assert_eq!(anthropic["thinking"], json!({"type": "enabled", "budget_tokens": budget}));
         assert!(anthropic["max_tokens"].as_i64().unwrap() > budget);
         assert!(anthropic.get("temperature").is_none());
+        assert!(anthropic.get("output_config").is_none());
         assert_eq!(agent_server::openai_body(&request)["reasoning_effort"], effort);
+        for old in ["claude-haiku-4-5", "claude-opus-4-20250514", "claude-3-5-haiku-20241022", "anthropic/claude-sonnet-4.5"] {
+            let body = agent_server::anthropic_body(&json!({"model": old, "effort": effort}));
+            assert_eq!(body["thinking"]["budget_tokens"], budget, "{old}");
+        }
+        // from Claude 4.7 on a budget is refused
+        for new in ["claude-opus-4-6", "claude-opus-4-7", "claude-opus-5", "claude-opus-5-5", "claude-haiku-5-5", "anthropic/claude-sonnet-5.6", "claude-fable-5-20260101"] {
+            let body = agent_server::anthropic_body(&json!({"model": new, "effort": effort, "max_tokens": 16_000}));
+            assert_eq!(body["thinking"], json!({"type": "adaptive"}), "{new}");
+            assert_eq!(body["output_config"], json!({"effort": effort}), "{new}");
+            assert!(body["max_tokens"].as_i64().unwrap() > budget);
+        }
     }
     for effort in [Value::Null, json!("off")] {
         let request = json!({"model": "requested", "effort": effort});
+        let body = agent_server::anthropic_body(&json!({"model": "claude-opus-5-5", "effort": effort}));
+        assert!(body.get("thinking").is_none() && body.get("output_config").is_none());
         assert!(agent_server::anthropic_body(&request).get("thinking").is_none());
         assert!(agent_server::openai_body(&request).get("reasoning_effort").is_none());
     }
@@ -3535,6 +3549,33 @@ fn employee_email_known_threads_checks_the_rendered_reply_and_stored_participant
     employee_email_tick(&r);
     assert_eq!(message_status(&r, &id), "Submitted");
     assert_eq!(crate::send_tests::employee_messages().len(), 1);
+}
+
+#[test]
+fn employee_email_quotes_only_mail_that_every_recipient_was_on() {
+    const INSIDE: &str = "colleague@example.test";
+    for approval in ["known_threads", "auto"] {
+        // always_cc is on none of the mails, so older mail needs it gone and the answered mail does not
+        for (extra, shows_older) in [(json!({}), false), (json!({"always_cc":[]}), true)] {
+            let mut r = employee_email_rig("api", approval, extra);
+            sync_employee_mail(&r, "first", json!({"text":"First words","at":"2026-12-05T01:00:00Z"}));
+            let inside = sync_employee_mail(&r, "inside", json!({"from":INSIDE,"text":"Inside words","at":"2026-12-05T02:00:00Z"}));
+            let reply = sync_employee_mail(&r, "chase", json!({"text":"Chasing words","at":"2026-12-05T03:00:00Z"}));
+            for (answered, chasing) in [(&reply, true), (&inside, false)] {
+                let id = create_and_submit_email(&mut r, json!({"reply":answered,"extra_to":RILEY_MAIL}));
+                let preview = ok(&mut r, &mail_manager(), "GET", &format!("{}/email", email_record(&id)), Value::Null);
+                fake_email_success();
+                employee_email_tick(&r);
+                assert_eq!(message_status(&r, &id), "Sent", "{:?}", employee_review_reasons(&r));
+                let messages = crate::send_tests::employee_messages();
+                let text = &messages.last().unwrap().text;
+                assert_eq!(preview["text"], text.as_str());
+                assert!(!text.contains("Inside words"), "{text}");
+                assert_eq!(text.contains("Chasing words"), chasing, "{text}");
+                assert_eq!(text.contains("First words"), shows_older, "{text}");
+            }
+        }
+    }
 }
 
 #[test]

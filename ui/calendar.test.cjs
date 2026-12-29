@@ -173,7 +173,7 @@ test('a chat card can show a failed tile followed by a readable result', () => {
       {stage:null,_other:true,_other_by:{stage:4},n:5,secret:12}
     ]}}
   ]}};
-  const context = vm.createContext({screen,heading(){},footer(){},el:()=>({append(){}}),view:{append(){}},
+  const context = vm.createContext({screen,heading(){},pager(area,rows,draw){draw(rows); return {foot:{}};},el:()=>({append(){}}),view:{append(){}},
     row:(_,title,subtitle)=>lines.push([title,subtitle]),human:String,format:String});
   vm.runInContext(source+'\nreport();',context);
   assert.deepEqual(lines,[['Other','n 5']]);

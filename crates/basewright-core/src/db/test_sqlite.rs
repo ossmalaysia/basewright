@@ -85,7 +85,7 @@ entities:
         assert_eq!(page["total"], 2001);
         assert_eq!(page["items"].as_array().unwrap().len(), 2001 - offset);
         assert_eq!(queries.iter().any(|sql| sql.contains("COUNT(*)")), recount, "{queries:?}");
-        assert_eq!(queries.iter().any(|sql| sql.starts_with("SELECT id, version") && !sql.contains("LIMIT")), recount, "{queries:?}");
+        assert_eq!(queries.iter().any(|sql| sql.contains("rowid > ")), recount, "every record is checked only for the count: {queries:?}");
     }
     for actor in [crate::auth::dev_actor(), own] {
         QUERIES.with(|log| *log.borrow_mut() = Some(vec![]));
@@ -96,6 +96,6 @@ entities:
         assert!(page.get("total").is_none());
         assert!(queries.iter().all(|sql| !sql.contains("COUNT(*)") || sql.contains("LIMIT 2001")), "{queries:?}");
         assert_eq!(queries.iter().any(|sql| sql.contains("LIMIT 2001")), actor.all_data);
-        assert!(queries.iter().all(|sql| !sql.starts_with("SELECT id, version") || sql.contains("LIMIT")), "{queries:?}");
+        assert!(queries.iter().all(|sql| !sql.starts_with("SELECT id, version") || sql.contains("LIMIT") && !sql.contains("rowid > ")), "{queries:?}");
     }
 }

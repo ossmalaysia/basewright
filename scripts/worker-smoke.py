@@ -165,6 +165,7 @@ if FILES:
     check("file attached to a record", c == 201 and q3["pdf"]["name"] == "sebut harga.pdf", str(q3))
     st, hd, body = raw("GET", "/api/v1/files/" + f["id"], None, {"Cookie": cookie})
     check("download returns the same bytes from R2", st == 200 and body.encode("latin-1") == PDF and hd.get("content-disposition", "").startswith("attachment"), str(hd))
+    check("and says how long it is, so a browser notices when a part is missing", hd.get("content-length") == str(len(PDF)), str(hd))
     c, other = upload("other.pdf", b"%PDF other")
     st, _, _ = raw("GET", "/api/v1/files/" + other["id"], None, {"Cookie": mei}); check("someone else's pending upload looks absent", st == 404)
     c, r = http("PATCH", f"/api/v1/records/Quote/{q3['id']}", {"pdf": other["id"]}, session=mei); check("and cannot be attached by them", c == 422 and r["error"]["code"] == "invalid_file", str(r))

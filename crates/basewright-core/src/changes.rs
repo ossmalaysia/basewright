@@ -779,13 +779,30 @@ struct Finding {
     text: String,
 }
 
+/// Every record of an entity as `(id, data)`, some hundred at a time: a long
+/// table held whole does not fit into an app on Cloudflare.
+fn in_parts(db: &Connection, ent: &str, mut each: impl FnMut(&[(String, String)])) {
+    const PART: usize = 500;
+    let mut last: Option<String> = None;
+    loop {
+        let from = if last.is_some() { "WHERE id > ?1" } else { "" };
+        let Ok(mut st) = db.prepare(&format!("SELECT id, data FROM \"{ent}\" {from} ORDER BY id LIMIT {PART}")) else { return };
+        let Ok(rows) = st.query_map(last.iter().map(crate::db::ToParam::to_param).collect::<Vec<_>>(), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else { return };
+        let rows: Vec<_> = rows.collect();
+        let more = rows.len() == PART;
+        let part: Vec<_> = rows.into_iter().flatten().collect();
+        each(&part);
+        if !more || part.is_empty() { return; }
+        last = part.last().map(|(id, _)| id.clone());
+    }
+}
+
 /// What a contract says about the data as it is stored now: records that break
 /// its invariants (a dry run, worked out exactly as a save works them out:
 /// rollups, linked records, then computed values) and related sections that
 /// cannot run in the database. Reads data, changes nothing.
 fn standing(db: &Connection, c: &Value) -> Vec<Finding> {
     let mut out = vec![];
-    let loader = crate::lookups::Loader::new(db, c);
     for (name, def) in c.get("entities").and_then(|e| e.as_object()).into_iter().flatten() {
         if !def["invariants"].is_array() {
             continue;
@@ -795,19 +812,18 @@ fn standing(db: &Connection, c: &Value) -> Vec<Finding> {
             continue;
         }
         let mut failing: std::collections::BTreeMap<String, i64> = Default::default();
-        if let Ok(mut st) = db.prepare(&format!("SELECT id, data FROM \"{}\"", name)) {
-            if let Ok(it) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-                for (id, data) in it.flatten() {
-                    if let Ok(mut rec) = serde_json::from_str::<Value>(&data) {
-                        // a stored copy of a rollup is never trusted: a save works it out again
-                        crate::work_out(&loader, name, def, Some(&id), &mut rec);
-                        for v in basewright_engine::check_invariants(def, &rec) {
-                            *failing.entry(v.message).or_insert(0) += 1;
-                        }
+        in_parts(db, name, |part| {
+            let loader = crate::lookups::Loader::new(db, c);
+            for (id, data) in part {
+                if let Ok(mut rec) = serde_json::from_str::<Value>(data) {
+                    // a stored copy of a rollup is never trusted: a save works it out again
+                    crate::work_out(&loader, name, def, Some(id), &mut rec);
+                    for v in basewright_engine::check_invariants(def, &rec) {
+                        *failing.entry(v.message).or_insert(0) += 1;
                     }
                 }
             }
-        }
+        });
         for (msg, n) in failing {
             out.push(Finding { key: format!("invariant\u{1f}{name}\u{1f}{msg}"), count: n, text: format!("{} of {} existing {} records do not satisfy \"{}\"{}", n, rows, name, msg, DRY_RUN_TAIL) });
         }

@@ -91,7 +91,7 @@ test('People displays the literal plus name and removes that exact linked accoun
  const calls=[];
  let warning;
  const ctx=vm.createContext({document,$,meta:{roles:{}},me:{actor:'admin'},language:'en',catalogs:{},
-  uiId:0,ROLE:{use:'Use'},api:async(method,path)=>calls.push([method,path]),run:fn=>fn(),
+  uiId:0,ROLE:{use:'Use'},api:async(method,path)=>calls.push([method,path]),inPeople:fn=>fn(),
   us:{items:[{name:'lee+work',role:'use',linked:true}]},croles:[],roles:[['use','Use']],
   sel:()=>({control:$('select')}),main});
  vm.runInContext([section('function uiText(', 'function languagePicker('),

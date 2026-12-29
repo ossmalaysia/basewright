@@ -65,17 +65,61 @@ test('a change that is done after the person left does not bring its page back',
   for (const fails of [false, true]) {
     for (const leaves of [false, true]) {
       const {context, main, shown, leave} = app();
-      const errors = context.$('div');
-      let scrolled = 0;
+      const errors = context.$('div'), notes = [];
       main.append(errors);
-      context.window.scrollTo = () => { scrolled++; };
+      vm.runInContext('ui', context).toast = note => notes.push(note);
       await context.pageAction(errors, 'Settings')(async () => {
         if (leaves) leave();
         if (fails) throw new Error('This name is taken.');
       });
       assert.deepEqual(shown, fails || leaves ? [] : ['Settings']);
-      assert.equal(scrolled, fails && !leaves ? 1 : 0);
-      if (fails && !leaves) assert.match(main.textContent, /This name is taken/);
+      assert.deepEqual(notes, fails || leaves ? [] : ['Saved']);
+      if (fails) assert.equal(/This name is taken/.test(main.textContent), !leaves);
     }
   }
+});
+
+test('Settings says in the card of the change that it was refused', async () => {
+  const {context, main, shown} = app();
+  await context.settingsPage();
+  const cards = Object.fromEntries(main.querySelectorAll('.card').map(card => [card.querySelector('.card-title')?.textContent, card]));
+  const press = async (card, label) => { await cards[card].querySelectorAll('button').find(b => b.textContent === label).onclick(); };
+  for (const [card, label] of [['People', 'Add person'], ['API keys', 'Create key'], ['My password', 'Change']]) {
+    context.api = async () => { throw new Error('No: ' + card); };
+    await press(card, label);
+    for (const [name, other] of Object.entries(cards)) assert.equal(other.textContent.includes('No: ' + card), name === card, `${card} in ${name}`);
+  }
+  assert.deepEqual(shown, []);
+});
+
+test('the page keeps its length while it is drawn again', async () => {
+  const {context, main} = app();
+  const errors = context.$('div'), kept = [];
+  main.append(errors);
+  main.scrollHeight = 2036;
+  vm.runInContext('ui', context).toast = () => {};
+  context.show = async () => { kept.push(main.classList.contains('is-redrawn'), main.style.get('--page-length')); };
+  await context.pageAction(errors, 'Settings')(async () => {});
+  assert.deepEqual(kept, [true, '2036px']);
+  assert.equal(main.classList.contains('is-redrawn'), false);
+});
+
+test('an error takes away the note about the last save, and goes when the person changes the field', () => {
+  const {context, main} = app();
+  const ui = vm.runInContext('ui', context), $ = context.$;
+  const notes = $('div', {id: 'toasts'}), saved = () => $('div', {className: 'toast toast-info'}, 'Created');
+  const failed = $('div', {className: 'toast toast-danger'}, 'Could not send');
+  context.document.body.append(notes);
+  const field = ui.field({label: 'Name', control: ui.input({})});
+  main.append(field.el);
+  notes.append(saved(), failed);
+  field.setError('Name is required');
+  assert.equal(notes.textContent, 'Could not send');
+  assert.match(field.el.textContent, /Name is required/);
+  field.control.dispatch('input');
+  assert.doesNotMatch(field.el.textContent, /is required/);
+  assert.equal(field.control.getAttribute('aria-invalid'), 'false');
+  notes.append(saved());
+  ui.formError(main).set('Probability must be between 0 and 100');
+  assert.equal(notes.textContent, 'Could not send');
 });
