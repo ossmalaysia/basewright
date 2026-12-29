@@ -125,6 +125,7 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li><b>A request that an app can't handle no longer stops it for everybody.</b> An AI assistant that saved a contract test in the wrong form made the app start again; now it is told what is wrong. If an app on Cloudflare does fail in the middle of a request, people get an answer at once; before, none came. Reading is tried again by itself, and for a change they read that they should check if it was saved.</li>
         <li>With PostgreSQL, a list filtered by a range of numbers no longer reads every record.</li>
         <li>When a sign-in link is refused again and again, the message names a cause you can fix: a browser that blocks cookies.</li>
+        <li><b>The example company website is safer to copy.</b> Text from a record can no longer run as a script in an article or event page, and preview links stay on the site. If you already made a site from <code>examples/cms-site</code>, copy <code>lib/safe.ts</code> and the four files that use it: the pages in <code>app/blog/[slug]</code> and <code>app/events/[slug]</code>, and both <code>route.ts</code> files under <code>app/api/preview</code>.</li>
       </ul>
     </section>
 

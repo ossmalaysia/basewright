@@ -32,7 +32,8 @@
       "**A press on an empty field shows what there is to choose.** In a field for another record, such as **Balance** in a leave request, only the small arrow beside it did. When there is nothing to choose, the list says so in words and no longer with a name from the code.",
       "**A request that an app can't handle no longer stops it for everybody.** An AI assistant that saved a contract test in the wrong form made the app start again; now it is told what is wrong. If an app on Cloudflare does fail in the middle of a request, people get an answer at once; before, none came. Reading is tried again by itself, and for a change they read that they should check if it was saved.",
       "With PostgreSQL, a list filtered by a range of numbers no longer reads every record.",
-      "When a sign-in link is refused again and again, the message names a cause you can fix: a browser that blocks cookies."
+      "When a sign-in link is refused again and again, the message names a cause you can fix: a browser that blocks cookies.",
+      "**The example company website is safer to copy.** Text from a record can no longer run as a script in an article or event page, and preview links stay on the site. If you already made a site from `examples/cms-site`, copy `lib/safe.ts` and the four files that use it: the pages in `app/blog/[slug]` and `app/events/[slug]`, and both `route.ts` files under `app/api/preview`."
     ]
   },
   "releases": [

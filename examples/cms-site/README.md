@@ -26,6 +26,7 @@ same backend (content marked *Hub* or *Both*).
 | Contact and registration forms, posted from the browser to Basewright's public forms (`/forms/contact`, `/forms/register`), no key | `components/Forms.tsx` |
 | Images from Basewright's public `/media` route (no key), at the width the browser picks (`srcset`, `?w=`), cached for a day | `app/media/[id]/route.ts`, `responsive()` in `lib/content.ts` |
 | Draft preview: "Preview on site" in Basewright opens `/api/preview`, which checks the token and turns on draft mode; reads then send it | `app/api/preview`, `lib/basewright.ts` |
+| Guards for record text in structured data and for the path in a preview link (use them in pages you add); test: `node --test lib/safe.test.mjs` | `lib/safe.ts` |
 | Redirects for old addresses, from Redirect records | `next.config.mjs` |
 | Sitemap, robots, canonical links, Article and Event structured data | `app/sitemap.ts`, `app/robots.ts`, each page's metadata |
 | Refresh on publish: Basewright's signed `site` webhook (or `Authorization: Bearer $REVALIDATE_SECRET`) | `app/api/revalidate/route.ts` |

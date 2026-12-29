@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { RegisterForm } from "@/components/Forms";
 import { eventBySlug, events, md, media, responsive, when } from "@/lib/content";
+import { jsonLd } from "@/lib/safe";
 
 export const revalidate = 300;
 type Props = { params: Promise<{ slug: string }> };
@@ -23,7 +24,7 @@ export default async function EventPage({ params }: Props) {
     location: e.region === "Online" ? { "@type": "VirtualLocation", url: "/events/" + e.slug } : { "@type": "Place", name: e.venue, address: e.region } };
   return (
     <article className="wrap block narrow">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(ld) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(ld) }} />
       <p className="tag">{e.kind} · {e.region}</p>
       <h1>{e.title}</h1>
       <p className="lead">{e.summary}</p>
