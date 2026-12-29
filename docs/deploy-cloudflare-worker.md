@@ -27,7 +27,8 @@ audit). It is still an early release; treat a production deployment as a trial.
 | Reading Microsoft 365 mail | Yes | Yes. See [Reading mail](#reading-mail) |
 | Sending email | Yes | From the connections an admin sets up. See [Sending email](#sending-email) |
 | [Pushing records to a calendar](calendars.md#on-cloudflare) | Yes | Yes |
-| Staff sending from their own account (**Send email as me**), AI employees | Yes | Not yet |
+| [Digital employees](digital-employees.md) | With an API key, Claude Code or Codex | With an API key. See [Digital employees](#digital-employees) |
+| Staff sending from their own account (**Send email as me**) | Yes | Not yet |
 | [Moving a whole app](move-app.md) in one file | Export and import | Import. To move an app out, download one of its [backups](#backups) |
 | Idle cost | The server keeps running | Scales to zero |
 
@@ -140,6 +141,34 @@ What differs from the program:
 
 - The attachments of one email may be 8 MB together (3 MB each, as in the program).
 - Staff cannot connect their own account under **Send email as me** yet.
+
+## Digital employees
+
+[Digital employees](digital-employees.md) work here with your own API key, from Anthropic or any
+OpenAI-compatible service. The Worker needs the same `BASEWRIGHT_SECRETS_KEY` as for
+[mail](#reading-mail): the API key is kept in the app's database encrypted with it. Without it, saving
+an API key is refused. After you change `BASEWRIGHT_SECRETS_KEY`, enter the API key again.
+
+Then add a provider under **Settings > AI models** and an employee under **Digital employees**. Tasks,
+chat, questions to the manager, jobs on new records and jobs on a schedule work as in the program. The app stays
+usable while a model is thinking. If the Worker stops in the middle of a task, it goes on after the last
+finished step.
+
+What differs from the program:
+
+- People can use [their own ChatGPT plan](digital-employees.md#your-own-chatgpt-plan) here too, on a Worker in your own account.
+  Set `BASEWRIGHT_CHATGPT_SIGNIN = "1"` under `[vars]`.
+- Claude Code and Codex are not offered, because a Worker cannot start a command.
+- There are no practice runs under **Training**.
+- The employees of one app work one task at a time.
+- A model has five minutes for one answer.
+- Cloudflare counts the time a workspace is awake, also while it waits for a model. Its free plan
+  allows few requests in one run; use a paid plan if employees work every day.
+- An email an employee sends follows the rules under [Sending email](#sending-email): nothing leaves
+  until `BASEWRIGHT_PRODUCTION` is set.
+
+Employees in [an app you move here](move-app.md) arrive paused, without the API key. Add the key, then
+turn each one on.
 
 ## Where the database is created
 

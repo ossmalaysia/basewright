@@ -2059,8 +2059,9 @@ function pageWorks(name){
  if(meta.background_jobs!==false)return true;
  if(name==='Connectors')return connectorEntities().length>0;
  if(name==='Calendars')return !!meta.has_calendar_push;
+ if(name==='Employees')return meta.employees===true;
  if(name==='Backups')return !!meta.hosted_backups;
- return !['Performance','Employees','Remote'].includes(name);
+ return !['Performance','Remote'].includes(name);
 }
 function nav(){const person=ui.user(me.actor),roles=[uiText(ROLE[me.scope]||me.scope),(me.roles||[]).join(', ')].filter(Boolean).join(' · ');person.title=uiText('Signed in');
  const name=ui.el('span','nav-user-name',me.actor,{title:me.actor}),roleLine=ui.el('small','nav-user-roles',roles,{title:roles});
@@ -6869,9 +6870,46 @@ function pageAction(er,name){
   }
  };
 }
+// A person's own ChatGPT plan, for the chats and tasks they start with a digital employee.
+// OpenAI ends the sign-in at an address on this computer, which the person pastes here.
+function chatgptCard(){
+ const body=ui.el('div','field-stack'),path='/agents/chatgpt',err=ui.el('div','');
+ const hint=text=>ui.el('p','field-hint',uiText(text));
+ const act=(b,work)=>ui.busy(b,async()=>{err.replaceChildren();try{await work()}catch(e){ui.formError(err).set(e.message)}});
+ const signIn=(label,kind)=>{const b=ui.button({label:uiText(label),kind,onClick:()=>{
+  const win=window.open('about:blank','_blank');
+  act(b,async()=>{try{const r=await api('POST',path+'/start',{});if(win){win.opener=null;win.location=r.url}paste(r.url)}catch(e){win?.close();throw e}})}});return b};
+ const paste=url=>{
+  const at=ui.field({label:uiText('Address of the last page'),control:ui.input({placeholder:'http://127.0.0.1:1455/auth/callback?…',autocomplete:'off'})});
+  const done=ui.button({label:uiText('Finish'),kind:'primary',onClick:()=>act(done,async()=>{
+   let s=await api('POST',path+'/finish',{address:at.control.value});
+   if(!s.model){const m=(await api('GET',path+'/models').catch(()=>null))?.models?.[0];if(m)s=await api('PUT',path,{model:m.id})}
+   paint(s)})});
+  body.replaceChildren(ui.el('p','',uiText('Sign in on the page that opened. It then goes to a page that does not load. That is expected. Copy the address of that page and paste it here.')),
+   ui.link({href:url,label:uiText('Open the sign-in page again')}),at.el,ui.el('div','form-row',[done,ui.button({label:'Cancel',onClick:load})]),err)};
+ const paint=s=>{
+  if(!s.signed_in){body.replaceChildren(ui.el('p','',uiText(s.ended?'Your ChatGPT sign-in has ended.':'Use your own ChatGPT plan when you chat with a digital employee, instead of the app’s API key.')),
+   ui.el('div','form-row',[signIn('Sign in with ChatGPT','primary'),s.ended?out():null].filter(Boolean)),err);return}
+  const save=b=>api('PUT',path,b).then(paint).catch(async e=>{await load();ui.formError(err).set(e.message)});
+  const on=ui.checkbox({label:uiText('Use my plan when I chat with a digital employee'),checked:s.on});
+  const tasks=ui.checkbox({label:uiText('Also for tasks I hand over. They run in the background and count towards my plan'),checked:s.tasks,disabled:!s.on});
+  on.control.onchange=()=>save({on:on.control.checked});tasks.control.onchange=()=>save({tasks:tasks.control.checked});
+  const model=ui.field({label:uiText('Model'),control:ui.select({options:s.model?[[s.model,s.model]]:[],value:s.model||'',blank:!s.model,blankLabel:uiText('Choose…')})});
+  model.control.onchange=()=>save({model:model.control.value});
+  api('GET',path+'/models').then(r=>{const list=(r.models||[]).map(m=>[m.id,m.label]);if(!list.length)return;
+   if(s.model&&!list.some(([id])=>id===s.model))list.unshift([s.model,s.model]);
+   model.control.replaceChildren(...(s.model?[]:[new Option(uiText('Choose…'),'')]),...list.map(([id,label])=>new Option(label,id)));model.control.value=s.model||''}).catch(()=>{});
+  body.replaceChildren(ui.el('p','',s.email?uiText('Signed in as {name}.').replace('{name}',()=>s.email):uiText('Signed in.')),on,tasks,model.el,
+   hint('Jobs and other people never use your plan.'),ui.el('div','form-row',[out()]),err)};
+ const out=()=>{const b=ui.button({label:'Sign out',onClick:()=>act(b,async()=>paint(await api('DELETE',path)))});return b};
+ const load=()=>api('GET',path).then(paint).catch(e=>{body.replaceChildren(err);ui.formError(err).set(e.message)});
+ load();
+ return ui.card({title:'ChatGPT',body});
+}
 async function settingsPage(){const bar=ui.pageHeader({title:uiText('Settings')});const er=ui.el('div','');main.replaceChildren(bar,er);
  main.append(ui.card({title:uiText('Language'),body:languagePicker()}));
  if(can('owner')&&pageWorks('Employees'))main.append(ui.card({title:uiText('AI models'),body:ui.link({href:employeeModelsHref,label:uiText('Manage AI models')})}));
+ if(meta.chatgpt&&me.is_user&&canSeeEmployees())main.append(chatgptCard());
  if(can('owner')&&me.is_user)main.append(appearanceCard());
  if(can('build')&&pageWorks('Backups'))main.append(ui.card({title:uiText('Backups'),body:ui.link({href:'#/Backups',label:uiText('Manage backups')})}));
  if(can('owner')&&pageWorks('Performance'))main.append(exportCard());
@@ -9515,6 +9553,8 @@ const inboxRefresh=liveQueue(async()=>{
 // ---- digital employees (agents.rs): model providers, employees, their jobs, runs, questions and memory
 const canSeeEmployees=()=>can('owner')||(!!me.is_user&&!!me.manages_employees);
 const EMP_RUN={queued:['Queued','neutral'],running:['Working','info'],waiting:['Waiting for an answer','warning'],done:['Done','success'],failed:['Failed','danger'],stopped:['Stopped','neutral']};
+// a server on Cloudflare starts no command line
+const empCliOffered=o=>!o.modes||o.modes.some(m=>m!=='api');
 const EMP_MODE={api:'API',claude_code:'Claude Code',codex:'Codex'},EMP_KIND={anthropic:'Anthropic',openai:'OpenAI-compatible'};
 const EMP_EFFORT=[['','Provider default'],['off','Off'],['low','Low'],['medium','Medium'],['high','High']];
 const employeeEffortOptions=()=>EMP_EFFORT.map(([value,label])=>[value,uiText(label)]);
@@ -9847,14 +9887,14 @@ async function empSaveProvider(name,body,old){
 async function providerDialog(o,old){
  const name=old?empText('Name',old.name,{hint:'The name cannot be changed.'}):empText('Name','',{required:true,hint:'A short name such as main or local. It cannot be changed later.'});
  if(old)name.control.readOnly=true;
- const title=empText('Title',old?.title),mode=empPick('Runs with',Object.entries(EMP_MODE),old?.mode||'api');
+ const title=empText('Title',old?.title),mode=empPick('Runs with',Object.entries(EMP_MODE).filter(([m])=>m===old?.mode||!o.modes||o.modes.includes(m)),old?.mode||'api');
  const isolation=old?empPick('Where it runs',[['sandbox',uiText('On this server, in a sandbox')],['container',uiText('In its own container (Docker)')]],old.isolation||'sandbox'):null;
  if(old)title.control.placeholder=old.name;
  const kind=empPick('Service',Object.entries(EMP_KIND),old?.kind||'anthropic',{hint:'OpenAI-compatible covers OpenAI, Azure OpenAI, Gemini, DeepSeek, OpenRouter, Ollama and others that speak the same API.'});
  const base=empText('Address',old?.base_url,{placeholder:'https://',hint:'Leave empty for the service’s own address. Use https, or http only for a model on this server or your private network.'});
  const model=empModel(old?.model,{showDefault:!!old});
  if(old)model.load(old.name);
- const key=empText('API key','',{type:'password',hint:old?.has_key?'A key is saved. Leave empty to keep it.':'Kept on this server in a private file. It is never shown again.'});
+ const key=empText('API key','',{type:'password',hint:old?.has_key?'A key is saved. Leave empty to keep it.':meta.background_jobs===false?'Kept encrypted. It is never shown again.':'Kept on this server in a private file. It is never shown again.'});
  key.control.autocomplete='new-password';empNoAutofill(key.control);
  const pin=empText('Price in',old?.price_in||'',{type:'number',step:'any',hint:'US dollars per million tokens. Used for the spend limit when the provider does not report a cost.'}),pout=empText('Price out',old?.price_out||'',{type:'number',step:'any'});
  const note=ui.el('p','field-hint','');
@@ -10295,7 +10335,7 @@ async function employeeModelsPage(id){
  };
  const providers=ui.table({cardsOnPhone:true,columns:[['title','Provider'],['mode','Runs with'],['model','Model'],['key','API key'],['actions','']].map(([key,title])=>({key,title:uiText(title)})),rows:o.providers,
   phoneCard:r=>({title:r.title||r.name,sub:subtitle(r),chip:missingKey(r),meta:[[providerMode(r),r.model,...empProviderLocation(r,docker)].filter(Boolean).join(' · '),...ownSignIn(r)],actions:providerActions(r,'secondary').filter(Boolean)}),
-  empty:ui.empty({title:uiText('No model providers yet'),text:uiText('A provider supplies the model for {name}. It can use a model API, Claude Code or Codex.',empLabel(true,true))}),
+  empty:ui.empty({title:uiText('No model providers yet'),text:uiText(empCliOffered(o)?'A provider supplies the model for {name}. It can use a model API, Claude Code or Codex.':'A provider supplies the model for {name}, with an API key of your own.',empLabel(true,true))}),
   cell:(r,c)=>{
    if(c.key==='title')return titleCell(r);
    if(c.key==='mode')return [providerMode(r),...empProviderLocation(r,docker)].join(' · ');

@@ -35,7 +35,7 @@ use std::time::Duration;
 use worker::send::SendWrapper;
 use worker::*;
 
-mod seal;
+pub mod seal;
 
 const DDL: &str = "CREATE TABLE IF NOT EXISTS _connector_private (entity TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (entity, kind));";
 /// Mails read by one alarm: a step short enough for the limits of one Worker run.
@@ -159,7 +159,7 @@ pub struct Private {
 impl Private {
     pub fn open(db: Rc<Db>, setting: impl Fn(&str) -> Option<String>) -> std::result::Result<Private, String> {
         db.execute_batch(DDL).map_err(|e| e.to_string())?;
-        let key = ["BASEWRIGHT_SECRETS_KEY", "BASEWRIGHT_LINK_KEY"].iter().find_map(|name| setting(name)).and_then(|s| Key::new(&s));
+        let key = secrets_key(&setting);
         let local = |name: &str| setting(name).filter(|url| url.starts_with("http://127.0.0.1:"));
         let urls = [("login_url", local("BASEWRIGHT_TEST_LOGIN_URL")), ("graph_url", local("BASEWRIGHT_TEST_GRAPH_URL"))];
         Ok(Private { db, key, urls })
@@ -793,6 +793,11 @@ impl Mail {
         let running = self.running.borrow().as_deref() == Some(ent) || self.runs.borrow().contains_key(ent);
         manage::entity_status(Some(&store.db), contract, ent, connector, Facts { state: store.state(ent), token: store.token(ent), syncs: ours, running, raw, blocked })
     }
+}
+
+/// What this workspace's sign-ins and keys are encrypted with.
+pub fn secrets_key(setting: impl Fn(&str) -> Option<String>) -> Option<Key> {
+    ["BASEWRIGHT_SECRETS_KEY", "BASEWRIGHT_LINK_KEY"].iter().find_map(|name| setting(name)).and_then(|s| Key::new(&s))
 }
 
 /// The entities whose mail is read.

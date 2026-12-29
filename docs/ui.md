@@ -190,7 +190,7 @@ The person who runs the server can set `BASEWRIGHT_LIVE_POLL_SECONDS` from 3 to 
 
 Admins’ screens check background jobs at startup, every minute and on returning to view. With `poll_seconds` they check about every five minutes, allowing half a minute for timer drift. With `background_jobs: false` they skip automatic checks. Opening a jobs page reads the status immediately.
 
-With `background_jobs: false` in `/meta` (a server without background jobs, such as a Cloudflare Worker), the menu, search and Settings leave out Remote access, Backups, Performance and Digital employees with their AI models. Connectors and Calendars stay when the contract uses them (`pageWorks`). The address of Remote access then says that the app is online.
+With `background_jobs: false` in `/meta` (a server without background jobs, such as a Cloudflare Worker), the menu, search and Settings leave out Remote access, Backups and Performance. Digital employees and their AI models stay when `/meta` also has `employees: true`, and the provider dialog offers only the `modes` in `GET /agents`. Connectors and Calendars stay when the contract uses them (`pageWorks`). The address of Remote access then says that the app is online.
 
 A quiet list refresh can reuse the last count for a minute, or five minutes above 2,000 records. If the server leaves out the count, the page asks again when that time runs out. Saving a change clears the remembered counts. Overview follows the same rules.
 

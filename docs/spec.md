@@ -2149,7 +2149,7 @@ Base: `/api/v1`. One deployment serves one environment (environment is bound by 
 | `POST /notifications/{id}/clear`, `POST /notifications/clear-read` | clear one notification or all read notifications from the inbox |
 | `/changes/*` | Validation and proposal return 422 with a fix for new misspelt settings, values outside their options and mixed-up types. Change requests (build scope to read or propose, owner to decide). `GET /changes` returns `{items, total, limit, offset, next_offset?}` with proposed changes first, each group newest first with id as the tie-breaker. `limit` defaults to 25 (1–200), `offset` to 0. Light items include the applied version, change class and test counts when known. `report=1` includes full reports with viewer redaction. `GET /changes/{id}` includes the report, proposed contract and test cases. Use `contract=0` to read just the change and its report. |
 | `/approvals/*` | pending operations + CR approvals |
-| `/agents/*` | Native [digital employee API](digital-employees.md#api), including chat, jobs, runs and job proposals |
+| `/agents/*` | [Digital employee API](digital-employees.md#api), including chat, jobs, runs and job proposals |
 
 `GET /api/v1/workflows` uses the same Build gate as `GET /api/v1/contract`.
 Signed-in people and credentials with Build scope or above may read the declared

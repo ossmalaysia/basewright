@@ -14,6 +14,7 @@ function setup({statuses, approve = false, mode = 'codex', old}){
     empModel: value => ({...field('Model', value), known() {}, load() {}}),
     empKnownModels: () => [],
     empNoAutofill() {},
+    meta: {},
     uiText: value => value,
     setTimeout: queueMicrotask,
     ui: {

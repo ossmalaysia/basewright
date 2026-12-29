@@ -18,7 +18,7 @@
 //! its allowlist, and stops at its monthly limits.
 //!
 //! The core holds the state and the rules. Talking to a model is the host's
-//! work (`Host`): the native server has it, the Worker does not.
+//! work (`Host`): the native server and the Cloudflare Worker each have one.
 use crate::auth::{Actor, Scope, Via};
 use crate::db::OptionalExtension;
 use crate::{audit, dberr, new_id, now, params, parse_body, push, unix_millis, users, ApiErr, App, Connection};
@@ -28,8 +28,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+pub mod chatgpt;
 pub(crate) mod email;
 pub mod training;
+pub mod wire;
 
 pub const DDL: &str = "
 CREATE TABLE IF NOT EXISTS _model_providers (
@@ -233,8 +235,12 @@ pub enum CliSignInAction<'a> {
     Cancel,
 }
 
-/// What the native server does for digital employees.
+/// What a server does for digital employees.
 pub trait Host: Send + Sync {
+    /// The modes of `MODES` this server can run.
+    fn modes(&self) -> &'static [&'static str] { &MODES }
+    /// Why a key can't be kept here, if so.
+    fn keeps_secrets(&self) -> Result<(), String> { Ok(()) }
     /// Keep (`Some`) or forget (`None`) a provider's API key. Never returned.
     fn set_secret(&self, provider: &str, key: Option<&str>) -> Result<(), String>;
     fn has_secret(&self, provider: &str) -> bool;
@@ -263,6 +269,12 @@ pub trait Host: Send + Sync {
     fn commands(&self, providers: &[Value]) -> Value;
     /// There is work: do not wait for the next tick.
     fn kick(&self) {}
+    /// Where OpenAI is (`{auth, api}`), if the owner lets people use their own ChatGPT plan here.
+    fn chatgpt(&self) -> Option<Value> { None }
+    /// What `set_secret` kept. Only for a person's own ChatGPT sign-in.
+    fn secret(&self, _name: &str) -> Option<String> { None }
+    /// Post a form; the answer's status and text.
+    fn post_form(&self, _call: &chatgpt::FormCall) -> Result<(u16, String), String> { Err("This server cannot reach the service".into()) }
     fn training_available(&self) -> bool { false }
     fn kick_training(&self) {}
 }
@@ -274,7 +286,7 @@ fn host() -> Option<Arc<dyn Host>> {
     HOST.with(|h| h.borrow().clone())
 }
 fn need_host() -> Result<Arc<dyn Host>, ApiErr> {
-    host().ok_or_else(|| err(409, "unavailable", "Digital employees need the native Basewright server"))
+    host().ok_or_else(|| err(409, "unavailable", "This server cannot run digital employees"))
 }
 fn kick() {
     if let Some(h) = host() {
@@ -428,6 +440,9 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     if !MODES.contains(&mode.as_str()) {
         return Err(field_err("invalid_mode", "mode must be api, claude_code or codex", "mode"));
     }
+    if !host.modes().contains(&mode.as_str()) {
+        return Err(field_err("mode_unavailable", "This server can't run a command line. Use an API key", "mode"));
+    }
     let isolation = match b.get("isolation") {
         None if old.is_none() && mode != "api" && host.docker_status()["available"] == true => "container".to_string(),
         None => get("isolation", "sandbox"),
@@ -493,6 +508,9 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
         host.cancel_cli_signin(name);
     }
     if let Some(key) = key_update {
+        if key.is_some() {
+            host.keeps_secrets().map_err(|why| (409, "no_secrets_key", why, Some("api_key".into())))?;
+        }
         host.set_secret(name, key).map_err(|e| err(500, "state_unwritable", e))?;
     }
     if old.as_ref().is_some_and(|p| p["mode"] != mode.as_str()) {
@@ -2455,6 +2473,58 @@ pub fn claim(db: &Connection) -> Result<Option<String>, ApiErr> {
     Ok(None)
 }
 
+/// Gives a claimed run back between two steps. It goes on where it is.
+pub fn release(db: &Connection, run_id: &str) -> Result<(), ApiErr> {
+    db.execute("UPDATE _agent_runs SET status = 'queued', lease = 0 WHERE id = ?1 AND status = 'running'", params![run_id]).map_err(dberr)?;
+    Ok(())
+}
+
+/// For a host that is the only one to run this workspace, as it starts: the
+/// runs it was working on when it stopped have no runner. They are picked up
+/// after `wait_ms`, not when their lease ends.
+pub fn abandoned(db: &Connection, wait_ms: i64) -> Result<(), ApiErr> {
+    let until = unix_millis() as i64 + wait_ms;
+    db.execute("UPDATE _agent_runs SET lease = ?1 WHERE status = 'running' AND lease > ?1", params![until]).map_err(dberr)?;
+    Ok(())
+}
+
+/// When the runner next has work (Unix milliseconds), for a host that sleeps
+/// in between. Not later than now: there is work.
+pub fn next_due(app: &App) -> Result<Option<i64>, ApiErr> {
+    let db = &app.db;
+    if app.contract.is_null() || email::practice_active(db) {
+        return Ok(None);
+    }
+    let staff: i64 = db.query_row("SELECT COUNT(*) FROM _agents WHERE enabled = 1", params![], |r| r.get(0)).map_err(dberr)?;
+    if staff == 0 {
+        return Ok(None);
+    }
+    let now_ms = unix_millis() as i64;
+    // a run whose turn it is, or that can be picked up when a lease ends
+    let run: Option<i64> = db.query_row("SELECT MIN(CASE WHEN r.status = 'running' THEN r.lease
+            ELSE COALESCE((SELECT MAX(o.lease) FROM _agent_runs o WHERE o.agent = r.agent AND o.status = 'running'), 0) END)
+        FROM _agent_runs r JOIN _agents a ON a.name = r.agent WHERE a.enabled = 1 AND r.status IN ('queued','running')", params![], |r| r.get(0)).map_err(dberr)?;
+    let schedule: Option<i64> = db.query_row("SELECT MIN(j.next_due) FROM _agent_jobs j JOIN _agents a ON a.name = j.agent
+        WHERE j.enabled = 1 AND a.enabled = 1 AND j.kind = 'schedule'", params![], |r| r.get(0)).map_err(dberr)?;
+    let mail: i64 = db.query_row("SELECT COUNT(*) FROM _employee_mail_received WHERE brief IS NOT NULL", params![], |r| r.get(0)).map_err(dberr)?;
+    let mut due: Vec<i64> = run.into_iter().chain(schedule).chain((mail > 0).then_some(now_ms)).collect();
+    if due.iter().all(|at| *at > now_ms) {
+        let watches: Vec<(String, String, Option<String>, i64)> = {
+            let mut st = db.prepare("SELECT j.agent, j.entity, j.event, j.position FROM _agent_jobs j JOIN _agents a ON a.name = j.agent
+                WHERE j.enabled = 1 AND a.enabled = 1 AND j.kind = 'watch' AND j.entity IS NOT NULL").map_err(dberr)?;
+            let rows = st.query_map(params![], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(dberr)?;
+            rows.collect::<Result<_, _>>().map_err(dberr)?
+        };
+        for (agent, entity, event, position) in watches {
+            if !changes_since(app, &agent, &entity, event.as_deref(), position, 1)?.is_empty() {
+                due.push(now_ms);
+                break;
+            }
+        }
+    }
+    Ok(due.into_iter().min())
+}
+
 fn system_prompt(app: &App, agent: &Value) -> Result<String, ApiErr> {
     let db = &app.db;
     let name = agent["name"].as_str().unwrap_or("");
@@ -2542,7 +2612,13 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         finish(&app.db, &run, "failed", None, Some("The model provider is turned off or no longer exists"))?;
         return Ok(Step::Idle);
     };
-    if p["supports_effort"] != true && run.effort.take().is_some() {
+    // the person who started it may use their own ChatGPT plan instead of the app's key
+    let own = if p["mode"] == "api" && !training::practice_active() { chatgpt::provider_for(&app.db, &run) } else { None };
+    if own.is_some() && own.as_ref().is_some_and(|o| !o["model"].is_string()) {
+        finish(&app.db, &run, "failed", None, Some("Choose a model for your ChatGPT plan under Settings first"))?;
+        return Ok(Step::Idle);
+    }
+    if p["supports_effort"] != true && own.is_none() && run.effort.take().is_some() {
         app.db.execute("UPDATE _agent_runs SET effort = NULL WHERE id = ?1", params![run.id]).map_err(dberr)?;
     }
     let limit = if training::practice_active() { None } else { over_limit(&app.db, &agent)? };
@@ -2550,7 +2626,8 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         finish(&app.db, &run, "stopped", None, Some(&why))?;
         return Ok(Step::Idle);
     }
-    let model = run.requested_model.as_deref().unwrap_or(&run.model);
+    let own_model = own.as_ref().and_then(|o| o["model"].as_str()).map(String::from);
+    let model = if let Some(m) = &own_model { m.as_str() } else { run.requested_model.as_deref().unwrap_or(&run.model) };
     app.db.execute("UPDATE _agent_runs SET lease = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64 + LEASE_MS]).map_err(dberr)?;
     if p["mode"] != "api" {
         let mut system = system_prompt(app, &agent)?;
@@ -2636,7 +2713,7 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         if let Some(fields) = m.as_object_mut() { fields.remove("at"); }
         m
     }).collect();
-    Ok(Step::Chat { provider: p, request: json!({"system": system, "messages": messages, "tools": tools, "model": model, "effort": run.effort, "max_tokens": 16000}) })
+    Ok(Step::Chat { provider: own.unwrap_or(p), request: json!({"system": system, "messages": messages, "tools": tools, "model": model, "effort": run.effort, "max_tokens": 16000}) })
 }
 
 fn save_transcript(db: &Connection, run: &Run, active: Option<i64>) -> Result<(), ApiErr> {
@@ -2682,27 +2759,44 @@ fn add_usage(db: &Connection, run: &mut Run, p: &Value, reply: &Value) -> Result
     Ok(())
 }
 
+/// What the model reads of a tool's result: its text, and that of a text file.
 fn tool_text(result: &Value) -> (String, bool) {
-    let text = result["content"].as_array().map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+    let text = result["content"].as_array().map(|parts| parts.iter().filter_map(|p| p["text"].as_str().or_else(|| p["resource"]["text"].as_str())).collect::<Vec<_>>().join("\n")).unwrap_or_default();
     (clip(&text, RESULT_CHARS), result["isError"] == true)
 }
 
 /// The model answered (`{text, calls: [{id, name, args}], usage: {in, out}}`)
 /// or could not be reached. Runs its tool calls as the employee. `true`: ask
-/// the model again.
+/// the model again. For a host whose files are at hand.
 pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) -> Result<bool, ApiErr> {
-    let Some(mut run) = load_run(&app.db, run_id)? else { return Ok(false) };
+    Ok(record_turn(app, run_id, reply, false)? == Turn::Again)
+}
+
+/// What follows an answer of the model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    /// Ask the model again.
+    Again,
+    /// The run ended or waits.
+    Over,
+    /// A call needs the bytes of a file the host is fetching: then `continue_calls`.
+    Fetch,
+}
+
+/// `record_chat` for a host that has to wait for the bytes of a file.
+pub fn record_turn(app: &mut App, run_id: &str, reply: Result<Value, String>, may_fetch: bool) -> Result<Turn, ApiErr> {
+    let Some(mut run) = load_run(&app.db, run_id)? else { return Ok(Turn::Over) };
     if run.status != "running" {
-        return Ok(false);
+        return Ok(Turn::Over);
     }
     let reply = match reply {
         Ok(r) => r,
         Err(e) => {
             finish(&app.db, &run, "failed", None, Some(&format!("The model could not be reached: {e}")))?;
-            return Ok(false);
+            return Ok(Turn::Over);
         }
     };
-    let p = provider(&app.db, &run.provider)?.unwrap_or(Value::Null);
+    let p = if reply["plan"] == chatgpt::KIND { chatgpt::answered_by() } else { provider(&app.db, &run.provider)?.unwrap_or(Value::Null) };
     add_usage(&app.db, &mut run, &p, &reply)?;
     let raw_text = reply["text"].as_str().unwrap_or("");
     let calls = reply["calls"].as_array().cloned().unwrap_or_default();
@@ -2717,13 +2811,30 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
     save_reply(&app.db, &mut run, &p, turn)?;
     if calls.is_empty() {
         finish(&app.db, &run, "done", Some(said), None)?;
-        return Ok(false);
+        return Ok(Turn::Over);
     }
+    run_calls(app, run, may_fetch)
+}
+
+/// Goes on with the calls of the last answer that have no result yet, after
+/// `Turn::Fetch`. `may_fetch`: false tells the model what could not be read.
+pub fn continue_calls(app: &mut App, run_id: &str, may_fetch: bool) -> Result<Turn, ApiErr> {
+    match load_run(&app.db, run_id)? {
+        Some(run) if run.status == "running" => run_calls(app, run, may_fetch),
+        _ => Ok(Turn::Over),
+    }
+}
+
+fn run_calls(app: &mut App, mut run: Run, may_fetch: bool) -> Result<Turn, ApiErr> {
+    let run_id = run.id.clone();
+    let at = run.transcript.iter().rposition(|m| m["role"] == "assistant").unwrap_or(0);
+    let answered: Vec<Value> = run.transcript[at..].iter().filter(|m| m["role"] == "tool").map(|m| m["id"].clone()).collect();
+    let calls: Vec<Value> = run.transcript[at]["calls"].as_array().into_iter().flatten().filter(|c| !answered.contains(&c["id"])).cloned().collect();
     let actor = bot_actor(&app.db, &run.agent).ok_or_else(|| missing("digital employee"))?;
     let cur = Current { run: run.id.clone(), agent: run.agent.clone() };
     let (prev_actor, prev_surface) = crate::ctx();
     crate::set_ctx(&run.agent, "agent");
-    let mut waiting = false;
+    let mut waiting = run.transcript[at..].iter().any(|m| m.get("pending").is_some());
     for c in &calls {
         let (name, args) = (c["name"].as_str().unwrap_or(""), c.get("args").cloned().unwrap_or(json!({})));
         let mut msg = json!({"role": "tool", "id": c["id"], "name": name});
@@ -2756,8 +2867,19 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
                 }
             }
         } else {
-            let _acting = acting(&run.id, &run.agent);
-            let answer = crate::mcp::handle(app, &actor, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}));
+            let _ = crate::files::take_fetch_refused();
+            let answer = {
+                let _acting = acting(&run.id, &run.agent);
+                crate::mcp::handle(app, &actor, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}))
+            };
+            // refused before it did anything: the same call is made again once the host has the bytes
+            if crate::files::take_fetch_refused() {
+                if may_fetch {
+                    crate::set_ctx(&prev_actor, &prev_surface);
+                    return Ok(Turn::Fetch);
+                }
+                log_call(app, &cur, name, &args, false, "the file could not be fetched", None);
+            }
             let (text, failed) = match answer {
                 Some(v) if v.get("error").is_some() => (v["error"]["message"].as_str().unwrap_or("the call was refused").to_string(), true),
                 Some(v) => tool_text(&v["result"]),
@@ -2774,18 +2896,18 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
     }
     crate::set_ctx(&prev_actor, &prev_surface);
     // a stop from a person may have arrived while the tools ran
-    if load_run(&app.db, run_id)?.is_none_or(|r| r.status != "running") {
-        return Ok(false);
+    if load_run(&app.db, &run_id)?.is_none_or(|r| r.status != "running") {
+        return Ok(Turn::Over);
     }
     let agent = employee(&app.db, &run.agent)?.unwrap_or(Value::Null);
     let max = agent["max_steps"].as_i64().unwrap_or(DEFAULT_STEPS);
     if waiting {
         app.db.execute("UPDATE _agent_runs SET status = 'waiting', lease = 0, progress_at = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64]).map_err(dberr)?;
-        return Ok(false);
+        return Ok(Turn::Over);
     }
     if run.steps >= max {
         finish(&app.db, &run, "stopped", None, Some(&format!("It reached its limit of {max} steps for one task")))?;
-        return Ok(false);
+        return Ok(Turn::Over);
     }
     // the meter: the model paces itself instead of being cut off
     if let Some(last) = run.transcript.last_mut() {
@@ -2797,7 +2919,7 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
         last["text"] = json!(format!("{}\n[meter: step {} of {max}{month}]", last["text"].as_str().unwrap_or(""), run.steps));
         save_transcript(&app.db, &run, None)?;
     }
-    Ok(true)
+    Ok(Turn::Again)
 }
 
 /// A command line finished: `{text, session, usage: {in, out, cost}}`, or why it failed.
@@ -2844,6 +2966,22 @@ pub fn record_delegate(app: &mut App, run_id: &str, outcome: Result<Value, Strin
 
 // ---- jobs that wake an employee ------------------------------------------
 
+/// The changes of an entity that wake this employee, oldest first, after `position` in the audit log.
+fn changes_since(app: &App, agent: &str, entity: &str, event: Option<&str>, position: i64, limit: usize) -> Result<Vec<(i64, String)>, ApiErr> {
+    let order = app.db.insertion_order();
+    let actions = if event == Some("changed") { "('create','update')" } else { "('create')" };
+    // its own writes never wake it, or it would work in a circle
+    let def = &app.contract["entities"][entity];
+    // Mail filed by sync is handled only by the mailbox job, with its
+    // envelope checks, deduplication and quoted brief.
+    let mail_filer = crate::connectors::source_of(def)
+        .filter(|_| crate::connectors::mail_source(def))
+        .map(crate::connectors::actor).map(|actor| actor.name);
+    let mut st = app.db.prepare(&format!("SELECT {order}, record_id FROM _audit WHERE {order} > ?1 AND entity = ?2 AND action IN {actions} AND (actor IS NULL OR (actor <> ?3 AND (CAST(?5 AS TEXT) IS NULL OR actor <> ?5))) ORDER BY {order} LIMIT ?4")).map_err(dberr)?;
+    let rows = st.query_map(params![position, entity, agent, limit as i64, mail_filer], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?;
+    rows.collect::<Result<_, _>>().map_err(dberr)
+}
+
 /// Queue the runs that are due: schedules whose time has come, and records
 /// that were created or changed since a watching job last looked.
 pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
@@ -2851,7 +2989,6 @@ pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
         return Ok(0);
     }
     let now_ms = unix_millis() as i64;
-    let order = app.db.insertion_order();
     let due: Vec<(String, String, String, Option<String>, Option<String>, Option<i64>, String, i64, i64)> = {
         let mut st = app.db.prepare("SELECT j.id, j.agent, j.kind, j.entity, j.event, j.every_minutes, j.task, j.next_due, j.position
             FROM _agent_jobs j JOIN _agents a ON a.name = j.agent WHERE j.enabled = 1 AND a.enabled = 1 ORDER BY j.id").map_err(dberr)?;
@@ -2878,23 +3015,16 @@ pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
             app.db.execute("UPDATE _agent_jobs SET position = ?2 WHERE id = ?1", params![id, audit_position(&app.db)]).map_err(dberr)?;
             continue;
         }
-        let actions = if event.as_deref() == Some("changed") { "('create','update')" } else { "('create')" };
-        // its own writes never wake it, or it would work in a circle
-        let def = &app.contract["entities"][&entity];
-        // Mail filed by sync is handled only by the mailbox job, with its
-        // envelope checks, deduplication and quoted brief.
-        let mail_filer = crate::connectors::source_of(def)
-            .filter(|_| crate::connectors::mail_source(def))
-            .map(crate::connectors::actor).map(|actor| actor.name);
-        let changes: Vec<(i64, String)> = {
-            let mut st = app.db.prepare(&format!("SELECT {order}, record_id FROM _audit WHERE {order} > ?1 AND entity = ?2 AND action IN {actions} AND (actor IS NULL OR (actor <> ?3 AND (CAST(?5 AS TEXT) IS NULL OR actor <> ?5))) ORDER BY {order} LIMIT ?4")).map_err(dberr)?;
-            let rows = st.query_map(params![position, entity, agent_name, WATCH_BATCH as i64 * 5, mail_filer], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?;
-            rows.collect::<Result<_, _>>().map_err(dberr)?
-        };
+        let head = audit_position(&app.db);
+        let limit = WATCH_BATCH * 5;
+        let changes = changes_since(app, &agent_name, &entity, event.as_deref(), position, limit)?;
+        let all = changes.len() < limit;
+        let mut stopped = false;
         let Some(actor) = bot_actor(&app.db, &agent_name) else { continue };
         let (mut seen, mut reached) = (Vec::<String>::new(), position);
         for (at, record) in changes {
             if seen.len() >= WATCH_BATCH {
+                stopped = true;
                 break;
             }
             reached = at;
@@ -2911,10 +3041,16 @@ pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
                     // a full queue: look at this record again next time
                     Err(_) => {
                         reached = at - 1;
+                        stopped = true;
                         break;
                     }
                 }
             }
+        }
+        // Nothing more up to the head: the other entries there need no second look. On
+        // PostgreSQL one with a lower number may still be on its way.
+        if all && !stopped && !app.db.is_postgres() {
+            reached = head.max(reached);
         }
         if reached != position {
             app.db.execute("UPDATE _agent_jobs SET position = ?2 WHERE id = ?1", params![id, reached]).map_err(dberr)?;
@@ -2944,7 +3080,7 @@ fn overview(app: &App, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
     });
     if admin {
         let providers = providers(db)?;
-        out["commands"] = host.map(|h| h.commands(&providers)).unwrap_or(json!({}));
+        out["commands"] = host.as_ref().map(|h| h.commands(&providers)).unwrap_or(json!({}));
         out["providers"] = json!(providers);
         out["training_judge"] = training::judge(db)?;
         let map = skill_map(&app.contract);
@@ -2952,6 +3088,7 @@ fn overview(app: &App, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
         out["skills"] = json!(skills);
         out["skill_states"] = json!(map.as_ref().map(|m| skill_states(app, &m.entity, query)).unwrap_or_default());
         out["skill_entity"] = json!(map.map(|m| m.entity));
+        out["modes"] = json!(host.as_ref().map_or(&[][..], |h| h.modes()));
         out["roles"] = json!(app.contract["roles"].as_object().map(|r| r.iter().map(|(k, v)| json!({"name": k, "title": v["title"].as_str().unwrap_or(k)})).collect::<Vec<_>>()).unwrap_or_default());
         out["entities"] = json!(app.contract["entities"].as_object().map(|e| e.keys().cloned().collect::<Vec<_>>()).unwrap_or_default());
         out["people"] = json!(users::list(db).into_iter().map(|u| u.0).filter(|n| !is_bot(db, n)).collect::<Vec<_>>());
@@ -2984,6 +3121,7 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
             Ok((202, need_host()?.build_docker_image()?))
         }
         ("GET" | "PUT", ["training-judge"]) => ok(training::settings(&app.db, actor, method, &Value::Object(b()?))?),
+        (_, ["chatgpt", rest @ ..]) => ok(chatgpt::route(app, actor, method, rest, &b()?)?),
         ("PUT", ["providers", name]) => ok(put_provider(app, actor, name, &b()?)?),
         ("DELETE", ["providers", name]) => ok(delete_provider(app, actor, name)?),
         ("POST", ["providers", name, "check"]) => ok(check_provider(app, actor, name)?),

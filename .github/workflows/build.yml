@@ -221,6 +221,9 @@ jobs:
             kill %%
             wait %% 2>/dev/null || true
           done
+      - name: Digital employees, in the same runtime, against a stand-in for the model
+        working-directory: crates/basewright-worker
+        run: python3 ../../scripts/worker-staff-smoke.py "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler"
       - name: Pushing records to a calendar, in the same runtime, against a stand-in for Microsoft
         working-directory: crates/basewright-worker
         env:

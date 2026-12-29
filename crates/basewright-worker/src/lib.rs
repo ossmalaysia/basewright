@@ -10,6 +10,7 @@ use basewright_core::files::FileStore;
 use basewright_core::http::{Request as CoreRequest, Server};
 use basewright_core::{auth, changes, ensure_tables, oauth, params, users, App};
 use serde_json::{json, Value};
+use futures_util::future::{select, Either};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::{poll_fn, Future};
@@ -23,10 +24,15 @@ use worker::*;
 mod backup;
 mod calendars;
 mod mail;
+mod staff;
 
 /// The R2 bucket binding that turns attachments on. Without it, file routes
 /// answer 501 files_not_configured; the contract does not change either way.
 const FILES_BINDING: &str = "FILES";
+/// How often the alarm looks for other due work while a model is thinking.
+const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
+/// After a change, work of the digital employees that is due this soon sets the alarm.
+const SOON_MS: u64 = 60_000;
 
 /// A file change the core asked for during one request. R2 can only be
 /// reached asynchronously, so the Durable Object carries these out after the
@@ -481,6 +487,7 @@ pub struct Workspace {
     /// Is the alarm set for the first backup? From then on each alarm sets the next.
     backup_armed: std::cell::Cell<bool>,
     mail: RefCell<Option<Rc<mail::Mail>>>,
+    staff: RefCell<Option<Rc<staff::Staff>>>,
     calendars: RefCell<Option<Rc<calendars::Calendars>>>,
 }
 
@@ -536,6 +543,9 @@ impl Workspace {
         let file_max = if server.app.files.is_some() { (self.max_upload_mb() * 1024.0 * 1024.0) as u64 } else { 0 };
         let private = Rc::new(mail::Private::open(Rc::new(open_db(&self.state, &self.file_ops)), setting)?);
         let mail = Rc::new(mail::Mail::open(private.clone(), file_max, setting)?);
+        let staff = Rc::new(staff::Staff::open(Rc::new(open_db(&self.state, &self.file_ops)), setting)?);
+        server.agents = Some(staff::Staff::host(&staff));
+        *self.staff.borrow_mut() = Some(staff);
         server.connectors = Some(mail::Mail::host(&mail));
         let calendars = Rc::new(calendars::Calendars::open(private, mail.in_use(), setting)?);
         server.calendars = Some(calendars::Calendars::desk(&calendars));
@@ -682,14 +692,55 @@ impl Workspace {
         }
     }
 
+    /// What is due now except the digital employees' work: automations, webhooks and mail.
+    async fn run_due(&self) {
+        // The file changes a slice asks for are taken at once, before anything
+        // is awaited: while this waits, a request may run and clear the
+        // shared list.
+        let mut ops: Vec<FileOp> = vec![];
+        for _ in 0..FETCH_ROUNDS {
+            let _ = basewright_core::files::take_fetch_refused();
+            let slice = self.server.borrow_mut().as_mut().map(|s| s.run_automations(100, 200)).unwrap_or_default();
+            ops.append(&mut self.file_ops.borrow_mut());
+            let wanted = std::mem::take(&mut self.fetched.borrow_mut().wanted);
+            if !(slice.fetch && !wanted.is_empty()) {
+                break;
+            }
+            self.fetch_into_memory(wanted).await;
+        }
+        if let (false, Ok(bucket)) = (ops.is_empty(), self.env.bucket(FILES_BINDING)) {
+            if let Some(e) = self.apply_file_ops(&bucket, ops, vec![]).await {
+                console_error!("basewright: an automation's file was not stored: {}", e);
+            }
+        }
+        self.send_webhooks().await;
+        // last, the emails that are due and a page of mail: slow mail never holds up a run that is due
+        let mail = self.mail.borrow().clone();
+        if let Some(mail) = mail {
+            mail.tick(self).await;
+        }
+        let calendars = self.calendars.borrow().clone();
+        if let Some(calendars) = calendars {
+            calendars.tick(self).await;
+        }
+        self.look_at_calendars();
+        self.work_on_backup().await;
+    }
+
+    /// A record may have changed: its calendar push is then due soon.
+    fn look_at_calendars(&self) {
+        if let Some(calendars) = self.calendars.borrow().as_ref() {
+            calendars.look();
+        }
+    }
+
     fn max_upload_mb(&self) -> f64 {
         basewright_core::env::get_with("BASEWRIGHT_MAX_UPLOAD_MB", |name| self.env.var(name).ok()).and_then(|v| v.to_string().trim().parse::<f64>().ok()).filter(|n| *n > 0.0).unwrap_or(10.0)
     }
 
-    /// Sets the alarm to when the earliest queued automation run, webhook
-    /// delivery, email, mail sync, sign-in check, calendar push or backup is due.
-    async fn schedule_automations(&self) {
-        let next = self.server.borrow().as_ref().and_then(|s| {
+    /// When the alarm next has something to do besides the digital employees' work.
+    fn next_due(&self) -> Option<u64> {
+        self.server.borrow().as_ref().and_then(|s| {
             let runs = basewright_core::automations::next_due(&s.app.db, &s.app.contract);
             let hooks = basewright_core::webhooks::next_due(&s.app.db);
             let backup = basewright_core::hosted_backup::next_due(&s.app.db, &s.app.contract);
@@ -697,8 +748,18 @@ impl Workspace {
             let mail = self.mail.borrow().as_ref().and_then(|m| m.next_due(&s.app.contract));
             let calendars = self.calendars.borrow().as_ref().and_then(|c| c.next_due());
             runs.into_iter().chain(hooks).chain(mail).chain(calendars).chain(backup).min()
-        });
-        if let Some(at) = next {
+        })
+    }
+
+    fn staff_due(&self) -> Option<u64> {
+        let (server, staff) = (self.server.borrow(), self.staff.borrow());
+        staff.as_ref()?.next_due(&server.as_ref()?.app)
+    }
+
+    /// Sets the alarm to when the earliest queued automation run, webhook
+    /// delivery, email, mail sync, sign-in check, calendar push, backup or work of a digital employee is due.
+    async fn schedule_automations(&self) {
+        if let Some(at) = self.next_due().into_iter().chain(self.staff_due()).min() {
             let offset = (at as i64 - basewright_core::unix_millis() as i64).max(0);
             if let Err(e) = self.state.storage().set_alarm(offset).await {
                 console_error!("basewright: could not set the automation alarm: {}", e);
@@ -730,7 +791,7 @@ extern "C" {
 impl DurableObject for Workspace {
     fn new(state: State, env: Env) -> Self {
         end_after_a_crash(state.as_raw());
-        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default(), mail: RefCell::new(None), calendars: RefCell::new(None), backup_armed: std::cell::Cell::new(false) }
+        Workspace { state, env, server: RefCell::new(None), version_checked: Rc::default(), file_ops: Rc::new(RefCell::new(Vec::new())), fetched: Rc::new(RefCell::new(Fetched::default())), body_at: Rc::default(), mail: RefCell::new(None), calendars: RefCell::new(None), staff: RefCell::new(None), backup_armed: std::cell::Cell::new(false) }
     }
 
     /// Automations: one slice of the queued runs that are due (about 200 ms or
@@ -740,37 +801,20 @@ impl DurableObject for Workspace {
         if let Err(e) = self.ensure_open().await {
             return not_open(&e);
         }
-        // The file changes a slice asks for are taken at once, before anything
-        // is awaited: while this waits, a request may run and clear the
-        // shared list.
-        let mut ops: Vec<FileOp> = vec![];
-        for _ in 0..FETCH_ROUNDS {
-            let _ = basewright_core::files::take_fetch_refused();
-            let slice = self.server.borrow_mut().as_mut().map(|s| s.run_automations(100, 200)).unwrap_or_default();
-            ops.append(&mut self.file_ops.borrow_mut());
-            let wanted = std::mem::take(&mut self.fetched.borrow_mut().wanted);
-            if !(slice.fetch && !wanted.is_empty()) {
-                break;
-            }
-            self.fetch_into_memory(wanted).await;
-        }
-        if let (false, Ok(bucket)) = (ops.is_empty(), self.env.bucket(FILES_BINDING)) {
-            if let Some(e) = self.apply_file_ops(&bucket, ops, vec![]).await {
-                console_error!("basewright: an automation's file was not stored: {}", e);
+        self.run_due().await;
+        // A model may think for minutes. What falls due meanwhile is not held up by it.
+        let staff = self.staff.borrow().clone();
+        if let Some(staff) = staff {
+            let mut work = std::pin::pin!(staff.work(self));
+            while let Either::Right(_) = select(work.as_mut(), Delay::from(LOOK)).await {
+                self.look_at_calendars();
+                if self.next_due().is_some_and(|at| at <= basewright_core::unix_millis()) {
+                    self.run_due().await;
+                }
             }
         }
-        self.send_webhooks().await;
-        // last, the emails that are due and a page of mail: slow mail never holds up a run that is due
-        let mail = self.mail.borrow().clone();
-        if let Some(mail) = mail {
-            mail.tick(self).await;
-        }
-        let calendars = self.calendars.borrow().clone();
-        if let Some(calendars) = calendars {
-            calendars.tick(self).await;
-            calendars.look();
-        }
-        self.work_on_backup().await;
+        // the staff may have changed records that belong on a calendar
+        self.look_at_calendars();
         self.schedule_automations().await;
         Response::ok("")
     }
@@ -868,6 +912,24 @@ impl DurableObject for Workspace {
                 out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
             }
             wake = mail.take_wake();
+        }
+        // the same for a question to a digital employee's model provider
+        let staff = self.staff.borrow().clone();
+        if let Some(staff) = staff {
+            if let Some(ask) = staff.asked() {
+                self.file_ops.borrow_mut().clear();
+                let answer = staff.answer(&ask).await;
+                staff.give(ask, answer);
+                out = self.server.borrow_mut().as_mut().unwrap().handle(&request);
+            }
+            wake |= staff.take_wake();
+        }
+        // a change may be what a job waits for, or have made or changed one
+        if !matches!(request.method.as_str(), "GET" | "HEAD") {
+            // Not only what is due by now: the clock can move on while this is
+            // worked out, and staff who found nothing to do rest a few seconds.
+            let soon = if request.path.starts_with("/api/v1/agents/") { u64::MAX } else { basewright_core::unix_millis() + SOON_MS };
+            wake |= self.staff_due().is_some_and(|at| at <= soon);
         }
         // the same for a calendar
         let calendars = self.calendars.borrow().clone();

@@ -1022,7 +1022,10 @@ fn dispatch(
                 if !failed {
                     crate::agents::skill_saved(&app.db, cur, args["name"].as_str().unwrap_or("").trim());
                 }
-                crate::agents::log_call(app, cur, name, &args, !failed, note, None);
+                // refused for the bytes of a file: the call is made again, and noted then
+                if !crate::files::fetch_refused() {
+                    crate::agents::log_call(app, cur, name, &args, !failed, note, None);
+                }
                 return ok(result);
             }
             if let Some(cur) = &employee {
@@ -1048,7 +1051,9 @@ fn dispatch(
                 let saved = (!failed && matches!(name, "create_record" | "update_record" | "batch_records"))
                     .then(|| result["content"][0]["text"].as_str()).flatten()
                     .and_then(|text| serde_json::from_str::<Value>(text).ok());
-                crate::agents::log_call(app, cur, name, &args, !failed, note, saved.as_ref());
+                if !crate::files::fetch_refused() {
+                    crate::agents::log_call(app, cur, name, &args, !failed, note, saved.as_ref());
+                }
             }
             ok(result)
         }
