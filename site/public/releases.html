@@ -91,9 +91,9 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
-    <section class="release" id="next">
-      <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Merged and tested; included in the next release.</p>
+    <section class="release" id="v0.0.34">
+      <h2><a href="#v0.0.34">0.0.34</a> <span class="meta">31 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <p class="summary">Digital employees work on Cloudflare, a slow connection no longer holds up everyone else, sign-ins and public servers are safer, and more of the app is in Malay and Chinese.</p>
       <ul>
         <li><b>Digital employees work on Cloudflare too, with your own API key.</b> Add a key from Anthropic, OpenAI or a compatible service under <b>Settings &gt; AI models</b>. Employees then take tasks, chat, ask their manager, and work on new records or on a schedule. The key is kept encrypted, and needs a <code>BASEWRIGHT_SECRETS_KEY</code> on the Worker. Claude Code, Codex and practice runs still need a server of your own. See <a href="https://github.com/ossmalaysia/basewright/blob/main/docs/deploy-cloudflare-worker.md#digital-employees">Digital employees</a>.</li>
         <li><b>Chat with a digital employee on your own ChatGPT plan.</b> If the person who runs the server allows it, sign in with ChatGPT under <b>Settings</b>. Your own chats then use your plan, and tasks you hand over do so too if you tick that. Nobody else and no scheduled job uses it. It is off by default. See <a href="https://github.com/ossmalaysia/basewright/blob/main/docs/digital-employees.md#your-own-chatgpt-plan">Your own ChatGPT plan</a>.</li>
@@ -126,10 +126,11 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li><code>basewright init</code> no longer replaces a <code>contract.yaml</code> that is there. Use <code>--force</code> to replace it.</li>
         <li>A record's <code>version</code> sent as text, as some AI clients do, is now compared as well, so an update can't go over a change someone else just made. Anything but a whole number is refused with <code>invalid_version</code>.</li>
       </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.34">Downloads and checksums</a></p>
     </section>
 
     <section class="release" id="v0.0.33">
-      <h2><a href="#v0.0.33">0.0.33</a> <span class="meta">30 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.33">0.0.33</a> <span class="meta">30 Dec 2026</span></h2>
       <p class="summary">Email, calendars and daily backups work for apps on Cloudflare, AI agents that serve customers see one customer's records only, and apps open faster and say plainly what went wrong.</p>
       <ul>
         <li><b>An app on Cloudflare backs itself up every day, with its attached files.</b> Whoever runs it adds a storage bucket for backups. <b>Settings</b>, then <b>Backups</b> shows the last and the next one, makes one at once, and downloads any of them. To restore, import the file into a new, empty app, on Cloudflare or on your own server.</li>
