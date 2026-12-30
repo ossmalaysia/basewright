@@ -513,12 +513,48 @@ fn rebase_keeps_tests_added_by_both_changes() {
 }
 
 #[test]
+fn rebase_applies_case_edits_to_newer_yaml_and_keeps_unrelated_tests() {
+    let app = &mut Fixture::new().app;
+    let old = [case("replace", 1), case("remove", 1), case("keep", 1)];
+    changes::set_cases(&app.db, &old).unwrap();
+    let a = propose(
+        app,
+        &left(),
+        Some(&[old[0].clone(), old[1].clone(), case("keep", 2), case("concurrent", 3)]),
+    );
+    let b = send(
+        app,
+        &builder(),
+        "POST",
+        "changes",
+        &json!({
+            "base_version": a["base_version"],
+            "case_edits": {"upsert": [case("replace", 4), case("add", 5)], "remove": ["remove"]}
+        }).to_string(),
+    ).unwrap();
+    approve(app, &a, "").unwrap();
+
+    let rebased = update(app, &b);
+    let expected = [case("replace", 4), case("keep", 2), case("concurrent", 3), case("add", 5)];
+    assert_eq!(rebased["contract"], left());
+    assert_eq!(rebased["cases"], json!(expected));
+    assert_eq!(rebased["report"]["tests"]["passed"], 4);
+    assert_eq!(rebased["report"]["tests_added"], json!(["add"]));
+    assert_eq!(rebased["report"]["tests_replaced"], json!(["replace"]));
+    assert_eq!(rebased["report"]["tests_removed"], json!(["remove"]));
+    approve(app, &rebased, &json!({"base_version": rebased["base_version"]}).to_string()).unwrap();
+    assert_eq!(changes::current_cases(&app.db), expected);
+    assert_eq!(changes::current_yaml(&app.db).unwrap(), left());
+}
+
+#[test]
 fn rebase_test_edits_and_removals_conflict_by_name() {
-    for proposed in [vec![case("terms", 3)], vec![]] {
+    for edits in [json!({"upsert": [case("terms", 3)]}), json!({"remove": ["terms"]})] {
         let app = &mut Fixture::new().app;
         save(app, case("terms", 1));
         let a = propose(app, CONTRACT, Some(&[case("terms", 2)]));
-        let b = propose(app, CONTRACT, Some(&proposed));
+        let body = json!({"base_version": a["base_version"], "case_edits": edits});
+        let b = send(app, &builder(), "POST", "changes", &body.to_string()).unwrap();
         approve(app, &a, "").unwrap();
         let stale = update(app, &b);
         assert_eq!(stale["status"], "stale");

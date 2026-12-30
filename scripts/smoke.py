@@ -405,6 +405,14 @@ check("and their browser session", http("GET", "/api/v1/whoami", session=member_
 c, r = http("POST", "/api/v1/users", {"name": "test-member", "password": MEMBER_OTHER_PW, "role": "use"})
 check("a new person with the same name does not inherit the old AI client", c == 201 and token(grant_type="refresh_token", refresh_token=t5["refresh_token"], client_id=cl["client_id"])[0] == 400 and mcp("tools/list", key=t5["access_token"])[0] == 401)
 http("DELETE", "/api/v1/users/test-member")
+# a key made with a person's key goes with that person
+c, r = http("POST", "/api/v1/users", {"name": "test-admin", "password": MEMBER_OTHER_PW, "role": "owner"})
+st, hd, _ = raw("POST", "/api/v1/auth/login", json.dumps({"name": "test-admin", "password": MEMBER_OTHER_PW}), {"Content-Type": "application/json"})
+c, r = http("POST", "/api/v1/keys", {"name": "own-key", "scope": "owner"}, session=hd["set-cookie"].split(";")[0]); own_key = r["key"]
+c, r = http("POST", "/api/v1/keys", {"name": "key-of-key", "scope": "owner"}, key=own_key); key_of_key = r["key"]
+check("a key made with a key works", http("GET", "/api/v1/keys", key=key_of_key)[0] == 200)
+c, r = http("DELETE", "/api/v1/users/test-admin")
+check("removing the person ends their keys and the keys made with them", c == 200 and [http("GET", "/api/v1/keys", key=k)[0] for k in (own_key, key_of_key)] == [401, 401])
 
 # --- digital employees: a model provider, an employee, and a task through the command-line mode
 AG = "/api/v1/agents"
@@ -414,7 +422,11 @@ check("employees: a model on the open internet must use https", c == 422, str(r)
 c, r = http("PUT", AG + "/providers/main", {"mode": "api", "kind": "anthropic", "model": "claude-opus-5-5", "api_key": "sk-smoke-secret"})
 check("employees: provider saved and its key is not returned", c == 200 and r["has_key"] is True and "sk-smoke-secret" not in json.dumps(r), str(r))
 c, r = http("GET", AG); check("employees: the list never shows a key", c == 200 and "sk-smoke-secret" not in json.dumps(r) and r["available"] is True)
-c, r = http("PUT", AG + "/providers/cli", {"mode": "claude_code"}); check("employees: Claude Code provider saved", c == 200 and r["mode"] == "claude_code", str(r))
+# Use the stand-in Claude command on this server.
+c, r = http("PUT", AG + "/providers/cli", {"mode": "claude_code", "isolation": "sandbox", "native_login_approved": True})
+check("employees: Claude Code provider saved", c == 200 and r["mode"] == "claude_code", str(r))
+c, r = http("PUT", AG + "/providers/cli-unapproved", {"mode": "claude_code", "isolation": "sandbox"})
+check("employees: sandbox provider requires native login approval", c == 409 and r["error"]["code"] == "native_login_needs_approval", str(r))
 c, r = http("PUT", AG + "/employees/owner-pm", {"title": "Owner PM", "manager": "jazz", "provider": "cli"})
 check("employees: created with a manager", c == 200 and r["manager"] == "jazz", str(r))
 c, r = http("POST", "/api/v1/auth/login", {"name": "owner-pm", "password": "any password at all"}, anon=True); check("employees: its account cannot sign in", c == 401)
@@ -1619,6 +1631,56 @@ check("an export never writes over a file", r.returncode == 1 and "cannot create
 srv.terminate()
 srv.wait(timeout=10)
 
+# --- external channels: exchange a credential and read only the matching record
+external_dir = tempfile.mkdtemp(prefix="basewright-external-")
+external_contract = os.path.join(external_dir, "external.yaml")
+external_db = os.path.join(external_dir, "external.db")
+with open(external_contract, "w") as contract_file:
+    contract_file.write("""app: { name: membership }
+external:
+  subject_entity: Member
+  identities:
+    email: { field: email, match: lower }
+  access_flag: external_access
+roles:
+  member_agent: { external: true }
+entities:
+  Member:
+    fields:
+      name: { type: text }
+      email: { type: email }
+      external_access: { type: bool }
+    access:
+      - { roles: [member_agent], allow: [read], where: "id == user.subject", fields: [name] }
+""")
+srv = start(["serve", "--contract", external_contract, *dbargs("external", external_db), "--port", str(PORT)])
+st, hd, _ = raw("POST", "/api/v1/auth/setup", json.dumps({"name": "owner", "password": ADMIN_PW}), {"Content-Type": "application/json"})
+check("external: owner signs in", st == 201 and "set-cookie" in hd, st)
+owner_session = hd["set-cookie"].split(";", 1)[0]
+for name, email in [("First", "first@example.com"), ("Second", "second@example.com")]:
+    c, r = http("POST", "/api/v1/records/Member", {"name": name, "email": email, "external_access": True}, session=owner_session)
+    check(f"external: create member {name}", c == 201, r)
+    if name == "First":
+        first_id = r["id"]
+c, r = http("POST", "/api/v1/external/channels", {
+    "name": "chat", "role": "member_agent", "subject_kinds": ["email"], "tools": ["list_records"],
+}, session=owner_session)
+check("external: create channel", c == 201, r)
+c, r = http("POST", "/api/v1/external/tokens", {"subject": "email:FIRST@example.com"}, key=r["secret"])
+check("external: exchange channel secret", c == 200 and r["expires_in"] == 900, c)
+subject_token = r["token"]
+c, r = http("POST", "/mcp/external", {
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {"name": "list_records", "arguments": {"entity": "Member"}},
+}, key=subject_token)
+check("external: list records over MCP", c == 200 and r.get("result", {}).get("isError") is False, r)
+items = json.loads(r["result"]["content"][0]["text"])["items"]
+check("external: list returns only the subject and allowed fields", items == [{"id": first_id, "name": "First"}], items)
+c, _ = mcp("tools/list", key=subject_token)
+check("external: subject token is refused on internal MCP", c == 401)
+srv.terminate()
+srv.wait(timeout=10)
+
 # --- started by hand: the server ends with its window, unless nohup keeps it
 import pty, select, signal
 def answers(port):
@@ -1650,8 +1712,8 @@ def in_a_window(port, *before):
         if select.select([window], [], [], 0)[0]:
             try:
                 said += os.read(window, 65536)
-            except OSError:  # it has ended
-                return False
+            except OSError:  # nothing holds the window any more: it has ended, or nohup let go of it
+                pass
         nohup = os.path.join(folder, "nohup.out")  # nohup writes there instead
         if os.path.exists(nohup):
             with open(nohup, "rb") as f:

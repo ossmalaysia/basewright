@@ -63,6 +63,8 @@ fn scan(contract: &Value) -> Vec<Finding> {
         cache: HashMap::new(),
     };
     s.settings(contract, "", "contract");
+    let external = &contract["external"];
+    s.expr(strv(&external["subject_entity"]), &external["exclude_where"], "external.exclude_where", Bool);
     for (name, d) in map(&contract["entities"]) {
         s.entity(name, d);
     }
@@ -312,6 +314,7 @@ impl Scan<'_> {
             &format!("{p}.calendar_push.where"),
             Bool,
         );
+        self.expr(name, &d["skills"]["when"], &format!("{p}.skills.when"), Bool);
         for (id, create) in map(&d["create_from"]) {
             self.expr(
                 name,

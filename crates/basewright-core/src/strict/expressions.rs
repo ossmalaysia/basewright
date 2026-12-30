@@ -359,7 +359,7 @@ impl Scan<'_> {
         }
         let arity = match n {
             "now" | "today" => 0..=0,
-            "round" => 1..=2,
+            "round" | "round_exact" => 1..=2,
             "working_days" => 2..=5,
             "coalesce" => 0..=usize::MAX,
             "min" | "max" => 1..=usize::MAX,
@@ -517,7 +517,7 @@ impl Scan<'_> {
                 expect(self, 1, array());
                 Unknown
             }
-            "min" | "max" | "abs" | "round" => {
+            "min" | "max" | "abs" | "round" | "round_exact" => {
                 if matches!(n, "min" | "max") {
                     let dates: Vec<_> = args
                         .iter()

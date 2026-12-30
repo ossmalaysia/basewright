@@ -313,6 +313,37 @@ fn alerts_once_on_failure_once_on_recovery_and_once_for_the_first_failed_item() 
 }
 
 #[test]
+fn admins_are_told_once_when_one_folder_of_a_mailbox_stays_unreadable() {
+    let _clock = Clock;
+    let s = stub();
+    mailbox(&s);
+    s.w().pages.remove("inbox:initial");
+    for n in 1..9 {
+        s.page(&format!("sent-d{n}"), vec![], None, Some(&format!("sent-d{}", n + 1)));
+    }
+    let f = fixture();
+    f.set(full_settings());
+    f.point_at(&s);
+    let t0 = 1_796_000_000_000u64;
+    let run = |after: u64| {
+        basewright_core::set_time(Some(t0 + after));
+        f.m.run("Mail").unwrap();
+    };
+    run(0);
+    run(ALERT_AFTER_MS - 1);
+    assert!(f.notices().is_empty());
+    run(ALERT_AFTER_MS);
+    run(ALERT_AFTER_MS + 60_000);
+    let told = format!("{MAILBOX} could not be read for 15 minutes");
+    assert_eq!(f.notices(), vec![told.clone()]);
+    assert!(f.status()["last_error"].is_null(), "the other folder is read");
+    s.page("inbox:initial", vec![], None, Some("inbox-d1"));
+    run(ALERT_AFTER_MS + 120_000);
+    run(ALERT_AFTER_MS + 180_000);
+    assert_eq!(f.notices(), vec![told, format!("{MAILBOX} is read again")]);
+}
+
+#[test]
 fn the_status_survives_a_restart() {
     let s = stub();
     mailbox(&s);
@@ -370,7 +401,7 @@ fn rest_and_mcp_check_scopes_and_never_show_the_secret() {
             let text = String::from_utf8(r.body).unwrap();
             assert!(!text.contains(SECRET), "{}", text);
         }
-        let actor = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
+        let actor = Actor { mailbox: None, send_from: None, external: None, via: basewright_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
         service::set_host(server.connectors.clone());
         let tools = basewright_core::mcp::handle(&mut server.app, &actor, &json!({"id": 1, "method": "tools/list"})).unwrap();
         let names: Vec<String> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|v| v["name"].as_str().map(String::from)).collect();
@@ -474,7 +505,7 @@ fn background_jobs_status_and_restart_require_admin_in_rest_and_mcp() {
 fn without_the_native_host_the_status_says_so() {
     let f = fixture();
     service::set_host(None);
-    let owner = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Api, client: Some("o".into()), owner: None, name: "o".into(), scope: Scope::Owner, all_data: true, key: true, roles: vec![] };
+    let owner = Actor { mailbox: None, send_from: None, external: None, via: basewright_core::auth::Via::Api, client: Some("o".into()), owner: None, name: "o".into(), scope: Scope::Owner, all_data: true, key: true, roles: vec![] };
     let st = service::call(&owner, &f.contract, "status", None, &json!({})).unwrap();
     assert_eq!((st["available"].as_bool(), st["connectors"][0]["entity"].as_str(), st["connectors"][0]["syncs"].as_bool()), (Some(false), Some("Mail"), Some(false)));
     assert_eq!(service::call(&owner, &f.contract, "sync", Some("Mail"), &json!({})).unwrap_err().0, 409);
@@ -619,7 +650,7 @@ fn read_again_refreshes_items_without_counting_them_as_failed_or_alerting() {
     assert_eq!(f.notices().iter().filter(|n| n.contains("could not be synced")).count(), 1);
     // MCP: owner only, and the same call
     for scope in [Scope::Build, Scope::Owner] {
-        let actor = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
+        let actor = Actor { mailbox: None, send_from: None, external: None, via: basewright_core::auth::Via::Api, client: Some("test".into()), owner: None, name: "test".into(), scope, all_data: false, key: true, roles: vec![] };
         service::set_host(server.connectors.clone());
         let tools = basewright_core::mcp::handle(&mut server.app, &actor, &json!({"id": 1, "method": "tools/list"})).unwrap();
         let has = tools["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "connector_reread");

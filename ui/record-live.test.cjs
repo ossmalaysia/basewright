@@ -6,7 +6,7 @@ const {section, recordSource, recordDom} = require('./record-test-support.cjs');
 
 function fixture({
   rec = {id: 'asset-1', version: 4, name: 'Router', serial: 'ZX-10'},
-  opts = {}, patch, entity = {}, label, phone = false, viewport, referenceMatches, relatedResponse, ruledOut,
+  opts = {}, patch, entity = {}, label, phone = false, viewport, referenceMatches, relatedResponse, ruledOut, uploads,
 } = {}) {
   const {$, document, main} = recordDom(), requests = [], refreshes = [];
   const context = vm.createContext({
@@ -34,6 +34,7 @@ function fixture({
       requests.push([method, path, {...body}]);
       return patch?.(body);
     },
+    upload: uploads, File, A: '/api/v1',
     openRecord: (...args) => refreshes.push(args),
   });
   const fields = {
@@ -48,6 +49,10 @@ function fixture({
     'let dirty=false, uiId=0;',
     section('function lab(', '\n'),
     section('function fdef(', 'function cell('),
+    section('function localDT(', '\n'),
+    section('function bytes(n)', '\n'),
+    section('function uploadLimit(', '\n'),
+    section('function fileInput(', '// A `refs` field'),
     section('function money(', '// Dates in the reader'),
     section('function stageValues(', 'function pick('),
     section('const overlays=[],inertBefore=new Map();', 'const ui={'),
@@ -618,8 +623,90 @@ test('a move that its rule refuses keeps its window open and says why', async ()
   f.find('#m_reason').value = 'Broken';
   await press();
   assert.equal(f.find('#dl'), null);
-  assert.deepEqual(f.requests.map(([, , body]) => body.reason), [null, 'Broken']);
+  assert.equal('reason' in f.requests[0][2], false, 'a field left empty is not sent');
+  assert.deepEqual(f.requests.map(([, , body]) => body.reason), [undefined, 'Broken']);
   assert.equal(f.refreshes.length, 1);
+});
+
+// A record with a move that asks for `inputs`, opened, and the ways to work its dialog.
+async function moveDialog({rec, fields, uploads, patch}) {
+  const inputs = Object.keys(fields);
+  const f = fixture({
+    rec: {id: 'asset-1', version: 4, name: 'Router', stage: 'READY', ...rec}, uploads, patch,
+    entity: {
+      fields: {stage: {type: 'text'}, ...fields}, form: ['name', 'stage'],
+      lifecycle: {field: 'stage', transitions: [{from: ['READY'], to: 'DONE', name: 'finish', title: 'Finish', inputs}]},
+    },
+  });
+  await f.open();
+  f.main.querySelectorAll('button').find(b => b.textContent === 'Finish').click();
+  assert.ok(f.find('#dl'));
+  return {...f,
+    choose: (key, ...files) => { const i = f.find('#m_' + key); i.files = files; i.onchange(); },
+    names: () => f.find('#dl').querySelectorAll('.file-row').map(row => row.children[1].textContent ?? row.children[1]),
+    press: async () => {
+      f.find('#dl').querySelector('form').onsubmit({preventDefault() {}});
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    sent: () => JSON.parse(JSON.stringify(f.requests.map(([, , body]) => body))),
+  };
+}
+
+test('a file chosen in a move is uploaded and its record gets it', async () => {
+  const uploads = [];
+  const f = await moveDialog({
+    fields: {proof: {type: 'file'}}, uploads: async file => { uploads.push(file.name); return {id: 'file-9', name: file.name}; },
+    patch: body => { if (uploads.length && !f.refused) { f.refused = true; throw Object.assign(new Error('Not yet'), {err: {message: 'Not yet'}}); } },
+  });
+  f.choose('proof', new File(['x'], 'signed.pdf'));
+  await f.press();
+  assert.deepEqual(f.names(), ['signed.pdf'], 'a refused move still holds the file');
+  await f.press();
+  assert.deepEqual(uploads, ['signed.pdf'], 'and does not send it again');
+  const body = {proof: {id: 'file-9', name: 'signed.pdf'}, stage: 'DONE', version: 4};
+  assert.deepEqual(f.sent(), [body, body]);
+});
+
+test('a move leaves a file alone that nobody changed, and takes it off when it was removed', async () => {
+  const rec = {proof: {id: 'file-1', name: 'old.pdf'}, photos: [{id: 'a', name: 'a.png'}]};
+  const fields = {proof: {type: 'file'}, photos: {type: 'file', multiple: true}};
+  let f = await moveDialog({rec, fields});
+  assert.deepEqual(f.names(), ['old.pdf', 'a.png']);
+  await f.press();
+  assert.deepEqual(f.sent(), [{stage: 'DONE', version: 4}]);
+
+  f = await moveDialog({rec, fields, uploads: async file => ({id: 'b', name: file.name})});
+  f.find('#dl').querySelector('.file-row').querySelector('button').click();
+  f.choose('photos', new File(['x'], 'b.png'));
+  await f.press();
+  assert.deepEqual(f.sent(), [{proof: null, photos: [{id: 'a', name: 'a.png'}, {id: 'b', name: 'b.png'}], stage: 'DONE', version: 4}]);
+});
+
+test('a move is not made when its file could not be sent', async () => {
+  const f = await moveDialog({fields: {proof: {type: 'file'}}, uploads: async () => { throw new Error('You are offline.'); }});
+  f.choose('proof', new File(['x'], 'signed.pdf'));
+  await f.press();
+  assert.deepEqual(f.sent(), []);
+  assert.match(f.find('#m_proof-err').textContent, /You are offline/);
+});
+
+test('a move shows what its fields hold and sends only what was changed', async () => {
+  const f = await moveDialog({
+    rec: {amount: 0.125, note: 'Checked', at: '2026-01-02T03:04:05.678Z'},
+    fields: {amount: {type: 'money'}, note: {type: 'text'}, at: {type: 'datetime'}, ok: {type: 'bool'}},
+  });
+  const amount = f.find('#m_amount');
+  amount.onblur();
+  assert.equal(String(amount.value), '0.125');
+  f.find('#m_note').value = '';
+  await f.press();
+  assert.deepEqual(f.sent(), [{note: null, ok: false, stage: 'DONE', version: 4}]);
+});
+
+test('leaving a money field adds zeros and never rounds', async () => {
+  const f = await moveDialog({fields: {amount: {type: 'money'}}});
+  const amount = f.find('#m_amount'), left = value => { amount.value = value; amount.onblur(); return amount.value; };
+  assert.deepEqual(['5', '5.1', '0.125', '-1.005', '1234567.89', ''].map(left), ['5.00', '5.10', '0.125', '-1.005', '1234567.89', '']);
 });
 
 test('the new record keeps its full form and can create with unchanged defaults', async () => {

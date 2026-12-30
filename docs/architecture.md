@@ -90,9 +90,10 @@ flowchart TB
 | `crates/basewright` | **The native host.** Command line, socket loop (`tiny_http`), dev mode, stdio MCP, and `backends.rs` with the SQLite and PostgreSQL drivers (TLS modes, reconnects, SQL rewriting for PostgreSQL). |
 | `crates/basewright/src/live_stream.rs` | One watcher with a separate database connection, handing events to bounded queues and socket writers outside the request pool. |
 | `…core/src/agents.rs` | Digital employees: model providers, employee accounts, jobs, tasks with a checkpointed conversation, questions to the manager, memory and skills. It decides each step; the host only makes the model call. An employee acts through the MCP tools as its own account, so the contract's rules apply unchanged. See [digital-employees.md](digital-employees.md). |
-| `crates/basewright/src/agent_server.rs` | The native host's side of digital employees: thin clients for the Anthropic Messages API and OpenAI-compatible chat completions, the Claude Code and Codex command-line modes, private key files and the background runner thread. |
+| `…core/src/agents/wire.rs` | What goes over the wire to a model provider and back, for the Anthropic Messages API and OpenAI-compatible chat completions. Each host only sends it. |
+| `crates/basewright/src/agent_server.rs` | The native host's side of digital employees: the HTTP client, the Claude Code and Codex command-line modes, private key files and the background runner thread. |
 | `crates/basewright/src/service.rs` | Service mode: systemd, launchd, Windows SCM. |
-| `crates/basewright-worker` | **The Cloudflare host.** A Worker fetch handler that forwards to one Durable Object per workspace, and a driver for that object's SQLite storage. |
+| `crates/basewright-worker` | **The Cloudflare host.** A Worker fetch handler that forwards to one Durable Object per workspace, and a driver for that object's SQLite storage. `mail.rs` reads and sends mail there. `staff.rs` runs digital employees: it asks the model with `fetch`, keeps the API key encrypted and works through the tasks on the object's alarm. |
 
 ## Design rules
 
@@ -335,11 +336,12 @@ request. See [the skill](../skills/basewright/SKILL.md).
 - Transactions on the Cloudflare Worker go through the Durable Object's
   `transactionSync`, because its SQLite rejects `BEGIN`, `SAVEPOINT` and
   `ROLLBACK` as SQL. The backend runs the work itself (`Backend::scoped`) and
-  undoes it when the work fails. So `Backend` has two switches:
+  undoes it when the work fails. So `Backend` has two main switches:
   `transactional` (a failed step is undone; true on every host shipped) and
   `background` (the host runs work outside a request; false on the Worker, so
-  the download queue, scheduled exports, calendars, connectors, sending and
-  AI staff stay off there).
+  the download queue, scheduled exports and AI staff stay off there). What the
+  Worker's alarm does in its own way has a switch of its own: `sends` and
+  `calendars`.
 - PDFs are drawn for layout documents only (a free HTML template is printed by the browser), with no text shaping (scripts that join letters, such as Tamil or Arabic, show unjoined letters). A font asset is read whole for every PDF that uses it, so a large CJK font makes those renders slower. On the Cloudflare Worker, assets named by the resolved layouts of documents a write may keep are prefetched from R2. Other assets and images a document embeds are read into memory on demand (a request that needed them is run again once they are there), and a kept document whose R2 write fails after the move is left without its file.
 - No structured logging or metrics; Windows service mode has no log file.
 

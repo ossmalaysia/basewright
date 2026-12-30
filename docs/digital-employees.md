@@ -5,8 +5,9 @@ it, gives it roles and a manager, and hands it work. It does that work with the 
 an AI client gets over MCP, so every rule in the contract applies to it exactly as it does
 to a person: roles, required fields, lifecycle moves, approvals and the audit log.
 
-It runs on a Basewright server you host yourself (the native server). The Cloudflare Worker
-host does not run employees.
+It runs on a Basewright server you host yourself (the native server) and on
+[Cloudflare](deploy-cloudflare-worker.md#digital-employees), where the model is reached with an API
+key only and there are no practice runs.
 
 ## The parts
 
@@ -62,12 +63,35 @@ For an API provider:
 - The address defaults to the service's own. Set it for a compatible service or a local
   model. It must be `https`; `http` is accepted only for this machine or a private network.
 - The key is kept in a private file in the data directory (`agents/`), never in the
-  database, never returned by the API and removed from error messages.
+  database. On Cloudflare it is kept in the database, encrypted. It is never returned by the
+  API and is removed from error messages.
 - Prices (US dollars per million tokens) are used for the monthly budget when the provider
   does not report a cost.
 
+### Your own ChatGPT plan
+
+The person who runs the server can let people use their own ChatGPT plan, with OpenAI's
+[Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source). Set
+`BASEWRIGHT_CHATGPT_SIGNIN=1` and restart. Each admin and each manager of an employee then finds a
+**ChatGPT** card under **Settings**:
+
+1. Choose **Sign in with ChatGPT** and sign in on the page that opens.
+2. OpenAI then sends the browser to an address on your own computer (`http://127.0.0.1:1455/…`). That page
+   does not load, because nothing answers there. Copy its address and paste it in Basewright.
+3. Choose the model.
+
+From then on, chats that you start run on your plan, while the employee's provider stays as it is. The
+employee needs a provider with mode **API**. Tasks you hand over run in the background, so they use your plan
+only after you tick that box too. Jobs, and chats and tasks of other people, never use it. If your plan reaches
+its limit or the sign-in ends, the chat says so; it does not switch to the app's API key by itself.
+
+- The sign-in is kept like an API key: in the private folder of the server, or encrypted on Cloudflare. It is
+  not in an exported app.
+- OpenAI allows this for a server that its user runs. A paid app or one hosted for others needs
+  [OpenAI's approval](https://openai.com/form/sign-in-with-chatgpt-interest/) first, so leave the setting off there.
+
 For an API provider, **Check** sends one small request and says whether the provider
-answered. For a Claude Code provider, **Check** verifies the CLI version and sends one
+answered. For Claude Code in the server sandbox, **Check** verifies the CLI version and sends one
 small prompt in a private temporary folder with tools and MCP servers disabled. This
 uses the saved API key when present and can incur a small model charge. Basewright keeps
 the last model ID reported by the CLI across server restarts. A failed probe leaves the
@@ -99,7 +123,29 @@ The commands are found on the server's `PATH`. To point at another location, set
 `BASEWRIGHT_CLAUDE_BIN` or `BASEWRIGHT_CODEX_BIN` before starting Basewright. The path is never
 taken from a request.
 
-### How command-line runs are isolated
+### Where a command-line provider runs
+
+When you add a Claude Code or Codex provider, Basewright checks whether Docker
+is running on the server. If Docker is available, Basewright prepares the CLI
+image if needed, saves the provider with container isolation, and opens **Sign in**.
+Image preparation usually takes 1–2 minutes. You can also install or rebuild the
+image for your Basewright version on the server with `basewright cli-image build`.
+
+If Docker is unavailable or image preparation fails, Basewright asks you to
+approve **Use this server's login** before saving a sandbox provider. Approving
+allows the CLI to use the login available to the account running Basewright.
+Basewright records the approval in the audit log and requires it for both live
+tasks and practice. Providers already using a sandbox when you upgrade are
+treated as approved.
+
+The provider list shows where each CLI runs and whether a container is signed
+in. Use **Move to a container** when Docker is available to switch a sandbox
+provider and open sign-in. When Docker is down, a container provider shows
+**Docker is not running**. Choose **Use this server's login** and confirm to
+switch it to a sandbox. You can also change **Where it runs** when editing a
+provider. Switching to a sandbox always asks for approval.
+
+#### Server sandbox
 
 On macOS, each Claude Code or Codex process starts in its own `sandbox-exec`
 profile. This includes live tasks, practice, CLI version checks and the Claude
@@ -123,6 +169,32 @@ wrapper. On other platforms and with the wrapper off, Basewright uses the CLI
 lockdown flags and clean environment. The proxy still runs, and the operating
 system does not enforce its use.
 
+#### Container
+
+Keep Docker running on the Basewright server. **Check** verifies that the image
+is installed and that the CLI reports its version. It then starts the container a
+task gets, and tries to write in its folders and to reach Basewright and the
+filtering proxy.
+
+Each task gets a container with a read-only root filesystem, a writable run
+folder, temporary space and its provider's sign-in folder. Its private Docker
+network reaches Basewright's MCP endpoint and the provider's approved HTTPS
+hosts through a relay and the server's filtering proxy.
+
+With Docker Engine on Linux, the container runs with the user and group numbers of
+the account that runs Basewright, so run Basewright as an ordinary user that may
+use Docker. The relay reaches the server through private Unix sockets, and nothing
+extra listens on the network. A server run by root gives the container root's
+number, without any of root's capabilities. If the system blocks containers from
+opening those sockets, as SELinux can, **Check** says that the container cannot
+reach the server.
+
+On a Unix server, choose **Sign in** on the saved provider. For Codex, open the
+sign-in page and enter the code shown in Basewright. For Claude Code, open the sign-in page and
+paste the code it shows into Basewright. Sign-in attempts expire after 15 minutes.
+The provider shows **Signed in** once its credentials are saved. Signing in to
+Claude Code replaces any previously saved API key for that provider.
+
 ## Creating an employee
 
 Only an admin signed in on the screen can create one (the same rule as adding a person).
@@ -139,7 +211,8 @@ Only an admin signed in on the screen can create one (the same rule as adding a 
 - **Instructions** describe the job. **Always ask first** lists what it must check with its
   manager before doing.
 - **Tools** can be narrowed further. It always keeps `ask_manager`, `remember`, `forget`
-  and `load_skill`.
+  and `load_skill`. A tool you take away is refused at once. In a chat, a tool you add
+  is there from the next message.
 - **Steps per task** (default 20, at most 100), **tokens per month** and **budget per
   month** are enforced by the engine. When a limit is reached the task stops and the
   manager is told.
@@ -362,7 +435,8 @@ AgentSkill:
   one, and keeps the steps in the job's task or its memory instead.
 
 The admin `GET /agents` lists every skill. Each includes `status` (its lifecycle
-value, or `null`), `live` (whether AI agents use it; always `true` for now), and `replaces` (the previous record's ID, or `null`) when
+value, or `null`), `live` (whether `skills.when` holds for the admin, or `true`
+without a condition), and `replaces` (the previous record's ID, or `null`) when
 exactly one `ref` field points back to the skill entity. Without a unique self-reference,
 the screen groups names by their `-v<N>` suffix, with the bare name as version 1.
 `skill_states` lists lifecycle values and labels in order as `{value, label}` and
@@ -392,8 +466,12 @@ Employees themselves are refused. The shared live feed uses `/api/v1/live`.
 
 | Route | Does |
 | --- | --- |
-| `GET /agents` | Employees you manage, open questions, and for admins providers, skills (with `status`, `live`, and `replaces` where applicable), and `skill_states`. Each provider includes `supports_effort`. Employee cards include `tasks_this_week`, `month.done`, `month.failed`, `last_training` and `drafts_waiting`. |
-| `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin). For Claude Code, Check probes the CLI's default and returns it in `detail.default_model` when detected. |
+| `GET /agents` | Employees you manage, open questions, and for admins providers, the `modes` this server can run, skills (with `status`, `live`, and `replaces` where applicable), `skill_states`, and Docker status in `commands.docker`. Employee cards include `tasks_this_week`, `month.done`, `month.failed`, `last_training` and `drafts_waiting`. Each provider includes `supports_effort`, `isolation`, and `native_login_approved`. |
+| `GET /agents/docker` | Cached Docker status (admin). Returns `available`, `image`, and `building` booleans, with a plain-text `error` after a failed build. |
+| `POST /agents/docker/image` | Start or join a background build of the CLI image (admin). Returns `202` with `building: true`. Poll Docker status to see the result. |
+| `PUT /agents/providers/{name}`, `DELETE`, `POST …/check` | Manage a provider (admin). New CLI providers default to `container` when Docker is available. To create or switch to a sandbox, send `isolation: "sandbox"` and `native_login_approved: true` together. If approval is required, PUT returns `409` with the field error code `native_login_needs_approval`. For Claude Code, Check probes the CLI's default and returns it in `detail.default_model` when detected. |
+| `POST /agents/providers/{name}/cli-signin`, `GET`, `DELETE`, `POST …/cli-signin/code` | Start, view or cancel a container CLI sign-in, or submit the Claude Code verification code (admin). |
+| `GET /agents/chatgpt`, `PUT`, `DELETE`, `POST …/start`, `POST …/finish`, `GET …/models` | The caller's own ChatGPT sign-in, when `/meta` has `chatgpt: true`. `start` returns the `url` to open. `finish` takes the `address` the browser ended at. `PUT` takes `on`, `tasks` and `model`. Signed-in screen only. |
 | `GET /agents/providers/{name}/models` | List model suggestions (admins and signed-in managers of at least one employee). Returns `{models: [{id, label}], source, default, supports_effort}` with `source: "provider"` for an API list or `"none"` otherwise. `default` is the saved provider model, the last detected Claude Code model if no model is saved, or `null` when neither applies. An upstream failure returns an empty list with an `error` hint and still includes `default`. Model listing uses stored detections. |
 | `PUT /agents/employees/{name}`, `GET`, `DELETE` | Manage an employee (create and edit: admin on the screen). `name` is the account ID, `title` is the job title, and `display_name` is an optional personal name of 1–40 characters on one line after trimming. Empty or null clears it. Omission on update keeps the saved name. The nullable `effort` setting takes `off`, `low`, `medium`, or `high`. Empty or null uses the provider default. Employee detail includes `default_model`, `provider_title`, `supports_effort`, `tasks_this_week`, `month.done`, `month.failed`, `last_training`, `last_job_at`, and each job’s `last_ran_at`. For the manager on screen, `drafts` lists visible outgoing mail decisions with the originating run and job title when available. |
 | `POST /agents/employees/{name}/runs` | Hand over a task `{ "task": "…" }`. Add `conversation` and `turn` to accept an offer from your own chat. Repeating the same choice returns the existing task. |
@@ -411,6 +489,18 @@ Employees themselves are refused. The shared live feed uses `/api/v1/live`.
 | `POST /agents/runs/{id}/retry` | Retry a failed task or job run as a new task with the same text and record link. Available to the employee's manager or a signed-in admin. Returns `201` with the new run's `id` and `status: "queued"`. Ineligible runs return `409`, and runs outside the caller's view return `404`. |
 | `POST /agents/runs/{id}/stop`, `POST …/feedback` | Stop a task, give feedback |
 | `GET /agents/questions`, `POST /agents/questions/{id}/answer` | Questions include `suggestions` when supplied by the employee. |
+
+MCP `describe_app` includes `employee_names` when personal names are set. It maps
+account IDs to `display_name` and `title`, so clients can refer to employees by name
+while still using their account IDs for record fields.
+
+The chat-only `propose_job` tool accepts `job` (the existing job ID for an update),
+`title`, `kind` (`watch` or `schedule`), `entity`, `event` (`added` or
+`changed`), `every_minutes`, `task`, and `enabled`. An update may supply
+only the fields it wants to change. Watch jobs use the jobs API's stored
+`created` value for `added`. The chat's proposal payload includes `changes`
+as `{field, before, after}` entries and only includes `actions` when the
+caller may make a decision.
 
 MCP `describe_app` includes `employee_names` when personal names are set. It maps
 account IDs to `display_name` and `title`, so clients can refer to employees by name

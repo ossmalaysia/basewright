@@ -335,7 +335,11 @@ fn ui_list_uses_components_and_keeps_typed_cells() {
     assert!(table.contains("a.tabIndex=-1"));
     assert!(table.contains("if(!td.title)td.title=td.textContent"));
     assert!(!table.contains("row.tabIndex"));
-    assert!(list.contains("cardsOnPhone:aud"));
+    assert!(list.contains("cardsOnPhone:aud,tall:true"));
+    assert!(list.contains("page.append(errors,content,paging);main.replaceChildren(page)"));
+    assert!(UI.contains(".list-content>.table-wrap[data-ui].tall{flex:0 1 auto;max-height:none}"));
+    assert!(UI.contains("min-height:var(--size-table-min)"));
+    assert!(UI.contains(".table-wrap[data-ui].tall{max-height:none;min-height:0}"));
     assert!(list.contains("list.append(ui.el('li','',ui.listItem("));
     assert!(list.contains("['number','money'].includes(f.type)"));
     let cell = UI.split_once("function cell(c,v)").unwrap().1.split_once("function fileLink(").unwrap().0;
@@ -550,8 +554,12 @@ fn ui_navigation_uses_components_and_keeps_state() {
     }
     assert!(UI.contains("items.hidden=!open"));
     assert!(UI.contains("onChange?.(open)"));
+    assert!(UI.contains("#side>.nav-group+.nav-group{margin-top:var(--space-2)}"));
     assert!(UI.contains("html.rail .nav-group-items[hidden]{display:block!important}"));
-    assert!(UI.contains(".nav-group .nav-group{margin-left:var(--space-4)}"));
+    assert!(UI.contains(".nav-group-items{margin-left:calc(var(--space-2) + var(--space-4));border-left:var(--border-w) solid var(--color-border)}"));
+    assert!(UI.contains(".nav-group-items .nav-group-items{margin-left:var(--space-4)}"));
+    assert!(UI.contains(".nav-group-items>.nav-item,.nav-group-items>.nav-group{margin-left:calc(-1*var(--border-w))}"));
+    assert!(UI.contains("html.rail .nav-group-items{margin-left:0;border-left:0}"));
     assert!(UI.contains(".nav-item[aria-current=page]{background:var(--color-selected)"));
     assert!(UI.contains("box-shadow:inset var(--bar-w) 0 0 var(--color-accent)"));
     assert!(UI.contains("top:calc(-1*var(--space-1));right:calc(-1*var(--space-1))"));
@@ -1021,10 +1029,10 @@ fn ui_connectors_page_follows_the_backups_pattern() {
     assert!(page.contains("Leave blank to keep the saved secret"));
     assert!(page.contains("Mail older than the start date is never read. Nothing syncs until a start date is set."));
     // each part is its own card; a missing app ID is asked for in place; errors show inside the card
-    assert!(page.contains("part('Connection',signinBox,boxes),part('Schedule',schedule),part('Advanced',adv)"));
+    assert!(page.contains("part('Connection',signinBox,boxes),part('Schedule',schedule),part('Advanced',advanced())"));
     assert!(page.contains("c0.signin_ready===false") && page.contains("label:'Save app ID',kind:'primary'"));
     assert!(page.contains("ui.el('dl','meta-list')") && page.contains("er.append(ui.banner({tone:'danger',text:say(e.message)}))"));
-    for step in ["Microsoft Entra", "Mail.Read", "Grant admin consent", "RBAC for Applications", "New-ApplicationAccessPolicy", "client secret"] {
+    for step in ["Microsoft Entra", "Application Mail.Read", "Grant admin consent", "RBAC for Applications", "opens every mailbox", "client secret"] {
         assert!(page.contains(step), "setup guide lacks: {step}");
     }
     assert!(page.contains("className:'read-section'") && !page.contains("open:"), "the guide is folded");
@@ -1037,7 +1045,7 @@ fn ui_send_only_signin_outage_has_one_danger_banner_for_all_readers() {
     let send_only = page.split_once("if(sendOnly){").unwrap().1.split_once("const ready=c.syncs").unwrap().0;
     assert_eq!(send_only.matches("ui.banner(").count(), 1);
     assert!(send_only.contains("ui.banner({tone:c.reconnect_needed?'danger':'warning',text:say(c.reason)})"));
-    assert!(send_only.contains("label:ready?'Ready':'Sign in again'") && send_only.contains("c.last_sent"));
+    assert!(send_only.contains("label:ready?'Ready':c.send_status==='not_set_up'?'Not sending yet':'Sign in again'") && send_only.contains("c.last_sent"));
     assert!(page.find("paint(c0)").unwrap() < page.find("if(!can('owner'))").unwrap());
     assert!(page.contains("if(c0.reconnect_needed&&!sendOnly)"));
 }

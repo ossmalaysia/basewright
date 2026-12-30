@@ -69,6 +69,7 @@ fn with_starting_order(contract: &Value, actor: &Actor, edef: &Value, query: &st
     let asked = query.split('&').filter_map(|p| p.split_once('=').or(Some((p, "")))).any(|(k, v)| pct(k) == "sort" && (seek || { let v = pct(v); !hide.contains(v.strip_prefix('-').unwrap_or(&v)) }));
     let v = match edef.get("sort").and_then(|s| s.as_str()) {
         Some(v) if !hide.contains(v.strip_prefix('-').unwrap_or(v)) => v,
+        _ if actor.external.is_some() => "id",
         _ => "-created_at",
     };
     if asked { query.to_string() } else if query.is_empty() { format!("sort={}", v) } else { format!("{}&sort={}", query, v) }
@@ -118,6 +119,9 @@ fn run(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query:
     #[cfg(feature = "test-hooks")]
     let access = if STRATEGY.with(|s| s.get()) == Strategy::CorruptAccess && !matches!(access, access::AccessSql::All) { access::AccessSql::Pred("1 = 1".into(), vec![]) } else { access };
     let verify_total = matches!(access, access::AccessSql::Pred(..));
+    // For channel rules, verify all SQL candidates before counting them.
+    // This keeps the reference check within the subject's SQL predicate.
+    exact &= actor.external.is_none() || !verify_total;
     match access {
         access::AccessSql::All => {},
         access::AccessSql::Pred(sql, params) => { wheres.push(format!("({sql})")); binds.extend(params); },
@@ -136,7 +140,7 @@ fn run(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query:
     // keyset pages in SQL only on an indexed sort field; otherwise the rows are paged here
     exact &= q.seek.is_none() || sort_kind.is_some();
     let visible_computed = edef.get("computed").and_then(Value::as_object).is_some_and(|c| c.keys().any(|k| !hide.contains(k)));
-    if !visible_computed && conditional.is_empty() {
+    if !visible_computed && actor.external.is_none() && conditional.is_empty() {
         for n in &q.needles {
             if let Some(pattern) = search_pattern(n) {
                 let mark = bind(&mut binds, &pattern);
@@ -511,7 +515,7 @@ fn read_batch(
 }
 
 fn field_grant_scan_cap(contract: &Value, edef: &Value, actor: &Actor, q: &ListQuery) -> Option<usize> {
-    if actor.all_data {
+    if actor.external.is_some() || actor.all_data {
         return None;
     }
     let limited = |field: &str| access::path_has_field_grants(contract, edef, actor, &[field.to_owned()]);
@@ -586,7 +590,7 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
     // something that needs them first. Hidden fields are removed
     // before any search or sort either way.
     let grants = access::field_rules(contract, edef, actor, "read");
-    let (only, reads_links) = closure_for(edef, parsed);
+    let (only, reads_links) = closure_for(edef, parsed, actor.external.as_ref().map(|_| &hide));
     let checked: BTreeSet<_> = if !access::has_field_grants(contract, actor) {
         BTreeSet::new()
     } else {
@@ -639,7 +643,7 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
         }
         let denied = |field: &str| hidden.contains(field)
             || fields.as_ref().is_some_and(|allowed| !allowed.contains(field));
-        if exact.is_none()
+        if actor.external.is_none() && exact.is_none()
             && (parsed.filters.iter().any(|(key, _)| denied(filter_key(key).0))
                 || (parsed.seek.is_some() && parsed.sort.as_ref().is_some_and(|(field, _)| denied(field))))
         {
@@ -680,7 +684,7 @@ fn render(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, que
             output.extend(batch.into_iter().filter_map(|r| finish(&batch_loader, &links, r)));
         }
         output
-    } else if exact.is_some() {
+    } else if exact.is_some() || actor.external.is_some() {
         items
     } else {
         items.into_iter().map(|r| {
@@ -759,9 +763,11 @@ pub fn get_one_shown(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: 
     let labels = labels_flag(edef, query).1;
     let q = ListQuery { filters: vec![], needles: vec![], sort: None, limit: None, offset: 0, fields, labels, quick_total: false, seek: None };
     let hide = list_hidden(contract, edef, actor);
-    let (only, reads_links) = closure_for(edef, &q);
+    let (only, reads_links) = closure_for(edef, &q, actor.external.as_ref().map(|_| &hide));
     let loader = lookups::Loader::new(db, contract);
     let links = access::Links::with_loader(&loader);
+    let fields = access::field_rules(contract, edef, actor, "read").filter(|_| actor.external.is_some())
+        .and_then(|rules| rules.allowed(&links, edef, actor, &rec));
     let hide = if access::has_field_grants(contract, actor) {
         access::record_hidden(&links, edef, actor, &rec)
     } else { hide };
@@ -773,6 +779,9 @@ pub fn get_one_shown(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: 
     basewright_engine::Computed::compile_only(edef, &only).apply(edef, &mut r);
     let mut r = visible(edef, r);
     access::strip(&mut r, &hide);
+    if let Some(fields) = &fields {
+        access::retain_fields(&mut r, fields);
+    }
     let names = labels.then(|| labels::for_items_with_raw(db, contract, actor, ent, edef, std::slice::from_ref(&r), q.fields.as_ref(), raw.as_ref()));
     project(&mut r, q.fields.as_ref());
     if let Some(names) = names { r["_labels"] = names; }
@@ -837,12 +846,15 @@ pub fn computed_closure(edef: &Value, seeds: &BTreeSet<String>) -> (BTreeSet<Str
     (only, links)
 }
 
-fn closure_for(edef: &Value, q: &ListQuery) -> (BTreeSet<String>, bool) {
+fn closure_for(edef: &Value, q: &ListQuery, hide: Option<&BTreeSet<String>>) -> (BTreeSet<String>, bool) {
     let mut seeds = q.fields.clone().unwrap_or_else(|| edef.get("computed").and_then(Value::as_object).into_iter().flat_map(|c| c.keys().cloned()).collect());
     if !q.needles.is_empty() { seeds.extend(edef.get("computed").and_then(Value::as_object).into_iter().flat_map(|c| c.keys().cloned())); }
     seeds.extend(q.filters.iter().map(|(k, _)| filter_key(k).0.to_string()));
     if let Some((f, _)) = &q.sort { seeds.insert(f.clone()); }
     if q.labels { if let Some(t) = labels::template(edef) { seeds.extend(labels::fields_of(&t)); } }
+    if let Some(hide) = hide {
+        seeds.retain(|f| !hide.contains(f));
+    }
     computed_closure(edef, &seeds)
 }
 

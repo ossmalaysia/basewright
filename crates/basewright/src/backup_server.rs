@@ -491,22 +491,26 @@ impl Manager {
         if crate::backends::is_postgres_url(&self.db) { return; }
         self.warm_in_background();
         let manager = self.clone();
-        let _ = spawn_backup_thread(move || loop {
-            let mut wait = MINUTE;
-            if manager.root.join("settings.json").exists() {
-                let result = manager.run_once(true);
-                match result {
-                    Err(_) => eprintln!("basewright: backups: could not process the schedule; check Settings > Backups and private state files"),
-                    Ok(attempt) => {
-                        if attempt.is_some() { manager.warm_in_background(); }
-                        if let (Ok(Some(s)), Ok(status)) = (manager.settings(), manager.state()) {
-                            let now = basewright_core::unix_millis();
-                            if let Some(at) = next(&s, &status, now, manager.offset_ms()) { wait = wait.min(at.saturating_sub(now)); }
+        let _ = spawn_backup_thread(move || {
+            // a backup that this server's last stop cut off left its plain copy behind
+            backup::clear_leftovers(&std::env::temp_dir(), Duration::ZERO);
+            loop {
+                let mut wait = MINUTE;
+                if manager.root.join("settings.json").exists() {
+                    let result = manager.run_once(true);
+                    match result {
+                        Err(_) => eprintln!("basewright: backups: could not process the schedule; check Settings > Backups and private state files"),
+                        Ok(attempt) => {
+                            if attempt.is_some() { manager.warm_in_background(); }
+                            if let (Ok(Some(s)), Ok(status)) = (manager.settings(), manager.state()) {
+                                let now = basewright_core::unix_millis();
+                                if let Some(at) = next(&s, &status, now, manager.offset_ms()) { wait = wait.min(at.saturating_sub(now)); }
+                            }
                         }
                     }
                 }
+                thread::sleep(Duration::from_millis(wait));
             }
-            thread::sleep(Duration::from_millis(wait));
         }).expect("cannot start backup scheduler");
     }
     fn status(&self) -> io::Result<Value> {

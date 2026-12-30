@@ -13,8 +13,7 @@ function setup() {
     section('let uiId=0;', '// Optional records/searchRecords'),
     section('function etitle(', 'function colName('),
     section('function fdef(', '\n'),
-    section('function day(', '\n'),
-    section('function lab(', '// The choices a list'),
+    section('function lab(', 'function ago('),
     section('function liveSequence(', 'const liveDelay='),
     section('const EMP_RUN=', 'function empChecks('),
     section('const empText=', 'function skillHasLinks('),
@@ -273,7 +272,7 @@ test('the training judge uses the staff model picker for Claude Code providers',
     },
   });
   vm.runInContext([
-    section('const EMP_KNOWN_MODELS=', 'function providerDialog('),
+    section('const EMP_KNOWN_MODELS=', 'const empDockerPath='),
     section('function trainingJudge(', 'async function employeesPage('),
   ].join('\n'), context);
   const judge = context.trainingJudge({

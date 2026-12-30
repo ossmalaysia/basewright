@@ -95,6 +95,7 @@ pub(crate) fn enqueue(db: &Connection, ent: &str, edef: &Value, id: &str, versio
          VALUES (?1, ?2, ?3, ?4, ?5, 1, 'queued', ?1, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![tag, ent, id, connector, version, iso(now.max(0) as u64), actor.owner, now, approver, employee, send_from, automatic as i64],
     ).map_err(dberr)?;
+    wake();
     Ok(())
 }
 
@@ -220,20 +221,14 @@ pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: i
             continue;
         }
         if !row.due_at.is_some_and(|t| t <= now) { continue; }
-        let edef = &app.contract["entities"][&row.entity];
         match row.state.as_str() {
-            "queued" => {
-                process_queued(app, &row, delivery, &clock, &settings, &mut refused)?;
-            }
-            "sending" => {
-                if let Some(lease) = row.claim(&app.db, "sending", now)? {
-                    let outcome = SendOutcome::Unknown { error: "The server stopped before the send result was saved".into() };
-                    finish(app, &row, "sending", lease, outcome, &Settings::default(), row.attempt_at.unwrap_or(now), now)?;
-                }
-            }
+            "queued" => process_queued(app, row, delivery, &clock, &settings, &mut refused)?,
+            "sending" => interrupted(app, &row, now)?,
             "unknown" => {
                 if let Some(lease) = row.claim(&app.db, "unknown", now)? {
-                    reconcile(app, &row, edef, lease, &clock)?;
+                    let started = row.attempt_at.unwrap_or_else(&clock);
+                    let lookup = look(app, &row, now);
+                    looked(app, Claim { row, lease, started, settings: Settings::default() }, lookup, clock())?;
                 }
             }
             _ => {}
@@ -241,7 +236,7 @@ pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: i
     }
     for (entity, id, employee, version) in employee::pending_employee_drafts(&app.db)? {
         if let Some(row) = employee::send_submitted_employee_draft(app, &entity, &id, &employee, version, delivery, clock())? {
-            process_queued(app, &row, delivery, &clock, &settings, &mut refused)?;
+            process_queued(app, row, delivery, &clock, &settings, &mut refused)?;
         }
     }
     // Apply outcomes written by this turn without waiting for the next poll.
@@ -252,49 +247,198 @@ pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: i
     Ok(refused)
 }
 
-fn process_queued(app: &App, row: &Attempt, delivery: &Delivery, clock: &impl Fn() -> i64,
-    settings: &impl Fn(&str) -> Settings, refused: &mut HashSet<String>) -> Result<(), ApiErr> {
-    let now = clock();
-    let Some(lease) = row.claim(&app.db, "sending", now)? else { return Ok(()); };
-    let settings = settings(&row.entity);
-    let def = &app.contract["entities"][&row.entity];
-    if row.employee.is_some() {
-        // Claim first, durably, as for all sends. Hold the employee row lock
-        // from revalidation and cap check through dispatch and outcome storage.
-        app.db.transaction(|| {
-            let employee = row.employee.as_deref().expect("employee attempt");
-            let account = email::account(&app.db, employee, true)?;
-            let started = clock();
-            let outcome = employee::send_attempt(app, row, def, delivery, lease, started, account.as_ref())?;
-            finish(app, row, "sending", lease, outcome, &settings, started, clock()).map(|_| ())
-        }).map_err(dberr)??;
-        return Ok(());
+/// A send or a lookup this host has claimed. The claim is saved before the
+/// provider is asked, so a host that stops midway never sends the email again:
+/// the next turn finds the claim and looks for the email instead.
+pub struct Claim {
+    row: Attempt,
+    lease: i64,
+    started: i64,
+    settings: Settings,
+}
+
+impl Claim {
+    pub fn entity(&self) -> &str { &self.row.entity }
+}
+
+/// What only the provider can do.
+pub enum Job {
+    Send(Claim),
+    /// Did the email leave? Ask with these.
+    Look { claim: Claim, mailbox: String, tag: String, since: String },
+}
+
+/// An email ready to leave.
+pub struct Ready {
+    pub message: Message,
+    /// The personal connection it leaves by; none: the shared one.
+    pub personal: Option<String>,
+    /// Only for an AI staff member's email: must it stay in its thread?
+    pub employee_thread_required: Option<bool>,
+}
+
+/// How a send ended.
+pub struct Ended {
+    pub outcome: SendOutcome,
+    /// The connection itself failed, not this email alone.
+    down: bool,
+    personal: bool,
+}
+
+impl Ended {
+    fn stopped(error: String) -> Ended {
+        Ended { outcome: SendOutcome::Failed { error, code: None, retry_after: None }, down: false, personal: false }
     }
-    let (outcome, down, personal) = send(app, row, def, delivery, &settings, lease)?;
+
+    pub fn of(ready: &Ready, outcome: SendOutcome) -> Ended {
+        let down = matches!(&outcome, SendOutcome::Failed { code: Some(c), .. } if c == "401" || c == "403");
+        Ended { outcome, down, personal: ready.personal.is_some() }
+    }
+}
+
+// For a host that can only wait for the provider without holding the app (the
+// Cloudflare Worker): `take` a job, `prepare` the email, send it, then
+// `settle`. The native server's `tick` goes through the same steps in one turn.
+
+/// Does everything due that needs no provider, and claims the first job that does.
+pub fn take(app: &App, delivery: &Delivery, now: i64, settings: impl Fn(&str) -> Settings) -> Result<Option<Job>, ApiErr> {
+    if email::practice_active(&app.db) { return Ok(None); }
+    for row in due(&app.db, now)? {
+        if row.apply_at.is_some_and(|t| t <= now) {
+            apply(app, &row, now)?;
+            continue;
+        }
+        match row.state.as_str() {
+            "queued" => if let Some(claim) = claim_send(app, row, &settings, now)? { return Ok(Some(Job::Send(claim))); },
+            "sending" => interrupted(app, &row, now)?,
+            "unknown" => if let Some(lease) = row.claim(&app.db, "unknown", now)? {
+                let edef = &app.contract["entities"][&row.entity];
+                let since = looked_since(&row, now);
+                let mailbox = row.mailbox.clone().or_else(|| row.employee_mailbox.clone());
+                let started = row.attempt_at.unwrap_or(now);
+                let tag = row.id.clone();
+                let claim = Claim { row, lease, started, settings: Settings::default() };
+                match mailbox.filter(|_| super::connector_of(edef) == Some(claim.row.connector.as_str())) {
+                    Some(mailbox) => return Ok(Some(Job::Look { claim, mailbox, tag, since })),
+                    None => looked(app, claim, Lookup::CannotLook, now)?,
+                }
+            },
+            _ => {}
+        }
+    }
+    for (entity, id, employee, version) in employee::pending_employee_drafts(&app.db)? {
+        if let Some(row) = employee::send_submitted_employee_draft(app, &entity, &id, &employee, version, delivery, now)? {
+            if let Some(claim) = claim_send(app, row, &settings, now)? { return Ok(Some(Job::Send(claim))); }
+        }
+    }
+    Ok(None)
+}
+
+/// Builds the email of a claim, or says why it cannot be sent. It may run
+/// again for the same claim, when the host first had to fetch a file.
+pub fn prepare(app: &App, claim: &Claim, delivery: &Delivery, now: i64) -> Result<Result<Ready, Ended>, ApiErr> {
+    let def = &app.contract["entities"][&claim.row.entity];
+    let Some(employee) = claim.row.employee.as_deref() else {
+        return prepare_shared(app, &claim.row, def, delivery, &claim.settings, claim.lease);
+    };
+    app.db.transaction(|| {
+        let account = email::account(&app.db, employee, true)?;
+        employee::prepare(app, &claim.row, def, delivery, claim.lease, now, account.as_ref())
+    }).map_err(dberr)?.map(|ready| ready.map_err(Ended::stopped))
+}
+
+/// Saves how a send ended and tells whom it concerns. Gives the entity whose
+/// connection was refused.
+pub fn settle(app: &App, claim: Claim, ended: Ended, now: i64) -> Result<Option<String>, ApiErr> {
+    let Claim { row, lease, started, settings } = claim;
+    if row.employee.is_some() {
+        return finish(app, &row, "sending", lease, ended.outcome, &settings, started, now).map(|_| None);
+    }
+    let Ended { outcome, down, personal } = ended;
     let (error, signin) = match &outcome {
         SendOutcome::Failed { error, code, .. } => (
             Some(settings.redact(error.clone())),
             code.as_deref().is_none_or(|c| c == "401") &&
-                sender(&row.connector).and_then(|s| s.signin_error()) == Some(error.as_str()),
+                sender(&row.connector).is_some_and(|s| s.refuses_all(error)),
         ),
         _ => (None, false),
     };
-    let after = clock();
-    let done = finish(app, row, "sending", lease, outcome, &settings, now, after)?;
-    if !personal {
-        if done == Some("failed") && signin { refused.insert(row.entity.clone()); }
-        if done == Some("failed") && (down || signin) && !(signin && settings.signin_managed) {
-            let _ = attempt_down(app, row, error.as_deref(), after);
-        } else if done == Some("sent") && !settings.reconnect_needed && !refused.contains(&row.entity) {
-            let _ = connection_up(app, &row.entity);
-        }
+    let done = finish(app, &row, "sending", lease, outcome, &settings, started, now)?;
+    if personal { return Ok(None); }
+    let refused = done == Some("failed") && signin;
+    if done == Some("failed") && (down || signin) && !(signin && settings.signin_managed) {
+        let _ = attempt_down(app, &row, error.as_deref(), now);
+    } else if done == Some("sent") && !settings.reconnect_needed {
+        let _ = connection_up(app, &row.entity);
+    }
+    Ok(refused.then_some(row.entity))
+}
+
+/// When this queue next has something to do.
+pub fn next_due(db: &Connection) -> Option<u64> {
+    let one = |sql: &str| db.query_row(sql, params![], |r| r.get::<_, Option<i64>>(0)).ok().flatten().map(|at| at.max(0) as u64);
+    let drafts = one("SELECT COUNT(*) FROM _employee_mail_drafts WHERE pending_version IS NOT NULL").filter(|n| *n > 0).map(|_| 0);
+    [one("SELECT MIN(due_at) FROM _sends"), one("SELECT MIN(apply_at) FROM _sends"), drafts].into_iter().flatten().filter(|at| *at < crate::app_file::APPLY_LATER as u64).min()
+}
+
+thread_local! {
+    static QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// There is something to see to in the queue.
+pub(crate) fn wake() {
+    QUEUED.with(|q| q.set(true));
+}
+
+/// Was an email queued since this was last asked? A host without a loop sets its timer then.
+pub fn take_queued() -> bool {
+    QUEUED.with(|q| q.replace(false))
+}
+
+fn claim_send(app: &App, row: Attempt, settings: &impl Fn(&str) -> Settings, now: i64) -> Result<Option<Claim>, ApiErr> {
+    let Some(lease) = row.claim(&app.db, "sending", now)? else { return Ok(None) };
+    let settings = settings(&row.entity);
+    Ok(Some(Claim { row, lease, started: now, settings }))
+}
+
+/// A claim nobody finished: the host stopped while it was sending.
+fn interrupted(app: &App, row: &Attempt, now: i64) -> Result<(), ApiErr> {
+    if let Some(lease) = row.claim(&app.db, "sending", now)? {
+        let outcome = SendOutcome::Unknown { error: "The server stopped before the send result was saved".into() };
+        finish(app, row, "sending", lease, outcome, &Settings::default(), row.attempt_at.unwrap_or(now), now)?;
     }
     Ok(())
 }
 
-/// The outcome, whether the sign-in was refused, and whether the attempt used a personal connection.
-fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &Settings, lease: i64) -> Result<(SendOutcome, bool, bool), ApiErr> {
-    let failed = |error| Ok((SendOutcome::Failed { error, code: None, retry_after: None }, false, false));
+fn process_queued(app: &App, row: Attempt, delivery: &Delivery, clock: &impl Fn() -> i64,
+    settings: &impl Fn(&str) -> Settings, refused: &mut HashSet<String>) -> Result<(), ApiErr> {
+    let Some(mut claim) = claim_send(app, row, settings, clock())? else { return Ok(()); };
+    // an outage seen in this turn is not over with the next email
+    claim.settings.reconnect_needed |= refused.contains(&claim.row.entity);
+    // No transaction is open while the provider is asked: it can take minutes,
+    // and on SQLite everybody else's saves would wait and then be refused. The
+    // claim keeps other workers off this email and counts towards the sender's daily cap.
+    let ended = match prepare(app, &claim, delivery, clock())? {
+        Ok(ready) => { let outcome = dispatch(app, &claim.row, &ready); Ended::of(&ready, outcome) }
+        Err(ended) => ended,
+    };
+    refused.extend(settle(app, claim, ended, clock())?);
+    Ok(())
+}
+
+/// Hands the email to the connector on a host that can wait for it here.
+fn dispatch(app: &App, row: &Attempt, ready: &Ready) -> SendOutcome {
+    let (Some(sender), Some(options)) = (sender(&row.connector), app.contract["entities"][&row.entity]["send"].as_object()) else {
+        return Ended::stopped("This server has no sender for the connector".into()).outcome;
+    };
+    match ready.employee_thread_required {
+        Some(required) => sender.send_employee(&row.entity, options, &ready.message, required),
+        None => sender.send_via(app, &row.entity, options, &ready.message, ready.personal.as_deref()),
+    }
+}
+
+fn prepare_shared(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &Settings, lease: i64) -> Result<Result<Ready, Ended>, ApiErr> {
+    let failed = |error| Ok(Err(Ended::stopped(error)));
     if email::practice_active(&app.db) { return failed("Practice runs cannot send email".into()); }
     if email::authored(&app.db, &row.entity, &row.record)?.is_some() {
         return failed("The employee draft needs a new approval".into());
@@ -327,7 +471,7 @@ fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &
     };
     if personal.is_none() {
         if let Err(error) = sender.ready(&row.entity, options) {
-            return Ok((SendOutcome::Failed { error, code: None, retry_after: None }, true, false));
+            return Ok(Err(Ended { down: true, ..Ended::stopped(error) }));
         }
         if !settings.allows(mailbox) {
             return failed(super::MAILBOX_NOT_ALLOWED.into());
@@ -341,9 +485,7 @@ fn send(app: &App, row: &Attempt, edef: &Value, delivery: &Delivery, settings: &
                     params![row.id, intended.log().to_string(), personal, lease]).map_err(dberr)?;
                 if logged == 0 { return failed("The send claim expired".into()); }
             }
-            let outcome = sender.send_via(app, &row.entity, options, &message, personal.as_deref());
-            let down = matches!(&outcome, SendOutcome::Failed { code: Some(c), .. } if c == "401" || c == "403");
-            Ok((outcome, down, personal.is_some()))
+            Ok(Ok(Ready { message, personal, employee_thread_required: None }))
         }
         Err(error) => failed(error),
     }
@@ -489,23 +631,33 @@ fn attempt_down(app: &App, row: &Attempt, error: Option<&str>, now: i64) -> Resu
     let mailbox: Option<String> = app.db.query_row("SELECT mailbox FROM _sends WHERE id = ?1", params![row.id], |r| r.get(0)).map_err(dberr)?;
     let from = mailbox.or_else(|| row.mailbox.clone()).filter(|m| !m.is_empty()).map(|m| format!(" from {}", m)).unwrap_or_default();
     let error = error.unwrap_or("the connector is not ready").trim().trim_end_matches('.');
+    let signin = sender(&row.connector).and_then(|s| s.signin_error()).is_none_or(|e| e == error);
     let body = format!(
-        "An email{} could not be sent at {}: {}. Every email will fail the same way until this is fixed, and the person who sent each one is told. Open Settings > Connectors and press Connect again.",
-        from, crate::local_time(&app.contract, now.max(0) as u64), error,
+        "An email{} could not be sent at {}: {}. Every email will fail the same way until this is fixed, and the person who sent each one is told. Open Settings > Connectors and {}.",
+        from, crate::local_time(&app.contract, now.max(0) as u64), error, if signin { "press Connect again" } else { "check the connection" },
     );
     connection_down(app, &row.entity, &body)
 }
 
-fn reconcile(app: &App, row: &Attempt, edef: &Value, lease: i64, clock: &impl Fn() -> i64) -> Result<(), ApiErr> {
-    let started = row.attempt_at.unwrap_or_else(clock);
-    let since = iso(started.saturating_sub(2 * MINUTE).max(0) as u64);
-    let lookup = match (sender(&row.connector), edef["send"].as_object(), row.mailbox.as_deref().or(row.employee_mailbox.as_deref())) {
+/// The sent copy is dated by the provider's clock, so look from a little before.
+fn looked_since(row: &Attempt, now: i64) -> String {
+    iso(row.attempt_at.unwrap_or(now).saturating_sub(2 * MINUTE).max(0) as u64)
+}
+
+fn look(app: &App, row: &Attempt, now: i64) -> Lookup {
+    let edef = &app.contract["entities"][&row.entity];
+    match (sender(&row.connector), edef["send"].as_object(), row.mailbox.as_deref().or(row.employee_mailbox.as_deref())) {
         (Some(sender), Some(options), Some(mailbox)) if super::connector_of(edef) == Some(row.connector.as_str()) => {
-            sender.lookup(&row.entity, options, mailbox, &row.id, &since)
+            sender.lookup(&row.entity, options, mailbox, &row.id, &looked_since(row, now))
         }
         _ => Lookup::CannotLook,
-    };
-    let now = clock();
+    }
+}
+
+/// Saves what a lookup found: sent, not sent (not found twice, ten minutes
+/// apart), or look again later.
+pub fn looked(app: &App, claim: Claim, lookup: Lookup, now: i64) -> Result<(), ApiErr> {
+    let Claim { ref row, lease, started, .. } = claim;
     let (next, first) = match lookup {
         Lookup::Found { sent_at, message_id } => {
             return finish(app, row, "unknown", lease, SendOutcome::Sent { sent_at, message_id }, &Settings::default(), started, now).map(|_| ());
@@ -600,7 +752,7 @@ pub fn resend_personal(app: &App, entity: &str, now: i64, id: &str, address: &st
 fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, can_send: impl Fn(&Message) -> bool) -> Result<(), ApiErr> {
     if email::practice_active(&app.db) { return Ok(()); }
     let edef = &app.contract["entities"][entity];
-    if connectors::source_of(edef).is_some() || !app.db.background() { return Ok(()); }
+    if connectors::source_of(edef).is_some() || !app.db.sends() { return Ok(()); }
     let Some(connector) = super::connector_of(edef) else { return Ok(()) };
     let (Some(error), Some(on)) = (sender(connector).and_then(|s| s.signin_error()), contract::on_move(edef)) else { return Ok(()) };
     let db = &app.db;
@@ -632,16 +784,10 @@ fn resend_connection(app: &App, entity: &str, now: i64, personal: Option<&str>, 
         let mut error = None;
         for row in rows {
             let Some(owner) = row.owner.as_deref().and_then(|name| crate::users::actor_for(db, name)) else { continue };
-            db.execute_batch("SAVEPOINT resend_email").map_err(dberr)?;
-            match resend_one(app, entity, edef, connector, on, &row, &owner, &can_send, now) {
-                Ok(label) => {
-                    db.execute_batch("RELEASE SAVEPOINT resend_email").map_err(dberr)?;
-                    if let Some(label) = label { notices.entry(owner.name).or_default().push((row.id, label)); }
-                }
-                Err(e) => {
-                    db.execute_batch("ROLLBACK TO SAVEPOINT resend_email; RELEASE SAVEPOINT resend_email").map_err(dberr)?;
-                    error.get_or_insert(e);
-                }
+            match db.savepoint(|| resend_one(app, entity, edef, connector, on, &row, &owner, &can_send, now)).map_err(dberr)? {
+                Ok(Some(label)) => notices.entry(owner.name).or_default().push((row.id, label)),
+                Ok(None) => {}
+                Err(e) => { error.get_or_insert(e); }
             }
         }
         for (user, emails) in notices {
@@ -806,7 +952,7 @@ pub(crate) fn list(app: &App, actor: &Actor, entity: &str, query: &str) -> Resul
     // a line shows recipients and mailbox: only for an email record the caller may read
     // (the page may then hold fewer lines than `limit`; `next_offset` still pages the log)
     let template = crate::labels::item_template(&app.contract, def, actor);
-    let grants = crate::access::field_rules(&app.contract, def, actor, "read");
+    let grants = crate::access::field_rules(&app.contract, def, actor, "read").filter(|_| actor.external.is_none());
     let links = crate::access::Links::new(&app.db, &app.contract);
     let items: Vec<Value> = items.into_iter().take(limit as usize).filter_map(|mut item| {
         let record = get_one(&app.db, entity, text(&item, "record")).ok();

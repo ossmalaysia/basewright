@@ -1,6 +1,6 @@
 //! The sending worker is the sole consumer of submitted employee drafts.
-use super::super::{message::Draft, Delivery, Message, SendOutcome};
-use super::{attempt_from, contract, sender, text, Attempt, ATTEMPT_COLS};
+use super::super::{message::Draft, Delivery, Message};
+use super::{attempt_from, contract, text, Attempt, Ready, ATTEMPT_COLS};
 use crate::agents::email;
 use crate::auth::Actor;
 use crate::db::OptionalExtension;
@@ -125,23 +125,18 @@ pub(super) fn send_submitted_employee_draft(
         if basewright_engine::find_move(def, Some(&rec), &target) != Some(on) {
             return wait("The contract has no available send move for this draft.");
         }
-        db.execute_batch("SAVEPOINT employee_mail_move").map_err(dberr)?;
         let (actor_before, surface) = crate::ctx();
         let store = crate::documents::current_store();
         crate::set_ctx(name, "agent");
         crate::set_clock(&app.contract);
         crate::documents::set_store(app.files.clone());
-        let saved = crate::write_record(db, &app.contract, entity, &automatic_def, &actor,
-            Map::from_iter([(stage.to_owned(), on["to"].clone())]), Some((id, &rec)), crate::WriteSource::Employee);
+        let saved = db.savepoint(|| crate::write_record(db, &app.contract, entity, &automatic_def, &actor,
+            Map::from_iter([(stage.to_owned(), on["to"].clone())]), Some((id, &rec)), crate::WriteSource::Employee));
         crate::documents::set_store(store);
         crate::set_ctx(&actor_before, &surface);
-        let saved = match saved {
-            Ok(saved) => {
-                db.execute_batch("RELEASE SAVEPOINT employee_mail_move").map_err(dberr)?;
-                saved
-            }
+        let saved = match saved.map_err(dberr)? {
+            Ok(saved) => saved,
             Err(error) => {
-                db.execute_batch("ROLLBACK TO SAVEPOINT employee_mail_move; RELEASE SAVEPOINT employee_mail_move").map_err(dberr)?;
                 if error.1 == "db_error" { return Err(error); }
                 return wait("The email could not make the contract’s send move and needs your review.");
             }
@@ -176,7 +171,8 @@ fn automatic_hold(
     }
 }
 
-pub(super) fn send_attempt(
+/// The email, checked against the employee's settings as they are now, or why it may not leave.
+pub(super) fn prepare(
     app: &App,
     row: &Attempt,
     def: &Value,
@@ -184,14 +180,8 @@ pub(super) fn send_attempt(
     lease: i64,
     now: i64,
     account: Option<&email::Account>,
-) -> Result<SendOutcome, ApiErr> {
-    let fail = |error: String| {
-        Ok(SendOutcome::Failed {
-            error,
-            code: None,
-            retry_after: None,
-        })
-    };
+) -> Result<Result<Ready, String>, ApiErr> {
+    let fail = |error: String| Ok(Err(error));
     if email::practice_active(&app.db) {
         return fail("Practice runs cannot send email".into());
     }
@@ -273,12 +263,9 @@ pub(super) fn send_attempt(
     if logged == 0 {
         return fail("The send claim expired".into());
     }
-    let (Some(sender), Some(options)) = (sender(&row.connector), def["send"].as_object()) else {
-        return fail("This server has no sender for the connector".into());
-    };
     message.automatic_reply = row.employee_auto;
     let require_thread = row.employee_auto && policy.approval == email::Approval::KnownThreads && redirect.is_none();
-    Ok(sender.send_employee(&row.entity, options, &message, require_thread))
+    Ok(Ok(Ready { message, personal: None, employee_thread_required: Some(require_thread) }))
 }
 
 const REDIRECT_REVIEW: &str = "This server redirects outgoing mail, so this reply cannot be sent automatically in the original thread.";

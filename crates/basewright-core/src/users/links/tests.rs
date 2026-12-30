@@ -863,7 +863,7 @@ fn plus_in_people_paths() {
 #[test]
 fn sign_in_by_link_returns_to_the_original_consent_request() {
     let mut s = fresh();
-    let (status, client) = oauth::register(&s.app.db, r#"{"client_name":"Assistant","redirect_uris":["https://example.com/cb"]}"#);
+    let (status, client) = oauth::register(&s.app.db, r#"{"client_name":"Assistant","redirect_uris":["https://example.com/cb"]}"#, None);
     assert_eq!(status, 201);
     let query = format!("response_type=code&client_id={}&redirect_uri=https%3A%2F%2Fexample.com%2Fcb&state=a%2Bb%26c&code_challenge={}&code_challenge_method=S256",
         client["client_id"].as_str().unwrap(), "z".repeat(43));
@@ -1216,4 +1216,94 @@ fn an_imported_account_goes_to_the_first_link_with_its_name() {
         assert_ne!(open(&mut s, name, "use"), 303, "{name}");
     }
     assert_eq!(s.app.db.query_row("SELECT COUNT(*) FROM _users WHERE link_subject IN (?1, ?2)", params![subject(&claims("local", "use")), subject(&claims("other", "use"))], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+fn call_with_key(s: &mut Server, method: &str, body: &Value, key: &str) -> Response {
+    s.handle(&Request {
+        method: method.into(),
+        path: "/api/v1/keys".into(),
+        query: String::new(),
+        body: body.to_string().into_bytes(),
+        headers: vec![
+            ("Authorization".into(), format!("Bearer {key}")),
+            ("Content-Type".into(), "application/json".into()),
+        ],
+        peer_loopback: false,
+        peer_ip: None,
+    })
+}
+
+fn key_made_with(s: &mut Server, name: &str, key: &str) -> String {
+    let made = call_with_key(s, "POST", &json!({"name": name, "scope": "owner"}), key);
+    assert_eq!(made.status, 201);
+    let v: Value = serde_json::from_slice(&made.body).unwrap();
+    v["key"].as_str().unwrap().into()
+}
+
+fn enter_at(s: &mut Server, name: &str, role: &str, iat: i64) {
+    let mut v = claims(name, role);
+    v["iat"] = json!(iat);
+    assert_eq!(send(s, &token(&v), false, "").status, 303);
+}
+
+#[test]
+fn a_key_made_with_a_key_follows_the_person() {
+    let mut s = fresh();
+    assert_eq!(open(&mut s, "a", "owner"), 303);
+    assert_eq!(open(&mut s, "b", "owner"), 303);
+    let first = auth::create_for(&s.app.db, "first", Scope::Owner, &[], Some("b")).unwrap();
+    let second = key_made_with(&mut s, "second", &first);
+    let third = key_made_with(&mut s, "third", &second);
+    let service = auth::create(&s.app.db, "cli", Scope::Owner, &[]).unwrap();
+    let from_service = key_made_with(&mut s, "from-cli", &service);
+    let list = |s: &mut Server, key: &str| call_with_key(s, "GET", &Value::Null, key).status;
+
+    set_role(&s.app.db, "b", Scope::Use).unwrap();
+    for key in [&first, &second, &third] {
+        assert_eq!(list(&mut s, key), 403);
+    }
+    set_role(&s.app.db, "b", Scope::Owner).unwrap();
+    assert_eq!(list(&mut s, &third), 200);
+    assert_eq!(send(&mut s, &token(&ending("b", epoch())), true, "").status, 200);
+    for key in [&first, &second, &third] {
+        assert_eq!(list(&mut s, key), 401);
+    }
+    remove(&s.app.db, "b").unwrap();
+    let left: i64 = s.app.db.query_row("SELECT COUNT(*) FROM _keys", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 2, "only the keys made without a person stay");
+    for key in [&service, &from_service] {
+        assert_eq!(list(&mut s, key), 200);
+    }
+}
+
+#[test]
+fn an_admin_whose_access_ended_returns_with_the_role_of_the_link() {
+    let mut s = fresh();
+    assert_eq!(open(&mut s, "a", "owner"), 303);
+    let key = auth::create_for(&s.app.db, "personal", Scope::Owner, &[], Some("a")).unwrap();
+    let mut at = epoch() - 5;
+    for (role, scope) in [("use", Scope::Use), ("build", Scope::Build), ("owner", Scope::Owner)] {
+        set_role(&s.app.db, "a", Scope::Owner).unwrap();
+        assert_eq!(send(&mut s, &token(&ending("a", at)), true, "").status, 200);
+        enter_at(&mut s, "a", role, at + 1);
+        assert_eq!(role_of(&s.app.db, "a"), Some(scope));
+        assert_eq!(auth::authenticate(&s.app.db, Some(&key)).unwrap().scope, scope);
+        at += 2;
+    }
+    let lowered: i64 = s
+        .app
+        .db
+        .query_row("SELECT COUNT(*) FROM _audit WHERE action LIKE 'change role from owner to % by link'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(lowered, 2);
+
+    // Without an end the People page keeps the last word, and so it does for
+    // access below admin after one.
+    enter_at(&mut s, "a", "use", at);
+    assert_eq!(role_of(&s.app.db, "a"), Some(Scope::Owner));
+    enter_at(&mut s, "b", "use", at);
+    set_role(&s.app.db, "b", Scope::Build).unwrap();
+    assert_eq!(send(&mut s, &token(&ending("b", at)), true, "").status, 200);
+    enter_at(&mut s, "b", "use", at + 1);
+    assert_eq!(role_of(&s.app.db, "b"), Some(Scope::Build));
 }

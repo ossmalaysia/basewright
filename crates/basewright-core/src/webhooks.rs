@@ -86,7 +86,7 @@ pub fn check(c: &Value) -> Vec<String> {
             errs.push(format!("{}: `{}` is not part of a webhook (use url or url_env, secret_env, title)", at, k));
         }
         for field in ["url_env", "secret_env"] {
-            if o.get(field).and_then(Value::as_str).is_some_and(crate::env::reserved) {
+            if o.get(field).and_then(Value::as_str).is_some_and(crate::env::private) {
                 errs.push(format!("{at}.{field}: this server setting is reserved"));
             }
         }
@@ -241,7 +241,7 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
 pub fn prepare(contract: &Value, d: &Due, env: &dyn Fn(&str) -> Option<String>, now_secs: u64) -> Result<Post, String> {
     let def = contract.pointer(&format!("/webhooks/{}", d.webhook)).ok_or_else(|| format!("the webhook `{}` is no longer in the contract", d.webhook))?;
     for field in ["url_env", "secret_env"] {
-        if def.get(field).and_then(Value::as_str).is_some_and(crate::env::reserved) {
+        if def.get(field).and_then(Value::as_str).is_some_and(crate::env::private) {
             return Err("this server setting is reserved".into());
         }
     }
@@ -250,7 +250,11 @@ pub fn prepare(contract: &Value, d: &Due, env: &dyn Fn(&str) -> Option<String>, 
         (None, Some(name)) => env(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).ok_or_else(|| format!("the server setting {} (the webhook's address) is not set", name))?,
         _ => return Err(format!("the webhook `{}` has no address", d.webhook)),
     };
-    url_ok(&url)?;
+    // the setting may hold something else by mistake, and builders read this error
+    url_ok(&url).map_err(|e| match def.get("url_env").and_then(Value::as_str) {
+        Some(name) => format!("the server setting {name} does not hold a web address a webhook can post to (https://, without a user name or password)"),
+        None => e,
+    })?;
     let mut headers = vec![
         ("Content-Type".to_string(), "application/json".to_string()),
         ("User-Agent".to_string(), "Basewright-Webhook".to_string()),
@@ -401,6 +405,25 @@ mod tests {
         let none = |_: &str| None;
         assert!(prepare(&c, &d, &none, 1).unwrap_err().contains("SITE_URL"));
         assert!(prepare(&c, &Due { webhook: "gone".into(), ..d }, &env, 1).is_err());
+    }
+
+    /// The delivery log is shown to builders, so it names a wrong setting and never says what is in it.
+    #[test]
+    fn a_wrong_setting_is_named_without_its_value() {
+        let d = Due { webhook: "site".into(), id: "d1".into(), attempts: 0, body: "{}".into() };
+        for value in ["postgres://app:hunter2@db/app", "sk-hunter2", "https://app:hunter2@example.com/x"] {
+            let why = prepare(&json!({"webhooks": {"site": {"url_env": "SITE_URL"}}}), &d, &|_| Some(value.into()), 1).unwrap_err();
+            assert!(why.contains("SITE_URL") && !why.contains("hunter2"), "{why}");
+        }
+        for name in ["BASEWRIGHT_SECRETS_KEY", "KEELSON_SETUP_CODE", "BASEWRIGHT_DATABASE_URL", "BASEWRIGHT_LINK_KEY"] {
+            for field in ["url_env", "secret_env"] {
+                let mut c = json!({"webhooks": {"site": {"url": "https://example.com/x"}}});
+                if field == "url_env" { c = json!({"webhooks": {"site": {}}}); }
+                c["webhooks"]["site"][field] = json!(name);
+                assert!(check(&c).join("\n").contains("reserved"), "{c}");
+                assert!(prepare(&c, &d, &|_| Some("https://example.com".into()), 1).unwrap_err().contains("reserved"), "{c}");
+            }
+        }
     }
 
     #[test]

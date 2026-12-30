@@ -24,10 +24,82 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TUNNEL_TIMEOUT: Duration = Duration::from_secs(600);
 
-pub(crate) struct Proxy {
-    port: u16,
+/// A runtime on its own thread. Dropping this ends every task in it.
+#[derive(Default)]
+struct Background {
     stop: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<()>>,
+}
+
+impl Background {
+    fn start(runtime: tokio::runtime::Runtime) -> io::Result<Self> {
+        let (stop, stopped) = oneshot::channel();
+        let worker = thread::Builder::new()
+            .name("cli-proxy".into())
+            .spawn(move || {
+                let _ = runtime.block_on(stopped);
+                // Drop the listeners and all tunnels, even if a DNS lookup is still pending.
+                runtime.shutdown_background();
+            })?;
+        Ok(Self { stop: Some(stop), worker: Some(worker) })
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+pub(crate) struct Proxy {
+    port: u16,
+    _background: Background,
+}
+
+/// Unix sockets in a private folder, each passed on to one address on this server.
+/// A container on Linux cannot reach a loopback address of its host, but it can
+/// use a socket mounted into it, and nothing has to listen on the network.
+#[cfg(unix)]
+pub(crate) struct Sockets {
+    _background: Background,
+}
+
+#[cfg(unix)]
+impl Sockets {
+    pub(crate) fn start(targets: Vec<(std::path::PathBuf, String, u16)>) -> io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        for (path, host, port) in targets {
+            let listener = {
+                let _runtime = runtime.enter();
+                tokio::net::UnixListener::bind(path)?
+            };
+            runtime.spawn(async move {
+                let slots = Arc::new(Semaphore::new(CONNECTION_LIMIT));
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    };
+                    let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
+                    let host = host.clone();
+                    tokio::spawn(async move {
+                        let _slot = slot;
+                        if let Ok(Ok(mut upstream)) = timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port))).await {
+                            let _ = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await;
+                        }
+                    });
+                }
+            });
+        }
+        Ok(Self { _background: Background::start(runtime)? })
+    }
 }
 
 impl Proxy {
@@ -47,7 +119,6 @@ impl Proxy {
             let _runtime = runtime.enter();
             tokio::net::TcpListener::from_std(listener)?
         };
-        let (stop, stopped) = oneshot::channel();
         let debug = std::env::var("RUST_LOG").is_ok_and(|directives| {
             directives.split(',').map(str::trim).any(|directive| {
                 matches!(
@@ -75,21 +146,14 @@ impl Proxy {
                 }
             }
         });
-        let worker = thread::Builder::new()
-            .name("cli-proxy".into())
-            .spawn(move || {
-                let _ = runtime.block_on(stopped);
-                // Drop the listener and all tunnels, even if a DNS lookup is still pending.
-                runtime.shutdown_background();
-            })?;
-        Ok(Self {
-            port,
-            stop: Some(stop),
-            worker: Some(worker),
-        })
+        Ok(Self { port, _background: Background::start(runtime)? })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(test)]
+    pub(crate) fn stand_in(port: u16) -> Self {
+        Self { port, _background: Background::default() }
+    }
+
     pub(crate) fn port(&self) -> u16 {
         self.port
     }
@@ -106,17 +170,6 @@ impl Proxy {
             cmd.env(name, &url);
         }
         cmd.env("NO_PROXY", "localhost,127.0.0.1");
-    }
-}
-
-impl Drop for Proxy {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
     }
 }
 
@@ -214,6 +267,31 @@ async fn tunnel(socket: TcpStream, hosts: &[&str], port: u16, debug: bool) -> io
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_passes_on_to_one_address_and_ends_with_its_owner() {
+        use std::io::{Read, Write};
+        let dir = crate::agent_server::CliScratchDir::new("sockets").unwrap();
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (open, closed) = (dir.0.join("open.sock"), dir.0.join("closed.sock"));
+        let sockets = Sockets::start(vec![
+            (open.clone(), "127.0.0.1".into(), server.local_addr().unwrap().port()),
+            (closed.clone(), "127.0.0.1".into(), 1),
+        ]).unwrap();
+        let connect = |path| std::os::unix::net::UnixStream::connect(path);
+        let mut client = connect(&open).unwrap();
+        client.write_all(b"ping").unwrap();
+        let (mut upstream, _) = server.accept().unwrap();
+        let mut got = [0; 4];
+        upstream.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"ping");
+        // nothing listens there: the connection closes without an answer
+        assert_eq!(connect(&closed).unwrap().read(&mut got).unwrap(), 0);
+        drop(sockets);
+        assert_eq!(client.read(&mut got).unwrap_or(0), 0);
+        assert!(connect(&open).is_err());
+    }
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
 

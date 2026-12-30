@@ -35,7 +35,7 @@ fn setup() -> (Db, Value) {
 }
 
 fn root() -> Actor {
-    Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Screen, client: None, owner: Some("root".into()), name: "root".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false }
+    Actor { mailbox: None, send_from: None, external: None, via: basewright_core::auth::Via::Screen, client: None, owner: Some("root".into()), name: "root".into(), scope: Scope::Owner, roles: vec![], all_data: true, key: false }
 }
 
 fn post(db: &Db, c: &Value, ent: &str, body: Value) -> Value {
@@ -70,7 +70,7 @@ fn a_where_is_checked_when_the_contract_loads() {
 fn a_where_on_a_hidden_field_hides_the_total() {
     let hidden = CONTRACT.replacen("reason: { type: text }", "reason: { type: text, read: [hr] }", 1).replacen("status == 'Pending'", "reason == 'medical'", 1);
     let c = changes::parse_and_check(&hidden).unwrap_or_else(|e| panic!("{:?}", e));
-    let staff = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "sam".into(), scope: Scope::Use, roles: vec!["staff".into()], all_data: false, key: false };
+    let staff = Actor { mailbox: None, send_from: None, external: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "sam".into(), scope: Scope::Use, roles: vec!["staff".into()], all_data: false, key: false };
     let h = basewright_core::access::hidden(&c, &c["entities"]["Employee"], &staff);
     assert!(h.contains("pending"), "counting by a hidden field would reveal it");
     assert!(!h.contains("days_taken"));
@@ -223,8 +223,8 @@ fn latest_is_checked_when_the_contract_loads_and_hidden_when_its_order_is() {
     assert!(changes::parse_and_check(&with_by).unwrap_err().join("\n").contains("`by` is only for"));
     // ordering by a field someone may not read would tell them how it compares
     let c = changes::parse_and_check(&LATEST.replace("by: valid_from }", "by: note }")).unwrap_or_else(|e| panic!("{:?}", e));
-    let staff = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "sam".into(), scope: Scope::Use, roles: vec!["staff".into()], all_data: false, key: false };
-    let buyer = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "bo".into(), scope: Scope::Use, roles: vec!["buyer".into()], all_data: false, key: false };
+    let staff = Actor { mailbox: None, send_from: None, external: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "sam".into(), scope: Scope::Use, roles: vec!["staff".into()], all_data: false, key: false };
+    let buyer = Actor { mailbox: None, send_from: None, external: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "bo".into(), scope: Scope::Use, roles: vec!["buyer".into()], all_data: false, key: false };
     let h = basewright_core::access::hidden(&c, &c["entities"]["Product"], &staff);
     assert!(h.contains("first_cost") && !h.contains("unit_cost"), "{h:?}");
     assert!(basewright_core::access::hidden(&c, &c["entities"]["Product"], &buyer).is_empty());
@@ -237,4 +237,20 @@ fn a_sum_of_no_children_is_zero_not_negative_zero() {
     let (_, r) = handle(&db, &c, &root(), "GET", &format!("/api/v1/records/Employee/{}", e["id"].as_str().unwrap()), "").unwrap();
     assert_eq!(r["days_taken"].to_string(), "0.0", "no leave yet: {}", r["days_taken"]);
     assert!(r["days_taken"].as_f64().unwrap().is_sign_positive());
+}
+
+#[test]
+fn a_total_equals_what_people_add_up() {
+    let yaml = CONTRACT.replace("      balance:", "      done: { type: bool, expr: \"days_taken == entitlement\" }\n      balance:");
+    let db = backends::open(":memory:").unwrap();
+    let c = changes::parse_and_check(&yaml).unwrap_or_else(|e| panic!("{:?}", e));
+    basewright_core::ensure_tables(&db, &c).unwrap();
+    for (a, b, total) in [(165.15, 330.30, 495.45), (110.10, 220.20, 330.30), (100.0, 200.0, 300.0)] {
+        let e = post(&db, &c, "Employee", json!({"name": "Aina", "entitlement": total}));
+        for days in [a, b] {
+            post(&db, &c, "Leave", json!({"employee": e["id"], "days": days, "status": "Approved"}));
+        }
+        let (_, r) = handle(&db, &c, &root(), "GET", &format!("/api/v1/records/Employee/{}", e["id"].as_str().unwrap()), "").unwrap();
+        assert_eq!((r["days_taken"].as_f64(), &r["done"]), (Some(total), &json!(true)));
+    }
 }

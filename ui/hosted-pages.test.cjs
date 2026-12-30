@@ -1,5 +1,5 @@
-// A server without background jobs, such as a Cloudflare Worker, has no tunnel, backups, timings or
-// digital employees. Its menu, search and Settings leave those pages out.
+// A server without background jobs, such as a Cloudflare Worker, has no tunnel, backups or timings. Its
+// menu, search and Settings leave those pages out, and digital employees unless the server says it runs them.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const vm=require('node:vm');
@@ -38,6 +38,7 @@ test('the menu leaves out what a server without background jobs cannot do',()=>{
  const there=app(hosted);
  assert.deepEqual(there.menu(),[]);
  for(const name of ['Changes','Contract','Assets','Connect','Audit','Settings','Sign out'])assert.ok(there.names.includes(name),name);
+ assert.deepEqual(app({...hosted,hosted_backups:true}).menu(),['Backups'],'a host with a bucket for them keeps backups');
  assert.deepEqual(app(hosted,'use').menu(),[]);
  assert.deepEqual(app({},'use').menu(),['Remote']);
 });
@@ -45,6 +46,13 @@ test('the menu leaves out what a server without background jobs cannot do',()=>{
 test('connectors and calendars that the contract uses stay in the menu',()=>{
  assert.deepEqual(app({...hosted,entities:{Mail:{source:{}}}}).menu(),['Connectors']);
  assert.deepEqual(app({...hosted,has_calendar_push:true}).menu(),['Calendars']);
+});
+
+test('digital employees are there when the server says it runs them',async()=>{
+ const there=app({...hosted,employees:true});
+ assert.deepEqual(there.menu(),['Employees']);
+ await there.ctx.settingsPage();
+ assert.ok(there.main.textContent.includes('Manage AI models'));
 });
 
 test('Settings links only to pages that work',async()=>{

@@ -1261,6 +1261,33 @@ views:
     }
 
     #[test]
+    fn modern_mcp_tool_calls_are_recorded_under_the_tool_name() {
+        let dir = Dir::new("performance-modern-mcp");
+        let store = Arc::new(Store::new(dir.0.join("performance.json"), 2, 4, now));
+        let mut server = fixture(&store);
+        let key = auth::create(&server.app.db, "agent", Scope::Use, &[]).unwrap();
+        let mut req = request("POST", "/mcp", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "list_records", "arguments": {"entity": "Widget"}, "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        }}), &key);
+        req.headers.extend([
+            ("MCP-Protocol-Version".into(), "2026-07-28".into()),
+            ("Mcp-Method".into(), "tools/call".into()),
+            ("Mcp-Name".into(), "list_records".into()),
+        ]);
+        let response = run(&mut server, &req, &store, None);
+        assert_eq!(response.status, 200);
+        let result = &body(&response)["result"];
+        assert_eq!(result["resultType"], "complete");
+        assert_eq!(result["isError"], false);
+        let history = store.status(Query::default());
+        assert_eq!(history["calls"][0]["label"], "MCP list_records Widget");
+        assert_eq!(history["calls"][0]["count"], 1);
+    }
+
+    #[test]
     fn queue_wait_reports_the_holder_on_the_request() {
         let dir = Dir::new("performance-queue");
         let store = Arc::new(Store::new(dir.0.join("performance.json"), 2, 4, now));

@@ -2,11 +2,11 @@
 
 Settings → Backups stores encrypted copies in Cloudflare R2, any S3-compatible
 store, or a local/network folder. Configure backups before real data goes in.
-PostgreSQL needs its database tools. Cloudflare Workers have neither local
-files nor a long-running scheduler; the page explains this instead of offering
-setup. Backups for a Worker through an R2 binding are on the
-[roadmap](roadmap.md) (item 18); until then Cloudflare's 30-day point-in-time
-recovery of the Durable Object is the safety net there.
+PostgreSQL needs its database tools.
+
+This page is about the program and the container. An app that runs as a
+Cloudflare Worker backs itself up to an R2 bucket without keys or setup here:
+see [backups on Cloudflare](deploy-cloudflare-worker.md#backups).
 
 ## Setup
 
@@ -213,6 +213,13 @@ never replace the running app. After inspecting restored files, stop the old
 server and start `BASEWRIGHT_DATA_DIR=/scratch/restored basewright serve`. The restored `files/` stays beside that
 database. Set up scheduling separately. Keep keys out of shell history.
 
+While a backup runs, the server's temporary folder (`TMPDIR`, else `/tmp`) holds a
+private, unencrypted copy of the app in `.basewright-backup-…`. It is deleted at the
+end. If the server is stopped in the middle, the next start or the next backup deletes
+it. A copy left by a release that did not do this is deleted once it is a day old.
+A cut-off restore leaves such a folder beside its `--out` folder, and the next restore
+to the same place deletes it.
+
 ## Archive bytes (KBAK1)
 
 This is the existing Step 1 format; Step 3 does not change its bytes.
@@ -220,7 +227,9 @@ This is the existing Step 1 format; Step 3 does not change its bytes.
 Plaintext is POSIX ustar → gzip (flate2 default compression, level 6) →
 AES-256-GCM frames. Tar members are regular files: `keelson.db` (the stored KBAK1 member name),
 `contract.yaml`, `files/*`, then `manifest.json`. Headers and member padding
-are 512-byte aligned, and two zero blocks terminate tar. The JSON manifest
+are 512-byte aligned, and two zero blocks terminate tar. A member of 8 GiB or more has
+its size in tar's binary (base-256) form, which GNU tar, bsdtar and Python read.
+Basewright 0.0.33 and older cannot restore such an archive, and could not make one. The JSON manifest
 contains `app`, `version`, `created_at`, `record_count`, `file_count` and
 `sha256` (member path → lowercase digest). Every member except the manifest
 itself is hashed. Symlinks and unsafe paths are refused.

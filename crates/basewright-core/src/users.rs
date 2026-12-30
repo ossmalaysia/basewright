@@ -262,7 +262,7 @@ pub fn actor_for(db: &Connection, name: &str) -> Option<Actor> {
 }
 
 fn actor(db: &Connection, name: &str, scope: Scope) -> Actor {
-    Actor { mailbox: None, send_from: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.to_string(), scope, roles: roles_of(db, name), all_data: scope == Scope::Owner }
+    Actor { mailbox: None, send_from: None, external: None, via: crate::auth::Via::Screen, client: None, owner: Some(name.into()), key: false, name: name.to_string(), scope, roles: roles_of(db, name), all_data: scope == Scope::Owner }
 }
 
 fn account_tables(db: &Connection) -> Result<std::collections::HashSet<String>, String> {
@@ -495,6 +495,27 @@ pub fn verify(db: &Connection, throttle: &mut Throttle, name: &str, password: &s
     }
     throttle.record_failure(name, ip, now);
     Login::Wrong
+}
+
+/// `verify` for someone signing in, with a line in the audit log for each
+/// answer about a real account. A name nobody has is left out: people type
+/// their password there by mistake. The brake bounds how many lines a
+/// stranger can cause, because an attempt it stops leaves none.
+pub(crate) fn sign_in(db: &Connection, throttle: &mut Throttle, name: &str, password: &str, surface: &str) -> Login {
+    let ip = crate::throttle_ip();
+    let answer = verify(db, throttle, name, password, ip.as_deref());
+    let action = match &answer {
+        Login::Ok(_) => "sign in",
+        Login::Wrong if throttle.locked(name, ip.as_deref(), epoch()).is_some() => "sign-in refused, too many wrong passwords",
+        Login::Wrong => "sign-in refused, wrong password",
+        Login::Locked(_) => return answer,
+    };
+    if exists(db, name) {
+        // nobody is signed in after a refusal, so the line names no actor
+        crate::set_ctx(if matches!(answer, Login::Ok(_)) { name } else { "" }, surface);
+        crate::audit(db, "_user", name, action);
+    }
+    answer
 }
 
 /// Start a browser session; returns the cookie value.

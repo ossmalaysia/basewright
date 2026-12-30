@@ -45,6 +45,10 @@ function dialogs(api) {
 }
 
 const field = (dialog, label) => dialog.fields.flatMap(f => f?.fields || [f]).find(f => f?.label === label);
+const providerForm = (ctx, ...args) => {
+  ctx.providerDialog(...args);
+  return ctx.form;
+};
 const listOf = model => model.el.children.find(el => el.tag === 'datalist');
 const statusOf = model => model.hint.find(el => el?.role === 'status');
 const providers = [{name: 'first', mode: 'api'}, {name: 'second', mode: 'api'}, {name: 'third', mode: 'codex'}];
@@ -135,12 +139,12 @@ test('provider suggestions load only when editing a saved provider', async () =>
     requests.push([method, path]);
     return {models: [{id: 'saved', label: 'Saved Model'}]};
   });
-  const added = field(ctx.providerDialog({}), 'Model');
+  const added = field(providerForm(ctx, {}), 'Model');
   assert.equal(added.hint[0], 'Pick from the list or type a model id');
   assert.deepEqual(listOf(added).children.map(c => c.value), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
   assert.deepEqual(requests, []);
 
-  const edited = field(ctx.providerDialog({}, {...providers[0], model: 'saved'}), 'Model');
+  const edited = field(providerForm(ctx, {}, {...providers[0], model: 'saved'}), 'Model');
   await new Promise(setImmediate);
   assert.deepEqual(requests, [['GET', '/agents/providers/first/models']]);
   assert.equal(listOf(edited).children[0].value, 'saved');
@@ -149,19 +153,19 @@ test('provider suggestions load only when editing a saved provider', async () =>
 
 test('provider dialog identifies the provider on edit and keeps the name editable on add', () => {
   const ctx = dialogs(async () => ({models: [], default: 'claude-opus-5-5'}));
-  const edit = ctx.providerDialog(overview, {name: 'claude-code-main', mode: 'claude_code', title: '', model: ''});
+  const edit = providerForm(ctx, overview, {name: 'claude-code-main', mode: 'claude_code', title: '', model: ''});
   assert.equal(edit.title, 'Edit model provider · claude-code-main');
   assert.equal(field(edit, 'Name').control.value, 'claude-code-main');
   assert.equal(field(edit, 'Name').control.readOnly, true);
   assert.equal(field(edit, 'Title').control.placeholder, 'claude-code-main');
-  const add = ctx.providerDialog(overview);
+  const add = providerForm(ctx, overview);
   assert.equal(add.title, 'Add model provider');
   assert.equal(!!field(add, 'Name').control.readOnly, false);
 });
 
 test('add provider suggests Claude models and discourages autofill', () => {
   const ctx = dialogs(async () => ({models: []}));
-  const dialog = ctx.providerDialog(overview);
+  const dialog = providerForm(ctx, overview);
   const mode = field(dialog, 'Runs with').control;
   mode.value = 'claude_code';
   mode.onchange();

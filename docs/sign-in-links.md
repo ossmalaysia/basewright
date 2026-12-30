@@ -10,7 +10,7 @@ Set these on the server or as Worker bindings. Use a secret for the key.
 
 | Setting | Value |
 | --- | --- |
-| BASEWRIGHT_LINK_KEY | An independent random secret shared only with the trusted site, at least 32 characters after normalization |
+| BASEWRIGHT_LINK_KEY | An independent random secret shared only with the trusted site, at least 32 characters after normalization. On a Cloudflare Worker without `BASEWRIGHT_SECRETS_KEY` it also protects [mail sign-ins](deploy-cloudflare-worker.md#reading-mail): after you change it, connect mail again |
 | BASEWRIGHT_LINK_URL | The trusted site's page for opening this app, for example `https://example.com/open` |
 | BASEWRIGHT_LINK_HOME | Optional address of the trusted site's list of apps, for example `https://example.com/apps`. An invalid address logs a warning and hides Your apps. Sign-in links stay on. |
 | BASEWRIGHT_LINK_TITLE | Optional label after “Continue with”. Defaults to the host of the link URL |
@@ -76,7 +76,7 @@ eyJhdWQiOiJodHRwczovL2FwcC5leGFtcGxlLmNvbSIsImFjdCI6ImVudGVyIiwic3ViIjoicGVyc29u
 
 To create the first account by link, send an owner role. This skips the setup code. A fresh account has no usable password. Admins can set one. A linked account keeps its local name and contract roles. A change to the proposed name does not rename the account. Choose the name once and keep sending it. Reserve a distinct name for each person. For a new account, a collision with a person or a digital employee refuses the link. Basewright never joins accounts by name.
 
-Use and build set initial access. Later changes in Settings → People take precedence. Owner always grants admin access and clears a removal. A suspension still blocks every link.
+Use and build set initial access. Later changes in Settings → People take precedence. Owner always grants admin access and clears a removal. Admin access does not outlive an [end](#ending-access): the first link after it sets an admin to the role it sends. A suspension still blocks every link.
 
 Removing someone keeps the trusted site’s ID blocked. An admin can list removals with GET /api/v1/users/removed. Each item has an opaque id, name, removed_at and removed_by. POST /api/v1/users/removed/{id}/allow with an empty JSON object lets them return. Their next valid link creates a fresh account. Historical records keep names. Choose a new name if record permissions or business rules depend on the old one.
 
@@ -86,7 +86,7 @@ For the signed calls `usage` and `limits`, see [Usage and limits](limits.md).
 
 Send POST /api/v1/auth/link/end with Content-Type application/json and body `{"t":"P.S"}`. Sign a new token with act end and the same aud and sub, plus iat, exp and a fresh jti. Success returns 200 and `{"ended":true}` even for an unknown person. Invalid tokens return 403. End ignores state and needs no browser cookie. A server failure returns 500 with “Something went wrong. Try again.” Check the log and retry with a fresh jti.
 
-End closes the account to sign-in and use of personal API keys. It revokes browser sessions, authorization codes, access and refresh tokens, push subscriptions and private downloads. It preserves the password, personal key definitions, account, admin status, local roles and data. End, suspension and removal revoke unused upload links created in the app, through an assistant or with a personal key, even if the key has since been deleted. Standalone command-line keys keep working. End does not sign anyone out of the trusted site or revoke an external provider's credentials.
+End closes the account to sign-in and use of personal API keys. It revokes browser sessions, authorization codes, access and refresh tokens, push subscriptions and private downloads. It preserves the password, personal key definitions, account, local roles and data. An admin who returns with `use` or `build` gets that access and is no longer an admin, even if the app then has none; a link with `owner` always restores one. To take admin access away from someone who stays, end their access and send the new role on their next link. End, suspension and removal revoke unused upload links created in the app, through an assistant or with a personal key, even if the key has since been deleted. A key that someone made with one of their own keys is theirs too. Standalone command-line keys keep working, and so do keys made with one. End does not sign anyone out of the trusted site or revoke an external provider's credentials.
 
 A fresh enter must have an iat strictly later than the greatest end iat for that person. Wait for the next second if necessary. A delayed end closes access again and the time barrier never moves backwards. Keep the trusted site's clocks synchronized. After re-entry the existing password and personal keys work again. Sessions and grants must be created afresh. Suspension and administrative removal have their own recovery rules.
 

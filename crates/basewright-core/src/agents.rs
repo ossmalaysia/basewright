@@ -18,7 +18,7 @@
 //! its allowlist, and stops at its monthly limits.
 //!
 //! The core holds the state and the rules. Talking to a model is the host's
-//! work (`Host`): the native server has it, the Worker does not.
+//! work (`Host`): the native server and the Cloudflare Worker each have one.
 use crate::auth::{Actor, Scope, Via};
 use crate::db::OptionalExtension;
 use crate::{audit, dberr, new_id, now, params, parse_body, push, unix_millis, users, ApiErr, App, Connection};
@@ -28,15 +28,18 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+pub mod chatgpt;
 pub(crate) mod email;
 pub mod training;
+pub mod wire;
 
 pub const DDL: &str = "
 CREATE TABLE IF NOT EXISTS _model_providers (
     name TEXT PRIMARY KEY, title TEXT NOT NULL, mode TEXT NOT NULL, kind TEXT NOT NULL,
     base_url TEXT NOT NULL, model TEXT NOT NULL, price_in BIGINT NOT NULL DEFAULT 0,
     price_out BIGINT NOT NULL DEFAULT 0, enabled BIGINT NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL, created_by TEXT NOT NULL, supports_effort BIGINT NOT NULL DEFAULT 1
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, supports_effort BIGINT NOT NULL DEFAULT 1,
+    isolation TEXT NOT NULL DEFAULT 'sandbox', native_login_approved BIGINT NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS _agents (
     name TEXT PRIMARY KEY, title TEXT NOT NULL, manager TEXT NOT NULL, provider TEXT NOT NULL,
@@ -60,7 +63,7 @@ CREATE TABLE IF NOT EXISTS _agent_runs (
     created BIGINT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT, requested_by TEXT NOT NULL,
     title TEXT, active BIGINT, hidden_at TEXT, effort TEXT, requested_model TEXT,
     renamed BIGINT NOT NULL DEFAULT 0, turn BIGINT NOT NULL DEFAULT 0, progress_at BIGINT NOT NULL DEFAULT 0,
-    chat_run TEXT, chat_turn BIGINT
+    chat_run TEXT, chat_turn BIGINT, tools TEXT
 );
 CREATE INDEX IF NOT EXISTS _agent_runs_queue ON _agent_runs(status,created);
 CREATE INDEX IF NOT EXISTS _agent_runs_agent ON _agent_runs(agent,created);
@@ -103,6 +106,13 @@ pub(crate) fn migrate(db: &Connection, contract: &Value) -> Result<(), crate::db
         Ok(true)
     };
     add("_model_providers", "supports_effort BIGINT NOT NULL DEFAULT 1")?;
+    db.transaction(|| {
+        add("_model_providers", "isolation TEXT NOT NULL DEFAULT 'sandbox'")?;
+        if add("_model_providers", "native_login_approved BIGINT NOT NULL DEFAULT 0")? {
+            db.execute("UPDATE _model_providers SET native_login_approved = 1 WHERE mode IN ('claude_code', 'codex') AND isolation = 'sandbox'", params![])?;
+        }
+        Ok::<(), crate::db::DbErr>(())
+    })??;
     add("_agents", "effort TEXT")?;
     add("_agents", "display_name TEXT")?;
     add("_agents", "mailbox TEXT")?;
@@ -137,7 +147,7 @@ pub(crate) fn migrate(db: &Connection, contract: &Value) -> Result<(), crate::db
     add("_employee_mail_received", "sender TEXT")?;
     add("_agent_questions", "suggestions TEXT")?;
     for column in ["title TEXT", "active BIGINT", "hidden_at TEXT", "effort TEXT", "requested_model TEXT",
-        "turn BIGINT NOT NULL DEFAULT 0", "progress_at BIGINT NOT NULL DEFAULT 0", "chat_run TEXT", "chat_turn BIGINT"] {
+        "turn BIGINT NOT NULL DEFAULT 0", "progress_at BIGINT NOT NULL DEFAULT 0", "chat_run TEXT", "chat_turn BIGINT", "tools TEXT"] {
         add("_agent_runs", column)?;
     }
     if add("_agent_runs", "renamed BIGINT NOT NULL DEFAULT 0")? {
@@ -155,6 +165,7 @@ pub(crate) fn migrate(db: &Connection, contract: &Value) -> Result<(), crate::db
 
 pub const MODES: [&str; 3] = ["api", "claude_code", "codex"];
 pub const KINDS: [&str; 2] = ["anthropic", "openai"];
+const NATIVE_LOGIN_PROMPT: &str = "Docker isn't available on this server. Use this server's own command-line login instead? It runs in a sandbox but shares the login of the account this server runs as.";
 /// A run that is working is given up as lost after this long without a step.
 pub const LEASE_MS: i64 = 15 * 60 * 1000;
 /// The longest a tool result is kept in the conversation.
@@ -217,13 +228,34 @@ fn acting(run: &str, agent: &str) -> Acting {
 
 // ---- the host ------------------------------------------------------------
 
-/// What the native server does for digital employees.
+pub enum CliSignInAction<'a> {
+    Start,
+    Code(&'a str),
+    Status,
+    Cancel,
+}
+
+/// What a server does for digital employees.
 pub trait Host: Send + Sync {
+    /// The modes of `MODES` this server can run.
+    fn modes(&self) -> &'static [&'static str] { &MODES }
+    /// Why a key can't be kept here, if so.
+    fn keeps_secrets(&self) -> Result<(), String> { Ok(()) }
     /// Keep (`Some`) or forget (`None`) a provider's API key. Never returned.
     fn set_secret(&self, provider: &str, key: Option<&str>) -> Result<(), String>;
     fn has_secret(&self, provider: &str) -> bool;
     fn prepare_cli_sign_in(&self, _mode: &str, _name: &str, _has_key: bool) -> Result<(), String> { Ok(()) }
     fn cli_sign_in(&self, _provider: &Value, _has_key: bool) -> Option<Value> { None }
+    fn cli_signin(&self, _provider: &Value, _action: CliSignInAction<'_>) -> Result<Value, ApiErr> {
+        Err(err(409, "unavailable", "CLI sign-in needs the native Basewright server"))
+    }
+    fn cancel_cli_signin(&self, _provider: &str) {}
+    fn docker_status(&self) -> Value {
+        json!({"available": false, "image": false, "building": false})
+    }
+    fn build_docker_image(&self) -> Result<Value, ApiErr> {
+        Err(err(409, "unavailable", "Building the CLI image needs the native Basewright server"))
+    }
     /// One small call to the provider; `Ok` says what answered.
     fn check(&self, provider: &Value) -> Result<Value, String>;
     fn models(&self, _provider: &Value) -> Result<Value, String> {
@@ -233,10 +265,16 @@ pub trait Host: Send + Sync {
     fn detected_model(&self, _provider: &str) -> Option<String> { None }
     fn clear_detected_model(&self, _provider: &str) -> Result<(), String> { Ok(()) }
     fn invalidate_models(&self, _provider: &str) {}
-    /// Which command lines this server can run: `{claude_code, codex}`.
-    fn commands(&self) -> Value;
+    /// Which command lines this server can run on the host and in containers.
+    fn commands(&self, providers: &[Value]) -> Value;
     /// There is work: do not wait for the next tick.
     fn kick(&self) {}
+    /// Where OpenAI is (`{auth, api}`), if the owner lets people use their own ChatGPT plan here.
+    fn chatgpt(&self) -> Option<Value> { None }
+    /// What `set_secret` kept. Only for a person's own ChatGPT sign-in.
+    fn secret(&self, _name: &str) -> Option<String> { None }
+    /// Post a form; the answer's status and text.
+    fn post_form(&self, _call: &chatgpt::FormCall) -> Result<(u16, String), String> { Err("This server cannot reach the service".into()) }
     fn training_available(&self) -> bool { false }
     fn kick_training(&self) {}
 }
@@ -248,7 +286,7 @@ fn host() -> Option<Arc<dyn Host>> {
     HOST.with(|h| h.borrow().clone())
 }
 fn need_host() -> Result<Arc<dyn Host>, ApiErr> {
-    host().ok_or_else(|| err(409, "unavailable", "Digital employees need the native Basewright server"))
+    host().ok_or_else(|| err(409, "unavailable", "This server cannot run digital employees"))
 }
 fn kick() {
     if let Some(h) = host() {
@@ -338,9 +376,11 @@ fn provider_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
         "kind": r.get::<_, String>(3)?, "base_url": r.get::<_, String>(4)?, "model": r.get::<_, String>(5)?,
         "price_in": dollars(r.get(6)?), "price_out": dollars(r.get(7)?), "enabled": r.get::<_, i64>(8)? != 0,
         "created_at": r.get::<_, String>(9)?, "supports_effort": r.get::<_, i64>(10)? != 0,
+        "isolation": r.get::<_, String>(11)?,
+        "native_login_approved": r.get::<_, i64>(12)? != 0,
     }))
 }
-const PROVIDER_COLS: &str = "name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,supports_effort";
+const PROVIDER_COLS: &str = "name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,supports_effort,isolation,native_login_approved";
 
 pub fn provider(db: &Connection, name: &str) -> Result<Option<Value>, ApiErr> {
     db.query_row(&format!("SELECT {PROVIDER_COLS} FROM _model_providers WHERE name = ?1"), params![name], provider_from).optional().map_err(dberr)
@@ -400,6 +440,25 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
     if !MODES.contains(&mode.as_str()) {
         return Err(field_err("invalid_mode", "mode must be api, claude_code or codex", "mode"));
     }
+    if !host.modes().contains(&mode.as_str()) {
+        return Err(field_err("mode_unavailable", "This server can't run a command line. Use an API key", "mode"));
+    }
+    let isolation = match b.get("isolation") {
+        None if old.is_none() && mode != "api" && host.docker_status()["available"] == true => "container".to_string(),
+        None => get("isolation", "sandbox"),
+        Some(Value::String(s)) if matches!(s.as_str(), "sandbox" | "container") => s.clone(),
+        _ => return Err(field_err("invalid_isolation", "Choose sandbox or container", "isolation")),
+    };
+    let isolation = if mode == "api" { "sandbox" } else { &isolation };
+    let sandbox = mode != "api" && isolation == "sandbox";
+    let was_sandbox = old.as_ref().is_some_and(|p| p["mode"] != "api" && p["isolation"] == "sandbox");
+    let approval = b.get("native_login_approved").and_then(Value::as_bool);
+    if sandbox && !was_sandbox && (!b.contains_key("isolation") || approval != Some(true)) {
+        return Err((409, "native_login_needs_approval", NATIVE_LOGIN_PROMPT.into(), Some("isolation".into())));
+    }
+    let native_login_approved = sandbox && approval.unwrap_or_else(|| {
+        was_sandbox && old.as_ref().is_some_and(|p| p["native_login_approved"] == true)
+    });
     let kind = match mode.as_str() {
         "claude_code" => "anthropic".to_string(),
         "codex" => "openai".to_string(),
@@ -445,22 +504,32 @@ fn put_provider(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) ->
         let has_key = key_update.map_or_else(|| host.has_secret(name), |key| key.is_some());
         host.prepare_cli_sign_in(&mode, name, has_key).map_err(|e| err(500, "state_unwritable", e))?;
     }
+    if key_update.is_some() || old.as_ref().is_some_and(|p| p["mode"] != mode.as_str() || p["isolation"] != isolation) {
+        host.cancel_cli_signin(name);
+    }
     if let Some(key) = key_update {
+        if key.is_some() {
+            host.keeps_secrets().map_err(|why| (409, "no_secrets_key", why, Some("api_key".into())))?;
+        }
         host.set_secret(name, key).map_err(|e| err(500, "state_unwritable", e))?;
     }
     if old.as_ref().is_some_and(|p| p["mode"] != mode.as_str()) {
         host.clear_detected_model(name).map_err(|e| err(500, "state_unwritable", e))?;
     }
     let changed = app.db.execute(
-        "UPDATE _model_providers SET title=?2, mode=?3, kind=?4, base_url=?5, model=?6, price_in=?7, price_out=?8, enabled=?9, supports_effort=?10 WHERE name=?1",
-        params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64, supports_effort as i64]).map_err(dberr)?;
+        "UPDATE _model_providers SET title=?2, mode=?3, kind=?4, base_url=?5, model=?6, price_in=?7, price_out=?8, enabled=?9, supports_effort=?10, isolation=?11, native_login_approved=?12 WHERE name=?1",
+        params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64, supports_effort as i64, isolation, native_login_approved as i64]).map_err(dberr)?;
     if changed == 0 {
         app.db.execute(
-            "INSERT INTO _model_providers (name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,created_by,supports_effort) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64, now(), actor.name, supports_effort as i64]).map_err(dberr)?;
+            "INSERT INTO _model_providers (name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,created_by,supports_effort,isolation,native_login_approved) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![name, title, mode, kind, base_url, model, price_in, price_out, enabled as i64, now(), actor.name, supports_effort as i64, isolation, native_login_approved as i64]).map_err(dberr)?;
     }
     host.invalidate_models(name);
-    audit(&app.db, "_model_provider", name, &format!("{} ({mode})", if old.is_some() { "update" } else { "create" }));
+    let action = if old.is_some() { "update" } else { "create" };
+    let action = if mode == "api" { format!("{action} ({mode})") } else {
+        format!("{action} ({mode}, isolation={isolation}, native_login_approved={native_login_approved})")
+    };
+    audit(&app.db, "_model_provider", name, &action);
     let mut out = provider(&app.db, name)?.ok_or_else(|| missing("model provider"))?;
     provider_status(&mut out, Some(host.as_ref()));
     Ok(out)
@@ -480,6 +549,7 @@ fn delete_provider(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr
         return Err(missing("model provider"));
     }
     if let Some(h) = host {
+        h.cancel_cli_signin(name);
         let _ = h.set_secret(name, None);
         h.invalidate_models(name);
     }
@@ -495,6 +565,15 @@ fn check_provider(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr>
         Ok(v) => json!({"ok": true, "detail": v}),
         Err(e) => json!({"ok": false, "error": e}),
     })
+}
+
+fn provider_cli_signin(app: &App, actor: &Actor, name: &str, action: CliSignInAction<'_>) -> Result<Value, ApiErr> {
+    crate::need(actor, Scope::Owner)?;
+    let p = provider(&app.db, name)?.ok_or_else(|| missing("model provider"))?;
+    if p["isolation"] != "container" || p["mode"] == "api" {
+        return Err(err(409, "invalid_isolation", "Choose container isolation for this CLI provider first"));
+    }
+    need_host()?.cli_signin(&p, action)
 }
 
 fn provider_models(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr> {
@@ -827,7 +906,7 @@ fn delete_employee(app: &App, actor: &Actor, name: &str) -> Result<Value, ApiErr
 }
 
 fn bot_actor_with(name: &str, roles: &[String]) -> Actor {
-    Actor { mailbox: None, send_from: None, via: Via::Mcp, client: Some("digital employee".into()), owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.to_vec(), all_data: false }
+    Actor { mailbox: None, send_from: None, external: None, via: Via::Mcp, client: Some("digital employee".into()), owner: Some(name.into()), key: false, name: name.into(), scope: Scope::Use, roles: roles.to_vec(), all_data: false }
 }
 
 /// The employee as it acts: its own roles, never more than use scope.
@@ -1232,6 +1311,20 @@ fn skills_as(contract: &Value, db: &Connection, reader: Option<&Actor>) -> Resul
     skill_records(contract, db, &map, reader, None)
 }
 
+/// The skills an employee may work from: the ones its account can read and
+/// `skills.when` lets out, the same in live work and in practice.
+fn usable_skills(contract: &Value, db: &Connection, bot: Option<&Actor>) -> Result<Vec<Value>, ApiErr> {
+    let (Some(map), Some(actor)) = (skill_map(contract), bot) else { return Ok(vec![]) };
+    let def = &contract["entities"][&map.entity];
+    let mut found = skill_records(contract, db, &map, Some(actor), None)?;
+    if let Some(when) = def["skills"]["when"].as_str() {
+        let links = crate::access::Links::new(db, contract);
+        let test = links.condition(def, actor, when);
+        found.retain(|s| s["id"].as_str().and_then(|id| crate::get_one(db, &map.entity, id).ok()).is_some_and(|rec| test(&rec)));
+    }
+    Ok(found)
+}
+
 fn skill_records(contract: &Value, db: &Connection, map: &SkillMap, reader: Option<&Actor>, admin: Option<&Actor>) -> Result<Vec<Value>, ApiErr> {
     let def = &contract["entities"][&map.entity];
     let viewer = reader.or(admin);
@@ -1249,6 +1342,9 @@ fn skill_records(contract: &Value, db: &Connection, map: &SkillMap, reader: Opti
     let mut self_refs = def["fields"].as_object().into_iter().flatten()
         .filter(|(_, field)| field["type"] == "ref" && field["entity"].as_str() == Some(map.entity.as_str()));
     let replaces = self_refs.next().filter(|_| self_refs.next().is_none()).map(|(name, _)| name);
+    let when = def["skills"]["when"].as_str();
+    let live = admin.and_then(|actor| when.map(|when| links.condition(def, actor, when)));
+    let limited_live = admin.is_some_and(|actor| crate::access::has_field_grants(contract, actor));
     let mut out = vec![];
     for row in rows {
         let rec = row.map_err(dberr)?;
@@ -1259,10 +1355,11 @@ fn skill_records(contract: &Value, db: &Connection, map: &SkillMap, reader: Opti
         }
         if let Some(name) = rec[&map.name].as_str().filter(|n| !n.is_empty()) {
             let mut item = json!({"id": rec["id"], "name": name, "description": rec[&map.description].as_str().unwrap_or(""), "body": rec[&map.body].as_str().unwrap_or("")});
-            if admin.is_some() {
+            if let Some(actor) = admin {
                 item["status"] = status.filter(|field| visible(field)).map_or(Value::Null, |field| rec[field].clone());
-                // every readable skill is in use; `live` lets a client tell apart skills held back from AI agents
-                item["live"] = json!(true);
+                if !limited_live || when.is_none_or(|src| crate::access::expression_visible(&links, def, actor, &rec, src)) {
+                    item["live"] = json!(live.as_ref().is_none_or(|test| test(&rec)));
+                }
                 // A null value marks a root; an absent key means version links are unavailable.
                 if let Some(field) = replaces.filter(|field| visible(field)) {
                     item["replaces"] = json!(rec[field].as_str());
@@ -1430,15 +1527,18 @@ struct Run {
     requested_by: String,
     origin: String,
     title: Option<String>,
+    /// The tool list the model was last given (`None`: a run from before it was kept).
+    tools: Option<Vec<Value>>,
 }
 
-const RUN_STATE_COLS: &str = "id,agent,task,entity,record_id,status,provider,model,transcript,steps,session,requested_by,origin,title,requested_model,effort,turn";
+const RUN_STATE_COLS: &str = "id,agent,task,entity,record_id,status,provider,model,transcript,steps,session,requested_by,origin,title,requested_model,effort,turn,tools";
 
 fn run_state_from(r: &crate::db::Row) -> Result<Run, crate::db::DbErr> {
     Ok(Run {
         id: r.get(0)?, agent: r.get(1)?, task: r.get(2)?, entity: r.get(3)?, record_id: r.get(4)?, status: r.get(5)?, provider: r.get(6)?,
         model: r.get(7)?, transcript: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(), steps: r.get(9)?, session: r.get(10)?,
         requested_by: r.get(11)?, origin: r.get(12)?, title: r.get(13)?, requested_model: r.get(14)?, effort: r.get(15)?, turn: r.get(16)?,
+        tools: r.get::<_, Option<String>>(17)?.and_then(|t| serde_json::from_str(&t).ok()),
     })
 }
 
@@ -1905,8 +2005,6 @@ fn chat_say(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Res
     Ok(response)
 }
 
-const CHAT_JOB_GUIDE: &str = "When they ask for recurring work (such as every time a record changes or each morning), use propose_job to show a job card instead of describing the job in chat. Tell them to use the card to create or update the job.";
-
 const CHAT_TASK_MARKER: &str = "[[OFFER_TASK]] ";
 const CHAT_TASK_GUIDE: &str = "For a one-off request that needs app tools or records, explain briefly what would need doing and leave it for the person to choose Run as a task. Do not do that work in chat. End your reply with one standalone line starting with [[OFFER_TASK]] followed by a space and a short, self-contained task brief. Do not include the marker when answering directly or when the person chooses Just answer here.";
 
@@ -1918,6 +2016,8 @@ fn task_offer(text: &str) -> (&str, Option<&str>) {
         _ => (text, None),
     }
 }
+
+const CHAT_JOB_GUIDE: &str = "When they ask for recurring work (such as every time a record changes or each morning), use propose_job to show a job card instead of describing the job in chat. Tell them to use the card to create or update the job.";
 
 /// What an employee is told about a chat, on top of its usual instructions.
 fn chat_note(run: &Run) -> String {
@@ -2217,7 +2317,7 @@ pub(crate) fn mcp_call(contract: &Value, db: &Connection, cur: &Current, name: &
             if !agent["skills"].as_array().is_some_and(|a| a.iter().any(|x| x == name.as_str())) {
                 Err(format!("`{name}` is not one of your skills"))
             } else {
-                skills_as(contract, db, bot_actor(db, &cur.agent).as_ref()).map_err(|e| e.2).and_then(|all| all.into_iter().find(|sk| sk["name"] == name.as_str()).map(|sk| json!({"name": name, "text": sk["body"]})).ok_or_else(|| "That skill is not available to you now: it may be a draft waiting to be published, or removed.".to_string()))
+                usable_skills(contract, db, bot_actor(db, &cur.agent).as_ref()).map_err(|e| e.2).and_then(|all| all.into_iter().find(|sk| sk["name"] == name.as_str()).map(|sk| json!({"name": name, "text": sk["body"]})).ok_or_else(|| "That skill is not available to you now: it may be a draft waiting to be published, or removed.".to_string()))
             }
         }
         _ => return None,
@@ -2250,7 +2350,8 @@ fn step_record_name(db: &Connection, contract: &Value, actor: &Actor, step: &Val
     let entity = step["record"]["entity"].as_str()?;
     let id = step["record"]["id"].as_str()?;
     let edef = contract["entities"].get(entity)?;
-    let template = crate::labels::item_template(contract, edef, actor)?;
+    let template = if actor.external.is_some() { crate::labels::template_for(contract, edef, actor) }
+        else { crate::labels::item_template(contract, edef, actor) }?;
     let fields = crate::labels::fields_of(&template);
     // Progress names use local display fields. A record key or a sensitive field
     // should never be used as a fallback.
@@ -2375,6 +2476,58 @@ pub fn claim(db: &Connection) -> Result<Option<String>, ApiErr> {
     Ok(None)
 }
 
+/// Gives a claimed run back between two steps. It goes on where it is.
+pub fn release(db: &Connection, run_id: &str) -> Result<(), ApiErr> {
+    db.execute("UPDATE _agent_runs SET status = 'queued', lease = 0 WHERE id = ?1 AND status = 'running'", params![run_id]).map_err(dberr)?;
+    Ok(())
+}
+
+/// For a host that is the only one to run this workspace, as it starts: the
+/// runs it was working on when it stopped have no runner. They are picked up
+/// after `wait_ms`, not when their lease ends.
+pub fn abandoned(db: &Connection, wait_ms: i64) -> Result<(), ApiErr> {
+    let until = unix_millis() as i64 + wait_ms;
+    db.execute("UPDATE _agent_runs SET lease = ?1 WHERE status = 'running' AND lease > ?1", params![until]).map_err(dberr)?;
+    Ok(())
+}
+
+/// When the runner next has work (Unix milliseconds), for a host that sleeps
+/// in between. Not later than now: there is work.
+pub fn next_due(app: &App) -> Result<Option<i64>, ApiErr> {
+    let db = &app.db;
+    if app.contract.is_null() || email::practice_active(db) {
+        return Ok(None);
+    }
+    let staff: i64 = db.query_row("SELECT COUNT(*) FROM _agents WHERE enabled = 1", params![], |r| r.get(0)).map_err(dberr)?;
+    if staff == 0 {
+        return Ok(None);
+    }
+    let now_ms = unix_millis() as i64;
+    // a run whose turn it is, or that can be picked up when a lease ends
+    let run: Option<i64> = db.query_row("SELECT MIN(CASE WHEN r.status = 'running' THEN r.lease
+            ELSE COALESCE((SELECT MAX(o.lease) FROM _agent_runs o WHERE o.agent = r.agent AND o.status = 'running'), 0) END)
+        FROM _agent_runs r JOIN _agents a ON a.name = r.agent WHERE a.enabled = 1 AND r.status IN ('queued','running')", params![], |r| r.get(0)).map_err(dberr)?;
+    let schedule: Option<i64> = db.query_row("SELECT MIN(j.next_due) FROM _agent_jobs j JOIN _agents a ON a.name = j.agent
+        WHERE j.enabled = 1 AND a.enabled = 1 AND j.kind = 'schedule'", params![], |r| r.get(0)).map_err(dberr)?;
+    let mail: i64 = db.query_row("SELECT COUNT(*) FROM _employee_mail_received WHERE brief IS NOT NULL", params![], |r| r.get(0)).map_err(dberr)?;
+    let mut due: Vec<i64> = run.into_iter().chain(schedule).chain((mail > 0).then_some(now_ms)).collect();
+    if due.iter().all(|at| *at > now_ms) {
+        let watches: Vec<(String, String, Option<String>, i64)> = {
+            let mut st = db.prepare("SELECT j.agent, j.entity, j.event, j.position FROM _agent_jobs j JOIN _agents a ON a.name = j.agent
+                WHERE j.enabled = 1 AND a.enabled = 1 AND j.kind = 'watch' AND j.entity IS NOT NULL").map_err(dberr)?;
+            let rows = st.query_map(params![], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(dberr)?;
+            rows.collect::<Result<_, _>>().map_err(dberr)?
+        };
+        for (agent, entity, event, position) in watches {
+            if !changes_since(app, &agent, &entity, event.as_deref(), position, 1)?.is_empty() {
+                due.push(now_ms);
+                break;
+            }
+        }
+    }
+    Ok(due.into_iter().min())
+}
+
 fn system_prompt(app: &App, agent: &Value) -> Result<String, ApiErr> {
     let db = &app.db;
     let name = agent["name"].as_str().unwrap_or("");
@@ -2407,7 +2560,7 @@ fn system_prompt(app: &App, agent: &Value) -> Result<String, ApiErr> {
         s.push('\n');
     }
     let mine: Vec<Value> = agent["skills"].as_array().cloned().unwrap_or_default();
-    let known: Vec<Value> = skills_as(&app.contract, db, bot_actor(db, agent["name"].as_str().unwrap_or("")).as_ref())?.into_iter().filter(|k| mine.contains(&k["name"])).collect();
+    let known: Vec<Value> = usable_skills(&app.contract, db, bot_actor(db, agent["name"].as_str().unwrap_or("")).as_ref())?.into_iter().filter(|k| mine.contains(&k["name"])).collect();
     if !known.is_empty() {
         s.push_str("\nYour skills (read one with load_skill before the work it covers):\n");
         for k in known {
@@ -2462,7 +2615,13 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         finish(&app.db, &run, "failed", None, Some("The model provider is turned off or no longer exists"))?;
         return Ok(Step::Idle);
     };
-    if p["supports_effort"] != true && run.effort.take().is_some() {
+    // the person who started it may use their own ChatGPT plan instead of the app's key
+    let own = if p["mode"] == "api" && !training::practice_active() { chatgpt::provider_for(&app.db, &run) } else { None };
+    if own.is_some() && own.as_ref().is_some_and(|o| !o["model"].is_string()) {
+        finish(&app.db, &run, "failed", None, Some("Choose a model for your ChatGPT plan under Settings first"))?;
+        return Ok(Step::Idle);
+    }
+    if p["supports_effort"] != true && own.is_none() && run.effort.take().is_some() {
         app.db.execute("UPDATE _agent_runs SET effort = NULL WHERE id = ?1", params![run.id]).map_err(dberr)?;
     }
     let limit = if training::practice_active() { None } else { over_limit(&app.db, &agent)? };
@@ -2470,7 +2629,8 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         finish(&app.db, &run, "stopped", None, Some(&why))?;
         return Ok(Step::Idle);
     }
-    let model = if training::practice_active() { run.model.as_str() } else { run.requested_model.as_deref().unwrap_or(&run.model) };
+    let own_model = own.as_ref().and_then(|o| o["model"].as_str()).map(String::from);
+    let model = if let Some(m) = &own_model { m.as_str() } else { run.requested_model.as_deref().unwrap_or(&run.model) };
     app.db.execute("UPDATE _agent_runs SET lease = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64 + LEASE_MS]).map_err(dberr)?;
     if p["mode"] != "api" {
         let mut system = system_prompt(app, &agent)?;
@@ -2499,7 +2659,7 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         if chatting && p["mode"] == "codex" && run.session.is_some() {
             prompt.push_str("\n\n");
             prompt.push_str(CHAT_JOB_GUIDE);
-            prompt.push(' ' );
+            prompt.push(' ');
             prompt.push_str(CHAT_TASK_GUIDE);
         }
         app.db.execute("UPDATE _agent_questions SET delivered = 1 WHERE run = ?1 AND answer IS NOT NULL", params![run.id]).map_err(dberr)?;
@@ -2527,11 +2687,15 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
             run.transcript.push(message);
         }
     }
-    if run.origin == "chat" {
+    // the person's new message is next, and no tool call is open: only here may what came before it change
+    let between = run.transcript.last().is_some_and(|m| m["role"] == "user" && m["chat_answer"] != true);
+    let mut changed = false;
+    if run.origin == "chat" && between {
         if let Some(instructions) = run.transcript.first_mut().and_then(|m| m["text"].as_str().map(String::from)) {
             if let Some((system, _)) = instructions.rsplit_once("\n\nThis is a chat with ") {
                 if !instructions.contains(CHAT_TASK_MARKER) {
                     run.transcript[0]["text"] = json!(format!("{system}{}", chat_note(&run)));
+                    changed = true;
                 }
             }
         }
@@ -2543,20 +2707,39 @@ pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
         run.transcript.push(json!({"role": "tool", "id": c["id"], "name": c["name"], "error": true,
             "text": "The server restarted while this call was running, so its result is unknown. Check what is there before doing it again."}));
     }
-    save_transcript(&app.db, &run, None)?;
     let actor = bot_actor(&app.db, &run.agent).ok_or_else(|| missing("digital employee"))?;
     let tools = {
         let _acting = acting(&run.id, &run.agent);
         let listed = crate::mcp::handle(app, &actor, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
         listed.and_then(|v| v["result"]["tools"].as_array().cloned()).unwrap_or_default()
     };
-    let tools: Vec<Value> = tools.into_iter().map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["inputSchema"]})).collect();
+    let mut tools: Vec<Value> = tools.into_iter().map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["inputSchema"]})).collect();
+    // The newest models refuse a conversation that holds their notes if the
+    // tool list has changed since, even by a word. So the list stays as it is
+    // while the employee works (a tool taken away is still refused when it is
+    // called), and a new list comes with a new message, without the old notes.
+    let new_list = between && run.tools.as_ref() != Some(&tools);
+    if changed || new_list { drop_notes(&mut run.transcript); }
+    save_transcript(&app.db, &run, None)?;
+    if new_list {
+        // after the transcript: a stop in between only leaves the notes out once more
+        app.db.execute("UPDATE _agent_runs SET tools = ?2 WHERE id = ?1", params![run.id, json!(tools).to_string()]).map_err(dberr)?;
+    } else if let Some(kept) = run.tools.take() {
+        tools = kept;
+    }
     let system = run.transcript.first().filter(|m| m["role"] == "system").and_then(|m| m["text"].as_str()).unwrap_or("").to_string();
     let messages: Vec<Value> = run.transcript.into_iter().filter(|m| m["role"] != "system" && m["chat_answer"] != true).map(|mut m| {
         if let Some(fields) = m.as_object_mut() { fields.remove("at"); }
         m
     }).collect();
-    Ok(Step::Chat { provider: p, request: json!({"system": system, "messages": messages, "tools": tools, "model": model, "effort": run.effort, "max_tokens": 16000}) })
+    Ok(Step::Chat { provider: own.unwrap_or(p), request: json!({"system": system, "messages": messages, "tools": tools, "model": model, "effort": run.effort, "max_tokens": 16000}) })
+}
+
+/// Leaves the model's own notes out of its earlier answers: all of them, as some alone would be refused.
+fn drop_notes(transcript: &mut [Value]) {
+    for raw in transcript.iter_mut().filter_map(|m| m.get_mut("raw")).filter_map(Value::as_array_mut) {
+        raw.retain(|block| block["type"] != "thinking" && block["type"] != "redacted_thinking");
+    }
 }
 
 fn save_transcript(db: &Connection, run: &Run, active: Option<i64>) -> Result<(), ApiErr> {
@@ -2593,34 +2776,53 @@ fn add_usage(db: &Connection, run: &mut Run, p: &Value, reply: &Value) -> Result
     if let Some(model) = reply["model"].as_str().map(str::trim).filter(|model| !model.is_empty()) {
         run.model = clip(model, 200);
     }
-    if !training::accumulate_usage(tin, tout, cost) {
+    if training::accumulate_usage(tin, tout, cost) {
+        db.execute("UPDATE _agent_runs SET model = ?2 WHERE id = ?1", params![run.id, run.model]).map_err(dberr)?;
+    } else {
         db.execute("UPDATE _agent_runs SET model = ?5, tokens_in = tokens_in + ?2, tokens_out = tokens_out + ?3, cost = cost + ?4 WHERE id = ?1",
             params![run.id, tin, tout, cost, run.model]).map_err(dberr)?;
     }
     Ok(())
 }
 
+/// What the model reads of a tool's result: its text, and that of a text file.
 fn tool_text(result: &Value) -> (String, bool) {
-    let text = result["content"].as_array().map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+    let text = result["content"].as_array().map(|parts| parts.iter().filter_map(|p| p["text"].as_str().or_else(|| p["resource"]["text"].as_str())).collect::<Vec<_>>().join("\n")).unwrap_or_default();
     (clip(&text, RESULT_CHARS), result["isError"] == true)
 }
 
 /// The model answered (`{text, calls: [{id, name, args}], usage: {in, out}}`)
 /// or could not be reached. Runs its tool calls as the employee. `true`: ask
-/// the model again.
+/// the model again. For a host whose files are at hand.
 pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) -> Result<bool, ApiErr> {
-    let Some(mut run) = load_run(&app.db, run_id)? else { return Ok(false) };
+    Ok(record_turn(app, run_id, reply, false)? == Turn::Again)
+}
+
+/// What follows an answer of the model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    /// Ask the model again.
+    Again,
+    /// The run ended or waits.
+    Over,
+    /// A call needs the bytes of a file the host is fetching: then `continue_calls`.
+    Fetch,
+}
+
+/// `record_chat` for a host that has to wait for the bytes of a file.
+pub fn record_turn(app: &mut App, run_id: &str, reply: Result<Value, String>, may_fetch: bool) -> Result<Turn, ApiErr> {
+    let Some(mut run) = load_run(&app.db, run_id)? else { return Ok(Turn::Over) };
     if run.status != "running" {
-        return Ok(false);
+        return Ok(Turn::Over);
     }
     let reply = match reply {
         Ok(r) => r,
         Err(e) => {
             finish(&app.db, &run, "failed", None, Some(&format!("The model could not be reached: {e}")))?;
-            return Ok(false);
+            return Ok(Turn::Over);
         }
     };
-    let p = provider(&app.db, &run.provider)?.unwrap_or(Value::Null);
+    let p = if reply["plan"] == chatgpt::KIND { chatgpt::answered_by() } else { provider(&app.db, &run.provider)?.unwrap_or(Value::Null) };
     add_usage(&app.db, &mut run, &p, &reply)?;
     let raw_text = reply["text"].as_str().unwrap_or("");
     let calls = reply["calls"].as_array().cloned().unwrap_or_default();
@@ -2635,13 +2837,30 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
     save_reply(&app.db, &mut run, &p, turn)?;
     if calls.is_empty() {
         finish(&app.db, &run, "done", Some(said), None)?;
-        return Ok(false);
+        return Ok(Turn::Over);
     }
+    run_calls(app, run, may_fetch)
+}
+
+/// Goes on with the calls of the last answer that have no result yet, after
+/// `Turn::Fetch`. `may_fetch`: false tells the model what could not be read.
+pub fn continue_calls(app: &mut App, run_id: &str, may_fetch: bool) -> Result<Turn, ApiErr> {
+    match load_run(&app.db, run_id)? {
+        Some(run) if run.status == "running" => run_calls(app, run, may_fetch),
+        _ => Ok(Turn::Over),
+    }
+}
+
+fn run_calls(app: &mut App, mut run: Run, may_fetch: bool) -> Result<Turn, ApiErr> {
+    let run_id = run.id.clone();
+    let at = run.transcript.iter().rposition(|m| m["role"] == "assistant").unwrap_or(0);
+    let answered: Vec<Value> = run.transcript[at..].iter().filter(|m| m["role"] == "tool").map(|m| m["id"].clone()).collect();
+    let calls: Vec<Value> = run.transcript[at]["calls"].as_array().into_iter().flatten().filter(|c| !answered.contains(&c["id"])).cloned().collect();
     let actor = bot_actor(&app.db, &run.agent).ok_or_else(|| missing("digital employee"))?;
     let cur = Current { run: run.id.clone(), agent: run.agent.clone() };
     let (prev_actor, prev_surface) = crate::ctx();
     crate::set_ctx(&run.agent, "agent");
-    let mut waiting = false;
+    let mut waiting = run.transcript[at..].iter().any(|m| m.get("pending").is_some());
     for c in &calls {
         let (name, args) = (c["name"].as_str().unwrap_or(""), c.get("args").cloned().unwrap_or(json!({})));
         let mut msg = json!({"role": "tool", "id": c["id"], "name": name});
@@ -2674,8 +2893,19 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
                 }
             }
         } else {
-            let _acting = acting(&run.id, &run.agent);
-            let answer = crate::mcp::handle(app, &actor, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}));
+            let _ = crate::files::take_fetch_refused();
+            let answer = {
+                let _acting = acting(&run.id, &run.agent);
+                crate::mcp::handle(app, &actor, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}))
+            };
+            // refused before it did anything: the same call is made again once the host has the bytes
+            if crate::files::take_fetch_refused() {
+                if may_fetch {
+                    crate::set_ctx(&prev_actor, &prev_surface);
+                    return Ok(Turn::Fetch);
+                }
+                log_call(app, &cur, name, &args, false, "the file could not be fetched", None);
+            }
             let (text, failed) = match answer {
                 Some(v) if v.get("error").is_some() => (v["error"]["message"].as_str().unwrap_or("the call was refused").to_string(), true),
                 Some(v) => tool_text(&v["result"]),
@@ -2692,18 +2922,18 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
     }
     crate::set_ctx(&prev_actor, &prev_surface);
     // a stop from a person may have arrived while the tools ran
-    if load_run(&app.db, run_id)?.is_none_or(|r| r.status != "running") {
-        return Ok(false);
+    if load_run(&app.db, &run_id)?.is_none_or(|r| r.status != "running") {
+        return Ok(Turn::Over);
     }
     let agent = employee(&app.db, &run.agent)?.unwrap_or(Value::Null);
     let max = agent["max_steps"].as_i64().unwrap_or(DEFAULT_STEPS);
     if waiting {
         app.db.execute("UPDATE _agent_runs SET status = 'waiting', lease = 0, progress_at = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64]).map_err(dberr)?;
-        return Ok(false);
+        return Ok(Turn::Over);
     }
     if run.steps >= max {
         finish(&app.db, &run, "stopped", None, Some(&format!("It reached its limit of {max} steps for one task")))?;
-        return Ok(false);
+        return Ok(Turn::Over);
     }
     // the meter: the model paces itself instead of being cut off
     if let Some(last) = run.transcript.last_mut() {
@@ -2715,7 +2945,7 @@ pub fn record_chat(app: &mut App, run_id: &str, reply: Result<Value, String>) ->
         last["text"] = json!(format!("{}\n[meter: step {} of {max}{month}]", last["text"].as_str().unwrap_or(""), run.steps));
         save_transcript(&app.db, &run, None)?;
     }
-    Ok(true)
+    Ok(Turn::Again)
 }
 
 /// A command line finished: `{text, session, usage: {in, out, cost}}`, or why it failed.
@@ -2762,6 +2992,22 @@ pub fn record_delegate(app: &mut App, run_id: &str, outcome: Result<Value, Strin
 
 // ---- jobs that wake an employee ------------------------------------------
 
+/// The changes of an entity that wake this employee, oldest first, after `position` in the audit log.
+fn changes_since(app: &App, agent: &str, entity: &str, event: Option<&str>, position: i64, limit: usize) -> Result<Vec<(i64, String)>, ApiErr> {
+    let order = app.db.insertion_order();
+    let actions = if event == Some("changed") { "('create','update')" } else { "('create')" };
+    // its own writes never wake it, or it would work in a circle
+    let def = &app.contract["entities"][entity];
+    // Mail filed by sync is handled only by the mailbox job, with its
+    // envelope checks, deduplication and quoted brief.
+    let mail_filer = crate::connectors::source_of(def)
+        .filter(|_| crate::connectors::mail_source(def))
+        .map(crate::connectors::actor).map(|actor| actor.name);
+    let mut st = app.db.prepare(&format!("SELECT {order}, record_id FROM _audit WHERE {order} > ?1 AND entity = ?2 AND action IN {actions} AND (actor IS NULL OR (actor <> ?3 AND (CAST(?5 AS TEXT) IS NULL OR actor <> ?5))) ORDER BY {order} LIMIT ?4")).map_err(dberr)?;
+    let rows = st.query_map(params![position, entity, agent, limit as i64, mail_filer], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?;
+    rows.collect::<Result<_, _>>().map_err(dberr)
+}
+
 /// Queue the runs that are due: schedules whose time has come, and records
 /// that were created or changed since a watching job last looked.
 pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
@@ -2769,7 +3015,6 @@ pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
         return Ok(0);
     }
     let now_ms = unix_millis() as i64;
-    let order = app.db.insertion_order();
     let due: Vec<(String, String, String, Option<String>, Option<String>, Option<i64>, String, i64, i64)> = {
         let mut st = app.db.prepare("SELECT j.id, j.agent, j.kind, j.entity, j.event, j.every_minutes, j.task, j.next_due, j.position
             FROM _agent_jobs j JOIN _agents a ON a.name = j.agent WHERE j.enabled = 1 AND a.enabled = 1 ORDER BY j.id").map_err(dberr)?;
@@ -2796,23 +3041,16 @@ pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
             app.db.execute("UPDATE _agent_jobs SET position = ?2 WHERE id = ?1", params![id, audit_position(&app.db)]).map_err(dberr)?;
             continue;
         }
-        let actions = if event.as_deref() == Some("changed") { "('create','update')" } else { "('create')" };
-        // its own writes never wake it, or it would work in a circle
-        let def = &app.contract["entities"][&entity];
-        // Mail filed by sync is handled only by the mailbox job, with its
-        // envelope checks, deduplication and quoted brief.
-        let mail_filer = crate::connectors::source_of(def)
-            .filter(|_| crate::connectors::mail_source(def))
-            .map(crate::connectors::actor).map(|actor| actor.name);
-        let changes: Vec<(i64, String)> = {
-            let mut st = app.db.prepare(&format!("SELECT {order}, record_id FROM _audit WHERE {order} > ?1 AND entity = ?2 AND action IN {actions} AND (actor IS NULL OR (actor <> ?3 AND (CAST(?5 AS TEXT) IS NULL OR actor <> ?5))) ORDER BY {order} LIMIT ?4")).map_err(dberr)?;
-            let rows = st.query_map(params![position, entity, agent_name, WATCH_BATCH as i64 * 5, mail_filer], |r| Ok((r.get(0)?, r.get(1)?))).map_err(dberr)?;
-            rows.collect::<Result<_, _>>().map_err(dberr)?
-        };
+        let head = audit_position(&app.db);
+        let limit = WATCH_BATCH * 5;
+        let changes = changes_since(app, &agent_name, &entity, event.as_deref(), position, limit)?;
+        let all = changes.len() < limit;
+        let mut stopped = false;
         let Some(actor) = bot_actor(&app.db, &agent_name) else { continue };
         let (mut seen, mut reached) = (Vec::<String>::new(), position);
         for (at, record) in changes {
             if seen.len() >= WATCH_BATCH {
+                stopped = true;
                 break;
             }
             reached = at;
@@ -2829,10 +3067,16 @@ pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
                     // a full queue: look at this record again next time
                     Err(_) => {
                         reached = at - 1;
+                        stopped = true;
                         break;
                     }
                 }
             }
+        }
+        // Nothing more up to the head: the other entries there need no second look. On
+        // PostgreSQL one with a lower number may still be on its way.
+        if all && !stopped && !app.db.is_postgres() {
+            reached = head.max(reached);
         }
         if reached != position {
             app.db.execute("UPDATE _agent_jobs SET position = ?2 WHERE id = ?1", params![id, reached]).map_err(dberr)?;
@@ -2861,14 +3105,16 @@ fn overview(app: &App, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
         "questions": questions(db, actor, None, true)?,
     });
     if admin {
-        out["providers"] = json!(providers(db)?);
+        let providers = providers(db)?;
+        out["commands"] = host.as_ref().map(|h| h.commands(&providers)).unwrap_or(json!({}));
+        out["providers"] = json!(providers);
         out["training_judge"] = training::judge(db)?;
         let map = skill_map(&app.contract);
         let skills = map.as_ref().map(|m| skill_records(&app.contract, db, m, None, Some(actor))).transpose()?.unwrap_or_default();
         out["skills"] = json!(skills);
         out["skill_states"] = json!(map.as_ref().map(|m| skill_states(app, &m.entity, query)).unwrap_or_default());
         out["skill_entity"] = json!(map.map(|m| m.entity));
-        out["commands"] = host.map(|h| h.commands()).unwrap_or(json!({}));
+        out["modes"] = json!(host.as_ref().map_or(&[][..], |h| h.modes()));
         out["roles"] = json!(app.contract["roles"].as_object().map(|r| r.iter().map(|(k, v)| json!({"name": k, "title": v["title"].as_str().unwrap_or(k)})).collect::<Vec<_>>()).unwrap_or_default());
         out["entities"] = json!(app.contract["entities"].as_object().map(|e| e.keys().cloned().collect::<Vec<_>>()).unwrap_or_default());
         out["people"] = json!(users::list(db).into_iter().map(|u| u.0).filter(|n| !is_bot(db, n)).collect::<Vec<_>>());
@@ -2892,10 +3138,27 @@ pub fn route(app: &mut App, actor: &Actor, method: &str, path: &[&str], query: &
     let ok = |v: Value| Ok((200, v));
     match (method, path) {
         ("GET", []) => ok(overview(app, actor, query)?),
+        ("GET", ["docker"]) => {
+            crate::need(actor, Scope::Owner)?;
+            ok(need_host()?.docker_status())
+        }
+        ("POST", ["docker", "image"]) => {
+            crate::need(actor, Scope::Owner)?;
+            Ok((202, need_host()?.build_docker_image()?))
+        }
         ("GET" | "PUT", ["training-judge"]) => ok(training::settings(&app.db, actor, method, &Value::Object(b()?))?),
+        (_, ["chatgpt", rest @ ..]) => ok(chatgpt::route(app, actor, method, rest, &b()?)?),
         ("PUT", ["providers", name]) => ok(put_provider(app, actor, name, &b()?)?),
         ("DELETE", ["providers", name]) => ok(delete_provider(app, actor, name)?),
         ("POST", ["providers", name, "check"]) => ok(check_provider(app, actor, name)?),
+        ("POST", ["providers", name, "cli-signin"]) => ok(provider_cli_signin(app, actor, name, CliSignInAction::Start)?),
+        ("GET", ["providers", name, "cli-signin"]) => ok(provider_cli_signin(app, actor, name, CliSignInAction::Status)?),
+        ("DELETE", ["providers", name, "cli-signin"]) => ok(provider_cli_signin(app, actor, name, CliSignInAction::Cancel)?),
+        ("POST", ["providers", name, "cli-signin", "code"]) => {
+            crate::need(actor, Scope::Owner)?;
+            let body = b()?;
+            ok(provider_cli_signin(app, actor, name, CliSignInAction::Code(text(&body, "code").unwrap_or("")))?)
+        }
         ("GET", ["providers", name, "models"]) => ok(provider_models(app, actor, name)?),
         ("GET", ["employees", name]) => ok(detail(app, actor, name)?),
         ("PUT", ["employees", name]) => ok(put_employee(app, actor, name, &b()?)?),

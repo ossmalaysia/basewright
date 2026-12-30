@@ -828,7 +828,7 @@ fn a_logo_through_a_link_follows_the_read_rules() {
 fn per_rate_sample() -> String {
     let y = SAMPLE
         .replace("      unit_price: { type: money, required: true }\n", "      unit_price: { type: money, required: true }\n      rate: { type: number, default: 8 }\n")
-        .replace("expr: \"round(amount * coalesce(quotation.tax_rate, 0) / 100, 2)\"", "expr: \"round(amount * rate / 100, 2)\"")
+        .replace("expr: \"round_exact(amount * coalesce(quotation.tax_rate, 0) / 100, 2)\"", "expr: \"round_exact(amount * rate / 100, 2)\"")
         .replace(
             "              total: { label: \"TOTAL (MYR)\", sums: { amount: subtotal, tax: tax, net: total } }\n",
             "              total:\n                - { label: SUBTOTAL, sums: { amount: subtotal } }\n                - { label: \"SST {rate}%\", group: rate, sums: { tax: sum }, when: \"rate > 0\" }\n                - { label: \"TOTAL (MYR)\", sums: { net: total } }\n",
@@ -863,6 +863,60 @@ fn a_total_row_per_tax_rate_sums_its_own_lines() {
     assert_eq!(t.json(&admin, "PATCH", &format!("/api/v1/records/QuotationLine/{}", ids[1]), json!({"rate": null})).0, 200);
     let text = page_text(&pdf_doc(&get(&mut t, &admin, &format!("{}?format=pdf", path)).body), 1);
     assert!(text.contains("SST 8%") && !text.contains("SST 6%"), "{}", text);
+}
+
+#[test]
+fn a_total_of_plain_numbers_is_exact() {
+    let y = SAMPLE.replace("sums: { amount: subtotal, tax: tax, net: total }", "sums: { quantity: sum, net: total }");
+    let mut t = ready(&y);
+    let admin = t.admin.clone();
+    let id = anchor(&mut t, 0);
+    let (_, lines) = t.json(&admin, "GET", &format!("/api/v1/records/QuotationLine?quotation={}&sort=position", id), Value::Null);
+    let lines = lines["items"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    for (line, quantity) in lines.iter().zip([1.1, 2.2]) {
+        assert_eq!(t.json(&admin, "PATCH", &format!("/api/v1/records/QuotationLine/{}", line["id"].as_str().unwrap()), json!({"quantity": quantity})).0, 200);
+    }
+    let html = String::from_utf8_lossy(&get(&mut t, &admin, &format!("/api/v1/documents/Quotation/{}/quotation", id)).body).to_string();
+    assert!(html.contains(">3.3<") && !html.contains("3.30000"), "{html}");
+}
+
+/// A picture twice as wide as high, red on its left half and blue on its
+/// right, with a phone's note that it must be turned a quarter clockwise.
+fn sideways_photo() -> Vec<u8> {
+    let photo = image::RgbImage::from_fn(80, 40, |x, _| image::Rgb(if x < 40 { [220, 0, 0] } else { [0, 0, 220] }));
+    let mut jpeg = std::io::Cursor::new(vec![]);
+    photo.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let jpeg = jpeg.into_inner();
+    let tiff = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    let mut out = jpeg[..2].to_vec();
+    out.extend([0xFF, 0xE1, 0, 8 + tiff.len() as u8]);
+    out.extend(b"Exif\0\0");
+    out.extend(tiff);
+    out.extend(&jpeg[2..]);
+    out
+}
+
+#[test]
+fn a_phone_photo_stands_upright_in_the_pdf() {
+    let mut t = ready(&company_logo_sample());
+    let admin = t.admin.clone();
+    let id = anchor(&mut t, 0);
+    let (_, q) = t.json(&admin, "GET", &format!("/api/v1/records/Quotation/{}", id), Value::Null);
+    let r = t.call(&admin, "POST", "/api/v1/files", sideways_photo(), &[("X-Filename", "photo.jpg"), ("Content-Type", "image/jpeg")]);
+    let file: Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(t.json(&admin, "PATCH", &format!("/api/v1/records/Company/{}", q["company"].as_str().unwrap()), json!({"logo": file["id"]})).0, 200);
+    let bytes = get(&mut t, &admin, &format!("/api/v1/documents/Quotation/{}/quotation?format=pdf", id)).body;
+    if let Ok(path) = std::env::var("DUMP_PDF") { std::fs::write(path, &bytes).unwrap(); }
+    let pdf = pdf_doc(&bytes);
+    assert_eq!(image_sizes(&pdf), vec![(80, 40)], "the JPEG goes in as it was saved");
+    let page = pdf.get_pages()[&1];
+    let content = lopdf::content::Content::decode(&pdf.get_page_content(page).unwrap()).unwrap();
+    let at = content.operations.iter().position(|op| op.operator == "Do").unwrap();
+    let m: Vec<f32> = content.operations[at - 1].operands.iter().map(|n| n.as_float().unwrap()).collect();
+    // a quarter turn clockwise, in a box twice as high as wide
+    assert!(m[0] == 0.0 && m[3] == 0.0 && m[1] < 0.0 && m[2] > 0.0, "{m:?}");
+    assert!((m[1].abs() - 2.0 * m[2]).abs() < 0.01, "{m:?}");
 }
 
 #[test]

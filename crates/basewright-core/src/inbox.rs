@@ -229,7 +229,7 @@ fn partial_guard(expr: &basewright_expr::Expr, unseen: &[Vec<String>], inputs: &
 /// The decisions `actor` may make on `cur` (a stored record of `ent`) right now.
 fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, mail: bool) -> Vec<Value> {
     let (db, contract, actor) = (scan.loader.db, scan.loader.contract, scan.actor);
-    let grants = access::field_rules(contract, edef, actor, "read");
+    let grants = access::field_rules(contract, edef, actor, "read").filter(|_| actor.external.is_none());
     let allowed = grants.as_ref().and_then(|g| g.allowed(&scan.links, edef, actor, cur));
     let Some(field) = edef.pointer("/lifecycle/field").and_then(|f| f.as_str()) else { return vec![] };
     let state = cur.get(field).and_then(|s| s.as_str()).unwrap_or("");
@@ -279,7 +279,7 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
                 }
             }
         }
-        let unseen_now = |path: &Vec<String>| !access::record_path_seen(&scan.links, edef, actor, cur, path);
+        let unseen_now = |path: &Vec<String>| actor.external.is_none() && !access::record_path_seen(&scan.links, edef, actor, cur, path);
         // A move can redirect a visible path to a record the caller cannot read.
         let computed = |key: &str| edef["computed"].get(key).is_some();
         let deferred = needs_input || paths.iter().any(unseen_now) || paths.iter().any(|p| p[0] == field || t["set"].get(&p[0]).is_some()
@@ -314,7 +314,7 @@ fn decisions(scan: &Scan, ent: &str, edef: &Value, cur: &Value, cols: &Columns, 
             let unseen_paths = |paths: Vec<Vec<String>>| paths.into_iter().filter(|path| {
                 let key = path[0].as_str();
                 unseen_now(path) || ((computed(key) || cur[key] != proposed[key])
-                    && !access::record_path_seen(&scan.links, edef, actor, &proposed, path))
+                    && actor.external.is_none() && !access::record_path_seen(&scan.links, edef, actor, &proposed, path))
             }).collect::<Vec<_>>();
             for (_, rule) in &rules {
                 let unseen = unseen_paths(basewright_expr::paths(rule));
@@ -401,7 +401,7 @@ fn candidates(
     let (at, id) = if db.is_postgres() { ("updated_at COLLATE \"C\"", "id COLLATE \"C\"") } else { ("updated_at", "id") };
     let mut condition = format!("({predicate})");
     let conditional = access::conditional_fields(scan.loader.contract, edef, scan.actor);
-    if !conditional.contains(field) {
+    if scan.actor.external.is_some() || !conditional.contains(field) {
         let marks = waiting.iter().map(|v| bind(v)).collect::<Vec<_>>().join(",");
         condition.push_str(&format!(" AND {} IN ({marks})", db.data_field(field)));
     }
@@ -466,7 +466,7 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
             continue;
         }
         let Some(field) = edef.pointer("/lifecycle/field").and_then(Value::as_str) else { continue };
-        if access::field_rules(contract, edef, actor, "read").is_some()
+        if actor.external.is_none() && access::field_rules(contract, edef, actor, "read").is_some()
             && access::hidden(contract, edef, actor).contains(field) {
             continue;
         }
@@ -534,7 +534,7 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         }
         let (at, _, id) = key(ent, &cur);
         cursor = Cursor(Some((at.into(), ent.into(), id.into())), BTreeMap::new());
-        let allowed = access::field_rules(contract, edef, actor, "read")
+        let allowed = access::field_rules(contract, edef, actor, "read").filter(|_| actor.external.is_none())
             .and_then(|g| g.allowed(&scan.links, edef, actor, &cur));
         let hide = access::record_hidden(&scan.links, edef, actor, &cur);
         let mut r = crate::fresh_with(scan.loader, ent, edef, cur);

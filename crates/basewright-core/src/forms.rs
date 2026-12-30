@@ -144,7 +144,7 @@ pub fn check(c: &Value) -> Vec<String> {
             }
         }
         if let Some(t) = o.get("turnstile_secret_env") {
-            if t.as_str().is_some_and(crate::env::reserved) {
+            if t.as_str().is_some_and(crate::env::private) {
                 errs.push(format!("{at}.turnstile_secret_env: this server setting is reserved"));
             }
             if !t.as_str().map(env_name_ok).unwrap_or(false) {
@@ -172,7 +172,7 @@ pub fn turnstile_for<'a>(contract: &'a Value, method: &str, path: &str) -> Optio
         return None;
     }
     let name = path.strip_prefix(PREFIX)?;
-    form(contract, name)?.get("turnstile_secret_env")?.as_str().filter(|n| !crate::env::reserved(n))
+    form(contract, name)?.get("turnstile_secret_env")?.as_str().filter(|n| !crate::env::private(n))
 }
 
 /// For the host: the Turnstile token in a form entry (JSON or urlencoded).
@@ -235,7 +235,7 @@ pub fn origin_allowed(contract: &Value, name: &str, origin: Option<&str>) -> boo
     }
 }
 
-fn addr_hash(form: &str, ip: &str) -> String {
+pub(crate) fn addr_hash(form: &str, ip: &str) -> String {
     crate::auth::hex(&Sha256::digest(format!("basewright-form:{}:{}", form, ip).as_bytes()))[..32].to_string()
 }
 
@@ -251,7 +251,7 @@ pub fn submit(db: &Connection, contract: &Value, name: &str, body: &[u8], conten
         Ok(d) => d,
         Err(e) => return refuse(400, "bad_request", &e, None),
     };
-    if def["turnstile_secret_env"].as_str().is_some_and(crate::env::reserved) {
+    if def["turnstile_secret_env"].as_str().is_some_and(crate::env::private) {
         return refuse(403, "reserved", "this server setting is reserved", None);
     }
     if def.get("turnstile_secret_env").is_some() && !verified {
@@ -280,7 +280,7 @@ pub fn submit(db: &Connection, contract: &Value, name: &str, body: &[u8], conten
     let _ = db.execute("INSERT INTO _form_hits (form, addr, at) VALUES (?1, ?2, ?3)", params![name, addr, now as i64]);
     let entity = def.get("entity").and_then(|e| e.as_str()).unwrap_or("");
     let role = def.get("run_as").and_then(|r| r.as_str()).unwrap_or("").to_string();
-    let actor = Actor { mailbox: None, send_from: None, via: Via::Api, client: Some(format!("form:{}", name)), owner: None, name: format!("form:{}", name), scope: Scope::Use, roles: vec![role], all_data: false, key: true };
+    let actor = Actor { mailbox: None, send_from: None, external: None, via: Via::Api, client: Some(format!("form:{}", name)), owner: None, name: format!("form:{}", name), scope: Scope::Use, roles: vec![role], all_data: false, key: true };
     match crate::handle(db, contract, &actor, "POST", &format!("/api/v1/records/{}", entity), &Value::Object(data).to_string()) {
         Ok(_) => (201, json!({"ok": true})),
         Err((403 | 404, ..)) => refuse(404, "form_closed", "This form is not taking entries now.", None),

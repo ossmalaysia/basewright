@@ -114,7 +114,7 @@ Screen renderers compose the shared `ui.*` helpers:
 - Lists: `ui.table`, `ui.listItem`, `ui.pager`, `ui.loadMore`; tables retain numeric alignment, sortable headers, one record-link Tab stop per row, truncation titles, optional phone cards and scrolling inside `.table-wrap`.
 - Related records: `relatedSections` shows one loading card, then a card for each section with records or an error. A list uses a `ui.table` with phone cards, and a timeline uses a list with Load more. A table row whose entity has its own sections ends with a chevron IconButton ("Show related for …", `aria-expanded`, `aria-controls`) that opens a `tr.related-nested` under the row with that record's cards, one level deep, kept between toggles. If no cards are left, the nested row says "Nothing related to show."
 - Layout: `ui.pageHeader`, `ui.toolbar`, `ui.actionBar`. Moves, tools and destructive/dismiss actions remain separate; phones show one action plus More at equal widths. On phones a page title with two or more controls takes its own line, so a word is never cut. `ui.saveBar` publishes its height as `--save-bar-h`: the page's end space, its scroll padding and the toasts use it, so errors and focused fields stop above the bar. Phones show only the number of changes; the names stay for screen readers.
-- Navigation: `ui.navItem`, `ui.navGroup`, `ui.segmented`, `ui.user`, and IconButtons for the top bar and collapse control. The expanded sidebar and phone drawer remain words-only; rail tiles and counters remain available. The top title hides while the page heading is visible.
+- Navigation uses `ui.navItem`, `ui.navGroup`, `ui.segmented`, `ui.user`, and IconButtons for the collapse control and top bar (the top title hides while the page heading is visible). The expanded sidebar and phone drawer show a compact signed-in block, indented groups with guides and right-hand chevrons, and right-aligned counters, while the rail pairs counters with centered tiles.
 
 The lower-priority `base` layer keeps shell layout, native element defaults and
 rules that still have JS users: `.p` for offline retry, `.mut`/`.er` for routing
@@ -190,7 +190,7 @@ The person who runs the server can set `BASEWRIGHT_LIVE_POLL_SECONDS` from 3 to 
 
 Admins’ screens check background jobs at startup, every minute and on returning to view. With `poll_seconds` they check about every five minutes, allowing half a minute for timer drift. With `background_jobs: false` they skip automatic checks. Opening a jobs page reads the status immediately.
 
-With `background_jobs: false` in `/meta` (a server without background jobs, such as a Cloudflare Worker), the menu, search and Settings leave out Remote access, Backups, Performance and Digital employees with their AI models. Connectors and Calendars stay when the contract uses them (`pageWorks`). The address of Remote access then says that the app is online.
+With `background_jobs: false` in `/meta` (a server without background jobs, such as a Cloudflare Worker), the menu, search and Settings leave out Remote access, Backups and Performance. Digital employees and their AI models stay when `/meta` also has `employees: true`, and the provider dialog offers only the `modes` in `GET /agents`. Connectors and Calendars stay when the contract uses them (`pageWorks`). The address of Remote access then says that the app is online.
 
 A quiet list refresh can reuse the last count for a minute, or five minutes above 2,000 records. If the server leaves out the count, the page asks again when that time runs out. Saving a change clears the remembered counts. Overview follows the same rules.
 
@@ -550,7 +550,11 @@ labelled stacked cells. The Files page on a phone is a list of compact rows
 (`li.rc.fr`, about 88 px each): a file icon, the name (its link is stretched
 over the whole row, so a tap anywhere opens it, a PDF in the viewer) and its
 version chip; the document type and the record's link (raised above the
-stretched link, 44 px tall); then type, size and date in muted text. Table's `tall` option uses table height tokens.
+stretched link, 44 px tall); then type, size and date in muted text. On desktop
+list pages, the `tall` table scrolls in the space left by the header, filters,
+pager, and banners. It keeps the `--size-table-min` floor, so the page can
+scroll on very short windows. Phones use the page scrollbar. Outside a list
+page, `tall` uses the viewport-offset token on desktop.
 
 Existing empty-state and paging wording is preserved. Added text comprises
 visible “Search this list” and filter labels, “N filters”, active “Label: value”

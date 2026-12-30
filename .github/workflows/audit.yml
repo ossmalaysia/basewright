@@ -1,0 +1,50 @@
+name: audit
+
+# Checks every locked dependency against the public advisory lists (RustSec and
+# npm): when a lock file changes, and once a day for advisories published later.
+# Plain run steps only: the organisation's Actions policy does not allow `uses:`.
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "**/Cargo.lock"
+      - "**/package-lock.json"
+      - ".github/workflows/audit.yml"
+  schedule:
+    - cron: "17 22 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        run: |
+          gh auth setup-git
+          git init -q .
+          git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: Rust packages
+        run: |
+          cargo install -q cargo-audit --version 0.23.0 --locked
+          cargo audit
+      - name: npm packages (high and critical)
+        if: always()
+        run: |
+          failed=0
+          while read -r lock; do
+            echo "== $lock"
+            (cd "$(dirname "$lock")" && npm audit --package-lock-only --audit-level=high) || failed=1
+          done < <(git ls-files '*package-lock.json')
+          exit "$failed"

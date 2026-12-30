@@ -205,6 +205,12 @@ fn save(
                 "This case changed while you were editing it. Reload and try again.",
             ));
         }
+        if c["given"].is_object() {
+            let mut seen = old.clone();
+            let access = crate::access::Links::new(db, &app.contract);
+            redaction::redact_case(db, &access, actor, &mut seen);
+            redaction::keep_hidden(&old["given"], &seen["given"], &mut c["given"]);
+        }
         let mut merged = old.as_object().unwrap().clone();
         for (key, v) in c.as_object().into_iter().flatten() {
             merged.insert(key.clone(), v.clone());
@@ -276,7 +282,15 @@ fn save(
             "This case changed while you were editing it. Reload and try again.",
         ));
     }
-    get_case(db, agent, &id)
+    case_for(app, actor, agent, &id)
+}
+
+/// A case as this person may see it. The practice worker reads `get_case`.
+fn case_for(app: &App, actor: &Actor, agent: &str, id: &str) -> Result<Value, ApiErr> {
+    let mut case = get_case(&app.db, agent, id)?;
+    let access = crate::access::Links::new(&app.db, &app.contract);
+    redaction::redact_case(&app.db, &access, actor, &mut case);
+    Ok(case)
 }
 
 fn links(def: &Value, r: &Value) -> Vec<(String, String)> {
@@ -452,7 +466,11 @@ fn from_record(app: &App, actor: &Actor, agent: &str, body: &Value) -> Result<Va
                 if let Some(source) = source {
                     label = Some(record_label(app, def, actor, &source).unwrap_or_else(|| rid.clone()));
                     if as_arrived {
-                        let hidden = crate::access::record_hidden(&access, def, actor, &source);
+                        let mut hidden = crate::access::record_hidden(&access, def, actor, &source);
+                        if actor.external.is_some() {
+                            hidden.extend(def["fields"].as_object().into_iter().flatten()
+                                .filter(|(field, _)| rec.get(*field).is_none()).map(|(field, _)| field.clone()));
+                        }
                         reset_start(&app.contract, &ent, def, &hidden, &mut row);
                     }
                 }
@@ -606,9 +624,7 @@ fn queue(
             "Practice runs need a scratch database",
         ));
     }
-    if agent["enabled"] != true {
-        return Err(err(409, "paused", "This employee is paused"));
-    }
+    need_ready_for_task(agent)?;
     practice::check_starting_records(app, agent, &items)?;
     let db = &app.db;
     let name = agent["name"].as_str().unwrap_or_default();
@@ -673,6 +689,7 @@ fn overview(app: &App, actor: &Actor, agent: &Value, name: &str) -> Result<Value
         .and_then(estimate);
     let access = crate::access::Links::new(db, &app.contract);
     for c in &mut items {
+        redaction::redact_case(db, &access, actor, c);
         if let Some(source) = case_source(app, &access, actor, c) {
             c["source_record"] = source;
         }
@@ -786,7 +803,7 @@ pub fn route(
                 ok(run)
             }).map_err(dberr)?
         }
-        ("GET", [id]) => ok(get_case(db, agent, id)?),
+        ("GET", [id]) => db.read_snapshot(|| ok(case_for(app, actor, agent, id)?)).map_err(dberr)?,
         ("PUT" | "PATCH", [id]) => ok(save(app, actor, agent, Some(id), body()?)?),
         ("DELETE", [id]) => {
             db.transaction(|| {

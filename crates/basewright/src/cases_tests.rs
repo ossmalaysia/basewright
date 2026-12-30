@@ -226,7 +226,7 @@ fn counts(app: &App) -> Vec<i64> {
 }
 
 fn build() -> Actor {
-    Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "builder".into(), scope: Scope::Build, roles: vec![], all_data: false, key: false }
+    Actor { mailbox: None, send_from: None, external: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "builder".into(), scope: Scope::Build, roles: vec![], all_data: false, key: false }
 }
 
 #[test]
@@ -388,7 +388,7 @@ automations:
 fn the_mcp_tools_follow_the_same_scopes() {
     let mut app = app();
     let names = |scope: Scope| -> Vec<String> {
-        let a = Actor { mailbox: None, send_from: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "x".into(), scope, roles: vec![], all_data: scope == Scope::Owner, key: false };
+        let a = Actor { mailbox: None, send_from: None, external: None, via: basewright_core::auth::Via::Screen, client: None, owner: None, name: "x".into(), scope, roles: vec![], all_data: scope == Scope::Owner, key: false };
         let r = basewright_core::mcp::handle(&mut app_for_list(), &a, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
         r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     };
@@ -608,4 +608,259 @@ fn a_change_can_be_sent_as_edits_to_the_version_read_and_an_older_one_is_refused
     assert!(!err && out["status"] == "proposed", "{out}");
     let (err, out) = call(&mut app, "validate_change", json!({"base_version": v - 1, "edits": edit}));
     assert!(err && out["code"] == "stale_base", "{out}");
+}
+
+fn deal_case(name: &str) -> Value {
+    json!({
+        "name": name,
+        "when": {"create": {"entity": "Deal", "data": {"name": "Example", "amount": 5000}}},
+        "expect": {"Deal": {"note": "big"}}
+    })
+}
+
+fn report_without_run_traces(mut report: Value) -> Value {
+    // Each invocation generates its own scratch record IDs and automation runs.
+    for result in report["tests"]["results"].as_array_mut().unwrap() {
+        result.as_object_mut().unwrap().remove("runs");
+    }
+    report
+}
+
+#[test]
+fn case_edits_change_only_named_tests_and_both_routes_reject_invalid_edits() {
+    let mut app = app();
+    let v = changes::current_version(&app.db);
+    let kept = [deal_case("replace"), deal_case("remove me"), deal_case("keep")];
+    changes::set_cases(&app.db, &kept).unwrap();
+    let mut replacement = kept[0].clone();
+    replacement["notes"] = json!("Updated sample");
+    let added = deal_case("new test");
+    let expected = json!([replacement, kept[2], added]);
+    let edits = json!({"upsert": [replacement, added], "remove": ["remove me"]});
+    let body = json!({"base_version": v, "summary": "Update kept tests", "case_edits": edits});
+    let validate = "/api/v1/changes/validate";
+    let propose = "/api/v1/changes";
+    let report = route(&mut app, &build(), "POST", validate, &body.to_string()).unwrap().1;
+    assert_eq!(report["tests_added"], json!(["new test"]));
+    assert_eq!(report["tests_replaced"], json!(["replace"]));
+    assert_eq!(report["tests_removed"], json!(["remove me"]));
+    assert_eq!(report["cases_changed"], true);
+    assert_eq!(report["tests"]["passed"], 3);
+    assert_eq!(report["changes"].as_array().unwrap().len(), 3);
+    let full = json!({"base_version": v, "cases": expected});
+    let full_report = route(&mut app, &build(), "POST", validate, &full.to_string()).unwrap().1;
+    assert_eq!(report_without_run_traces(full_report), report_without_run_traces(report.clone()));
+    let change = route(&mut app, &build(), "POST", propose, &body.to_string()).unwrap().1;
+    assert_eq!(report_without_run_traces(change["report"].clone()), report_without_run_traces(report));
+    assert_eq!(change["cases"], expected);
+    assert_eq!(changes::current_cases(&app.db), kept);
+    let mut both = body.clone();
+    both["edits"] = json!([{"old": "title: Case tests", "new": "title: Revised tests"}]);
+    let combined = route(&mut app, &build(), "POST", propose, &both.to_string()).unwrap().1;
+    assert_eq!(combined["contract"], CONTRACT.replace("title: Case tests", "title: Revised tests"));
+    assert_eq!(combined["cases"], expected);
+
+    let incomplete = json!({"name": "incomplete", "expect": {}});
+    let edited = json!({"base_version": v, "case_edits": {"upsert": [incomplete]}});
+    let mut full_list = kept.to_vec();
+    full_list.push(incomplete);
+    let full = json!({"base_version": v, "cases": full_list});
+    let invalid_report = route(&mut app, &build(), "POST", validate, &edited.to_string()).unwrap().1;
+    let full_report = route(&mut app, &build(), "POST", validate, &full.to_string()).unwrap().1;
+    assert_eq!(report_without_run_traces(full_report), report_without_run_traces(invalid_report.clone()));
+    assert_eq!(invalid_report["tests"]["failed"], 1);
+    assert!(invalid_report["tests"]["results"][3]["failures"][0].as_str().unwrap().contains("when: an action"));
+
+    for path in [propose, validate] {
+        for (invalid, message) in [
+            (json!({"base_version": v, "case_edits": {"remove": ["missing name"]}}), "missing name"),
+            (json!({"base_version": v, "cases": [], "case_edits": {}}), "both"),
+            (json!({"base_version": v, "case_edits": {"upsert": [added, added]}}), "new test"),
+            (json!({"base_version": v, "case_edits": {"upsert": [{"name": ""}]}}), "needs a case with a name"),
+            (json!({"base_version": v, "case_edits": []}), "must be an object"),
+        ] {
+            let err = route(&mut app, &build(), "POST", path, &invalid.to_string()).unwrap_err();
+            assert_eq!((err.0, err.1), (422, "invalid_cases"), "{err:?}");
+            assert!(err.2.contains(message), "{err:?}");
+        }
+        let stale = json!({"base_version": v - 1, "case_edits": edits});
+        let err = route(&mut app, &build(), "POST", path, &stale.to_string()).unwrap_err();
+        assert_eq!((err.0, err.1), (409, "stale_base"));
+        let err = route(&mut app, &build(), "POST", path, &json!({"case_edits": edits}).to_string()).unwrap_err();
+        assert_eq!((err.0, err.1), (422, "base_version_required"));
+    }
+    let empty = route(&mut app, &build(), "POST", propose, &json!({"base_version": v}).to_string()).unwrap_err();
+    assert_eq!((empty.0, empty.1), (422, "no_change"));
+    for no_op in [json!({}), json!({"upsert": [kept[0]]})] {
+        let body = json!({"base_version": v, "case_edits": no_op});
+        let err = route(&mut app, &build(), "POST", propose, &body.to_string()).unwrap_err();
+        assert_eq!((err.0, err.1), (422, "no_change"), "{err:?}");
+        assert!(err.2.contains("kept tests"), "{err:?}");
+    }
+
+    let api = basewright_core::openapi::build(&app.contract, "http://localhost", v);
+    for path in [propose, validate] {
+        let props = &api["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"];
+        assert_eq!(props["case_edits"]["properties"]["upsert"]["items"]["type"], "object");
+        assert_eq!(props["case_edits"]["properties"]["remove"]["items"]["type"], "string");
+        assert!(props.get("cases").is_some());
+    }
+}
+
+#[test]
+fn mcp_can_propose_a_tests_only_fix_after_approval_and_validation_stores_nothing() {
+    use basewright_core::{auth, mcp};
+
+    let mut app = app();
+    let kept = deal_case("large deals");
+    changes::set_cases(&app.db, &[kept.clone()]).unwrap();
+    let yaml = CONTRACT.replace("set: { note: \"'big'\" }", "set: { note: \"'large'\" }");
+    let rule = route(&mut app, &build(), "POST", "/api/v1/changes", &json!({"contract": yaml}).to_string()).unwrap().1;
+    let approval = |change: &Value| format!("/api/v1/changes/{}/approve", change["id"].as_str().unwrap());
+    route(&mut app, &root(), "POST", &approval(&rule), "").unwrap();
+    let v = changes::current_version(&app.db);
+
+    auth::ensure(&app.db).unwrap();
+    let key = |scope, name| {
+        let secret = auth::create(&app.db, name, scope, &[]).unwrap();
+        auth::authenticate(&app.db, Some(&secret)).unwrap()
+    };
+    let builder = key(Scope::Build, "builder");
+    let staff = key(Scope::Use, "staff");
+    let call = |app: &mut App, actor: &Actor, name: &str, args: &Value| mcp::handle(app, actor, &json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}
+    })).unwrap();
+    let result = |rpc: Value| {
+        assert_eq!(rpc["result"]["isError"], false, "{rpc}");
+        serde_json::from_str::<Value>(rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(result(call(&mut app, &builder, "run_tests", &json!({})))["failed"], 1);
+    let mut fixed = kept.clone();
+    fixed["expect"]["Deal"]["note"] = json!("large");
+    let args = json!({"base_version": v, "summary": "Update the expectation", "case_edits": {"upsert": [fixed]}});
+    let before = counts(&app);
+    let changes_before = changes::list(&app.db, 25, 0, true).unwrap();
+    let denied = call(&mut app, &staff, "propose_change", &args);
+    assert_eq!(denied["error"]["code"], -32602, "{denied}");
+    assert!(denied["error"]["message"].as_str().unwrap().contains("unknown tool"));
+    let denied = route(&mut app, &staff, "POST", "/api/v1/changes", &args.to_string()).unwrap_err();
+    assert_eq!((denied.0, denied.1), (403, "forbidden"));
+    let report = result(call(&mut app, &builder, "validate_change", &args));
+    assert_eq!(report["tests"]["passed"], 1, "{report}");
+    assert_eq!(report["tests_replaced"], json!(["large deals"]));
+    let full = json!({"base_version": v, "summary": "Update the expectation", "cases": [fixed]});
+    let full_report = result(call(&mut app, &builder, "validate_change", &full));
+    assert_eq!(report_without_run_traces(full_report), report_without_run_traces(report.clone()));
+    assert_eq!(changes::list(&app.db, 25, 0, true).unwrap(), changes_before);
+    assert_eq!(counts(&app), before);
+    assert_eq!(changes::current_version(&app.db), v);
+    assert_eq!(changes::current_cases(&app.db), [kept.clone()]);
+
+    let proposed = result(call(&mut app, &builder, "propose_change", &args));
+    assert_eq!(proposed["status"], "proposed");
+    assert_eq!(proposed["contract"], yaml);
+    assert_eq!(proposed["cases"], json!([fixed]));
+    assert_eq!(report_without_run_traces(proposed["report"].clone()), report_without_run_traces(report));
+    assert_eq!(changes::current_cases(&app.db), [kept]);
+    assert_eq!(changes::current_version(&app.db), v);
+    assert_eq!(route(&mut app, &builder, "POST", &approval(&proposed), "").unwrap_err().0, 403);
+    let applied = route(&mut app, &root(), "POST", &approval(&proposed), &json!({"base_version": v}).to_string()).unwrap().1;
+    assert_eq!(applied["status"], "applied");
+    assert_eq!(changes::current_version(&app.db), v + 1);
+    assert_eq!(changes::current_yaml(&app.db).as_deref(), Some(yaml.as_str()));
+    assert_eq!(std::fs::read_to_string(&app.contract_path).unwrap(), yaml);
+    assert_eq!(changes::current_cases(&app.db), [fixed]);
+    assert_eq!(result(call(&mut app, &builder, "run_tests", &json!({})))["passed"], 1);
+}
+
+fn live_with_finding() -> (App, String) {
+    let mut app = app();
+    let yaml = CONTRACT.replace("title: Case tests", "title: Case tests, titlle: Old");
+    app.contract = changes::parse_and_check(&yaml).unwrap();
+    changes::record_version(&app.db, &yaml, "test", None, "legacy").unwrap();
+    std::fs::write(&app.contract_path, yaml).unwrap();
+    let findings = basewright_core::strict::check(&app.contract);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    (app, findings[0].message.clone())
+}
+
+fn check_kept(report: &Value, finding: &str) {
+    assert_eq!(report["already_true"].as_array().unwrap().iter().filter(|v| *v == finding).count(), 1, "{report}");
+    assert!(!report["impact"].to_string().contains("titlle"), "{report}");
+}
+
+#[test]
+fn strict_cases_routes_and_approval() {
+    for incremental in [false, true] {
+        for mcp in [false, true] {
+            let (mut app, finding) = live_with_finding();
+            let version = changes::current_version(&app.db);
+            let case = deal_case("large amount");
+            let mut args = json!({"base_version": version, "summary": "Add a test"});
+            if incremental {
+                args["case_edits"] = json!({"upsert": [case]});
+            } else {
+                args["cases"] = json!([case]);
+            }
+            let call = |app: &mut App, validate: bool| {
+                if mcp {
+                    let tool = if validate { "validate_change" } else { "propose_change" };
+                    let rpc = basewright_core::mcp::handle(app, &build(), &json!({
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": tool, "arguments": args}
+                    })).unwrap();
+                    assert_eq!(rpc["result"]["isError"], false, "{rpc}");
+                    serde_json::from_str(rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+                } else {
+                    let path = if validate { "/api/v1/changes/validate" } else { "/api/v1/changes" };
+                    route(app, &build(), "POST", path, &args.to_string()).unwrap().1
+                }
+            };
+            check_kept(&call(&mut app, true), &finding);
+            let change = call(&mut app, false);
+            check_kept(&change["report"], &finding);
+            let id = change["id"].as_str().unwrap();
+            if mcp {
+                let other = json!({"base_version": version, "summary": "Change title",
+                    "edits": [{"old": "title: Case tests", "new": "title: Revised"}]});
+                let live = route(&mut app, &build(), "POST", "/api/v1/changes", &other.to_string()).unwrap().1;
+                changes::approve(&app.db, &app.contract_path, live["id"].as_str().unwrap(), "admin").unwrap();
+                let prepared = changes::prepare_rebase(&app.db, id).unwrap().unwrap();
+                assert!(changes::commit_rebase(&app.db, prepared).unwrap());
+                let rebased = changes::get(&app.db, id).unwrap();
+                assert_eq!(rebased["report"]["rebased"]["to"], version + 1);
+                check_kept(&rebased["report"], &finding);
+            }
+            let approval = format!("/api/v1/changes/{id}/approve");
+            let body = json!({"base_version": changes::current_version(&app.db)});
+            route(&mut app, &root(), "POST", &approval, &body.to_string()).unwrap();
+            assert_eq!(changes::current_cases(&app.db), [case]);
+            assert_eq!(changes::current_version(&app.db), version + 1 + i64::from(mcp));
+        }
+    }
+}
+
+#[test]
+fn strict_cases_with_contract_edits() {
+    let (mut app, _) = live_with_finding();
+    let version = changes::current_version(&app.db);
+    let before = changes::list(&app.db, 25, 0, true).unwrap();
+    let mut args = json!({"base_version": version, "summary": "Edit with tests",
+        "case_edits": {"upsert": [deal_case("large amount")]},
+        "edits": [{"old": "title: Case tests", "new": "title: Case tests, timezne: UTC"}]});
+    for path in ["/api/v1/changes/validate", "/api/v1/changes"] {
+        let error = route(&mut app, &build(), "POST", path, &args.to_string()).unwrap_err();
+        assert_eq!((error.0, error.1), (422, "invalid_contract"));
+        assert!(error.2.contains("timezne") && !error.2.contains("titlle"), "{error:?}");
+    }
+    assert_eq!(changes::list(&app.db, 25, 0, true).unwrap(), before);
+    assert_eq!(changes::current_version(&app.db), version);
+    assert!(changes::current_cases(&app.db).is_empty());
+    args["edits"] = json!([{"old": ", titlle: Old", "new": ""}]);
+    for path in ["/api/v1/changes/validate", "/api/v1/changes"] {
+        let result = route(&mut app, &build(), "POST", path, &args.to_string()).unwrap().1;
+        let report = result.get("report").unwrap_or(&result);
+        assert!(!report["already_true"].to_string().contains("titlle"), "{report}");
+        assert_eq!(report["tests"]["passed"], 1);
+    }
 }

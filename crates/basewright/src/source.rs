@@ -321,7 +321,7 @@ impl Source {
             return Err(format!("{} is not a SQLite database (for CSV files, give the folder that holds them)", shown));
         }
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = rusqlite::Connection::open_with_flags(p, flags).map_err(|e| format!("cannot open {}: {}", shown, e))?;
+        let conn = crate::backends::open_sqlite(p, flags).map_err(|e| format!("cannot open {}: {}", shown, e))?;
         conn.execute_batch("PRAGMA query_only = ON").map_err(|e| e.to_string())?;
         Ok(Source::Sqlite { conn, csv: false })
     }
@@ -693,7 +693,7 @@ fn open_postgres(url: &str) -> Result<Source, String> {
 }
 
 fn open_csv(dir: &Path) -> Result<Source, String> {
-    let conn = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
+    let conn = crate::backends::open_sqlite(":memory:", rusqlite::OpenFlags::default()).map_err(|e| e.to_string())?;
     let mut entries: Vec<_> = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {}", dir.display(), e))?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
     entries.sort();
     let mut any = false;

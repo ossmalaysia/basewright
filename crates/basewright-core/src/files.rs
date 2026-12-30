@@ -67,6 +67,11 @@ pub fn take_fetch_refused() -> bool {
     FETCH_REFUSED.with(|f| f.replace(false))
 }
 
+/// The same, leaving the note for the host.
+pub(crate) fn fetch_refused() -> bool {
+    FETCH_REFUSED.with(std::cell::Cell::get)
+}
+
 /// What a file is, when a host could not store its bytes after the core had
 /// already answered (Cloudflare R2, written after the database commit).
 #[derive(Debug, PartialEq, Eq)]
@@ -263,6 +268,19 @@ pub fn download(app: &App, actor: &Actor, id: &str) -> Result<(FileRow, Option<V
     Ok((f, bytes))
 }
 
+/// The same, for a file the core itself uses (an email's attachment): on a host
+/// that cannot read while it answers, the first time asks for it to be fetched.
+pub(crate) fn read(app: &App, actor: &Actor, id: &str) -> Result<(FileRow, Vec<u8>), ApiErr> {
+    if let (f, Some(bytes)) = download(app, actor, id)? { return Ok((f, bytes)); }
+    let f = readable(app, actor, id)?;
+    let store = app.files.as_ref().ok_or_else(not_configured)?;
+    match store.read(id) {
+        Ok(bytes) => Ok((f, bytes)),
+        Err(_) if store.fetching(id) => Err(fetch_needed(&format!("file {}", f.name))),
+        Err(e) => Err((500, "file_store_error", format!("could not read the file: {}", e), None)),
+    }
+}
+
 /// The description of a file, if this caller may read it (what `download`
 /// checks, without reading the bytes). Anything they may not read is "not
 /// found", the same as a file that does not exist.
@@ -299,7 +317,7 @@ pub(crate) fn field_reads(db: &Connection, contract: &Value, actor: &Actor, ent:
         return false;
     }
     let links = access::Links::new(db, contract);
-    let grants = access::field_rules(contract, edef, actor, "read");
+    let grants = access::field_rules(contract, edef, actor, "read").filter(|_| actor.external.is_none());
     get_one(db, ent, rid).is_ok_and(|rec| access::can_with(&links, edef, actor, "read", &rec)
         && grants.as_ref().and_then(|g| g.allowed(&links, edef, actor, &rec))
             .is_none_or(|fields| fields.contains(field)))

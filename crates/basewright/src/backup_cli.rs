@@ -2,6 +2,12 @@ use crate::backup::{self, error, Folder, Provider, Result, Scratch, ARCHIVE_DB};
 use std::{fs::{self, File}, io, path::{Path, PathBuf}};
 use serde_json::Value;
 
+/// A private folder for one run, after deleting those of runs that were cut off.
+fn scratch() -> Result<Scratch> {
+    let parent = std::env::temp_dir();
+    backup::clear_leftovers(&parent, std::time::Duration::ZERO);
+    Scratch::new(&parent)
+}
 fn env(name: &str) -> Result<String> {
     basewright_core::env::get(name).filter(|s| !s.is_empty()).ok_or_else(|| io::Error::other(format!("set {name}")))
 }
@@ -48,7 +54,7 @@ pub(crate) fn run(args: &[String], restoring: bool) -> Result<()> {
         let key = backup::parse_key(&crate::opt(args, "--key", ""))?;
         let out = crate::opt(args, "--out", "");
         if out.is_empty() { return Err(io::Error::other("provide --out <new folder>")); }
-        let tmp = Scratch::new(&std::env::temp_dir())?;
+        let tmp = scratch()?;
         let path = if Path::new(source).is_file() { PathBuf::from(source) } else {
             let path = tmp.0.join("source.kbak");
             provider(args)?.get(source, &path)?;
@@ -108,7 +114,7 @@ pub(crate) fn publish(db_path: &str, contract_path: &str, provider: &dyn Provide
     let contract: Value = serde_yaml::from_slice(&contract_bytes).map_err(|_| error("cannot read contract"))?;
     let app = app_name(&contract)?;
     provider.check()?;
-    let tmp = Scratch::new(&std::env::temp_dir())?;
+    let tmp = scratch()?;
     let snapshot = tmp.0.join("snapshot");
     fs::create_dir(&snapshot)?;
     let db_dest = snapshot.join(ARCHIVE_DB);
@@ -122,7 +128,7 @@ pub(crate) fn publish(db_path: &str, contract_path: &str, provider: &dyn Provide
             fs::copy(files.join(name), dest)?;
         }
     }
-    let db = rusqlite::Connection::open_with_flags(&db_dest, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| error("cannot read snapshot"))?;
+    let db = crate::backends::open_sqlite(&db_dest, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| error("cannot read snapshot"))?;
     let mut count = 0u64;
     if let Some(entities) = contract["entities"].as_object() {
         for name in entities.keys() {

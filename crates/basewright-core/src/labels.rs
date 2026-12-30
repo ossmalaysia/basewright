@@ -181,28 +181,44 @@ fn item_names_with_raw(
     raw: Option<&dyn Fn(&Value) -> Option<Value>>,
 ) -> Vec<Option<String>> {
     let mut items = records.to_vec();
-    if !access::has_field_grants(contract, actor) {
+    if actor.external.is_none() && !access::has_field_grants(contract, actor) {
         attach(db, edef, template, &mut items);
         return items.iter().map(|row| of(template, row)).collect();
     }
     let links = access::Links::new(db, contract);
-    for (link, _) in links_of(template) {
-        if let Some(target) = crate::lookups::ref_target(edef, &link) {
-            let ids = records.iter().filter_map(|row| row[&link].as_str()).map(String::from).collect();
-            links.load(target, &ids);
+    if actor.external.is_none() {
+        for (link, _) in links_of(template) {
+            if let Some(target) = crate::lookups::ref_target(edef, &link) {
+                let ids = records.iter().filter_map(|row| row[&link].as_str()).map(String::from).collect();
+                links.load(target, &ids);
+            }
         }
+        let paths: Vec<Vec<String>> = fields_of(template).into_iter()
+            .map(|field| field.split('.').map(String::from).collect()).collect();
+        let readable = |row: &Value| paths.iter().all(|path| access::path_visible(&links, edef, actor, row, path));
+        let visible: Vec<_> = records.iter().map(|row| match raw {
+            Some(raw) => raw(row).is_some_and(|record| readable(&record)),
+            None => readable(row),
+        }).collect();
+        attach_using(edef, template, &mut items, |target, ids| {
+            ids.iter().filter_map(|id| links.get(target, id).ok().flatten()).collect()
+        });
+        return items.iter().zip(visible).map(|(row, visible)| visible.then(|| of(template, row)).flatten()).collect();
     }
-    let paths: Vec<Vec<String>> = fields_of(template).into_iter()
-        .map(|field| field.split('.').map(String::from).collect()).collect();
-    let readable = |row: &Value| paths.iter().all(|path| access::path_visible(&links, edef, actor, row, path));
-    let visible: Vec<_> = records.iter().map(|row| match raw {
-        Some(raw) => raw(row).is_some_and(|record| readable(&record)),
-        None => readable(row),
-    }).collect();
+    for row in &mut items {
+        access::project_fields(&links, edef, actor, row);
+    }
     attach_using(edef, template, &mut items, |target, ids| {
-        ids.iter().filter_map(|id| links.get(target, id).ok().flatten()).collect()
+        let Some(def) = contract["entities"].get(target) else { return vec![] };
+        let hide = access::hidden(contract, def, actor);
+        let mut rows = access::readable(&links, def, actor, read_ids(db, target, ids));
+        for row in &mut rows {
+            access::project_fields(&links, def, actor, row);
+            access::strip(row, &hide);
+        }
+        rows
     });
-    items.iter().zip(visible).map(|(row, visible)| visible.then(|| of(template, row)).flatten()).collect()
+    items.iter().map(|row| of(template, row)).collect()
 }
 
 pub(crate) fn item_name(db: &Connection, contract: &Value, edef: &Value, actor: &Actor, template: &str, rec: &Value) -> Option<String> {
@@ -249,8 +265,9 @@ fn actor_template(contract: &Value, edef: &Value, actor: &Actor, every_record: b
     let hide = if every_record && access::field_rules(contract, edef, actor, "read").is_some() { access::hidden_paths(contract, edef, actor) } else { access::hidden(contract, edef, actor) };
     let readable = |f: &String| match f.split_once('.') {
         None => !hide.contains(f),
-        Some((link, field)) => !hide.contains(link)
-            && !access::lookup_hidden(contract, edef, actor, &[link.to_string(), field.to_string()]),
+        // A channel's rows are projected one by one, so the template only needs the link here.
+        Some((link, field)) => !hide.contains(link) && ((!every_record && actor.external.is_some())
+            || !access::lookup_hidden(contract, edef, actor, &[link.to_string(), field.to_string()])),
     };
     fields_of(&t).iter().all(readable).then_some(t)
 }
@@ -286,7 +303,7 @@ pub(crate) fn for_items_with_raw(
     if let Some(t) = item_template(contract, edef, actor) {
         let own = out.entry(ent.to_string()).or_default();
         let links = access::Links::new(db, contract);
-        let needs_raw = access::field_rules(contract, edef, actor, "read").is_some();
+        let needs_raw = actor.external.is_none() && access::field_rules(contract, edef, actor, "read").is_some();
         if needs_raw && raw.is_none() {
             links.load(ent, &items.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect());
         }
@@ -333,7 +350,10 @@ pub(crate) fn for_items_with_raw(
         let ids: Vec<String> = ids.into_iter().filter(|i| !known.contains_key(i)).collect();
         // a record is named only if this person may read it, links its access rules read included
         let links = access::Links::new(db, contract);
-        let found = access::readable(&links, tdef, actor, read_ids(db, &target, &ids));
+        let mut found = access::readable(&links, tdef, actor, read_ids(db, &target, &ids));
+        if let Some(grants) = access::field_rules(contract, tdef, actor, "read").filter(|_| actor.external.is_some()) {
+            for record in &mut found { grants.project(&links, tdef, actor, record); }
+        }
         for (r, name) in found.iter().zip(item_names(db, contract, tdef, actor, &t, &found)) {
             if let (Some(id), Some(l)) = (r.get("id").and_then(|i| i.as_str()), name) {
                 known.insert(id.to_string(), json!(l));

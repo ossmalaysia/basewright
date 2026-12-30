@@ -18,8 +18,8 @@
 //! - Searched: an entity with `search: true`, or, without `search`, one shown
 //!   in the menu; in either case only if it has a label or a `searchable`
 //!   field. Its fields searched are those of its label and its `searchable`
-//!   fields (not `ref`, `file` or `bool`), minus any the person may not read:
-//!   a match on a hidden field would give its value away.
+//!   fields (excluding `ref`, `file` and `bool`). Search excludes hidden fields
+//!   and, for external actors, fields with rule-dependent visibility.
 //! - A match is a value containing the text, ignoring case. Records the
 //!   person may not read are left out. Entities come in menu order; within
 //!   one, records whose name starts with the text first, then the most
@@ -28,7 +28,8 @@
 //!   rows, at most `per_entity` (default 5, at most 20)
 //!   come back from each, `limit` (default 20, at most 50) in all, and once
 //!   `BUDGET_MS` have passed no further entity is read. Any of these cutting
-//!   the answer short sets `truncated: true`.
+//!   the answer short sets `truncated: true`. For an external actor, searching
+//!   an entity without a SQL read predicate also sets `truncated: true`.
 //! - Each item is `{ entity, id, label, match: { field, value } }`: `label` is
 //!   the record's name (`null` when it has none, or the person may not read
 //!   a field it is made from) and `match` the field that matched and its value.
@@ -153,7 +154,17 @@ pub fn fields_for(contract: &Value, edef: &Value, actor: &Actor) -> Vec<String> 
             add(f);
         }
     }
+    external_fields(contract, edef, actor, &mut out);
     out
+}
+
+fn external_fields(contract: &Value, edef: &Value, actor: &Actor, fields: &mut Vec<String>) {
+    if actor.external.is_some() {
+        let allowed = access::read_rule_fields(contract, edef, actor);
+        // Matches count toward the scan cap before per-record field projection.
+        let conditional = access::conditional_fields(contract, edef, actor);
+        fields.retain(|f| allowed.contains(f.as_str()) && !conditional.contains(f));
+    }
 }
 
 fn text_of(v: &Value) -> Option<String> {
@@ -166,6 +177,7 @@ fn text_of(v: &Value) -> Option<String> {
 
 /// `GET /api/v1/search?q=&limit=&per_entity=&entity=` (entity repeatable: only those).
 pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Result<Value, ApiErr> {
+    crate::audit_external(db, actor, "", None, "search")?;
     let mut q = String::new();
     let mut limit = 20usize;
     let mut per = 5usize;
@@ -239,6 +251,7 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
                     fields.push(f.clone());
                 }
             }
+            external_fields(contract, edef, actor, &mut fields);
         }
         if fields.is_empty() {
             continue;
@@ -250,9 +263,16 @@ pub fn run(db: &Connection, contract: &Value, actor: &Actor, query: &str) -> Res
         let grants = access::field_rules(contract, edef, actor, "read");
         let conditional = access::conditional_fields(contract, edef, actor);
         // A match on a hidden value must not consume the SQL scan budget.
-        let scan_visible = fields.iter().any(|f| conditional.contains(f));
-        let (access_predicate, mut binds) = match scan_visible.then(|| access::read_sql(db, contract, edef, actor)) {
+        let scan_visible = actor.external.is_none() && fields.iter().any(|f| conditional.contains(f));
+        let (access_predicate, mut binds) = match (actor.external.is_some() || scan_visible)
+            .then(|| access::read_sql(db, contract, edef, actor))
+        {
             Some(access::AccessSql::Pred(sql, params)) => (format!(" AND ({sql})"), params),
+            Some(_) if actor.external.is_some() => {
+                // A capped scan without a SQL read predicate can include unreadable rows.
+                truncated = true;
+                (String::new(), vec![])
+            }
             _ => access::mailbox_read_sql(db, edef, actor)
                 .map_or_else(|| (String::new(), vec![]), |(sql, binds)| (format!(" AND ({sql})"), binds)),
         };

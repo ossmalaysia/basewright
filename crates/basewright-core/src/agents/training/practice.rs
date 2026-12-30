@@ -116,7 +116,7 @@ pub fn practice_bearer(auth: &str) -> Option<&str> {
 }
 
 struct Call {
-    body: Vec<u8>,
+    request: Request,
     bearer: String,
     reply: mpsc::SyncSender<Response>,
 }
@@ -187,9 +187,18 @@ pub fn http(req: &Request) -> Option<Response> {
         return Some(res);
     }
     let (reply, rx) = mpsc::sync_channel(1);
+    let request = Request {
+        method: req.method.clone(),
+        path: req.path.clone(),
+        query: String::new(),
+        body: req.body.clone(),
+        headers: req.headers.clone(),
+        peer_loopback: true,
+        peer_ip: None,
+    };
     if tx
         .try_send(Call {
-            body: req.body.clone(),
+            request,
             bearer: bearer.into(),
             reply,
         })
@@ -209,7 +218,7 @@ fn callback(app: &mut App, call: Call) {
         Some(actor) => {
             crate::set_ctx(&actor.name, "agent");
             crate::set_clock(&app.contract);
-            match serde_json::from_slice::<Value>(&call.body) {
+            match serde_json::from_slice::<Value>(&call.request.body) {
                 Ok(message) if message.is_object() => {
                     // Enforce the run's tool-step limit on CLI callbacks, where
                     // the native provider owns model turns and tool batching.
@@ -244,10 +253,15 @@ fn callback(app: &mut App, call: Call) {
                             ),
                         )
                     } else {
-                        match crate::mcp::handle(app, &actor, &message) {
-                            Some(result) => response(200, Some(result)),
-                            None => response(202, None),
-                        }
+                        let (status, result) = crate::mcp::handle_message(
+                            app,
+                            &actor,
+                            &message,
+                            Some(&call.request.headers),
+                            None,
+                            None,
+                        );
+                        response(status, result)
                     }
                 }
                 _ => response(
@@ -309,9 +323,9 @@ pub struct Work {
     judge_provider: Option<Value>,
 }
 
-const AGENT_COLUMNS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,created_by,display_name,mailbox,send_from,mailboxes";
+const AGENT_COLUMNS: &str = "name,title,manager,provider,model,instructions,must_ask,tools,skills,max_steps,monthly_tokens,monthly_budget,enabled,created_at,created_by,effort,display_name,mailbox,send_from,mailboxes";
 const PROVIDER_COLUMNS: &str =
-    "name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,created_by";
+    "name,title,mode,kind,base_url,model,price_in,price_out,enabled,created_at,created_by,supports_effort,isolation,native_login_approved";
 const JOB_COLUMNS: &str =
     "id,agent,title,kind,entity,event,every_minutes,task,enabled,next_due,position";
 const MEMORY_COLUMNS: &str = "id,agent,subject,fact,source,run,created_at,created_by";
@@ -357,7 +371,7 @@ pub(super) fn used_skills(
     let wanted = agent["skills"].as_array().cloned().unwrap_or_default();
     let mut versions = vec![];
     let mut rows = vec![];
-    for s in skills_as(&app.contract, db, Some(&actor))?
+    for s in usable_skills(&app.contract, db, Some(&actor))?
         .into_iter()
         .filter(|s| wanted.contains(&s["name"]))
     {
@@ -387,8 +401,8 @@ fn requester(app: &App, by: &str, case: &mut Value) -> Option<Actor> {
     // in the person's account permissions while the run was queued.
     if !actor.key && actor.owner.is_some() {
         let current = users::actor_for(&app.db, by)?;
-        let current_roles = crate::access::effective(&app.contract, &current.roles);
-        actor.roles = crate::access::effective(&app.contract, &actor.roles)
+        let current_roles = crate::access::actor_roles(&app.contract, &current);
+        actor.roles = crate::access::actor_roles(&app.contract, &actor)
             .intersection(&current_roles)
             .cloned()
             .collect();
@@ -824,7 +838,7 @@ fn start(app: &App, work: &Work) -> Result<String, ApiErr> {
 fn mark_running(app: &App, work: &Work, id: String) -> Result<String, ApiErr> {
     app.db
         .execute(
-            "UPDATE _agent_runs SET status='running',model=?2 WHERE id=?1",
+            "UPDATE _agent_runs SET status='running',model=?2,requested_model=?2 WHERE id=?1",
             params![id, work.setup["model"].as_str()],
         )
         .map_err(dberr)?;

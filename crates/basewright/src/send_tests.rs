@@ -49,6 +49,7 @@ struct Mailbox {
     searched: Vec<(String, String)>,
     personal: Option<(&'static str, &'static str)>,
     employee_send_from: Vec<String>,
+    during: Option<Box<dyn FnOnce()>>,
 }
 
 thread_local! {
@@ -76,14 +77,15 @@ impl sending::Sender for TestMail {
             .map(|(_, id)| id.to_string())))
     }
     fn send(&self, _: &str, _: &Map<String, Value>, message: &Message) -> SendOutcome {
+        if let Some(during) = MAIL.with_borrow_mut(|m| m.during.take()) { during(); }
         MAIL.with_borrow_mut(|m| {
             m.messages.push(message.clone());
             m.sends.pop_front().unwrap()
         })
     }
     fn lookup(&self, _: &str, _: &Map<String, Value>, mailbox: &str, tag: &str, since: &str) -> Lookup {
-        assert_eq!(mailbox, FROM);
         MAIL.with_borrow_mut(|m| {
+            assert!(mailbox == FROM || m.employee_send_from.iter().any(|a| a == mailbox));
             m.searched.push((tag.into(), since.into()));
             m.lookups.pop_front().unwrap()
         })
@@ -107,6 +109,15 @@ pub(crate) fn reset_employee_sends() {
 
 pub(crate) fn employee_outcome(outcome: SendOutcome) {
     MAIL.with_borrow_mut(|m| m.sends.push_back(outcome));
+}
+
+/// Runs while the next email is on its way to the provider.
+pub(crate) fn during_send(f: impl FnOnce() + 'static) {
+    MAIL.with_borrow_mut(|m| m.during = Some(Box::new(f)));
+}
+
+pub(crate) fn lookup_finds(sent_at: &str) {
+    MAIL.with_borrow_mut(|m| m.lookups.push_back(Lookup::Found { sent_at: sent_at.into(), message_id: "<found@example.test>".into() }));
 }
 
 pub(crate) fn employee_messages() -> Vec<Message> {
@@ -1224,6 +1235,54 @@ fn unknown_found_in_sent_items_moves_to_sent_without_resending() {
     });
 }
 
+/// The steps the Cloudflare Worker takes, which stops here between any two of them.
+#[test]
+fn a_host_that_stops_midway_looks_for_the_email_and_never_sends_it_again() {
+    let mut f = Fixture::production();
+    let delivery = Delivery { production: true, redirect: None };
+    let settings = |_: &str| sending::Settings { send_from: vec![FROM.into()], ..Default::default() };
+    let take = |f: &Fixture, elapsed: u64| {
+        service::set_host(f.server.connectors.clone());
+        sending::take(&f.server.app, &delivery, (AT + elapsed) as i64, settings).unwrap()
+    };
+
+    // the first is sent and saved; the second is claimed, and then the host stops
+    let one = f.queue(json!({}));
+    let Some(sending::Job::Send(claim)) = take(&f, 0) else { panic!("an email is waiting") };
+    let Ok(ready) = sending::prepare(&f.server.app, &claim, &delivery, AT as i64).unwrap() else { panic!("it can be sent") };
+    assert_eq!(ready.message.recipients.to, [TO]);
+    let ended = sending::Ended::of(&ready, sent());
+    assert_eq!(sending::settle(&f.server.app, claim, ended, AT as i64).unwrap(), None);
+    let two = f.queue(json!({}));
+    let Some(sending::Job::Send(claim)) = take(&f, 1) else { panic!("the second is waiting") };
+    let Ok(lost) = sending::prepare(&f.server.app, &claim, &delivery, AT as i64).unwrap() else { panic!("it can be sent") };
+    drop(claim);
+    let stage = |f: &Fixture| [&one, &two].map(|id| f.record(id)["stage"].as_str().unwrap().to_string());
+
+    // while the claim holds, there is nothing to do; then it is looked for, not sent
+    assert!(take(&f, 5 * MINUTE).is_none());
+    assert_eq!(stage(&f), ["Sent", "Sending"]);
+    let mut at = 5 * MINUTE + 1;
+    assert_eq!(sending::next_due(&f.server.app.db), Some(AT + at));
+    let mut looks = 0;
+    while stage(&f)[1] != "Failed" {
+        match take(&f, at) {
+            Some(sending::Job::Look { claim, mailbox, tag, .. }) => {
+                assert_eq!((mailbox.as_str(), &tag), (FROM, &lost.message.tag));
+                sending::looked(&f.server.app, claim, Lookup::NotFound { complete: true }, (AT + at) as i64).unwrap();
+                looks += 1;
+            }
+            Some(sending::Job::Send(_)) => panic!("sent again"),
+            None => {}
+        }
+        at = sending::next_due(&f.server.app.db).map_or(at, |due| at.max(due - AT));
+        assert!(looks < 5 && at < 60 * MINUTE);
+    }
+    assert_eq!(looks, 2);
+    assert!(take(&f, 24 * 60 * MINUTE).is_none());
+    assert_eq!(f.record(&two)["error"], "The email did not leave");
+}
+
 #[test]
 fn unknown_requires_two_complete_empty_lookups_at_the_right_times() {
     let mut f = Fixture::production();
@@ -1408,7 +1467,7 @@ fn rest_and_mcp_log_are_paginated_and_exclude_message_text_and_secrets() {
 fn oauth(app: &mut basewright_core::App) -> String {
     use basewright_core::oauth::{authorize_submit, parse_form, register, token};
     let cb = "https://claude.ai/api/mcp/auth_callback";
-    let (status, client) = register(&app.db, &json!({"client_name": OAUTH_CLIENT, "redirect_uris": [cb]}).to_string());
+    let (status, client) = register(&app.db, &json!({"client_name": OAUTH_CLIENT, "redirect_uris": [cb]}).to_string(), None);
     assert_eq!(status, 201, "{}", client);
     let id = client["client_id"].as_str().unwrap();
     let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
