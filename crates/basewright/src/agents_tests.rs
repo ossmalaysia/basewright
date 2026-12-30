@@ -1325,6 +1325,35 @@ fn anthropic_model_requests_send_the_cursor_and_scrub_echoed_keys() {
 }
 
 #[test]
+fn a_paused_app_starts_no_staff_work_and_stops_between_two_steps() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let run = task(&mut r, "Open a ticket");
+    let pause = |r: &Rig| r.app.db.execute("INSERT INTO _paused VALUES (1,1,0)", params![]).unwrap();
+    let go_on = |r: &Rig| r.app.db.execute("DELETE FROM _paused", params![]).unwrap();
+    pause(&r);
+    assert_eq!(agents::next_due(&r.app).unwrap(), None);
+    assert_eq!(r.mgr.work(&mut r.app, None).unwrap(), 0);
+    assert_eq!(run_of(&mut r, &run)["status"], "queued");
+    go_on(&r);
+    assert!(agents::next_due(&r.app).unwrap().is_some());
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(run.as_str()));
+    assert!(matches!(agents::prepare(&mut r.app, &run).unwrap(), Step::Chat { .. }));
+    // paused while the model was thinking: its answer is kept, the next step waits
+    pause(&r);
+    let reply = json!({"text": "", "calls": [{"id": "t1", "name": "create_record", "args": {"entity": "Ticket", "data": {"title": "One"}}}]});
+    agents::record_turn(&mut r.app, &run, Ok(reply), false).unwrap();
+    assert!(matches!(agents::prepare(&mut r.app, &run).unwrap(), Step::Idle));
+    assert_eq!(run_of(&mut r, &run)["status"], "queued");
+    assert_eq!(agents::claim(&r.app.db).unwrap(), None);
+    go_on(&r);
+    assert_eq!(agents::claim(&r.app.db).unwrap().as_deref(), Some(run.as_str()));
+    let Step::Chat { request, .. } = agents::prepare(&mut r.app, &run).unwrap() else { panic!("it goes on") };
+    assert!(request.to_string().contains("t1"), "with what it had done: {request}");
+    assert_eq!(tickets(&r), 1);
+}
+
+#[test]
 fn the_runner_works_a_task_against_each_kind_of_api() {
     let mut r = rig();
     let (anthropic, seen_a) = fake_provider(vec![

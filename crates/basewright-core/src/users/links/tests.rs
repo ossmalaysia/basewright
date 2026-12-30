@@ -1160,6 +1160,60 @@ fn site_reports_and_replaces_limits_in_issue_order() {
 }
 
 #[test]
+fn the_site_pauses_an_app_and_lets_it_go_on_in_issue_order() {
+    let mut s = fresh();
+    let at = epoch();
+    let signed = |stamp: i64, paused: Value| {
+        let mut v = ending("ignored", stamp);
+        v.as_object_mut().unwrap().remove("sub");
+        v["act"] = json!("pause");
+        v["paused"] = paused;
+        token(&v)
+    };
+    let set = |s: &mut Server, stamp: i64, paused: Value| site(s, "pause", &signed(stamp, paused));
+    let t = signed(at, json!(true));
+    assert_eq!(site(&mut s, "limits", &t).0, 403, "signed for something else");
+    assert_eq!(site(&mut s, "pause", &sign(t.split_once('.').unwrap().0, "wrong")).0, 403);
+    assert!(!crate::pause::on(&s.app.db));
+    for bad in [Value::Null, json!("true"), json!(1)] {
+        let (status, v) = set(&mut s, at, bad);
+        assert_eq!((status, &v["error"]["code"]), (422, &json!("invalid_pause")));
+    }
+
+    crate::automations::take_queued();
+    assert_eq!(site(&mut s, "pause", &t), (200, json!({"applied":true,"paused":true})));
+    assert_eq!(site(&mut s, "pause", &t).0, 403, "a link works once");
+    assert!(crate::pause::on(&s.app.db));
+    assert!(!crate::automations::take_queued());
+    assert_eq!(set(&mut s, at, json!(true)).1["applied"], true);
+    assert_eq!(set(&mut s, at - 1, json!(false)), (200, json!({"applied":false,"paused":true})));
+    let usage = |s: &mut Server| {
+        let mut v = ending("ignored", at);
+        v["act"] = json!("usage");
+        site(s, "usage", &token(&v)).1["paused"].clone()
+    };
+    assert_eq!(usage(&mut s), true);
+    assert_eq!(set(&mut s, at, json!(false)), (200, json!({"applied":true,"paused":false})));
+    assert_eq!(usage(&mut s), false);
+    assert!(crate::automations::take_queued(), "the host sees to what waited");
+    let log = {
+        let mut q = s.app.db.prepare("SELECT actor || ' ' || surface || ' ' || action FROM _audit WHERE entity='_paused' ORDER BY rowid").unwrap();
+        let rows = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    assert_eq!(log, ["site link pause", "site link resume"], "a repeated call changes nothing");
+
+    set(&mut s, at, json!(true));
+    let open = |s: &Server, links: bool| crate::limits::configure(&s.app.db, links, |_| None, |_| panic!()).unwrap();
+    open(&s, true);
+    assert!(crate::pause::on(&s.app.db), "a restart changes nothing");
+    s.links = None;
+    assert_eq!(site(&mut s, "pause", "bad").0, 404);
+    open(&s, false);
+    assert!(!crate::pause::on(&s.app.db), "nobody could end it");
+}
+
+#[test]
 fn limits_example() {
     let doc = include_str!("../../../../../docs/limits.md");
     let tokens: Vec<_> = doc.lines().filter(|line| line.starts_with("eyJ")).collect();
@@ -1173,6 +1227,17 @@ fn limits_example() {
         let bytes = b64url_decode(t.split_once('.').unwrap().0).unwrap();
         assert!(doc.contains(std::str::from_utf8(&bytes).unwrap()));
     }
+}
+
+#[test]
+fn pause_example() {
+    let doc = include_str!("../../../../../docs/sign-in-links.md");
+    let doc = doc.split("## Pausing an app").nth(1).unwrap();
+    let t = doc.lines().find(|line| line.starts_with("eyJ")).unwrap();
+    let v = settings().verify(t, "pause", 1700000000, &mut String::new()).unwrap();
+    assert_eq!(v["paused"], true);
+    let bytes = b64url_decode(t.split_once('.').unwrap().0).unwrap();
+    assert!(doc.contains(std::str::from_utf8(&bytes).unwrap()));
 }
 
 #[test]

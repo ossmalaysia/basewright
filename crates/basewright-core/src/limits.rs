@@ -374,6 +374,7 @@ pub(crate) fn usage(db: &Connection, contract: &Value) -> Result<Value> {
     let total = rows.total();
     Ok(json!({
         "at":crate::now(),
+        "paused":crate::pause::stored(db)?,
         "records":{"total":total,"by_type":rows.by_type,"counted_at":rows.oldest.filter(|at| *at>0).map(|at| crate::iso(at as u64*1000))},
         "files":{"count":used.count,"bytes":used.bytes,"removed_bytes":used.removed},
         "database":{"bytes":db.size()},
@@ -525,9 +526,11 @@ pub fn configure(
         let changed = stored(db, "server")? != values;
         let clear = !links
             && db
-                .query_row("SELECT COUNT(*) FROM _limits WHERE source='site'", [], |r| {
-                    r.get::<_, i64>(0)
-                })
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM _limits WHERE source='site') + (SELECT COUNT(*) FROM _paused)",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
                 .map_err(dberr)?
                 > 0;
         if !changed && !clear {
@@ -538,7 +541,8 @@ pub fn configure(
                 replace(db, "server", &values, 0)?;
             }
             if clear {
-                db.execute("DELETE FROM _limits WHERE source='site'", [])
+                // Without sign-in links nobody could lift these or end a pause.
+                db.execute_batch("DELETE FROM _limits WHERE source='site'; DELETE FROM _paused;")
                     .map_err(dberr)?;
             }
             Ok(())

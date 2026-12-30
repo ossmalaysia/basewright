@@ -18,7 +18,7 @@ use basewright_core::calendars::microsoft::{not_done, Failure, Flow, Microsoft, 
 use basewright_core::calendars::service::{self, Ask, Desk, SignIn, Waiting};
 use basewright_core::calendars::{self, Account, Outcome, Place, Remote, SettingsStore};
 use basewright_core::connectors::graph::{self, Http, NoAnswer, Posted, Taken, Turn};
-use basewright_core::{live, unix_millis, ApiErr, App};
+use basewright_core::{live, pause, unix_millis, ApiErr, App};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -79,7 +79,7 @@ impl Calendars {
     }
 
     fn on(&self) -> bool {
-        self.store.enabled().unwrap_or(false)
+        self.store.enabled().unwrap_or(false) && !pause::on(&self.private.db)
     }
 
     /// When the records are next compared with the calendars; None while nothing is switched on.

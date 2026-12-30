@@ -4,7 +4,7 @@ use super::{contract, message::Draft, result_fact, sender, text, Delivery, Looku
 use crate::agents::email;
 use crate::auth::{Actor, Scope};
 use crate::db::OptionalExtension;
-use crate::{access, approvals, connectors, dberr, get_one, iso, new_id, params, ApiErr, App, Connection};
+use crate::{access, approvals, connectors, dberr, get_one, iso, new_id, params, pause, ApiErr, App, Connection};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
@@ -215,6 +215,7 @@ pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: i
     let mut refused = HashSet::new();
     if email::practice_active(&app.db) { return Ok(refused); }
     for row in due(&app.db, clock())? {
+        if pause::on(&app.db) { return Ok(refused); }
         let now = clock();
         if row.apply_at.is_some_and(|t| t <= now) {
             apply(app, &row, now)?;
@@ -235,6 +236,7 @@ pub fn tick(app: &App, delivery: &Delivery, clock: impl Fn() -> i64, settings: i
         }
     }
     for (entity, id, employee, version) in employee::pending_employee_drafts(&app.db)? {
+        if pause::on(&app.db) { return Ok(refused); }
         if let Some(row) = employee::send_submitted_employee_draft(app, &entity, &id, &employee, version, delivery, clock())? {
             process_queued(app, row, delivery, &clock, &settings, &mut refused)?;
         }
@@ -302,7 +304,7 @@ impl Ended {
 
 /// Does everything due that needs no provider, and claims the first job that does.
 pub fn take(app: &App, delivery: &Delivery, now: i64, settings: impl Fn(&str) -> Settings) -> Result<Option<Job>, ApiErr> {
-    if email::practice_active(&app.db) { return Ok(None); }
+    if email::practice_active(&app.db) || pause::on(&app.db) { return Ok(None); }
     for row in due(&app.db, now)? {
         if row.apply_at.is_some_and(|t| t <= now) {
             apply(app, &row, now)?;
@@ -376,6 +378,7 @@ pub fn settle(app: &App, claim: Claim, ended: Ended, now: i64) -> Result<Option<
 
 /// When this queue next has something to do.
 pub fn next_due(db: &Connection) -> Option<u64> {
+    if pause::on(db) { return None; }
     let one = |sql: &str| db.query_row(sql, params![], |r| r.get::<_, Option<i64>>(0)).ok().flatten().map(|at| at.max(0) as u64);
     let drafts = one("SELECT COUNT(*) FROM _employee_mail_drafts WHERE pending_version IS NOT NULL").filter(|n| *n > 0).map(|_| 0);
     [one("SELECT MIN(due_at) FROM _sends"), one("SELECT MIN(apply_at) FROM _sends"), drafts].into_iter().flatten().filter(|at| *at < crate::app_file::APPLY_LATER as u64).min()

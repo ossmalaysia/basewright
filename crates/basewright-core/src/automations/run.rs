@@ -82,6 +82,9 @@ enum End {
 /// so it never holds up requests for long. The host calls it on a timer and
 /// after a request that queued something.
 pub fn run_due(app: &App, max_runs: usize, budget_ms: u64) -> Slice {
+    if crate::pause::on(&app.db) {
+        return Slice::default();
+    }
     crate::set_clock(&app.contract);
     crate::documents::set_store(app.files.clone());
     let saved = crate::ctx();

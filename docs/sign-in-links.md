@@ -34,8 +34,8 @@ Encode a UTF-8 JSON object as unpadded base64url. Call that text P. Compute HMAC
 | Field | Meaning |
 | --- | --- |
 | aud | Exact public origin including scheme and non-default port, without a trailing slash |
-| act | `enter`, `end`, `usage` or `limits` |
-| sub | Required for `enter` and `end`. Ignored for `usage` and `limits`. Permanent unique person ID at the trusted site, 1–200 characters without control characters. Never recycle it |
+| act | `enter`, `end`, `usage`, `limits` or `pause` |
+| sub | Required for `enter` and `end`. Ignored for the others. Permanent unique person ID at the trusted site, 1–200 characters without control characters. Never recycle it |
 | iat, exp | Integer Unix seconds. Expiry must be after issue and at most 60 seconds later. The server allows 10 seconds ahead for issue and 10 seconds past expiry |
 | jti | Fresh random identifier for each attempt, 16–128 ASCII letters, digits, hyphens or underscores. Use at least 128 random bits in production |
 | name | Required for enter. Stable unique account name, 1–64 ASCII letters, digits or any of `-_.@+` |
@@ -80,7 +80,7 @@ Use and build set initial access. Later changes in Settings → People take prec
 
 Removing someone keeps the trusted site’s ID blocked. An admin can list removals with GET /api/v1/users/removed. Each item has an opaque id, name, removed_at and removed_by. POST /api/v1/users/removed/{id}/allow with an empty JSON object lets them return. Their next valid link creates a fresh account. Historical records keep names. Choose a new name if record permissions or business rules depend on the old one.
 
-For the signed calls `usage` and `limits`, see [Usage and limits](limits.md).
+For the signed calls `usage` and `limits`, see [Usage and limits](limits.md). For `pause`, see [Pausing an app](#pausing-an-app).
 
 ## Ending access
 
@@ -89,6 +89,30 @@ Send POST /api/v1/auth/link/end with Content-Type application/json and body `{"t
 End closes the account to sign-in and use of personal API keys. It revokes browser sessions, authorization codes, access and refresh tokens, push subscriptions and private downloads. It preserves the password, personal key definitions, account, local roles and data. An admin who returns with `use` or `build` gets that access and is no longer an admin, even if the app then has none; a link with `owner` always restores one. To take admin access away from someone who stays, end their access and send the new role on their next link. End, suspension and removal revoke unused upload links created in the app, through an assistant or with a personal key, even if the key has since been deleted. A key that someone made with one of their own keys is theirs too. Standalone command-line keys keep working, and so do keys made with one. End does not sign anyone out of the trusted site or revoke an external provider's credentials.
 
 A fresh enter must have an iat strictly later than the greatest end iat for that person. Wait for the next second if necessary. A delayed end closes access again and the time barrier never moves backwards. Keep the trusted site's clocks synchronized. After re-entry the existing password and personal keys work again. Sessions and grants must be created afresh. Suspension and administrative removal have their own recovery rules.
+
+## Pausing an app
+
+A trusted site that closes an app to people, for example while a customer's account is stopped, can also stop what the app does by itself. Send POST /api/v1/auth/link/pause with body `{"t":"P.S"}`. Sign a token with act pause, no sub and the field `paused`: true to pause, false to let the app go on. Success returns 200 and `{"applied":true,"paused":true}`. An earlier issue time than the last call's gives `applied` false and changes nothing. A later or equal time applies. A missing or unsuitable `paused` returns 422 `invalid_pause`. Other answers are those of `usage` and `limits`. A version without this call returns another status than 200 or 422 and doesn't pause.
+
+A paused app
+
+- sends no emails, webhook deliveries and push notifications, and reads no mail
+- changes no calendars
+- runs no automations, scheduled exports or work of digital employees.
+
+What is under way stops at its next step: the email that is being sent still arrives, the next one waits. Digital employees that work through a command line finish the run they are in. Backups go on. Nothing is lost. What was due waits in its queue, and the app then goes on as after a time when the server was switched off: waiting emails leave, mail that came meanwhile is read, and a schedule runs once for the slots it missed.
+
+Pausing keeps nobody out. People who can still open the app can work in it, and what they set off waits. They aren't told that it is paused, so close the app to them as well. The pause outlasts a restart and an update. It is in the audit log as `pause` and `resume` by `site`, and in the [usage report](limits.md#reading-the-report) as `paused`. Restoring an older copy of the database brings back what applied then, so pause the app again afterwards. Starting the server with sign-in links disabled ends a pause, because nobody could end it any more.
+
+With the example key at Unix second 1700000000:
+
+```json
+{"aud":"https://app.example.com","act":"pause","iat":1700000000,"exp":1700000060,"jti":"example-id-00003","paused":true}
+```
+
+```text
+eyJhdWQiOiJodHRwczovL2FwcC5leGFtcGxlLmNvbSIsImFjdCI6InBhdXNlIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjE3MDAwMDAwNjAsImp0aSI6ImV4YW1wbGUtaWQtMDAwMDMiLCJwYXVzZWQiOnRydWV9.CiJGnXxLNGQH5i-gTHjIpT18co-03_Om-C6k0y-JqAY
+```
 
 ## Rotation and recovery
 

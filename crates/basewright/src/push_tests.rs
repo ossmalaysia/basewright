@@ -236,6 +236,11 @@ fn push_drops_read_and_cleared_notices_and_sends_unread_ones() {
     let db = &t.s.app.db;
     db.execute("UPDATE _push_outbox SET status = 'sending' WHERE id = 'read'", basewright_core::params![]).unwrap();
     let fake = Fake { sent: RefCell::new(vec![]), answer: 201 };
+    let next = basewright_core::push::due(db, 10);
+    db.execute("INSERT INTO _paused VALUES (1,1,0)", basewright_core::params![]).unwrap();
+    assert!(!next.iter().any(|d| basewright_core::push::claim(db, d)));
+    assert_eq!(push_send::deliver(db, &fake, None), 0, "the app is paused");
+    db.execute("DELETE FROM _paused", basewright_core::params![]).unwrap();
     assert_eq!(push_send::deliver(db, &fake, None), 1);
     assert_eq!(fake.sent.borrow().len(), 1);
     for (id, expected) in [("read", "dropped"), ("cleared", "dropped"), ("unread", "sent")] {

@@ -46,7 +46,7 @@ pub fn tick(app: &App, provider: &dyn Provider, store: &SettingsStore, clock: im
 /// when records are left to look at, so the host runs it again soon.
 pub async fn run_due(app: &App, provider: &impl Remote, store: &SettingsStore, clock: impl Fn() -> i64, calls: usize) -> Result<bool, ApiErr> {
     let deadline = elapsed() + TICK_TIME;
-    if !store.production || !storage::backend_ok(&app.db) { return Ok(false) }
+    if !store.production || !storage::backend_ok(&app.db) || crate::pause::on(&app.db) { return Ok(false) }
     outside_transaction(app)?;
     let Some(_claim) = store.claim()? else { return Ok(true) };
     let mut run = Run::new(app, provider, store, &clock)?;
@@ -78,6 +78,7 @@ pub async fn run_due(app: &App, provider: &impl Remote, store: &SettingsStore, c
     work.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let more = work.len() >= ROW_LIMIT;
     for ((entity, id, name), row) in work.into_iter().take(ROW_LIMIT) {
+        if crate::pause::on(&app.db) { return Ok(false) }
         if !run.has_time() || run.calls + 2 > run.call_limit || run.requests.get() >= 2 * run.call_limit { return Ok(true) }
         set_cursor(Some((entity.clone(), id.clone(), name.clone())));
         if let Some(mut row) = row {
