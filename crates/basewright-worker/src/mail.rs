@@ -56,6 +56,8 @@ const SEND_MS: u64 = 60_000;
 const SEND_MAX: usize = 8 * 1024 * 1024;
 /// How long the queue rests when it could not do what was due.
 const REST_MS: u64 = 30_000;
+/// Emails that could not be put back in the queue are tried again after this pause.
+const RESEND_AGAIN_MS: u64 = 5 * 60_000;
 
 pub struct Web;
 
@@ -383,7 +385,7 @@ impl Mail {
         connected_entities(contract).filter_map(|ent| {
             let poll = self.private().pending(&ent).filter(Pending::waiting).map(|p| p.next_poll);
             let due = if manage::send_only(&contract["entities"][&ent]) {
-                self.keeps_sign_in(&ent)
+                self.keeps_sign_in(&ent) || self.sends_again(&ent)
             } else {
                 self.blocked(&ent, self.private().settings(&ent).as_ref()).is_none()
             };
@@ -431,7 +433,12 @@ impl Mail {
         }
         let raw = Value::Object(raw);
         manage::check_senders(edef, &raw, self.private().token(ent).as_ref())?;
+        let mut st = self.private().state(ent);
+        let changed = manage::left_sign_in(&mut st, Some(&raw), manage::send_only(edef));
         self.private().save_settings(ent, raw)?;
+        if changed {
+            self.private().save_state(ent, &st)?;
+        }
         self.run_soon(ent)?;
         // the caller gives the new status
         Ok(Value::Null)
@@ -591,6 +598,11 @@ impl Mail {
         self.private().settings(ent).is_some_and(|raw| m365::auth_mode(&raw) == "signin") && self.private().token(ent).is_some()
     }
 
+    /// Are there emails to send again with an app registration, now that it can send?
+    fn sends_again(&self, ent: &str) -> bool {
+        !manage::uses_sign_in(self.private().settings(ent).as_ref()) && self.private().state(ent).resend_pending && self.client.send_settings(ent).is_ok()
+    }
+
     /// Runs one step of the core with the app, as the host it may ask, then
     /// stores the files it made.
     async fn with_app<T>(&self, workspace: &Workspace, step: impl FnOnce(&App) -> std::result::Result<T, basewright_core::ApiErr>) -> std::result::Result<T, String> {
@@ -614,12 +626,23 @@ impl Mail {
 
     /// Looks at the sign-ins that are due, then sends what is waiting.
     async fn send_due(&self, workspace: &Workspace, contract: &Value) -> std::result::Result<(), String> {
-        for ent in connected_entities(contract).filter(|ent| manage::send_only(&contract["entities"][ent]) && self.keeps_sign_in(ent)) {
-            if self.private().state(&ent).next_run.unwrap_or(0) <= unix_millis() {
+        for ent in connected_entities(contract).filter(|ent| manage::send_only(&contract["entities"][ent])) {
+            let keeps = self.keeps_sign_in(&ent);
+            if keeps && self.private().state(&ent).next_run.unwrap_or(0) <= unix_millis() {
                 self.check_sign_in(workspace, &ent, false).await?;
             }
             let mut st = self.private().state(&ent);
             let raw = self.private().settings(&ent);
+            if !keeps {
+                // switched to an app registration before a change of settings noted it
+                manage::left_sign_in(&mut st, raw.as_ref(), true);
+                if !st.resend_pending || manage::uses_sign_in(raw.as_ref()) {
+                    continue;
+                }
+                // nothing else moves this on, so a failure waits its turn
+                st.next_run = Some(unix_millis() + RESEND_AGAIN_MS);
+                self.private().save_state(&ent, &st).map_err(|e| e.2)?;
+            }
             if !st.resend_pending || st.reconnect_needed || self.client.send_settings(&ent).is_err() {
                 continue;
             }
@@ -791,7 +814,7 @@ impl Mail {
         let raw = store.settings(ent);
         let ours = connector == m365::NAME;
         let blocked = if ours && manage::send_only(&contract["entities"][ent]) {
-            self.delivery.ready().err().or_else(|| manage::send_blocked(&store.state(ent), self.client.send_settings(ent).map(|_| ())))
+            self.delivery.ready().err().or_else(|| manage::send_blocked(&store.state(ent), raw.as_ref(), self.client.send_settings(ent).map(|_| ())))
         } else if !ours {
             Some(format!("this build does not sync `{}`", connector))
         } else {

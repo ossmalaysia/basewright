@@ -118,6 +118,13 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
         <li>A webhook or a form can no longer name one of Basewright's own secret settings, such as <code>BASEWRIGHT_SECRETS_KEY</code>. A delivery that fails names the setting and never shows what it holds.</li>
         <li><b>A public server takes only a small number of new AI clients at a time.</b> An AI client registers itself before anyone signs in. That is now at most 30 an hour from one address, and clients that nobody signed in with make room for new ones. Connected clients stay.</li>
         <li><b>More of the app is in Malay and Chinese.</b> On records, lists, files, notifications, documents and downloads, headings and messages such as <b>Details</b>, <b>Worked out</b> and <b>No files yet</b> used to stay in English. <b>Settings</b> and other pages for admins still show some English text.</li>
+        <li><b>An email connector moved to an app registration no longer asks you to sign in again.</b> Emails that failed in the last 7 days only because of the old sign-in are sent by themselves, if they may still go out. Until now the message stayed, and following it switched the connector back to one person's sign-in.</li>
+        <li><b>Backups on Cloudflare: a backup interrupted while it stores a file no longer counts as complete without that file.</b> Before, it could end as successful and then not download. The next daily backup repaired it.</li>
+        <li><b>Backups on Cloudflare: an app removes only the backups it made.</b> Opening an old app's backups from a new app on the same bucket could delete the newest of them the next day. See <a href="https://github.com/ossmalaysia/basewright/blob/main/docs/deploy-cloudflare-worker.md#restore">Restore</a>.</li>
+        <li>Every download of a backup on Cloudflare is in the audit log. An admin could get around that by changing the address.</li>
+        <li><code>basewright service install</code> on Linux restarts a service that runs already, so a new port, address or folder takes effect at once. Before, it said so but the old settings stayed until the next restart.</li>
+        <li><code>basewright init</code> no longer replaces a <code>contract.yaml</code> that is there. Use <code>--force</code> to replace it.</li>
+        <li>A record's <code>version</code> sent as text, as some AI clients do, is now compared as well, so an update can't go over a change someone else just made. Anything but a whole number is refused with <code>invalid_version</code>.</li>
       </ul>
     </section>
 

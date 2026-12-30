@@ -3,12 +3,14 @@
 The Worker needs the buckets FILES and BACKUPS, BASEWRIGHT_MAX_UPLOAD_MB = "1" at least, and the small app
 of scripts/app-file-smoke.py, which has just been imported into it.
   python3 scripts/backup-smoke.py http://127.0.0.1:8787 out.basewright      backs up while records change, and downloads
+  python3 scripts/backup-smoke.py again http://127.0.0.1:8787              makes one more
 Then `app-file-smoke.py OTHER-URL CODE out.basewright` restores it into an empty app, and
   python3 scripts/backup-smoke.py compare http://127.0.0.1:8788 out.basewright   looks at what came back."""
 import concurrent.futures, hashlib, http.client, io, json, os, sys, tarfile, threading, time, urllib.parse
 
 compare = sys.argv[1] == "compare"
-BASE, FILE = urllib.parse.urlparse(sys.argv[-2]), sys.argv[-1]
+again = sys.argv[1] == "again"
+BASE, FILE = urllib.parse.urlparse(sys.argv[-1 if again else -2]), sys.argv[-1]
 MANY = 230  # more files than one request of a download reads
 cookie = ""
 
@@ -86,9 +88,15 @@ def wait(before=""):
     sys.exit(f"FAIL the backup never finished: {json.dumps(r)[:900]}")
 
 
+if again:
+    before = backups()["backups"][0]["name"]
+    call("POST", "backups/run", {})
+    wait(before)
+    sys.exit(print("backed up again"))
+
 first = wait()
 check("an app gets its first backup by itself", first["backups"][0]["records"] == 3000 and first["status"]["last_error"] is None, first)
-check("one too old to keep is gone", len(first["backups"]) == 1, first["backups"])
+check("another app's old backup in the bucket is still there", [b["name"] for b in first["backups"][1:]] == ["2020-01-01T000000Z-aaaaaa"], first["backups"])
 check("and the next one is planned", first["status"]["next_run"][11:16] == "01:00", first["status"])
 status, meta, _ = call("GET", "meta")
 check("the screen shows the page", meta["hosted_backups"] is True and meta["background_jobs"] is False if "background_jobs" in meta else meta["hosted_backups"], meta)
@@ -152,6 +160,9 @@ with archive() as tar:
     at, changed = int(names[head["id"]][5:]), sorted(int(n[6:]) for n in names.values() if n.startswith("after "))
     check("it shows one moment, with nothing half done", steps == list(range(1, len(steps) + 1)) and before <= at <= after and 0 <= len(steps) - at <= 1 and 0 <= at - len(changed) <= 1 and changed == list(range(1, len(changed) + 1)), (before, after, at, len(steps), len(changed)))
 
+for more in ("&from=0", "&from=200", "&fr%6Fm=0"):
+    status, r, _ = call("GET", "backups/download?name=" + newest["name"] + more)
+    check(f"part of one is refused ({more})", status == 400, r)
 status, r, _ = call("GET", "backups/download?name=nothing")
 check("a name that doesn't exist is refused", status == 404, r)
 mine, cookie = cookie, ""

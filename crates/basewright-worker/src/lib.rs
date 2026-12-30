@@ -1052,6 +1052,9 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let again = if reads { Some(req.clone()?) } else { None };
     // a backup may take several requests to put together
     let backup = if path == basewright_core::hosted_backup::DOWNLOAD_PATH && req.method() == Method::Get { Some(req.clone()?) } else { None };
+    if backup.is_some() && backup::asks_for_pieces(&req.url()?) {
+        return json_error(400, "bad_request", "A backup is downloaded whole. Leave out `from`.");
+    }
     let mut answer = ask_workspace(&env, req).await;
     if let (Some(again), Ok(_)) = (&backup, &answer) {
         return backup::whole_download(env, again.clone()?, answer?).await;

@@ -325,8 +325,11 @@ see [what stays behind](move-app.md#what-stays-behind).
 If the app itself no longer opens, deploy a new Worker with another name, an
 empty `FILES` bucket and the same `BACKUPS` bucket. Install a small template
 there, and its Backups page lists the old backups too. Download the one you
-need and import it into another empty app. Do it within the days you keep, or
-set `BASEWRIGHT_BACKUP_KEEP` higher first.
+need and import it into another empty app.
+
+An app only ever removes backups that it made itself. So the old ones stay in
+the bucket until you delete them in Cloudflare, however long that takes. While
+another app's backups are there, copies of deleted attachments stay as well.
 
 ### What it doesn't protect from
 

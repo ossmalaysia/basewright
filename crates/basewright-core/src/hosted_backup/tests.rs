@@ -72,8 +72,10 @@ impl Bucket {
                 Step::Copy { id } => {
                     self.copies += 1;
                     let bytes = files.get(&id).unwrap();
-                    if copied(&app.db, &id, bytes.as_deref()).unwrap() {
-                        self.objects.insert(format!("files/{id}"), bytes.unwrap());
+                    if sound(&app.db, &id, bytes.as_deref()).unwrap() {
+                        let bytes = bytes.unwrap();
+                        self.objects.insert(format!("files/{id}"), bytes.clone());
+                        copied(&app.db, &id, &bytes).unwrap();
                     }
                 }
                 Step::Finish { key, bytes, facts } => {
@@ -337,6 +339,58 @@ fn files_are_copied_once_and_checked_each_time() {
 }
 
 #[test]
+fn a_crash_while_a_file_is_written_leaves_no_gap() {
+    let (app, files) = shop();
+    let mut bucket = Bucket::default();
+    // up to the first file, which is checked but never arrives
+    assert!(start(&app.db, &app.contract, NOW).unwrap());
+    loop {
+        match step(&app.db, &app.contract, NOW).unwrap() {
+            Step::Put { key, bytes, then } => {
+                bucket.objects.insert(key, bytes);
+                done(&app.db, then).unwrap();
+            }
+            Step::Look => looked(&app.db, &HashMap::new()).unwrap(),
+            Step::Copy { id } => {
+                assert!(sound(&app.db, &id, files.get(&id).unwrap().as_deref()).unwrap());
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(!start(&app.db, &app.contract, NOW + 1000).unwrap());
+    let again = next_due(&app.db, &app.contract).unwrap();
+    bucket.work(&app, &files, again, |_, _| {});
+    assert_eq!((bucket.list[0].files, bucket.copies), (2, 2));
+    assert!(bucket.objects.contains_key("files/f1") && bucket.objects.contains_key("files/f2"));
+}
+
+#[test]
+fn another_apps_backups_in_the_bucket_are_not_its_own() {
+    let (old, old_files) = shop();
+    let (new, new_files) = shop();
+    let mut bucket = Bucket::default();
+    bucket.work(&old, &old_files, NOW, |_, _| {});
+    bucket.work(&new, &new_files, NOW + 3_600_000, |_, _| {});
+    let (theirs, ours) = (bucket.list[0].name.clone(), bucket.list[1].name.clone());
+    let owner = Owner::of(&new.db).unwrap();
+    assert!(owner.made(&ours) && !owner.made(&theirs), "{ours} {theirs}");
+    assert!(Owner::of(&old.db).unwrap().made(&theirs));
+    assert!(!owner.made("2020-01-01T000000Z-aaaaaa"), "nor one from before names said whose they are");
+
+    // an app that made backups before that knows them by their time, also one that was not finished
+    unset(&old.db, "mark").unwrap();
+    set(&old.db, "asked", 1).unwrap();
+    step(&old.db, &old.contract, NOW + 7_200_000).unwrap();
+    unset(&old.db, "mark").unwrap();
+    let owner = Owner::of(&old.db).unwrap();
+    let plain = |ms: u64| format!("{}-abcdef", moment(&crate::iso(ms)));
+    assert!(owner.made(&plain(NOW)) && owner.made(&plain(NOW + 7_200_000)));
+    assert!(!owner.made(&plain(NOW + 3_600_000)));
+    assert_eq!(Owner::of(&old.db).unwrap().mark, owner.mark, "it stays");
+}
+
+#[test]
 fn it_is_due_daily_in_the_apps_own_time() {
     let (app, files) = shop();
     assert_eq!(next_due(&app.db, &app.contract), Some(0), "the first at once");
@@ -397,13 +451,16 @@ fn who_may_see_start_and_download() {
     assert_eq!(call(&key, "GET", file).unwrap_err(), (403, "screen_only"));
     assert_eq!(call(&owner, "GET", "/download?name=../x").unwrap_err(), (404, "not_found"));
     call(&owner, "GET", &format!("{file}&from=200")).unwrap();
+    for whole in ["&from=0", "&from=", "&from=x"] {
+        call(&owner, "GET", &format!("{file}{whole}")).unwrap();
+    }
 
     assert_eq!(call(&owner, "POST", "/run").unwrap(), json!({"started": true}));
     assert!(take_asked());
     let s = call(&owner, "GET", "").unwrap();
     assert_eq!((&s["running"], &s["backups"][0]["name"], &s["settings"]["time"]), (&json!(true), &json!("2026-12-29T050000Z-abcdef"), &json!("01:00")));
     let logged: i64 = app.db.query_row("SELECT COUNT(*) FROM _audit WHERE action = 'download a backup'", [], |r| r.get(0)).unwrap();
-    assert_eq!(logged, 1, "once for one download");
+    assert_eq!(logged, 4, "once for each download, and not for its later pieces");
     let mut bucket = Bucket::default();
     bucket.work(&app, &files, NOW, |_, _| {});
     assert_eq!(bucket.list.len(), 1);

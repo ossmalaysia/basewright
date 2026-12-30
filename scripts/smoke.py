@@ -156,6 +156,9 @@ check("mcp tools", {"describe_app", "create_record", "propose_change", "list_cha
 # --- build the app through MCP: propose -> human approves -> live, no restart
 crm = cli("init", "--template", "crm", os.path.join(d, "tpl")); check("cli init", crm.returncode == 0)
 crm_yaml = open(os.path.join(d, "tpl", "contract.yaml")).read()
+with open(os.path.join(d, "tpl", "contract.yaml"), "a") as f: f.write("# mine\n")
+r = cli("init", os.path.join(d, "tpl")); check("init keeps a contract that is there", r.returncode == 1 and "pass --force" in r.stderr and open(os.path.join(d, "tpl", "contract.yaml")).read() == crm_yaml + "# mine\n", r.stderr)
+r = cli("init", "--force", os.path.join(d, "tpl")); check("init --force replaces it", r.returncode == 0 and open(os.path.join(d, "tpl", "contract.yaml")).read() == crm_yaml, r.stderr)
 err, r = tool("validate_change", {"contract": "entities: {A: {fields: {x: {type: nope_missing}}}}\n"})
 check("unknown type refused", err and "unknown type" in json.dumps(r))
 err2, r2 = tool("validate_change", {"contract": "entities: {A: {fields: {x: {type: ref, entity: Zed}}}}"})

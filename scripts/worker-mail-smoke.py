@@ -373,7 +373,11 @@ ends("the email then leaves by itself", off, "Sent"); check("once", [json.loads(
 
 # ---- sending, with access approved by an admin
 
+M.refused = True; M.sent.clear(); time.sleep(2.1)
+off = outgoing("Before the switch"); ends("the sign-in is lost once more", off, "Failed"); M.refused = False
 c, r = http("PUT", "/connectors/OutgoingMail/settings", {**APP, "mailboxes": [{"address": SHARED, "known_only": False}], "send_from": [SHARED]}); check("sending with the business's own app", c == 200 and r["auth"] == "app", r)
+check("nobody is asked to sign in any more", r["send_status"] == "ready" and r["reason"] is None and not r["reconnect_needed"], r)
+ends("what the lost sign-in stopped leaves by itself", off, "Sent"); check("and once", len(M.sent) == 1, M.sent)
 c, r = http("POST", "/connectors/OutgoingMail/disconnect", {}); check("the sign-in to send is forgotten", c == 200, r)
 M.sent.clear(); own = outgoing("By the app"); ends("an email is sent without any person's sign-in", own, "Sent"); check("once", len(M.sent) == 1)
 

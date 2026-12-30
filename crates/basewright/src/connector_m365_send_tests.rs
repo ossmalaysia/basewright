@@ -626,6 +626,51 @@ fn send_refusals_mark_the_outage_and_signin_or_health_recovery_resends_once() {
 
     // The sender registry keeps one instance per connector for the process.
     assert_api_key_cannot_use_personal_connection(&s, &mgr, &mut app, &support);
+
+    // from here on only the shared connection sends
+    for id in [&own_id, &other_id] { std::fs::remove_file(personal_file(&dir.0, id)).unwrap(); }
+    moving_to_an_app_registration_ends_the_call_to_sign_in_and_sends_what_failed(&s, &dir, &mgr, &mut app);
+}
+
+/// A sign-in that is refused, then the same connector with an app registration.
+/// Part of the test above: the sender is registered once for all tests.
+fn moving_to_an_app_registration_ends_the_call_to_sign_in_and_sends_what_failed(s: &Stub, dir: &Scratch, mgr: &Manager, app: &mut basewright_core::App) {
+    let root = crate::test_support::root();
+    let stage = |app: &basewright_core::App, id: &str| basewright_core::get_one(&app.db, OUT, id).unwrap()["stage"].clone();
+    let registration = json!({"auth": "app", "tenant_id": "tenant-1", "client_id": "client-1", "client_secret": "made-up-secret", "send_from": [OWN]});
+    save_send_signin(mgr, true);
+    let mut at = AT + 100 * HOUR;
+    // the change of settings notes it, or (one made with an older version) the next look
+    for noted in [true, false] {
+        at += HOUR;
+        mgr.update(OUT, &json!({"auth": "signin"})).unwrap();
+        basewright_core::set_time(Some(at));
+        s.w().refresh_reject = Some(mfa());
+        let id = draft_outgoing(app, "Refused", OWN, None);
+        basewright_core::route(app, &root, "PATCH", &format!("/api/v1/records/OutgoingMail/{id}"), r#"{"stage":"Sending"}"#).unwrap();
+        send_health_tick(mgr, at);
+        assert_eq!(stage(app, &id), "Failed");
+        assert!(mgr.state(OUT).reconnect_needed);
+        let sent_before = posts(s).len();
+        if noted {
+            let status = mgr.update(OUT, &registration).unwrap();
+            assert_eq!((&status["send_status"], &status["reason"], &status["reconnect_needed"]), (&json!("ready"), &Value::Null, &json!(false)));
+            assert!(!mgr.state(OUT).reconnect_needed);
+        } else {
+            let mut raw = m365::read_raw(&dir.0, OUT).unwrap().unwrap();
+            raw["auth"] = json!("app");
+            write_settings(&dir.0, OUT, &raw);
+            assert!(mgr.state(OUT).reconnect_needed);
+            let status = mgr.status(&app.contract);
+            assert_eq!(status["connectors"].as_array().unwrap().iter().find(|c| c["entity"] == OUT).unwrap()["send_status"], "ready");
+        }
+        send_health_tick(mgr, at + 1000);
+        send_health_tick(mgr, at + 2000);
+        assert_eq!(stage(app, &id), "Sent");
+        assert_eq!(posts(s).len(), sent_before + 1, "once");
+        assert!(!mgr.state(OUT).reconnect_needed && !mgr.state(OUT).resend_pending);
+    }
+    basewright_core::set_time(None);
 }
 
 const PERSONAL: &str = "/api/v1/connectors/personal-sending";
