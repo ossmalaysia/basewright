@@ -31,6 +31,8 @@ test('each language falls back to original wording and treats interpolated text 
     assert.equal(ctx.uiText('A new label'),'A new label');
     assert.equal(ctx.uiText('toString'),'toString');
     assert.ok(ctx.uiText('All {name}','$&').endsWith('$&'));
+    const moved=ctx.uiText('Move {name} to {stage}?',{name:'{stage}',stage:'$&'});
+    assert.ok(moved.includes('{stage}')&&moved.includes('$&'),moved);
   }
 });
 

@@ -23,7 +23,8 @@
       "**Sign-ins are in the audit log.** It now shows when someone signed in with a password, and when a wrong password or too many tries were refused.",
       "**The app's page runs only its own scripts.** The browser refuses any other script, so text that someone saved in a record can't become one.",
       "A webhook or a form can no longer name one of Basewright's own secret settings, such as `BASEWRIGHT_SECRETS_KEY`. A delivery that fails names the setting and never shows what it holds.",
-      "**A public server takes only a small number of new AI clients at a time.** An AI client registers itself before anyone signs in. That is now at most 30 an hour from one address, and clients that nobody signed in with make room for new ones. Connected clients stay."
+      "**A public server takes only a small number of new AI clients at a time.** An AI client registers itself before anyone signs in. That is now at most 30 an hour from one address, and clients that nobody signed in with make room for new ones. Connected clients stay.",
+      "**More of the app is in Malay and Chinese.** On records, lists, files, notifications, documents and downloads, headings and messages such as **Details**, **Worked out** and **No files yet** used to stay in English. **Settings** and other pages for admins still show some English text."
     ]
   },
   "releases": [
