@@ -235,7 +235,7 @@ pub fn origin_allowed(contract: &Value, name: &str, origin: Option<&str>) -> boo
     }
 }
 
-fn addr_hash(form: &str, ip: &str) -> String {
+pub(crate) fn addr_hash(form: &str, ip: &str) -> String {
     crate::auth::hex(&Sha256::digest(format!("basewright-form:{}:{}", form, ip).as_bytes()))[..32].to_string()
 }
 

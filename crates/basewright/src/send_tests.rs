@@ -1467,7 +1467,7 @@ fn rest_and_mcp_log_are_paginated_and_exclude_message_text_and_secrets() {
 fn oauth(app: &mut basewright_core::App) -> String {
     use basewright_core::oauth::{authorize_submit, parse_form, register, token};
     let cb = "https://claude.ai/api/mcp/auth_callback";
-    let (status, client) = register(&app.db, &json!({"client_name": OAUTH_CLIENT, "redirect_uris": [cb]}).to_string());
+    let (status, client) = register(&app.db, &json!({"client_name": OAUTH_CLIENT, "redirect_uris": [cb]}).to_string(), None);
     assert_eq!(status, 201, "{}", client);
     let id = client["client_id"].as_str().unwrap();
     let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
