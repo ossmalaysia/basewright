@@ -1,6 +1,13 @@
 """Environment compatibility for the smoke and benchmark scripts."""
 
+import base64
+import hashlib
+import hmac
+import json
 import os
+import secrets
+import time
+from urllib.parse import parse_qs, urlsplit
 
 
 def basewright_env(suffix, default=None):
@@ -17,29 +24,27 @@ def clean_engine_environment():
     }
 
 
+def encode(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=")
+
+
+def link_token(key, origin, act, at, **claims):
+    """What the trusted site signs."""
+    claims = {"act": act, "aud": origin, "iat": at, "exp": at + 60, "jti": secrets.token_urlsafe(18), **claims}
+    first = encode(json.dumps(claims).encode())
+    mac = hmac.digest(key.encode(), b"basewright link v1." + first, "sha256")
+    return (first + b"." + encode(mac)).decode()
+
+
 def check_links(raw, check, origin, key, http):
     """Exercise the trusted site protocol over real HTTP without following the redirect."""
-    import base64
-    import hashlib
-    import hmac
-    import json
-    import secrets
-    import time
-    from urllib.parse import urlsplit, parse_qs
-
-    def encode(data):
-        return base64.urlsafe_b64encode(data).rstrip(b"=")
 
     def issue(act, at, state=None, **extra):
-        claims = {"act": act, "aud": origin, "sub": "smoke-person", "iat": at, "exp": at + 60, "jti": secrets.token_urlsafe(18)}
+        if act in ("enter", "end"):
+            extra["sub"] = "smoke-person"
         if act == "enter":
-            claims.update(name="links+test", role="use", next=query["next"][0], state=state)
-        if act in ("usage", "limits"):
-            claims.pop("sub")
-            claims.update(extra)
-        first = encode(json.dumps(claims).encode())
-        mac = hmac.digest(key.encode(), b"basewright link v1." + first, "sha256")
-        return (first + b"." + encode(mac)).decode()
+            extra.update(name="links+test", role="use", next=query["next"][0], state=state)
+        return link_token(key, origin, act, at, **extra)
 
     status, _, body = raw("GET", "/api/v1/auth/state")
     check("sign-in settings omit the trusted address", status == 200 and "url" not in json.loads(body)["link"])

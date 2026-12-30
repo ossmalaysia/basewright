@@ -1160,6 +1160,108 @@ fn site_reports_and_replaces_limits_in_issue_order() {
 }
 
 #[test]
+fn the_site_pauses_an_app_and_lets_it_go_on_in_issue_order() {
+    let mut s = fresh();
+    let at = epoch();
+    let signed = |stamp: i64, paused: Value| {
+        let mut v = ending("ignored", stamp);
+        v.as_object_mut().unwrap().remove("sub");
+        v["act"] = json!("pause");
+        v["paused"] = paused;
+        token(&v)
+    };
+    let set = |s: &mut Server, stamp: i64, paused: Value| site(s, "pause", &signed(stamp, paused));
+    let t = signed(at, json!(true));
+    assert_eq!(site(&mut s, "limits", &t).0, 403, "signed for something else");
+    assert_eq!(site(&mut s, "pause", &sign(t.split_once('.').unwrap().0, "wrong")).0, 403);
+    assert!(!crate::pause::on(&s.app.db));
+    for bad in [Value::Null, json!("true"), json!(1)] {
+        let (status, v) = set(&mut s, at, bad);
+        assert_eq!((status, &v["error"]["code"]), (422, &json!("invalid_pause")));
+    }
+
+    crate::automations::take_queued();
+    assert_eq!(site(&mut s, "pause", &t), (200, json!({"applied":true,"paused":true})));
+    assert_eq!(site(&mut s, "pause", &t).0, 403, "a link works once");
+    assert!(crate::pause::on(&s.app.db));
+    assert!(!crate::automations::take_queued());
+    assert_eq!(set(&mut s, at, json!(true)).1["applied"], true);
+    assert_eq!(set(&mut s, at - 1, json!(false)), (200, json!({"applied":false,"paused":true})));
+    let usage = |s: &mut Server| {
+        let mut v = ending("ignored", at);
+        v["act"] = json!("usage");
+        site(s, "usage", &token(&v)).1["paused"].clone()
+    };
+    assert_eq!(usage(&mut s), true);
+    assert_eq!(set(&mut s, at, json!(false)), (200, json!({"applied":true,"paused":false})));
+    assert_eq!(usage(&mut s), false);
+    assert!(crate::automations::take_queued(), "the host sees to what waited");
+    let log = {
+        let mut q = s.app.db.prepare("SELECT actor || ' ' || surface || ' ' || action FROM _audit WHERE entity='_paused' ORDER BY rowid").unwrap();
+        let rows = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    assert_eq!(log, ["site link pause", "site link resume"], "a repeated call changes nothing");
+
+    set(&mut s, at, json!(true));
+    let open = |s: &Server, links: bool| crate::limits::configure(&s.app.db, links, |_| None, |_| panic!()).unwrap();
+    open(&s, true);
+    assert!(crate::pause::on(&s.app.db), "a restart changes nothing");
+    s.links = None;
+    assert_eq!(site(&mut s, "pause", "bad").0, 404);
+    open(&s, false);
+    assert!(!crate::pause::on(&s.app.db), "nobody could end it");
+}
+
+#[test]
+fn after_a_long_pause_only_what_was_due_within_a_day_is_done() {
+    let s = fresh();
+    let db = &s.app.db;
+    let now = crate::unix_millis() as i64;
+    let run = |sql: &str| db.execute(sql, params![]).unwrap();
+    run("INSERT INTO _users (name, role, salt, hash, rounds) VALUES ('ada', 'owner', '', '', 1)");
+    run("INSERT INTO _automation_settings (name, paused) VALUES ('off', 1)");
+    for (id, hours) in [("old", 25), ("new", 23)] {
+        let due = now - hours * 3_600_000;
+        run(&format!("INSERT INTO _sends (id, entity, record, connector, record_version, attempt, state, tag, created_at, updated_at, due_at)
+            VALUES ('{id}', 'Mail', '{id}', 'test', 1, 1, 'queued', '{id}', '', '', {due})"));
+        run(&format!("INSERT INTO _webhook_outbox (id, webhook, body, due_at, status) VALUES ('{id}', 'site', '', {due}, 'queued')"));
+        run(&format!("INSERT INTO _push_outbox (id, notification_id, subscription_id, due_at, status) VALUES ('{id}', 'n', 's', {due}, 'queued')"));
+        run(&format!("INSERT INTO _agent_runs (id, agent, origin, task, status, provider, mode, model, transcript, log, created, created_at, requested_by, progress_at)
+            VALUES ('{id}', 'bot', 'task', '', 'queued', '', '', '', '[]', '[]', {due}, '', 'ada', {due})"));
+        for name in ["on", "off"] {
+            run(&format!("INSERT INTO _automation_runs (id, \"key\", automation, trigger, entity, record_id, status, due_at, created_at, updated_at, root)
+                VALUES ('{name}-{id}', '{name}-{id}', '{name}', '', 'Deal', 'd', 'queued', {due}, '', '', '')"));
+        }
+    }
+    run("INSERT INTO _employee_mail_drafts (entity, record, employee, pending_version) VALUES ('Mail', 'd', 'bot', 1)");
+    let states = |table: &str, column: &str| {
+        let mut q = db.prepare(&format!("SELECT id || ' ' || {column} FROM {table} ORDER BY id")).unwrap();
+        let rows = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap().join(", ")
+    };
+
+    let at = epoch();
+    crate::pause::set(db, false, at).unwrap();
+    assert_eq!(states("_sends", "state"), "new queued, old queued", "it wasn't paused");
+    crate::pause::set(db, true, at).unwrap();
+    crate::pause::set(db, false, at).unwrap();
+    assert_eq!(states("_sends", "state"), "new queued, old failed");
+    assert_eq!(states("_webhook_outbox", "status"), "new queued, old failed");
+    assert_eq!(states("_push_outbox", "status"), "new queued, old dropped");
+    assert_eq!(states("_agent_runs", "status"), "new queued, old failed");
+    assert_eq!(states("_automation_runs", "status"), "off-new queued, off-old queued, on-new queued, on-old failed");
+    let one = |sql: &str| db.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+    for sql in ["SELECT error FROM _sends WHERE id='old' AND due_at IS NULL AND apply_at IS NOT NULL", "SELECT error FROM _webhook_outbox WHERE id='old'",
+        "SELECT problem FROM _agent_runs WHERE id='old'", "SELECT error FROM _automation_runs WHERE id='on-old'"] {
+        assert!(one(sql).starts_with("The app was paused when this was due"), "{sql}");
+    }
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM _employee_mail_drafts WHERE pending_version IS NULL", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(one("SELECT body FROM _notifications WHERE title='This app was paused'"),
+        "Due more than a day ago, so not done: 1 email, 1 webhook delivery, 1 automation run, 1 task of a digital employee. Start again what is still needed.");
+}
+
+#[test]
 fn limits_example() {
     let doc = include_str!("../../../../../docs/limits.md");
     let tokens: Vec<_> = doc.lines().filter(|line| line.starts_with("eyJ")).collect();
@@ -1173,6 +1275,17 @@ fn limits_example() {
         let bytes = b64url_decode(t.split_once('.').unwrap().0).unwrap();
         assert!(doc.contains(std::str::from_utf8(&bytes).unwrap()));
     }
+}
+
+#[test]
+fn pause_example() {
+    let doc = include_str!("../../../../../docs/sign-in-links.md");
+    let doc = doc.split("## Pausing an app").nth(1).unwrap();
+    let t = doc.lines().find(|line| line.starts_with("eyJ")).unwrap();
+    let v = settings().verify(t, "pause", 1700000000, &mut String::new()).unwrap();
+    assert_eq!(v["paused"], true);
+    let bytes = b64url_decode(t.split_once('.').unwrap().0).unwrap();
+    assert!(doc.contains(std::str::from_utf8(&bytes).unwrap()));
 }
 
 #[test]

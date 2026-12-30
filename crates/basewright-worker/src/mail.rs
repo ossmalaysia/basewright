@@ -23,7 +23,7 @@ use basewright_core::connectors::service::{self, Host};
 use basewright_core::connectors::{self, Applier, Change, PagePlan, Report};
 use basewright_core::db::{Db, OptionalExtension};
 use basewright_core::remote_access::Refusal;
-use basewright_core::{params, unix_millis, App};
+use basewright_core::{params, pause, unix_millis, App};
 use futures_util::StreamExt;
 use seal::Key;
 use serde_json::{json, Map, Value};
@@ -378,6 +378,9 @@ impl Mail {
 
     /// When mail next needs the alarm: a sync that is due, or a look at whether someone has signed in.
     pub fn next_due(&self, contract: &Value) -> Option<u64> {
+        if pause::on(&self.private().db) {
+            return None;
+        }
         let queue = sending::next_due(&self.private().db).map(|at| at.max(self.rest.get()));
         connected_entities(contract).filter_map(|ent| {
             let poll = self.private().pending(&ent).filter(Pending::waiting).map(|p| p.next_poll);
@@ -486,6 +489,7 @@ impl Mail {
 
     /// One step: the sign-ins to look at, the emails to send, then one page of the mail that has waited longest.
     pub async fn tick(&self, workspace: &Workspace) {
+        if pause::on(&self.private().db) { return }
         let Some(contract) = workspace.server.borrow().as_ref().map(|s| s.app.contract.clone()) else { return };
         let now = unix_millis();
         for ent in connected_entities(&contract) {
@@ -497,6 +501,8 @@ impl Mail {
             console_error!("basewright: sending email: {}", e);
             self.rest.set(unix_millis() + REST_MS);
         }
+        // it may have been paused while the emails went out
+        if pause::on(&self.private().db) { return }
         let mut due = vec![];
         for ent in mail_entities(&contract) {
             let raw = self.private().settings(&ent);

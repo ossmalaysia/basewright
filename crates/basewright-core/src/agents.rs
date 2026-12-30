@@ -2460,6 +2460,9 @@ pub enum Step {
 
 /// The oldest run that is ready, marked as working. One run per employee at a time.
 pub fn claim(db: &Connection) -> Result<Option<String>, ApiErr> {
+    if crate::pause::on(db) {
+        return Ok(None);
+    }
     let now_ms = unix_millis() as i64;
     // work whose runner disappeared (a restart) is picked up where it stopped
     let mut st = db.prepare("SELECT r.id, r.agent FROM _agent_runs r JOIN _agents a ON a.name = r.agent
@@ -2474,6 +2477,19 @@ pub fn claim(db: &Connection) -> Result<Option<String>, ApiErr> {
         }
     }
     Ok(None)
+}
+
+/// After a long pause: work that nobody has touched since `before` ends, and
+/// whoever asked for it hears why. How many there were.
+pub(crate) fn end_late(db: &Connection, before: i64, why: &str) -> Result<usize, ApiErr> {
+    let mut st = db.prepare("SELECT id FROM _agent_runs WHERE status IN ('queued','running') AND created <= ?1 AND progress_at <= ?1").map_err(dberr)?;
+    let late: Vec<String> = st.query_map(params![before], |r| r.get(0)).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+    for id in &late {
+        if let Some(run) = load_run(db, id)? {
+            finish(db, &run, "failed", None, Some(why))?;
+        }
+    }
+    Ok(late.len())
 }
 
 /// Gives a claimed run back between two steps. It goes on where it is.
@@ -2495,7 +2511,7 @@ pub fn abandoned(db: &Connection, wait_ms: i64) -> Result<(), ApiErr> {
 /// in between. Not later than now: there is work.
 pub fn next_due(app: &App) -> Result<Option<i64>, ApiErr> {
     let db = &app.db;
-    if app.contract.is_null() || email::practice_active(db) {
+    if app.contract.is_null() || email::practice_active(db) || crate::pause::on(db) {
         return Ok(None);
     }
     let staff: i64 = db.query_row("SELECT COUNT(*) FROM _agents WHERE enabled = 1", params![], |r| r.get(0)).map_err(dberr)?;
@@ -2605,6 +2621,10 @@ fn over_limit(db: &Connection, agent: &Value) -> Result<Option<String>, ApiErr> 
 pub fn prepare(app: &mut App, run_id: &str) -> Result<Step, ApiErr> {
     let Some(mut run) = load_run(&app.db, run_id)? else { return Ok(Step::Idle) };
     if run.status != "running" {
+        return Ok(Step::Idle);
+    }
+    if crate::pause::on(&app.db) {
+        release(&app.db, run_id)?;
         return Ok(Step::Idle);
     }
     let Some(agent) = employee(&app.db, &run.agent)? else {
@@ -3011,7 +3031,7 @@ fn changes_since(app: &App, agent: &str, entity: &str, event: Option<&str>, posi
 /// Queue the runs that are due: schedules whose time has come, and records
 /// that were created or changed since a watching job last looked.
 pub fn tick(app: &mut App) -> Result<usize, ApiErr> {
-    if app.contract.is_null() || email::practice_active(&app.db) {
+    if app.contract.is_null() || email::practice_active(&app.db) || crate::pause::on(&app.db) {
         return Ok(0);
     }
     let now_ms = unix_millis() as i64;

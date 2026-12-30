@@ -426,6 +426,52 @@ fn queue_and_record_commit_together_and_worker_saves_results() {
 }
 
 #[test]
+fn a_paused_app_sends_no_email_and_goes_on_where_it_was() {
+    let mut f = Fixture::production();
+    let (first, second) = (f.queue(json!({})), f.queue(json!({})));
+    let pause = "INSERT INTO _paused VALUES (1,1,0)";
+    let go_on = |f: &Fixture| f.server.app.db.execute("DELETE FROM _paused", params![]).unwrap();
+    f.server.app.db.execute(pause, params![]).unwrap();
+    assert_eq!(sending::next_due(&f.server.app.db), None);
+    f.tick(0);
+    assert!(!f.manager.tick(), "resting is no failure");
+    assert!(sending::take(&f.server.app, &Delivery { production: true, redirect: None }, AT as i64, |_| Default::default()).unwrap().is_none());
+    assert!(MAIL.with_borrow(|m| m.messages.is_empty()));
+    go_on(&f);
+    assert!(sending::next_due(&f.server.app.db).is_some());
+
+    // paused while an email is on its way: that one is noted, the next one waits
+    let other = crate::backends::open(f.dir.join("test.db").to_str().unwrap()).unwrap();
+    during_send(move || { other.execute(pause, params![]).unwrap(); });
+    MAIL.with_borrow_mut(|m| m.sends.extend([sent(), sent()]));
+    f.tick(0);
+    let states = |f: &mut Fixture| { let mut s: Vec<String> = f.log().iter().map(|s| s["state"].as_str().unwrap().into()).collect(); s.sort(); s };
+    assert_eq!((MAIL.with_borrow(|m| m.messages.len()), states(&mut f)), (1, vec!["queued".into(), "sent".into()]));
+    go_on(&f);
+    f.tick(MINUTE);
+    assert_eq!((MAIL.with_borrow(|m| m.messages.len()), states(&mut f)), (2, vec!["sent".into(), "sent".into()]));
+    for id in [first, second] { assert_eq!(f.record(&id)["stage"], "Sent"); }
+}
+
+#[test]
+fn an_email_due_long_before_a_pause_ended_fails_and_can_be_sent_again() {
+    let mut f = Fixture::production();
+    let id = f.queue(json!({}));
+    basewright_core::pause::set(&f.server.app.db, true, 1).unwrap();
+    f.server.app.db.execute("UPDATE _sends SET due_at = 1", params![]).unwrap();
+    basewright_core::pause::set(&f.server.app.db, false, 1).unwrap();
+    f.manager.tick();
+    assert!(MAIL.with_borrow(|m| m.messages.is_empty()));
+    let record = f.record(&id);
+    assert_eq!(record["stage"], "Failed");
+    assert!(record["error"].as_str().unwrap().starts_with("The app was paused when this was due"), "{record}");
+    f.call("PATCH", &path(&id), json!({"stage": "Sending"}));
+    MAIL.with_borrow_mut(|m| m.sends.push_back(sent()));
+    f.tick(MINUTE);
+    assert_eq!((MAIL.with_borrow(|m| m.messages.len()), f.record(&id)["stage"].clone()), (1, json!("Sent")));
+}
+
+#[test]
 fn a_reply_carries_the_original_provider_id_even_without_a_message_id_field() {
     let mut f = Fixture::production();
     let provider_id = "mailbox@example.com|original";

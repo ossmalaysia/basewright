@@ -30,7 +30,7 @@ Choose English, Bahasa Melayu or Simplified Chinese at sign-in, in the sidebar o
 
 A site that opens a workspace can pass the language its visitor uses, as `lang` in the address: `https://app.example.com/?lang=ms#/Tasks`. The screen takes it out of the address and stores it in `basewright.language.site`. It replaces English as the default until the site passes another one. A language picked in the workspace always wins, and one the workspace doesn't have shows English.
 
-Interface strings use the original English wording as keys in `ui/i18n/ms.json` and `ui/i18n/zh-CN.json`. The server embeds these files in the page. Their contents contribute to the installed app's cache version. Use `uiText` for UI copy and retain named placeholders. Record contents, input values, IDs and expressions must stay untouched.
+Interface strings use the original English wording as keys in `ui/i18n/ms.json` and `ui/i18n/zh-CN.json`. The server embeds these files in the page. Their contents contribute to the installed app's cache version. Use `uiText` for UI copy and retain named placeholders: `uiText('Delete {name}?', name)`, or an object for more than one, `uiText('Move {name} to {stage}?', {name, stage})`. Buttons, banners, toasts and empty states look up their own text, so pass them the English wording. Record contents, input values, IDs and expressions must stay untouched.
 
 Template labels live under `templates/<app.name>/i18n/`. For a native deployment, add an `i18n` directory beside `contract.yaml` to supply workspace-specific overrides. For example, a custom workspace can provide `i18n/ms.json` containing the following labels.
 

@@ -4,13 +4,15 @@ stand-in for Microsoft that this script runs itself. Nothing leaves this machine
 Usage: python3 scripts/worker-mail-smoke.py http://127.0.0.1:8787 <SETUP-CODE> <PORT> [STATE-DIR]
 The workspace must be new, with BASEWRIGHT_SECRETS_KEY set, and
 BASEWRIGHT_TEST_LOGIN_URL and BASEWRIGHT_TEST_GRAPH_URL at http://127.0.0.1:<PORT>,
-and BASEWRIGHT_PRODUCTION=1. MAIL_SENDS=off in this script's environment: the
+BASEWRIGHT_PRODUCTION=1, and sign-in links with BASEWRIGHT_LINK_KEY, which this
+script's environment has too. MAIL_SENDS=off in this script's environment: the
 Worker has no BASEWRIGHT_PRODUCTION, and the only test is that nothing is sent.
 STATE-DIR (wrangler's --persist-to): also check that no secret is stored in the clear."""
 import base64, json, os, pathlib, sys, time, urllib.parse
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from basewright_env import basewright_env, link_token
 
 BASE, SETUP_CODE, PORT = sys.argv[1].rstrip("/"), sys.argv[2], int(sys.argv[3])
 STATE = pathlib.Path(sys.argv[4]) if len(sys.argv) > 4 else None
@@ -378,6 +380,27 @@ check("nobody is asked to sign in any more", r["send_status"] == "ready" and r["
 ends("what the lost sign-in stopped leaves by itself", off, "Sent"); check("and once", len(M.sent) == 1, M.sent)
 c, r = http("POST", "/connectors/OutgoingMail/disconnect", {}); check("the sign-in to send is forgotten", c == 200, r)
 M.sent.clear(); own = outgoing("By the app"); ends("an email is sent without any person's sign-in", own, "Sent"); check("once", len(M.sent) == 1)
+
+# ---- paused by the trusted site
+
+def pause(on):
+    t = link_token(basewright_env("LINK_KEY"), BASE, "pause", int(time.time()), paused=on)
+    return http("POST", "/auth/link/pause", {"t": t}, session=False)
+
+M.answers = [503]; waiting = outgoing("Waiting")  # its second try falls due while the app is paused
+wait("an email waits for its second try", lambda: len(attempts(waiting)) == 2)
+c, r = pause(True); check("the app is paused", c == 200 and r == {"applied": True, "paused": True}, r)
+M.sent.clear(); held = outgoing("Held")
+M.messages["m70"] = message(70, receivedDateTime="2026-12-09T00:00:00Z"); M.delta["inbox"] = [{"id": "m70"}]
+c, r = http("POST", "/connectors/Mail/sync", {}); check("people can still ask for a sync", c == 200, r)
+asked = len(M.seen); time.sleep(65)
+check("nothing is read or sent for over a minute", len(M.seen) == asked and not M.sent, (M.seen[asked:], M.sent))
+check("the email waits", http("GET", "/records/OutgoingMail/" + held)[1]["stage"] == "Sending")
+c, r = pause(False); check("the app goes on", c == 200 and r == {"applied": True, "paused": False}, r)
+for x in (held, waiting): ends("an email that waited leaves by itself", x, "Sent")
+left = [json.loads(x[2])["message"]["subject"] for x in M.sent]
+check("each once", left.count("Held") == left.count("Waiting") == 1 and len(set(left)) == len(left), left)
+wait("the mail that came meanwhile is read, and its automation runs", lambda: any(x["subject"] == "Mail 70" and x["seen"] == "yes" for x in mails()))
 
 c, r = http("PUT", "/connectors/Mail/settings", {"enabled": False}); check("turned off", r["reason"] == "turned off" and r["next_run"] is None, r)
 c, r = http("POST", "/connectors/Mail/sync", {}); check("then nothing syncs", c == 409, r)

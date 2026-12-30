@@ -154,6 +154,7 @@ test('HTML stays literal and image syntax creates text or a link', () => {
 });
 
 test('read and edit switches retain the source and preview the current value', () => {
+  context.uiText = (text, name) => text.replace('{name}', name);
   context.ui = {
     el(tag, className, children = [], attrs = {}) {
       const e = new Element(tag);

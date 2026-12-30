@@ -122,6 +122,7 @@ function mountRelated(secs, reply, nested = false) {
     meta: {entities: {Order: {fields: {number: {type: 'text'}}}}},
     labs: {},
     api: () => Promise.resolve(reply),
+    uiText: text => text,
     ui: {
       el: node,
       card: ({body, ...attrs}) => node('section', 'card', body, attrs),

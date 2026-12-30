@@ -101,7 +101,7 @@ fn current(db: &Db, version: i64) -> Result<bool, ApiErr> {
 }
 
 fn tick_at(db: &Db, c: &Value, version: i64, now: i64) -> Result<(), ApiErr> {
-    if !db.background() {
+    if !db.background() || crate::pause::on(db) {
         return Ok(());
     }
     let tz = crate::timezone_offset(c).map_err(|e| (422, "invalid_timezone", e, None))?;
@@ -345,6 +345,21 @@ mod tests {
             [], |r| r.get(0)).unwrap();
         assert_eq!(audited, 1);
         assert_eq!(crate::ctx(), old);
+    }
+
+    #[test]
+    fn a_paused_app_starts_no_export_and_goes_on_with_the_newest_slot() {
+        let c = contract();
+        let db = open(&c);
+        let tried = || db.query_row("SELECT COUNT(*) FROM _audit WHERE surface = 'schedule'", [], |r| r.get::<_, i64>(0)).unwrap();
+        tick_at(&db, &c, 0, month(1)).unwrap();
+        db.execute("INSERT INTO _paused VALUES (1,1,0)", []).unwrap();
+        tick_at(&db, &c, 0, month(2)).unwrap();
+        tick_at(&db, &c, 0, month(3)).unwrap();
+        assert_eq!(tried(), 0);
+        db.execute("UPDATE _paused SET paused=0", []).unwrap();
+        tick_at(&db, &c, 0, month(3) + 1000).unwrap();
+        assert_eq!(tried(), 1);
     }
 
     #[test]

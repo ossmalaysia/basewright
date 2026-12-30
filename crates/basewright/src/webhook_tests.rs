@@ -94,6 +94,35 @@ fn a_webhook_step_queues_one_signed_delivery_and_the_sender_posts_it() {
 }
 
 #[test]
+fn a_paused_app_runs_and_posts_nothing_until_it_goes_on() {
+    std::env::set_var("BASEWRIGHT_TEST_WEBHOOK_SECRET", "s3cret");
+    let app = app(HOOKS);
+    let pause = |on: i64| {
+        app.db.execute("INSERT INTO _paused VALUES (1,?1,0) ON CONFLICT(singleton) DO UPDATE SET paused=?1", params![on]).unwrap();
+    };
+    let next = || (basewright_core::automations::next_due(&app.db, &app.contract), webhooks::next_due(&app.db));
+    let deal = call(&app, "POST", "/api/v1/records/Deal", json!({"name": "ERP"}));
+    pause(1);
+    // people go on working; what it starts waits
+    call(&app, "PATCH", &format!("/api/v1/records/Deal/{}", deal["id"].as_str().unwrap()), json!({"stage": "Won"}));
+    assert_eq!((next(), run_due(&app, 100, 60_000).ran), ((None, None), 0));
+    assert!(deliveries(&app).is_empty());
+    pause(0);
+    assert!(next().0.is_some());
+    run(&app);
+    assert_eq!(deliveries(&app).len(), 1);
+
+    // paused with a delivery waiting, also one that a sender is about to take
+    let due = webhooks::due(&app.db, 10);
+    pause(1);
+    assert!(!webhooks::claim(&app.db, &due[0]));
+    assert_eq!((next().1, webhook_send::deliver_for(&app.db, &app.contract, &Fake::new(vec![]), None, 5_000)), (None, 0));
+    pause(0);
+    assert_eq!(webhook_send::deliver_for(&app.db, &app.contract, &Fake::new(vec![Ok(204)]), None, 5_000), 1);
+    assert_eq!(deliveries(&app)[0]["status"], "sent");
+}
+
+#[test]
 fn failures_are_retried_three_times_then_failed_and_a_refusal_fails_at_once() {
     std::env::set_var("BASEWRIGHT_TEST_WEBHOOK_SECRET", "s3cret");
     let app = app(HOOKS);

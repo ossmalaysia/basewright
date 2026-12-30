@@ -185,6 +185,9 @@ pub struct Due {
 
 /// The deliveries due now (queued, or claimed by a sender that stopped), at most `max`.
 pub fn due(db: &Connection, max: usize) -> Vec<Due> {
+    if crate::pause::on(db) {
+        return vec![];
+    }
     let now = crate::unix_millis() as i64;
     let Ok(mut st) = db.prepare("SELECT id, webhook, body, attempts FROM _webhook_outbox WHERE status IN ('queued', 'sending') AND due_at <= ?1 ORDER BY due_at LIMIT ?2") else { return vec![] };
     st.query_map(params![now, max as i64], |r| Ok(Due { id: r.get(0)?, webhook: r.get(1)?, body: r.get(2)?, attempts: r.get(3)? })).map(|rows| rows.filter_map(|x| x.ok()).collect()).unwrap_or_default()
@@ -192,11 +195,17 @@ pub fn due(db: &Connection, max: usize) -> Vec<Due> {
 
 /// When the next queued delivery is due (unix ms), if any.
 pub fn next_due(db: &Connection) -> Option<u64> {
+    if crate::pause::on(db) {
+        return None;
+    }
     db.query_row("SELECT MIN(due_at) FROM _webhook_outbox WHERE status IN ('queued', 'sending')", params![], |r| r.get::<_, Option<i64>>(0)).ok().flatten().map(|n| n.max(0) as u64)
 }
 
 /// Takes a due delivery; one compare-and-set, so two senders never both send it.
 pub fn claim(db: &Connection, d: &Due) -> bool {
+    if crate::pause::on(db) {
+        return false;
+    }
     let now = crate::unix_millis();
     db.execute(
         "UPDATE _webhook_outbox SET status = 'sending', due_at = ?2, updated_at = ?3 WHERE id = ?1 AND status IN ('queued', 'sending') AND due_at <= ?4",

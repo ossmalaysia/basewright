@@ -2169,7 +2169,7 @@ Barcode and QR rectangles in layout blocks and table cells count toward the
 1,000,000 drawing-command limit. Excess barcode work is refused before layout
 in both PDF and HTML with `422 render_failed` and the "too large to draw" message.
 
-Admins can read `GET /api/v1/usage`. The trusted site can sign `POST /api/v1/auth/link/usage` and `POST /api/v1/auth/link/limits` (422 `invalid_limits` for an invalid setting). Adding past a limit returns 403 `limit_reached` with a null field. See [Usage and limits](limits.md).
+Admins can read `GET /api/v1/usage`. The trusted site can sign `POST /api/v1/auth/link/usage` and `POST /api/v1/auth/link/limits` (422 `invalid_limits` for an invalid setting). `POST /api/v1/auth/link/pause` stops what the app does by itself, or lets it go on (see [Pausing an app](sign-in-links.md#pausing-an-app)). Adding past a limit returns 403 `limit_reached` with a null field. See [Usage and limits](limits.md).
 
 `GET /meta` includes `background_jobs: false` only when there is no connector host to run background jobs.
 
