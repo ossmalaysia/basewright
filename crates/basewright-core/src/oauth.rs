@@ -20,9 +20,21 @@ const CODE_TTL: i64 = 300;
 const ACCESS_TTL: i64 = 3600;
 const REFRESH_TTL: i64 = 30 * 24 * 3600;
 
+// Registering needs no sign-in, by design, so what a stranger can store is small.
+const REGISTER_BODY: usize = 16 * 1024;
+const REGISTER_URI: usize = 2000;
+/// Registrations an hour from one address (an office or an AI service may share one).
+const REGISTER_PER_ADDRESS: i64 = 30;
+/// Clients nobody has signed in with yet.
+const REGISTER_WAITING: i64 = 500;
+/// The time a person has to sign in before a waiting client may make room.
+const REGISTER_GRACE: i64 = 600;
+
 pub type Form = BTreeMap<String, String>;
 
 pub fn ensure(db: &Connection) -> Result<(), String> {
+    // registrations are counted like the entries of a public form
+    db.execute_batch(crate::forms::DDL).map_err(|e| e.to_string())?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS _oauth_clients (client_id TEXT PRIMARY KEY, name TEXT, redirect_uris TEXT NOT NULL, created_at INTEGER);
          CREATE TABLE IF NOT EXISTS _oauth_codes (hash TEXT PRIMARY KEY, client_id TEXT, redirect_uri TEXT, challenge TEXT, actor TEXT, scope TEXT, expires INTEGER);
@@ -171,21 +183,67 @@ fn oauth_err(status: u16, error: &str, desc: &str) -> (u16, Value) {
     (status, json!({"error": error, "error_description": desc}))
 }
 
+/// Clients without a token or a sign-in in progress.
+const UNUSED: &str = "client_id NOT IN (SELECT client_id FROM _oauth_tokens WHERE client_id IS NOT NULL) \
+    AND client_id NOT IN (SELECT client_id FROM _oauth_codes WHERE client_id IS NOT NULL)";
+
+fn waiting(db: &Connection) -> Result<i64, String> {
+    db.query_row(&format!("SELECT COUNT(*) FROM _oauth_clients WHERE {UNUSED}"), params![], |r| r.get(0)).map_err(|e| e.to_string())
+}
+
+/// Room for one more client that nobody has signed in with: the oldest go first.
+fn make_room(db: &Connection) -> Result<bool, String> {
+    if waiting(db)? < REGISTER_WAITING {
+        return Ok(true);
+    }
+    db.execute(
+        &format!("DELETE FROM _oauth_clients WHERE client_id IN (SELECT client_id FROM _oauth_clients WHERE {UNUSED} AND created_at < ?1 ORDER BY created_at LIMIT 100)"),
+        params![epoch() - REGISTER_GRACE],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(waiting(db)? < REGISTER_WAITING)
+}
+
+/// Counts one registration from `ip`; false when it has had its share this hour.
+fn count_registration(db: &Connection, ip: &str) -> Result<bool, String> {
+    const NAME: &str = "oauth/register"; // no form can have this name
+    let addr = crate::forms::addr_hash(NAME, &users::address_block(ip));
+    let now = crate::unix_millis() as i64;
+    let since = now - 3_600_000;
+    db.execute("DELETE FROM _form_hits WHERE form = ?1 AND at <= ?2", params![NAME, since]).map_err(|e| e.to_string())?;
+    let mine: i64 = db
+        .query_row("SELECT COUNT(*) FROM _form_hits WHERE form = ?1 AND addr = ?2", params![NAME, addr], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if mine >= REGISTER_PER_ADDRESS {
+        return Ok(false);
+    }
+    db.execute("INSERT INTO _form_hits (form, addr, at) VALUES (?1, ?2, ?3)", params![NAME, addr, now]).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// Dynamic client registration (public clients only; PKCE is mandatory).
-pub fn register(db: &Connection, body: &str) -> (u16, Value) {
+/// `ip`: the client address, when it tells one client from another.
+pub fn register(db: &Connection, body: &str, ip: Option<&str>) -> (u16, Value) {
+    if body.len() > REGISTER_BODY {
+        return oauth_err(413, "invalid_client_metadata", "the registration is too large");
+    }
     let b: Value = match serde_json::from_str(body) {
         Ok(v @ Value::Object(_)) => v,
         _ => return oauth_err(400, "invalid_client_metadata", "body must be a JSON object"),
     };
     let uris: Vec<String> = b.get("redirect_uris").and_then(|u| u.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-    if uris.is_empty() || uris.len() > 10 || !uris.iter().all(|u| redirect_ok(u)) {
-        return oauth_err(400, "invalid_redirect_uri", "redirect_uris must be https URLs, or http on localhost");
+    if uris.is_empty() || uris.len() > 10 || !uris.iter().all(|u| u.len() <= REGISTER_URI && redirect_ok(u)) {
+        return oauth_err(400, "invalid_redirect_uri", "redirect_uris must be https URLs, or http on localhost, of at most 2,000 characters");
     }
     let name: String = b.get("client_name").and_then(|n| n.as_str()).unwrap_or("MCP client").chars().take(80).collect();
-    let n: i64 = db.query_row("SELECT COUNT(*) FROM _oauth_clients", params![], |r| r.get(0)).unwrap_or(0);
-    if n >= 500 {
-        // registration is unauthenticated by design; keep the table bounded
-        let _ = db.execute("DELETE FROM _oauth_clients WHERE client_id NOT IN (SELECT DISTINCT client_id FROM _oauth_tokens) AND created_at < ?1", params![epoch() - 3600]);
+    let allowed = match ip {
+        Some(ip) => count_registration(db, ip),
+        None => Ok(true),
+    };
+    match allowed.and_then(|ok| if ok { make_room(db) } else { Ok(false) }) {
+        Ok(true) => {}
+        Ok(false) => return oauth_err(429, "temporarily_unavailable", "too many new AI clients. Try again later"),
+        Err(e) => return oauth_err(500, "server_error", &e),
     }
     let client_id = match secret("kc_") {
         Ok(s) => s,
