@@ -170,3 +170,57 @@ fn closed_password_disclosure_allows_cancel_and_failed_login_reopens_it() {
     assert!(fields.contains("value=\"build\" checked"));
     assert!(!fields.contains("value=\"use\" checked"));
 }
+
+fn register_from(s: &mut Server, ip: &str, uri: &str) -> u16 {
+    let body = serde_json::json!({"client_name": "Claude", "redirect_uris": [uri]}).to_string();
+    s.handle(&Request {
+        method: "POST".into(), path: "/oauth/register".into(), query: String::new(), body: body.into_bytes(),
+        headers: vec![("Host".into(), HOST.into()), ("Content-Type".into(), "application/json".into())],
+        peer_loopback: false, peer_ip: Some(ip.into()),
+    }).status
+}
+
+fn count(s: &Server, sql: &str) -> i64 {
+    s.app.db.query_row(sql, basewright_core::params![], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn registration_is_small_and_limited_per_address() {
+    let mut s = server();
+    let long = format!("{CB}?x={}", "a".repeat(2000));
+    assert_eq!(register_from(&mut s, "192.0.2.1", &long), 400);
+    assert_eq!(register_from(&mut s, "192.0.2.1", &format!("{CB}?x={}", "a".repeat(20_000))), 413);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM _oauth_clients"), 0);
+
+    for _ in 0..30 {
+        assert_eq!(register_from(&mut s, "192.0.2.1", CB), 201);
+    }
+    assert_eq!(register_from(&mut s, "192.0.2.1", CB), 429);
+    assert_eq!(register_from(&mut s, "192.0.2.2", "http://localhost:3118/callback"), 201);
+    // the address is kept only as a hash, and only for the hour
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM _form_hits WHERE addr LIKE '%192.0%'"), 0);
+    s.app.db.execute("UPDATE _form_hits SET at = at - 3600000", basewright_core::params![]).unwrap();
+    assert_eq!(register_from(&mut s, "192.0.2.1", CB), 201);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM _form_hits"), 1);
+}
+
+#[test]
+fn unused_clients_make_room_and_connected_ones_stay() {
+    let mut s = server();
+    s.app.db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 502)
+         INSERT INTO _oauth_clients SELECT 'c' || i, 'Old', '[]', i FROM n;
+         INSERT INTO _oauth_tokens VALUES ('h', 'refresh', 'c1', 'aisha', 'use', 9999999999);
+         INSERT INTO _oauth_codes VALUES ('h', 'c2', '', '', 'aisha', 'use', 9999999999);",
+    ).unwrap();
+    assert_eq!(register_from(&mut s, "192.0.2.1", CB), 201);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM _oauth_clients WHERE client_id IN ('c1', 'c2')"), 2);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM _oauth_clients"), 403);
+    // someone who is about to sign in is not pushed out
+    s.app.db.execute_batch(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+         INSERT INTO _oauth_clients SELECT 'n' || i, 'New', '[]', {} FROM n;
+         DELETE FROM _oauth_clients WHERE name = 'Old';", basewright_core::unix_millis() / 1000)).unwrap();
+    assert_eq!(register_from(&mut s, "192.0.2.2", CB), 429);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM _oauth_clients WHERE name = 'New'"), 500);
+}

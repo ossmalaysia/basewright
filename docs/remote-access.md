@@ -223,7 +223,7 @@ application for each path with a **Bypass** policy, Include: Everyone):
 |---|---|
 | `/mcp` | The MCP endpoint itself. |
 | `/oauth/token` | The AI client exchanges the sign-in code for its token here. |
-| `/oauth/register` | The AI client registers itself (dynamic client registration). |
+| `/oauth/register` | The AI client registers itself (dynamic client registration). At most 30 an hour from one address, 16 KB each; clients nobody signed in with make room for new ones. |
 | `/api/v1/uploads/` (everything under it) | A one-time upload link: the AI agent's code tool sends a file there (the link itself is the permission, for one file and ten minutes). |
 | `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` | Where the AI client learns how to sign in. |
 | `/.well-known/oauth-authorization-server` and `/.well-known/oauth-authorization-server/mcp` | The same, for the sign-in server. |

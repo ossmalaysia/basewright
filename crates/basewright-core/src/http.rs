@@ -685,7 +685,7 @@ impl Server {
         } else if req.method == "GET" && (req.path == "/.well-known/oauth-authorization-server" || req.path == "/.well-known/oauth-authorization-server/mcp") {
             json_out(200, oauth::server_metadata(&base))
         } else if req.method == "POST" && req.path == "/oauth/register" {
-            let (c, v) = oauth::register(&self.app.db, text);
+            let (c, v) = oauth::register(&self.app.db, text, crate::throttle_ip().as_deref());
             json_out(c, v)
         } else if req.method == "POST" && req.path == "/oauth/token" {
             headers.push(("Cache-Control".into(), "no-store".into()));
