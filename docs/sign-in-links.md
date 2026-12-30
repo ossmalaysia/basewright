@@ -100,7 +100,14 @@ A paused app
 - changes no calendars
 - runs no automations, scheduled exports or work of digital employees.
 
-What is under way stops at its next step: the email that is being sent still arrives, the next one waits. Digital employees that work through a command line finish the run they are in. Backups go on. Nothing is lost. What was due waits in its queue, and the app then goes on as after a time when the server was switched off: waiting emails leave, mail that came meanwhile is read, and a schedule runs once for the slots it missed.
+What is under way stops at its next step: the email that is being sent still arrives, the next one waits. Digital employees that work through a command line finish the run they are in. Backups go on. What was due waits in its queue.
+
+When the app goes on
+
+- emails, webhook deliveries, automation runs and tasks of digital employees that were due within the last 24 hours are done now
+- those that were due earlier end as failed, with the reason, so that nobody gets weeks of email at once. People can send the email or run the automation again. Admins get one notification that says how many there are
+- an email that a digital employee was about to send by itself waits for its manager
+- mail that came meanwhile is read, calendars are brought up to date, and a schedule runs once for the slots it missed, as after a time when the server was switched off.
 
 Pausing keeps nobody out. People who can still open the app can work in it, and what they set off waits. They aren't told that it is paused, so close the app to them as well. The pause outlasts a restart and an update. It is in the audit log as `pause` and `resume` by `site`, and in the [usage report](limits.md#reading-the-report) as `paused`. Restoring an older copy of the database brings back what applied then, so pause the app again afterwards. Starting the server with sign-in links disabled ends a pause, because nobody could end it any more.
 

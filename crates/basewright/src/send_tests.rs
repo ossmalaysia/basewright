@@ -454,6 +454,24 @@ fn a_paused_app_sends_no_email_and_goes_on_where_it_was() {
 }
 
 #[test]
+fn an_email_due_long_before_a_pause_ended_fails_and_can_be_sent_again() {
+    let mut f = Fixture::production();
+    let id = f.queue(json!({}));
+    basewright_core::pause::set(&f.server.app.db, true, 1).unwrap();
+    f.server.app.db.execute("UPDATE _sends SET due_at = 1", params![]).unwrap();
+    basewright_core::pause::set(&f.server.app.db, false, 1).unwrap();
+    f.manager.tick();
+    assert!(MAIL.with_borrow(|m| m.messages.is_empty()));
+    let record = f.record(&id);
+    assert_eq!(record["stage"], "Failed");
+    assert!(record["error"].as_str().unwrap().starts_with("The app was paused when this was due"), "{record}");
+    f.call("PATCH", &path(&id), json!({"stage": "Sending"}));
+    MAIL.with_borrow_mut(|m| m.sends.push_back(sent()));
+    f.tick(MINUTE);
+    assert_eq!((MAIL.with_borrow(|m| m.messages.len()), f.record(&id)["stage"].clone()), (1, json!("Sent")));
+}
+
+#[test]
 fn a_reply_carries_the_original_provider_id_even_without_a_message_id_field() {
     let mut f = Fixture::production();
     let provider_id = "mailbox@example.com|original";

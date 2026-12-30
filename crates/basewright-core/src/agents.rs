@@ -2479,6 +2479,19 @@ pub fn claim(db: &Connection) -> Result<Option<String>, ApiErr> {
     Ok(None)
 }
 
+/// After a long pause: work that nobody has touched since `before` ends, and
+/// whoever asked for it hears why. How many there were.
+pub(crate) fn end_late(db: &Connection, before: i64, why: &str) -> Result<usize, ApiErr> {
+    let mut st = db.prepare("SELECT id FROM _agent_runs WHERE status IN ('queued','running') AND created <= ?1 AND progress_at <= ?1").map_err(dberr)?;
+    let late: Vec<String> = st.query_map(params![before], |r| r.get(0)).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
+    for id in &late {
+        if let Some(run) = load_run(db, id)? {
+            finish(db, &run, "failed", None, Some(why))?;
+        }
+    }
+    Ok(late.len())
+}
+
 /// Gives a claimed run back between two steps. It goes on where it is.
 pub fn release(db: &Connection, run_id: &str) -> Result<(), ApiErr> {
     db.execute("UPDATE _agent_runs SET status = 'queued', lease = 0 WHERE id = ?1 AND status = 'running'", params![run_id]).map_err(dberr)?;

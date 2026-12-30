@@ -542,6 +542,7 @@ pub fn configure(
             }
             if clear {
                 // Without sign-in links nobody could lift these or end a pause.
+                crate::pause::set(db, false, i64::MAX)?;
                 db.execute_batch("DELETE FROM _limits WHERE source='site'; DELETE FROM _paused;")
                     .map_err(dberr)?;
             }
