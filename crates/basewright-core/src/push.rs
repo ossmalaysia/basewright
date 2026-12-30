@@ -799,6 +799,9 @@ pub const CLAIM_MS: u64 = 5 * 60_000;
 /// Takes a due push only while its notification is still unread and on the
 /// list. One compare-and-set prevents two runners from claiming it at once.
 pub fn claim(db: &Connection, d: &Due) -> bool {
+    if crate::pause::on(db) {
+        return false;
+    }
     let now = crate::unix_millis();
     db.execute(
         "UPDATE _push_outbox SET status = 'sending', due_at = ?2, updated_at = ?3
@@ -812,6 +815,9 @@ pub fn claim(db: &Connection, d: &Due) -> bool {
 
 /// The pushes due now (queued, or claimed by a sender that stopped), at most `max`.
 pub fn due(db: &Connection, max: usize) -> Vec<Due> {
+    if crate::pause::on(db) {
+        return vec![];
+    }
     let now = crate::unix_millis() as i64;
     // Leave another sender's live claim alone.
     let _ = db.execute(

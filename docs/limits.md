@@ -31,6 +31,7 @@ For example, the site set a lower record limit than the server. The app can stil
 ```json
 {
   "at": "2026-12-26T02:00:00Z",
+  "paused": false,
   "records": {"total": 1234, "by_type": {"Order": 1200, "Account": 34}, "counted_at": "<oldest full count>"},
   "files": {"count": 12, "bytes": 3456789, "removed_bytes": 1200},
   "database": {"bytes": 9876543},
@@ -39,7 +40,7 @@ For example, the site set a lower record limit than the server. The app can stil
 }
 ```
 
-The report gives totals and type names. It omits people, field values, messages and filenames. Each active limit gives its maximum, whether usage has reached it and which source set it. A missing limit is null. File limits in the report and signed calls use bytes.
+The report gives totals and type names, and whether the trusted site has [paused the app](sign-in-links.md#pausing-an-app). It omits people, field values, messages and filenames. Each active limit gives its maximum, whether usage has reached it and which source set it. A missing limit is null. File limits in the report and signed calls use bytes.
 
 ## Signed requests
 

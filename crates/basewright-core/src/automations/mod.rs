@@ -729,6 +729,9 @@ pub fn existing_runs(db: &Connection, name: &str, def: &Value) -> Value {
 /// When the earliest queued run of an automation that is not paused is due,
 /// in milliseconds since 1970, for a host that sets a timer (an alarm).
 pub fn next_due(db: &Connection, contract: &Value) -> Option<u64> {
+    if crate::pause::on(db) {
+        return None;
+    }
     let row = db.query_row(
         "SELECT MIN(due_at) FROM _automation_runs WHERE status = 'queued' AND automation NOT IN (SELECT name FROM _automation_settings WHERE paused = 1)",
         params![],

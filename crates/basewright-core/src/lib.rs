@@ -59,6 +59,7 @@ pub mod oauth;
 pub mod openapi;
 mod overlaps;
 pub mod parts;
+pub mod pause;
 pub mod pdf;
 pub mod push;
 pub mod pwa;
@@ -324,6 +325,7 @@ pub fn ensure_tables(db: &Connection, contract: &Value) -> Result<(), String> {
         let _ = db.execute("ALTER TABLE _audit ADD COLUMN surface TEXT", params![]);
     }
     ddl.push_str(limits::DDL);
+    ddl.push_str(pause::DDL);
     ddl.push_str(files::DDL);
     ddl.push_str(history::DDL);
     ddl.push_str(uploadlink::DDL);

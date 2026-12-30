@@ -589,6 +589,8 @@ impl Manager {
             Ok(contract) => contract,
             Err(e) => { report(e.2); return true; }
         };
+        // A database that can't be opened is reported below.
+        if crate::backends::open(&self.0.db).is_ok_and(|db| basewright_core::pause::on(&db)) { return false; }
         let mut failed = false;
         if contract["entities"].as_object().is_some_and(|e| e.values().any(|d| connectors::sending::connector_of(d).is_some())) {
             self.0.jobs.lock().send_last_run = Some(basewright_core::unix_millis());

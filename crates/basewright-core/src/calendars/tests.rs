@@ -1685,3 +1685,19 @@ fn calendar_preview_and_tracking_check_the_linked_record_field_grant() {
     assert_eq!(item["items"][0]["event"]["title"], "Open workshop (booking)");
     assert_eq!(f.path(&reader, "GET", "/events", Value::Null).unwrap()["total"], 1);
 }
+
+#[test]
+fn a_paused_app_leaves_the_calendar_alone_and_catches_up() {
+    let f = Fixture::new(true);
+    f.populate("CONFIRMED", OLD);
+    f.configure(true);
+    let pause = |on: i64| {
+        f.app.db.execute("INSERT INTO _paused VALUES (1,?1,0) ON CONFLICT(singleton) DO UPDATE SET paused=?1", params![on]).unwrap();
+    };
+    pause(1);
+    f.tick();
+    f.calls(&[]);
+    pause(0);
+    f.tick();
+    f.calls(&["find", "create"]);
+}

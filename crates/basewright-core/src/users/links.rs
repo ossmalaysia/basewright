@@ -181,7 +181,8 @@ enum Refusal {
     Invalid,
     Removed,
     Taken(String),
-    InvalidLimits(String),
+    /// The link is right, what it asks for is not: a code and why.
+    Unusable(&'static str, String),
     Failed(String),
 }
 impl From<DbErr> for Refusal {
@@ -517,7 +518,7 @@ pub(crate) fn answer(server: &Server, settings: &Settings, req: &Request) -> Res
         let act = req.path.rsplit('/').next().unwrap_or("end");
         let (status, value) = match consume(db, settings, t, act, None, &mut retry_url).and_then(|(v, _)| service(server, act, &v)) {
             Ok(value) => (200, value),
-            Err(Refusal::InvalidLimits(msg)) => (422, json!({"error":{"code":"invalid_limits","message":msg,"field":null}})),
+            Err(Refusal::Unusable(code, msg)) => (422, json!({"error":{"code":code,"message":msg,"field":null}})),
             Err(Refusal::Failed(reason)) => {
                 log_failure(&reason);
                 (500, json!({"error":{"code":"internal_error","message":"Something went wrong. Try again.","field":null}}))
@@ -542,14 +543,22 @@ fn service(server: &Server, act: &str, v: &Value) -> Result<Value, Refusal> {
         end(db, v)?;
         return Ok(json!({"ended":true}));
     }
-    let failed = |e: crate::ApiErr| Refusal::Failed(e.2);
-    let applied = if act == "limits" {
+    let failed = |e: crate::ApiErr| if e.0 == 422 { Refusal::Unusable(e.1, e.2) } else { Refusal::Failed(e.2) };
+    let apply = match act {
+        "limits" => Some(crate::limits::apply as fn(&Connection, &Value) -> Result<bool, crate::ApiErr>),
+        "pause" => Some(crate::pause::apply as _),
+        _ => None,
+    };
+    let applied = apply.map(|apply| {
         let saved = crate::ctx();
         crate::set_ctx("site", "link");
-        let result = crate::limits::apply(db, v);
+        let result = apply(db, v);
         crate::set_ctx(&saved.0, &saved.1);
-        Some(result.map_err(|e| if e.1 == "invalid_limits" { Refusal::InvalidLimits(e.2) } else { failed(e) })?)
-    } else { None };
+        result
+    }).transpose().map_err(failed)?;
+    if act == "pause" {
+        return Ok(json!({"applied":applied,"paused":crate::pause::stored(db).map_err(failed)?}));
+    }
     let mut usage = crate::limits::usage(db, &server.app.contract).map_err(failed)?;
     if let Some(applied) = applied { usage["applied"] = json!(applied); }
     Ok(usage)
@@ -563,7 +572,7 @@ fn refusal(error: Refusal, url: &str) -> (u16, &'static str, String) {
     let (status, message): (u16, String) = match error {
         Refusal::Removed => (403, "Your access was removed. Ask an admin of this app.".into()),
         Refusal::Taken(name) => (403, format!("This app already has an account named {name}. Ask an admin of this app to remove it, then try again.")),
-        Refusal::Invalid | Refusal::InvalidLimits(_) => (403, "This link did not work or was used already. If this happens again, allow cookies for this site in your browser.".into()),
+        Refusal::Invalid | Refusal::Unusable(..) => (403, "This link did not work or was used already. If this happens again, allow cookies for this site in your browser.".into()),
         Refusal::Failed(reason) => {
             log_failure(&reason);
             (500, "Something went wrong. Try again.".into())
