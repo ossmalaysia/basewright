@@ -31,15 +31,18 @@ fn a_record_made_now_is_stamped_unless_given_a_time() {
     let mut t = workspace(YAML);
     let sales = t.sales.clone();
     let before = basewright_core::now();
+    // `today` is the workspace's date (+08:00), a day ahead of UTC until 08:00
+    let day = || basewright_core::iso(basewright_core::unix_millis() + 8 * 3_600_000)[..10].to_string();
+    let today = day();
     let (c, m) = t.json(&sales, "POST", "/api/v1/records/Movement", json!({"qty": 1}));
     assert_eq!(c, 201, "{}", m);
     let at = m["posted_at"].as_str().unwrap();
     // the same value a move's `set: now` gives (the workspace time zone where the request carries its clock)
-    assert!(at.len() >= 20 && at.get(..4) == before.get(..4), "{} {}", at, before);
+    assert!(at.len() >= 20 && (at.get(..4) == before.get(..4) || at.get(..4) == today.get(..4)), "{} {}", at, before);
     let on = m["posted_on"].as_str().unwrap();
     assert_eq!(on.len(), 10, "{}", on);
     assert_eq!(m["due_on"], Value::Null, "a date without the default stays empty");
-    assert!(before.get(..4) == on.get(..4), "{} {}", before, on);
+    assert!(on == today || on == day(), "{} {}", today, on);
     // given empty: stamped all the same
     let (_, m) = t.json(&sales, "POST", "/api/v1/records/Movement", json!({"qty": 2, "posted_at": "", "posted_on": null}));
     assert!(m["posted_at"].is_string() && m["posted_on"].is_string(), "{}", m);
