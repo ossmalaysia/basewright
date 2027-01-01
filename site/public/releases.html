@@ -91,16 +91,21 @@ footer { padding-block: 36px 48px; border-top: 1px solid var(--line); color: var
     </div>
 
     <!-- release-notes:start (generated from release-notes.json by scripts/release-notes.mjs; edit that file) -->
-    <section class="release" id="next">
-      <h2>Next release <span class="tag">Not released yet</span></h2>
-      <p class="summary">Notifications on devices now work on Cloudflare.</p>
+    <section class="release" id="v0.0.35">
+      <h2><a href="#v0.0.35">0.0.35</a> <span class="meta">2 Jan 2027</span> <span class="tag">Latest</span></h2>
+      <p class="summary">An app on Cloudflare can now send notifications to phones and computers.</p>
       <ul>
-        <li>To get pop-ups from an app on Cloudflare, open <b>Notifications</b>. Under <b>On this device</b>, select <b>Turn on notifications</b>. On iPhone, add the app to your Home Screen first.</li>
+        <li><b>Notifications on devices now work for an app on Cloudflare.</b> To get pop-ups from an app on Cloudflare, open <b>Notifications</b>. Under <b>On this device</b>, select <b>Turn on notifications</b>. On iPhone, add the app to your Home Screen first.</li>
+        <li>To turn device notifications off for an app on Cloudflare, for example one whose visitors share a sign-in, set <code>BASEWRIGHT_PUSH</code> to <code>off</code> on the Worker. The list in the app stays.</li>
+        <li>When someone else signs in on the same browser, a notification still waiting for the first person is no longer sent to it.</li>
+        <li>A notification with a very long message now arrives with its title and link, without the message. Before, it did not arrive at all.</li>
+        <li>Updated <code>ammonia</code>, which cleans the HTML in email signatures, to fix a low-severity security problem.</li>
       </ul>
+      <p class="links-row"><a href="https://github.com/ossmalaysia/basewright/releases/tag/v0.0.35">Downloads and checksums</a></p>
     </section>
 
     <section class="release" id="v0.0.34">
-      <h2><a href="#v0.0.34">0.0.34</a> <span class="meta">31 Dec 2026</span> <span class="tag">Latest</span></h2>
+      <h2><a href="#v0.0.34">0.0.34</a> <span class="meta">31 Dec 2026</span></h2>
       <p class="summary">Digital employees work on Cloudflare, a slow connection no longer holds up everyone else, sign-ins and public servers are safer, and more of the app is in Malay and Chinese.</p>
       <ul>
         <li><b>Digital employees work on Cloudflare too, with your own API key.</b> Add a key from Anthropic, OpenAI or a compatible service under <b>Settings &gt; AI models</b>. Employees then take tasks, chat, ask their manager, and work on new records or on a schedule. The key is kept encrypted, and needs a <code>BASEWRIGHT_SECRETS_KEY</code> on the Worker. Claude Code, Codex and practice runs still need a server of your own. See <a href="https://github.com/ossmalaysia/basewright/blob/main/docs/deploy-cloudflare-worker.md#digital-employees">Digital employees</a>.</li>
