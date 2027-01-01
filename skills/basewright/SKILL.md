@@ -2160,9 +2160,10 @@ tool:
   `if`, `when.changed`, a date trigger or a schedule's `where` also stop the
   notification, including inside a peer or direct linked `for_each`. The push
   carries only the id, title, body and link. It is a step of the run (off the request, in the queue, not
-  repeated). Pushes are sent by the native program's automation runner, a
-  slice of at most about 5 seconds per pass, each claimed first so two
-  servers on one database never both send it; they are retried after 1
+  repeated). Pushes are sent by the automation runner in both the native program and the Worker.
+  Each pass takes up to about 5 seconds. The Worker sends at most 20 pushes per pass.
+  Each push is claimed first so two servers on one database never both send it.
+  Pushes are retried after 1
   minute, 10 minutes and an hour, and a device the push service reports
   gone (404/410) is forgotten, as are a removed person's devices. The runner
   drops queued pushes for read or cleared items. The latest push replaces
@@ -3374,11 +3375,10 @@ data is available. An edit or move only shows the notice when the record itself 
 newer version, and asks before replacing unsaved values. An expired session
 shows a **Sign in** banner.
 
-**Notifications on a device (Web Push).** The native program makes a VAPID
+**Notifications on a device (Web Push).** The native program or Worker makes a VAPID
 key pair on its first start and keeps it in the database; only the public
 key is served: `GET /api/v1/push/key` → `{ public_key, devices }`
-(`public_key` is `null` where no pushes are sent: the Cloudflare Worker,
-which keeps the notification list only). A browser subscribes with
+(`public_key` is `null` when `BASEWRIGHT_PUSH=off` or the key could not be made). A browser subscribes with
 `PushManager.subscribe({ userVisibleOnly: true, applicationServerKey })` and
 sends its `PushSubscription` JSON to `POST /api/v1/push/subscriptions` (a
 signed-in person, not an API key; one per device, several per person);
@@ -3386,7 +3386,7 @@ signed-in person, not an API key; one per device, several per person);
 off. Endpoints must be a browser push service (Google, Mozilla, Microsoft,
 Apple; more with `BASEWRIGHT_PUSH_HOSTS`), so the server never posts anywhere
 else. `BASEWRIGHT_PUSH_SUBJECT` (`mailto:` or `https:`) is the contact the
-push services see (default: the public https address). The built-in screen
+push services see (default: the public HTTPS address, then `https://basewright.app`). The built-in screen
 does all this: Notifications in the menu (and a bell on phones) with the
 unread count, the list, and "Turn on notifications" (permission is asked
 only when the person clicks it); a click on a notification opens its
@@ -3912,7 +3912,7 @@ order and **Stop queued runs** cancels work waiting to start.
 - Hiding a merged record from link pickers, or undoing a merge. Say so; mark
   the merged record (`drop: { set }`, e.g. a status and a name suffix) so
   people see it, and keep a backup before a large clean-up.
-- File attachments and push notifications on the Cloudflare Worker (the native program and container have them; the Worker keeps the in-app notification list).
+- File attachments on the Cloudflare Worker without a bound storage bucket.
 - Making many documents at once. A sending connector can attach a kept
   document with `to: attach_document`. A PDF from a free HTML
   `template` (Basewright draws PDFs of `layout` documents only; a template is

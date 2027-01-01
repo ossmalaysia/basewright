@@ -14,6 +14,9 @@ worker = "0.9.0"
 serde_json.workspace = true
 # The sign-in to a mailbox is kept encrypted in the workspace's database: pure Rust, builds for WebAssembly.
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+# The signing key and encryption for notifications on devices.
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "pkcs8", "alloc"] }
+hkdf = "0.13"
 sha2 = "0.11"
 getrandom = "0.2"
 # Reads a mail server's answer piece by piece, so one too large is refused before it fills the memory.

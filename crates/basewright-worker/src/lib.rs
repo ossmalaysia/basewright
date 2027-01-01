@@ -24,6 +24,7 @@ use worker::*;
 mod backup;
 mod calendars;
 mod mail;
+mod push;
 mod staff;
 
 /// The R2 bucket binding that turns attachments on. Without it, file routes
@@ -510,6 +511,10 @@ impl Workspace {
         let setting = |key: &str| basewright_core::env::get_with(key, |name| {
             self.env.secret(name).ok().map(|v| v.to_string()).or_else(|| self.env.var(name).ok().map(|v| v.to_string()))
         });
+        basewright_core::push::configure(setting);
+        if push::ensure_keys(&db).is_err() {
+            console_error!("Could not make the push key. Push notifications are disabled.");
+        }
         let public_url = setting("BASEWRIGHT_PUBLIC_URL").unwrap_or_default();
         // backups are on when the Worker has a second bucket bound as BACKUPS
         basewright_core::hosted_backup::configure(self.env.bucket(backup::BINDING).ok().map(|_| basewright_core::hosted_backup::Settings::load(setting, |why| console_error!("{}", why))));
@@ -692,7 +697,7 @@ impl Workspace {
         }
     }
 
-    /// What is due now except the digital employees' work: automations, webhooks and mail.
+    /// What is due now except the digital employees' work: automations, pushes, webhooks and mail.
     async fn run_due(&self) {
         // The file changes a slice asks for are taken at once, before anything
         // is awaited: while this waits, a request may run and clear the
@@ -713,6 +718,7 @@ impl Workspace {
                 console_error!("basewright: an automation's file was not stored: {}", e);
             }
         }
+        self.send_pushes().await;
         self.send_webhooks().await;
         // last, the emails that are due and a page of mail: slow mail never holds up a run that is due
         let mail = self.mail.borrow().clone();
@@ -747,7 +753,7 @@ impl Workspace {
             self.backup_armed.set(backup.is_some());
             let mail = self.mail.borrow().as_ref().and_then(|m| m.next_due(&s.app.contract));
             let calendars = self.calendars.borrow().as_ref().and_then(|c| c.next_due());
-            runs.into_iter().chain(hooks).chain(mail).chain(calendars).chain(backup).min()
+            runs.into_iter().chain(basewright_core::push::next_due(&s.app.db)).chain(hooks).chain(mail).chain(calendars).chain(backup).min()
         })
     }
 
@@ -950,7 +956,7 @@ impl DurableObject for Workspace {
         // a write that queued automation runs or an email, or a backup someone asked for: the alarm sees to them
         let asked = basewright_core::hosted_backup::take_asked();
         let first_backup = !self.backup_armed.get() && basewright_core::hosted_backup::enabled();
-        if basewright_core::automations::take_queued() | sending::take_queued() | wake | asked | first_backup {
+        if basewright_core::automations::take_queued() | basewright_core::push::take_queued() | sending::take_queued() | wake | asked | first_backup {
             self.schedule_automations().await;
         }
         if out.status == 200 && request.method == "GET" && request.path == basewright_core::hosted_backup::DOWNLOAD_PATH {

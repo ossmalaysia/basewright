@@ -339,14 +339,15 @@ fn a_layout_is_drawn_as_a_pdf_by_basewright_itself() {
     // issue: the PDF is kept beside the HTML, with the number, and never drawn again
     let (c, rec) = t.json(&admin, "PATCH", &format!("/api/v1/records/Quotation/{}", id), json!({"status": "Issued"}));
     assert_eq!(c, 200, "{}", rec);
-    assert_eq!(rec["number"], json!("Q-2026-0001"));
+    let number = rec["number"].as_str().unwrap().to_string();
+    assert!(number.len() == 11 && number.starts_with("Q-20") && number.ends_with("-0001"), "{}", number);
     let kept = get(&mut t, &admin, &format!("{}?format=pdf", path));
     assert_eq!(kept.status, 200);
     assert_eq!(T::header(&kept, "Cache-Control"), "private, no-store, no-transform");
-    assert!(T::header(&kept, "Content-Disposition").contains("Q-2026-0001.pdf"));
+    assert!(T::header(&kept, "Content-Disposition").contains(&format!("{number}.pdf")));
     let d = pdf_doc(&kept.body);
     let text = page_text(&d, 1);
-    assert!(text.contains("Q-2026-0001") && text.contains("38,982.60") && !text.contains("DRAFT"), "{}", text);
+    assert!(text.contains(&number) && text.contains("38,982.60") && !text.contains("DRAFT"), "{}", text);
     let (_, list) = t.json(&admin, "GET", &format!("/api/v1/documents/Quotation/{}", id), Value::Null);
     let q = list["items"].as_array().unwrap().iter().find(|d| d["name"] == json!("quotation")).unwrap().clone();
     assert_eq!(q["pdf"], json!(true));
@@ -358,7 +359,7 @@ fn a_layout_is_drawn_as_a_pdf_by_basewright_itself() {
     assert_eq!(T::header(&again, "Cache-Control"), "private, no-store, no-transform");
     let html = get(&mut t, &admin, &path);
     assert_eq!(T::header(&html, "Cache-Control"), "private, no-store, no-transform");
-    assert!(String::from_utf8_lossy(&html.body).contains("Sinar Maju") && T::header(&html, "Content-Disposition").contains("Q-2026-0001.html"));
+    assert!(String::from_utf8_lossy(&html.body).contains("Sinar Maju") && T::header(&html, "Content-Disposition").contains(&format!("{number}.html")));
     let kept_data = get(&mut t, &admin, &format!("{}?format=json&version=1", path));
     assert_eq!(kept_data.status, 200);
     assert_eq!(T::header(&kept_data, "Cache-Control"), "no-store, no-transform");
