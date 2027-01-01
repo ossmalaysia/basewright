@@ -12,7 +12,7 @@ use ring::{aead, agreement, hkdf, signature};
 /// Makes the server's VAPID key pair once, on the first start; the first one stays.
 pub fn ensure_keys(db: &Connection) -> Result<(), String> {
     push::ensure(db)?;
-    if push::public_key(db).is_some() {
+    if !push::settings().on || push::public_key(db).is_some() {
         return Ok(());
     }
     let rng = SystemRandom::new();
@@ -69,21 +69,11 @@ pub fn encrypt(p256dh: &[u8], auth: &[u8], payload: &[u8]) -> Result<Vec<u8>, St
 
 /// `Authorization: vapid t=<JWT>, k=<public key>` for a push to `endpoint`.
 pub fn vapid(private_pkcs8: &[u8], public_b64: &str, endpoint: &str, subject: &str, now_secs: u64) -> Result<String, String> {
-    let origin = endpoint.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
-    let header = push::b64url(br#"{"typ":"JWT","alg":"ES256"}"#);
-    let claims = push::b64url(serde_json::json!({"aud": origin, "exp": now_secs + 12 * 3600, "sub": subject}).to_string().as_bytes());
-    let signing = format!("{}.{}", header, claims);
+    let signing = push::signing_input(endpoint, subject, now_secs);
     let rng = SystemRandom::new();
     let kp = signature::EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, private_pkcs8, &rng).map_err(|_| "the push key cannot be read".to_string())?;
     let sig = kp.sign(&rng, signing.as_bytes()).map_err(|_| "could not sign".to_string())?;
     Ok(format!("vapid t={}.{}, k={}", signing, push::b64url(sig.as_ref()), public_b64))
-}
-
-/// Who the push services may contact about this server: BASEWRIGHT_PUSH_SUBJECT
-/// (`mailto:` or `https:`), else the public address, else the project's.
-fn subject() -> String {
-    let env = |k: &str| basewright_core::env::get(k).filter(|v| !v.trim().is_empty());
-    env("BASEWRIGHT_PUSH_SUBJECT").or_else(|| env("BASEWRIGHT_PUBLIC_URL").filter(|u| u.starts_with("https://"))).unwrap_or_else(|| "https://basewright.app".to_string())
 }
 
 /// Posts one push; answers the status code and body, or why there was none.
@@ -131,7 +121,7 @@ pub fn deliver_for(db: &Connection, transport: &dyn Transport, lock: Option<&cra
         (due, push::private_key(db), push::public_key(db))
     };
     let (Some(key), Some(public)) = (key, public) else { return 0 };
-    let sub = subject();
+    let sub = &push::settings().subject;
     let now = basewright_core::unix_millis() / 1000;
     let mut n = 0;
     for d in due {
@@ -144,7 +134,7 @@ pub fn deliver_for(db: &Connection, transport: &dyn Transport, lock: Option<&cra
         } {
             continue;
         }
-        let outcome = send_one(transport, &d, &key, &public, &sub, now);
+        let outcome = send_one(transport, &d, &key, &public, sub, now);
         let _w = guard();
         push::delivered(db, &d, outcome);
         n += 1;
@@ -165,9 +155,7 @@ fn send_one(transport: &dyn Transport, d: &Due, key: &[u8], public: &str, sub: &
         Ok(a) => a,
         Err(e) => return Outcome::Failed(e),
     };
-    // Keep one push waiting for up to a day so an offline device can catch up.
-    // All pushes share a topic. The service worker fetches the whole unread list.
-    let headers = [("Authorization", auth), ("Content-Encoding", "aes128gcm".to_string()), ("Content-Type", "application/octet-stream".to_string()), ("TTL", "86400".to_string()), ("Topic", "basewright-notice".to_string()), ("Urgency", "normal".to_string())];
+    let headers = push::headers(auth);
     match transport.post(&d.endpoint, &headers, &body) {
         Ok((status, text)) => push::outcome_of(status, &text),
         Err(e) => Outcome::Retry(e),

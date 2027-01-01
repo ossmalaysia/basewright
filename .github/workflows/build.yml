@@ -225,6 +225,9 @@ jobs:
       - name: Digital employees, in the same runtime, against a stand-in for the model
         working-directory: crates/basewright-worker
         run: python3 ../../scripts/worker-staff-smoke.py "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler"
+      - name: Notifications on devices, against a local push service
+        working-directory: crates/basewright-worker
+        run: node ../../scripts/worker-push-smoke.mjs "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler" 8820
       - name: Pushing records to a calendar, in the same runtime, against a stand-in for Microsoft
         working-directory: crates/basewright-worker
         env:

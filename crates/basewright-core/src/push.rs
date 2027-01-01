@@ -23,9 +23,9 @@
 //!   record, or one of the fields the title, body, link or the automation's
 //!   `if` read, is left out. The push carries only the id, title, body and link.
 //! - Web Push (RFC 8030, 8291, 8292): the server's VAPID key pair is made on
-//!   the first start of the native program and kept in the database; only
+//!   the first start of the program or Worker and kept in the database; only
 //!   the public key is ever given out (`GET /api/v1/push/key`). The host
-//!   sends what is due in `_push_outbox` (see the native `push_send.rs`),
+//!   sends what is due in `_push_outbox`,
 //!   retrying after 1 minute, 10 minutes and an hour; a subscription the push
 //!   service says is gone (404, 410) is deleted. Subscriptions are only to
 //!   the browsers' push services (`PUSH_HOSTS`), so the server never posts to
@@ -35,11 +35,54 @@
 //! - A finished export puts a generic in-app notice in the requesting person's
 //!   list. The link opens Downloads, where access is checked again. No file
 //!   details enter a notice, and no device push is queued for an export.
-//! - The Cloudflare Worker keeps the notification list but sends no pushes
-//!   (it has no key: `GET /api/v1/push/key` gives `null`).
+//! - BASEWRIGHT_PUSH=off keeps the list and disables delivery.
 use crate::auth::Actor;
 use crate::{access, dberr, labels, params, ApiErr, App, Connection};
 use serde_json::{json, Map, Value};
+use std::sync::{atomic::{AtomicBool, Ordering}, OnceLock};
+
+pub struct Settings {
+    pub on: bool,
+    hosts: Vec<String>,
+    pub subject: String,
+}
+
+static SETTINGS: OnceLock<Settings> = OnceLock::new();
+static QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// The Worker supplies its bindings on open. Native senders share the
+/// settings first read by the program, including across threads.
+pub fn configure(get: impl Fn(&str) -> Option<String>) -> &'static Settings {
+    SETTINGS.get_or_init(|| Settings {
+        on: get("BASEWRIGHT_PUSH").as_deref() != Some("off"),
+        hosts: get("BASEWRIGHT_PUSH_HOSTS").unwrap_or_default().split(',')
+            .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase()).filter(|s| !s.is_empty()).collect(),
+        subject: get("BASEWRIGHT_PUSH_SUBJECT").filter(|s| !s.trim().is_empty())
+            .or_else(|| get("BASEWRIGHT_PUBLIC_URL").filter(|u| u.starts_with("https://")))
+            .unwrap_or_else(|| "https://basewright.app".into()),
+    })
+}
+
+pub fn settings() -> &'static Settings {
+    configure(crate::env::get)
+}
+
+pub fn take_queued() -> bool {
+    QUEUED.swap(false, Ordering::Relaxed)
+}
+
+pub fn signing_input(endpoint: &str, subject: &str, now_secs: u64) -> String {
+    let origin = endpoint.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+    let header = b64url(br#"{"typ":"JWT","alg":"ES256"}"#);
+    let claims = b64url(serde_json::json!({"aud": origin, "exp": now_secs + 12 * 3600, "sub": subject}).to_string().as_bytes());
+    format!("{}.{}", header, claims)
+}
+
+pub fn headers(auth: String) -> [(&'static str, String); 6] {
+    // Keep one push waiting for up to a day so an offline device can catch up.
+    // All pushes share a topic. The service worker fetches the whole unread list.
+    [("Authorization", auth), ("Content-Encoding", "aes128gcm".to_string()), ("Content-Type", "application/octet-stream".to_string()), ("TTL", "86400".to_string()), ("Topic", "basewright-notice".to_string()), ("Urgency", "normal".to_string())]
+}
 
 pub const DDL: &str = "CREATE TABLE IF NOT EXISTS _push_keys (id INTEGER PRIMARY KEY, public_key TEXT NOT NULL, private_key TEXT NOT NULL, created_at TEXT);
 CREATE TABLE IF NOT EXISTS _push_subscriptions (id TEXT PRIMARY KEY, \"user\" TEXT NOT NULL, endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at TEXT, last_ok_at TEXT);
@@ -123,6 +166,7 @@ pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
 
 /// The VAPID public key (base64url of the 65-byte point), when there is one.
 pub fn public_key(db: &Connection) -> Option<String> {
+    if !settings().on { return None; }
     db.query_row("SELECT public_key FROM _push_keys WHERE id = 1", params![], |r| r.get(0)).ok()
 }
 
@@ -176,8 +220,8 @@ pub fn normalize_endpoint(raw: &str) -> Option<String> {
     if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') || host.contains("..") {
         return None;
     }
-    let extra = crate::env::get("BASEWRIGHT_PUSH_HOSTS").unwrap_or_default();
-    let allowed = PUSH_HOSTS.iter().map(|h| h.to_string()).chain(extra.split(',').map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase()).filter(|s| !s.is_empty())).any(|h| host == h || host.ends_with(&format!(".{}", h)));
+    let allowed = PUSH_HOSTS.iter().copied().chain(settings().hosts.iter().map(String::as_str))
+        .any(|h| host == h || host.ends_with(&format!(".{}", h)));
     if !allowed {
         return None;
     }
@@ -695,13 +739,14 @@ pub(crate) fn download_notice(db: &Connection, user: &str, id: &str, ready: bool
 pub(crate) fn enqueue(db: &Connection, user: &str, id: &str, message: (&str, Option<&str>, Option<&str>), record: Option<(&str, &str)>, automation: Option<&str>) -> Result<(), ApiErr> {
     let now = crate::now();
     let inserted = insert_notice(db, user, id, message, record, automation, &now)?;
-    if inserted == 0 { return Ok(()); }
+    if inserted == 0 || !settings().on { return Ok(()); }
     let mut st = db.prepare("SELECT id FROM _push_subscriptions WHERE \"user\" = ?1").map_err(dberr)?;
     for s in st.query_map(params![user], |r| r.get::<_, String>(0)).map_err(dberr)? {
         db.execute(
             "INSERT INTO _push_outbox (id, notification_id, subscription_id, attempts, due_at, status, created_at) VALUES (?1, ?2, ?3, 0, ?4, 'queued', ?5)",
             params![crate::new_id(), id, s.map_err(dberr)?, crate::unix_millis() as i64, now],
         ).map_err(dberr)?;
+        QUEUED.store(true, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -791,13 +836,13 @@ pub struct Due {
     pub attempts: i64,
 }
 
-/// The pushes due now, at most `max`.
 /// How long a push may stay claimed (`sending`) before another runner may
 /// take it again (its sender stopped part way).
 pub const CLAIM_MS: u64 = 5 * 60_000;
 
-/// Takes a due push only while its notification is still unread and on the
-/// list. One compare-and-set prevents two runners from claiming it at once.
+/// Takes a due push only while its original subscription exists and its
+/// notification is unread and on the list. One compare-and-set prevents
+/// two runners from claiming it at once.
 pub fn claim(db: &Connection, d: &Due) -> bool {
     if crate::pause::on(db) {
         return false;
@@ -806,6 +851,7 @@ pub fn claim(db: &Connection, d: &Due) -> bool {
     db.execute(
         "UPDATE _push_outbox SET status = 'sending', due_at = ?2, updated_at = ?3
          WHERE id = ?1 AND status IN ('queued', 'sending') AND due_at <= ?4
+           AND _push_outbox.subscription_id IN (SELECT id FROM _push_subscriptions)
            AND EXISTS (SELECT 1 FROM _notifications n WHERE n.id = _push_outbox.notification_id AND n.read_at IS NULL AND n.archived_at IS NULL)",
         params![d.id, (now + CLAIM_MS) as i64, crate::now(), now as i64],
     )
@@ -813,9 +859,21 @@ pub fn claim(db: &Connection, d: &Due) -> bool {
     .unwrap_or(false)
 }
 
+/// The time of the earliest push still to be sent, for the host's alarm.
+/// It must never name a push that `due` will skip, or the alarm will run again and again.
+pub fn next_due(db: &Connection) -> Option<u64> {
+    if crate::pause::on(db) { return None; }
+    public_key(db)?;
+    private_key(db)?;
+    db.query_row("SELECT MIN(due_at) FROM _push_outbox WHERE status IN ('queued', 'sending')", params![], |r| r.get::<_, Option<i64>>(0)).ok().flatten().map(|n| n.max(0) as u64)
+}
+
+// RFC 8291 section 4 leaves 3993 bytes for the message in a 4096-byte encrypted push.
+const MAX_MESSAGE_BYTES: usize = 3993;
+
 /// The pushes due now (queued, or claimed by a sender that stopped), at most `max`.
 pub fn due(db: &Connection, max: usize) -> Vec<Due> {
-    if crate::pause::on(db) {
+    if !settings().on || crate::pause::on(db) {
         return vec![];
     }
     let now = crate::unix_millis() as i64;
@@ -840,9 +898,16 @@ pub fn due(db: &Connection, max: usize) -> Vec<Due> {
         ))
     });
     let mut out = vec![];
-    for (id, endpoint, p, a, payload, attempts) in rows.into_iter().flatten().flatten() {
-        if let (Some(p256dh), Some(auth)) = (b64url_decode(&p), b64url_decode(&a)) {
-            out.push(Due { id, endpoint, p256dh, auth, payload: payload.to_string().into_bytes(), attempts });
+    for (id, endpoint, p, a, mut payload, attempts) in rows.into_iter().flatten().flatten() {
+        if let (Some(p256dh), Some(auth)) = (b64url_decode(&p).filter(|v| v.len() == 65), b64url_decode(&a).filter(|v| v.len() == 16)) {
+            let mut message = payload.to_string().into_bytes();
+            if message.len() > MAX_MESSAGE_BYTES {
+                payload.as_object_mut().unwrap().remove("body");
+                message = payload.to_string().into_bytes();
+            }
+            out.push(Due { id, endpoint, p256dh, auth, payload: message, attempts });
+        } else {
+            let _ = db.execute("UPDATE _push_outbox SET status = 'failed', updated_at = ?2 WHERE id = ?1", params![id, crate::now()]);
         }
     }
     out
@@ -866,11 +931,11 @@ pub fn delivered(db: &Connection, d: &Due, outcome: Outcome) {
     match outcome {
         Outcome::Sent => {
             let _ = db.execute("UPDATE _push_outbox SET status = 'sent', attempts = attempts + 1, error = NULL, updated_at = ?2 WHERE id = ?1", params![d.id, now]);
-            let _ = db.execute("UPDATE _push_subscriptions SET last_ok_at = ?2 WHERE endpoint = ?1", params![d.endpoint, now]);
+            let _ = db.execute("UPDATE _push_subscriptions SET last_ok_at = ?2 WHERE id = (SELECT subscription_id FROM _push_outbox WHERE id = ?1)", params![d.id, now]);
         }
         Outcome::Gone => {
             let _ = db.execute("UPDATE _push_outbox SET status = 'gone', attempts = attempts + 1, updated_at = ?2 WHERE id = ?1", params![d.id, now]);
-            let _ = db.execute("DELETE FROM _push_subscriptions WHERE endpoint = ?1", params![d.endpoint]);
+            let _ = db.execute("DELETE FROM _push_subscriptions WHERE id = (SELECT subscription_id FROM _push_outbox WHERE id = ?1)", params![d.id]);
         }
         Outcome::Retry(e) => {
             let attempts = d.attempts + 1;
@@ -904,6 +969,67 @@ mod tests {
         let db = Connection::new(Box::new(crate::db::test_sqlite::Sqlite(rusqlite::Connection::open_in_memory().unwrap())));
         ensure(&db).unwrap();
         db
+    }
+
+    fn browser_db() -> (Connection, Value) {
+        let db = batch_db();
+        db.execute_batch(crate::pause::DDL).unwrap();
+        store_keys(&db, &[4; 65], &[1; 32]).unwrap();
+        let browser = json!({
+            "endpoint": "https://fcm.googleapis.com/fcm/send/browser",
+            "keys": {"p256dh": b64url(&[4; 65]), "auth": b64url(&[1; 16])}
+        });
+        let maya = Actor { name: "maya".into(), ..crate::auth::dev_actor() };
+        subscribe(&db, &maya, browser.as_object().unwrap()).unwrap();
+        (db, browser)
+    }
+
+    #[test]
+    fn a_replaced_subscription_cannot_be_claimed_or_removed_by_an_old_push() {
+        let (db, browser) = browser_db();
+        for id in ["one", "two"] {
+            enqueue(&db, "maya", id, ("Hi", None, None), None, None).unwrap();
+        }
+        let pushes = due(&db, 2);
+        let [sending, waiting] = pushes.as_slice() else { panic!("expected two pushes") };
+        assert!(claim(&db, sending));
+        let sam = Actor { name: "sam".into(), ..crate::auth::dev_actor() };
+        subscribe(&db, &sam, browser.as_object().unwrap()).unwrap();
+        assert!(!claim(&db, waiting));
+        delivered(&db, sending, Outcome::Gone);
+        assert_eq!(devices(&db, "sam"), 1);
+        assert!(due(&db, 2).is_empty());
+        let status: String = db.query_row("SELECT status FROM _push_outbox WHERE id = ?1", params![waiting.id], |r| r.get(0)).unwrap();
+        assert_eq!(status, "dropped");
+    }
+
+    #[test]
+    fn an_oversized_push_keeps_the_full_body_in_the_app() {
+        let (db, _) = browser_db();
+        let body = "😀".repeat(1000);
+        enqueue(&db, "maya", "one", ("Hi", Some(&body), Some("#/ticket")), None, None).unwrap();
+        let push = due(&db, 1).pop().unwrap();
+        let message: Value = serde_json::from_slice(&push.payload).unwrap();
+        assert_eq!(message, json!({"id": "one", "title": "Hi", "url": "#/ticket"}));
+        let stored: String = db.query_row("SELECT body FROM _notifications", params![], |r| r.get(0)).unwrap();
+        assert_eq!(stored, body);
+    }
+
+    #[test]
+    fn invalid_subscription_keys_cannot_keep_the_alarm_due() {
+        let db = batch_db();
+        db.execute_batch(crate::pause::DDL).unwrap();
+        store_keys(&db, &[4; 65], &[1; 32]).unwrap();
+        db.execute("INSERT INTO _push_subscriptions (id, \"user\", endpoint, p256dh, auth) VALUES ('browser', 'maya', 'test', '!', '!')", params![]).unwrap();
+        enqueue(&db, "maya", "one", ("Hi", None, None), None, None).unwrap();
+        assert!(next_due(&db).is_some());
+        db.execute("INSERT INTO _paused VALUES (1, 1, 0)", params![]).unwrap();
+        assert_eq!(next_due(&db), None);
+        db.execute("DELETE FROM _paused", params![]).unwrap();
+        assert!(due(&db, 20).is_empty());
+        assert_eq!(next_due(&db), None);
+        let status: String = db.query_row("SELECT status FROM _push_outbox", params![], |r| r.get(0)).unwrap();
+        assert_eq!(status, "failed");
     }
 
     #[test]

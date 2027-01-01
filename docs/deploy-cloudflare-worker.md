@@ -26,6 +26,7 @@ audit). It is still an early release; treat a production deployment as a trial.
 | Background and scheduled downloads | Yes | No. Every export downloads straight away |
 | Reading Microsoft 365 mail | Yes | Yes. See [Reading mail](#reading-mail) |
 | Sending email | Yes | From the connections an admin sets up. See [Sending email](#sending-email) |
+| [Notifications on devices](#notifications-on-devices) | Yes | Yes |
 | [Pushing records to a calendar](calendars.md#on-cloudflare) | Yes | Yes |
 | [Digital employees](digital-employees.md) | With an API key, Claude Code or Codex | With an API key. See [Digital employees](#digital-employees) |
 | Staff sending from their own account (**Send email as me**) | Yes | Not yet |
@@ -88,6 +89,18 @@ If you do not set `BASEWRIGHT_SETUP_CODE`, Basewright generates a code and write
 to the Worker's log (`npx wrangler tail`). Basewright never logs a code you supply.
 
 Errors are in the same log: see [Finding an error someone reports](operations.md#finding-an-error-someone-reports).
+
+## Notifications on devices
+
+There is nothing to set up. Open **Notifications**. Under **On this device**,
+select **Turn on notifications** and allow notifications in the browser.
+On an iPhone, add the app to the Home Screen first and open it from there.
+Keep the app at the same address because the browser ties permission to that
+address.
+
+If visitors share sign-ins, set `BASEWRIGHT_PUSH = "off"` in `[vars]` so a
+visitor's device won't receive the next person's notifications. Everyone
+can still read the list in the app.
 
 ## Reading mail
 
