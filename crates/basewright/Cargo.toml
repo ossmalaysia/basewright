@@ -14,7 +14,7 @@ url = "2.5"
 basewright-core = { path = "../basewright-core" }
 basewright-expr = { path = "../basewright-expr" }
 basewright-engine = { path = "../basewright-engine" }
-ureq = { version = "2", features = ["json"] }
+ureq = { version = "3", features = ["json"] }
 httpdate = "1"
 ring = "0.17"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
