@@ -1,12 +1,17 @@
 {
   "$comment": "The one source of Basewright's release notes. scripts/release-notes.mjs writes the website's releases page from it and prints each GitHub release's text. Newest first. Text may use `code`, **bold** and [links](https://...). The release-notes skill drafts entries; see docs/releasing.md.",
-  "next": {
-    "summary": "Notifications on devices now work on Cloudflare.",
-    "changes": [
-      "To get pop-ups from an app on Cloudflare, open **Notifications**. Under **On this device**, select **Turn on notifications**. On iPhone, add the app to your Home Screen first."
-    ]
-  },
   "releases": [
+    {
+      "version": "0.0.35",
+      "date": "2027-01-02",
+      "summary": "An app on Cloudflare can now send notifications to phones and computers.",
+      "changes": [
+        "**Notifications on devices now work for an app on Cloudflare.** To get pop-ups from an app on Cloudflare, open **Notifications**. Under **On this device**, select **Turn on notifications**. On iPhone, add the app to your Home Screen first.",
+        "To turn device notifications off for an app on Cloudflare, for example one whose visitors share a sign-in, set `BASEWRIGHT_PUSH` to `off` on the Worker. The list in the app stays.",
+        "When someone else signs in on the same browser, a notification still waiting for the first person is no longer sent to it.",
+        "A notification with a very long message now arrives with its title and link, without the message. Before, it did not arrive at all."
+      ]
+    },
     {
       "version": "0.0.34",
       "date": "2026-12-31",
