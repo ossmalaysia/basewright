@@ -9,7 +9,8 @@
         "**Notifications on devices now work for an app on Cloudflare.** To get pop-ups from an app on Cloudflare, open **Notifications**. Under **On this device**, select **Turn on notifications**. On iPhone, add the app to your Home Screen first.",
         "To turn device notifications off for an app on Cloudflare, for example one whose visitors share a sign-in, set `BASEWRIGHT_PUSH` to `off` on the Worker. The list in the app stays.",
         "When someone else signs in on the same browser, a notification still waiting for the first person is no longer sent to it.",
-        "A notification with a very long message now arrives with its title and link, without the message. Before, it did not arrive at all."
+        "A notification with a very long message now arrives with its title and link, without the message. Before, it did not arrive at all.",
+        "Updated `ammonia`, which cleans the HTML in email signatures, to fix a low-severity security problem."
       ]
     },
     {
