@@ -607,3 +607,42 @@ fn the_cli_signs_in_and_saves_the_mailboxes() {
     assert!(out.contains("disconnected"));
     assert!(crate::help::command("connector").unwrap().contains("basewright connector connect <Entity>"));
 }
+
+/// Mail of a group with `n` conversations of one post, an hour apart, newest first.
+fn busy_group(s: &Stub, n: usize) {
+    let mut w = s.w();
+    w.groups.push(json!({"id": "g-1", "mail": TEAM}));
+    w.thread_page = 25;
+    let times: Vec<String> = (0..n).rev().map(|i| format!("2026-11-{:02}T{:02}:{:02}:00Z", 2 + i / 1440, i / 60 % 24, i % 60)).collect();
+    w.threads.insert("g-1".into(), times.iter().enumerate().map(|(i, at)| json!({"id": format!("t-{i}"), "topic": "Hello", "lastDeliveredDateTime": at})).collect());
+    for (i, at) in times.iter().enumerate() {
+        w.posts.insert(format!("t-{i}"), vec![group_post(&format!("p-{i}"), at, false)]);
+    }
+}
+
+// Graph lists conversations newest first, so the oldest post is on the last page.
+#[test]
+fn a_busy_group_is_read_from_its_oldest_conversation() {
+    let s = stub();
+    busy_group(&s, 1100);
+    let app = app();
+    let p = signed_in(&s, json!([{"address": TEAM, "kind": "group", "group_id": "g-1"}]), true);
+    let (r, more) = connectors::pull_with(&app, "Mail", &p).unwrap();
+    assert_eq!((r.created, more), (25, true), "{r:?}");
+    mail(&app, &format!("{TEAM}|t-1099|p-1099"));
+    let position = connectors::position(&app.db, "Mail").unwrap()[&format!("{TEAM}:group")].clone();
+    assert_eq!(position, "2026-11-02T00:24:00Z|p-1075", "no older conversation is passed by");
+}
+
+// Conversations left out could never be caught up, so nothing is read and the page says why.
+#[test]
+fn a_group_with_too_many_conversations_says_so() {
+    let s = stub();
+    busy_group(&s, 401);
+    s.w().thread_page = 1;
+    let app = app();
+    let p = signed_in(&s, json!([{"address": TEAM, "kind": "group", "group_id": "g-1"}]), true);
+    let said = format!("{:?} {:?}", connectors::pull_with(&app, "Mail", &p), connectors::position(&app.db, "Mail"));
+    assert!(said.contains("choose a later start date"), "{said}");
+    assert!(!said.contains(":00Z|p-"), "no place is kept: {said}");
+}

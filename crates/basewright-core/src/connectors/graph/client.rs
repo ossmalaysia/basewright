@@ -518,9 +518,13 @@ impl<H: Http, S: Store> Client<H, S> {
         // the threads delivered to at or after the watermark: Graph lists them
         // newest first and cannot filter on the time, so the listing stops at the first older one
         let mut threads: Vec<Value> = vec![];
-        let mut url = format!("{}/threads?$select={}&$top=25", s.group_path(gid), THREAD_SELECT);
-        let mut floor: Option<String> = None;
-        'pages: for n in 0..GROUP_THREAD_PAGES {
+        let mut next = Some(format!("{}/threads?$select={}&$top=25", s.group_path(gid), THREAD_SELECT));
+        let mut listed = 0;
+        'pages: while let Some(url) = next.take() {
+            if listed == GROUP_THREAD_PAGES {
+                return Err(GErr::Status(413, format!("more than {} conversations to read; choose a later start date", GROUP_THREAD_PAGES * 25)));
+            }
+            listed += 1;
             let page = self.get(entity, s, &url).await?;
             for t in page.get("value").and_then(|v| v.as_array()).into_iter().flatten() {
                 let at = t.get("lastDeliveredDateTime").and_then(|d| d.as_str()).and_then(basewright_expr::normalize_datetime).unwrap_or_default();
@@ -529,18 +533,21 @@ impl<H: Http, S: Store> Client<H, S> {
                 }
                 threads.push(t.clone());
             }
-            match page.get("@odata.nextLink").and_then(|l| l.as_str()) {
-                Some(next) if next.starts_with(&format!("{}/", s.graph())) => url = next.to_string(),
-                _ => break,
-            }
-            if n + 1 == GROUP_THREAD_PAGES {
-                // listing stopped above the watermark: older threads were not seen, so the watermark may not pass them
-                floor = threads.last().and_then(|t| t.get("lastDeliveredDateTime").and_then(|d| d.as_str()).and_then(basewright_expr::normalize_datetime));
-            }
+            next = page.get("@odata.nextLink").and_then(|l| l.as_str()).filter(|l| l.starts_with(&format!("{}/", s.graph()))).map(String::from);
         }
         // Their posts at or after the watermark. A filtered mailbox can pass its
         // last post without classifying it again. Failed reads still retry by id.
+        // Only the oldest are kept while reading: a post holds its whole text.
+        let most = GROUP_POSTS.min(self.page);
+        let mut more = false;
         let mut posts: Vec<(String, String, Value, Value)> = vec![];
+        let oldest = |posts: &mut Vec<(String, String, Value, Value)>| {
+            // the oldest first: taking the newest and moving past them would strand the older ones
+            posts.sort_by(|a, b| (a.0.as_str(), a.1.as_str()).cmp(&(b.0.as_str(), b.1.as_str())));
+            let over = posts.len() > most;
+            posts.truncate(most);
+            over
+        };
         for t in &threads {
             let tid = t.get("id").and_then(|i| i.as_str()).unwrap_or_default();
             let mut url = format!("{}/threads/{}/posts?$select={}", s.group_path(gid), crate::path_encode(tid), POST_SELECT);
@@ -560,27 +567,21 @@ impl<H: Http, S: Store> Client<H, S> {
                     _ => break,
                 }
             }
+            if posts.len() > most * 4 {
+                more |= oldest(&mut posts);
+            }
         }
-        // the oldest first: taking the newest and moving past them would strand the older ones
-        posts.sort_by(|a, b| (a.0.as_str(), a.1.as_str()).cmp(&(b.0.as_str(), b.1.as_str())));
-        let most = GROUP_POSTS.min(self.page);
-        let more = posts.len() > most;
-        posts.truncate(most);
+        more |= oldest(&mut posts);
         for (_, pid, p, t) in &posts {
             let tid = t.get("id").and_then(|i| i.as_str()).unwrap_or_default();
             let id = mb.pid(&format!("{}|{}", tid, pid));
             sink.take(item_change(&id, self.post(entity, s, mb, gid, t, p, &id, filed).await)?).await.map_err(GErr::Host)?;
         }
-        let mut next = match posts.last() {
+        let position = match posts.last() {
             Some((at, pid, _, _)) => format!("{}|{}", at, pid),
             None => format!("{}|{}", wm_at, wm_id),
         };
-        if let Some(f) = floor {
-            if next.split('|').next().unwrap_or("") > f.as_str() {
-                next = format!("{}|", f);
-            }
-        }
-        Ok((next, more))
+        Ok((position, more))
     }
 
     /// The change for one group post (`t`: its thread).

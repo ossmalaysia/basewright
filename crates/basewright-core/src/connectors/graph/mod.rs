@@ -138,8 +138,9 @@ pub const DETAIL: &str = "body,internetMessageHeaders";
 pub const BODY_MAX: u64 = 40 * 1024 * 1024;
 /// Posts of a group taken by one page (the oldest first).
 pub const GROUP_POSTS: usize = 25;
-/// Pages of a group's threads listed by one page, newest first, down to the watermark.
-pub const GROUP_THREAD_PAGES: usize = 40;
+/// Pages of 25 threads listed by one page of a group, newest first, down to the
+/// watermark. A group with more is not read: threads left out could not be caught up.
+pub const GROUP_THREAD_PAGES: usize = 400;
 /// Pages of one thread's posts read by one page.
 pub const GROUP_POST_PAGES: usize = 10;
 pub const THREAD_SELECT: &str = "id,topic,lastDeliveredDateTime,toRecipients,ccRecipients";
