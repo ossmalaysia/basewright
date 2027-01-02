@@ -59,6 +59,9 @@ pub fn pg(contract: &str) -> Option<(Db, Value)> {
     PG_DATABASES.with(|v| v.borrow_mut().push(guard));
     let c = changes::parse_and_check(contract).unwrap_or_else(|e| panic!("{e:?}"));
     basewright_core::ensure_tables(&db, &c).unwrap();
+    // PostgreSQL gives up a whole transaction when a table in it is missing
+    changes::ensure(&db).unwrap();
+    basewright_core::users::ensure(&db).unwrap();
     basewright_engine::set_clock(Some(basewright_engine::Clock { now_ms: 1_795_982_400_000, offset_min: 480 }));
     Some((db, c))
 }

@@ -699,7 +699,7 @@ fn with_usage(db: &Connection, actor: &Actor, mut a: Value) -> Result<Value, Api
     let (tokens, cost) = usage(db, &name)?;
     a["month"] = json!({"tokens": tokens, "cost": dollars(cost)});
     a["roles"] = json!(users::roles_of(db, &name));
-    a["waiting"] = json!(db.query_row(&format!("SELECT COUNT(*) FROM _agent_questions WHERE agent = ?1 AND answer IS NULL AND {QUESTION_RUN_VISIBLE}"),
+    a["waiting"] = json!(db.query_row(&format!("SELECT COUNT(*) FROM _agent_questions WHERE agent = ?1 AND {QUESTION_OPEN} AND {QUESTION_RUN_VISIBLE}"),
         params![name, chat_person(actor)], |r| r.get::<_, i64>(0)).map_err(dberr)?);
     Ok(a)
 }
@@ -1890,7 +1890,7 @@ fn chat(db: &Connection, contract: &Value, actor: &Actor, name: &str, conversati
         for key in ["status", "problem", "progress", "turn", "job_proposals"] {
             out[key] = detail[key].clone();
         }
-        out["questions"] = json!(detail["questions"].as_array().into_iter().flatten().filter(|q| q["answer"].is_null()).cloned().collect::<Vec<_>>());
+        out["questions"] = json!(detail["questions"].as_array().into_iter().flatten().filter(|q| q["open"] == true).cloned().collect::<Vec<_>>());
     }
     // Memory is shared by the employee. Keep the origin of another person's chat private.
     out["memory"] = json!(facts);
@@ -1968,12 +1968,13 @@ fn chat_say(app: &App, actor: &Actor, name: &str, b: &Map<String, Value>) -> Res
                 if b.contains_key("effort") {
                     db.execute("UPDATE _agent_runs SET effort = ?2 WHERE id = ?1", params![run.id, effort]).map_err(dberr)?;
                 }
-                for q in open.iter().filter(|q| q["answer"].is_null()).filter_map(|q| q["id"].as_str()) {
+                for q in open.iter().filter(|q| q["open"] == true).filter_map(|q| q["id"].as_str()) {
                     answer(db, actor, q, &reply)?;
                 }
                 run.id
             }
             Some(mut run) if run.status == "done" || conversation.is_some() => {
+                close_questions(db, &run.id)?;
                 let at = unix_millis();
                 let old_provider = provider(db, &run.provider)?.unwrap_or(Value::Null);
                 let title = old_provider["title"].as_str().unwrap_or(&run.provider);
@@ -2083,9 +2084,16 @@ fn question_from(r: &crate::db::Row) -> Result<Value, crate::db::DbErr> {
         "question": r.get::<_, String>(4)?, "answer": r.get::<_, Option<String>>(5)?, "asked_at": r.get::<_, String>(6)?,
         "answered_at": r.get::<_, Option<String>>(7)?, "answered_by": r.get::<_, Option<String>>(8)?,
         "suggestions": r.get::<_, Option<String>>(9)?.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).unwrap_or_default(),
+        "open": r.get::<_, i64>(10)? != 0,
     }))
 }
-const QUESTION_COLS: &str = "id,run,agent,manager,question,answer,asked_at,answered_at,answered_by,suggestions";
+/// Still waits for an answer: its task goes on, and did not go on without one
+/// (`delivered`, see `close_questions`).
+macro_rules! question_open {
+    () => { "answer IS NULL AND delivered = 0 AND EXISTS (SELECT 1 FROM _agent_runs o WHERE o.id = _agent_questions.run AND o.status IN ('queued','running','waiting'))" };
+}
+const QUESTION_OPEN: &str = question_open!();
+const QUESTION_COLS: &str = concat!("id,run,agent,manager,question,answer,asked_at,answered_at,answered_by,suggestions,CASE WHEN ", question_open!(), " THEN 1 ELSE 0 END");
 const QUESTION_RUN_VISIBLE: &str = "EXISTS (SELECT 1 FROM _agent_runs r WHERE r.id = _agent_questions.run AND (r.origin != 'chat' OR r.requested_by = ?2))";
 
 fn questions_of(db: &Connection, run: &str) -> Result<Vec<Value>, ApiErr> {
@@ -2094,9 +2102,20 @@ fn questions_of(db: &Connection, run: &str) -> Result<Vec<Value>, ApiErr> {
     rows.map(|r| r.map_err(dberr)).collect()
 }
 
+/// A chat that ended goes on with a new message: what it asked before is not
+/// answered any more, and must not hold it up.
+fn close_questions(db: &Connection, run: &str) -> Result<(), ApiErr> {
+    db.execute("UPDATE _agent_questions SET delivered = 1 WHERE run = ?1 AND answer IS NULL", params![run]).map(|_| ()).map_err(dberr)
+}
+
+/// How many questions of a run still wait for an answer.
+fn open_questions(db: &Connection, run: &str) -> Result<i64, crate::db::DbErr> {
+    db.query_row("SELECT COUNT(*) FROM _agent_questions WHERE run = ?1 AND answer IS NULL AND delivered = 0", params![run], |r| r.get(0))
+}
+
 /// Questions on runs the caller can see.
 fn questions(db: &Connection, actor: &Actor, agent: Option<&str>, open_only: bool) -> Result<Vec<Value>, ApiErr> {
-    let mut st = db.prepare(&format!("SELECT {QUESTION_COLS} FROM _agent_questions WHERE (?1 = '' OR agent = ?1) AND {QUESTION_RUN_VISIBLE}{} ORDER BY id DESC LIMIT 200", if open_only { " AND answer IS NULL" } else { "" })).map_err(dberr)?;
+    let mut st = db.prepare(&format!("SELECT {QUESTION_COLS} FROM _agent_questions WHERE (?1 = '' OR agent = ?1) AND {QUESTION_RUN_VISIBLE}{} ORDER BY id DESC LIMIT 200", if open_only { concat!(" AND ", question_open!()) } else { "" })).map_err(dberr)?;
     let rows: Vec<Value> = st.query_map(params![agent.unwrap_or(""), chat_person(actor)], question_from).map_err(dberr)?.collect::<Result<_, _>>().map_err(dberr)?;
     let mine: Vec<String> = employees(db, actor)?.iter().filter_map(|a| a["name"].as_str().map(String::from)).collect();
     Ok(rows.into_iter().filter(|q| mine.iter().any(|m| q["agent"] == m.as_str())).collect())
@@ -2112,7 +2131,7 @@ fn ask(db: &Connection, cur: &Current, question: &str, suggestions: &Value, call
     let (origin, requested_by): (String, String) = db.query_row("SELECT origin, requested_by FROM _agent_runs WHERE id = ?1",
         params![cur.run], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
     let recipient = run_recipient(&origin, &requested_by, agent["manager"].as_str().unwrap_or(""));
-    let open: i64 = db.query_row("SELECT COUNT(*) FROM _agent_questions WHERE run = ?1 AND answer IS NULL", params![cur.run], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let open = open_questions(db, &cur.run).map_err(|e| e.to_string())?;
     if open >= 3 {
         return Err("You already have questions waiting for your manager on this task. Stop and wait for the answers.".into());
     }
@@ -2151,6 +2170,9 @@ fn answer(db: &Connection, actor: &Actor, id: &str, b: &Map<String, Value>) -> R
     if !q["answer"].is_null() {
         return Err(err(409, "already_answered", "This question has already been answered"));
     }
+    if q["open"] != true {
+        return Err(err(409, "task_ended", "This task has already ended, so the question no longer needs an answer"));
+    }
     let reply = bounded(text(b, "answer").unwrap_or(""), 4000, "answer")?;
     if reply.is_empty() {
         return Err(field_err("required", "Write an answer", "answer"));
@@ -2172,7 +2194,7 @@ fn answer(db: &Connection, actor: &Actor, id: &str, b: &Map<String, Value>) -> R
             m.as_object_mut().map(|o| o.remove("pending"));
             db.execute("UPDATE _agent_questions SET delivered = 1 WHERE id = ?1", params![id]).map_err(dberr)?;
         }
-        let open: i64 = db.query_row("SELECT COUNT(*) FROM _agent_questions WHERE run = ?1 AND answer IS NULL", params![run_id], |r| r.get(0)).map_err(dberr)?;
+        let open = open_questions(db, &run_id).map_err(dberr)?;
         db.execute("UPDATE _agent_runs SET transcript=?2, status=?3, progress_at=?4 WHERE id=?1", params![run_id, json!(run.transcript).to_string(), if open == 0 { "queued" } else { "waiting" }, unix_millis() as i64]).map_err(dberr)?;
         Ok(())
     }).map_err(dberr)?;
@@ -2996,8 +3018,7 @@ pub fn record_delegate(app: &mut App, run_id: &str, outcome: Result<Value, Strin
         db.execute("UPDATE _agent_runs SET result=?2 WHERE id=?1", params![run.id, clip(&said, 8000)]).map_err(dberr)?;
         return Ok(());
     }
-    let open: i64 = db.query_row("SELECT COUNT(*) FROM _agent_questions WHERE run = ?1 AND answer IS NULL", params![run.id], |r| r.get(0)).map_err(dberr)?;
-    if open > 0 {
+    if open_questions(db, &run.id).map_err(dberr)? > 0 {
         db.execute("UPDATE _agent_runs SET status = 'waiting', lease = 0, progress_at = ?2 WHERE id = ?1", params![run.id, unix_millis() as i64]).map_err(dberr)?;
         return Ok(());
     }

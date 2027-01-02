@@ -11798,7 +11798,7 @@ async function employeeRunPage(p,name,id){
  const parts=[bar];
  if(r.problem)parts.push(ui.banner({tone:r.status==='failed'?'danger':'warning',text:r.problem}));
  parts.push(ui.card({title:uiText('Task'),body:[ui.el('p','',r.task),empFacts([['Started by',employeeRunStarter(r)],['Started',when(r.created_at)],['Finished',r.finished_at&&when(r.finished_at)],['Record',record],['Model',employeeModelLine({...r,provider_title:r.provider_title||EMP_MODE[r.mode]})],['Steps',String(r.steps)],['Tokens',(r.tokens_in+r.tokens_out).toLocaleString(locale)],['Cost',empUsd(r.cost)]])]}));
- const open=r.questions.filter(q=>q.answer==null);
+ const open=r.questions.filter(q=>q.open);
  parts.push(employeeQuestionsCard(open,{[name]:employee},again));
  if(r.result)parts.push(ui.card({title:uiText('Result'),body:ui.el('p','run-text',r.result)}));
  const answered=r.questions.filter(q=>q.answer!=null);

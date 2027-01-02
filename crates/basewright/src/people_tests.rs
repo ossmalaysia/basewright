@@ -81,3 +81,37 @@ fn command_line_accepts_plus_in_account_names() {
     assert!(users::exists(&crate::open_db(path.to_str().unwrap()).unwrap(), "lee+work"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_key_keeps_only_the_roles_its_maker_still_holds() {
+    let contract = r#"
+app: { name: keys }
+roles:
+  clerk: { title: Clerk }
+  lead: { title: Lead, inherits: [clerk] }
+  manager: { title: Manager }
+entities:
+  Note:
+    fields: { text: { type: text } }
+"#;
+    let (db, _) = crate::test_support::open(contract);
+    basewright_core::changes::ensure(&db).unwrap();
+    users::ensure(&db).unwrap();
+    auth::ensure(&db).unwrap();
+    basewright_core::changes::sync_from_disk(&db, contract).unwrap();
+    for name in ["ann", "ben"] {
+        users::create(&db, name, "Long-enough-pass-1", Scope::Owner).unwrap();
+    }
+    let all: Vec<String> = ["clerk", "lead", "manager"].map(String::from).to_vec();
+    let key = auth::create_for(&db, "sync", Scope::Use, &all, Some("ann")).unwrap();
+    let alone = auth::create(&db, "command-line", Scope::Use, &all).unwrap();
+    let roles = |key: &str| auth::authenticate(&db, Some(key)).unwrap().roles;
+    assert_eq!(roles(&key), all, "an admin may give a key any role");
+    users::set_role(&db, "ann", Scope::Use).unwrap();
+    assert!(roles(&key).is_empty(), "no longer an admin, and no role of their own");
+    users::set_roles(&db, "ann", &["lead".to_string()]).unwrap();
+    assert_eq!(roles(&key), ["clerk", "lead"], "what they hold now, inherited ones included");
+    assert_eq!(roles(&alone), all, "a key made on the command line stands alone");
+    users::set_role(&db, "ann", Scope::Owner).unwrap();
+    assert_eq!(roles(&key), all);
+}

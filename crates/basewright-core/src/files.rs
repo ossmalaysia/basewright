@@ -434,8 +434,9 @@ pub(crate) fn ids_in(v: Option<&Value>) -> Vec<String> {
 pub fn check(db: &Connection, contract: &Value, ent: &str, own_id: Option<&str>, edef: &Value, actor: &Actor, data: &mut Map<String, Value>, old: Option<&Value>) -> Result<Plan, ApiErr> {
     let mut plan = Plan::default();
     let Some(fields) = edef.get("fields").and_then(|f| f.as_object()) else { return Ok(plan) };
+    let is_file = |def: &Value| def.get("type").and_then(|t| t.as_str()) == Some("file");
     for (name, def) in fields {
-        if def.get("type").and_then(|t| t.as_str()) != Some("file") {
+        if !is_file(def) {
             continue;
         }
         let multiple = def.get("multiple").and_then(|m| m.as_bool()).unwrap_or(false);
@@ -469,7 +470,9 @@ pub fn check(db: &Connection, contract: &Value, ent: &str, own_id: Option<&str>,
             // of the file since: an approver's edit or a move must not fail on it, and the email's
             // preview names it as missing and the send refuses it, so nothing is dropped unseen
             let linked = old_ids.contains(id) && own_id.is_some_and(|rid| linked_here(db, id, ent, rid, name));
-            if !owned_here && !linked {
+            // saved under two fields of this record before that was refused: it stays in both
+            let held = old_ids.contains(id) && own_id.is_some() && f.record_id.as_deref() == own_id && f.entity.as_deref() == Some(ent) && !f.detached;
+            if !owned_here && !linked && !held {
                 let mine = f.pending() && f.uploaded_by == actor.name;
                 let borrowable = reuse && !f.detached && !f.pending() && owner_reads(db, contract, actor, &f);
                 if !mine && !borrowable {
@@ -485,6 +488,10 @@ pub fn check(db: &Connection, contract: &Value, ent: &str, own_id: Option<&str>,
                     }
                 }
                 if mine {
+                    // a file belongs to one field
+                    if let Some((other, _)) = plan.attach.iter().find(|(field, i)| i == id && field != name) {
+                        return Err(err("invalid_file", format!("{}: this file is already in {}; upload it again for this field", label(name, def), label(other, &fields[other.as_str()]))));
+                    }
                     if !plan.attach.iter().any(|(_, i)| i == id) {
                         plan.attach.push((name.clone(), id.clone()));
                     }
@@ -506,6 +513,15 @@ pub fn check(db: &Connection, contract: &Value, ent: &str, own_id: Option<&str>,
         let value = if multiple { Value::Array(metas) } else { metas.into_iter().next().unwrap_or(Value::Null) };
         if data.contains_key(name) || old.is_some() {
             data.insert(name.clone(), value);
+        }
+    }
+    // let go by one field, still held by another: it belongs to that one now
+    for (id, file) in std::mem::take(&mut plan.detach) {
+        let holder = fields.iter().find(|(name, def)| is_file(def) && ids_in(data.get(*name)).contains(&id) && !own_id.is_some_and(|rid| linked_here(db, &id, ent, rid, name)));
+        match holder {
+            Some((name, _)) if row(db, &id).is_some_and(|f| f.field.as_ref() == Some(name)) => {}
+            Some((name, _)) => plan.attach.push((name.clone(), id)),
+            None => plan.detach.push((id, file)),
         }
     }
     Ok(plan)

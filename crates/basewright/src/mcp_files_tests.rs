@@ -284,3 +284,31 @@ fn bytes_still_being_fetched_make_the_host_run_read_file_again() {
     let (err, content) = tool(&mut t, &sales, "read_file", json!({"id": id}));
     assert!(!err && content[1]["type"] == json!("image"), "{content:?}");
 }
+
+#[test]
+fn an_upload_belongs_to_one_field() {
+    let mut t = workspace(CARDS);
+    let sales = t.sales.clone();
+    let id = upload(&mut t, &sales, "card.png", "image/png", &png("two"));
+    let both = json!({"entity": "Contact", "data": {"name": "Two", "owner": "sales", "card": id, "papers": [id]}});
+    let e = refused(&mut t, &sales, "create_record", both);
+    assert_eq!(e["code"], "invalid_file", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("already in"), "{e}");
+    let made = ok_json(&mut t, &sales, "create_record", json!({"entity": "Contact", "data": {"name": "One", "owner": "sales", "card": id}}));
+    let rid = made["id"].as_str().unwrap().to_string();
+
+    // a record saved with the file in both fields before that was refused
+    let app = &t.s.app;
+    let data: String = app.db.query_row("SELECT data FROM \"Contact\" WHERE id = ?1", basewright_core::params![rid], |r| r.get(0)).unwrap();
+    let mut data: Value = serde_json::from_str(&data).unwrap();
+    data["papers"] = json!([data["card"]]);
+    app.db.execute("UPDATE \"Contact\" SET data = ?1 WHERE id = ?2", basewright_core::params![data.to_string(), rid]).unwrap();
+    let mut change = |data: Value| ok_json(&mut t, &sales, "update_record", json!({"entity": "Contact", "id": rid, "data": data}));
+    change(json!({"name": "Renamed"}));
+    let changed = change(json!({"card": null}));
+    assert_eq!(changed["papers"][0]["id"], json!(id));
+    change(json!({"name": "Again", "papers": [id]}));
+    assert!(!tool(&mut t, &sales, "read_file", json!({"id": id})).0, "the other field still holds it");
+    ok_json(&mut t, &sales, "update_record", json!({"entity": "Contact", "id": rid, "data": {"papers": []}}));
+    same_as_missing(&mut t, &sales, &id);
+}

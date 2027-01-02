@@ -1,10 +1,10 @@
 //! Cloudflare's user-token setup API, and R2 over the Cloudflare REST API for
 //! a signed-in owner. Only selected public fields leave here.
 use crate::backup::{error, hex, matches_app, private_file, random, remap, Provider, Result};
-use crate::backup_s3::{encode, response_text, upload_timeout, Credentials, Http, Response, S3, REQUEST_TIMEOUT};
+use crate::backup_s3::{encode, response_text, upload_timeout, Credentials, Http, Limit, Response, DOWNLOAD, S3, REQUEST_TIMEOUT};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, BTreeSet}, fs::File, io::Read, path::Path, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, fs::File, io::Read, path::Path};
 
 pub fn token_url() -> String {
     let permissions = r#"[{"key":"workers_r2","type":"edit"},{"key":"account_settings","type":"read"}]"#;
@@ -153,7 +153,7 @@ impl Rest {
         let objects = format!("{}/accounts/{}/r2/buckets/{}/objects", self.base, self.account, self.bucket);
         match key { Some(k) => format!("{objects}/{}", encode(k)), None => objects }
     }
-    fn request(&self, method: &str, url: &str, content_type: Option<&str>, body: &[u8], step: &'static str, limit: Duration) -> Result<Response> {
+    fn request(&self, method: &str, url: &str, content_type: Option<&str>, body: &[u8], step: &'static str, limit: impl Into<Limit>) -> Result<Response> {
         let token = (self.token)()?;
         if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) { return Err(error("sign in to Cloudflare again")); }
         let auth = format!("Bearer {token}");
@@ -161,13 +161,14 @@ impl Rest {
         if let Some(t) = content_type { headers.push(("Content-Type", t)); }
         self.http.send(method, url, &headers, body, step, limit).map_err(|err| remap(err, "Cloudflare request failed"))
     }
-    fn send(&self, method: &str, url: &str, content_type: Option<&str>, body: &[u8], step: &'static str, limit: Duration) -> Result<Response> {
+    fn send(&self, method: &str, url: &str, content_type: Option<&str>, body: &[u8], step: &'static str, limit: impl Into<Limit>) -> Result<Response> {
         let response = self.request(method, url, content_type, body, step, limit)?;
         if !(200..300).contains(&response.status()) { return Err(rejected(response, "Cloudflare request failed")); }
         Ok(response)
     }
     fn object(&self, method: &str, name: &str, step: &'static str) -> Result<Option<Response>> {
-        let response = self.request(method, &self.url(Some(name)), None, &[], step, REQUEST_TIMEOUT)?;
+        let limit = if method == "GET" { DOWNLOAD } else { REQUEST_TIMEOUT.into() };
+        let response = self.request(method, &self.url(Some(name)), None, &[], step, limit)?;
         match response.status() {
             200..=299 => Ok(Some(response)),
             404 => Ok(None),
@@ -291,7 +292,7 @@ impl Provider for Rest {
             if let Some(response) = response { return response.download(&mut file); }
             let m = self.marker(&format!("{name}.parts"))?.ok_or_else(|| error("backup parts marker is missing or invalid"))?;
             for part in 1..=m.count {
-                self.send("GET", &self.url(Some(&part_key(name, part))), None, &[], "read part", REQUEST_TIMEOUT)?.download(&mut file)?;
+                self.send("GET", &self.url(Some(&part_key(name, part))), None, &[], "read part", DOWNLOAD)?.download(&mut file)?;
             }
             if file.metadata()?.len() != m.size { return Err(error("backup parts size does not match marker")); }
             Ok(())

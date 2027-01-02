@@ -445,10 +445,12 @@ fn mcp_typed_filters_keep_their_meaning() {
     let out=call(&mut app,&root(),"list_records",json!({"entity":"Deal","limit":10,"fields":["title"]}));
     assert_eq!(out["returned"],10);assert_eq!(out["total"],500);assert!(app.db.reads().rows-before.rows<=12);
     assert!(out["items"][0].get("amount").is_none());
-    for (filter,total) in [(json!({"amount":5000}),500),(json!({"title":"5"}),0),(json!({"nope":"x"}),0),(json!({"title":""}),0),(json!({"title":"Won"}),499)] {
+    for (filter,total) in [(json!({"amount":5000}),500),(json!({"title":"5"}),0),(json!({"amount":"5000"}),500),(json!({"title":""}),0),(json!({"title":"Won"}),499)] {
         let out=call(&mut app,&root(),"list_records",json!({"entity":"Deal","filter":filter,"fields":["title"]}));
         assert_eq!(out["total"],total,"{out}");
     }
+    let out=call(&mut app,&root(),"list_records",json!({"entity":"Deal","filter":{"nope":1}}));
+    assert_eq!(out["code"],"unknown_filter");
     let out=call(&mut app,&root(),"get_record",json!({"entity":"Deal","id":"d0","fields":["title"]}));
     assert!(out.get("amount").is_none());
     let out=call(&mut app,&who("a",&["own"]),"list_records",json!({"entity":"Deal","fields":["secret"]}));
@@ -727,7 +729,7 @@ fn list_mcp_matches_old_typed_filter_and_page_implementation() {
         let out=basewright_core::mcp::handle(app,actor,&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_records","arguments":args}})).unwrap();
         serde_json::from_str::<Value>(out["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
     };
-    for filter in [json!({}),json!({"amount":5000}),json!({"title":"5"}),json!({"title":""}),json!({"nope":"x"}),json!({"stage":"Won"}),json!({"at":"2026-11-29T09:30:00+08:00"}),json!({"at":"2026-11-29T01:30:00Z"})] {
+    for filter in [json!({}),json!({"amount":5000}),json!({"title":"5"}),json!({"title":""}),json!({"stage":"Won"}),json!({"at":"2026-11-29T09:30:00+08:00"}),json!({"at":"2026-11-29T01:30:00Z"})] {
         // The old MCP implementation fetched full visible records, then
         // used JSON equality, then paged and projected them in Rust.
         let e=&app.contract["entities"]["Deal"];

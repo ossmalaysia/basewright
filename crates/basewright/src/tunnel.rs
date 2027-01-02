@@ -412,7 +412,7 @@ mod signals {
     }
 }
 
-/// Windows: Ctrl-C reaches cloudflared too (same console); the service stops it with the server.
+/// Windows: Ctrl-C reaches cloudflared too (same console); the service calls `stop` before it ends.
 #[cfg(not(unix))]
 mod signals {
     pub fn install() {}

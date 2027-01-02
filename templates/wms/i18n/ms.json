@@ -286,6 +286,7 @@
   "field.Zone.count_every_days": "Selang kiraan (hari)",
   "field.Zone.kind": "Jenis",
   "field.Zone.last_counted": "Kiraan terakhir",
+  "field.Zone.open_counts": "Kiraan sedang berjalan",
   "field.Zone.name": "Nama",
   "field.Zone.warehouse": "Gudang",
   "group.Control": "Kawalan",

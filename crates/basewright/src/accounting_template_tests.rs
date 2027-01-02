@@ -291,3 +291,15 @@ fn crm_template_pipeline_excludes_closed_deals() {
     let board = basewright_core::cases::run(&c, &fixture);
     assert_eq!(board["passed"], true, "{board}");
 }
+
+#[test]
+fn a_year_ends_twelve_months_after_it_starts() {
+    for template in ["accounting", "distribution"] {
+        let (db, c) = test_support::open(&template_text(template).unwrap());
+        let fina = who("fina", &["finance_manager"]);
+        for (n, (starts, ends)) in [("2026-01-01", "2026-12-31"), ("2028-01-01", "2028-12-31"), ("2027-03-01", "2028-02-29"), ("2028-02-01", "2029-01-31"), ("2026-07-01", "2027-06-30"), ("2027-12-01", "2028-11-30")].into_iter().enumerate() {
+            let year = post(&db, &c, &fina, "FiscalYear", json!({"code": format!("FY{n}"), "starts": starts}));
+            assert_eq!(get(&db, &c, &fina, "FiscalYear", &year)["ends"], ends, "{template}: {starts}");
+        }
+    }
+}

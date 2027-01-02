@@ -9,6 +9,15 @@ pub const MULTIPART: u64 = 64 * 1024 * 1024;
 const PART: u64 = 8 * 1024 * 1024;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a request may take: all of it, or, for a download whose size is
+/// not known before, each wait for more of it.
+#[derive(Clone, Copy)]
+pub enum Limit { Whole(Duration), Waiting(Duration) }
+impl Limit {
+    fn duration(self) -> Duration { match self { Self::Whole(d) | Self::Waiting(d) => d } }
+}
+impl From<Duration> for Limit { fn from(d: Duration) -> Self { Self::Whole(d) } }
+pub const DOWNLOAD: Limit = Limit::Waiting(REQUEST_TIMEOUT);
 pub fn upload_timeout(size: u64) -> Duration { Duration::from_secs((60 + size / (256 * 1024)).clamp(120, 1800)) }
 
 pub fn encode(value: &str) -> String {
@@ -44,6 +53,9 @@ std::thread_local! {
 pub struct Http {
     #[cfg(not(test))]
     agent: ureq::Agent,
+    // its own connections: one left by a limited request keeps that request's time
+    #[cfg(not(test))]
+    downloads: ureq::Agent,
     #[cfg(test)]
     stub: Option<Stub>,
 }
@@ -52,6 +64,8 @@ impl Http {
         Self {
             #[cfg(not(test))]
             agent: ureq::AgentBuilder::new().redirects(0).timeout_connect(CONNECT_TIMEOUT).build(),
+            #[cfg(not(test))]
+            downloads: ureq::AgentBuilder::new().redirects(0).timeout_connect(CONNECT_TIMEOUT).timeout_read(REQUEST_TIMEOUT).build(),
             #[cfg(test)]
             stub: HTTP_STUB.with(|stub| stub.borrow().clone()),
         }
@@ -70,17 +84,21 @@ impl Http {
         let stub = HTTP_STUB.with(|stub| stub.borrow().clone());
         move || match stub { Some(stub) => Self::with_stub(stub, f), None => f() }
     }
-    pub fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8], step: &'static str, limit: Duration) -> Result<Response> {
+    pub fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8], step: &'static str, limit: impl Into<Limit>) -> Result<Response> {
         let started = Instant::now();
+        let limit = limit.into();
         #[cfg(test)]
-        let result = self.stub.as_ref().ok_or_else(|| error("backup tests require an HTTP stub"))?(method, url, headers, body, limit);
+        let result = self.stub.as_ref().ok_or_else(|| error("backup tests require an HTTP stub"))?(method, url, headers, body, limit.duration());
         #[cfg(not(test))]
         let result = {
-            let mut request = self.agent.request(method, url).timeout(limit);
+            let mut request = match limit {
+                Limit::Whole(limit) => self.agent.request(method, url).timeout(limit),
+                Limit::Waiting(_) => self.downloads.request(method, url),
+            };
             for (name, value) in headers { request = request.set(name, value); }
             request.send_bytes(body)
         };
-        let mut info = ResponseInfo { step, started, limit, status: 0, secrets: Vec::new() };
+        let mut info = ResponseInfo { step, started, limit: limit.duration(), status: 0, secrets: Vec::new() };
         let response = match result {
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,
             Err(ureq::Error::Transport(err)) => return Err(detailed_error("provider request failed", transport_detail(&info, &err))),
@@ -244,7 +262,7 @@ impl S3 {
         let url = format!("{scheme}://{host}{path}{}", if query.is_empty() { String::new() } else { format!("?{query}") });
         Ok((url, host, path, query))
     }
-    fn request(&self, method: &str, name: &str, query: &[(&str, &str)], body: &[u8], step: &'static str, limit: Duration) -> Result<Response> {
+    fn request(&self, method: &str, name: &str, query: &[(&str, &str)], body: &[u8], step: &'static str, limit: impl Into<Limit>) -> Result<Response> {
         let (url, host, path, query) = self.target(name, query)?;
         let now = basewright_core::now();
         let date = format!("{}T{}Z", now[..10].replace('-', ""), now[11..19].replace(':', ""));
@@ -339,7 +357,7 @@ impl Provider for S3 {
         Ok(out)
     }
     fn get(&self, name: &str, dest: &Path) -> Result<()> {
-        let response = self.request("GET", name, &[], &[], "read", REQUEST_TIMEOUT)?;
+        let response = self.request("GET", name, &[], &[], "read", DOWNLOAD)?;
         let mut file = private_file(dest).map_err(|_| error("cannot create backup download"))?;
         let result = response.download(&mut file);
         if result.is_err() { let _ = std::fs::remove_file(dest); }

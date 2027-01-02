@@ -605,7 +605,7 @@ entities:
     computed:
       period_count: { type: number, rollup: { entity: FiscalPeriod, via: fiscal_year, op: count } }
       open_periods: { type: number, rollup: { entity: FiscalPeriod, via: fiscal_year, op: count, where: "status == 'OPEN'" } }
-      ends: { type: date, label: Last day, expr: "add_days(add_days(starts, 365), 0 - 1)" }
+      ends: { type: date, label: Last day, expr: "add_days(date(add_days(starts, 370), 'YYYY-MM') + '-01', 0 - 1)" }
     invariants:
       - { id: first_of_month, expr: "date(starts, 'D') == '1'", message: "A financial year starts on the first day of a month" }
     lifecycle:

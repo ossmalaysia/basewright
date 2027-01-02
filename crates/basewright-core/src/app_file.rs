@@ -512,6 +512,7 @@ fn start(app: &mut App, actor: &Actor, body: &str) -> Result<Value, ApiErr> {
         return Err(refuse(422, "row_too_large", format!("The largest record in the app is {}. Cloudflare keeps at most 2 MB in one.", mb(row))));
     }
     let people = people_of(&b, m)?;
+    no_account_is_an_employee(db, m)?;
     let mut parts = vec![];
     for p in m["parts"].as_array().ok_or_else(|| bad("it lists no parts"))? {
         let (table, sum) = (p["table"].as_str().unwrap_or_default(), p["sha256"].as_str().unwrap_or_default());
@@ -571,6 +572,18 @@ fn people_of(b: &Map<String, Value>, m: &Value) -> Result<BTreeMap<String, Strin
         }
     }
     Ok(out)
+}
+
+/// An account with the name of a digital employee would act as that employee:
+/// an admin would lose the import, and the app with it.
+fn no_account_is_an_employee(db: &Connection, m: &Value) -> Result<(), ApiErr> {
+    for p in m["people"].as_array().into_iter().flatten().filter(|p| p["employee"] == true) {
+        let name = p["name"].as_str().unwrap_or_default();
+        if users::exists(db, name) && !crate::agents::is_bot(db, name) {
+            return Err((409, "name_taken", format!("The app has a digital employee named {name}, and so is an account here. Import it into a new, empty app where nobody has that name."), Some("people".to_string())));
+        }
+    }
+    Ok(())
 }
 
 fn entity_names(contract: &Value) -> impl Iterator<Item = &String> {

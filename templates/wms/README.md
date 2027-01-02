@@ -92,11 +92,14 @@ Roles: `receiver`, `picker`, `supervisor`, `manager`, and `ops_bot` for automati
 - **Reorder alert.** Managers hear about a product once the units that have not
   expired are at or below its reorder point, wherever they lie.
 - **Approvals.** The submit move records who submitted the count or adjustment.
-  Someone else approves. More than 10 units of count variance or an adjustment
-  worth more than RM 500 needs a manager. Count each stock location once per
+  Someone else approves. More than 10 units of count variance, an adjustment
+  worth more than RM 500, or one of a product without a unit cost needs a
+  manager. Count each stock location once per
   count. Posted adjustments are visible to ledger readers. A floor worker's
   draft or pending adjustments are visible to that worker and supervisors.
-- An approved count stamps the zone's `last_counted` (automation).
+- A zone that is due gets one planned count each morning, unless it has a count
+  that is not approved or cancelled yet. An approved count stamps the zone's
+  `last_counted` (automations).
 
 ## Known limits and available engine features
 

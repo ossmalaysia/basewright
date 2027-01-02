@@ -239,7 +239,7 @@ fn an_expired_lot_is_not_picked_and_does_not_hold_up_the_good_one() {
     for rule in ["FEFO", "FIFO", "ANY"] {
         days(0);
         let sku = format!("MLK-{rule}");
-        let product = post(&db, &c, &admin, "Product", json!({"sku": sku, "name": "Milk", "pick_rule": rule, "reorder_point": 15}));
+        let product = post(&db, &c, &admin, "Product", json!({"sku": sku, "name": "Milk", "pick_rule": rule, "reorder_point": 15, "unit_cost": 1}));
         let lot = |bin: usize, lot: &str, expiry: &str, received: &str, qty: u32| {
             let stock = post(&db, &c, &rina, "BinStock", json!({"product": product, "bin": bins[bin], "lot": lot, "expiry": expiry, "received_on": received}));
             let receipt = post(&db, &c, &rina, "Receipt", json!({"supplier": sup, "warehouse": wh}));
@@ -1037,4 +1037,59 @@ fn all_builtin_templates_validate() {
             panic!("{id}: {errors:?}");
         }
     }
+}
+
+#[test]
+fn warehouse_adjustment_without_a_unit_cost_needs_a_manager() {
+    let (app, _, bin, _, _) = approval_stock();
+    let (receiver, supervisor) = (who("nemi", &["receiver"]), who("tavi", &["supervisor"]));
+    let manager = who("vesa", &["manager"]);
+    let stock = call(&app.db, &app.contract, &manager, "GET", &format!("records/BinStock/{bin}"), Value::Null).unwrap();
+    let product = format!("records/Product/{}", stock["product"].as_str().unwrap());
+    call(&app.db, &app.contract, &manager, "PATCH", &product, json!({"unit_cost": null})).unwrap();
+    let id = post(&app.db, &app.contract, &receiver, "Adjustment", json!({"bin_stock": bin, "qty": 2, "reason": "FOUND"}));
+    let path = format!("records/Adjustment/{id}");
+    let change = |actor: &Actor, status: &str| call(&app.db, &app.contract, actor, "PATCH", &path, json!({"status": status}));
+    change(&receiver, "SUBMITTED").unwrap();
+    let refused = change(&supervisor, "POSTED").unwrap_err();
+    assert!(refused.2.contains("no unit cost"), "{refused:?}");
+    assert_eq!(change(&manager, "POSTED").unwrap()["status"], "POSTED");
+}
+
+#[test]
+fn warehouse_zone_has_one_open_planned_count() {
+    let day = |n: u64| basewright_core::set_time(Some(1_795_982_400_000 + n * 86_400_000));
+    day(0);
+    let (app, zone, _, _, _) = approval_stock();
+    let manager = who("vesa", &["manager"]);
+    let counts = || call(&app.db, &app.contract, &manager, "GET", &format!("records/CycleCount?zone={zone}"), Value::Null).unwrap()["items"].as_array().unwrap().clone();
+    test_support::run_all(&app);
+    for n in 1..=3 {
+        day(n);
+        test_support::run_all(&app);
+        assert_eq!(counts().len(), 1, "day {n}");
+    }
+    let first = counts()[0]["id"].as_str().unwrap().to_string();
+    call(&app.db, &app.contract, &manager, "PATCH", &format!("records/CycleCount/{first}"), json!({"status": "CANCELLED"})).unwrap();
+    day(4);
+    test_support::run_all(&app);
+    assert_eq!(counts().len(), 2, "the next morning plans another");
+    basewright_core::set_time(None);
+}
+
+#[test]
+fn a_list_over_mcp_takes_a_number_however_it_is_written() {
+    let (mut app, _, bin, _, _) = approval_stock();
+    let manager = who("vesa", &["manager"]);
+    let mut list = |filters: Value| mcp_tool(&mut app, &manager, "list_records", json!({"entity": "BinStock", "filter": filters}));
+    for written in [json!(20), json!(20.0), json!("20")] {
+        let response = list(json!({"on_hand": written}));
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(response["result"]["isError"], false, "{text}");
+        let found: Value = serde_json::from_str(text).unwrap();
+        assert_eq!((found["total"].as_i64(), found["items"][0]["id"].as_str()), (Some(1), Some(bin.as_str())), "{written}: {text}");
+    }
+    let refused = list(json!({"no_such_field": "x"}));
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("unknown_filter"), "{refused}");
 }
