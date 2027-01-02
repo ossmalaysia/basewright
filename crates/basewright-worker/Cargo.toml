@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 basewright-core = { path = "../basewright-core" }
-worker = "0.9.0"
+worker = "0.10.0"
 serde_json.workspace = true
 # The sign-in to a mailbox is kept encrypted in the workspace's database: pure Rust, builds for WebAssembly.
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
