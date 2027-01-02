@@ -765,3 +765,79 @@ fn a_merge_keeps_history_like_any_save_and_forgets_a_deleted_record() {
     assert!(!exists(&db, "Contact", &w.twin_drop));
     assert_eq!(versions("Contact", &w.twin_drop), 0, "a record the merge deleted leaves no history behind");
 }
+
+const TAGS: &str = r#"
+app: { name: blog }
+entities:
+  Tag:
+    label: name
+    fields:
+      name: { type: text, required: true }
+      related: { type: refs, entity: Tag }
+    merge:
+      roles: [editor]
+      drop: delete
+  Topic:
+    label: name
+    fields:
+      name: { type: text, required: true }
+      tags: { type: refs, entity: Tag }
+    merge:
+      roles: [editor]
+      drop: delete
+  Article:
+    label: title
+    fields:
+      title: { type: text, required: true }
+      tags: { type: refs, entity: Tag }
+roles:
+  editor: { title: Editor }
+"#;
+
+/// The tags `records` are merged, the first is kept.
+fn merge_tags(db: &Db, c: &Value, ent: &str, keep: &str, drop: &str) -> Value {
+    let preview = merge_as(db, c, &root(), ent, keep, json!({"drop": drop})).unwrap();
+    merge_as(db, c, &root(), ent, keep, json!({"drop": drop, "confirm_token": preview["confirm_token"]})).unwrap();
+    preview
+}
+
+fn lists_of_links_move(open: impl Fn(&str) -> (Db, Value)) {
+    let (db, c) = open(TAGS);
+    let tag = |name: &str, related: Value| id(&call(&db, &c, "POST", "records/Tag", json!({"name": name, "related": related})));
+    let (other, keep) = (tag("Writing", json!([])), tag("AI", json!([])));
+    let drop = tag("A.I.", json!([keep, other]));
+    call(&db, &c, "PATCH", &format!("records/Tag/{keep}"), json!({"related": [drop]}));
+    let article = |tags: Value| id(&call(&db, &c, "POST", "records/Article", json!({"title": "One", "tags": tags})));
+    let (only, both, neither) = (article(json!([other, drop])), article(json!([drop, other, keep])), article(json!([other])));
+    let preview = merge_tags(&db, &c, "Tag", &keep, &drop);
+    assert!(preview["moves"].to_string().contains(&only), "the preview counts the lists: {preview}");
+    assert!(!exists(&db, "Tag", &drop));
+    let tags = |article: &str| get(&db, &c, "Article", article)["tags"].clone();
+    assert_eq!(tags(&only), json!([other, keep]), "the place in the list is kept");
+    assert_eq!(tags(&both), json!([keep, other]), "listed once");
+    assert_eq!(tags(&neither), json!([other]));
+    let related = get(&db, &c, "Tag", &keep)["related"].clone();
+    assert!(!related.to_string().contains(&keep) && !related.to_string().contains(&drop), "a tag does not list itself: {related}");
+    // the article can still be changed, and a tag in use still can't be deleted
+    call(&db, &c, "PATCH", &format!("records/Article/{only}"), json!({"title": "Two", "tags": [other, keep]}));
+    let refused = handle(&db, &c, &root(), "DELETE", &format!("/api/v1/records/Tag/{keep}"), "").unwrap_err();
+    assert_eq!(refused.1, "in_use");
+    // an empty list is filled from the dropped record
+    let topic = |tags: Value| id(&call(&db, &c, "POST", "records/Topic", json!({"name": "T", "tags": tags})));
+    let (empty, full) = (topic(json!([])), topic(json!([other])));
+    merge_tags(&db, &c, "Topic", &empty, &full);
+    assert_eq!(get(&db, &c, "Topic", &empty)["tags"], json!([other]));
+}
+
+#[test]
+fn a_merge_moves_links_in_lists() {
+    lists_of_links_move(test_support::open);
+}
+
+#[test]
+fn a_merge_moves_links_in_lists_on_postgres() {
+    if let Some(opened) = test_support::pg(TAGS) {
+        let opened = std::cell::RefCell::new(Some(opened));
+        lists_of_links_move(|_| opened.borrow_mut().take().unwrap());
+    }
+}

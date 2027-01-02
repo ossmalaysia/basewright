@@ -271,7 +271,11 @@ fn run_steps(app: &App, mut run: Run) -> End {
     let actions = def.get("do").and_then(|d| d.as_array()).cloned().unwrap_or_default();
     let who = actor(&run.automation, def);
     for (i, action) in actions.iter().enumerate().skip(run.step.max(0) as usize) {
-        if writes(app, &run.root) >= MAX_WRITES {
+        let made = match writes(app, &run.root) {
+            Ok(made) => made,
+            Err(e) => return fail(app, &run, e),
+        };
+        if made >= MAX_WRITES {
             let msg = format!("stopped: the automations started by one change may make at most {} writes", MAX_WRITES);
             return fail(app, &run, (422, "too_many_writes", msg, None));
         }
@@ -629,10 +633,12 @@ fn execute_webhook(app: &App, run: &Run, step: i64, rec: &Value, action: &Value)
 
 /// How many writes the runs of one root event have made: their steps, and
 /// the actions made on each linked record of a `for_each`.
-fn writes(app: &App, root: &str) -> i64 {
-    let steps: i64 = app.db.query_row("SELECT COALESCE(SUM(step), 0) FROM _automation_runs WHERE root = ?1", params![root], |r| r.get(0)).unwrap_or(0);
-    let children: i64 = app.db.query_row("SELECT COALESCE(SUM(writes), 0) FROM _automation_children WHERE root = ?1", params![root], |r| r.get(0)).unwrap_or(0);
-    steps + children
+fn writes(app: &App, root: &str) -> Result<i64, ApiErr> {
+    // PostgreSQL returns NUMERIC for SUM(bigint), which does not read as a number here
+    let sum = |sql: &str| app.db.query_row(sql, params![root], |r| r.get::<_, i64>(0)).map_err(crate::dberr);
+    let steps = sum("SELECT CAST(COALESCE(SUM(step), 0) AS BIGINT) FROM _automation_runs WHERE root = ?1")?;
+    let children = sum("SELECT CAST(COALESCE(SUM(writes), 0) AS BIGINT) FROM _automation_children WHERE root = ?1")?;
+    Ok(steps + children)
 }
 
 /// The records of `ent` whose ref `via` points at `id`, oldest first.
@@ -819,7 +825,8 @@ fn for_each(app: &App, run: &Run, who: &Actor, step: i64, def: &Value, rec: &Val
     }).sum();
     crate::limits::settle(&app.db, &app.contract, todo.len().saturating_mul(adding)).map_err(|e| fail(app, run, e))?;
     for (cid, made) in &todo {
-        if writes(app, &run.root) + actions.len() as i64 - made > MAX_WRITES {
+        let so_far = writes(app, &run.root).map_err(|e| fail(app, run, e))?;
+        if so_far + actions.len() as i64 - made > MAX_WRITES {
             let msg = format!("stopped: the automations started by one change may make at most {} writes", MAX_WRITES);
             return Err(fail(app, run, (422, "too_many_writes", msg, None)));
         }

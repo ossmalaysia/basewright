@@ -1,7 +1,8 @@
 //! Merging two records of one entity into one (`merge:` on the entity).
 //!
 //! WHAT A MERGE IS. Every `ref` field in the contract that points at the
-//! record being dropped is pointed at the record being kept; the kept record's
+//! record being dropped is pointed at the record being kept, and so is every
+//! link in a list (`refs`), once where the list holds both; the kept record's
 //! empty fields are filled from the dropped one; children that are the same
 //! thing (`collapse`, e.g. two contacts with one email) are merged the same
 //! way; then the dropped record is deleted or kept and marked, as the contract
@@ -62,12 +63,12 @@ pub(crate) fn in_use(contract: &Value, ent: &str, other: &str, field: &str, coun
         count, crate::filelist::entity_title(odef, other), refer, crate::label(field, &odef["fields"][field]))
 }
 
-/// Every `ref` field in the contract that points at `ent`: (entity, field).
+/// Every `ref` or `refs` field in the contract that points at `ent`: (entity, field).
 pub fn links_to(contract: &Value, ent: &str) -> Vec<(String, String)> {
     let mut out = vec![];
     for (other, odef) in entities(contract) {
         for (fname, fdef) in odef.get("fields").and_then(|f| f.as_object()).into_iter().flatten() {
-            if fdef.get("type").and_then(|t| t.as_str()) == Some("ref") && fdef.get("entity").and_then(|e| e.as_str()) == Some(ent) {
+            if matches!(fdef.get("type").and_then(|t| t.as_str()), Some("ref" | "refs")) && fdef.get("entity").and_then(|e| e.as_str()) == Some(ent) {
                 out.push((other.clone(), fname.clone()));
             }
         }
@@ -80,6 +81,25 @@ fn ids_where(db: &Connection, ent: &str, field: &str, value: &str) -> Vec<String
     let sql = format!("SELECT id FROM \"{}\" WHERE {} = ?1 ORDER BY created_at, id", ent, db.data_field(field));
     let Ok(mut st) = db.prepare(&sql) else { return vec![] };
     st.query_map(params![value], |r| r.get::<_, String>(0)).map(|r| r.flatten().collect()).unwrap_or_default()
+}
+
+/// Ids of the records of `ent` whose link `field` points at `id`, or whose
+/// list of links holds it, oldest first.
+fn ids_linked(db: &Connection, contract: &Value, ent: &str, field: &str, id: &str) -> Result<Vec<String>, ApiErr> {
+    if contract["entities"][ent]["fields"][field]["type"] != "refs" {
+        return Ok(ids_where(db, ent, field, id));
+    }
+    let sql = format!("SELECT id FROM \"{}\" WHERE {} ORDER BY created_at, id", ent, db.data_list_has(field, "?1"));
+    let mut st = db.prepare(&sql).map_err(dberr)?;
+    let rows = st.query_map(params![id], |r| r.get::<_, String>(0)).map_err(dberr)?;
+    rows.collect::<Result<_, _>>().map_err(dberr)
+}
+
+/// A list of links with each id as `to` has it (`None` takes it out), in the
+/// same order and each once.
+fn relinked(list: &[Value], to: impl Fn(&str) -> Option<String>) -> Vec<Value> {
+    let mut seen = BTreeSet::new();
+    list.iter().filter_map(Value::as_str).filter_map(to).filter(|id| seen.insert(id.clone())).map(Value::String).collect()
 }
 
 /// A record's stored data (its fields, without id and version).
@@ -291,7 +311,7 @@ fn plan_with_vias<'a>(db: &Connection, contract: &'a Value, ent: &str, keep_id: 
     let mut moves = vec![];
     for (other, field) in links_to(contract, ent) {
         let odef = &ents[other.as_str()];
-        let ids: Vec<String> = ids_where(db, &other, &field, drop_id)
+        let ids: Vec<String> = ids_linked(db, contract, &other, &field, drop_id)?
             .into_iter()
             .filter(|id| !(other == ent && id == drop_id) && !deleted.contains(&(other.clone(), id.clone())))
             .collect();
@@ -338,6 +358,18 @@ fn plan_with_vias<'a>(db: &Connection, contract: &'a Value, ent: &str, keep_id: 
                         v = json!(into);
                     }
                 }
+            }
+            if let (true, Some(list)) = (fdef["type"] == "refs", v.as_array()) {
+                let target = fdef["entity"].as_str().unwrap_or("");
+                let into = collapsed.get(target);
+                let list = relinked(list, |id| {
+                    let own = target == ent && (id == drop_id || id == keep_id);
+                    (!own).then(|| into.and_then(|m| m.get(id)).cloned().unwrap_or_else(|| id.to_string()))
+                });
+                if list.is_empty() {
+                    continue;
+                }
+                v = Value::Array(list);
             }
             fill.insert(k, v);
         }
@@ -477,7 +509,7 @@ fn shown(view: &View<'_>, plan: &Value, vias: &[CollapseVia<'_>]) -> Value {
                     view.actor.all_data || drop[f] == *v || p["collapse"].as_array().into_iter().flatten().any(|c| {
                         c["entity"] == target && c["from"] == drop[f] && c["into"] == *v
                     })
-                })
+                }) && (view.actor.all_data || list_shown(edef, f, &drop[f], v, &p))
             });
         }
         p["fill"] = fill;
@@ -492,6 +524,18 @@ fn shown(view: &View<'_>, plan: &Value, vias: &[CollapseVia<'_>]) -> Value {
         }
     }
     p
+}
+
+/// As for a single link: a list whose ids were rewritten is shown only when
+/// every collapse behind it is shown in the plan `p`.
+fn list_shown(edef: &Value, field: &str, from: &Value, to: &Value, p: &Value) -> bool {
+    if edef["fields"][field]["type"] != "refs" {
+        return true;
+    }
+    let left: Vec<&Value> = to.as_array().into_iter().flatten().collect();
+    from.as_array().into_iter().flatten().filter(|id| !left.contains(id) && **id != p["keep"]["id"] && **id != p["drop"]["id"]).all(|id| {
+        p["collapse"].as_array().into_iter().flatten().any(|c| c["entity"] == edef["fields"][field]["entity"] && c["from"] == *id)
+    })
 }
 
 /// What a merge says before it is confirmed: who keeps seeing what, and what
@@ -701,12 +745,16 @@ fn apply(view: &View<'_>, p: &Value, touched: &mut BTreeMap<(String, String), Ma
         let odef = &ents[other];
         for id in mv["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str()) {
             let Some(mut data) = raw(db, other, id) else { continue };
-            if data.get(field) != Some(&json!(drop_id)) {
-                continue;
-            }
-            remember(other, id, &data);
             // a link of the kept record to the dropped one would point at itself
-            let to = if other == ent && id == keep_id { Value::Null } else { json!(keep_id) };
+            let own = other == ent && id == keep_id;
+            let to = match data.get(field) {
+                Some(Value::String(now)) if now == drop_id => if own { Value::Null } else { json!(keep_id) },
+                Some(Value::Array(list)) if list.iter().any(|i| i == drop_id) => Value::Array(relinked(list, |i| {
+                    if i != drop_id { Some(i.to_string()) } else if own { None } else { Some(keep_id.to_string()) }
+                })),
+                _ => continue,
+            };
+            remember(other, id, &data);
             data.insert(field.to_string(), to);
             put(db, other, odef, id, data, &format!("merge: {} {} → {}", field, drop_id, keep_id))?;
         }
@@ -739,7 +787,7 @@ fn apply(view: &View<'_>, p: &Value, touched: &mut BTreeMap<(String, String), Ma
         Value::String(s) if s == "delete" => {
             // nothing may still point at it: every link was moved above
             for (other, field) in links_to(contract, ent) {
-                let n = ids_where(db, &other, &field, drop_id).into_iter().filter(|i| !(other == ent && i == drop_id)).count();
+                let n = ids_linked(db, contract, &other, &field, drop_id)?.into_iter().filter(|i| !(other == ent && i == drop_id)).count();
                 if n > 0 {
                     let message = if actor.all_data {
                         in_use(contract, ent, &other, &field, n as i64)

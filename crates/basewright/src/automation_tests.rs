@@ -345,10 +345,24 @@ fn an_automation_never_fires_itself_again_on_the_same_record() {
     assert_eq!(runs(&app).len(), 1);
 }
 
+fn a_hundred_and_one_writes() -> String {
+    let steps = "      - update: { set: { touched: \"coalesce(touched, 0) + 1\" } }\n".repeat(101);
+    format!("  busy:\n    run_as: ops_bot\n    when: {{ entity: Deal, created: true }}\n    do:\n{}", steps)
+}
+
 #[test]
 fn one_change_may_start_at_most_a_hundred_writes() {
-    let steps = "      - update: { set: { touched: \"coalesce(touched, 0) + 1\" } }\n".repeat(101);
-    let app = app(&format!("  busy:\n    run_as: ops_bot\n    when: {{ entity: Deal, created: true }}\n    do:\n{}", steps));
+    stops_at_a_hundred_writes(app(&a_hundred_and_one_writes()));
+}
+
+#[test]
+fn one_change_may_start_at_most_a_hundred_writes_on_postgres() {
+    if let Some((db, contract)) = crate::test_support::pg(&contract_with(&a_hundred_and_one_writes())) {
+        stops_at_a_hundred_writes(App { db, contract, contract_path: String::new(), throttle: Default::default(), files: None });
+    }
+}
+
+fn stops_at_a_hundred_writes(app: App) {
     let d = id(&post(&app, "Deal", json!({"name": "ERP"})));
     run(&app);
     let r = &runs(&app)[0];
