@@ -286,6 +286,7 @@
   "field.Zone.count_every_days": "盘点周期（天）",
   "field.Zone.kind": "类型",
   "field.Zone.last_counted": "上次盘点",
+  "field.Zone.open_counts": "进行中的盘点",
   "field.Zone.name": "名称",
   "field.Zone.warehouse": "仓库",
   "group.Control": "管控",

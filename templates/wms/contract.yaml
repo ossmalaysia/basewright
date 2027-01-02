@@ -49,6 +49,7 @@ entities:
       count_every_days: { type: number, label: Count every (days), default: 30 }
       last_counted: { type: date, label: Last counted }
     computed:
+      open_counts: { type: number, label: Counts in progress, rollup: { entity: CycleCount, via: zone, op: count, where: "status == 'PLANNED' || status == 'COUNTING' || status == 'SUBMITTED'" } }
       count_due: { type: bool, expr: "last_counted == null || days_between(last_counted, today()) >= count_every_days" }
     list: [code, name, warehouse, kind, last_counted, count_due]
     access:
@@ -723,7 +724,7 @@ entities:
       - { roles: [ops_bot], allow: [read] }
 
   Adjustment:
-    description: A stock correction outside a count (damage, expiry, found stock). Needs a supervisor's approval; over RM 500 a manager's.
+    description: A stock correction outside a count (damage, expiry, found stock). Needs a supervisor's approval; over RM 500, or without a unit cost, a manager's.
     menu: { group: Control, order: 410 }
     label: number
     fields:
@@ -758,8 +759,8 @@ entities:
           to: POSTED
           roles: [supervisor]
           approval: true
-          guard: "requested_by != approved_by && movement_count == 0 && (coalesce(value, 0) <= 500 || 'manager' in user.roles)"
-          message: "Someone other than the requester approves, and over RM 500 a manager must approve. The adjustment must have no existing postings."
+          guard: "requested_by != approved_by && movement_count == 0 && (value != null && value <= 500 || 'manager' in user.roles)"
+          message: "Someone other than the requester approves. Over RM 500, or when the product has no unit cost, a manager must approve. The adjustment must have no existing postings."
           set: { approved_by: current_owner }
           creates:
             - entity: StockMovement
@@ -813,7 +814,7 @@ automations:
     title: Plan a cycle count for each zone that is due
     run_as: ops_bot
     every: daily at 06:00
-    for: { entity: Zone, where: "count_due && kind != 'SHIPPING'" }
+    for: { entity: Zone, where: "count_due && open_counts == 0 && kind != 'SHIPPING'" }
     do:
       - create: { entity: CycleCount, data: { zone: "id", planned_on: "today()" } }
   count_posted:
