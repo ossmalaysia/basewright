@@ -165,7 +165,15 @@ fn typed_values_match_as_json() {
             let key = *r.pick(&["title", "amount", "size", "done", "due", "owner", "group", "tags", "secret", "note", "double", "id", "version", "created_at", "nope"]);
             typed.insert(key.into(), match key { "id" => json!("d00007"), "version" => json!(1), "created_at" => json!(day(3)), "double" => json!(10), _ => r.pick(&pool).clone() });
         }
-        let want: Vec<&Value> = all["items"].as_array().unwrap().iter().filter(|row| typed.iter().all(|(k, v)| row.get(k) == Some(v))).collect();
+        if typed.contains_key("nope") {
+            assert_eq!(listing::list_typed(&db, &c, &actor, "Deal", e, "", &typed).unwrap_err().1, "unknown_filter");
+            continue;
+        }
+        // a number may be written in any way, every other value only as it is
+        let number = |v: &Value| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()));
+        let holds = |row: &Value, k: &str, v: &Value| row.get(k) == Some(v)
+            || ["amount", "size", "secret", "double"].contains(&k) && row.get(k).is_some_and(|held| held.is_number() && held.as_f64() == number(v));
+        let want: Vec<&Value> = all["items"].as_array().unwrap().iter().filter(|row| typed.iter().all(|(k, v)| holds(row, k, v))).collect();
         found += want.len();
         let (limit, offset) = (r.below(5), r.below(4));
         let out = listing::list_typed(&db, &c, &actor, "Deal", e, &format!("limit={limit}&offset={offset}"), &typed).unwrap();

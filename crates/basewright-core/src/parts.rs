@@ -314,12 +314,13 @@ fn bad(msg: String) -> ApiErr {
 }
 
 /// A string of the form `$name.field` (the whole string) names a value from
-/// an earlier operation's result.
+/// an earlier operation's result. No field name starts with a digit, so an
+/// amount such as `$50.00` is ordinary text.
 fn reference(s: &str) -> Option<(&str, &str)> {
     let rest = s.strip_prefix('$')?;
     let (name, field) = rest.split_once('.')?;
     let ok = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    (ok(name) && ok(field)).then_some((name, field))
+    (ok(name) && ok(field) && !field.starts_with(|c: char| c.is_ascii_digit())).then_some((name, field))
 }
 
 fn resolve(s: &str, results: &Map<String, Value>) -> Result<Option<Value>, ApiErr> {
@@ -613,6 +614,9 @@ mod tests {
         assert_eq!(reference("$q"), None);
         assert_eq!(reference("$q.id.x"), None);
         assert_eq!(reference("q.id"), None);
+        assert_eq!(reference("$50.00"), None);
+        assert_eq!(reference("$1200.5"), None);
+        assert_eq!(reference("$1.id"), Some(("1", "id")));
     }
 
     #[test]

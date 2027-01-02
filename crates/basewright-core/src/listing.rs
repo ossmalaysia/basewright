@@ -101,7 +101,12 @@ pub fn list_with(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Val
 
 /// `list`, only records that hold exactly these JSON values as the caller
 /// sees them: `true` is not `"true"`, as a filter in the query would have it.
+/// Only a number may be written in any way (`100`, `100.0`, `"100"`). A name
+/// that is not a field is refused, as in the query.
 pub fn list_typed(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query: &str, typed: &Map<String, Value>) -> Result<Value, ApiErr> {
+    for (field, v) in typed {
+        prepare_filter(edef, field, v.to_string(), 0)?;
+    }
     run(db, contract, actor, ent, edef, query, None, typed)
 }
 
@@ -194,6 +199,22 @@ fn every(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, quer
     db.read_snapshot(|| walk(db, contract, actor, ent, edef, query, &q, typed, "1 = 1", &[], cap)).map_err(dberr)?
 }
 
+/// Does this record, as the caller sees it, hold the JSON value `v`?
+fn typed_match(edef: &Value, field: &str, v: &Value, r: &Value) -> bool {
+    let held = r.get(field);
+    if held == Some(v) {
+        return true;
+    }
+    if !held.is_some_and(Value::is_number) || !matches!(filter_type(edef, field), "number" | "money") {
+        return false;
+    }
+    match v {
+        Value::Number(n) => matches_filter(edef, field, &n.to_string(), r),
+        Value::String(s) => matches_filter(edef, field, s, r),
+        _ => false,
+    }
+}
+
 /// Filters every record with these typed values also passes, for SQL to leave
 /// records out early; `walk` compares the values themselves.
 fn typed_hints(edef: &Value, typed: &Map<String, Value>) -> Vec<(String, String)> {
@@ -282,7 +303,7 @@ fn walk(db: &Db, contract: &Value, actor: &Actor, ent: &str, edef: &Value, query
         if checked == rows.len() && read < batch.min(PAGE_READ) { small = Some(rows.clone()); }
         if let Some(cap) = cap.filter(|cap| checked > *cap) { return Err(too_many(cap)); }
         let Value::Array(rows) = render(db, contract, actor, ent, edef, &filters, &slim, rows, Page::Scan)? else { unreachable!() };
-        let mut rows: Vec<Value> = rows.into_iter().filter(|r| typed.iter().all(|(k, v)| r.get(k) == Some(v))).collect();
+        let mut rows: Vec<Value> = rows.into_iter().filter(|r| typed.iter().all(|(k, v)| typed_match(edef, k, v, r))).collect();
         if let (true, Some((f, _))) = (by_name, sort) {
             let ids: BTreeSet<&str> = rows.iter().filter_map(|r| r[f].as_str()).filter(|id| !names.contains_key(*id)).collect();
             let links: Vec<Value> = ids.iter().map(|id| json!({ f: id })).collect();

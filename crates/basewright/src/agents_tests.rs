@@ -835,6 +835,7 @@ fn it_asks_its_manager_waits_and_learns_from_the_answer() {
     assert_eq!(call(&mut r, &who("sam", &[]), "POST", &path, json!({"answer": "full"})).unwrap_err().0, 404);
     ok(&mut r, &alex(), "POST", &path, json!({"answer": "Store credit, unless they insist.", "remember": true}));
     assert_eq!(call(&mut r, &alex(), "POST", &path, json!({"answer": "again"})).unwrap_err().1, "already_answered");
+    assert_eq!(open["items"][0]["open"], true);
     // the run goes on, with the answer where the question was asked
     let asked = work(&mut r, &run, vec![says("Offered store credit.")]);
     let messages = asked[0]["messages"].as_array().unwrap();
@@ -856,6 +857,37 @@ fn it_asks_its_manager_waits_and_learns_from_the_answer() {
     let asked = work(&mut r, &third, vec![says("Done.")]);
     let system = asked[0]["system"].as_str().unwrap();
     assert!(system.contains("Sign off with the company name.") && system.contains("The manager prefers store credit.") && !system.contains("unless they insist"));
+}
+
+#[test]
+fn a_stopped_task_has_no_open_question() {
+    let mut r = rig();
+    hire(&mut r, "api", json!({}));
+    let waiting = |r: &mut Rig| ok(r, &alex(), "GET", "agents/employees/pm", Value::Null)["waiting"].clone();
+    let asks = || vec![calls("ask_manager", json!({"question": "Full refund?"}))];
+    let run = task(&mut r, "Reply to the refund request");
+    work(&mut r, &run, asks());
+    assert_eq!(waiting(&mut r), 1);
+    let question = ok(&mut r, &alex(), "GET", "agents/questions", Value::Null)["items"][0]["id"].as_str().unwrap().to_string();
+    ok(&mut r, &alex(), "POST", &format!("agents/runs/{run}/stop"), Value::Null);
+    assert_eq!(waiting(&mut r), 0);
+    assert_eq!(ok(&mut r, &alex(), "GET", "agents/questions", Value::Null)["items"], json!([]));
+    assert_eq!(run_of(&mut r, &run)["questions"][0]["open"], false, "still on the task's page, but not to answer");
+    let late = call(&mut r, &alex(), "POST", &format!("agents/questions/{question}/answer"), json!({"answer": "Yes"})).unwrap_err();
+    assert_eq!((late.0, late.1), (409, "task_ended"));
+    assert_eq!(run_of(&mut r, &run)["status"], "stopped");
+
+    // a chat stopped at a question goes on with the next message
+    let chat = ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Close the old ones."}));
+    let run = chat["run"].as_str().unwrap().to_string();
+    work(&mut r, &run, asks());
+    ok(&mut r, &alex(), "POST", &format!("agents/runs/{run}/stop"), Value::Null);
+    let chat = ok(&mut r, &alex(), "POST", "agents/employees/pm/chat", json!({"message": "Something else, please.", "conversation": run}));
+    assert_eq!(chat["status"], "queued", "{chat}");
+    work(&mut r, &run, vec![says("Of course.")]);
+    let chat = ok(&mut r, &alex(), "GET", "agents/employees/pm/chat", Value::Null);
+    assert_eq!((chat["status"].as_str(), chat["questions"].as_array().unwrap().len()), (Some("done"), 0));
+    assert_eq!(chat["messages"].as_array().unwrap().last().unwrap()["text"], "Of course.");
 }
 
 #[test]
