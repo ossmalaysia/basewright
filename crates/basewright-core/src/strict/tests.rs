@@ -1292,3 +1292,26 @@ entities:
         assert!(findings[0].at.ends_with(path.rsplit('/').next().unwrap()));
     }
 }
+
+#[test]
+fn names_that_share_a_table() {
+    let with = |names: &[&str]| {
+        let mut contract = base();
+        for name in names {
+            contract["entities"][*name] = serde_json::json!({"fields": {"name": {"type": "text"}}});
+        }
+        contract
+    };
+    let found = |contract: &Value| check(contract).into_iter().map(|f| f.at).collect::<Vec<_>>();
+    assert_eq!(found(&with(&["Parcel", "PARCELS"])), Vec::<String>::new());
+    assert_eq!(found(&with(&["Parcel", "PARCEL"])).len(), 1);
+    assert_eq!(found(&with(&["_users"])), ["entities._users"]);
+    // an app that already has one goes on; a second one is refused
+    let live = with(&["_notes"]);
+    let mut title = live.clone();
+    title["app"]["title"] = "Other".into();
+    assert!(compare(&live, &title).0.is_empty());
+    let mut more = live.clone();
+    more["entities"]["_audit"] = live["entities"]["_notes"].clone();
+    assert_eq!(compare(&live, &more).0.len(), 1);
+}

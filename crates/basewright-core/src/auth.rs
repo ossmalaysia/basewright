@@ -364,15 +364,32 @@ pub(crate) fn authenticate_hash(db: &Connection, digest: &str) -> Result<Actor, 
     // A key a person made never does more than that person may now: none while
     // they are suspended or removed, and no more than their current role after
     // a demotion. Keys made without a person (the command line) stand alone.
+    let mut roles = parse_roles(roles);
     let scope = match owner.as_deref() {
-        Some(person) => match crate::users::role_of(db, person) {
-            Some(theirs) if theirs < scope => theirs,
-            Some(_) => scope,
-            None => return Err(()),
-        },
+        Some(person) => {
+            let theirs = crate::users::role_of(db, person).ok_or(())?;
+            if theirs != Scope::Owner {
+                keep_held(db, person, &mut roles);
+            }
+            if theirs < scope { theirs } else { scope }
+        }
         None => scope,
     };
-    Ok(Actor { mailbox: None, send_from: None, external: None, via: Via::Api, owner, client: Some(name.clone()), name, scope, roles: parse_roles(roles), all_data: scope == Scope::Owner, key: true })
+    Ok(Actor { mailbox: None, send_from: None, external: None, via: Via::Api, owner, client: Some(name.clone()), name, scope, roles, all_data: scope == Scope::Owner, key: true })
+}
+
+/// Only an admin gives a key contract roles. Once its maker is no longer one,
+/// the key keeps those the maker holds now, inherited ones included.
+fn keep_held(db: &Connection, person: &str, roles: &mut Vec<String>) {
+    if roles.is_empty() {
+        return;
+    }
+    let held = crate::users::roles_of(db, person);
+    let inherited = crate::changes::current_yaml(db)
+        .and_then(|yaml| crate::changes::parse_and_check(&yaml).ok())
+        .map(|contract| crate::access::effective(&contract, &held))
+        .unwrap_or_default();
+    roles.retain(|role| held.contains(role) || inherited.contains(role));
 }
 
 pub(crate) fn bearer_actor(db: &Connection, bearer: &str) -> Option<Actor> {

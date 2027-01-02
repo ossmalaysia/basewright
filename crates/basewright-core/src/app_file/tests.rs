@@ -460,3 +460,14 @@ fn large_tables_are_cut_into_parts() {
     call(&mut to, "POST", "app-import/finish", "").unwrap();
     assert_eq!(dump(&from, "Order"), dump(&to, "Order"));
 }
+
+#[test]
+fn an_account_here_is_not_taken_for_a_digital_employee() {
+    let (_, file) = source();
+    let (mut to, _) = app(None);
+    users::create(&to.db, "helper", "correct horse battery", Scope::Owner).unwrap();
+    let e = call(&mut to, "POST", "app-import", &file.start().to_string()).unwrap_err();
+    assert_eq!((e.0, e.1), (409, "name_taken"), "{e:?}");
+    assert!(!running(&to.db));
+    assert_eq!(text(&to, "SELECT role FROM _users WHERE name = 'helper'"), "owner");
+}

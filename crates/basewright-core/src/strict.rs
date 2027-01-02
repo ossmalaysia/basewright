@@ -65,6 +65,7 @@ fn scan(contract: &Value) -> Vec<Finding> {
     s.settings(contract, "", "contract");
     let external = &contract["external"];
     s.expr(strv(&external["subject_entity"]), &external["exclude_where"], "external.exclude_where", Bool);
+    s.entity_names();
     for (name, d) in map(&contract["entities"]) {
         s.entity(name, d);
     }
@@ -280,6 +281,25 @@ impl Scan<'_> {
             message: format!("{at}: {why}"),
         })
     }
+    /// Names that would share a table. SQLite ignores capitals in the name of
+    /// a table, and `_` starts the names of Basewright's own.
+    fn entity_names(&mut self) {
+        let mut seen: HashMap<String, &String> = HashMap::new();
+        for (name, _) in map(&self.c["entities"]) {
+            let at = format!("entities.{name}");
+            let lower = name.to_ascii_lowercase();
+            if name.starts_with('_') {
+                let message = format!("{at}: the name of an entity can't start with `_`; Basewright's own tables do");
+                self.out.push(Finding { key: format!("own table {lower}"), at: at.clone(), message });
+            }
+            if let Some(other) = seen.get(&lower) {
+                let message = format!("{at}: differs from `{other}` only in capitals, so both would keep their records in one table; choose another name");
+                self.out.push(Finding { key: format!("same table {lower}"), at, message });
+            }
+            seen.insert(lower, name);
+        }
+    }
+
     fn entity(&mut self, name: &str, d: &Value) {
         let p = format!("entities.{name}");
         self.settings(d, &p, "entity");
