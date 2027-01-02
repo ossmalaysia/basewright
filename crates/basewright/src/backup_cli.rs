@@ -101,7 +101,10 @@ pub fn main(args: &[String], restoring: bool) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             // Library errors contain no paths, database URLs or supplied keys.
-            eprintln!("error: {e}");
+            match backup::detail(&e) {
+                Some(detail) => eprintln!("error: {e} ({detail})"),
+                None => eprintln!("error: {e}"),
+            }
             1
         }
     }

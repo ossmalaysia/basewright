@@ -61,7 +61,8 @@ upload as a single object. Larger archives upload in numbered parts of at most
 under its original archive name. Uploads get 60 seconds plus one second per
 256 KiB, with a minimum of two minutes and a maximum of 30 minutes. S3 uploads
 use the same rule for the object or each multipart part, and for multipart
-completion based on the full object size. Other requests keep a two-minute timeout, and
+completion based on the full object size. Downloading a backup may take as long as it
+needs, and stops when nothing arrives for two minutes. Other requests keep a two-minute timeout, and
 connections have a 15-second timeout. If Cloudflare stops renewing access,
 the first failed run notifies owners. **Disconnect Cloudflare** revokes the refresh token
 (best effort) and deletes the saved tokens.
